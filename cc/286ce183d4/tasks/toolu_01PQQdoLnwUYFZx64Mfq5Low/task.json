@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01PQQdoLnwUYFZx64Mfq5Low",
+  "agent_id": "ac34c1cd9cee18999",
+  "subagent_type": "Explore",
+  "task_description": "Map agent-host skeleton",
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 79368,
+    "cache_read_tokens": 623371,
+    "output_tokens": 12411,
+    "api_call_count": 13
+  },
+  "started_at": "2026-11-20T20:32:30.504419+01:00",
+  "completed_at": "2026-11-20T20:33:32.277359+01:00"
+}
