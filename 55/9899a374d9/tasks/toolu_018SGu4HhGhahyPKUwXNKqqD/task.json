@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_018SGu4HhGhahyPKUwXNKqqD",
+  "agent_id": "aaaefbff00a18caa5",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix local-review findings SMA-843",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 87335,
+    "cache_read_tokens": 554098,
+    "output_tokens": 4850,
+    "api_call_count": 8
+  },
+  "started_at": "2026-11-21T15:30:15.637583+01:00",
+  "completed_at": "2026-11-21T15:31:05.971273+01:00"
+}
