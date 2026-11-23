@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01H2JyGKcBptzLdgGytif7YA",
+  "agent_id": "ab92605b0661dc286",
+  "subagent_type": "coderabbit:code-reviewer",
+  "task_description": "Local CodeRabbit review of sweep PR 521",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 74131,
+    "cache_read_tokens": 351436,
+    "output_tokens": 1779,
+    "api_call_count": 6
+  },
+  "started_at": "2026-11-21T11:53:09.574047+01:00",
+  "completed_at": "2026-11-21T11:57:17.658351+01:00"
+}
