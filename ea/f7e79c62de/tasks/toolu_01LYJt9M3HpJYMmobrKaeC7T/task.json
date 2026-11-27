@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01LYJt9M3HpJYMmobrKaeC7T",
+  "agent_id": "a9d12ab813aa92eea",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix wave: scope the profile claim",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 80527,
+    "cache_read_tokens": 379487,
+    "output_tokens": 3055,
+    "api_call_count": 6
+  },
+  "started_at": "2026-11-25T13:18:53.373777+01:00",
+  "completed_at": "2026-11-25T13:19:13.599237+01:00"
+}

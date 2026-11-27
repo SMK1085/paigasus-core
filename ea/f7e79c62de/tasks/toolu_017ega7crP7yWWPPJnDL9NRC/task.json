@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_017ega7crP7yWWPPJnDL9NRC",
+  "agent_id": "afe32e1e9197eaa7f",
+  "subagent_type": "general-purpose",
+  "task_description": "Implement Task 2: Anthropic tests, docs",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 65467,
+    "cache_read_tokens": 328183,
+    "output_tokens": 2316,
+    "api_call_count": 5
+  },
+  "started_at": "2026-11-25T13:00:54.597148+01:00",
+  "completed_at": "2026-11-25T13:01:19.448871+01:00"
+}
