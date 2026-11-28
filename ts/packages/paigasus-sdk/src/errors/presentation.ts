@@ -9,7 +9,7 @@
 // refactor to `Partial<Record<…>>`, which the test notices; the test alone runs later.
 //
 // The `Exclude` is load-bearing: UNSPECIFIED is the zero sentinel, the test skips it, and
-// demanding an entry for it would make the table 100 keys rather than 99.
+// demanding an entry for it would make the table 102 keys rather than 101.
 import { ErrorReason } from '@paigasus/proto';
 
 import type { Presentation } from './types';
@@ -134,6 +134,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.TOOL_POLICY_MODE_TRANSITION_INVALID]: 'from-transport',
   [ErrorReason.TOOL_POLICY_HISTORY_UNSUPPORTED]: 'from-transport',
   [ErrorReason.TOOL_POLICY_HELD_NOT_ACCEPTABLE]: 'from-transport',
+  [ErrorReason.INVALID_WEBHOOK_OPT_IN]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',
