@@ -116,13 +116,41 @@ test('S6 (goal 5): the narrow overlay sits under the header and scrolls', async 
   await expect.poll(() => wrapperTop(page)).toBeGreaterThan(0);
 });
 
+type Pressed = { __topAtPress?: number };
+
+// Records main's offset when the next press arrives. Playwright scrolls an out-of-view target into
+// view before it clicks, so an in-page link at the top of page A would move main to 0 first
+// (measured, SMA-862). The rows click the sidebar link, which is outside main, and this probe
+// proves that main still held its offset at the press.
+async function armPressProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.addEventListener(
+      'pointerdown',
+      () => {
+        (window as unknown as Pressed).__topAtPress = document.getElementById('main')?.scrollTop ?? -1;
+      },
+      { capture: true, once: true },
+    );
+  });
+}
+
+const topAtPress = (page: Page): Promise<number | undefined> => page.evaluate(() => (window as unknown as Pressed).__topAtPress);
+
+async function clickSidebarPageB(page: Page): Promise<void> {
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Page B', exact: true }).click();
+}
+
 async function navigateAfterScrolling(page: Page, offsetFor: (headerHeight: number) => number): Promise<void> {
   await loadHydrated(page, '/iam/scroll/a');
   const header = await page.locator('header').boundingBox();
-  await setMainTop(page, offsetFor(header?.height ?? 0));
-  expect(await mainTop(page)).toBeGreaterThan(0);
+  const offset = offsetFor(header?.height ?? 0);
+  await setMainTop(page, offset);
+  await frame(page);
+  expect(await mainTop(page)).toBe(offset);
+  await armPressProbe(page);
   await markSoftNav(page);
-  await page.getByRole('link', { name: 'Go to page B', exact: true }).click();
+  await clickSidebarPageB(page);
+  expect(await topAtPress(page)).toBe(offset);
   await page.waitForURL(`${origin()}/iam/scroll/b`);
   await expect(page.getByRole('heading', { name: 'Page B' })).toBeVisible();
   await expectSoftNav(page);
@@ -133,32 +161,24 @@ test('S7 (goal 6, small offset): a new page starts at the top', async ({ page })
   await navigateAfterScrolling(page, (h) => Math.max(1, Math.floor(h / 2)));
 });
 
+// S8 does not prove the hook. With the reset of the hook removed, S8 still passes: Next's own
+// scroll handler calls scrollIntoView() on the new page segment, because its top is out of view
+// (measured, SMA-862: main went from 1200 to 0 in that call). S7 is the row that proves the reset.
 test('S8 (goal 6, large offset): a new page starts at the top', async ({ page }) => {
   await navigateAfterScrolling(page, () => 1200);
 });
 
 test('S9 (back restore): Back restores the offset of the earlier page', async ({ page }) => {
-  // The click goes to the sidebar link, which is outside `main`. The in-page link "Go to page B"
-  // is at the top of page A, so at 900 it is out of view, and Playwright scrolls `main` to 0 before
-  // it clicks (measured: `main.scrollTop` was 0 at `pointerdown`, and no script set it). The
-  // stored offset is then 0, and a restore to 0 is correct. The pointerdown probe below proves
-  // that the click left `main` at 900.
+  // The sidebar click and the press probe: see armPressProbe. With the in-page link, main is at 0
+  // at the press, so the stored offset is 0 and a restore to 0 is correct.
   await loadHydrated(page, '/iam/scroll/a');
   await setMainTop(page, 900);
   await frame(page);
   expect(await mainTop(page)).toBe(900);
-  await page.evaluate(() => {
-    document.addEventListener(
-      'pointerdown',
-      () => {
-        (window as unknown as { __topAtPress?: number }).__topAtPress = document.getElementById('main')?.scrollTop ?? -1;
-      },
-      { capture: true, once: true },
-    );
-  });
+  await armPressProbe(page);
   await markSoftNav(page);
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Page B', exact: true }).click();
-  expect(await page.evaluate(() => (window as unknown as { __topAtPress?: number }).__topAtPress)).toBe(900);
+  await clickSidebarPageB(page);
+  expect(await topAtPress(page)).toBe(900);
   await page.waitForURL(`${origin()}/iam/scroll/b`);
   await expect(page.getByRole('heading', { name: 'Page B' })).toBeVisible();
   expect(await mainTop(page)).toBe(0);
