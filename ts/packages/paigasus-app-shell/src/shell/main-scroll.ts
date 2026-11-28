@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { usePathname } from 'next/navigation';
+import { isAtOrUnder } from '../zone/resolve';
+
+const SCROLL_KEYS: ReadonlySet<string> = new Set(['PageUp', 'PageDown', ' ', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
 
 type Offset = { readonly top: number; readonly left: number };
 
@@ -11,6 +14,11 @@ function hashId(hash: string): string {
   } catch {
     return raw; // A malformed escape such as `%E0` must not throw inside a layout effect.
   }
+}
+
+// Next 16.4.6 (layout-router) looks up the id first and the name second.
+function hashNamesElement(id: string): boolean {
+  return document.getElementById(id) !== null || document.getElementsByName(id).length > 0;
 }
 
 /**
@@ -37,17 +45,29 @@ export function useMainScroll(main: RefObject<HTMLElement | null>, basePath: str
     const element = main.current;
     if (element === null) return;
     const onScroll = (): void => {
-      offsets.current.set(shown.current ?? pathname, { top: element.scrollTop, left: element.scrollLeft });
+      if (shown.current !== null) offsets.current.set(shown.current, { top: element.scrollTop, left: element.scrollLeft });
     };
     const onPopState = (): void => {
       // `usePathname()` has the base path removed; `window.location` keeps it.
       const path = window.location.pathname;
-      const stripped = basePath !== '' && path.startsWith(basePath) ? path.slice(basePath.length) : path;
+      const stripped = basePath !== '' && isAtOrUnder(path, basePath) ? path.slice(basePath.length) : path;
       traversalTo.current = stripped === '' ? '/' : stripped;
+    };
+    // A full page load leaves focus on `body`, and a scroll key then scrolls nothing, because the
+    // window does not scroll. Focus `main` and let the default action of the key scroll it. Tab and
+    // every other key do nothing here, so Tab still starts at the skip link.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const active = document.activeElement;
+      if (active !== null && active !== document.body) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (!SCROLL_KEYS.has(event.key)) return;
+      element.focus({ preventScroll: true });
     };
     element.addEventListener('scroll', onScroll);
     window.addEventListener('popstate', onPopState);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
       element.removeEventListener('scroll', onScroll);
       window.removeEventListener('popstate', onPopState);
     };
@@ -66,7 +86,7 @@ export function useMainScroll(main: RefObject<HTMLElement | null>, basePath: str
       const stored = offsets.current.get(pathname);
       element.scrollTop = stored?.top ?? 0;
       element.scrollLeft = stored?.left ?? 0;
-    } else if (hash === '' || document.getElementById(hashId(hash)) === null) {
+    } else if (hash === '' || !hashNamesElement(hashId(hash))) {
       element.scrollTop = 0;
       element.scrollLeft = 0;
     }

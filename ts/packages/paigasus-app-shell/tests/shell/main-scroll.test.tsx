@@ -83,6 +83,17 @@ describe('useMainScroll (SMA-862)', () => {
     expect(main.scrollTop).toBe(500);
   });
 
+  it('keeps the offset when the hash names an element by its name attribute', () => {
+    const { main, go } = setup('/a');
+    const anchor = document.createElement('a');
+    anchor.name = 'y';
+    document.body.append(anchor);
+    scrollTo(main, 500);
+    go('/b#y');
+    expect(main.scrollTop).toBe(500);
+    anchor.remove();
+  });
+
   it('resets when the hash names no element', () => {
     const { main, go } = setup('/a');
     scrollTo(main, 500);
@@ -165,6 +176,39 @@ describe('useMainScroll (SMA-862)', () => {
     expect(main).not.toHaveFocus();
   });
 
+  describe('keyboard scroll with no focused element', () => {
+    const press = (key: string, init: KeyboardEventInit = {}): void => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
+    };
+
+    it('focuses main on a scroll key', () => {
+      const { main } = setup('/a');
+      press('PageDown');
+      expect(main).toHaveFocus();
+    });
+
+    it('does not focus main on Tab', () => {
+      const { main } = setup('/a');
+      press('Tab');
+      expect(main).not.toHaveFocus();
+    });
+
+    it('does not move focus off a focused link', () => {
+      const { main } = setup('/a');
+      const link = screen.getByRole('link', { name: 'Users' });
+      link.focus();
+      press('PageDown');
+      expect(link).toHaveFocus();
+      expect(main).not.toHaveFocus();
+    });
+
+    it('ignores a key with ctrl', () => {
+      const { main } = setup('/a');
+      press('ArrowDown', { ctrlKey: true });
+      expect(main).not.toHaveFocus();
+    });
+  });
+
   it('does not throw on a malformed hash and resets', () => {
     const { main, go } = setup('/a');
     scrollTo(main, 500);
@@ -178,7 +222,8 @@ describe('useMainScroll (SMA-862)', () => {
     const view = render(inShell(<Shell />));
     const main = screen.getByRole('main');
     scrollTo(main, 900);
-    // Next updates the pathname first and calls history.pushState only after the reset's scroll event.
+    // The reset fires a scroll event while `window.location` still shows /a. The store must write
+    // under the shown pathname and must never read `window.location`.
     setPathname('/b');
     view.rerender(inShell(<Shell />));
     scrollTo(main, 0);

@@ -8,6 +8,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { loadHydrated, origin } from './support/recorder.js';
 
 const require = createRequire(import.meta.url);
+// Copy of TAGS in tests/axe.ts. That file imports axe-core for jsdom, so this spec cannot import it.
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
 test.use({ viewport: { width: 1280, height: 720 } });
@@ -210,6 +211,15 @@ test('S11 (keyboard): the skip link lets the arrow keys scroll main', async ({ p
   await page.keyboard.press('Enter');
   for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowDown');
   await expect.poll(() => mainTop(page)).toBeGreaterThan(0);
+});
+
+test('S13 (keyboard after load): a scroll key scrolls main with no click, and Tab starts at the skip link', async ({ page }) => {
+  await loadHydrated(page, '/iam/scroll/a');
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => mainTop(page)).toBeGreaterThan(0);
+  await loadHydrated(page, '/iam/scroll/a');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
 });
 
 test('S12 (axe): the scroll page has no violations', async ({ page }) => {
