@@ -17,9 +17,11 @@ function hashId(hash: string): string {
  * Gives `main`, the scroll container of the shell, its navigation behaviour (SMA-862).
  * A pathname change resets the offset, unless the hash names an element. Back and Forward restore
  * the stored offset for each pathname. The offset is stored under the pathname that `usePathname()`
- * reports, never under `window.location`: Next calls `history.pushState` after the scroll event of
- * the reset, so the location is stale at that moment. Focus moves to `main` only when no element has it. The layout effect runs
- * after Next's own scroll handler, so this hook has the last word.
+ * reports, never under `window.location`: the browser delivers a scroll event at a later frame, and
+ * `window.location` does not change at the same time as the page that `main` shows. The stored
+ * offset is the last offset of the page, so a scroll to the top just before the click is what Back
+ * restores. Focus moves to `main` only when no element has it. The layout effect runs after Next's
+ * own scroll handler, so this hook has the last word.
  */
 export function useMainScroll(main: RefObject<HTMLElement | null>, basePath: string): void {
   const pathname = usePathname();

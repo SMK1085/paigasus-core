@@ -35,7 +35,8 @@ beside `main`.
   relative to the window have no effect. A pathname change resets `main` to the
   top. This also applies to `scroll={false}`. The reset does not happen when the
   URL hash names an element. Back and Forward restore the stored offset for each
-  pathname until the next full page load. Focus moves to `main` only when no element has focus.
+  pathname until the next full page load. The stored offset is the last offset
+  before the navigation. Focus moves to `main` only when no element has focus.
 - **Groups:** give a `NavEntry` a `group` to put it under that heading.
 - **Switcher badge:** pass `initials` for a square badge of the current item's
   initials. The name then truncates, and hides below 768px. `icon` (for example
