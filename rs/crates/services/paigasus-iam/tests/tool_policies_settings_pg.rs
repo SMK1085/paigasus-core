@@ -401,7 +401,8 @@ async fn two_first_ever_settings_writes_record_a_chain_of_predecessors() {
     // No other session sees the default row.
     assert_eq!(repo.settings(org).await.unwrap(), None);
     let mut s = settings(ToolPolicyMode::Enforce, FailMode::Open, "alice");
-    s.first_enabled_at = Some(Utc::now());
+    // A fixed time with microsecond precision: Postgres keeps microseconds, and Linux clocks give nanoseconds.
+    s.first_enabled_at = Some(chrono::DateTime::parse_from_rfc3339("2026-11-28T10:00:00.123456Z").unwrap().to_utc());
     let stored = repo.upsert_settings_in(&*tx, org, &s, list(&["x"])).await.unwrap();
     assert_eq!(stored, ["x"]);
     tx.commit().await.unwrap();
