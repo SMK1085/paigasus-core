@@ -21,7 +21,7 @@ function hashId(hash: string): string {
  * the reset, so the location is stale at that moment. Focus moves to `main` only when no element has it. The layout effect runs
  * after Next's own scroll handler, so this hook has the last word.
  */
-export function useMainScroll(main: RefObject<HTMLElement | null>): void {
+export function useMainScroll(main: RefObject<HTMLElement | null>, basePath: string): void {
   const pathname = usePathname();
   const offsets = useRef(new Map<string, Offset>());
   const traversalTo = useRef<string | null>(null);
@@ -38,7 +38,10 @@ export function useMainScroll(main: RefObject<HTMLElement | null>): void {
       offsets.current.set(shown.current ?? pathname, { top: element.scrollTop, left: element.scrollLeft });
     };
     const onPopState = (): void => {
-      traversalTo.current = window.location.pathname;
+      // `usePathname()` has the base path removed; `window.location` keeps it.
+      const path = window.location.pathname;
+      const stripped = basePath !== '' && path.startsWith(basePath) ? path.slice(basePath.length) : path;
+      traversalTo.current = stripped === '' ? '/' : stripped;
     };
     element.addEventListener('scroll', onScroll);
     window.addEventListener('popstate', onPopState);
@@ -46,7 +49,7 @@ export function useMainScroll(main: RefObject<HTMLElement | null>): void {
       element.removeEventListener('scroll', onScroll);
       window.removeEventListener('popstate', onPopState);
     };
-  }, [main]);
+  }, [main, basePath]);
 
   useLayoutEffect(() => {
     if (previous.current === pathname) return;

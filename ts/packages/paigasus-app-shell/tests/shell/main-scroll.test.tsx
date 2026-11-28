@@ -189,4 +189,37 @@ describe('useMainScroll (SMA-862)', () => {
     view.rerender(inShell(<Shell />));
     expect(main.scrollTop).toBe(900);
   });
+
+  it('restores on back when the location carries the base path and the hook pathname does not', () => {
+    history.pushState(null, '', '/iam/a');
+    setPathname('/a');
+    const view = render(inShell(<Shell />));
+    const main = screen.getByRole('main');
+    scrollTo(main, 500);
+    history.pushState(null, '', '/iam/b');
+    setPathname('/b');
+    view.rerender(inShell(<Shell />));
+    expect(main.scrollTop).toBe(0);
+    history.pushState(null, '', '/iam/a');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    setPathname('/a');
+    view.rerender(inShell(<Shell />));
+    expect(main.scrollTop).toBe(500);
+  });
+
+  it('restores on back to the root of the zone (location /iam, hook pathname /)', () => {
+    history.pushState(null, '', '/iam');
+    setPathname('/');
+    const view = render(inShell(<Shell />));
+    const main = screen.getByRole('main');
+    scrollTo(main, 500);
+    history.pushState(null, '', '/iam/b');
+    setPathname('/b');
+    view.rerender(inShell(<Shell />));
+    history.pushState(null, '', '/iam');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    setPathname('/');
+    view.rerender(inShell(<Shell />));
+    expect(main.scrollTop).toBe(500);
+  });
 });

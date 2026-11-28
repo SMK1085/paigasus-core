@@ -73,13 +73,13 @@ function PanelLeftGlyph(): ReactElement {
 
 export function AppShell({ brand, nav, consoles, switchers, children }: AppShellProps): ReactElement {
   const session = useSession();
-  const { zone, zones } = useZone();
+  const { zone, zones, basePath } = useZone();
   const sidebar = useSidebar();
   const sidebarId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
-  useMainScroll(mainRef);
+  useMainScroll(mainRef, basePath);
   // The toggle exists only when the sidebar would show something (PrimaryNav's own rules).
   const hasNav = navRows('PrimaryNav', nav, zones, session, zone).length > 0;
 
