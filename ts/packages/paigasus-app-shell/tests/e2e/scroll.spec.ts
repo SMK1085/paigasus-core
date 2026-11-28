@@ -138,17 +138,27 @@ test('S8 (goal 6, large offset): a new page starts at the top', async ({ page })
 });
 
 test('S9 (back restore): Back restores the offset of the earlier page', async ({ page }) => {
-  // KNOWN DEFECT in useMainScroll (SMA-862, reported to the coordinator): the reset to 0 on the
-  // forward navigation fires a scroll event BEFORE Next calls history.pushState, so the scroll
-  // listener stores 0 under the OLD key. Back then restores 0, not 900. test.fail() makes this row
-  // red the day the hook is fixed, so the annotation cannot outlive the defect.
-  test.fail();
+  // The click goes to the sidebar link, which is outside `main`. The in-page link "Go to page B"
+  // is at the top of page A, so at 900 it is out of view, and Playwright scrolls `main` to 0 before
+  // it clicks (measured: `main.scrollTop` was 0 at `pointerdown`, and no script set it). The
+  // stored offset is then 0, and a restore to 0 is correct. The pointerdown probe below proves
+  // that the click left `main` at 900.
   await loadHydrated(page, '/iam/scroll/a');
   await setMainTop(page, 900);
   await frame(page);
   expect(await mainTop(page)).toBe(900);
+  await page.evaluate(() => {
+    document.addEventListener(
+      'pointerdown',
+      () => {
+        (window as unknown as { __topAtPress?: number }).__topAtPress = document.getElementById('main')?.scrollTop ?? -1;
+      },
+      { capture: true, once: true },
+    );
+  });
   await markSoftNav(page);
-  await page.getByRole('link', { name: 'Go to page B', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Page B', exact: true }).click();
+  expect(await page.evaluate(() => (window as unknown as { __topAtPress?: number }).__topAtPress)).toBe(900);
   await page.waitForURL(`${origin()}/iam/scroll/b`);
   await expect(page.getByRole('heading', { name: 'Page B' })).toBeVisible();
   expect(await mainTop(page)).toBe(0);
