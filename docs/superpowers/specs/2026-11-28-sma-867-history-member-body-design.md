@@ -268,6 +268,16 @@ Costs (state them in the runbook and the P7 table of spec 2):
 - `a_body_that_disagrees_with_its_member_or_score...` (`history_store_redis.rs:223-278`) and
   `put_raw_body`: rewrite to edit the member, and test the new A3 rules.
 - The two window verdict asserts (`history_contract.rs:1034, 1053`): remove the verdict part.
+- Added at plan time (2026-11-29, Claude's call): the unit tests of the reply format in
+  `redis.rs:1084-1160` and `body.rs:197` (`the_id_is_at_the_id_offset_of_every_body`, which goes with
+  `id_offset`). Also the compile-only edits that the `settle` trait change forces, at
+  `application/tool_history.rs:705`, `decider.rs:1234`, `tests/history_store_redis.rs:331` and
+  `tests/perf.rs:818`. No assertion changes in these four.
+- The fallback warning of § 6.5 (Claude's call at plan time): `compile_tenant` logs it. The
+  floor-only policy (`floor_history`, `cache.rs:427-439`) is built on each request, so it falls back
+  with no log. A log there would repeat on each request.
+- The unknown set kind of § 6.4 has no test: no caller can build a third `SetTool` variant
+  (`types.rs:168-174`), so the arm cannot be reached.
 - `tests/perf.rs`: the `Keep` cleanup (`perf.rs:1003-1015, 1079-1082`) deletes members while settle
   tasks run, and the test asserts that the missing counter stays zero (`perf.rs:1205-1213`). Under
   A′ a settle reads only `e:`, so a member delete does not count. Keep the assertion.
