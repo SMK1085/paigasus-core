@@ -150,7 +150,13 @@ When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fau
 The agents live in the `agent` table (SMA-852). The boot reads the active agents after the migration.
 When two active agents on a gateway model have different organizations, the boot stops with the error `GatewayAgentsOrgMismatch`.
 The boot also stops when it cannot read the agents.
-The agent API does not check this rule. An agent that the API creates or changes is checked at the next boot only.
+The agent API also checks this rule on each create and each update (SMA-851).
+When the new model of the agent is a gateway model, and an active agent of another organization is on a gateway model, the API refuses the write.
+The answer is 409 with the code `gateway-org-taken`, and the API writes nothing.
+The answer does not name the other organization.
+An agent on a model that is not in `[[models]]` is not checked. When `[[models]]` is empty, the API does not check the rule.
+A transaction-scoped advisory lock serializes these writes, so two concurrent writes in two organizations cannot both pass.
+The boot check stays. It finds rows that were written outside the API.
 
 **The link.** The HTTP client of the gateway follows these rules.
 
@@ -367,6 +373,7 @@ works at once, with no restart.
 | 409 | `agent-version-mismatch` | The `version` is not the current version. The metadata key `version` holds the current one. |
 | 409 | `agent-archived` | The agent is archived. |
 | 409 | `inbox-exists` | The agent has an inbox for this principal. The metadata key `inbox` holds its PRN. |
+| 409 | `gateway-org-taken` | The model is a gateway model, and an active agent of another organization is on a gateway model. The gateway serves one organization. There is no metadata. |
 
 The shared codes `invalid-token` (401), `forbidden` (403), `iam-unavailable` (503),
 `store-unavailable` (503) and `internal` (500) also apply. The error envelope has the optional key

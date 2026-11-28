@@ -431,6 +431,8 @@ Not folded in:
 
 ## 14. Deviations during implementation (2026-11-28)
 
+- **D3 location.** D3 moved to the agent registry with SMA-852. The boot checks it, and every
+  API write (create and update) checks it. The reason of an API refusal is `gateway-org-taken` (409).
 - **Redirect (§7.3).** The client uses `redirect::Policy::custom`. It refuses every redirect with an
   error. It does not use `Policy::none()`. So a redirect is a `Transport` error and a host fault.
   Reqwest 0.13.5 keeps `x-api-key` on a redirect to another host. So the refusal also protects the key.

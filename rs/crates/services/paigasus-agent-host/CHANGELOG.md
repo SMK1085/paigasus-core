@@ -24,6 +24,10 @@ manifest sets `publish = false`.
 - The organization rule of the gateway models. After the migration, the boot reads the active
   agents. Two active agents on a gateway model in different organizations stop the boot with
   `GatewayAgentsOrgMismatch`.
+- The agent API refuses a create or an update that breaks the organization rule of the gateway
+  models. The answer is 409 with the new reason `gateway-org-taken` (`ERROR_REASON_GATEWAY_ORG_TAKEN`
+  = 918), and the API writes nothing. An advisory lock in the transaction of the write serializes
+  these writes.
 - The CloudEvents ingress `POST /v1/inboxes/{inbox}/events`. It is mounted only when `[iam]` is set.
 - The inbox tables `thread`, `inbox_lease`, `run`, `run_event` and `inbox_event`.
 - The inbox lease, the lease heartbeat and the claim of a batch of events.
