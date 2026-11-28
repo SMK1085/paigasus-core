@@ -7,9 +7,7 @@ export default function PageB(): ReactElement {
     <div>
       <h1>Page B</h1>
       <p>
-        <ZoneLink href="/iam/scroll/a">
-          Go to page A
-        </ZoneLink>
+        <ZoneLink href="/iam/scroll/a">Go to page A</ZoneLink>
       </p>
       {Array.from({ length: 60 }, (_, index) => (
         <p key={index} id={index === 30 ? 'target' : undefined} style={{ height: 50, margin: 0 }}>
