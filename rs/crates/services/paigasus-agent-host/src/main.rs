@@ -46,6 +46,7 @@ use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, Work
 use paigasus_agent_host::config::Config;
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, RunCapabilities, Scheduler};
+use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
@@ -443,6 +444,8 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
                 Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
                 iam,
                 Arc::new(MintIds),
+                // SMA-851 D3: the API refuses a write that breaks the one-organization rule.
+                GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
             ));
             (Some(ingress), Some(admin))
         }

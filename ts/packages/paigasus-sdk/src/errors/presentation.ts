@@ -113,6 +113,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.UNKNOWN_MODEL]: 'from-transport',
   [ErrorReason.UNKNOWN_TOOL]: 'from-transport',
   [ErrorReason.INVALID_AGENT_FIELD]: 'from-transport',
+  // SMA-851. A 409 from the agent host. The transport status table already presents a conflict.
+  [ErrorReason.GATEWAY_ORG_TAKEN]: 'from-transport',
   // SMA-774. The IAM tool catalog and tool policy set calls. The transport status table already
   // presents each of their statuses (invalid input, conflict, not found, unavailable).
   [ErrorReason.TOOL_POLICY_INVALID]: 'from-transport',

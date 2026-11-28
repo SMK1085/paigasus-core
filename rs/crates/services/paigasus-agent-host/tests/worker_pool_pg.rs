@@ -34,7 +34,7 @@ use paigasus_agent_host_core::ids::{EventId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::NewInboxEvent;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::{InboxRepository, InsertOutcome, LeaseRepository};
-use paigasus_agent_host_core::registry::AgentFields;
+use paigasus_agent_host_core::registry::{AgentFields, GatewayModels};
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_observability::names;
@@ -467,6 +467,7 @@ async fn an_agent_created_while_the_pool_runs_is_served_without_a_restart() {
         Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
         Arc::new(StubIam::api_key(principal)),
         Arc::new(MintIds),
+        GatewayModels::default(),
     );
     let caller = Caller {
         principal: PrincipalId::from_uuid(principal),

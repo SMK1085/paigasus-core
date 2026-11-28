@@ -20,7 +20,7 @@ use crate::inbox::{Inbox, NewInboxEvent};
 use crate::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use crate::memory::{CapError, MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
 use crate::outbox::OutboxMessage;
-use crate::registry::{AgentFields, AgentRecord, InboxRecord, Page, PageRequest, RegistryError};
+use crate::registry::{AgentFields, AgentRecord, GatewayModels, InboxRecord, Page, PageRequest, RegistryError};
 use crate::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult};
 pub use crate::screen::EventScreen;
 use crate::timer::{TimerOrigin, TimerView};
@@ -239,14 +239,18 @@ pub trait AgentResolver: Send + Sync {
 /// Provisional: the owner may change the methods, not the responsibility.
 #[async_trait]
 pub trait AgentRegistry: Send + Sync {
-    /// Store a new agent.
-    async fn create(&self, id: &AgentId, fields: &AgentFields) -> Result<AgentRecord, RegistryError>;
+    /// Store a new agent. When `gateway` is set, the write keeps the one-organization rule of
+    /// the model gateway (SMA-851 D3): the check and the write are one transaction, serialized
+    /// against every other such write. A break is [`RegistryError::GatewayOrgTaken`], and
+    /// nothing is written.
+    async fn create(&self, id: &AgentId, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError>;
     /// Read an agent by id. It returns `None` when the agent does not exist.
     async fn get(&self, id: Uuid) -> Result<Option<AgentRecord>, RegistryError>;
     /// List the agents of an organization, in order of id.
     async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<AgentRecord>, RegistryError>;
-    /// Replace the fields of an agent. `version` is the version that the caller read.
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields) -> Result<AgentRecord, RegistryError>;
+    /// Replace the fields of an agent. `version` is the version that the caller read. `gateway`
+    /// has the meaning of [`AgentRegistry::create`].
+    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError>;
     /// Archive an agent.
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError>;
     /// Store a new inbox for an agent.

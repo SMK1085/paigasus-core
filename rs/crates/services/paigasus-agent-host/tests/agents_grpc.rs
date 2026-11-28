@@ -12,6 +12,7 @@ use paigasus_agent_host::adapters::iam::CallerCredential;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
 use paigasus_agent_host_core::ports::AgentRegistry;
+use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
 use paigasus_proto::paigasus::agents::v1::{ArchiveAgentRequest, CreateAgentRequest, CreateInboxRequest, GetAgentRequest, GetInboxRequest, ListAgentsRequest, ListInboxesRequest, UpdateAgentRequest};
@@ -67,8 +68,14 @@ fn seeded(org: Uuid) -> Arc<MemoryRegistry> {
 async fn serve(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, install: bool) -> AgentServiceClient<Channel> {
     let slot = AgentGrpcSlot::default();
     if install {
-        slot.install(Arc::new(AgentAdmin::new(registry, Arc::new(FixedCapabilities), iam.clone(), Arc::new(CountingIds::default()))))
-            .unwrap();
+        slot.install(Arc::new(AgentAdmin::new(
+            registry,
+            Arc::new(FixedCapabilities),
+            iam.clone(),
+            Arc::new(CountingIds::default()),
+            GatewayModels::default(),
+        )))
+        .unwrap();
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

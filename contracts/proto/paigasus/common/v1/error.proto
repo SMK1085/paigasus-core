@@ -421,4 +421,10 @@ enum ErrorReason {
   // "invalid-agent-field" — a field of the agent is empty, too long or malformed. HTTP 400.
   // Metadata key `field`: the name of the field.
   ERROR_REASON_INVALID_AGENT_FIELD = 917;
+  // In the shared range (900-999). Emitted by the agent host (SMA-851).
+  // "gateway-org-taken" — the model of the agent is a gateway model, and an active agent of
+  // another organization is on a gateway model. The gateway key serves one organization, so
+  // the write is refused. HTTP 409. No metadata: the answer does not name the other
+  // organization.
+  ERROR_REASON_GATEWAY_ORG_TAKEN = 918;
 }

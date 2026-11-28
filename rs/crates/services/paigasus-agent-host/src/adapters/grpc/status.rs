@@ -26,7 +26,7 @@ fn code_of(reason: ErrorReason) -> Code {
         ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating => Code::Unavailable,
         ErrorReason::AgentNameTaken | ErrorReason::InboxExists => Code::AlreadyExists,
         ErrorReason::AgentVersionMismatch => Code::Aborted,
-        ErrorReason::AgentArchived => Code::FailedPrecondition,
+        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken => Code::FailedPrecondition,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
         | ErrorReason::InvalidAgentField
@@ -97,6 +97,7 @@ mod tests {
             AdminError::UnknownModel("m".to_owned()),
             AdminError::UnknownTool("t".to_owned()),
             AdminError::InvalidField("name"),
+            AdminError::GatewayOrgTaken,
             AdminError::InvalidPagination,
             AdminError::InvalidPageToken,
             AdminError::InvalidRequestBody,
@@ -135,6 +136,7 @@ mod tests {
             Code::InvalidArgument,
             Code::InvalidArgument,
             Code::InvalidArgument,
+            Code::FailedPrecondition,
             Code::InvalidArgument,
             Code::InvalidArgument,
             Code::InvalidArgument,

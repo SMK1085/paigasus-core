@@ -58,7 +58,7 @@ describe('the reason codec round-trips the whole registry', () => {
     // `the_registry_contains_exactly_the_expected_reasons` in
     // rs/crates/libs/paigasus-proto/src/error.rs; the two must agree,
     // because both derive from the same proto.
-    expect(values).toHaveLength(100);
+    expect(values).toHaveLength(101);
 
     for (const value of values) {
       const reason = value.number;
