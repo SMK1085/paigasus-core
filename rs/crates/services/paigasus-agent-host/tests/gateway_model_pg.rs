@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use paigasus_agent_host::adapters::agents::ConfigAgentResolver;
+use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::helikon::gateway_model::{GatewayProbe, ProbeOutcome, register};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
@@ -23,10 +23,9 @@ use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{LeaseEnd, RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::{GatewayConfig, ModelConfig, ModelProvider};
-use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::fault::NoFaults;
-use paigasus_agent_host_core::ids::{AgentId, InboxId};
+use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::LeaseRepository;
 use paigasus_agent_host_core::retry::RetryPolicy;
@@ -35,7 +34,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::json;
 use support::commit::committer;
 use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TEXT_STREAM, counting_listener, error_body, text_sse, tool_use_sse, with_stop_reason};
-use support::inbox::{insert_inbox, migrated_postgres};
+use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
@@ -98,6 +97,7 @@ async fn rig_with(replies: Vec<Reply>, read_timeout_ms: u64) -> Option<Rig> {
         principal: Uuid::new_v4(),
         event: Uuid::new_v4(),
     };
+    insert_agent(&db, f.org, f.agent, "claude", "Use the memory tool.", &["memory"]).await;
     insert_inbox(&db, f.org, f.inbox, f.agent, f.principal).await;
     insert_pending_event(&db, f.inbox, f.event, 5).await;
     let fake = FakeGateway::start(replies).await;
@@ -113,19 +113,12 @@ async fn rig_with(replies: Vec<Reply>, read_timeout_ms: u64) -> Option<Rig> {
 }
 
 fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
-    let agent = AgentDefinition {
-        id: AgentId::new(rig.f.org, rig.f.agent),
-        name: "worker".to_owned(),
-        model_id: "claude".to_owned(),
-        instructions: "Use the memory tool.".to_owned(),
-        tool_names: vec!["memory".to_owned()],
-    };
     let db = &rig.db;
     let ports = WorkerPorts {
         leases: store.clone(),
         claims: store,
         committer: committer(db),
-        resolver: Arc::new(ConfigAgentResolver::new(db.clone(), vec![agent])),
+        resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::new(rig.models.clone()))),
         memory: Arc::new(PgMemoryStore::new(db.clone())),
@@ -159,7 +152,7 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
 
 /// Take the lease of the inbox and serve it once.
 async fn serve_once(rig: &Rig) -> LeaseEnd {
-    let store = Arc::new(PgLeaseStore::new(rig.db.clone(), Duration::from_millis(500)));
+    let store = Arc::new(PgLeaseStore::new(rig.db.clone(), Duration::from_millis(500)).serving_models(vec!["claude".to_owned()]));
     let handle = store
         .acquire(&InboxId::new(rig.f.org, rig.f.inbox), "w1", Duration::from_secs(30))
         .await
