@@ -45,6 +45,8 @@
 # read_timeout_ms = 60000       # 1000 to 600000. 3 x (connect_timeout_ms + read_timeout_ms) + 2 x 5000 must be less than run.timeout_secs x 1000
 #
 # One table per model. The provider "anthropic" is the only value. The name "scripted" is reserved.
+# Every agent host that shares one agent database must use the same [[models]] list and the same [gateway].
+# A host with a different list can miss an agent of another organization, because the checks count only the models in the host's own list.
 # [[models]]
 # name = "claude"
 # provider = "anthropic"

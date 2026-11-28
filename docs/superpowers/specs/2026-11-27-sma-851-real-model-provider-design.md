@@ -432,7 +432,8 @@ Not folded in:
 ## 14. Deviations during implementation (2026-11-28)
 
 - **D3 location.** D3 moved to the agent registry with SMA-852. The boot checks it, and every
-  API write (create and update) checks it. The reason of an API refusal is `gateway-org-taken` (409).
+  API write (create and update) checks it. An API refusal answers 409 with the code `gateway-org-taken` over HTTP, and `FAILED_PRECONDITION` over gRPC. The API writes nothing.
+- **Shared models list.** Every agent host that shares one agent database must use the same `[[models]]` list and the same `[gateway]`. The write check and the boot check count only the agents on the models in the host's own list, so a host with a different list can miss an agent of another organization.
 - **Redirect (§7.3).** The client uses `redirect::Policy::custom`. It refuses every redirect with an
   error. It does not use `Policy::none()`. So a redirect is a `Transport` error and a host fault.
   Reqwest 0.13.5 keeps `x-api-key` on a redirect to another host. So the refusal also protects the key.

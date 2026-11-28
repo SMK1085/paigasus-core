@@ -152,11 +152,13 @@ When two active agents on a gateway model have different organizations, the boot
 The boot also stops when it cannot read the agents.
 The agent API also checks this rule on each create and each update (SMA-851).
 When the new model of the agent is a gateway model, and an active agent of another organization is on a gateway model, the API refuses the write.
-The answer is 409 with the code `gateway-org-taken`, and the API writes nothing.
+The HTTP API answers 409 with the code `gateway-org-taken`. The gRPC API answers `FAILED_PRECONDITION`. In both cases the API writes nothing.
 The answer does not name the other organization.
 An agent on a model that is not in `[[models]]` is not checked. When `[[models]]` is empty, the API does not check the rule.
 A transaction-scoped advisory lock serializes these writes, so two concurrent writes in two organizations cannot both pass.
 The boot check stays. It finds rows that were written outside the API.
+Every agent host that shares one agent database must use the same `[[models]]` list and the same `[gateway]`.
+The write check and the boot check count only the agents on the models in the host's own list, so a host with a different list can miss an agent of another organization.
 
 **The link.** The HTTP client of the gateway follows these rules.
 
