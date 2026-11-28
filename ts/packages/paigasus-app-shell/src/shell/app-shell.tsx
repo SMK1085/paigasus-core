@@ -138,7 +138,7 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
         </header>
         {/* The Primary nav is a left sidebar beside main, not part of the banner. It sizes and borders
           itself, so a shell whose nav has no visible entry (PrimaryNav returns null) has no empty column. */}
-        <div className="relative flex min-h-0 flex-1 print:overflow-visible">
+        <div className="relative flex min-h-0 flex-1 print:h-auto print:overflow-visible">
           {/* Not a landmark of its own: PrimaryNav inside is the "Primary" navigation landmark. */}
           <div
             ref={sidebarRef}
@@ -152,7 +152,7 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
           >
             <PrimaryNav entries={nav} />
           </div>
-          <main id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto overscroll-y-contain outline-none print:overflow-visible">
+          <main id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto overscroll-y-contain outline-none print:h-auto print:overflow-visible">
             {children}
           </main>
         </div>

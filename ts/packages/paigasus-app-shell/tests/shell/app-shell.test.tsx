@@ -88,10 +88,10 @@ describe('AppShell layout (SMA-862)', () => {
     const wrapper = screen.getByRole('banner').parentElement;
     expect(wrapper).toHaveClass('h-dvh', 'flex', 'flex-col', 'overflow-hidden', 'print:h-auto', 'print:overflow-visible');
     expect(wrapper).not.toHaveClass('min-h-dvh');
-    expect(screen.getByRole('main').parentElement).toHaveClass('relative', 'flex', 'flex-1', 'min-h-0', 'print:overflow-visible');
+    expect(screen.getByRole('main').parentElement).toHaveClass('relative', 'flex', 'flex-1', 'min-h-0', 'print:h-auto', 'print:overflow-visible');
     expect(screen.getByRole('navigation', { name: 'Primary' }).parentElement).toHaveClass('overflow-y-auto', 'overflow-x-hidden', 'overscroll-y-contain');
     const main = screen.getByRole('main');
-    expect(main).toHaveClass('min-w-0', 'flex-1', 'overflow-y-auto', 'overscroll-y-contain', 'print:overflow-visible');
+    expect(main).toHaveClass('min-w-0', 'flex-1', 'overflow-y-auto', 'overscroll-y-contain', 'print:h-auto', 'print:overflow-visible');
     expect(main).toHaveAttribute('tabindex', '-1');
   });
 });
