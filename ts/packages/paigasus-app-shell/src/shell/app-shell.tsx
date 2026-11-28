@@ -9,6 +9,7 @@ import { navRows } from '../nav/rows';
 import { useZone } from '../zone/context';
 import { BrandLink, type Brand } from './brand-link';
 import { ConsoleSwitcher } from './console-switcher';
+import { useMainScroll } from './main-scroll';
 import { sidebarClasses, useSidebar } from './sidebar';
 import { MAIN_ID, SkipLink } from './skip-link';
 import { Switcher, type SwitcherProps } from './switcher';
@@ -77,6 +78,8 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
   const sidebarId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  useMainScroll(mainRef);
   // The toggle exists only when the sidebar would show something (PrimaryNav's own rules).
   const hasNav = navRows('PrimaryNav', nav, zones, session, zone).length > 0;
 
@@ -152,7 +155,7 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
           >
             <PrimaryNav entries={nav} />
           </div>
-          <main id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto overscroll-y-contain outline-none print:h-auto print:overflow-visible">
+          <main ref={mainRef} id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto overscroll-y-contain outline-none print:h-auto print:overflow-visible">
             {children}
           </main>
         </div>

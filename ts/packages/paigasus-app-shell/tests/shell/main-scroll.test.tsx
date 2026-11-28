@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+import { render, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NavEntry } from '../../src/nav/primary-nav';
+import { AppShell } from '../../src/shell/app-shell';
+import { setPathname } from '../support/next-navigation-double';
+import { inShell } from '../support/providers';
+
+vi.mock('next/link', () => import('../support/next-link-double'));
+vi.mock('next/navigation', () => import('../support/next-navigation-double'));
+
+const BRAND = { label: 'IAM', href: '/iam' };
+const NAV: readonly NavEntry[] = [{ zone: 'iam', href: '/iam/users', label: 'Users', state: { state: 'available' } }];
+
+function Shell(): ReactElement {
+  return (
+    <AppShell brand={BRAND} nav={NAV}>
+      <p id="x">page content</p>
+    </AppShell>
+  );
+}
+
+function pathOf(url: string): string {
+  return url.split(/[?#]/)[0] ?? url;
+}
+
+function setup(path = '/a'): { main: HTMLElement; go: (next: string, opts?: { traversal?: boolean }) => void } {
+  history.pushState(null, '', path);
+  setPathname(pathOf(path));
+  const view = render(inShell(<Shell />));
+  const main = screen.getByRole('main');
+  return {
+    main,
+    go(next, opts) {
+      history.pushState(null, '', next);
+      if (opts?.traversal === true) window.dispatchEvent(new PopStateEvent('popstate'));
+      setPathname(pathOf(next));
+      view.rerender(inShell(<Shell />));
+    },
+  };
+}
+
+// jsdom fires no scroll event when scrollTop is set, so the test fires it.
+function scrollTo(main: HTMLElement, top: number, left = 0): void {
+  main.scrollTop = top;
+  main.scrollLeft = left;
+  main.dispatchEvent(new Event('scroll'));
+}
+
+beforeEach(() => {
+  (document.activeElement as HTMLElement | null)?.blur();
+});
+
+afterEach(() => {
+  history.pushState(null, '', '/');
+  vi.restoreAllMocks();
+});
+
+describe('useMainScroll (SMA-862)', () => {
+  it('resets main on a pathname change', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500, 40);
+    go('/b');
+    expect(main.scrollTop).toBe(0);
+    expect(main.scrollLeft).toBe(0);
+  });
+
+  it('does not reset on the first render or on a re-render with the same pathname', () => {
+    history.pushState(null, '', '/a');
+    setPathname('/a');
+    const view = render(inShell(<Shell />));
+    const main = screen.getByRole('main');
+    main.scrollTop = 500;
+    view.rerender(inShell(<Shell />));
+    expect(main.scrollTop).toBe(500);
+  });
+
+  it('keeps the offset when the hash names an element', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    go('/b#x');
+    expect(main.scrollTop).toBe(500);
+  });
+
+  it('resets when the hash names no element', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    go('/b#nothing');
+    expect(main.scrollTop).toBe(0);
+  });
+
+  it('restores the stored offset on back', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    go('/b');
+    expect(main.scrollTop).toBe(0);
+    go('/a', { traversal: true });
+    expect(main.scrollTop).toBe(500);
+  });
+
+  it('resets on a normal navigation back to a stored URL', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    go('/b');
+    go('/a');
+    expect(main.scrollTop).toBe(0);
+  });
+
+  it('a stale traversal mark does not leak', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    history.pushState(null, '', '/a#h');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    go('/b');
+    expect(main.scrollTop).toBe(0);
+  });
+
+  it('restore wins over a clamp event', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    go('/b');
+    scrollTo(main, 120);
+    go('/a', { traversal: true });
+    expect(main.scrollTop).toBe(500);
+  });
+
+  it('moves focus to main when focus is on body', () => {
+    const { main, go } = setup('/a');
+    document.body.focus();
+    go('/b');
+    expect(main).toHaveFocus();
+  });
+
+  it('does not move focus from a sidebar link', () => {
+    const { main, go } = setup('/a');
+    const link = screen.getByRole('link', { name: 'Users' });
+    link.focus();
+    go('/b');
+    expect(link).toHaveFocus();
+    expect(main).not.toHaveFocus();
+  });
+});
