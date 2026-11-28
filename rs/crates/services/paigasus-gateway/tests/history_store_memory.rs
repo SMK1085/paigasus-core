@@ -315,11 +315,6 @@ async fn a_tool_past_256_in_the_index_marks_every_tool() {
 }
 
 #[tokio::test]
-async fn a_missing_body_is_skipped_and_counted() {
-    contract::a_missing_body_is_skipped_and_counted(&harness()).await;
-}
-
-#[tokio::test]
 async fn run_all_passes_on_one_shared_store() {
     contract::run_all(&harness()).await;
 }

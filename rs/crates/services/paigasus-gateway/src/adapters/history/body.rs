@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::domain::limits::UnavailableKind;
-use crate::domain::tool_history::{EventKind, HistoryStoreError};
+use crate::domain::tool_history::{EventKind, HistoryStoreError, WindowEvent};
 
 /// The version of the event body encoding. A reader ignores unknown fields (rolling upgrade).
 pub const BODY_VERSION: u64 = 1;
@@ -99,6 +99,19 @@ struct Body {
     kid: Option<String>,
     #[serde(default)]
     b: Option<u64>,
+}
+
+impl From<DecodedBody> for WindowEvent {
+    fn from(b: DecodedBody) -> Self {
+        WindowEvent {
+            id: b.id,
+            ts_ms: b.ts_ms,
+            kind: b.kind,
+            tool: b.tool,
+            fields: b.fields,
+            key: b.key,
+        }
+    }
 }
 
 pub fn decode_error(detail: impl Into<String>) -> HistoryStoreError {

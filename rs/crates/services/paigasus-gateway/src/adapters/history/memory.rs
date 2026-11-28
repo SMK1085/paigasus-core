@@ -33,7 +33,7 @@ use uuid::Uuid;
 use super::body::decode_body;
 use crate::domain::tool_history::{
     AppendReply, AppendRequest, CallLink, EventKind, EventVerdict, Histories, HistoryStoreError, KEY_TTL_SECS, LookupReply, LookupRequest, MAX_EVENTS_PER_TOOL, MAX_INDEXED_TOOLS, MAX_READ_EVENTS,
-    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WriteRequest, link_digest,
+    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WindowEvent, WriteRequest, link_digest,
 };
 
 const TTL_MS: u64 = KEY_TTL_SECS * 1000;
@@ -66,8 +66,8 @@ struct HistoryKey {
     scope_id: String,
 }
 
-/// Events ascending by (ts, id).
-type EventList = Vec<(u64, Uuid)>;
+/// Events ascending by (ts, id). A list entry carries the body, as a Redis member does.
+type EventList = Vec<WindowEvent>;
 
 struct Body {
     kind: EventKind,
@@ -218,18 +218,24 @@ impl State {
                 {
                     // A dropped member older than the retention still counts as trimmed by it, as
                     // the Redis list would have trimmed it.
-                    by_retention.extend(dead.value.iter().filter(|(ts, _)| *ts < cutoff).map(|(_, id)| *id));
+                    by_retention.extend(dead.value.iter().filter(|m| m.ts_ms < cutoff).map(|m| m.id));
                 }
                 let list = self.lists.entry(lkey).or_insert_with(|| Exp::new(Vec::new(), now_ms));
                 list.exp_ms = list.exp_ms.max(now_ms.saturating_add(TTL_MS));
                 // A replay moves the list entry of its id, as `ZADD` moves the score of a member
                 // (plan decision D-E). The id in the list decides, not the body: an evicted body
                 // leaves its member in the list.
-                list.value.retain(|(_, id)| *id != e.id);
-                let entry = (now_ms, e.id);
-                if let Err(at) = list.value.binary_search(&entry) {
-                    list.value.insert(at, entry);
-                }
+                list.value.retain(|m| m.id != e.id);
+                let entry = WindowEvent {
+                    id: e.id,
+                    ts_ms: now_ms,
+                    kind: e.kind,
+                    tool: e.tool.clone(),
+                    fields: e.fields.clone(),
+                    key: e.key,
+                };
+                let at = list.value.partition_point(|m| (m.ts_ms, m.id) < (entry.ts_ms, entry.id));
+                list.value.insert(at, entry);
             }
             if index_full {
                 let exp_ms = self.index.get(&key).map_or(0, |i| i.exp_ms);
@@ -237,20 +243,20 @@ impl State {
             }
             for tool in &tools {
                 let Some(list) = self.lists.get_mut(&(key.clone(), (*tool).to_string())) else { continue };
-                list.value.retain(|(ts, id)| {
-                    let keep = *ts >= cutoff;
+                list.value.retain(|m| {
+                    let keep = m.ts_ms >= cutoff;
                     if !keep {
-                        by_retention.insert(*id);
+                        by_retention.insert(m.id);
                     }
                     keep
                 });
                 let mut cut_in_window = false;
                 let mut largest_cut: Option<u64> = None;
                 let over = list.value.len().saturating_sub(MAX_EVENTS_PER_TOOL);
-                for (ts, id) in list.value.drain(..over) {
-                    by_cap.insert(id);
-                    largest_cut = largest_cut.max(Some(ts));
-                    cut_in_window |= window_from_ms.is_some_and(|w| ts >= w);
+                for m in list.value.drain(..over) {
+                    by_cap.insert(m.id);
+                    largest_cut = largest_cut.max(Some(m.ts_ms));
+                    cut_in_window |= window_from_ms.is_some_and(|w| m.ts_ms >= w);
                 }
                 if let Some(cut) = largest_cut {
                     let exp_ms = list.exp_ms;
@@ -308,10 +314,10 @@ impl State {
 
     /// The window read of a reserve (spec P4), at the clock and after its writes. A set past a read
     /// limit, and every later set, is truncated with no event and no mark.
-    fn read_window(&self, h: &Histories, read: &ReadRequest) -> (Vec<SetWindow>, u64) {
+    fn read_window(&self, h: &Histories, read: &ReadRequest) -> Vec<SetWindow> {
         let clock = self.clock_ms;
         let mut window = Vec::with_capacity(read.sets.len());
-        let (mut read_events, mut missing, mut stopped) = (0usize, 0u64, false);
+        let (mut read_events, mut stopped) = (0usize, false);
         for (n, (scope, set)) in read.sets.iter().enumerate() {
             let key = hkey(h.org, *scope, h.scope_id(*scope));
             let (tools, index_mark): (Vec<String>, Option<u64>) = match set {
@@ -332,7 +338,7 @@ impl State {
                 .collect();
             stopped = stopped || n >= MAX_READ_SETS;
             if !stopped {
-                let count: usize = lists.iter().map(|l| l.iter().filter(|(ts, _)| *ts >= read.from_ms).count()).sum();
+                let count: usize = lists.iter().map(|l| l.iter().filter(|m| m.ts_ms >= read.from_ms).count()).sum();
                 stopped = read_events + count > MAX_READ_EVENTS;
                 read_events += count;
             }
@@ -345,25 +351,12 @@ impl State {
             };
             if !stopped {
                 entry.mark_ms = tools.iter().filter_map(|t| self.mark(&(key.clone(), Some(t.clone())))).chain(index_mark).max();
-                for (ts, id) in lists.iter().flat_map(|l| l.iter()).filter(|(ts, _)| *ts >= read.from_ms) {
-                    match self.bodies.get(&(h.org, *id)).filter(|b| b.alive(clock)) {
-                        Some(body) => entry.events.push(StoredEvent {
-                            id: *id,
-                            ts_ms: *ts,
-                            kind: body.value.kind,
-                            tool: body.value.tool.clone(),
-                            verdict: body.value.verdict,
-                            fields: body.value.fields.clone(),
-                            key: body.value.key,
-                        }),
-                        None => missing += 1,
-                    }
-                }
+                entry.events.extend(lists.iter().flat_map(|l| l.iter()).filter(|m| m.ts_ms >= read.from_ms).cloned());
                 entry.events.sort_by_key(|e| (e.ts_ms, e.id));
             }
             window.push(entry);
         }
-        (window, missing)
+        window
     }
 }
 
@@ -391,16 +384,22 @@ impl MemorySessionStore {
         };
         list.value
             .iter()
-            .filter_map(|(ts, id)| {
-                let body = st.bodies.get(&(org, *id)).filter(|b| b.exp_ms >= st.clock_ms)?;
+            .filter_map(|m| {
+                let body = st.bodies.get(&(org, m.id)).filter(|b| b.exp_ms >= st.clock_ms)?;
+                // I1 (harness only): the member and the body of one event agree.
+                assert!(
+                    m.kind == body.value.kind && m.tool == body.value.tool && m.fields == body.value.fields && m.key == body.value.key,
+                    "the member of event {} differs from its body",
+                    m.id
+                );
                 Some(StoredEvent {
-                    id: *id,
-                    ts_ms: *ts,
-                    kind: body.value.kind,
-                    tool: body.value.tool.clone(),
+                    id: m.id,
+                    ts_ms: m.ts_ms,
+                    kind: m.kind,
+                    tool: m.tool.clone(),
                     verdict: body.value.verdict,
-                    fields: body.value.fields.clone(),
-                    key: body.value.key,
+                    fields: m.fields.clone(),
+                    key: m.key,
                 })
             })
             .collect()
@@ -431,9 +430,21 @@ impl MemorySessionStore {
             )
         });
         entry.value.kind = decoded.kind;
-        entry.value.tool = decoded.tool;
-        entry.value.fields = decoded.fields;
+        entry.value.tool = decoded.tool.clone();
+        entry.value.fields = decoded.fields.clone();
         entry.value.key = decoded.key;
+        // The member carries the body: the list entries of this id follow it, in every list of the org.
+        for ((hk, _), list) in &mut st.lists {
+            if hk.org != org {
+                continue;
+            }
+            for m in list.value.iter_mut().filter(|m| m.id == id) {
+                m.kind = decoded.kind;
+                m.tool = decoded.tool.clone();
+                m.fields = decoded.fields.clone();
+                m.key = decoded.key;
+            }
+        }
         Ok(())
     }
 
@@ -558,7 +569,7 @@ impl SessionStore for MemorySessionStore {
         }
         st.touch_session(h.org, h.session, req.turn, req.now_ms);
         if let Some(read) = &req.read {
-            (reply.window, reply.missing_bodies) = st.read_window(h, read);
+            reply.window = st.read_window(h, read);
         }
         Ok(reply)
     }
@@ -738,18 +749,21 @@ mod tests {
         assert!(ttls.iter().flatten().all(|t| *t >= TTL_MS), "{ttls:?}");
     }
 
+    /// The member carries the body: a window read returns an event whose `e:` body is gone (spec 6.1).
     #[tokio::test]
-    async fn a_replay_with_a_missing_body_counts_once() {
+    async fn a_window_member_is_read_without_its_body() {
         let store = MemorySessionStore::new();
         store.reserve(&reserve_at(1_000, 10)).await.unwrap();
         assert!(store.drop_body(Uuid::from_u128(1), Uuid::from_u128(10)));
-        store.reserve(&reserve_at(2_000, 10)).await.unwrap();
-        let ids: Vec<Uuid> = store.events(Uuid::from_u128(1), Scope::Session, &Uuid::from_u128(2).to_string(), "send").iter().map(|e| e.id).collect();
-        // `ZADD` moves the member: one list entry, at the time of the replay.
-        assert_eq!(ids, vec![Uuid::from_u128(10)]);
-        let st = store.lock();
-        let entries: Vec<_> = st.lists.values().flat_map(|l| l.value.iter().copied()).collect();
-        assert!(entries.iter().all(|(ts, _)| *ts == 2_000), "{entries:?}");
+        let mut req = reserve_at(2_000, 11);
+        req.read = Some(ReadRequest {
+            from_ms: 0,
+            sets: vec![(Scope::Session, SetTool::Tool("send".into()))],
+        });
+        let reply = store.reserve(&req).await.unwrap();
+        let ids: Vec<Uuid> = reply.window[0].events.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![Uuid::from_u128(10), Uuid::from_u128(11)]);
+        assert_eq!(reply.missing_bodies, 0);
     }
 
     #[tokio::test]

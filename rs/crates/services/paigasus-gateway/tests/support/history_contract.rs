@@ -1031,7 +1031,7 @@ pub async fn the_window_returns_the_events_of_each_requested_set_in_order(h: &im
     assert_eq!(ids_of(&reply.window[0]), sorted_ids(b.iter().map(|c| (NOW - 20, c.id)).collect()));
     assert_eq!(ids_of(&reply.window[1]), vec![new_a.id], "the event before the window start is not read");
     let a = &reply.window[1].events[0];
-    assert_eq!((a.ts_ms, a.kind, a.tool.as_str(), a.verdict), (NOW - 10, EventKind::Call, "a", EventVerdict::Pending));
+    assert_eq!((a.ts_ms, a.kind, a.tool.as_str()), (NOW - 10, EventKind::Call, "a"));
     assert!(reply.window[2].events.is_empty());
     for w in &reply.window {
         assert_eq!((w.mark_ms, w.truncated), (None, false), "{:?}", w.tool);
@@ -1050,7 +1050,7 @@ pub async fn the_window_includes_future_events_and_the_pending_events_of_this_ho
         .unwrap();
     let w = &reply.window[0];
     assert_eq!(ids_of(w), vec![hold.id, future.id]);
-    assert_eq!((w.events[0].ts_ms, w.events[0].verdict), (NOW, EventVerdict::Pending));
+    assert_eq!(w.events[0].ts_ms, NOW);
     assert_eq!(w.events[1].ts_ms, NOW + 50);
 }
 
@@ -1146,17 +1146,6 @@ pub async fn a_tool_past_256_in_the_index_marks_every_tool(h: &impl Harness) {
     assert_eq!(reply.window[1].mark_ms, None);
 }
 
-pub async fn a_missing_body_is_skipped_and_counted(h: &impl Harness) {
-    let (ctx, store) = (Ctx::new(false), h.store().await);
-    let (gone, stays) = (call("a"), call("a"));
-    store.reserve(&ctx.reserve(vec![gone.clone(), stays.clone()], NOW - 10, None)).await.unwrap();
-    h.drop_body(ctx.org, gone.id).await;
-    let reply = store.reserve(&ctx.reserve_reading(vec![call("b")], NOW, NOW - 100, vec![(Scope::Session, tool("a"))])).await.unwrap();
-    assert_eq!(ids_of(&reply.window[0]), vec![stays.id]);
-    assert!(!reply.window[0].truncated, "a missing body is not a truncation");
-    assert_eq!(reply.missing_bodies, 1);
-}
-
 /// Every case, in table order. The Redis binary calls this once per image.
 pub async fn run_all(h: &impl Harness) {
     a_reserve_appends_one_pending_event_per_history(h).await;
@@ -1213,5 +1202,4 @@ pub async fn run_all(h: &impl Harness) {
     a_read_over_64_sets_returns_the_rest_as_truncated(h).await;
     a_read_over_20_000_events_returns_the_rest_as_truncated(h).await;
     a_tool_past_256_in_the_index_marks_every_tool(h).await;
-    a_missing_body_is_skipped_and_counted(h).await;
 }

@@ -69,7 +69,7 @@ use super::body::{decode_body, decode_error, encode_body, id_offset};
 use crate::domain::limits::UnavailableKind;
 use crate::domain::tool_history::{
     AppendReply, AppendRequest, CallLink, EventKind, EventVerdict, Histories, HistoryStoreError, KEY_TTL_SECS, LookupReply, LookupRequest, MAX_EVENTS_PER_TOOL, MAX_INDEXED_TOOLS, MAX_READ_EVENTS,
-    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WriteRequest, check_window, link_digest,
+    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WindowEvent, WriteRequest, check_window, link_digest,
 };
 
 /// Every key starts with this. `v1` lets a later format use new keys with no migration.
@@ -829,7 +829,7 @@ fn window_reply(req: &ReadRequest, raw: &[Vec<String>]) -> Result<Vec<SetWindow>
         }
         let mut stored = Vec::with_capacity(events.len() / 2);
         for e in events.chunks(2) {
-            let event = decode_event(&[("b".into(), e[0].clone()), ("v".into(), e[1].clone())])?;
+            let event = WindowEvent::from(decode_body(&e[0])?);
             if event.ts_ms < req.from_ms {
                 return Err(decode_error("a window body has a time before the window"));
             }
@@ -1128,15 +1128,8 @@ mod tests {
     fn a_window_event_takes_its_id_and_time_from_its_body() {
         let entry = send_entry(&[(call_body(2, 20), "allow"), (call_body(1, 20), "pending"), (call_body(3, 10), "deny")]);
         let window = window_reply(&send_read(10), &[entry]).expect("decodes");
-        let got: Vec<(Uuid, u64, EventVerdict)> = window[0].events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect();
-        assert_eq!(
-            got,
-            vec![
-                (Uuid::from_u128(3), 10, EventVerdict::Deny),
-                (Uuid::from_u128(1), 20, EventVerdict::Pending),
-                (Uuid::from_u128(2), 20, EventVerdict::Allow),
-            ]
-        );
+        let got: Vec<(Uuid, u64)> = window[0].events.iter().map(|e| (e.id, e.ts_ms)).collect();
+        assert_eq!(got, vec![(Uuid::from_u128(3), 10), (Uuid::from_u128(1), 20), (Uuid::from_u128(2), 20)]);
     }
 
     /// The script reads members with a score of at least `from_ms`. A body whose `ts` is before it

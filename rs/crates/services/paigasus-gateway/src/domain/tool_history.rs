@@ -209,14 +209,25 @@ pub struct ReadRequest {
     pub sets: Vec<(Scope, SetTool)>,
 }
 
+/// An event of the window reply: the body of a sorted-set member, with no verdict (spec 6.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowEvent {
+    pub id: Uuid,
+    pub ts_ms: u64,
+    pub kind: EventKind,
+    pub tool: String,
+    pub fields: Fields,
+    pub key: Option<KeyId>,
+}
+
 /// One entry of the window reply, for one requested set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetWindow {
     pub scope: Scope,
     pub tool: SetTool,
     /// Sorted by (`ts_ms`, id), from `from_ms` on. Future events and the pending events of this
-    /// reserve are included. A member whose body is gone is left out (`missing_bodies`).
-    pub events: Vec<StoredEvent>,
+    /// reserve are included. The member carries the body, so the read needs no `e:` key.
+    pub events: Vec<WindowEvent>,
     /// The truncation mark of the set: the largest score that a cap trim removed. For `Every`, the
     /// largest of the index mark and the marks of the sets that it read.
     pub mark_ms: Option<u64>,

@@ -36,7 +36,7 @@ use crate::domain::decision_log::Entropy;
 use crate::domain::limits::{Clock, UnavailableKind};
 use crate::domain::tool_history::{
     AppendCall, AppendReply, AppendRequest, CallEvent, EventKind, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, ResultEvent, Scope,
-    SessionStore, SetWindow, SettleItem, SettleRequest, StoredEvent, WriteRequest, check_window, history_tool, link_session,
+    SessionStore, SetWindow, SettleItem, SettleRequest, WindowEvent, WriteRequest, check_window, history_tool, link_session,
 };
 
 const OPS: [&str; 5] = ["lookup", "write", "reserve", "settle", "append"];
@@ -110,7 +110,7 @@ fn read_request(plan: &ReadPlan, now_ms: u64, keyed: bool) -> ReadRequest {
     }
 }
 
-fn kernel_event(e: &StoredEvent) -> Event {
+fn kernel_event(e: &WindowEvent) -> Event {
     let kind = match e.kind {
         EventKind::Call => KernelEventKind::Request,
         EventKind::Result => KernelEventKind::Response,
@@ -1568,7 +1568,21 @@ mod tests {
         assert_eq!(reply.trimmed_cap, 1);
         let policy = policy_of(&[count_of(KernelScope::Session, "a")]);
         let out = h.reserve(&ctx(), &session, &calls(&[("c-1", "b")]), &[u(1)], Some(&policy)).await;
-        let kept: Vec<Event> = store.inner.events(ORG_A, Scope::Session, &session.session_id.to_string(), "a").iter().map(kernel_event).collect();
+        let kept: Vec<Event> = store
+            .inner
+            .events(ORG_A, Scope::Session, &session.session_id.to_string(), "a")
+            .iter()
+            .map(|e| {
+                kernel_event(&WindowEvent {
+                    id: e.id,
+                    ts_ms: e.ts_ms,
+                    kind: e.kind,
+                    tool: e.tool.clone(),
+                    fields: e.fields.clone(),
+                    key: e.key,
+                })
+            })
+            .collect();
         assert_eq!(kept.len(), MAX_EVENTS_PER_TOOL);
         let window = Window::new(vec![WindowSet::new(KernelScope::Session, SetTool::Tool("a".into()), kept, Some(flooded_at), false)]);
         assert_eq!(out.window, WindowRead::Read(window.clone()), "the set of `a` carries the mark of the trim");

@@ -212,7 +212,6 @@ contract_cases!(
     a_read_over_64_sets_returns_the_rest_as_truncated,
     a_read_over_20_000_events_returns_the_rest_as_truncated,
     a_tool_past_256_in_the_index_marks_every_tool,
-    a_missing_body_is_skipped_and_counted,
 );
 
 /// The window reply carries no score, so the adapter takes the time from the body. A body whose
