@@ -9,7 +9,8 @@
 //! 3. [`authorize_org`] with the action of the call: the key scope, then the self-query.
 //! 4. The page size and the page token.
 //! 5. The field rules, then the model, then the tools.
-//! 6. The registry call.
+//! 6. The registry call. A create or an update on a gateway model gives the registry the
+//!    one-organization rule (SMA-851 D3): the registry checks it in the transaction of the write.
 //!
 //! So a caller without the right gets `Forbidden` also for a request with bad field values, and an
 //! unknown id, an id of another org, a key of another org and a missing right give the same answer.
@@ -25,7 +26,7 @@ use std::sync::Arc;
 
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
-use paigasus_agent_host_core::registry::{AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest};
+use paigasus_agent_host_core::registry::{AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest};
 use uuid::Uuid;
 
 pub use self::error::AdminError;
@@ -47,12 +48,21 @@ pub struct AgentAdmin {
     capabilities: Arc<dyn RunCapabilities>,
     iam: Arc<dyn Iam>,
     ids: Arc<dyn IdSource>,
+    gateway: GatewayModels,
 }
 
 impl AgentAdmin {
+    /// `gateway` holds the names of `[[models]]` (SMA-851 D3). It is empty when the host has no
+    /// gateway, and then no write checks the one-organization rule.
     #[must_use]
-    pub fn new(registry: Arc<dyn AgentRegistry>, capabilities: Arc<dyn RunCapabilities>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>) -> Self {
-        Self { registry, capabilities, iam, ids }
+    pub fn new(registry: Arc<dyn AgentRegistry>, capabilities: Arc<dyn RunCapabilities>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, gateway: GatewayModels) -> Self {
+        Self {
+            registry,
+            capabilities,
+            iam,
+            ids,
+            gateway,
+        }
     }
 
     /// The IAM link. The transports authenticate the caller through it.
@@ -66,7 +76,7 @@ impl AgentAdmin {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
         self.check_fields(&fields)?;
         let id = AgentId::new(org, self.ids.new_uuid());
-        let record = self.registry.create(&id, &fields).await?;
+        let record = self.registry.create(&id, &fields, self.gateway.rule_for(&fields.model_id)).await?;
         log_agent_write("CreateAgent", caller, &record);
         Ok(record)
     }
@@ -91,7 +101,7 @@ impl AgentAdmin {
     pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, fields: AgentFields) -> Result<AgentRecord, AdminError> {
         let row = self.authorized_agent(caller, agent, MANAGE_AGENTS_ACTION).await?;
         self.check_fields(&fields)?;
-        let record = self.registry.update(&row.definition.id, version, &fields).await?;
+        let record = self.registry.update(&row.definition.id, version, &fields, self.gateway.rule_for(&fields.model_id)).await?;
         log_agent_write("UpdateAgent", caller, &record);
         Ok(record)
     }
