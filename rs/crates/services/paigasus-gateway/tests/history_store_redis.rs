@@ -11,7 +11,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway::adapters::history::redis::{EvictionCheck, KEY_PREFIX, RedisSessionStore, decode_event, event_key, history_key};
+use paigasus_gateway::adapters::history::redis::{EvictionCheck, HISTORY_PREFIX, LINK_PREFIX, RedisSessionStore, decode_event, event_key, history_key};
 use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::{SystemClock, UnavailableKind};
@@ -32,14 +32,31 @@ struct RedisHarness {
     url: String,
 }
 
-/// Reads one history with its bodies in one call: member, score, field count, then the fields of
-/// `HGETALL e:<member>`. One exec, not one per event: a case can hold 10,000 events.
-const EVENTS_LUA: &str = "local m = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES') local out = {} \
-for i = 1, #m, 2 do local f = redis.call('HGETALL', ARGV[1] .. m[i]) \
-out[#out + 1] = m[i] out[#out + 1] = m[i + 1] out[#out + 1] = tostring(#f) \
-for _, v in ipairs(f) do out[#out + 1] = v end end return out";
+/// Reads the `e:` hash of every id in one call (a case can hold 10,000 events): per id the body `b`
+/// and the verdict `v`, or `GONE` for a field that is absent. ARGV[1] is the `e:` key prefix, the
+/// rest are the ids.
+const EVENT_FIELDS_LUA: &str = "local out = {} for i = 2, #ARGV do local f = redis.call('HMGET', ARGV[1] .. ARGV[i], 'b', 'v') \
+out[#out + 1] = f[1] or 'GONE' out[#out + 1] = f[2] or 'GONE' end return out";
 
 const PTTL_LUA: &str = "local o = {} for i, k in ipairs(KEYS) do o[i] = redis.call('PTTL', k) end return o";
+
+/// Replaces the body of one event in every `h:` set that holds it, at the same score. KEYS are the
+/// `h:` keys, ARGV[1] is the `e:` key, ARGV[2] the new body.
+const PUT_BODY_LUA: &str = "local old = redis.call('HGET', ARGV[1], 'b') if not old then return 0 end local n = 0 \
+for _, key in ipairs(KEYS) do local score = redis.call('ZSCORE', key, old) \
+if score then redis.call('ZREM', key, old) redis.call('ZADD', key, score, ARGV[2]) n = n + 1 end end return n";
+
+/// True for a key of the two prefix forms: `v2` for `h:`, `t:`, `x:`, `e:`; `v1` for `l:`, `s:`.
+fn key_form_ok(key: &str) -> bool {
+    let on = |prefix: &str, kinds: &[&str]| key.strip_prefix(prefix).is_some_and(|rest| kinds.iter().any(|k| rest.starts_with(k)));
+    on(HISTORY_PREFIX, &["h:", "t:", "x:", "e:"]) || on(LINK_PREFIX, &["l:", "s:"])
+}
+
+/// The event id in the body of a member.
+fn member_id(member: &str) -> Uuid {
+    let v: serde_json::Value = serde_json::from_str(member).expect("a member is a JSON body");
+    v["id"].as_str().and_then(|id| Uuid::try_parse(id).ok()).expect("a body holds an id")
+}
 
 #[async_trait::async_trait]
 impl Harness for RedisHarness {
@@ -48,34 +65,46 @@ impl Harness for RedisHarness {
         Arc::new(RedisSessionStore::connect(&self.url).await.expect("connect to the test Redis"))
     }
 
-    /// The sorted set decides presence. A body is not filtered by its own expiry.
+    /// The sorted set decides presence. Its member is the body: it must equal `e:b` (I1), and its
+    /// score must equal the body `ts`. A member whose `e:` key is gone is skipped, as the memory
+    /// harness does.
     async fn events(&self, org: Uuid, scope: Scope, scope_id: &str, tool: &str) -> Vec<StoredEvent> {
         let key = history_key(org, scope, scope_id, tool);
-        let body_prefix = event_key(org, Uuid::nil()).trim_end_matches(&Uuid::nil().to_string()).to_string();
-        let out = redis_cli(&self.node, &["EVAL", EVENTS_LUA, "1", &key, &body_prefix]).await;
+        let out = redis_cli(&self.node, &["ZRANGE", &key, "0", "-1", "WITHSCORES"]).await;
         let lines: Vec<&str> = if out.is_empty() { Vec::new() } else { out.lines().collect() };
+        assert_eq!(lines.len() % 2, 0, "a member and a score per entry");
+        let members: Vec<(&str, u64)> = lines.chunks(2).map(|p| (p[0], p[1].parse().expect("an integer score"))).collect();
+        if members.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<String> = members.iter().map(|(m, _)| member_id(m).to_string()).collect();
+        let prefix = event_key(org, Uuid::nil()).trim_end_matches(&Uuid::nil().to_string()).to_string();
+        let mut args = vec!["EVAL", EVENT_FIELDS_LUA, "0", prefix.as_str()];
+        args.extend(ids.iter().map(String::as_str));
+        let fields = redis_cli(&self.node, &args).await;
+        let fields: Vec<&str> = fields.lines().collect();
+        assert_eq!(fields.len(), 2 * members.len(), "a body and a verdict per member");
         let mut events = Vec::new();
-        let mut at = 0;
-        while at < lines.len() {
-            let score: u64 = lines[at + 1].parse().expect("an integer score");
-            let n: usize = lines[at + 2].parse().expect("a field count");
-            let fields: Vec<(String, String)> = lines[at + 3..at + 3 + n].chunks(2).map(|p| (p[0].to_string(), p[1].to_string())).collect();
-            let event = decode_event(&fields).expect("a stored body decodes");
-            assert_eq!(event.id.to_string(), lines[at], "the member is the event id");
-            assert_eq!(event.ts_ms, score, "the score is the event time");
+        for (n, (member, score)) in members.iter().enumerate() {
+            let (b, v) = (fields[2 * n], fields[2 * n + 1]);
+            if b == "GONE" {
+                continue;
+            }
+            assert_eq!(*member, b, "the member is the body of its e: key (I1)");
+            let event = decode_event(&[("b".to_string(), b.to_string()), ("v".to_string(), v.to_string())]).expect("a stored body decodes");
+            assert_eq!(event.ts_ms, *score, "the score is the event time");
             events.push(event);
-            at += 3 + n;
         }
         events
     }
 
     async fn ttls_ms(&self, org: Uuid, _now_ms: u64) -> Vec<Option<u64>> {
-        let pattern = format!("{KEY_PREFIX}*{org}*");
+        let pattern = format!("paigasus:gateway:history:*{org}*");
         let out = redis_cli(&self.node, &["--scan", "--pattern", &pattern]).await;
         let keys: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
         // A line that is not a key (an error text, a banner) would make the PTTL read test nothing.
         for k in &keys {
-            assert!(k.starts_with(KEY_PREFIX), "a scanned line is not a history key: {k:?}");
+            assert!(key_form_ok(k), "a scanned line is not a history key of a known form: {k:?}");
         }
         if keys.is_empty() {
             return Vec::new();
@@ -93,9 +122,21 @@ impl Harness for RedisHarness {
             .collect()
     }
 
+    /// Writes the body into `e:b` and into the member of every set that holds the event, at the same
+    /// score, so the two stay equal (I1).
     async fn put_raw_body(&self, org: Uuid, id: Uuid, body: &str) {
+        let pattern = format!("{HISTORY_PREFIX}h:{org}:*");
+        let found = redis_cli(&self.node, &["--scan", "--pattern", &pattern]).await;
+        let hkeys: Vec<&str> = found.lines().filter(|l| !l.is_empty()).collect();
+        let ekey = event_key(org, id);
+        let count = hkeys.len().to_string();
+        let mut args = vec!["EVAL", PUT_BODY_LUA, count.as_str()];
+        args.extend(hkeys.iter().copied());
+        args.push(ekey.as_str());
+        args.push(body);
+        redis_cli(&self.node, &args).await;
         // `HSET` answers 0 when it replaces a field: the event exists.
-        assert_eq!(redis_cli(&self.node, &["HSET", &event_key(org, id), "b", body]).await, "0", "the event exists");
+        assert_eq!(redis_cli(&self.node, &["HSET", &ekey, "b", body]).await, "0", "the event exists");
     }
 
     async fn drop_body(&self, org: Uuid, id: Uuid) {
@@ -214,14 +255,11 @@ contract_cases!(
     a_tool_past_256_in_the_index_marks_every_tool,
 );
 
-/// The window reply carries no score, so the adapter takes the time from the body. A body whose
-/// `ts` is before the window (its score is inside it), or a body whose id is not its member (another
-/// member of the set, or an id in no read set), disagrees with the sorted set: the read fails
-/// closed with a decode error, and a decider then treats every history slot as missing (reason
-/// `store`).
+/// A3: a member that does not decode, a member whose time is before the window, or two members of
+/// one id in one set fail the read closed (a decode error). Each case runs on a fresh set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_body_that_disagrees_with_its_member_or_score_fails_the_window_read_on_redis() {
-    let Some(h) = harness("7.4-alpine", "history_store_redis body disagrees with its member").await else {
+async fn a_member_that_does_not_decode_or_repeats_an_id_fails_the_window_read_on_redis() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a bad member fails the read").await else {
         return;
     };
     const NOW: u64 = 1_700_000_000_000;
@@ -254,26 +292,44 @@ async fn a_body_that_disagrees_with_its_member_or_score_fails_the_window_read_on
     };
     let (a, b) = (call(1), call(2));
     store.reserve(&reserve(vec![a.clone(), b.clone()], None)).await.expect("the seed reserve");
-    let reply = store.reserve(&reserve(Vec::new(), Some(read()))).await.expect("a clean read");
-    assert_eq!(reply.window[0].events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(a.id, NOW), (b.id, NOW)]);
+    let clean = || async {
+        let reply = store.reserve(&reserve(Vec::new(), Some(read()))).await.expect("a clean read");
+        reply.window[0].events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>()
+    };
+    assert_eq!(clean().await, vec![(a.id, NOW), (b.id, NOW)]);
 
     let decode = |r: Result<AppendReply, HistoryStoreError>| matches!(r, Err(HistoryStoreError::Unavailable { kind: UnavailableKind::Decode, .. }));
-    // The score of `a` is NOW; its body says a time before the window.
-    let (aid, bid) = (a.id, b.id);
-    h.put_raw_body(org, aid, &format!(r#"{{"v":1,"id":"{aid}","ts":{},"k":"request","t":"send","b":1}}"#, NOW - 1_000))
-        .await;
-    assert!(decode(store.reserve(&reserve(Vec::new(), Some(read()))).await), "a body time before the window");
-    // The body of `a` names the other member `b` of the same set.
-    h.put_raw_body(org, aid, &format!(r#"{{"v":1,"id":"{bid}","ts":{NOW},"k":"request","t":"send","b":1}}"#)).await;
-    assert!(decode(store.reserve(&reserve(Vec::new(), Some(read()))).await), "a body that names another member of the set");
-    // The body of `a` names an id that is in no read set. A reader that drops the own events of a
-    // hold by id would drop such an event silently, so the read must fail closed.
-    let cid = call(3).id;
-    h.put_raw_body(org, aid, &format!(r#"{{"v":1,"id":"{cid}","ts":{NOW},"k":"request","t":"send","b":1}}"#)).await;
-    assert!(decode(store.reserve(&reserve(Vec::new(), Some(read()))).await), "a body that names an id in no read set");
-    // The right body reads again.
-    h.put_raw_body(org, aid, &format!(r#"{{"v":1,"id":"{aid}","ts":{NOW},"k":"request","t":"send","b":1}}"#)).await;
-    assert_eq!(store.reserve(&reserve(Vec::new(), Some(read()))).await.expect("a clean read").window[0].events.len(), 2);
+    let set_key = history_key(org, Scope::Session, &session.to_string(), "send");
+    let (aid, cid) = (a.id, call(3).id);
+    let cases = [
+        ("a member that is not json", "not json".to_string()),
+        (
+            "a member with a time before the window",
+            format!(r#"{{"v":1,"id":"{cid}","ts":{},"k":"request","t":"send","b":1}}"#, NOW - 1_000),
+        ),
+        ("a second member of the id of a", format!(r#"{{"v":1,"id":"{aid}","ts":{NOW},"k":"response","t":"send","b":1}}"#)),
+    ];
+    for (case, member) in cases {
+        assert_eq!(redis_cli(&h.node, &["ZADD", &set_key, &NOW.to_string(), &member]).await, "1", "{case}: the raw member is new");
+        assert!(decode(store.reserve(&reserve(Vec::new(), Some(read()))).await), "{case}");
+        assert_eq!(redis_cli(&h.node, &["ZREM", &set_key, &member]).await, "1", "{case}: the raw member is removed");
+        assert_eq!(clean().await.len(), 2, "{case}: the read is clean again");
+    }
+}
+
+/// After the whole contract suite, every key has one of the two prefix forms (spec 7.1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_key_of_the_contract_suite_has_one_of_the_two_prefix_forms_on_redis() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis key prefix forms").await else {
+        return;
+    };
+    contract::run_all(&h).await;
+    let out = redis_cli(&h.node, &["--scan", "--pattern", "*"]).await;
+    let keys: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
+    let bad: Vec<&str> = keys.iter().copied().filter(|k| !key_form_ok(k)).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(keys.iter().any(|k| k.starts_with(&format!("{LINK_PREFIX}l:"))), "links stay on v1");
+    assert!(keys.iter().any(|k| k.starts_with(&format!("{HISTORY_PREFIX}e:"))), "events are on v2");
 }
 
 #[tokio::test]

@@ -65,15 +65,19 @@ use paigasus_observability::names;
 use paigasus_redis::{BreakerMetrics, RedisHandle};
 use uuid::Uuid;
 
-use super::body::{decode_body, decode_error, encode_body, id_offset};
+use super::body::{decode_body, decode_error, encode_body};
 use crate::domain::limits::UnavailableKind;
 use crate::domain::tool_history::{
     AppendReply, AppendRequest, CallLink, EventKind, EventVerdict, Histories, HistoryStoreError, KEY_TTL_SECS, LookupReply, LookupRequest, MAX_EVENTS_PER_TOOL, MAX_INDEXED_TOOLS, MAX_READ_EVENTS,
     MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WindowEvent, WriteRequest, check_window, link_digest,
 };
 
-/// Every key starts with this. `v1` lets a later format use new keys with no migration.
-pub const KEY_PREFIX: &str = "paigasus:gateway:history:v1:";
+/// The `h:`, `t:`, `x:`, `x:t:` and `e:` keys start with this. `v2` holds the event body in the
+/// sorted-set member; the `v1` sets (member = id) are not read and expire by their TTL (spec § 5).
+pub const HISTORY_PREFIX: &str = "paigasus:gateway:history:v2:";
+
+/// The `l:` and `s:` keys start with this. Their format did not change, so they stay on `v1`.
+pub const LINK_PREFIX: &str = "paigasus:gateway:history:v1:";
 
 /// The `role` label of the breaker series of this connection.
 pub const HISTORY_BREAKER_ROLE: &str = "tool_history";
@@ -105,8 +109,7 @@ const APPEND_SCRIPT: &str = concat!(
     r#"
 -- ARGV: now_ms, retention_ms, cap, ttl_secs, window_from ('' = none), turn ('' = no touch),
 --       session, c-link mode ('keep'|'replace'), guard ('0'|'1'), H, T, N,
---       max indexed tools, max read sets, max read events, the e: key prefix, the byte offset of
---       the id in a body (`id_offset` in body.rs),
+--       max indexed tools, max read sets, max read events,
 --       then per tool (2 values): tool digest, tool name,
 --       then per event (6 values): id, body, tool index (1..T), verdict, d-link count, c-link count,
 --       then R (the number of read sets; only read when window_from is set),
@@ -140,15 +143,14 @@ local N = tonumber(ARGV[12])
 local max_tools = tonumber(ARGV[13])
 local max_sets = tonumber(ARGV[14])
 local max_events = tonumber(ARGV[15])
-local eprefix = ARGV[16]
-local idat = tonumber(ARGV[17])
-local A0 = 17
+local A0 = 15
 
-local digests, names, members = {}, {}, {}
+local digests, names, members, olds = {}, {}, {}, {}
 for t = 1, T do
   digests[t] = ARGV[A0 + 2 * t - 1]
   names[t] = ARGV[A0 + 2 * t]
   members[t] = {}
+  olds[t] = {}
 end
 local function hkey(t, i)
   return KEYS[1 + 2 * H + (t - 1) * H + i]
@@ -217,9 +219,15 @@ for j = 1, N do
     if gkey then
       body = copy_fields(body, redis.call('HGET', gkey, 'b'))
     end
+    -- The member is the body. A write over an event that has a body already removes the old
+    -- member from each history of its tool first, so a set never holds two members of one id.
+    local old = redis.call('HGET', ekey, 'b')
+    if old then
+      table.insert(olds[t], old)
+    end
     redis.call('HSET', ekey, 'b', body, 'v', verdict)
     redis.call('EXPIRE', ekey, ttl)
-    table.insert(members[t], id)
+    table.insert(members[t], body)
     for l = 1, nd do
       redis.call('SET', KEYS[dbase + l], session, 'EX', ttl)
     end
@@ -258,6 +266,9 @@ for t = 1, T do
     tools_touched = true
     for i = 1, H do
       local key = hkey(t, i)
+      for from = 1, #olds[t], 1000 do
+        redis.call('ZREM', key, unpack(olds[t], from, math.min(from + 999, #olds[t])))
+      end
       for from = 1, #m, 1000 do
         local batch = {}
         for x = from, math.min(from + 999, #m) do
@@ -334,13 +345,10 @@ end
 
 -- The window read (spec P4), after every write. A set past a read limit and every later set come
 -- back truncated with no event and no mark. An entry is {set index (1..R), truncated, mark ('' =
--- none), then 2 values per event: body, verdict}. The member and the score are not sent: every
--- write puts the member into the body `id` and the score into the body `ts`, so the adapter takes
--- both from the body. The script checks the body id (36 bytes at `idat`) against the member, and
--- counts a body that names another id as corrupt; the adapter fails the read on a corrupt body.
--- The adapter checks the index against the request order. A member whose e: body is gone is
--- skipped and counted.
-local window, missing, corrupt = {}, 0, 0
+-- none), {the ZRANGEBYSCORE reply of each h: key that the set read}}. A member IS the body: it holds
+-- the id and the time, and the script does no per-member work. The adapter decodes each member and
+-- checks the id and the time.
+local window, missing = {}, 0
 if window_from ~= '' then
   local R = tonumber(ARGV[a + 1])
   local read_events, stopped = 0, false
@@ -350,7 +358,7 @@ if window_from ~= '' then
     if r > max_sets or (kind ~= 't' and kind ~= 'e') then
       stopped = true
     end
-    local entry = {tostring(r), '1', ''}
+    local entry = {tostring(r), '1', '', {}}
     if not stopped then
       local hkeys, mark = {}, redis.call('GET', k2)
       mark = mark and tonumber(mark) or nil
@@ -373,28 +381,18 @@ if window_from ~= '' then
         stopped = true
       else
         read_events = read_events + count
-        entry = {tostring(r), '0', mark and string.format('%.0f', mark) or ''}
+        local replies = {}
         for _, h in ipairs(hkeys) do
-          local m = redis.call('ZRANGEBYSCORE', h, window_from, '+inf')
-          for p = 1, #m do
-            local f = redis.call('HMGET', eprefix .. m[p], 'b', 'v')
-            if not (f[1] and f[2]) then
-              missing = missing + 1
-            elseif string.sub(f[1], idat + 1, idat + 36) ~= m[p] then
-              corrupt = corrupt + 1
-            else
-              entry[#entry + 1] = f[1]
-              entry[#entry + 1] = f[2]
-            end
-          end
+          replies[#replies + 1] = redis.call('ZRANGEBYSCORE', h, window_from, '+inf')
         end
+        entry = {tostring(r), '0', mark and string.format('%.0f', mark) or '', replies}
       end
     end
     window[r] = entry
   end
 end
 
-local out = {tostring(written), tostring(trimmed_retention), tostring(trimmed_cap), tostring(missing), tostring(corrupt)}
+local out = {tostring(written), tostring(trimmed_retention), tostring(trimmed_cap), tostring(missing)}
 for _, v in ipairs(flagged) do
   table.insert(out, v)
 end
@@ -404,8 +402,8 @@ return {out, window}
 
 /// Read only.
 const LOOKUP_SCRIPT: &str = r#"
--- ARGV: the number of c: keys (calls, then results), the number of d: keys, the s: key prefix,
---       the e: key prefix.
+-- ARGV: the number of c: keys (calls, then results), the number of d: keys, the s: key prefix (v1),
+--       the e: key prefix (v2).
 -- KEYS: the c: keys, then the d: keys.
 -- A link reply is {s, t, e, r}: `r` is '1' when the linked EVENT has its result guard.
 local nc, nd, prefix, eprefix = tonumber(ARGV[1]), tonumber(ARGV[2]), ARGV[3], ARGV[4]
@@ -478,43 +476,43 @@ return 0
 );
 
 pub fn history_key(org: Uuid, scope: Scope, scope_id: &str, tool: &str) -> String {
-    format!("{KEY_PREFIX}h:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
+    format!("{HISTORY_PREFIX}h:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
 }
 
 fn tools_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
-    format!("{KEY_PREFIX}t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
+    format!("{HISTORY_PREFIX}t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
 }
 
 /// The truncation mark of `history_key(org, scope, scope_id, tool)`.
 pub fn mark_key(org: Uuid, scope: Scope, scope_id: &str, tool: &str) -> String {
-    format!("{KEY_PREFIX}x:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
+    format!("{HISTORY_PREFIX}x:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
 }
 
 /// The every-tool mark of a history.
 fn tools_mark_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
-    format!("{KEY_PREFIX}x:t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
+    format!("{HISTORY_PREFIX}x:t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
 }
 
 /// The key prefixes of the sets of one history: `h:` and `x:`. The script adds a tool digest.
 fn set_prefixes(org: Uuid, scope: Scope, scope_id: &str) -> (String, String) {
     let tail = format!("{org}:{}:{}:", scope.as_str(), link_digest(scope_id));
-    (format!("{KEY_PREFIX}h:{tail}"), format!("{KEY_PREFIX}x:{tail}"))
+    (format!("{HISTORY_PREFIX}h:{tail}"), format!("{HISTORY_PREFIX}x:{tail}"))
 }
 
 pub fn event_key(org: Uuid, id: Uuid) -> String {
-    format!("{KEY_PREFIX}e:{org}:{id}")
+    format!("{HISTORY_PREFIX}e:{org}:{id}")
 }
 
 pub fn call_link_key(org: Uuid, principal: &str, call_id: &str) -> String {
-    format!("{KEY_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(call_id))
+    format!("{LINK_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(call_id))
 }
 
 pub fn decision_link_key(org: Uuid, principal: &str, id: Uuid) -> String {
-    format!("{KEY_PREFIX}l:{org}:{}:d:{id}", link_digest(principal))
+    format!("{LINK_PREFIX}l:{org}:{}:d:{id}", link_digest(principal))
 }
 
 pub fn session_key(org: Uuid, session: Uuid) -> String {
-    format!("{KEY_PREFIX}s:{org}:{session}")
+    format!("{LINK_PREFIX}s:{org}:{session}")
 }
 
 /// Decode the fields of an `e:` hash (`b` = the JSON body, `v` = the verdict). Unknown fields of
@@ -749,9 +747,7 @@ impl RedisSessionStore {
             .arg(batch.events.len())
             .arg(MAX_INDEXED_TOOLS)
             .arg(MAX_READ_SETS)
-            .arg(MAX_READ_EVENTS)
-            .arg(format!("{KEY_PREFIX}e:{}:", h.org))
-            .arg(id_offset());
+            .arg(MAX_READ_EVENTS);
         for tool in &tools {
             inv.arg(link_digest(tool)).arg(*tool);
         }
@@ -792,12 +788,8 @@ impl RedisSessionStore {
             }
         }
         let mut con = self.handle.clone();
-        let (counts, window): (Vec<String>, Vec<Vec<String>>) = inv.invoke_async(&mut con).await.map_err(|err| unavailable(&err))?;
-        let (mut reply, corrupt) = append_reply(&counts, &scopes, &tools)?;
-        // A window body whose id is not its member: the read fails closed.
-        if corrupt > 0 {
-            return Err(decode_error(format!("{corrupt} window bodies name another id than their member")));
-        }
+        let (counts, window): (Vec<String>, Vec<WindowEntry>) = inv.invoke_async(&mut con).await.map_err(|err| unavailable(&err))?;
+        let mut reply = append_reply(&counts, &scopes, &tools)?;
         if let Some(read) = batch.read {
             reply.window = window_reply(read, &window)?;
         }
@@ -805,33 +797,39 @@ impl RedisSessionStore {
     }
 }
 
-/// Map the window part of the script reply: per set, the 1-based index of the requested set that
-/// the script read, the truncated flag, the mark, then 2 values per event (body, verdict). The
-/// reply holds no member and no score: every write puts the member into the body `id` and the score
-/// into the body `ts` (the same `now_ms`), so the event takes both from its body. The events are
-/// sorted by (`ts_ms`, id). The reply must hold one entry per requested set, in order: the echoed
-/// index of each entry must be its position.
-///
+/// One window entry of the script reply: the set index, the truncated flag, the mark, and one
+/// `ZRANGEBYSCORE` reply per `h:` key that the set read.
+type WindowEntry = (String, String, String, Vec<Vec<String>>);
+
+/// Map the window part of the script reply, one entry per requested set, in order: the echoed
+/// index of each entry must be its position. A member IS the body: it holds the id and the time.
 /// The script read only members with a score of at least `from_ms`, so a body whose `ts` is before
-/// `from_ms` disagrees with its score: a decode error. The script itself checks the body id against
-/// the member (`run_append` fails the read on a corrupt count).
-fn window_reply(req: &ReadRequest, raw: &[Vec<String>]) -> Result<Vec<SetWindow>, HistoryStoreError> {
+/// `from_ms` disagrees with its score: a decode error. A member that does not decode, and a second
+/// member of one id in one set, are decode errors too. A truncated entry holds no member. The events
+/// are sorted by (`ts_ms`, id).
+fn window_reply(req: &ReadRequest, raw: &[WindowEntry]) -> Result<Vec<SetWindow>, HistoryStoreError> {
     let mut window = Vec::with_capacity(raw.len());
-    for (position, (entry, (scope, tool))) in raw.iter().zip(&req.sets).enumerate() {
-        let [index, truncated, mark, events @ ..] = entry.as_slice() else {
-            return Err(decode_error("a window entry has no set index, truncated flag or mark"));
-        };
+    for (position, ((index, truncated, mark, replies), (scope, tool))) in raw.iter().zip(&req.sets).enumerate() {
         if index.parse::<usize>().ok() != Some(position + 1) {
             return Err(decode_error("a window entry is not the set of its position in the request"));
         }
-        if events.len() % 2 != 0 {
-            return Err(decode_error("a window entry has an incomplete event"));
+        let truncated = match truncated.as_str() {
+            "0" => false,
+            "1" => true,
+            _ => return Err(decode_error("a window truncated flag is not 0 or 1")),
+        };
+        if truncated && replies.iter().any(|members| !members.is_empty()) {
+            return Err(decode_error("a truncated window entry holds a member"));
         }
-        let mut stored = Vec::with_capacity(events.len() / 2);
-        for e in events.chunks(2) {
-            let event = WindowEvent::from(decode_body(&e[0])?);
+        let mut stored: Vec<WindowEvent> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for member in replies.iter().flatten() {
+            let event = WindowEvent::from(decode_body(member)?);
             if event.ts_ms < req.from_ms {
                 return Err(decode_error("a window body has a time before the window"));
+            }
+            if !seen.insert(event.id) {
+                return Err(decode_error("a window set holds two members of one id"));
             }
             stored.push(event);
         }
@@ -844,11 +842,7 @@ fn window_reply(req: &ReadRequest, raw: &[Vec<String>]) -> Result<Vec<SetWindow>
                 "" => None,
                 m => Some(m.parse().map_err(|_| decode_error("a window mark is not an integer"))?),
             },
-            truncated: match truncated.as_str() {
-                "0" => false,
-                "1" => true,
-                _ => return Err(decode_error("a window truncated flag is not 0 or 1")),
-            },
+            truncated,
         });
     }
     // A short reply leaves a requested set out: a decode error, never an empty set.
@@ -859,12 +853,11 @@ fn window_reply(req: &ReadRequest, raw: &[Vec<String>]) -> Result<Vec<SetWindow>
     Ok(window)
 }
 
-/// Map the script reply: five counts (the fourth is the missing bodies, the fifth the window bodies
-/// whose id is not their member, returned beside the reply), then (history index,
-/// tool index) pairs. The key names use the tool digest; the tool index maps back to the tool NAME
-/// of the request (F6).
-fn append_reply(reply: &[String], scopes: &[(Scope, String)], tools: &[&str]) -> Result<(AppendReply, u64), HistoryStoreError> {
-    let [written, retention, cap, missing, corrupt, flagged @ ..] = reply else {
+/// Map the script reply: four counts (written, retention, cap, missing bodies), then (history
+/// index, tool index) pairs. The key names use the tool digest; the tool index maps back to the
+/// tool NAME of the request (F6).
+fn append_reply(reply: &[String], scopes: &[(Scope, String)], tools: &[&str]) -> Result<AppendReply, HistoryStoreError> {
+    let [written, retention, cap, missing, flagged @ ..] = reply else {
         return Err(decode_error(format!("the append script returned {} values", reply.len())));
     };
     let count = |raw: &String| raw.parse::<u64>().map_err(|_| decode_error("the append script returned a count that is not an integer"));
@@ -881,15 +874,14 @@ fn append_reply(reply: &[String], scopes: &[(Scope, String)], tools: &[&str]) ->
             truncated.push(flag);
         }
     }
-    let reply = AppendReply {
+    Ok(AppendReply {
         written: usize::try_from(count(written)?).map_err(|_| decode_error("the written count is too large"))?,
         trimmed_retention: count(retention)?,
         trimmed_cap: count(cap)?,
         truncated,
         window: Vec::new(),
         missing_bodies: count(missing)?,
-    };
-    Ok((reply, count(corrupt)?))
+    })
 }
 
 /// One `c:` link from `HMGET s t e r`. All of `s`, `t`, `e` absent is no link; some absent is a
@@ -943,7 +935,10 @@ impl SessionStore for RedisSessionStore {
         for id in &req.refs {
             inv.key(decision_link_key(req.org, &req.principal, *id));
         }
-        inv.arg(nc).arg(req.refs.len()).arg(format!("{KEY_PREFIX}s:{}:", req.org)).arg(format!("{KEY_PREFIX}e:{}:", req.org));
+        inv.arg(nc)
+            .arg(req.refs.len())
+            .arg(format!("{LINK_PREFIX}s:{}:", req.org))
+            .arg(format!("{HISTORY_PREFIX}e:{}:", req.org));
         let mut con = self.handle.clone();
         let (links, refs, sessions): LookupRaw = inv.invoke_async(&mut con).await.map_err(|err| unavailable(&err))?;
         let links = links.iter().map(|f| decode_link(f)).collect::<Result<Vec<_>, _>>()?;
@@ -1087,16 +1082,18 @@ mod tests {
             from_ms: 0,
             sets: vec![(Scope::Session, SetTool::Tool("a".into())), (Scope::Session, SetTool::Every)],
         };
-        let entry = |i: usize| vec![i.to_string(), "0".to_string(), String::new()];
+        let entry = |i: usize| (i.to_string(), "0".to_string(), String::new(), Vec::<Vec<String>>::new());
         assert_eq!(window_reply(&req, &[entry(1), entry(2)]).expect("a full reply").len(), 2);
         let short = window_reply(&req, &[entry(1)]).unwrap_err();
         assert!(matches!(short, HistoryStoreError::Unavailable { kind: UnavailableKind::Decode, .. }), "{short:?}");
         assert!(window_reply(&req, &[entry(1), entry(2), entry(3)]).is_err(), "a long reply");
         assert!(window_reply(&req, &[entry(2), entry(1)]).is_err(), "entries out of the request order");
         assert!(window_reply(&req, &[entry(1), entry(1)]).is_err(), "one set twice");
-        assert!(window_reply(&req, &[entry(1), vec!["2".into(), "0".into()]]).is_err(), "an entry with no mark");
-        assert!(window_reply(&req, &[entry(1), vec!["2".into(), "0".into(), String::new(), "x".into()]]).is_err(), "an incomplete event");
-        assert!(window_reply(&req, &[entry(1), vec!["2".into(), "2".into(), String::new()]]).is_err(), "a bad flag");
+        let flag = |f: &str, replies: Vec<Vec<String>>| ("2".to_string(), f.to_string(), String::new(), replies);
+        assert!(window_reply(&req, &[entry(1), flag("2", vec![])]).is_err(), "a bad flag");
+        let member = encode_body(Uuid::from_u128(1), 5, EventKind::Call, "a", Some((&Fields::Unparsed, None)));
+        assert!(window_reply(&req, &[entry(1), flag("1", vec![vec![member]])]).is_err(), "a truncated entry with a member");
+        assert!(window_reply(&req, &[entry(1), flag("1", vec![vec![]])]).is_ok(), "a truncated entry with no member");
     }
 
     /// A one-set read from `from_ms` of the tool `send`.
@@ -1107,26 +1104,20 @@ mod tests {
         }
     }
 
-    /// One window entry of set 1: two values per event, the body and the verdict.
-    fn send_entry(events: &[(String, &str)]) -> Vec<String> {
-        let mut entry = vec!["1".to_string(), "0".to_string(), String::new()];
-        for (body, verdict) in events {
-            entry.push(body.clone());
-            entry.push((*verdict).to_string());
-        }
-        entry
+    /// One window entry of set 1: the bodies in one `ZRANGEBYSCORE` reply.
+    fn send_entry(bodies: &[String]) -> WindowEntry {
+        ("1".to_string(), "0".to_string(), String::new(), vec![bodies.to_vec()])
     }
 
     fn call_body(id: u128, ts_ms: u64) -> String {
         encode_body(Uuid::from_u128(id), ts_ms, EventKind::Call, "send", Some((&Fields::Unparsed, None)))
     }
 
-    /// The reply holds no member and no score. Every write puts the same `now_ms` into
-    /// the score and into the body `ts`, and the member is the body `id`, so the event takes both
-    /// from its body. The events are sorted by (`ts_ms`, id).
+    /// The member is the body, and the reply holds no score and no verdict. The event takes its id
+    /// and time from its body. The events are sorted by (`ts_ms`, id).
     #[test]
     fn a_window_event_takes_its_id_and_time_from_its_body() {
-        let entry = send_entry(&[(call_body(2, 20), "allow"), (call_body(1, 20), "pending"), (call_body(3, 10), "deny")]);
+        let entry = send_entry(&[call_body(2, 20), call_body(1, 20), call_body(3, 10)]);
         let window = window_reply(&send_read(10), &[entry]).expect("decodes");
         let got: Vec<(Uuid, u64)> = window[0].events.iter().map(|e| (e.id, e.ts_ms)).collect();
         assert_eq!(got, vec![(Uuid::from_u128(3), 10), (Uuid::from_u128(1), 20), (Uuid::from_u128(2), 20)]);
@@ -1136,20 +1127,28 @@ mod tests {
     /// disagrees with its score: the reply is corrupt, and the read fails closed (a decode error).
     #[test]
     fn a_window_body_from_before_the_window_is_a_decode_error() {
-        let entry = send_entry(&[(call_body(1, 10), "allow"), (call_body(2, 9), "allow")]);
+        let entry = send_entry(&[call_body(1, 10), call_body(2, 9)]);
         let err = window_reply(&send_read(10), &[entry]).unwrap_err();
         assert!(matches!(err, HistoryStoreError::Unavailable { kind: UnavailableKind::Decode, .. }), "{err:?}");
     }
 
-    /// The fifth count of the script reply is the window bodies whose id is not their member.
-    /// `run_append` fails the read when it is above zero; the flag pairs follow it.
+    /// Two members of one id in one set (a body that was rewritten) fail the read closed.
     #[test]
-    fn the_append_reply_returns_the_corrupt_body_count() {
+    fn a_window_reply_with_two_members_of_one_id_is_a_decode_error() {
+        let entry = send_entry(&[call_body(1, 20), call_body(1, 21)]);
+        let err = window_reply(&send_read(10), &[entry]).unwrap_err();
+        assert!(matches!(err, HistoryStoreError::Unavailable { kind: UnavailableKind::Decode, .. }), "{err:?}");
+    }
+
+    /// The four counts of the script reply are written, retention, cap and missing; the flag pairs
+    /// follow them.
+    #[test]
+    fn the_append_reply_returns_the_missing_count() {
         let scopes = [(Scope::Session, "s".to_string())];
-        let reply: Vec<String> = ["1", "0", "0", "2", "3", "1", "1"].map(String::from).to_vec();
-        let (mapped, corrupt) = append_reply(&reply, &scopes, &["send"]).expect("decodes");
-        assert_eq!((mapped.missing_bodies, corrupt, mapped.truncated), (2, 3, vec![(Scope::Session, "send".to_string())]));
-        assert!(append_reply(&reply[..4], &scopes, &["send"]).is_err(), "a reply with four counts");
+        let reply: Vec<String> = ["1", "0", "0", "2", "1", "1"].map(String::from).to_vec();
+        let mapped = append_reply(&reply, &scopes, &["send"]).expect("decodes");
+        assert_eq!((mapped.missing_bodies, mapped.truncated), (2, vec![(Scope::Session, "send".to_string())]));
+        assert!(append_reply(&reply[..3], &scopes, &["send"]).is_err(), "a reply with three counts");
     }
 
     #[test]
@@ -1157,10 +1156,10 @@ mod tests {
         let org = Uuid::from_u128(1);
         let h = history_key(org, Scope::Key, "k1", "send");
         let x = mark_key(org, Scope::Key, "k1", "send");
-        assert_eq!(x.strip_prefix(&format!("{KEY_PREFIX}x:")), h.strip_prefix(&format!("{KEY_PREFIX}h:")));
+        assert_eq!(x.strip_prefix(&format!("{HISTORY_PREFIX}x:")), h.strip_prefix(&format!("{HISTORY_PREFIX}h:")));
         let (hp, xp) = set_prefixes(org, Scope::Key, "k1");
         assert_eq!((format!("{hp}{}", link_digest("send")), format!("{xp}{}", link_digest("send"))), (h, x));
-        assert_eq!(tools_mark_key(org, Scope::Key, "k1"), format!("{KEY_PREFIX}x:t:{org}:k:{}", link_digest("k1")));
+        assert_eq!(tools_mark_key(org, Scope::Key, "k1"), format!("{HISTORY_PREFIX}x:t:{org}:k:{}", link_digest("k1")));
     }
 
     #[test]
@@ -1200,17 +1199,17 @@ mod tests {
             decision_link_key(org, principal, Uuid::from_u128(2)),
         ];
         for key in &keys {
-            let rest = key.strip_prefix(KEY_PREFIX).expect("the prefix");
+            let rest = key.strip_prefix(HISTORY_PREFIX).or_else(|| key.strip_prefix(LINK_PREFIX)).expect("the prefix");
             for raw in [client, principal, "*", "?", "["] {
                 assert!(!rest.contains(raw), "{key} holds {raw:?}");
             }
         }
         assert_eq!(
             call_link_key(org, principal, client),
-            format!("{KEY_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(client))
+            format!("{LINK_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(client))
         );
-        assert_eq!(session_key(org, Uuid::from_u128(3)), format!("{KEY_PREFIX}s:{org}:{}", Uuid::from_u128(3)));
-        assert_eq!(event_key(org, Uuid::from_u128(3)), format!("{KEY_PREFIX}e:{org}:{}", Uuid::from_u128(3)));
+        assert_eq!(session_key(org, Uuid::from_u128(3)), format!("{LINK_PREFIX}s:{org}:{}", Uuid::from_u128(3)));
+        assert_eq!(event_key(org, Uuid::from_u128(3)), format!("{HISTORY_PREFIX}e:{org}:{}", Uuid::from_u128(3)));
     }
 
     fn fields(body: &str, verdict: &str) -> Vec<(String, String)> {
