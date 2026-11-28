@@ -8,6 +8,15 @@ function key(): string {
   return window.location.pathname + window.location.search;
 }
 
+function hashId(hash: string): string {
+  const raw = hash.slice(1);
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw; // A malformed escape such as `%E0` must not throw inside a layout effect.
+  }
+}
+
 /**
  * Gives `main`, the scroll container of the shell, its navigation behaviour (SMA-862).
  * A pathname change resets the offset, unless the hash names an element. Back and Forward restore
@@ -18,7 +27,9 @@ export function useMainScroll(main: RefObject<HTMLElement | null>): void {
   const pathname = usePathname();
   const offsets = useRef(new Map<string, Offset>());
   const traversalTo = useRef<string | null>(null);
-  const first = useRef(true);
+  // The pathname of the last layout-effect run. Not a first-render flag: StrictMode runs the mount
+  // effect twice, and a flag would let the second run reset `main` on the initial load.
+  const previous = useRef<string | null>(null);
 
   useEffect(() => {
     const element = main.current;
@@ -38,10 +49,10 @@ export function useMainScroll(main: RefObject<HTMLElement | null>): void {
   }, [main]);
 
   useLayoutEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+    if (previous.current === pathname) return;
+    const isFirst = previous.current === null;
+    previous.current = pathname;
+    if (isFirst) return;
     const element = main.current;
     if (element === null) return;
     const hash = window.location.hash;
@@ -49,7 +60,7 @@ export function useMainScroll(main: RefObject<HTMLElement | null>): void {
       const stored = offsets.current.get(key());
       element.scrollTop = stored?.top ?? 0;
       element.scrollLeft = stored?.left ?? 0;
-    } else if (hash === '' || document.getElementById(decodeURIComponent(hash.slice(1))) === null) {
+    } else if (hash === '' || document.getElementById(hashId(hash)) === null) {
       element.scrollTop = 0;
       element.scrollLeft = 0;
     }

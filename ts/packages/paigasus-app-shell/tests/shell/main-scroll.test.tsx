@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { render, screen } from '@testing-library/react';
-import type { ReactElement } from 'react';
+import { StrictMode, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NavEntry } from '../../src/nav/primary-nav';
 import { AppShell } from '../../src/shell/app-shell';
@@ -139,5 +139,36 @@ describe('useMainScroll (SMA-862)', () => {
     go('/b');
     expect(link).toHaveFocus();
     expect(main).not.toHaveFocus();
+  });
+
+  it('a traversal mark is cleared after use: a later normal navigation to a stored URL resets', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    go('/b');
+    go('/a', { traversal: true });
+    expect(main.scrollTop).toBe(500);
+    go('/b');
+    go('/a');
+    expect(main.scrollTop).toBe(0);
+  });
+
+  it('does not reset or move focus on the initial load under StrictMode', () => {
+    history.pushState(null, '', '/a');
+    setPathname('/a');
+    document.body.focus();
+    const view = render(<StrictMode>{inShell(<Shell />)}</StrictMode>);
+    const main = screen.getByRole('main');
+    expect(main).not.toHaveFocus();
+    main.scrollTop = 500;
+    view.rerender(<StrictMode>{inShell(<Shell />)}</StrictMode>);
+    expect(main.scrollTop).toBe(500);
+    expect(main).not.toHaveFocus();
+  });
+
+  it('does not throw on a malformed hash and resets', () => {
+    const { main, go } = setup('/a');
+    scrollTo(main, 500);
+    expect(() => go('/b#%E0')).not.toThrow();
+    expect(main.scrollTop).toBe(0);
   });
 });
