@@ -171,4 +171,22 @@ describe('useMainScroll (SMA-862)', () => {
     expect(() => go('/b#%E0')).not.toThrow();
     expect(main.scrollTop).toBe(0);
   });
+
+  it('stores the offset under the shown page, not the stale location', () => {
+    history.pushState(null, '', '/a');
+    setPathname('/a');
+    const view = render(inShell(<Shell />));
+    const main = screen.getByRole('main');
+    scrollTo(main, 900);
+    // Next updates the pathname first and calls history.pushState only after the reset's scroll event.
+    setPathname('/b');
+    view.rerender(inShell(<Shell />));
+    scrollTo(main, 0);
+    history.pushState(null, '', '/b');
+    history.pushState(null, '', '/a');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    setPathname('/a');
+    view.rerender(inShell(<Shell />));
+    expect(main.scrollTop).toBe(900);
+  });
 });
