@@ -106,7 +106,7 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
   return (
     <>
       <SkipLink />
-      <div className="flex min-h-dvh flex-col">
+      <div className="flex h-dvh flex-col overflow-hidden print:h-auto print:overflow-visible">
         <header className={cn(SOURCE_PROBE, 'flex flex-wrap items-center gap-4 border-b border-border bg-background px-4 py-2')}>
           {hasNav ? (
             <button
@@ -138,12 +138,21 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
         </header>
         {/* The Primary nav is a left sidebar beside main, not part of the banner. It sizes and borders
           itself, so a shell whose nav has no visible entry (PrimaryNav returns null) has no empty column. */}
-        <div className="relative flex flex-1">
+        <div className="relative flex min-h-0 flex-1 print:overflow-visible">
           {/* Not a landmark of its own: PrimaryNav inside is the "Primary" navigation landmark. */}
-          <div ref={sidebarRef} id={sidebarId} className={sidebarClasses(sidebar.choice)}>
+          <div
+            ref={sidebarRef}
+            id={sidebarId}
+            className={cn(
+              sidebarClasses(sidebar.choice),
+              // Scrolls by itself. A column with a growing nav makes the nav's border run the full
+              // height of the wrapper (short nav) or of the scrolled content (long nav).
+              'flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain [&>nav]:flex-1',
+            )}
+          >
             <PrimaryNav entries={nav} />
           </div>
-          <main id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 outline-none">
+          <main id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto overscroll-y-contain outline-none print:overflow-visible">
             {children}
           </main>
         </div>
