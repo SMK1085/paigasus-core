@@ -58,7 +58,8 @@ The relaxation has two intended effects on a verdict, and one side effect. Inten
 conforms now reaches the policy, and it now enters the temporal history, so the temporal counts
 are correct. Side effect: a policy that reads `context.input.*` or `context.input_text` gets an
 evaluation error on replay, and Cedar skips that policy. So a `forbid` that reads an argument
-never applies, and replay can `ALLOW` a call that the gateway blocked. The warning says this
+with no `has` check is skipped, and replay can `ALLOW` a call that the gateway blocked. A `forbid`
+that tests the attribute with `has` first still evaluates. The warning says this
 (5.5), and a test pins it (5.6).
 
 ## 3. Constraints and facts
@@ -259,8 +260,8 @@ WARNING: Dogwood 1.2 checks each replayed call against its action schema. The tr
   arguments, so with your real schema every call to a tool with a required argument replays as DENY.
   Replay against <path>. It is your schema with every context.input attribute and context.input_text
   optional and the temporal slot attributes removed. Do not deploy or validate against that file.
-  A forbid that reads context.input or context.input_text never applies on replay, so replay can
-  ALLOW a call that the gateway blocked.
+  A forbid that reads context.input or context.input_text with no `has` check fails on replay, and
+  Cedar skips it. So replay can ALLOW a call that the gateway blocked.
 ```
 
 and, when `undeclared > 0`:

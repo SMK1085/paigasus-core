@@ -231,6 +231,20 @@ fn set_cedar_schema_wins_over_a_top_level_cedar_schema() {
 }
 
 #[test]
+fn a_raw_schema_with_a_namespace_named_cedar_schema_is_a_schema() {
+    let body = r#"{"cedar_schema":{"entityTypes":{"E":{}},"actions":{}}}"#;
+    assert!(relax(body).is_ok());
+    assert!(gateway_actions(body).is_ok());
+}
+
+#[test]
+fn a_raw_schema_with_a_namespace_named_set_is_a_schema() {
+    let body = r#"{"set":{"entityTypes":{"E":{}},"actions":{}}}"#;
+    assert!(relax(body).is_ok());
+    assert!(gateway_actions(body).is_ok());
+}
+
+#[test]
 fn a_body_with_a_null_schema_is_a_parse_error() {
     match relax(r#"{"set": {"cedar_schema": null}}"#) {
         Err(RelaxError::Parse(m)) => assert!(m.contains("cedar_schema is null"), "{m}"),
