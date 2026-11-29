@@ -271,6 +271,11 @@ pub struct Summary {
     /// An event of the range that JetStream stored after that time (for example after a long NATS outage) is
     /// not in the trace. `export` itself never sets it.
     pub read_stopped_at: Option<SystemTime>,
+    /// Set by the reader: the relaxed copy of the schema, as the operator named it (with the suffix).
+    /// `export` itself never sets it.
+    pub replay_schema: Option<PathBuf>,
+    /// Set by the reader: the lines whose action the schema does not declare. `export` itself sets 0.
+    pub undeclared: usize,
 }
 
 /// The result of an export.
@@ -278,7 +283,15 @@ pub struct Summary {
 pub struct Export {
     /// The trace lines, in order, with no newline.
     pub lines: Vec<String>,
+    /// The `tool.action_id` of each line, in line order. Same length as `lines`.
+    pub actions: Vec<String>,
     pub summary: Summary,
+}
+
+/// The number of lines whose action is not in the declared set.
+#[must_use]
+pub fn count_undeclared(actions: &[String], declared: &BTreeSet<String>) -> usize {
+    actions.iter().filter(|a| !declared.contains(a.as_str())).count()
 }
 
 fn rfc3339(t: SystemTime) -> String {
@@ -337,11 +350,32 @@ impl fmt::Display for Summary {
         }
         writeln!(f, "A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].")?;
         writeln!(f, "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool")?;
-        writeln!(f, "  arguments, so a tool with a required argument replays as DENY (\"nonconforming decision event\").")?;
-        writeln!(f, "  Replay against a copy of your schema in which every context.input attribute is optional (`name?: Type`).")?;
+        if let Some(path) = &self.replay_schema {
+            let path = path.display();
+            writeln!(f, "  arguments, so with your real schema every call to a tool with a required argument replays as DENY.")?;
+            writeln!(f, "  Replay against {path}. It is your schema with every context.input attribute and context.input_text")?;
+            writeln!(f, "  optional and the temporal slot attributes removed. Do not deploy or validate against that file.")?;
+            writeln!(f, "  A forbid that reads context.input or context.input_text never applies on replay, so replay can")?;
+            writeln!(f, "  ALLOW a call that the gateway blocked.")?;
+            if self.undeclared > 0 {
+                writeln!(f, "WARNING: {} lines name an action that {path} does not declare. Dogwood 1.2 denies them", self.undeclared)?;
+                writeln!(f, "  (\"nonconforming decision event\"), whatever the policy says.")?;
+            }
+        } else {
+            writeln!(f, "  arguments, so a tool with a required argument (context.input) or a Custom tool (context.input_text)")?;
+            writeln!(f, "  replays as DENY (\"nonconforming decision event\" or \"nonconforming request\").")?;
+            writeln!(f, "  Run the export again with --out <file> --policy-schema <file> to write a relaxed copy for replay,")?;
+            writeln!(f, "  or run `paigasus-gateway decisions relax-schema`.")?;
+        }
         if self.unregistered > 0 {
-            writeln!(f, "WARNING: {} lines are tools that the live gateway put under Unregistered. Replay takes the", self.unregistered)?;
-            writeln!(f, "  action groups from your schema, so `action in Unregistered` can decide differently.")?;
+            writeln!(
+                f,
+                "WARNING: {} lines are tools that the live gateway put under Unregistered. If your schema does not",
+                self.unregistered
+            )?;
+            writeln!(f, "  declare the action, Dogwood 1.2 denies the line (\"nonconforming decision event\"), whatever the")?;
+            writeln!(f, "  policy says. If it declares the action, replay takes the action groups from your schema, so")?;
+            writeln!(f, "  `action in Unregistered` can decide differently.")?;
         }
         writeln!(f, "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or")?;
         writeln!(f, "  @scope(\"key\") replays against the wrong history unless you filter with --principal or")?;
@@ -419,6 +453,7 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
     kept.sort_by_key(order_key);
 
     let mut lines = Vec::new();
+    let mut actions = Vec::new();
     let mut seconds: Vec<i64> = Vec::new();
     let mut skips: BTreeMap<usize, (SkipReason, usize)> = BTreeMap::new();
     let mut unregistered = 0usize;
@@ -434,6 +469,7 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
                 }
                 seconds.push(line.ts());
                 lines.push(line.to_string());
+                actions.push(record.tool.action_id.clone());
             }
             Encoded::Skipped(reason) => {
                 let rank = [SkipReason::RequestSide, SkipReason::NoOrg, SkipReason::NoPrincipal, SkipReason::Truncated, SkipReason::UnsafeActionId]
@@ -479,8 +515,11 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
             severity_inferred,
             unmapped,
             read_stopped_at: None,
+            replay_schema: None,
+            undeclared: 0,
         },
         lines,
+        actions,
     })
 }
 
@@ -660,15 +699,67 @@ A policy that reads context.input or context.input_text gets an evaluation error
 A policy that uses a `response` or `error` event in a temporal block never matches.\n\
 A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].\n\
 WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool\n  \
-arguments, so a tool with a required argument replays as DENY (\"nonconforming decision event\").\n  \
-Replay against a copy of your schema in which every context.input attribute is optional (`name?: Type`).\n\
-WARNING: 1 lines are tools that the live gateway put under Unregistered. Replay takes the\n  \
-action groups from your schema, so `action in Unregistered` can decide differently.\n\
+arguments, so a tool with a required argument (context.input) or a Custom tool (context.input_text)\n  \
+replays as DENY (\"nonconforming decision event\" or \"nonconforming request\").\n  \
+Run the export again with --out <file> --policy-schema <file> to write a relaxed copy for replay,\n  \
+or run `paigasus-gateway decisions relax-schema`.\n\
+WARNING: 1 lines are tools that the live gateway put under Unregistered. If your schema does not\n  \
+declare the action, Dogwood 1.2 denies the line (\"nonconforming decision event\"), whatever the\n  \
+policy says. If it declares the action, replay takes the action groups from your schema, so\n  \
+`action in Unregistered` can decide differently.\n\
 WARNING: the trace is one history for the org. A policy with @scope(\"session\") or\n  \
 @scope(\"key\") replays against the wrong history unless you filter with --principal or\n  \
 --api-key. Session ids are empty until SMA-753.\n"
         );
         assert_eq!(out.summary.to_string(), expected);
+    }
+
+    const WITH_FLAG: &str = "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool\n  \
+arguments, so with your real schema every call to a tool with a required argument replays as DENY.\n  \
+Replay against /tmp/acme.log.replay.cedarschema. It is your schema with every context.input attribute and context.input_text\n  \
+optional and the temporal slot attributes removed. Do not deploy or validate against that file.\n  \
+A forbid that reads context.input or context.input_text never applies on replay, so replay can\n  \
+ALLOW a call that the gateway blocked.\n";
+
+    #[test]
+    fn the_summary_names_the_relaxed_file() {
+        let mut out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        out.summary.replay_schema = Some("/tmp/acme.log.replay.cedarschema".into());
+        out.summary.undeclared = 0;
+        let text = out.summary.to_string();
+        assert!(text.contains(WITH_FLAG), "{text}");
+        assert!(!text.contains("Run the export again"), "{text}");
+        assert!(!text.contains("lines name an action"), "{text}");
+    }
+
+    #[test]
+    fn the_summary_counts_undeclared_lines() {
+        let mut out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        out.summary.replay_schema = Some("/tmp/acme.log.replay.cedarschema".into());
+        out.summary.undeclared = 2;
+        let text = out.summary.to_string();
+        let block = "WARNING: 2 lines name an action that /tmp/acme.log.replay.cedarschema does not declare. Dogwood 1.2 denies them\n  \
+(\"nonconforming decision event\"), whatever the policy says.\n";
+        assert!(text.contains(&format!("{WITH_FLAG}{block}")), "{text}");
+    }
+
+    #[test]
+    fn count_undeclared_counts_lines_whose_action_is_not_declared() {
+        let actions: Vec<String> = ["search", "x", "search", "y"].iter().map(ToString::to_string).collect();
+        let declared: BTreeSet<String> = ["search".to_owned()].into();
+        assert_eq!(count_undeclared(&actions, &declared), 2);
+        assert_eq!(count_undeclared(&actions, &BTreeSet::new()), 4);
+        assert_eq!(count_undeclared(&[], &declared), 0);
+    }
+
+    #[test]
+    fn the_export_lists_the_action_of_each_line() {
+        let out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).expect("export");
+        assert_eq!(out.actions.len(), out.lines.len());
+        assert!(!out.lines.is_empty());
+        for (line, action) in out.lines.iter().zip(&out.actions) {
+            assert!(line.contains(&format!("Action::\"{action}\"::request")), "{line}");
+        }
     }
 
     #[test]
