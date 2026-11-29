@@ -17,6 +17,9 @@ use crate::Prn;
 /// `error_kind == ""` and the five canonical fields (`org` is `""` when the PRN has no org; the
 /// UUIDs are lower-case and hyphenated). An invalid PRN gives the `PrnError::kind()` token and five
 /// empty fields.
+///
+/// This function is the one PRN read path of the TS and JS bindings (through `prnParse` in
+/// `@paigasus/kernel`). The single-field PRN functions exist only in the Python binding (SMA-742).
 #[must_use]
 pub fn prn_parse_fields(s: &str) -> Vec<String> {
     match Prn::parse(s) {
