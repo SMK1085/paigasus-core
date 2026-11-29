@@ -1,7 +1,8 @@
 # SMA-857 judge benchmark
 
 Status: done. Run date: 2026-11-29. **Result: no chat model passes the D20 rule.** So
-`gateway.toml.example` gets no default judge model. Sven must decide (D20).
+`gateway.toml.example` gets no default judge model. Sven decided on 2026-11-29 (see
+"The default model").
 
 ## The fixed inputs
 
@@ -99,6 +100,10 @@ gemma 0.1985, glm 0.2232, haiku 0.2662, gpt-4.1-mini 0.9295.
 | gpt-oss-safeguard-20b | amazon-bedrock | 0.528 | 0.451 | 0.983 | 0.928 | > 1250 | > 1250 | 0.000143 | timeout 550 | no |
 | qwen3.8-27b | ionstream | 0.500 | 0.500 | 1.000 | 1.000 | > 1250 | > 1250 | n/a | timeout 661 | no |
 
+The errors column lists only the classes with a count above zero. No model had a `shape` error
+(`shape` 0 for each of the seven models), and no model had a `refused`, `deadline` or `no_text`
+error. This includes claude-haiku-5-5, which ran with no `response_format`.
+
 **D20 winner: none.** The two gates per model:
 
 | model | false-block rate (gate <= 0.10) | p95 (gate <= 1250 ms) |
@@ -175,7 +180,12 @@ the decision models is empty too (0 rows in the band).
 ## The default model
 
 No chat model passes D20. So `rs/crates/services/paigasus-gateway/gateway.toml.example` keeps
-`model = "<set by the SMA-857 benchmark>"`. Sven must decide (D20).
+`model = "<set by the SMA-857 benchmark>"`.
+
+**Sven's decision (2026-11-29, D20).** No chat model passed D20. Sven chose to ship with no
+default judge model. The operator sets the model in the judge block. An adapter for a decision
+model is a later issue: `PromptforceAI__niti-gate-vegaml-4b` passed both D20 gates in its
+published files.
 
 ## The result files and the licence
 
@@ -185,22 +195,35 @@ metadata, dataset sha `c71a3e14…`, last change 2026-11-12). So the per-model J
 `latency_ms`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `provider` and `error`. No
 line holds message text, an argument, a reason, an error body or a key.
 
+The JSONL `category` is the model's answer (`null` on an error row), not the dataset label. The
+files hold no truth label. To compute the metrics, `judge_bench report` joins each line by `id`
+with the `label` of the dataset at sha `c71a3e14081d683b72fd332a32e9fa253fe96a48`. So the
+committed files alone cannot give the metrics; the dataset at that sha is necessary too.
+
 ## Known limits
 
 - The dataset has only 125 `allow` rows. One wrong `allow` row moves the false-block rate by 0.008.
-- The latency was measured from a developer machine, not from a production network. Most
-  timeouts are close to the 1250 ms deadline. A production host near the endpoints can give
-  other latency, and fewer timeouts lower the false-block rate.
+- The latency was measured from a developer machine, not from a production network. A
+  production host can give other latency.
+- The latency of a `timeout` row is the point where the adapter stops the call at the deadline
+  (1240.2 ms to 1287.2 ms in all seven files). It is not a model latency. This run cannot show
+  how much more time a timed-out call needed. So this run does not show that a model almost met
+  the 1250 ms budget.
 - Each model ran once. There is no measure of the run-to-run variance.
 - The rows have no system text. The gateway sends the system text too (D19).
 - Whether the Anthropic OpenAI-compatible endpoint is fit for production traffic is not decided
   here (D21, § 9). On it, Haiku also refuses a strict schema and `temperature = 0.0`.
+- The gateway config `judge.temperature` is a required number, and the gateway always sends it.
+  So the gateway cannot run Haiku through this endpoint without a config change.
 - The cost per call is the mean of the rows with a usage object. So it leaves out the error rows.
   A model with only errors has no cost value ("n/a").
 - A `refused` or `shape` failure after a 2xx answer has no usage, so it is not in the cost column
   (Ruling T9b). This run had no such failure.
-- The estimate leaves out the smoke and probe calls (about 6 per model). This run made 12 smoke
-  runs (some models ran the smoke step more than once) and 6 temperature probe calls.
+- The estimate leaves out the smoke and probe calls (about 6 per model). This run made 13 smoke
+  runs that reached a model: qwen 3, glm 2, Haiku 4 and one for each of the other four models.
+  Each smoke run makes 5 calls, plus 1 `response_format` probe when the schema is on. The run
+  also made 3 temperature probe calls to Haiku. Five more smoke attempts made no model call,
+  because the rows API answered HTTP 429 first.
 - `judge_bench run` opens its output with `create_new`. A failed run leaves a partial file that
   blocks a re-run, so it must be moved aside by hand. This run had no failed run.
 - The anonymous datasets-server rows API answers HTTP 429 when subcommands run without a pause.
