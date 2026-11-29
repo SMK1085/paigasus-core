@@ -871,6 +871,15 @@ class ErrorReason(betterproto2.Enum):
     Metadata key `field`: the name of the field.
     """
 
+    GATEWAY_ORG_TAKEN = 918
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-851).
+    "gateway-org-taken" — the model of the agent is a gateway model, and an active agent of
+    another organization is on a gateway model. The gateway key serves one organization, so
+    the write is refused. HTTP 409. No metadata: the answer does not name the other
+    organization.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -976,6 +985,7 @@ class ErrorReason(betterproto2.Enum):
             915: "ERROR_REASON_UNKNOWN_MODEL",
             916: "ERROR_REASON_UNKNOWN_TOOL",
             917: "ERROR_REASON_INVALID_AGENT_FIELD",
+            918: "ERROR_REASON_GATEWAY_ORG_TAKEN",
         }
 
     @classmethod
@@ -1083,6 +1093,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_UNKNOWN_MODEL": 915,
             "ERROR_REASON_UNKNOWN_TOOL": 916,
             "ERROR_REASON_INVALID_AGENT_FIELD": 917,
+            "ERROR_REASON_GATEWAY_ORG_TAKEN": 918,
         }
 
 

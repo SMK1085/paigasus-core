@@ -17,6 +17,7 @@ use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
 use paigasus_agent_host_core::ports::AgentRegistry;
+use paigasus_agent_host_core::registry::GatewayModels;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use support::memory_registry::{CountingIds, FixedCapabilities, MemoryRegistry, UnreachableRegistry};
@@ -54,7 +55,13 @@ fn inbox_uuid() -> Uuid {
 }
 
 fn router(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, mounted: bool) -> Router {
-    let admin = Arc::new(AgentAdmin::new(registry, Arc::new(FixedCapabilities), iam.clone(), Arc::new(CountingIds::default())));
+    let admin = Arc::new(AgentAdmin::new(
+        registry,
+        Arc::new(FixedCapabilities),
+        iam.clone(),
+        Arc::new(CountingIds::default()),
+        GatewayModels::default(),
+    ));
     app_router(
         AppState {
             db: DatabaseConnection::default(),

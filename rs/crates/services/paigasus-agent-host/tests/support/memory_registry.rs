@@ -13,7 +13,7 @@ use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::Inbox;
 use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
-use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
+use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, GatewayModels, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
 use uuid::Uuid;
 
 /// An `AgentRegistry` over two vectors. It records the name of each call.
@@ -78,14 +78,28 @@ fn page_of<T: Clone>(mut rows: Vec<T>, page: PageRequest, id_of: impl Fn(&T) -> 
     }
 }
 
+/// The one-organization rule of the gateway (SMA-851 D3) over the rows in memory: the orgs of
+/// the other active agents on a gateway model.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+fn check_gateway(agents: &[AgentRecord], gateway: Option<&GatewayModels>, id: &AgentId) -> Result<(), RegistryError> {
+    let Some(gateway) = gateway else { return Ok(()) };
+    let others: Vec<Uuid> = agents
+        .iter()
+        .filter(|a| &a.definition.id != id && a.archived_at.is_none() && gateway.names().contains(&a.definition.model_id))
+        .map(|a| a.definition.id.org())
+        .collect();
+    GatewayModels::check_one_org(id.org(), &others)
+}
+
 #[async_trait]
 impl AgentRegistry for MemoryRegistry {
-    async fn create(&self, id: &AgentId, fields: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn create(&self, id: &AgentId, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
         self.call("create");
         let mut agents = self.agents.lock().unwrap();
         if agents.iter().any(|a| a.definition.id.org() == id.org() && a.archived_at.is_none() && a.definition.name == fields.name) {
             return Err(RegistryError::NameTaken);
         }
+        check_gateway(&agents, gateway, id)?;
         let record = AgentRecord {
             definition: AgentDefinition {
                 id: id.clone(),
@@ -121,7 +135,7 @@ impl AgentRegistry for MemoryRegistry {
         Ok(page_of(rows, page, |a| a.definition.id.uuid()))
     }
 
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
         self.call("update");
         let mut agents = self.agents.lock().unwrap();
         let row = agents.iter_mut().find(|a| &a.definition.id == id).ok_or(RegistryError::NotFound)?;
@@ -139,6 +153,11 @@ impl AgentRegistry for MemoryRegistry {
         {
             return Err(RegistryError::NameTaken);
         }
+        let mut proposed = agents.clone();
+        if let Some(row) = proposed.iter_mut().find(|a| a.definition.id == me) {
+            row.definition.model_id = fields.model_id.clone();
+        }
+        check_gateway(&proposed, gateway, &me)?;
         let row = agents.iter_mut().find(|a| a.definition.id == me).expect("row");
         row.definition.name = fields.name.clone();
         row.definition.model_id = fields.model_id.clone();
@@ -199,7 +218,7 @@ pub struct UnreachableRegistry;
 
 #[async_trait]
 impl AgentRegistry for UnreachableRegistry {
-    async fn create(&self, _: &AgentId, _: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn create(&self, _: &AgentId, _: &AgentFields, _: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
         panic!("the registry must not be called: create");
     }
     async fn get(&self, _: Uuid) -> Result<Option<AgentRecord>, RegistryError> {
@@ -208,7 +227,7 @@ impl AgentRegistry for UnreachableRegistry {
     async fn list(&self, _: Uuid, _: bool, _: PageRequest) -> Result<Page<AgentRecord>, RegistryError> {
         panic!("the registry must not be called: list");
     }
-    async fn update(&self, _: &AgentId, _: u64, _: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, _: &AgentId, _: u64, _: &AgentFields, _: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
         panic!("the registry must not be called: update");
     }
     async fn archive(&self, _: &AgentId) -> Result<AgentRecord, RegistryError> {
