@@ -68,6 +68,25 @@
 # more than one host is involved.
 # extra_ca_bundle_path = "/etc/paigasus/corp-ca.pem"
 
+# --- Anthropic upstream (SMA-750: POST /v1/messages forwards here) ---
+# Required only when [messages] enabled = true.
+
+# [upstream.anthropic]
+# base_url                = "https://api.anthropic.com"  # default shown; env GATEWAY_UPSTREAM__ANTHROPIC__BASE_URL
+#
+# REQUIRED when the table is present. Source it from the environment only, never from this file:
+# GATEWAY_UPSTREAM__ANTHROPIC__API_KEY=sk-ant-...
+#
+# extra_ca_bundle_path    = "/etc/paigasus/corp-ca.pem"  # env GATEWAY_UPSTREAM__ANTHROPIC__EXTRA_CA_BUNDLE_PATH;
+#                                                         # ADDS to the trust store, never replaces it
+# default_version         = "2023-06-01"                 # env GATEWAY_UPSTREAM__ANTHROPIC__DEFAULT_VERSION; sent when the caller sends no anthropic-version
+# non_stream_timeout_secs = 600                          # env GATEWAY_UPSTREAM__ANTHROPIC__NON_STREAM_TIMEOUT_SECS; time limit of one non-stream call
+#
+# For a stream request, the wait for a response head is the larger of stream_idle_timeout_secs
+# and non_stream_timeout_secs. A non-stream call has one limit for the whole call, response head
+# included: non_stream_timeout_secs. In a stream body, a per-chunk timer applies stream_idle_timeout_secs
+# to each next chunk.
+
 # --- Metrics (SMA-446 Unit 2: Prometheus `GET /metrics`) ---
 
 # [metrics]
@@ -186,6 +205,23 @@
 #   #    switches to pass-through. A completed call that the policy blocks, in the same
 #   #    response, can then reach the client. A stream and a body behave the same.
 #   # 6. Rollback: set "enabled" = false. The route then answers 404.
+
+# SMA-750: the Anthropic Messages route, POST /v1/messages. Off by default; with
+# enabled = false the route answers 404. It needs [upstream.anthropic] above.
+# Operator notes (docs/ops/RUNBOOK-anthropic-messages.md):
+# - The routes are POST /v1/messages, POST /v1/messages/count_tokens and GET /v1/models.
+# - x-api-key is read as a Bearer token. If both headers exist, x-api-key wins.
+# - Server tools and the MCP connector are not enforceable by the tool policy.
+# - GET /v1/models lists every model of the operator account. It needs the anthropic-version
+#   header. Without that header the route answers 404.
+# - To roll back, set enabled = false and restart. The routes then answer 404.
+#
+# [messages]
+# enabled           = false      # env GATEWAY_MESSAGES__ENABLED
+# max_request_bytes = 33554432   # env GATEWAY_MESSAGES__MAX_REQUEST_BYTES; over this is a 413
+# max_record_bytes  = 8388608    # env GATEWAY_MESSAGES__MAX_RECORD_BYTES; one SSE record
+# max_held_bytes    = 33554432   # env GATEWAY_MESSAGES__MAX_HELD_BYTES; all held bytes of one stream
+# max_hold_secs     = 600        # env GATEWAY_MESSAGES__MAX_HOLD_SECS; longest hold of one tool call, at most 86400
 #
 # SMA-752: Cedar tool-call decisions (spec 6.4). Off by default; with enabled = false the
 # gateway behaves as before. A misspelt key fails at start. Needs [tool_interception] enabled.
@@ -221,6 +257,30 @@
 # id                    = "0190a100-0000-7000-8000-0000000000a1"
 # mode                  = "enforce"
 # on_policy_unavailable = "open"     # optional override of the global value
+
+# [tool_policy.detectors]            # SMA-855: the tool-call detectors; the table is optional
+# enabled        = true              # false builds no pipeline and runs no screen. A policy that reads
+#                                    # detector output then never fires on it: that is fail open
+# timeout_ms     = 500               # at least 1; an upper bound for the webhook and judge stages of one run.
+#                                    # With tool_policy.enabled: timeout_ms + 250 <= tool_interception.decide_timeout_secs * 1000
+# max_scan_bytes = 16777216          # at least 65536, no upper bound; the text that one run scans.
+#                                    # The default is responses.max_request_bytes, the largest request cap
+
+# SMA-856: a signed webhook detector. Up to 8 providers. The table is checked even when the detectors are off.
+# A secret must hold at least 32 bytes with no leading or trailing whitespace. secret_env must not start with GATEWAY_.
+# [[tool_policy.detectors.webhook]]
+# name                 = "acme_dlp"                                   # [a-z0-9_]{1,64}, unique, not reserved
+# url                  = "https://dlp.acme.example/v1/findings"       # https, no user information, no query
+# orgs                 = ["6f1c0000-0000-4000-8000-000000000001"]     # org UUIDs, or "*" for a shared provider
+# secret_env           = "ACME_DLP_WEBHOOK_SECRET"                    # the exact bytes of the variable are the key
+# # previous_secret_env = "ACME_DLP_WEBHOOK_SECRET_OLD"               # optional, for a rotation
+# timeout_ms           = 300                                          # 1 to tool_policy.detectors.timeout_ms minus 50
+# failure_severity     = "high"                                       # info | low | medium | high
+# kinds                = ["pii_email", "pii_iban"]                    # 1 to 16, not a built-in finding kind
+# max_request_bytes    = 1048576                                      # at most the effective max_scan_bytes
+# max_in_flight        = 64                                           # 1 to 1024
+# retired              = false
+# # extra_ca_bundle_path = "/etc/paigasus/acme-ca.pem"                # ADDS to the trust store; roots only
 
 # --- SMA-755: the tool decision log (§ 5.12) ---
 # Records each tool-policy decision in a Redis stream, and a relay publishes it to NATS.

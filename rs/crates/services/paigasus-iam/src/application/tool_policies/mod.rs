@@ -56,8 +56,8 @@ pub use self::fetch::CompiledTenant;
 pub use self::held::HeldTarget;
 pub use self::recompile::{RECOMPILE_JOB_ACTOR, RECOMPILE_RESULT_LABELS, RecompileOutcome, RecompileRun, RecompileTasks, SetRecompile};
 pub use self::rejection::{RejectionReason, ToolPolicyRejection};
-use self::sets::{CompiledMeta, add_dropped_field_reasons, decode_compiled, encode_compiled, reject_history_until_gateway_supports_it};
-use self::settings::check_transition;
+use self::sets::{CompiledMeta, add_dropped_field_reasons, decode_compiled, encode_compiled, history_rejections};
+use self::settings::{check_transition, normalise_opt_in};
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
 use crate::application::pagination::Page;
@@ -74,6 +74,9 @@ pub struct ToolPolicyLimits {
     /// The largest catalog, measured as the encoded size of all its tools in one
     /// `ListToolsResponse`. A write over it is a `tool-catalog-invalid` rejection.
     pub max_catalog_response_bytes: usize,
+    /// `tool_policies.history_conditions`. When `false`, a save with a history rule is refused as
+    /// `tool-policy-history-unsupported`.
+    pub history_conditions: bool,
 }
 
 /// The ports and values that [`ToolPolicyService::new`] takes.
@@ -372,13 +375,19 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     /// `enforce` before a first change away from `off`, or with no set, is
     /// `tool-policy-mode-transition-invalid` (final review I-2). The first change away from
     /// `off` stores `first_enabled_at` in the same transaction.
-    pub async fn put_settings(&self, actor: &Prn, org: Uuid, mode: ToolPolicyMode, fail_mode: FailMode) -> Result<SettingsAccepted, TenancyError> {
+    ///
+    /// `webhooks` is the opt-in list (SMA-856). `None` keeps the stored list. `Some` replaces it,
+    /// and `Some` of an empty list clears it. After authorization, an invalid list is
+    /// `InvalidWebhookOptIn` and nothing is read or written.
+    pub async fn put_settings(&self, actor: &Prn, org: Uuid, mode: ToolPolicyMode, fail_mode: FailMode, webhooks: Option<Vec<String>>) -> Result<SettingsAccepted, TenancyError> {
         let org_prn = self.authorize_org(actor, org, Action::ManageToolPolicySettings).await?;
+        let webhooks = webhooks.map(normalise_opt_in).transpose()?;
         let key = ToolPolicySetKey::Tenant(org);
 
         // Step 1: the state, and the decision.
         let state = self.repo.state(&key).await?;
-        let first_enabled_at = self.repo.settings(org).await?.and_then(|s| s.first_enabled_at);
+        let before = self.repo.settings(org).await?;
+        let first_enabled_at = before.as_ref().and_then(|s| s.first_enabled_at);
         let save_starter = check_transition(mode, state.live_version > 0, first_enabled_at.is_some())?;
 
         // Step 2: compile the starter, with no transaction open.
@@ -420,16 +429,32 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
                 .await?;
             starter_version = version.version;
         }
-        let settings = ToolPolicySettings {
+        let mut settings = ToolPolicySettings {
             mode,
             fail_mode,
             updated_at: Some(now),
             updated_by: Some(actor.canonical()),
             // Written once: the repository keeps a stored value (also under a concurrent write).
             first_enabled_at: first_enabled_at.or((mode != ToolPolicyMode::Off).then_some(now)),
+            webhooks: Vec::new(),
         };
-        self.repo.upsert_settings_in(&*tx, org, &settings).await?;
+        // The predecessor for the audit entry is read here, under a row lock that lasts until the
+        // commit. The read of step 1 can be stale: another settings write may commit between
+        // that read and this transaction. The lock is taken only when the request carries a
+        // list, because only then does the audit entry record one.
+        let webhooks_before = if webhooks.is_some() { Some(self.repo.webhooks_for_update_in(&*tx, org).await?) } else { None };
+        settings.webhooks = self.repo.upsert_settings_in(&*tx, org, &settings, webhooks.clone()).await?;
         self.outbox.enqueue(&*tx, &events::settings_changed(&*self.ids, corr, actor, &org_prn, org, &settings, now)).await?;
+        let mut detail = json!({
+            "mode": mode.as_str(),
+            "fail_mode": fail_mode.as_str(),
+            "starter_version": (starter_version > 0).then_some(starter_version),
+        });
+        // The list keys appear only when the request carries the field.
+        if let Some(webhooks_before) = webhooks_before {
+            detail["webhooks_before"] = json!(webhooks_before);
+            detail["webhooks_after"] = json!(settings.webhooks);
+        }
         let entry = AuditEntry {
             id: self.ids.new_audit_id(),
             occurred_at: now,
@@ -438,11 +463,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
             resource_prn: Some(org_prn.canonical()),
             outcome: AuditOutcome::Committed,
             determining_policies: vec![],
-            detail: json!({
-                "mode": mode.as_str(),
-                "fail_mode": fail_mode.as_str(),
-                "starter_version": (starter_version > 0).then_some(starter_version),
-            }),
+            detail,
             correlation_id: Some(corr),
         };
         self.audit.record(&*tx, &entry).await?;
@@ -489,9 +510,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         let raw = match self.compiler.compile(&request).await {
             Ok(CompileOutcome::Accepted(out)) => match check_compiled(kind, &out) {
                 Ok(()) => {
-                    // SMA-753: remove this check with `reject_history_until_gateway_supports_it`
-                    // when the gateway evaluates history conditions.
-                    let history = reject_history_until_gateway_supports_it(&out);
+                    let history = history_rejections(&out, self.limits.history_conditions);
                     return Ok(if history.is_empty() { Compiled::Accepted(out) } else { Compiled::Rejected(history) });
                 }
                 // IAM's own checks: their reasons are `tool-policy-invalid` and
@@ -844,7 +863,12 @@ mod tests {
 
     /// A harness whose actor holds every tenant action at the org and every floor action at Root.
     pub(super) fn harness() -> Harness {
-        let h = bare_harness();
+        harness_with_history(false)
+    }
+
+    /// [`harness`] with `tool_policies.history_conditions` set to `history_conditions`.
+    pub(super) fn harness_with_history(history_conditions: bool) -> Harness {
+        let h = bare_harness_with(DEFAULT_CATALOG_CAP, history_conditions);
         for action in [
             Action::ManageToolCatalog,
             Action::ReadToolCatalog,
@@ -862,11 +886,15 @@ mod tests {
 
     /// A harness whose actor holds nothing.
     pub(super) fn bare_harness() -> Harness {
-        bare_harness_with_cap(DEFAULT_CATALOG_CAP)
+        bare_harness_with(DEFAULT_CATALOG_CAP, false)
     }
 
     /// [`bare_harness`] with another catalog size cap.
     fn bare_harness_with_cap(max_catalog_response_bytes: usize) -> Harness {
+        bare_harness_with(max_catalog_response_bytes, false)
+    }
+
+    fn bare_harness_with(max_catalog_response_bytes: usize, history_conditions: bool) -> Harness {
         let orgs = InMemoryOrgs::default();
         let org_id = seed_org(&orgs.0, ORG);
         let repo = InMemoryToolPolicies::default();
@@ -891,6 +919,7 @@ mod tests {
                 max_source_bytes: MAX_SOURCE,
                 max_window_ms: MAX_WINDOW_MS,
                 max_catalog_response_bytes,
+                history_conditions,
             },
             ids: SeqIds::default(),
             clock: clock.clone(),
@@ -1209,10 +1238,30 @@ mod tests {
         assert_eq!((rejections[0].line, rejections[0].column), (None, None));
         assert_eq!(
             rejections[0].message,
-            "policy rate uses a history rule (formerly, count_within or sum_within). The gateway cannot enforce history rules yet, so this set cannot be saved. Remove the temporal block, or wait for history support."
+            "policy rate uses a history rule (formerly, count_within or sum_within). History rules are off in this IAM (tool_policies.history_conditions = false), so this set cannot be saved. Remove the temporal block, or ask the operator to turn history rules on."
         );
         assert_eq!((h.repo.writes(), h.repo.insert_attempts(), h.uow.commits()), (0, 0, 0));
         assert!(audit_actions(&h).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_save_with_a_condition_is_refused_when_history_conditions_is_off() {
+        let h = harness_with_history(false);
+        h.compiler
+            .push(Ok(CompileOutcome::Accepted(output_with_history(STARTER_TOOL_POLICY_SOURCE, tenant_schema_json(&[]), &["rate"]))));
+        let rejections = rejected(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        assert_eq!(rejections.len(), 1, "{rejections:?}");
+        assert_eq!(rejections[0].reason, RejectionReason::HistoryUnsupported);
+    }
+
+    #[tokio::test]
+    async fn a_save_with_a_condition_is_accepted_when_history_conditions_is_on() {
+        let h = harness_with_history(true);
+        h.compiler
+            .push(Ok(CompileOutcome::Accepted(output_with_history(STARTER_TOOL_POLICY_SOURCE, tenant_schema_json(&[]), &["rate"]))));
+        let saved = h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await;
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(h.repo.writes(), 1);
     }
 
     #[tokio::test]
@@ -1450,6 +1499,30 @@ mod tests {
         assert_eq!(entries[1].action, "PutTool");
         assert_eq!(entries[1].detail, json!({"set": "tenant", "version": 2, "origin": "catalog_change", "catalog_revision": 1}));
         assert_eq!(h.uow.commits(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_catalog_write_that_adds_an_input_property_writes_a_catalog_change_version() {
+        // SMA-855 F16: the catalog coupling stays exact. An added input property only adds a
+        // Record attribute, which `outputs_equivalent_for_recompile` accepts, but the coupling
+        // uses `outputs_identical` and so still writes a new version.
+        let h = harness();
+        put_search(&h, 0).await;
+        accepted(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        let mut wider = search_schema();
+        wider["properties"]["page"] = json!({"type": "integer"});
+        let out = accepted(h.svc.put_tool(&h.actor, h.org, "search", ToolKind::Function, Some(wider), 1).await);
+        assert_eq!((out.catalog_revision, out.set_version), (2, 2));
+        let versions = h.repo.versions(&tenant(&h));
+        assert_eq!(versions.len(), 2);
+        assert_eq!((versions[1].origin, versions[1].catalog_revision), (VersionOrigin::CatalogChange, Some(2)));
+        let old = decode_compiled(&versions[0].compiled).unwrap();
+        let new = decode_compiled(&versions[1].compiled).unwrap();
+        assert!(
+            paigasus_iam_core::tool_policy::outputs_equivalent_for_recompile(&old, &new),
+            "the control: the change is additive, so only the exact comparator tells the two apart"
+        );
+        assert!(!outputs_identical(&old, &new));
     }
 
     #[tokio::test]
@@ -1860,7 +1933,7 @@ mod tests {
     use paigasus_iam_core::tool_policy::{FailMode, ToolPolicyMode};
 
     async fn put_mode(h: &Harness, mode: ToolPolicyMode, fail_mode: FailMode) -> Result<SettingsAccepted, TenancyError> {
-        h.svc.put_settings(&h.actor, h.org, mode, fail_mode).await
+        h.svc.put_settings(&h.actor, h.org, mode, fail_mode, None).await
     }
 
     #[tokio::test]
@@ -1891,7 +1964,7 @@ mod tests {
         let wire: Vec<&str> = ev.iter().map(|e| e.event_type.as_wire()).collect();
         assert_eq!(wire, vec!["iam.policy.tool_set.published", "iam.policy.tool_settings.changed"]);
         assert_eq!(ev[0].payload, json!({"org_id": h.org.to_string(), "version": 1, "origin": "starter"}));
-        assert_eq!(ev[1].payload, json!({"org_id": h.org.to_string(), "mode": "log_only", "fail_mode": "closed"}));
+        assert_eq!(ev[1].payload, json!({"org_id": h.org.to_string(), "mode": "log_only", "fail_mode": "closed", "webhooks": []}));
         let entries = h.audit.0.lock().unwrap().clone();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].action, "PutToolPolicySettings");
@@ -1968,6 +2041,85 @@ mod tests {
         let wire: Vec<&str> = events(&h).iter().map(|e| e.event_type.as_wire()).collect();
         assert_eq!(wire, vec!["iam.policy.tool_set.published", "iam.policy.tool_settings.changed"]);
         assert_eq!(h.audit.0.lock().unwrap().last().unwrap().detail["starter_version"], json!(null));
+    }
+
+    // ---- SMA-856: the webhook opt-in list ----
+
+    fn names(list: &[&str]) -> Option<Vec<String>> {
+        Some(list.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    fn settings_audit(h: &Harness) -> serde_json::Value {
+        let entries = h.audit.0.lock().unwrap().clone();
+        entries.iter().rev().find(|e| e.action == "PutToolPolicySettings").expect("a settings audit entry").detail.clone()
+    }
+
+    fn last_event_payload(h: &Harness) -> serde_json::Value {
+        events(h).last().expect("an event").payload.clone()
+    }
+
+    #[tokio::test]
+    async fn put_settings_with_webhooks_stores_audits_and_publishes_the_list() {
+        let h = harness();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["b", "a"])).await.unwrap();
+        assert_eq!(r.settings.webhooks, ["a", "b"]);
+        assert_eq!(h.repo.settings(h.org).await.unwrap().unwrap().webhooks, ["a", "b"]);
+        let detail = settings_audit(&h);
+        assert_eq!(detail["webhooks_before"], json!([]));
+        assert_eq!(detail["webhooks_after"], json!(["a", "b"]));
+        assert_eq!(last_event_payload(&h)["webhooks"], json!(["a", "b"]));
+    }
+
+    #[tokio::test]
+    async fn put_settings_without_webhooks_keeps_the_list_and_has_no_audit_keys() {
+        let h = harness();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["b", "a"])).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Open, None).await.unwrap();
+        assert_eq!(r.settings.webhooks, ["a", "b"]);
+        let detail = settings_audit(&h);
+        assert!(detail.get("webhooks_before").is_none(), "{detail}");
+        assert!(detail.get("webhooks_after").is_none(), "{detail}");
+        assert_eq!(last_event_payload(&h)["webhooks"], json!(["a", "b"]));
+    }
+
+    #[tokio::test]
+    async fn the_audited_predecessor_is_the_list_stored_right_before_the_write() {
+        let h = harness();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["a"])).await.unwrap();
+        // Another writer replaces the list after the outer read of step 1.
+        h.repo.store_webhooks_after_next_settings_read(h.org, vec!["b".to_owned()]);
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["c"])).await.unwrap();
+        assert_eq!(r.settings.webhooks, ["c"]);
+        let detail = settings_audit(&h);
+        assert_eq!(detail["webhooks_before"], json!(["b"]));
+        assert_eq!(detail["webhooks_after"], json!(["c"]));
+    }
+
+    #[tokio::test]
+    async fn put_settings_with_an_empty_list_clears_it() {
+        let h = harness();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["a"])).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&[])).await.unwrap();
+        assert_eq!(r.settings.webhooks, Vec::<String>::new());
+        let detail = settings_audit(&h);
+        assert_eq!(detail["webhooks_before"], json!(["a"]));
+        assert_eq!(detail["webhooks_after"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn an_unauthorized_caller_with_a_bad_opt_in_gets_forbidden() {
+        let h = bare_harness();
+        let err = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["Bad"])).await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn a_bad_opt_in_writes_nothing() {
+        let h = harness();
+        let err = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["Bad"])).await.unwrap_err();
+        assert_eq!(err, TenancyError::InvalidWebhookOptIn);
+        assert_eq!((h.repo.writes(), events(&h).len(), h.audit.0.lock().unwrap().len(), h.uow.commits()), (0, 0, 0, 0));
+        assert_eq!(h.repo.settings(h.org).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -2063,7 +2215,10 @@ mod tests {
         let h = harness();
         let absent = Uuid::from_u128(999);
         assert_eq!(h.svc.get_settings(&h.actor, absent).await.unwrap_err(), TenancyError::NotFound);
-        assert_eq!(h.svc.put_settings(&h.actor, absent, ToolPolicyMode::Off, FailMode::Closed).await.unwrap_err(), TenancyError::NotFound);
+        assert_eq!(
+            h.svc.put_settings(&h.actor, absent, ToolPolicyMode::Off, FailMode::Closed, None).await.unwrap_err(),
+            TenancyError::NotFound
+        );
     }
 
     // ---- SMA-775: the compiled-policy fetch ----

@@ -98,13 +98,13 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 - The gateway also has Docker-backed suites now (SMA-677). It has a `docker_preflight` canary.
   It has two Redis test binaries in the nextest `docker-containers` group. Its Moon task
   `paigasus-gateway-rs:test` runs on the `heavy-integration` mutex.
-- This repo now has **five** CA-bundle config knobs and they do NOT share semantics. `authn.extra_ca_bundle_path`,
-  `upstream.openai.extra_ca_bundle_path` (SMA-558) and `memory.s3.extra_ca_bundle_path` (SMA-829) **ADD** to the trust store — reqwest 0.13 (SMA-809)
+- This repo now has **eight** CA-bundle config knobs and they do NOT share semantics. `authn.extra_ca_bundle_path`,
+  `upstream.openai.extra_ca_bundle_path` (SMA-558), `upstream.anthropic.extra_ca_bundle_path` (SMA-750) and `memory.s3.extra_ca_bundle_path` (SMA-829) **ADD** to the trust store — reqwest 0.13 (SMA-809)
   verifies through `rustls-platform-verifier`: `add_root_certificate` calls are ADDED to the OS store, there is
   no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is a client BUILD error.
   The workspace uses `rustls-no-provider` and installs `ring` explicitly before each `Client` build (reqwest
-  panics without an installed provider). `outbox.publisher.root_ca_bundle` and the gateway's
-  `iam.tls.ca_cert_path` **REPLACE** it. The `extra_` prefix is the marker — a sixth knob must pick a side
+  panics without an installed provider). `outbox.publisher.root_ca_bundle`, the gateway's
+  `iam.tls.ca_cert_path`, `nats.ca_file` and the agent host's `gateway.ca_file` (SMA-851) **REPLACE** it. The `extra_` prefix is the marker — a ninth knob must pick a side
   and say which in its doc. Anything in an added bundle becomes an **unconstrained** anchor (no `cA` check),
   so it must contain roots only; a self-signed LEAF works too (put its own cert in the bundle) since rustls
   applies no `cA` check to a trust anchor.
@@ -339,6 +339,15 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   - The first `proto install wasm-opt` adds `~/.proto/shims/wasm-opt` to the shim-first `PATH` of the
     developer. Outside this crate directory the shim has no configured version. So another wasm-pack
     project on the same host can find this shim instead of its own binaryen.
+
+## Postgres fences
+
+- **A fence locks the lease row first, then checks the expiry in a new statement.** Do not put
+  `expires_at > clock_timestamp()` in the statement that waits for the row lock. Postgres READ
+  COMMITTED evaluates that `WHERE` before the wait. It evaluates it again only if the other
+  transaction changed the row. So a waiter on an unchanged row acts on an expired lease
+  (SMA-790 Task 15: heartbeat, first claim and run commit). Use `lock_live_lease` in
+  `rs/crates/services/paigasus-agent-host/src/adapters/persistence/lease_store/mod.rs`.
 
 ## Container images
 

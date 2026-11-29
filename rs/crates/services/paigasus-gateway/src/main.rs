@@ -9,7 +9,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway::adapters::http::{AppState, ResponsesSettings, router};
+use paigasus_gateway::adapters::anthropic::AnthropicClient;
+use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
 use paigasus_gateway::adapters::iam::IamClient;
 use paigasus_gateway::adapters::limits::build_limits;
 use paigasus_gateway::adapters::openai::OpenAiClient;
@@ -104,6 +105,11 @@ async fn serve() -> anyhow::Result<()> {
     // breaker's constructor reach the installed recorder. Eager: with `backend = "redis"`, a Redis
     // that is down fails the boot here (Q14).
     let limits = build_limits(config.limits.as_ref()).await?;
+    // SMA-753: the tool history, also after `init` (the metrics) and eager for Redis (spec D10, D11).
+    // ONE digester: the history keeps it, and `build_tool_policy` gives the history's digester to the
+    // policy cache (spec P3), so the no-key warning is logged once.
+    let history_config = paigasus_gateway::adapters::history::history_config_in_use(config.tool_policy.enabled, config.tool_history.as_ref());
+    let history = paigasus_gateway::adapters::history::build_tool_history(history_config, Arc::new(SystemClock), Arc::new(OsEntropy), runtime::history_digester(history_config)?).await?;
 
     // Outbound clients. IAM connects lazily (a dead IAM does not block startup); the OpenAI client
     // is built with the three split timeout budgets. Neither construction logs the key.
@@ -119,9 +125,27 @@ async fn serve() -> anyhow::Result<()> {
     // SMA-755: one recorder for the decider, the request side and the report site (P-8). The decision log
     // never waits for Redis or NATS, so a broker that is down does not block the boot (spec § 5.6).
     let decision_log = runtime::build_decision_log(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
-    let tool_policy_runtime = runtime::build_tool_policy(&config, decision_log.recorder)?;
+    let tool_policy_runtime = runtime::build_tool_policy(&config, decision_log.recorder, history.history)?;
     let tool_interception = runtime::tool_interception(&config, &tool_policy_runtime);
     let tool_policy = tool_policy_runtime.policy;
+
+    // SMA-750 D3, D4: the Anthropic client and the `/v1/messages` group, only with
+    // `[messages] enabled = true`. `validate` refuses that without `[upstream.anthropic]`.
+    let (anthropic, messages) = match (config.messages.enabled, config.upstream.anthropic.as_ref()) {
+        (true, Some(cfg)) => {
+            let client = AnthropicClient::new(cfg, Duration::from_secs(config.connect_timeout_secs), Duration::from_secs(config.stream_idle_timeout_secs))?;
+            tracing::info!("the anthropic messages route is on (SMA-750)");
+            let settings = MessagesSettings {
+                max_request_bytes: config.messages.max_request_bytes,
+                max_record_bytes: config.messages.max_record_bytes,
+                max_held_bytes: config.messages.max_held_bytes,
+                max_hold: Duration::from_secs(config.messages.max_hold_secs),
+            };
+            (Some(Arc::new(client)), Some(Arc::new(settings)))
+        }
+        (true, None) => anyhow::bail!("[messages] enabled = true needs [upstream.anthropic]"),
+        (false, _) => (None, None),
+    };
 
     let state = AppState {
         iam: Arc::new(iam),
@@ -140,6 +164,8 @@ async fn serve() -> anyhow::Result<()> {
                 max_held_bytes: config.responses.max_held_bytes,
             })
         }),
+        anthropic,
+        messages,
     };
     if config.dpop.enabled {
         tracing::info!("DPoP is on: the protected routes accept Authorization: DPoP with one DPoP proof header; IAM must have authn.dpop on");
@@ -236,10 +262,10 @@ async fn serve() -> anyhow::Result<()> {
 
     // Supervise: stop on the first of a shutdown signal or any task ending, broadcast graceful
     // shutdown to the rest, and surface the first error (SMA-463).
-    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, decision_log.tasks).await
+    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 35 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 38 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -318,7 +344,27 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL,
-        "Tool-policy findings, labeled by side (request, response) and kind (name_collision, unparsed_arguments, other)."
+        "Tool-policy findings, labeled by side (request, response), kind, detector and severity. The labels come from a closed table of triples; the rest is other."
+    );
+    describe_histogram!(
+        names::GATEWAY_TOOL_POLICY_DETECTOR_SECONDS,
+        "Seconds one detector stage takes, labeled by side (request, response) and stage (built_in, webhook, judge)."
+    );
+    describe_counter!(
+        names::GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
+        "Tool calls whose webhook provider failed, and opt-ins that were rejected, labelled by the configured provider name and a fixed reason. The provider is \"unknown\" for an opt-in name that is not registered or not valid (SMA-856)."
+    );
+    describe_counter!(
+        names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
+        "Tool-history store calls that failed or ran past the request budget, labeled by op (lookup, write, reserve, settle, append) and kind (io, server, decode, deadline)."
+    );
+    describe_counter!(
+        names::GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
+        "Ids that a request sent past the cap of 128 in one list, labeled by list (calls, results, refs)."
+    );
+    describe_counter!(
+        names::GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
+        "Tool-history events that a write removed, labeled by reason (retention, cap)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL,

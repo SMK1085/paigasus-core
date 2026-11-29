@@ -7,15 +7,18 @@
 //! reads a clock and never spawns anything.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
+use uuid::Uuid;
 
 use crate::anthropic::stream::AnthropicStream;
 use crate::decider::DecidedCall;
 use crate::decision_log::{CallFacts, ReportedCall};
 use crate::limits::{Limits, OnFailure};
 use crate::openai::stream::OpenAiStream;
+use crate::policy::{FieldPlan, call_fields};
 use crate::protocol::{Frame, Protocol, Step, StepError, Verdict, Verdicts};
 use crate::report::{ReportDecision, ReportEntry, reason_label, report_comment, report_entry};
 use crate::responses::stream::ResponsesStream;
@@ -90,6 +93,8 @@ pub struct Interceptor {
     ended: bool,
     last_emit: Instant,
     out: Vec<Action>,
+    /// The field plan of the request (SMA-753 P3). `None`: the report entries carry no fields.
+    plan: Option<Arc<FieldPlan>>,
 }
 
 fn choice_of(k: HoldKey) -> u32 {
@@ -100,6 +105,13 @@ fn choice_of(k: HoldKey) -> u32 {
 }
 
 impl Interceptor {
+    /// Set the field plan. Each report entry then carries the stored fields of its call.
+    #[must_use]
+    pub fn with_field_plan(mut self, plan: Option<Arc<FieldPlan>>) -> Self {
+        self.plan = plan;
+        self
+    }
+
     #[must_use]
     pub fn new(format: Format, limits: Limits, terminal: Bytes, now: Instant) -> Self {
         let proto: Box<dyn Protocol> = match format {
@@ -122,6 +134,7 @@ impl Interceptor {
             input_done: false,
             ended: false,
             last_emit: now,
+            plan: None,
             out: Vec::new(),
         }
     }
@@ -160,6 +173,11 @@ impl Interceptor {
 
     /// The upstream failed (D17): drop the queue, emit the terminal frame, and end.
     pub fn abort(&mut self) -> Vec<Action> {
+        self.abort_with(self.terminal.clone())
+    }
+
+    /// `abort` with `terminal` as the last frame (D17).
+    fn abort_with(&mut self, terminal: Bytes) -> Vec<Action> {
         if self.ended {
             return Vec::new();
         }
@@ -168,7 +186,7 @@ impl Interceptor {
         self.ended = true;
         let mut out = std::mem::take(&mut self.out);
         out.extend(self.proto.closing_on_abort(&self.verdicts).into_iter().map(Action::Emit));
-        out.push(Action::Emit(self.terminal.clone()));
+        out.push(Action::Emit(terminal));
         out
     }
 
@@ -204,7 +222,7 @@ impl Interceptor {
             }
         }
         if self.holding() && now.saturating_duration_since(self.last_emit) >= self.limits.keepalive {
-            self.emit(Bytes::from_static(sse::KEEP_ALIVE), now);
+            self.emit(Bytes::from_static(self.proto.keep_alive()), now);
         }
         self.settle(now)
     }
@@ -219,6 +237,17 @@ impl Interceptor {
     #[must_use]
     pub fn is_deciding(&self, hold: HoldKey) -> bool {
         matches!(self.holds.get(&hold), Some(Track::Deciding { .. }))
+    }
+
+    /// When `hold` completed, while it waits for its decision (SMA-855 plan P-10). The hold's
+    /// `decide_timeout` counts from this instant, so the decider computes its own deadline from it
+    /// (D35). `None` when the hold is not deciding.
+    #[must_use]
+    pub fn deciding_since(&self, hold: HoldKey) -> Option<Instant> {
+        match self.holds.get(&hold) {
+            Some(Track::Deciding { since, .. }) => Some(*since),
+            _ => None,
+        }
     }
 
     #[doc(hidden)]
@@ -274,7 +303,11 @@ impl Interceptor {
             Err(StepError::AfterEnd) => self.count(Metric::RecordDropped("after_done")),
             Ok(Step::UpstreamError(frame)) => {
                 if !self.queue.is_empty() || self.any_open() {
-                    let acts = self.abort();
+                    let acts = if self.proto.upstream_error_is_terminal() {
+                        self.abort_with(reframe_error(&frame))
+                    } else {
+                        self.abort()
+                    };
                     self.out.extend(acts);
                 } else {
                     self.enqueue(frame, now);
@@ -367,8 +400,12 @@ impl Interceptor {
         };
         let (verdict, decided, mut basis) = match (checked, self.limits.on_failure) {
             (Ok(d), _) => {
-                let decisions: Vec<Decision> = d.iter().map(|c| c.decision).collect();
-                let v = if decisions.iter().all(|d| d.is_allow()) { Verdict::AllowAll } else { Verdict::PerCall(decisions) };
+                let decisions: Vec<(Decision, Option<Uuid>)> = d.iter().map(|c| (c.decision, c.decision_id)).collect();
+                let v = if decisions.iter().all(|(d, _)| d.is_allow()) {
+                    Verdict::AllowAll
+                } else {
+                    Verdict::PerCall(decisions)
+                };
                 (v, d, Basis::Decider)
             }
             (Err(_), OnFailure::Block) => {
@@ -403,7 +440,11 @@ impl Interceptor {
             });
             let entry = report_entry(c, decision, basis, code);
             self.emit(report_comment(&entry), now);
-            self.out.push(Action::Reported(Box::new(ReportedCall::new(entry, Some(CallFacts::of(c)), d.detail))));
+            self.out.push(Action::Reported(Box::new(
+                ReportedCall::new(entry, Some(CallFacts::of(c)), d.detail)
+                    .with_decision_id(d.decision_id)
+                    .with_fields(call_fields(c, self.plan.as_deref())),
+            )));
         }
         if !observe {
             self.verdicts.insert(hold, verdict);
@@ -587,6 +628,19 @@ impl Interceptor {
     fn any_deciding(&self) -> bool {
         self.holds.values().any(|t| matches!(t, Track::Deciding { .. }))
     }
+}
+
+/// The upstream `error` record as one SSE frame: `event: error`, then one `data:` line per line
+/// of the payload (D17). The payload bytes are not changed.
+fn reframe_error(frame: &Frame) -> Bytes {
+    let mut b = b"event: error\n".to_vec();
+    for line in frame.payload.split(|c| *c == b'\n') {
+        b.extend_from_slice(b"data: ");
+        b.extend_from_slice(line);
+        b.push(b'\n');
+    }
+    b.push(b'\n');
+    Bytes::from(b)
 }
 
 #[cfg(test)]
@@ -1075,6 +1129,24 @@ mod tests {
     }
 
     #[test]
+    fn deciding_since_is_the_hold_completion() {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
+        let k = HoldKey::Choice(0);
+        assert_eq!(i.deciding_since(k), None, "no hold");
+        i.push(call(0, 0, "read", "{}").as_bytes(), t0);
+        assert_eq!(i.deciding_since(k), None, "assembling is not deciding");
+        let done = t0 + Duration::from_millis(700);
+        i.push(finish(0).as_bytes(), done);
+        assert_eq!(i.deciding_since(k), Some(done), "the instant of the completion, not of the first frame");
+        // A later tick does not move it.
+        i.tick(done + Duration::from_secs(1));
+        assert_eq!(i.deciding_since(k), Some(done));
+        i.decided(k, Ok(plain(vec![Decision::Allow])), done + Duration::from_secs(2));
+        assert_eq!(i.deciding_since(k), None, "after the decision");
+    }
+
+    #[test]
     fn finish_waits_for_a_pending_decision() {
         let t0 = Instant::now();
         let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
@@ -1315,6 +1387,36 @@ mod tests {
         evs.into_iter().map(ev).collect()
     }
 
+    /// One hold of one call, then a decider error. Returns the reported entries.
+    fn decider_error_reports(plan: Option<Arc<FieldPlan>>) -> Vec<ReportedCall> {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0).with_field_plan(plan);
+        let chunks = [call(0, 0, "send", r#"{"amount":5}"#), finish(0), "data: [DONE]\n\n".into()];
+        let mut acts: Vec<Action> = Vec::new();
+        for c in &chunks {
+            acts.extend(i.push(c.as_bytes(), t0));
+        }
+        acts.extend(i.finish(t0));
+        let hold = acts.iter().find_map(|a| if let Action::Decide { hold, .. } = a { Some(*hold) } else { None }).expect("one hold");
+        acts.extend(i.decided(hold, Err(DeciderError { reason: "test" }), t0));
+        reported(&acts).into_iter().cloned().collect()
+    }
+
+    #[test]
+    fn a_reported_call_carries_the_fields_of_its_plan() {
+        use paigasus_kernel::tool_policy::history::{Extracted, FieldPath};
+        let reps = decider_error_reports(Some(Arc::new(crate::policy::test_plan("send", "amount"))));
+        assert_eq!(reps.len(), 1);
+        assert_eq!(reps[0].entry.basis, Some(Basis::OnFailure), "the decider error path");
+        let fields = reps[0].fields.as_ref().expect("a plan gives fields");
+        assert!(matches!(fields.get(&FieldPath::new(vec!["amount".to_owned()]).unwrap()), Some(Extracted::Long(5))));
+    }
+
+    #[test]
+    fn no_plan_gives_no_fields() {
+        assert!(decider_error_reports(None).iter().all(|r| r.fields.is_none()));
+    }
+
     #[test]
     fn every_report_comment_has_one_reported_action() {
         let blocks_rm = |c: &[ToolCall]| {
@@ -1384,5 +1486,105 @@ mod tests {
         // A wrong-length answer is a decider error as well, and drops the details.
         let acts = run_actions(Format::OpenAiChat, limits(), &chat, &|_| Some(Ok(vec![DecidedCall::new(Decision::Allow, Some(a_detail())); 2])));
         assert!(reported(&acts).iter().all(|r| r.detail.is_none() && r.entry.basis == Some(Basis::OnFailure)));
+    }
+
+    #[test]
+    fn the_decision_id_reaches_the_reported_action() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let decide = move |_: &[ToolCall]| {
+            Some(Ok(vec![
+                DecidedCall::new(Decision::Allow, None).with_decision_id(a),
+                DecidedCall::new(Decision::Block { code: BlockCode::Policy }, None).with_decision_id(b),
+            ]))
+        };
+        let chat = [call(0, 0, "read", "{}"), call(0, 1, "rm", "{}"), finish(0), "data: [DONE]\n\n".into()];
+        let acts = run_actions(Format::OpenAiChat, limits(), &chat, &decide);
+        let reps = reported(&acts);
+        assert_eq!(reps.iter().map(|r| r.decision_id).collect::<Vec<_>>(), [Some(a), Some(b)]);
+        let text = emitted(&acts);
+        assert!(text.contains(&format!("was blocked (policy). ref={b}")), "{text}");
+        assert!(!text.contains(&a.to_string()), "an allowed call has no notice: {text}");
+    }
+
+    #[test]
+    fn a_decider_error_reports_no_decision_id() {
+        let chat = [call(0, 0, "read", "{}"), finish(0), "data: [DONE]\n\n".into()];
+        let acts = run_actions(Format::OpenAiChat, limits(), &chat, &|_| Some(Err(DeciderError { reason: "boom" })));
+        assert!(reported(&acts).iter().all(|r| r.decision_id.is_none()));
+        assert!(!emitted(&acts).contains("ref="));
+        // A wrong-length answer is a decider error as well: the ids do not belong to these calls.
+        let wrong = |_: &[ToolCall]| Some(Ok(vec![DecidedCall::new(Decision::Allow, None).with_decision_id(Uuid::from_u128(7)); 2]));
+        let acts = run_actions(Format::OpenAiChat, limits(), &chat, &wrong);
+        assert!(reported(&acts).iter().all(|r| r.decision_id.is_none()));
+    }
+
+    const ANTHROPIC_ERROR: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+
+    #[test]
+    fn an_anthropic_hold_keeps_alive_with_a_ping_event() {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::AnthropicMessages, limits(), Bytes::from_static(TERMINAL), t0);
+        i.push(tool_start(0, "read").as_bytes(), t0);
+        let ping = Bytes::from_static(b"event: ping\ndata: {\"type\":\"ping\"}\n\n");
+        let acts = i.tick(t0 + Duration::from_secs(10));
+        let emits: Vec<&Action> = acts.iter().filter(|a| matches!(a, Action::Emit(_))).collect();
+        assert_eq!(emits, vec![&Action::Emit(ping.clone())]);
+        let acts = i.tick(t0 + Duration::from_secs(11));
+        assert!(!acts.contains(&Action::Emit(ping)), "one per interval");
+    }
+
+    #[test]
+    fn the_chat_keep_alive_is_still_a_comment() {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
+        i.push(call(0, 0, "read", "{").as_bytes(), t0);
+        let acts = i.tick(t0 + Duration::from_secs(10));
+        assert!(acts.contains(&Action::Emit(Bytes::from_static(b": keep-alive\n\n"))));
+        let acts = i.tick(t0 + Duration::from_secs(11));
+        assert!(!acts.contains(&Action::Emit(Bytes::from_static(b": keep-alive\n\n"))), "one per interval");
+    }
+
+    #[test]
+    fn an_anthropic_upstream_error_mid_hold_is_the_terminal_frame() {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::AnthropicMessages, limits(), Bytes::from_static(TERMINAL), t0);
+        i.push(tool_start(0, "read").as_bytes(), t0);
+        let acts = i.push(ANTHROPIC_ERROR.as_bytes(), t0);
+        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(ANTHROPIC_ERROR.as_bytes()))), "{acts:?}");
+        let out = emitted(&acts);
+        assert!(!out.contains("terminal"), "the configured terminal frame is not emitted: {out}");
+        assert_eq!(out.matches("event: error").count(), 1, "{out}");
+        assert!(i.is_finished());
+    }
+
+    #[test]
+    fn an_anthropic_upstream_error_payload_lines_become_data_lines() {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::AnthropicMessages, limits(), Bytes::from_static(TERMINAL), t0);
+        i.push(tool_start(0, "read").as_bytes(), t0);
+        let acts = i.push(b"event: error\ndata: {\"type\":\"error\",\ndata: \"error\":{\"message\":\"x\"}}\n\n", t0);
+        assert_eq!(
+            acts.last(),
+            Some(&Action::Emit(Bytes::from_static(b"event: error\ndata: {\"type\":\"error\",\ndata: \"error\":{\"message\":\"x\"}}\n\n")))
+        );
+    }
+
+    #[test]
+    fn a_transport_failure_still_emits_the_terminal_frame() {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::AnthropicMessages, limits(), Bytes::from_static(TERMINAL), t0);
+        i.push(tool_start(0, "read").as_bytes(), t0);
+        let acts = i.abort();
+        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(TERMINAL))), "{acts:?}");
+    }
+
+    #[test]
+    fn the_chat_upstream_error_still_aborts() {
+        let t0 = Instant::now();
+        let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
+        i.push(call(0, 0, "read", "{").as_bytes(), t0);
+        let acts = i.push(data(json!({"error":{"message":"boom"}})).as_bytes(), t0);
+        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(TERMINAL))), "{acts:?}");
+        assert!(!emitted(&acts).contains("boom"));
     }
 }

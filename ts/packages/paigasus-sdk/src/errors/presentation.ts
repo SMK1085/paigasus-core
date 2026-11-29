@@ -9,7 +9,7 @@
 // refactor to `Partial<Record<…>>`, which the test notices; the test alone runs later.
 //
 // The `Exclude` is load-bearing: UNSPECIFIED is the zero sentinel, the test skips it, and
-// demanding an entry for it would make the table 93 keys rather than 92.
+// demanding an entry for it would make the table 102 keys rather than 101.
 import { ErrorReason } from '@paigasus/proto';
 
 import type { Presentation } from './types';
@@ -105,6 +105,16 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.INVALID_DPOP_PROOF]: 'from-transport',
   // SMA-787. A 503 from the agent host. The transport status table already presents it.
   [ErrorReason.STORE_UNAVAILABLE]: 'from-transport',
+  // SMA-852. The agent registry reasons. The transport status table already presents each status.
+  [ErrorReason.AGENT_NAME_TAKEN]: 'from-transport',
+  [ErrorReason.INBOX_EXISTS]: 'from-transport',
+  [ErrorReason.AGENT_VERSION_MISMATCH]: 'from-transport',
+  [ErrorReason.AGENT_ARCHIVED]: 'from-transport',
+  [ErrorReason.UNKNOWN_MODEL]: 'from-transport',
+  [ErrorReason.UNKNOWN_TOOL]: 'from-transport',
+  [ErrorReason.INVALID_AGENT_FIELD]: 'from-transport',
+  // SMA-851. A 409 from the agent host. The transport status table already presents a conflict.
+  [ErrorReason.GATEWAY_ORG_TAKEN]: 'from-transport',
   // SMA-774. The IAM tool catalog and tool policy set calls. The transport status table already
   // presents each of their statuses (invalid input, conflict, not found, unavailable).
   [ErrorReason.TOOL_POLICY_INVALID]: 'from-transport',
@@ -124,6 +134,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.TOOL_POLICY_MODE_TRANSITION_INVALID]: 'from-transport',
   [ErrorReason.TOOL_POLICY_HISTORY_UNSUPPORTED]: 'from-transport',
   [ErrorReason.TOOL_POLICY_HELD_NOT_ACCEPTABLE]: 'from-transport',
+  [ErrorReason.INVALID_WEBHOOK_OPT_IN]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',

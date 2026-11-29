@@ -202,7 +202,218 @@ set again without the temporal block. Then write the catalog.
 A catalog change that would break your live set is refused with `tool-catalog-breaks-policy`.
 Change the policy first, then change the catalog.
 
-## 4. Held versions
+## 4. Detector findings
+
+The gateway runs detectors on each tool call and on each tool result. A detector gives a finding.
+A finding has a kind and a severity. A finding does not block anything by itself. A finding blocks
+a call or a tool result only when one of your policies reads it.
+
+Your policies read the findings in three context attributes:
+
+- `context.findings` is the set of the finding kinds, for example
+  `["secret_in_args", "unseen_host"]`. `context.findings.isEmpty()` is the plain test for "no
+  findings".
+- `context.max_severity` is the highest severity of the findings, as a number: `info` is 0, `low`
+  is 1, `medium` is 2 and `high` is 3. It is -1 when there are no findings. So every comparison
+  with a real level is false for a call with no findings.
+- `context.call.hosts` is the set of the hosts in the call arguments, with no duplicates and in
+  sorted order. It holds every host of the arguments, also a host that is in the history. It is
+  empty for a call with no host. A comma does not end a URL in text. So
+  `https://a.example,https://b.example` gives the host `a.example,https`, and a deny list can miss
+  `b.example`.
+
+### The finding kinds
+
+| Kind | Detector | Severity | Meaning |
+|---|---|---|---|
+| `name_collision` | `kernel` | high | Two tool definitions have the same name. The platform floor blocks this already. |
+| `unparsed_arguments` | `kernel` | info or medium | `info`: the call has text input (`custom` or `apply_patch`). `medium`: the arguments are not valid JSON, or they have a duplicate key. |
+| `undeclared_tool` | `undeclared_tool` | medium | The model calls a tool that the client did not offer. |
+| `invalid_args` | `invalid_args` | low | The arguments do not agree with the JSON Schema of the tool. |
+| `unseen_host` | `unseen_host` | medium | A host in the arguments is not in the history of the request. |
+| `secret_in_args` | `secret_in_args` | high | The arguments hold a credential, for example a cloud access key. |
+| `injection_markers` | `injection_markers` | high or medium | A tool result holds a marker of a prompt injection. Only hidden Unicode tag text is `high`. |
+| `detector_error` | the detector that failed: `built_in`, `kernel`, or the name of the webhook provider (for example `hook_a`). The name `webhook` is used only for an opt-in name that is not valid or is reserved. | high, or the `failure_severity` of a webhook provider. An opt-in that is `not_permitted` or `unknown_provider` is always high. | A detector failed, or a scan limit stopped it. For a webhook provider that fails, the severity is the `failure_severity` of that provider. A name that you opted in to, but that is not open to your organization or not registered, is always `high`. |
+| `forged_history` | `kernel` | high | The request has a tool result for a call that the gateway did not forward. This kind needs the session history. |
+| `mixed_sessions` | `kernel` | medium | The calls and the tool results of the request belong to more than one session. This kind needs the session history. |
+| `history_truncated` | `kernel` | low | The history store removed events of the session at a limit. This kind needs the session history. |
+
+The three history kinds apply to each call of the request. Your policies read them only for a
+call. The decision of a tool result does not use them.
+
+`unparsed_arguments` is `info` for every `custom` and `apply_patch` call. So for these calls,
+`context.findings.isEmpty()` is always false, and `context.max_severity >= 0` is always true. Do
+not use these two tests to find a problem. Use `context.max_severity >= 1` or a test of a kind.
+
+### The starter policy
+
+This policy blocks a call or a tool result that has a `high` finding:
+
+```
+@id("detectors-block-high")
+forbid (principal, action, resource)
+when { context.max_severity >= 3 };
+```
+
+Add it to your set. Put your organization in `log_only` mode first. Read the decision log for one
+week. Then change the mode to `enforce`.
+
+This policy is a `forbid`, so it never removes a tool definition from a request. It blocks calls,
+and it replaces tool results.
+
+What the policy blocks:
+
+- `secret_in_args`, `name_collision` and `forged_history`.
+- `injection_markers` only for hidden Unicode tag text (rule `unicode_tags`). The other markers
+  are `medium`: chat template tokens, turn markers, close tags and phrases such as "ignore the
+  previous instructions". These markers occur in normal source code, tests and documentation, and
+  a coding agent reads such files as tool results. So they are signals only. The meaning of a text
+  is the job of a judge (SMA-857).
+- `detector_error`. A built-in or kernel error is `high`, so it blocks under this policy. That is fail
+  closed. A webhook failure has the `failure_severity` of its provider. Under this policy, a `high`
+  failure blocks and a `low` failure does not. There is one exception. An opt-in to a provider
+  whose `orgs` scope does not hold your organization (`not_permitted`), or to an unknown provider
+  (`unknown_provider`), is always `high`, whatever the `failure_severity` of the provider. The
+  starter policy then blocks the call. These are the causes of a detector error:
+  - A detector fails.
+  - A scan limit stops a scan.
+  - The scan of the request fails.
+  - A URL has an authority that is too long.
+  - A call has more than 256 hosts.
+
+  At the default limits, the gateway scans a request in full. A larger request limit or a smaller
+  `max_scan_bytes` of the operator can give a scan limit on old tool results.
+
+### When the detectors run
+
+- The detectors that read tool results run when your mode is `log_only` or `enforce`. In mode
+  `off`, the gateway does not scan the tool results, with one exception: a platform floor policy
+  that reads a detector result, for example `context.max_severity`. Then the gateway scans the
+  tool results also in mode `off`, and only the floor can replace a result. The shipped floor
+  does not read a detector result. So with the shipped floor, the findings of a tool result are
+  in the decision log only when your set is live and your mode is `log_only` or `enforce`.
+- The platform operator can stop all detectors with `[tool_policy.detectors] enabled = false`.
+  Then `context.max_severity` is -1 and `context.call.hosts` is `[]`, also when a finding of the
+  kernel such as `name_collision` exists. `context.findings` still holds the kernel kinds. Cedar
+  still evaluates your policies with these values. So the starter rule
+  `context.max_severity >= 3` and a forbid on a host in `context.call.hosts` never match while
+  the detectors are off. A rule such as `context.max_severity < 3` matches every call.
+
+### How a tool result is decided
+
+A tool result with findings is decided with the call that the result answers. The gateway
+evaluates your set two times: one time with the findings and one time without them. The gateway
+replaces the result when the findings make the policy deny the call. A forbid that applies also without the
+findings does not replace the result. In `log_only` mode, the gateway records the replacement,
+but it does not replace the result.
+
+- A tool result whose earlier call is not in the request is decided with the tool name of the
+  result, or with the empty tool name. A policy that names the tool of the result applies to
+  it. When the result has no tool name, a policy that names a tool does not apply to it.
+- The gateway never replaces a tool result with no call id and no tool name. The gateway records
+  it in the decision log with its findings.
+
+### What one aggregated `max_severity` cannot express
+
+`context.max_severity` tells how bad the worst finding is. It does not tell which kind the worst
+finding is. So a policy cannot say "block on `high`, but not when the only `high` finding is
+`detector_error`" with `max_severity` alone. If you want to allow a call when a detector fails
+(fail open), use a policy on the kinds:
+
+```
+@id("detectors-block-kinds")
+forbid (principal, action, resource)
+when { context.findings.containsAny(["secret_in_args", "injection_markers", "name_collision"]) };
+```
+
+This policy blocks every `injection_markers` finding, also the `medium` ones, because a kind in
+`context.findings` does not carry its severity.
+
+### Host rules
+
+An allow list of hosts for one tool:
+
+```
+@id("fetch-hosts")
+forbid (principal, action == Pgs::Gateway::Action::"fetch", resource)
+unless { ["docs.example.com", "api.example.com"].containsAll(context.call.hosts) };
+```
+
+An allow list finds only the hosts that the gateway can extract:
+
+- The gateway reads a host from a URL with the scheme `http`, `https`, `ws`, `wss` or `ftp`.
+- The gateway also reads a bare host, with no scheme, from a string value under one of these keys:
+  `url`, `uri`, `href`, `link`, `host`, `hostname`, `domain`, `endpoint`, `base_url` and
+  `website`. A bare host under a different key is not in `context.call.hosts`.
+- A host in a base64 string or in a different encoded string is not in `context.call.hosts`.
+
+A deny list of hosts fails open when a call has more than 256 hosts. Then `context.call.hosts`
+holds the first 255 hosts in sorted order and the value `<overflow>`, so a denied host can be
+absent from the set. Always pair a deny list with a test for `detector_error`:
+
+```
+@id("fetch-deny-hosts")
+forbid (principal, action == Pgs::Gateway::Action::"fetch", resource)
+when { context.call.hosts.containsAny(["evil.example"]) || context.findings.contains("detector_error") };
+```
+
+`unseen_host` has these limits:
+
+- The client writes the history of the request. So `unseen_host` is a hint, not a proof. A
+  client can put any host into the history.
+- With a Responses `previous_response_id`, the earlier turns are not in the request. Then
+  `unseen_host` occurs frequently.
+- A host does not count as seen when it is only in a tool result with a finding of `medium` or
+  higher. An attacker can split the URL and the instruction into two tool results to get past
+  this rule.
+
+### Webhook providers
+
+The platform operator can register webhook providers. A provider is an external service that
+reads each tool call and returns findings. Ask your operator for the provider names and the kinds
+that each provider returns.
+
+A provider runs for your organization only when you opt in:
+
+- In gRPC, set `webhooks` (a `WebhookOptIn` with `names`) in `PutToolPolicySettings`.
+- In REST, set `webhooks` to a list of names.
+- When you leave the field out, or send `null`, the list does not change. An empty list `[]`
+  clears the list.
+
+A name is `[a-z0-9_]{1,64}`. You can opt in to at most 16 names. The write fails with the reason
+`invalid-webhook-opt-in` when a name is not valid. A name that the operator did not register, or
+that is not open to your organization, gives a `detector_error` finding with severity `high`.
+
+A provider runs only when your mode is `log_only` or `enforce`. The provider receives the
+arguments of the tool call without redaction.
+
+The finding of a provider has the kind that the provider declared. A policy reads it like any
+other kind:
+
+```cedar
+@id("block-email-pii")
+forbid (principal, action, resource)
+when { context.findings.contains("pii_email") };
+```
+
+A provider that fails gives a `detector_error` finding. Its severity is the failure severity that
+the operator set. A rule such as `context.max_severity >= 3` does not match a `low` failure. The
+exception is an opt-in name that is `not_permitted` or `unknown_provider`: its finding is always
+`high`.
+
+When you opt out, the change applies to requests that start after the gateway refreshes its policy
+cache. A request that is already in progress keeps the policy snapshot from when it was screened.
+The later tool calls of that request can still go to the provider until the request ends.
+
+During an IAM outage, a changed opt-in list does not reach a gateway. The gateway gets the new list
+only when IAM is reachable again and a refresh loads it.
+
+With fail mode `open`, the gateway uses its last known list for at most `max_stale_secs`. After that,
+the tenant part is unavailable, and the gateway sends no webhook request for a new request of
+that tenant. A request that started before then keeps its policy snapshot, so its later tool calls
+can still go to the provider until the request ends.
+
+## 5. Held versions
 
 A new compiler or schema version can change how IAM compiles your set. IAM compiles your live
 set again after such a change. If the output is the same, your set gets a new live version with no
@@ -243,7 +454,7 @@ An accept of a held version that still exists but is no longer current returns
 after IAM made the held version, or when a save of the set commits during the accept. List the
 held versions again and use the current row, or save the set.
 
-## 5. Error and rejection codes
+## 6. Error and rejection codes
 
 A rejection is a successful response with the rejected list. An error uses the status shown.
 
@@ -266,3 +477,4 @@ A rejection is a successful response with the rejected list. An error uses the s
 | `tool-policy-version-not-found` | error | 404 `NOT_FOUND` | The version does not exist, or it is not live or superseded. It is also the answer for a held version that is gone. |
 | `tool-policy-mode-transition-invalid` | error | 409 `FAILED_PRECONDITION` | The first enable must go to `log_only` (reason 61). |
 | `tool-policy-history-unsupported` | rejection | - | The set has a history rule (reason 62). Not yet available. |
+| `invalid-webhook-opt-in` | error | 400 `INVALID_ARGUMENT` | A webhook name is not `[a-z0-9_]{1,64}`, or the list has more than 16 distinct names (reason 64). The field is `webhooks`. |
