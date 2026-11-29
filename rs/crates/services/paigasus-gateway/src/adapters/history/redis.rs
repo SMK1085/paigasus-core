@@ -8,12 +8,14 @@
 //! interleaves with another. Every instant comes from the gateway's clock; no script calls `TIME`.
 //! Rust builds every key name and passes it in `KEYS`. The exceptions are the `s:` key of a
 //! session and the `e:` key of an event that a link names, which `LOOKUP_SCRIPT` builds from a
-//! prefix in `ARGV` and only reads, and the keys of the window read in `APPEND_SCRIPT`: the `e:`
-//! key of each member that it reads, and the `h:` and `x:` keys of each tool of an every-tool read
-//! (the `t:` index holds tool digests, so only the script knows them). All of these are only read.
+//! prefix in `ARGV` and only reads, and the keys of the window read in `APPEND_SCRIPT`: the `h:` and
+//! `x:` keys of each tool of an every-tool read (the `t:` index holds tool digests, so only the
+//! script knows them). The window read no longer reads an `e:` key. All of these are only read.
 //! That is allowed because Redis Cluster is not supported (N4).
 //!
-//! Layout. A client string in a key name is a digest (`link_digest`), never the raw string:
+//! Layout. Two prefixes (spec SMA-867 § 5): `HISTORY_PREFIX` (`v2:`) for the `h:`, `t:`, `x:`, `x:t:`
+//! and `e:` keys, and `LINK_PREFIX` (`v1:`) for the `l:` and `s:` keys, whose format did not change.
+//! A client string in a key name is a digest (`link_digest`), never the raw string:
 //! - `h:<org>:<s|p|k>:<sha256(scope id)>:<sha256(tool)>`: a sorted set, score `ts_ms`, member the body text of the event (invariant I1: at most one member per event, and it is the current `e:b`).
 //! - `t:<org>:<s|p|k>:<sha256(scope id)>`: the set of tool digests of a history.
 //! - `e:<org>:<event id>`: a hash, `b` = the JSON body, `v` = the verdict, and on a call event
@@ -27,6 +29,10 @@
 //! - `x:t:<org>:<s|p|k>:<sha256(scope id)>`: a string, the every-tool mark of a history: the time of
 //!   a write whose tool did not fit in the `t:` index (`MAX_INDEXED_TOOLS`). It keeps the larger
 //!   value.
+//!
+//! Pop order. At equal scores, a Redis sorted set orders by member text, so a cap trim pops the
+//! member with the lowest body text. The memory store pops the lowest event id. The two orders
+//! can differ at one score. The truncation mark keeps the result correct in both stores.
 //!
 //! The window read (spec P4) runs at the end of a reserve, after its writes, so the reply holds the
 //! pending events of the reserve. It reads at most `MAX_READ_SETS` sets and `MAX_READ_EVENTS`
@@ -59,6 +65,10 @@
 //! `missing_bodies` (A2, spec SMA-867 § 6.3). A second event of the same id in one call finds the
 //! first, so a set never holds two members of one id. A tool that only a rewrite touched still
 //! gets the index, trim and TTL step.
+//!
+//! The rewrite is limited to the sets of the tool in the request. An event id that comes with a
+//! different tool than its reserve breaks the second half of I1: the set of the old tool keeps the
+//! old member.
 //!
 //! Every key gets `EXPIRE KEY_TTL_SECS` on each write. A trim never deletes an `e:` body: another
 //! history can still hold the event, and the body expires by its TTL.
@@ -123,7 +133,7 @@ const APPEND_SCRIPT: &str = concat!(
 --       then per event (6 values): id, body, tool index (1..T), verdict, d-link count, c-link count,
 --       then R (the number of read sets; only read when window_from is set),
 --       then per read set (3 values): 't' (one tool), 'e' (every tool) or another value (a set
---       that the adapter does not know: truncated), the h: key prefix and the x: key prefix of
+--       kind that the adapter does not know: this truncates EVERY set, with no event), the h: key prefix and the x: key prefix of
 --       the history ('' unless 'e').
 -- KEYS: s-key, H t-keys, H x:t keys (the every-tool marks), T * H h-keys (tool t, history i at
 --       1 + 2H + (t - 1) * H + i), T * H x-keys (at 1 + 2H + T * H + (t - 1) * H + i),

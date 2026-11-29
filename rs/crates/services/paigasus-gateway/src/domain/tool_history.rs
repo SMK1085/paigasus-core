@@ -226,7 +226,8 @@ pub struct SetWindow {
     pub scope: Scope,
     pub tool: SetTool,
     /// Sorted by (`ts_ms`, id), from `from_ms` on. Future events and the pending events of this
-    /// reserve are included. The member carries the body, so the read needs no `e:` key.
+    /// reserve are included. The member is the body, so the read needs no `e:` key. A set that
+    /// passed a read limit has no event here, and every set of the read is then truncated.
     pub events: Vec<WindowEvent>,
     /// The truncation mark of the set: the largest score that a cap trim removed. For `Every`, the
     /// largest of the index mark and the marks of the sets that it read.
@@ -287,7 +288,8 @@ pub struct AppendReply {
     /// One entry per set of `ReserveRequest::read`, in its order. Empty for any other call.
     pub window: Vec<SetWindow>,
     /// The sets where an append under a reserved id found no old member of the event (spec SMA-867
-    /// § 6.3). A settle reports its own count.
+    /// § 6.3). One set counts once. An expiry race or an eviction causes it. A settle reports its
+    /// own count in `SettleReply::missing_bodies`.
     pub missing_bodies: u64,
 }
 

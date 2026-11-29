@@ -392,10 +392,11 @@ impl PolicyCache {
         let conditions = map_conditions(Part::Tenant, &source.conditions, source.max_window_ms, &floor.slots()).map_err(CompileFailure::History)?;
         let policies = ToolPolicies::compile(Arc::clone(&floor.floor), &source.text, &source.catalog).map_err(|_| CompileFailure::Cedar)?;
         let history = HistoryPolicy::build(&floor.conditions, &conditions, org, catalog_of(source), None, self.digester.as_ref());
-        // Once per org and policy version: only a new compile gets here. The floor-only policy
-        // (`floor_history`) falls back with no log (SMA-867 § 7.2).
+        // Once per tenant compile (a new policy version or a new floor): the warning fires on each
+        // compile of the org. The floor-only policy (`floor_history`) falls back with no log
+        // (SMA-867 § 7.2).
         if history.read().is_some_and(|r| r.fell_back) {
-            tracing::warn!(org = %org, sets = MAX_READ_SETS, "the history read plan of the tool-policy set falls back to every-tool sets");
+            tracing::warn!(org = %org, limit = MAX_READ_SETS, "the history read plan of the tool-policy set falls back to every-tool sets");
         }
         Ok(CompiledTenant {
             policies: Arc::new(policies),

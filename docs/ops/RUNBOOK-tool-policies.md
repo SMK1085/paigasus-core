@@ -549,9 +549,10 @@ slot is missing.
 - Use a dedicated Redis instance or a dedicated logical database.
 - Set `maxmemory-policy noeviction`. Every history key has a TTL. Any other policy can evict a
   history key. An evicting policy can remove any key of the history, an event body too.
-- A window read skips a member whose event body is gone. The event then does not count for a
-  condition. The metric `gateway_tool_history_events_missing_total` counts it. An expiry race
-  causes a rare count. A steady rise means eviction. Set `noeviction`.
+- Since SMA-867, the sorted-set member holds the event body. A window read needs no `e:` key. The
+  metric `gateway_tool_history_events_missing_total` counts a write that finds no old member or no
+  event body (see "Metrics"). An expiry race causes a rare count. A steady rise means eviction. Set
+  `noeviction`.
 - The history can share the limits Redis of SMA-677. Split them when the hold read time grows
   (see "Sizing").
 - The history must NOT share the IAM Redis.
@@ -572,32 +573,64 @@ With `backend = "redis"` the gateway checks Redis at boot.
 
 ### Sizing
 
-Memory is about: events per day x (event body of about 60 B + 3 sorted-set entries of about 60 B
-each) + the links. One history and tool pair holds at most 10,000 events. The retention is 25 hours.
-The gateway removes older events at each write.
+Since SMA-867, each sorted-set member is the body text of the event. One history and tool pair
+holds at most 10,000 events. The retention is 25 hours. The gateway removes older events at each
+write.
+
+The memory was measured with `history_memory_per_event` in `tests/perf.rs`. The test writes events
+of one tool with one `amount` field of type Long. It used Redis 7.4 in Docker.
+
+- A principal `h:` key with 1,000 events used 207,600 B. That is 207.6 B for each event. With 10
+  events it used 3,088 B, or 308.8 B for each event, because of the fixed cost of the key.
+- One `e:` key used 440 B.
+- A member was 113 B. The `h:` key had the `skiplist` encoding for both sizes.
+
+A member over `zset-max-listpack-value` (default 64 B) moves a sorted set from `listpack` to
+`skiplist`. The body of an event is always over 64 B, so every `h:` key is a `skiplist`. This costs
+most on small sets, for example the session sets.
+
+For one event, use about 440 B for its `e:` key and about 208 B for each `h:` set that holds it.
+Check these numbers for your field plans. A history with more fields has larger bodies. These
+estimates are derived from the measurement. They are not measured sums.
 
 Each hold reads its window of events from Redis. The cost of the read is linear in the number of
-events in the window. It measured about 1 to 2 microseconds of Redis and client time for each event.
-Redis runs one hold read at a time. So the holds of concurrent requests wait for each other. The
-gateway tests measure a history of 1,000 events. The time grows with the number of events and with
-the number of concurrent requests.
-
-The read has limits. A request reads at most 64 entries, and at most 20,000 events in total. An
-entry is one tool set of one scope. The every-tool set counts as one entry. An `any_catalog_tool`
-rule over more than 64 tools (the catalog tools and the tools that the rule names) reads the
-every-tool set, not one entry for each tool. Its result is the same, because the gateway still
-matches each event against the catalog. A read plan with more than 64 entries in total is still
-truncated after the 64th entry. This can occur with many rules, or with catalog rules of up to 64
-tools in more than one scope. The slots that read such an entry are missing, with the reason
-`truncated`, and they fail closed. A read that goes past 20,000 events is truncated. The slots that read it are then missing, with the reason
-`truncated`, and they fail closed. A history of 3 tools with 10,000 events each, read by an
-every-tool rule, measured about 240 ms for one hold read on a development host.
+events in the window. The SMA-867 read does not read an `e:` key for each event, so it costs less
+than before. Redis runs one hold read at a time. So the holds of concurrent requests wait for each
+other. The time grows with the number of events and with the number of concurrent requests.
 
 The design limit is a p99 of less than 15 ms for `gateway_tool_policy_overhead_seconds` (spec P15).
-This build does not meet it at 8 concurrent holds. With a history of 1,000 events and 8 holds in
-flight, the measured p99 was 17.5 to 19.0 ms in 5 of 5 runs. The host was a development Mac, with
-Redis in Docker Desktop. A change of the storage layout is expected to lower the Redis time. It is a
-follow-up.
+With a history of 1,000 events, the latest measured p99 is 6.420 ms. The host was a development
+Mac, with Redis in Docker Desktop. The final five runs are recorded in the pull request of
+SMA-867 (Task 11).
+
+The read has limits. A request reads at most 64 entries, and at most 20,000 events in total. An
+entry is one tool set of one scope. The every-tool set counts as one entry. When a read passes a
+limit, the gateway reads no event. Every set of that hold comes back truncated, so every history
+slot of the hold is missing, with the reason `truncated`. These slots fail closed. A history of 3
+tools with 10,000 events each, read by an every-tool rule, passes the 20,000 event limit.
+
+A read plan can need more than 64 entries. This occurs with many named tools, or with
+`any_catalog_tool` rules in more than one scope. The gateway then moves conditions to the `Every`
+set of a scope, in two steps. This is the fallback of spec SMA-867 § 6.5:
+
+1. For each scope in the order session, principal, key, while the total is above 64, the gateway
+   moves every `any_catalog_tool` condition of the scope to the `Every` set.
+2. If the total is still above 64, the gateway moves every condition of each scope in the same
+   order to its `Every` set. The total is then at most 64.
+
+The fallback does not change the result of a condition. Its cost is more reads. A fallen-back
+condition reads every tool of the history. It has these costs:
+
+- An `Every` read can pass 20,000 events for a busy principal or key. Every set of the hold is then
+  truncated, in all scopes.
+- The mark of an `Every` set is the largest mark of all indexed tools. A cap trim of any tool in
+  that scope makes every fallen-back condition of the scope truncated. A 257th tool does the same.
+- A fallback moves conditions to the `Every` set, which holds every tool. So its mark and the
+  20,000 event limit make these slots `Truncated` more often. This fails closed. It is a change in
+  availability, not in correctness.
+- The floor and the tenant conditions share one plan. A tenant rule can make floor slots fall back.
+- The gateway logs one warning for each tenant compile that falls back. A tenant compile is a new
+  policy version or a new floor. The warning has the fields `org` and `limit`.
 
 The 15 ms limit excludes the wait time of the late stages (the webhook providers and the judge).
 `gateway_tool_policy_detector_seconds{stage="webhook"}` measures the webhook time.
@@ -612,8 +645,9 @@ Section 2.3 of `RUNBOOK-observability.md` lists the history metrics.
 - `gateway_tool_history_store_errors_total`: store calls that failed.
 - `gateway_tool_history_ids_capped_total`: ids that a request sent past the cap of 128 in one list.
 - `gateway_tool_history_events_trimmed_total`: events that a write removed, by `retention` or `cap`.
-- `gateway_tool_history_events_missing_total`: events that a window read skipped, because the event
-  body was gone. It has no label. A steady rise means that Redis evicts keys.
+- `gateway_tool_history_events_missing_total`: history event copies that a write could not find. It
+  counts an append under a reserved id that finds no old member in a set. It also counts a settle
+  whose event has no `e:` key. It has no label. A steady rise means that Redis evicts keys.
 - `gateway_tool_history_slots_missing_total{part, reason}`: slots with no value in a decision.
   `part` is `floor` or `tenant`. `reason` is one of 8 values: `disabled` (no `[tool_history]`
   table), `store` (a reserve error, a deadline or a budget skip), `no_session` (the session lookup
@@ -654,6 +688,36 @@ Do these steps before you deploy PR 1, or PR 2, to a gateway older than PR 1.
 2. Look for a temporal block (a history condition) in each set.
 3. For each set that has one, tell the tenant about the change above. Or publish a condition-free
    version (see "Gateway rollback" for the definition) before the deploy.
+
+### Before you deploy SMA-867
+
+SMA-867 changes the layout of the history keys. The sorted-set member is now the body of the event.
+The change is a cold switch (spec `2026-11-28-sma-867-history-member-body-design.md` § 5).
+
+- The keys `h:`, `t:`, `x:` and `e:` move to the prefix `paigasus:gateway:history:v2:`. The new build
+  never reads or writes the `v1:` form of these keys.
+- The keys `l:` and `s:` keep the prefix `paigasus:gateway:history:v1:`. Their format did not change.
+
+You accept these three costs when you deploy:
+
+1. The history conditions see no event from before the deploy, for up to 24 hours (the longest
+   window). A rule such as "deny X after Y" can allow a call that it must deny in that time.
+2. During the rollout, old and new replicas do not see the events of each other.
+3. A rollback within 25 hours reads the old `v1:` events. Its history goes back in time to the
+   deploy, and the events of the new build are absent. After 25 hours, a rollback starts empty.
+
+Check the memory headroom before you deploy. The `v1:` keys stay until their TTL, next to the
+growing `v2:` keys. Add the `v2:` estimate for 25 hours (see "Sizing") to `used_memory`. The sum
+must stay under `maxmemory`. If it does not, every reserve fails with an OOM error.
+
+An optional cleanup removes the `v1:` keys after the rollout. It removes the data that a rollback
+within 25 hours reads. Do the cleanup only when you will not roll back.
+
+1. Run `SCAN` with `MATCH` on each of `paigasus:gateway:history:v1:h:*`,
+   `paigasus:gateway:history:v1:t:*`, `paigasus:gateway:history:v1:x:*` and
+   `paigasus:gateway:history:v1:e:*`.
+2. Run `UNLINK` on the keys in batches.
+3. Never match `l:` or `s:`. Those keys are in use.
 
 ### Gateway rollback
 
@@ -738,8 +802,7 @@ These limits apply after PR 2.
 - A lost settle keeps the call link of a blocked call. A forged result for that call then counts
   as linked, and it adds a result event. This can make a `formerly(x::response)` or a
   `count_within(...) >= N` permit allow a call. The risk is low, because the client never sees the
-  call id of a blocked call. A deny append that runs before a late reserve has the same effect. The
-  reserve then writes the call link of the blocked call, and nothing deletes it.
+  call id of a blocked call.
 - One mistyped call, or one call with unparsed arguments, makes every condition that depends on it
   missing for up to 24 hours, in the histories of that call. Only the session, the principal or
   the key of that client is affected.
@@ -757,7 +820,10 @@ These limits apply after PR 2.
     organization. That replica stores only the paths of the floor conditions.
   So a new field cap starts from zero. Do not rely on it for the first 24 hours.
 - The tool index never removes a tool. A history that reaches 256 tools makes every-tool rules
-  fail closed (the slot is missing) while that history is active.
+  fail closed (the slot is missing) while that history is active. The same happens to an
+  `any_catalog_tool` rule over more than 64 tools, and to every condition of a scope that fell back
+  to its `Every` set (see "Sizing"). The fallback makes these slots `Truncated` more often. This
+  fails closed.
 - The hold read costs time in proportion to the events in the window (see "Sizing"). A truncated
   hold that passes through still makes no event.
 - Under a tenant `fail_mode = open`, a store error makes every tenant policy only observed for that

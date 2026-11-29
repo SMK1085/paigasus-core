@@ -635,6 +635,8 @@ impl SessionStore for MemorySessionStore {
         for item in &req.items {
             let clock = st.clock_ms;
             let Some(body) = st.bodies.get_mut(&(req.org, item.event_id)).filter(|b| b.alive(clock)) else {
+                // A settle of a gone event keeps its `c:` links (spec § 6.2: a settle does not
+                // change, except the count).
                 missing_bodies += 1;
                 continue;
             };

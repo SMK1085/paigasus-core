@@ -1215,6 +1215,53 @@ async fn p99_policy_overhead_with_history_conditions() {
     assert!(p99 < 0.015, "p99 {p99}");
 }
 
+/// SMA-867 § 8: the memory of one history event. The test seeds a principal history of `send`
+/// events with one `amount` Long (a real field plan), for N = 10 and N = 1,000. It reads
+/// `MEMORY USAGE` of the principal `h:` key and of one `e:` key, and the `OBJECT ENCODING` of the
+/// `h:` key. It prints the bytes for each event. It asserts that the numbers are real: the bytes
+/// are above 0, and the encoding follows the length of a member (`zset-max-listpack-value`, 64).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement in release mode"]
+async fn history_memory_per_event() {
+    let Some((_node, url)) = paigasus_test_docker::start_redis_image_or_skip("7.4-alpine", "perf history memory").await else {
+        return;
+    };
+    let (store, _history) = history_rig::history(&url).await;
+    let mut conn = paigasus_redis::connect(&url, paigasus_gateway::adapters::history::redis::breaker_metrics())
+        .await
+        .expect("connect to the test Redis");
+    let org = Uuid::try_parse(ORG_A).expect("org uuid");
+    let hkey = history_key(org, Scope::Principal, PRINCIPAL_1, "send");
+    for n in [10usize, 1_000] {
+        let _: () = redis::cmd("FLUSHALL").query_async(&mut conn).await.expect("flush the test Redis");
+        history_rig::seed(store.as_ref(), "send", n, Some(10)).await;
+        let h_bytes: u64 = redis::cmd("MEMORY").arg("USAGE").arg(&hkey).query_async(&mut conn).await.expect("MEMORY USAGE of the h: key");
+        let encoding: String = redis::cmd("OBJECT").arg("ENCODING").arg(&hkey).query_async(&mut conn).await.expect("OBJECT ENCODING of the h: key");
+        let members: Vec<String> = redis::cmd("ZRANGE").arg(&hkey).arg(0).arg(0).query_async(&mut conn).await.expect("one member");
+        let member_len = members.first().map_or(0, String::len);
+        let (_, e_keys): (String, Vec<String>) = redis::cmd("SCAN")
+            .arg(0)
+            .arg("MATCH")
+            .arg("paigasus:gateway:history:v2:e:*")
+            .arg("COUNT")
+            .arg(10_000)
+            .query_async(&mut conn)
+            .await
+            .expect("SCAN for an e: key");
+        let e_key = e_keys.first().expect("an e: key exists");
+        let e_bytes: u64 = redis::cmd("MEMORY").arg("USAGE").arg(e_key).query_async(&mut conn).await.expect("MEMORY USAGE of the e: key");
+        println!(
+            "history memory, N = {n}: h: key {h_bytes} B = {:.1} B per event, e: key {e_bytes} B, member {member_len} B, h: encoding {encoding}",
+            h_bytes as f64 / n as f64
+        );
+        assert!(h_bytes > 0 && e_bytes > 0, "the keys exist and use memory");
+        assert!(encoding == "listpack" || encoding == "skiplist", "the encoding of the h: key: {encoding}");
+        if member_len > 64 {
+            assert_eq!(encoding, "skiplist", "a member over 64 B moves the set to a skiplist");
+        }
+    }
+}
+
 /// SMA-753 P15: 10,000 events in each of three tools and an `Every` read. The predicate is an
 /// event kind with no tool, so the condition reads the every-tool set (a tool predicate on this
 /// three-tool catalog reads three named sets instead). The read passes `MAX_READ_EVENTS` (20,000),
