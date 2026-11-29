@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01PiVyfkCRUwMHMSXStApU27",
+  "agent_id": "a5032003ae2321f3d",
+  "subagent_type": "Explore",
+  "task_description": "Audit Debug types for secret content",
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 98922,
+    "cache_read_tokens": 1060592,
+    "output_tokens": 14296,
+    "api_call_count": 17
+  },
+  "started_at": "2026-11-29T15:14:00.923291+01:00",
+  "completed_at": "2026-11-29T15:16:00.581044+01:00"
+}
