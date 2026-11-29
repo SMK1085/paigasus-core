@@ -31,6 +31,10 @@
 //!   a write whose tool did not fit in the `t:` index (`MAX_INDEXED_TOOLS`). It keeps the larger
 //!   value.
 //!
+//! A mark that is not a number has lost its boundary. A write replaces it with the time of the
+//! script (or the larger value of the trim), so a read that starts before that time reports
+//! truncated until the TTL ends. A window read that meets such a mark fails closed (`PGSKEYMARK`).
+//!
 //! Pop order. At equal scores, a Redis sorted set orders by member text, so a cap trim pops the
 //! member with the lowest body text. The memory store pops the lowest event id. The two orders
 //! can differ at one score. The truncation mark keeps the result correct in both stores.
@@ -239,11 +243,19 @@ local function xkey(t, i)
 end
 
 -- A truncation mark keeps the larger value, and gets the TTL of its set. A stored value that is
--- not a number counts as no mark: the new value replaces it, and the script goes on. An error
--- here would stop the script after the trim and before `w`.
+-- not a number (or is NaN) has lost its boundary: an earlier trim may have been higher than
+-- `value`. So it gets the time of the script (`now`), or `value` if that is larger. A read that
+-- starts before that time then reports truncated until the TTL ends, so reads fail closed. An
+-- error here would stop the script after the trim and before `w`, so the script goes on.
 local function raise_mark(key, value)
   local old = tonumber(redis.call('GET', key) or '')
-  if not old or old < value then
+  if old ~= nil and old ~= old then
+    old = nil
+  end
+  local stored = redis.call('EXISTS', key) == 1
+  if stored and old == nil then
+    redis.call('SET', key, string.format('%.0f', math.max(now, value)))
+  elseif not stored or old < value then
     redis.call('SET', key, string.format('%.0f', value))
   end
   redis.call('EXPIRE', key, ttl)

@@ -523,12 +523,12 @@ async fn a_complete_event_keeps_the_a2_rule_after_a_trim() {
     }
 }
 
-/// A mark that is a string and not a number is a corrupt mark. The script replaces it with a valid
-/// one and goes on. It must not stop after the trim and the `ZADD`, before `w`: that would leave a
+/// A mark that is a string and not a number is a corrupt mark. The script replaces it with the
+/// time of the script, because the corrupt mark lost its boundary. It goes on. It must not stop after the trim and the `ZADD`, before `w`: that would leave a
 /// partial event. Here the `t:` index of the principal is full, so the append of a new tool raises
 /// the every-tool mark, and that mark holds text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_mark_that_is_not_a_number_is_replaced_and_the_event_is_complete() {
+async fn a_mark_that_is_not_a_number_is_replaced_by_the_script_time_and_the_event_is_complete() {
     let Some(h) = harness("7.4-alpine", "history_store_redis a non-numeric mark is replaced").await else {
         return;
     };
@@ -546,7 +546,7 @@ async fn a_mark_that_is_not_a_number_is_replaced_and_the_event_is_complete() {
     assert_eq!(redis_cli(&h.node, &["SET", &xkey, "not a number"]).await, "OK");
     store.append(&send_append(&hs, id, EventVerdict::Allow, NOW)).await.expect("the append replaces the bad mark");
     let mark = redis_cli(&h.node, &["GET", &xkey]).await;
-    assert_eq!(mark.parse::<u64>().ok(), Some(NOW), "the mark is a number now: {mark}");
+    assert_eq!(mark.parse::<u64>().ok(), Some(NOW), "the mark is the script time: {mark}");
     let ekey = event_key(hs.org, id);
     assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "the event is complete");
     let body = redis_cli(&h.node, &["HGET", &ekey, "b"]).await;
@@ -559,7 +559,7 @@ async fn a_mark_that_is_not_a_number_is_replaced_and_the_event_is_complete() {
 /// not a number is replaced there, and the script goes on to `w`. The principal set is over its cap
 /// by one, so the append pops the lowest member.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_mark_that_is_not_a_number_is_replaced_by_the_cap_trim_and_the_event_is_complete() {
+async fn a_mark_that_is_not_a_number_is_replaced_by_the_script_time_at_a_cap_trim_and_the_event_is_complete() {
     let Some(h) = harness("7.4-alpine", "history_store_redis a cap trim replaces a non-numeric mark").await else {
         return;
     };
@@ -576,10 +576,9 @@ async fn a_mark_that_is_not_a_number_is_replaced_by_the_cap_trim_and_the_event_i
     assert_eq!(redis_cli(&h.node, &["EVAL", fill, "1", &sets[1], &base, &cap.to_string()]).await, "1");
     assert_eq!(redis_cli(&h.node, &["SET", &mark_key, "not a number"]).await, "OK");
     store.append(&send_append(&hs, id, EventVerdict::Allow, NOW)).await.expect("the append replaces the bad mark");
-    let popped_score = NOW - 100_000 + 1;
+    // The popped score is NOW - 100_000 + 1. The script time is larger, so the mark is the script time.
     let mark = redis_cli(&h.node, &["GET", &mark_key]).await;
-    let mark: u64 = mark.parse().unwrap_or_else(|_| panic!("the mark is a number now: {mark}"));
-    assert!(mark >= popped_score, "the mark {mark} covers the popped score {popped_score}");
+    assert_eq!(mark.parse::<u64>().ok(), Some(NOW), "the mark is the script time, not the popped score: {mark}");
     let ekey = event_key(hs.org, id);
     assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "the event is complete");
     let principal = members_of(&h.node, &sets[1]).await;
@@ -589,6 +588,61 @@ async fn a_mark_that_is_not_a_number_is_replaced_by_the_cap_trim_and_the_event_i
     for key in &sets {
         assert!(members_of(&h.node, key).await.contains(&(body.clone(), NOW.to_string())), "{key}");
     }
+}
+
+/// A corrupt mark lost its truncation boundary. The cap trim must not write the popped score
+/// then: a trim at a lower score would LOWER the boundary under an earlier, higher trim. Here a
+/// trim at S1 sets the mark. The mark is then corrupted. A later trim pops a lower score S2. The
+/// mark must be the script time, and a window read that starts between S2 and S1 must read as
+/// truncated (`mark_ms >= from`), because events above S2 were removed by the first trim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_corrupt_mark_never_lowers_the_boundary_of_an_earlier_trim() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a corrupt mark keeps the boundary").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(10);
+    let sets = completion_sets(&hs);
+    let cap = paigasus_gateway::domain::tool_history::MAX_EVENTS_PER_TOOL;
+    let mark_key = mark_key(hs.org, Scope::Principal, &hs.principal, "send");
+    let (first, second) = (Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2011), Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2012));
+    // Trim 1: the set holds `cap` members at NOW-50000+1 ..= NOW-50000+cap. The append pops S1.
+    let s1 = NOW - 50_000 + 1;
+    let fill = "for i = 1, tonumber(ARGV[2]) do redis.call('ZADD', KEYS[1], tonumber(ARGV[1]) + i, 'filler-' .. i) end return 1";
+    let base = (NOW - 50_000).to_string();
+    assert_eq!(redis_cli(&h.node, &["EVAL", fill, "1", &sets[1], &base, &cap.to_string()]).await, "1");
+    store.append(&send_append(&hs, first, EventVerdict::Allow, NOW)).await.expect("the first trim");
+    let mark: u64 = redis_cli(&h.node, &["GET", &mark_key]).await.parse().expect("a number");
+    assert_eq!(mark, s1, "the first trim sets the mark to S1");
+    // An outside write corrupts the mark. The set gets a member below S1 and room for it.
+    assert_eq!(redis_cli(&h.node, &["SET", &mark_key, "not a number"]).await, "OK");
+    let s2 = NOW - 90_000;
+    assert_eq!(redis_cli(&h.node, &["ZREM", &sets[1], "filler-2"]).await, "1");
+    assert_eq!(redis_cli(&h.node, &["ZADD", &sets[1], &s2.to_string(), "old"]).await, "1");
+    // Trim 2: the append pops `old` (S2 < S1).
+    let later = NOW + 1_000;
+    store.append(&send_append(&hs, second, EventVerdict::Allow, later)).await.expect("the second trim");
+    assert!(!members_of(&h.node, &sets[1]).await.iter().any(|(m, _)| m == "old"), "the trim popped S2");
+    let mark: u64 = redis_cli(&h.node, &["GET", &mark_key]).await.parse().expect("a number");
+    assert!(mark >= s1, "the mark {mark} is not below S1 {s1}");
+    assert_eq!(mark, later, "the mark is the script time");
+    // The fillers are not event bodies: remove them so that the read can decode the set.
+    let (lo, hi) = ((NOW - 60_000).to_string(), (NOW - 1).to_string());
+    redis_cli(&h.node, &["ZREMRANGEBYSCORE", &sets[1], &lo, &hi]).await;
+    // A window that starts between S2 and S1 must read as truncated.
+    let read = ReserveRequest {
+        read: Some(ReadRequest {
+            from_ms: NOW - 70_000,
+            sets: vec![(Scope::Principal, SetTool::Tool("send".into()))],
+        }),
+        ..send_reserve(&hs, Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2013), later + 1_000)
+    };
+    let reply = store.reserve(&read).await.expect("the window read");
+    // The evaluator reads a set as truncated when its mark is at or above the window start.
+    let from = NOW - 70_000;
+    assert_eq!(reply.window.len(), 1);
+    assert!(reply.window[0].mark_ms.is_some_and(|m| m >= from), "truncated: {:?}", reply.window[0].mark_ms);
 }
 
 /// A truncation mark that is not a number makes the window read fail closed. It does not read as

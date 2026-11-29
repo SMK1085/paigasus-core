@@ -607,8 +607,17 @@ read only reads: the `h:`, `x:` and `t:` keys of other tools. The check does not
 Run `TYPE` on these history keys and delete the bad one. No partial event results.
 
 A history mark (an `x:` key) that is not a number makes the window read fail closed. The error
-text starts with `PGSKEYMARK` and names the key, and the call counts as a store error. Delete the
-bad `x:` key with `UNLINK`. The next trim writes a new mark, and the read works again.
+text starts with `PGSKEYMARK` and names the key, and the call counts as a store error. Do not
+delete the bad `x:` key. The key holds the boundary of an earlier truncation. If you delete it,
+a read can look complete although the trim removed events. Set the key to the current time in
+epoch milliseconds, with the TTL that the gateway gives to history keys. This is `KEY_TTL_SECS`
+(`RETENTION_MS / 1000`, 90000 seconds):
+
+    SET <key> <now-ms> EX 90000
+
+History conditions whose window starts before that time read as truncated (they fail closed)
+until the TTL ends. A write that meets a bad mark does the same: it sets the mark to the time of
+the script.
 
 ### The memory backend
 
