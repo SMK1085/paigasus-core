@@ -151,6 +151,9 @@ end
 
 /// The error code of the key type guard. The reply is `PGSKEYTYPE <key> is a <type>, not a <type>`.
 pub const KEY_TYPE_ERROR: &str = "PGSKEYTYPE";
+/// The error code of a window read that meets a truncation mark that is not a number. The reply is
+/// `PGSKEYMARK <key> is not a number`. The read fails closed: the mark records a trim.
+pub const MARK_ERROR: &str = "PGSKEYMARK";
 
 /// The key type guard, shared by `APPEND_SCRIPT` and `SETTLE_SCRIPT` (SMA-867). Redis does not roll
 /// back a script after a command error, and a command on a key of the wrong type is such an error.
@@ -580,13 +583,31 @@ if window_from ~= '' then
     else
       local xprefix = ARGV[a + 3 * r + 1]
       local k2 = KEYS[k + 2 * r]
-      local mark = redis.call('GET', k2)
-      mark = mark and tonumber(mark) or nil
-      for _, d in ipairs(plan[r][2]) do
-        local m = redis.call('GET', xprefix .. d)
-        if m and (not mark or tonumber(m) > mark) then
-          mark = tonumber(m)
+      -- A mark records an earlier truncation. One that is present and not a number must not read
+      -- as no mark: the read would look complete. It fails closed with PGSKEYMARK and the key.
+      -- This read runs after every write, so the error leaves no partial event.
+      local bad_mark = nil
+      local function read_mark(key)
+        local v = redis.call('GET', key)
+        if not v then
+          return nil
         end
+        local n = tonumber(v)
+        if not n or n ~= n then
+          bad_mark = bad_mark or key
+          return nil
+        end
+        return n
+      end
+      local mark = read_mark(k2)
+      for _, d in ipairs(plan[r][2]) do
+        local m = read_mark(xprefix .. d)
+        if m and (not mark or m > mark) then
+          mark = m
+        end
+      end
+      if bad_mark then
+        return redis.error_reply('PGSKEYMARK ' .. bad_mark .. ' is not a number')
       end
       local replies = {}
       for _, h in ipairs(plan[r][1]) do
@@ -785,17 +806,19 @@ fn unavailable_kind(err: &redis::RedisError) -> UnavailableKind {
 
 /// The detail is the error kind and the server error code only. Never `err.to_string()`: that
 /// text can carry the Redis URL, a host or a password. The one exception is the text of the key
-/// type guard (`KEY_TYPE_ERROR`): the scripts write it, and it holds only a key name and two
+/// type guard (`KEY_TYPE_ERROR`) and of the bad mark error (`MARK_ERROR`): the scripts write them, and it holds only a key name and two
 /// types. A key name holds digests and ids, never a client string.
 fn unavailable(err: &redis::RedisError) -> HistoryStoreError {
     let mut detail = match err.code() {
         Some(code) => format!("redis error kind={:?} code={code}", err.kind()),
         None => format!("redis error kind={:?}", err.kind()),
     };
-    if err.code() == Some(KEY_TYPE_ERROR)
-        && let Some(text) = err.detail()
-    {
-        detail = format!("{detail}: {KEY_TYPE_ERROR} {text}");
+    for guard in [KEY_TYPE_ERROR, MARK_ERROR] {
+        if err.code() == Some(guard)
+            && let Some(text) = err.detail()
+        {
+            detail = format!("{detail}: {guard} {text}");
+        }
     }
     HistoryStoreError::Unavailable { kind: unavailable_kind(err), detail }
 }

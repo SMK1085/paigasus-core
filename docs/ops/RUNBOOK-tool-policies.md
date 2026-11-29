@@ -606,6 +606,10 @@ A `code=WRONGTYPE` error with no key name has another source. It comes from a ke
 read only reads: the `h:`, `x:` and `t:` keys of other tools. The check does not cover these keys.
 Run `TYPE` on these history keys and delete the bad one. No partial event results.
 
+A history mark (an `x:` key) that is not a number makes the window read fail closed. The error
+text starts with `PGSKEYMARK` and names the key, and the call counts as a store error. Delete the
+bad `x:` key with `UNLINK`. The next trim writes a new mark, and the read works again.
+
 ### The memory backend
 
 The `memory` backend is for development. It supports one replica only. A second replica does not

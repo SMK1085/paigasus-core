@@ -555,6 +555,86 @@ async fn a_mark_that_is_not_a_number_is_replaced_and_the_event_is_complete() {
     }
 }
 
+/// The cap trim raises the mark of its tool (`ZPOPMIN`, then `raise_mark`). A stored mark that is
+/// not a number is replaced there, and the script goes on to `w`. The principal set is over its cap
+/// by one, so the append pops the lowest member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mark_that_is_not_a_number_is_replaced_by_the_cap_trim_and_the_event_is_complete() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a cap trim replaces a non-numeric mark").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(8);
+    let sets = completion_sets(&hs);
+    let id = Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2008);
+    let cap = paigasus_gateway::domain::tool_history::MAX_EVENTS_PER_TOOL;
+    let mark_key = mark_key(hs.org, Scope::Principal, &hs.principal, "send");
+    // Scores NOW-100000+1 ..= NOW-100000+cap: inside the retention, below the new event.
+    let base = (NOW - 100_000).to_string();
+    let fill = "for i = 1, tonumber(ARGV[2]) do redis.call('ZADD', KEYS[1], tonumber(ARGV[1]) + i, 'filler-' .. i) end return 1";
+    assert_eq!(redis_cli(&h.node, &["EVAL", fill, "1", &sets[1], &base, &cap.to_string()]).await, "1");
+    assert_eq!(redis_cli(&h.node, &["SET", &mark_key, "not a number"]).await, "OK");
+    store.append(&send_append(&hs, id, EventVerdict::Allow, NOW)).await.expect("the append replaces the bad mark");
+    let popped_score = NOW - 100_000 + 1;
+    let mark = redis_cli(&h.node, &["GET", &mark_key]).await;
+    let mark: u64 = mark.parse().unwrap_or_else(|_| panic!("the mark is a number now: {mark}"));
+    assert!(mark >= popped_score, "the mark {mark} covers the popped score {popped_score}");
+    let ekey = event_key(hs.org, id);
+    assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "the event is complete");
+    let principal = members_of(&h.node, &sets[1]).await;
+    assert_eq!(principal.len(), cap, "the set is at its cap");
+    assert!(principal.iter().all(|(m, _)| m != "filler-1"), "the popped member does not come back");
+    let body = redis_cli(&h.node, &["HGET", &ekey, "b"]).await;
+    for key in &sets {
+        assert!(members_of(&h.node, key).await.contains(&(body.clone(), NOW.to_string())), "{key}");
+    }
+}
+
+/// A truncation mark that is not a number makes the window read fail closed. It does not read as
+/// no mark: that would make a read after a trim look complete. The error names the key only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mark_that_is_not_a_number_fails_the_window_read_closed() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a non-numeric mark fails the read").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(9);
+    let id = Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2009);
+    store.append(&send_append(&hs, id, EventVerdict::Allow, NOW - 10)).await.expect("the first append");
+    let read = |tool: SetTool| ReserveRequest {
+        read: Some(ReadRequest {
+            from_ms: NOW - 100,
+            sets: vec![(Scope::Principal, tool)],
+        }),
+        ..send_reserve(&hs, Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2010), NOW)
+    };
+    store.reserve(&read(SetTool::Every)).await.expect("the control read passes");
+    for (case, key, tool) in [
+        ("the every-tool mark", tools_mark_key(hs.org, Scope::Principal, &hs.principal), SetTool::Every),
+        (
+            "a per-tool mark that the every-tool read uses",
+            mark_key(hs.org, Scope::Principal, &hs.principal, "send"),
+            SetTool::Every,
+        ),
+        ("the mark of a one-tool read", mark_key(hs.org, Scope::Principal, &hs.principal, "send"), SetTool::Tool("send".into())),
+    ] {
+        assert_eq!(redis_cli(&h.node, &["SET", &key, "not a number"]).await, "OK", "{case}");
+        match store.reserve(&read(tool)).await {
+            Err(HistoryStoreError::Unavailable {
+                kind: UnavailableKind::Server,
+                detail,
+            }) => {
+                assert!(detail.contains("PGSKEYMARK") && detail.contains(&key), "{case}: {detail}");
+                assert!(!detail.contains("send\""), "{case}: no body in the detail: {detail}");
+            }
+            other => panic!("{case}: expected the fail-closed error, got {other:?}"),
+        }
+        assert_eq!(redis_cli(&h.node, &["DEL", &key]).await, "1", "{case}");
+    }
+}
+
 /// Every key of one org: its type, its content and its PTTL, as one JSON object. A hash and a set
 /// are sorted, so two snapshots of the same state are equal. ARGV[1] is the `SCAN` pattern.
 const SNAPSHOT_LUA: &str = "local out, cursor = {}, '0' repeat local r = redis.call('SCAN', cursor, 'MATCH', ARGV[1], 'COUNT', 1000) cursor = r[1] \
