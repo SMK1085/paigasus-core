@@ -1,0 +1,111 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 8.99kB done
+#1 DONE 0.0s
+
+#2 resolve image config for docker-image://docker.io/docker/dockerfile:1
+#2 DONE 0.5s
+
+#3 docker-image://docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+#3 resolve docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183 0.0s done
+#3 CACHED
+
+#4 [internal] load metadata for docker.io/library/ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+#4 DONE 0.0s
+
+#5 [internal] load .dockerignore
+#5 transferring context: 461B done
+#5 DONE 0.0s
+
+#6 [rootfs 1/4] FROM docker.io/library/ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+#6 resolve docker.io/library/ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 0.0s done
+#6 CACHED
+
+#7 [internal] load build context
+#7 transferring context: 1.23kB done
+#7 DONE 0.0s
+
+#8 [rootfs 2/4] RUN set -eux;     arch="$(dpkg --print-architecture)";     case "$arch" in       amd64) sha="8e5e8df4dc783dcfa827ca9990ba871af350738de67c51706b3c06bfd4725ab0edbddd9ad4110d1047ecfdc586f7dac6" ;;       arm64) sha="216f10d4cc461411558fa4ac03fc24e104589126f87657457877389ae8015e1eac4299fcd8557c0dfea3d33342aa3297" ;;       *) echo "no pinned chisel checksum for architecture ${arch}" >&2; exit 1 ;;     esac;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20       install -y --no-install-recommends ca-certificates curl jq zstd;     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz       "https://github.com/canonical/chisel/releases/download/v1.4.2/chisel_v1.4.2_linux_${arch}.tar.gz";     echo "${sha}  /tmp/chisel.tar.gz" | sha384sum -c -;     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin;     mkdir -p /rootfs;     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs       base-files_base base-files_release-info base-files_chisel       libc6_libs libgcc-s1_libs ca-certificates_data       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; };     cat /tmp/cut.log
+#8 0.076 + dpkg --print-architecture
+#8 0.077 + arch=arm64
+#8 0.077 + sha=216f10d4cc461411558fa4ac03fc24e104589126f87657457877389ae8015e1eac4299fcd8557c0dfea3d33342aa3297
+#8 0.077 + timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+#8 0.087 Ign:1 http://ports.ubuntu.com/ubuntu-ports noble InRelease
+#8 0.087 Ign:2 http://ports.ubuntu.com/ubuntu-ports noble-updates InRelease
+#8 0.087 Ign:3 http://ports.ubuntu.com/ubuntu-ports noble-backports InRelease
+#8 0.087 Ign:4 http://ports.ubuntu.com/ubuntu-ports noble-security InRelease
+#8 1.094 Ign:1 http://ports.ubuntu.com/ubuntu-ports noble InRelease
+#8 1.094 Ign:2 http://ports.ubuntu.com/ubuntu-ports noble-updates InRelease
+#8 1.094 Ign:3 http://ports.ubuntu.com/ubuntu-ports noble-backports InRelease
+#8 1.094 Ign:4 http://ports.ubuntu.com/ubuntu-ports noble-security InRelease
+#8 3.105 Ign:1 http://ports.ubuntu.com/ubuntu-ports noble InRelease
+#8 3.105 Ign:2 http://ports.ubuntu.com/ubuntu-ports noble-updates InRelease
+#8 3.105 Ign:3 http://ports.ubuntu.com/ubuntu-ports noble-backports InRelease
+#8 3.105 Ign:4 http://ports.ubuntu.com/ubuntu-ports noble-security InRelease
+#8 7.109 Err:1 http://ports.ubuntu.com/ubuntu-ports noble InRelease
+#8 7.109   Could not connect to ports.ubuntu.com:80 (0.0.0.0). - connect (111: Connection refused)
+#8 7.109 Err:2 http://ports.ubuntu.com/ubuntu-ports noble-updates InRelease
+#8 7.109   Unable to connect to ports.ubuntu.com:80:
+#8 7.109 Err:3 http://ports.ubuntu.com/ubuntu-ports noble-backports InRelease
+#8 7.109   Unable to connect to ports.ubuntu.com:80:
+#8 7.109 Err:4 http://ports.ubuntu.com/ubuntu-ports noble-security InRelease
+#8 7.109   Unable to connect to ports.ubuntu.com:80:
+#8 7.113 Reading package lists...
+#8 7.122 W: Failed to fetch http://ports.ubuntu.com/ubuntu-ports/dists/noble/InRelease  Could not connect to ports.ubuntu.com:80 (0.0.0.0). - connect (111: Connection refused)
+#8 7.122 W: Failed to fetch http://ports.ubuntu.com/ubuntu-ports/dists/noble-updates/InRelease  Unable to connect to ports.ubuntu.com:80:
+#8 7.122 W: Failed to fetch http://ports.ubuntu.com/ubuntu-ports/dists/noble-backports/InRelease  Unable to connect to ports.ubuntu.com:80:
+#8 7.122 W: Failed to fetch http://ports.ubuntu.com/ubuntu-ports/dists/noble-security/InRelease  Unable to connect to ports.ubuntu.com:80:
+#8 7.122 W: Some index files failed to download. They have been ignored, or old ones used instead.
+#8 7.123 + timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends ca-certificates curl jq zstd
+#8 7.127 Reading package lists...
+#8 7.131 Building dependency tree...
+#8 7.132 Reading state information...
+#8 7.132 Package ca-certificates is not available, but is referred to by another package.
+#8 7.132 This may mean that the package is missing, has been obsoleted, or
+#8 7.132 is only available from another source
+#8 7.132 
+#8 7.132 E: Package 'ca-certificates' has no installation candidate
+#8 7.132 E: Unable to locate package curl
+#8 7.132 E: Unable to locate package jq
+#8 7.132 E: Unable to locate package zstd
+#8 ERROR: process "/bin/sh -c set -eux;     arch=\"$(dpkg --print-architecture)\";     case \"$arch\" in       amd64) sha=\"${CHISEL_SHA384_amd64}\" ;;       arm64) sha=\"${CHISEL_SHA384_arm64}\" ;;       *) echo \"no pinned chisel checksum for architecture ${arch}\" >&2; exit 1 ;;     esac;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20       install -y --no-install-recommends ca-certificates curl jq zstd;     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz       \"https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_${arch}.tar.gz\";     echo \"${sha}  /tmp/chisel.tar.gz\" | sha384sum -c -;     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin;     mkdir -p /rootfs;     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs       base-files_base base-files_release-info base-files_chisel       libc6_libs libgcc-s1_libs ca-certificates_data       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; };     cat /tmp/cut.log" did not complete successfully: exit code: 100
+------
+ > [rootfs 2/4] RUN set -eux;     arch="$(dpkg --print-architecture)";     case "$arch" in       amd64) sha="8e5e8df4dc783dcfa827ca9990ba871af350738de67c51706b3c06bfd4725ab0edbddd9ad4110d1047ecfdc586f7dac6" ;;       arm64) sha="216f10d4cc461411558fa4ac03fc24e104589126f87657457877389ae8015e1eac4299fcd8557c0dfea3d33342aa3297" ;;       *) echo "no pinned chisel checksum for architecture ${arch}" >&2; exit 1 ;;     esac;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20       install -y --no-install-recommends ca-certificates curl jq zstd;     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz       "https://github.com/canonical/chisel/releases/download/v1.4.2/chisel_v1.4.2_linux_${arch}.tar.gz";     echo "${sha}  /tmp/chisel.tar.gz" | sha384sum -c -;     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin;     mkdir -p /rootfs;     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs       base-files_base base-files_release-info base-files_chisel       libc6_libs libgcc-s1_libs ca-certificates_data       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; };     cat /tmp/cut.log:
+7.131 Building dependency tree...
+7.132 Reading state information...
+7.132 Package ca-certificates is not available, but is referred to by another package.
+7.132 This may mean that the package is missing, has been obsoleted, or
+7.132 is only available from another source
+7.132 
+7.132 E: Package 'ca-certificates' has no installation candidate
+7.132 E: Unable to locate package curl
+7.132 E: Unable to locate package jq
+7.132 E: Unable to locate package zstd
+------
+Dockerfile:71
+--------------------
+  70 |     # a `rootfs` step fails.
+  71 | >>> RUN set -eux; \
+  72 | >>>     arch="$(dpkg --print-architecture)"; \
+  73 | >>>     case "$arch" in \
+  74 | >>>       amd64) sha="${CHISEL_SHA384_amd64}" ;; \
+  75 | >>>       arm64) sha="${CHISEL_SHA384_arm64}" ;; \
+  76 | >>>       *) echo "no pinned chisel checksum for architecture ${arch}" >&2; exit 1 ;; \
+  77 | >>>     esac; \
+  78 | >>>     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update; \
+  79 | >>>     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
+  80 | >>>       install -y --no-install-recommends ca-certificates curl jq zstd; \
+  81 | >>>     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz \
+  82 | >>>       "https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_${arch}.tar.gz"; \
+  83 | >>>     echo "${sha}  /tmp/chisel.tar.gz" | sha384sum -c -; \
+  84 | >>>     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin; \
+  85 | >>>     mkdir -p /rootfs; \
+  86 | >>>     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs \
+  87 | >>>       base-files_base base-files_release-info base-files_chisel \
+  88 | >>>       libc6_libs libgcc-s1_libs ca-certificates_data \
+  89 | >>>       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; }; \
+  90 | >>>     cat /tmp/cut.log
+  91 |     COPY --chmod=0755 docker/chisel-dpkg-status.sh /usr/local/bin/chisel-dpkg-status.sh
+--------------------
+ERROR: failed to build: failed to solve: process "/bin/sh -c set -eux;     arch=\"$(dpkg --print-architecture)\";     case \"$arch\" in       amd64) sha=\"${CHISEL_SHA384_amd64}\" ;;       arm64) sha=\"${CHISEL_SHA384_arm64}\" ;;       *) echo \"no pinned chisel checksum for architecture ${arch}\" >&2; exit 1 ;;     esac;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20       install -y --no-install-recommends ca-certificates curl jq zstd;     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz       \"https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_${arch}.tar.gz\";     echo \"${sha}  /tmp/chisel.tar.gz\" | sha384sum -c -;     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin;     mkdir -p /rootfs;     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs       base-files_base base-files_release-info base-files_chisel       libc6_libs libgcc-s1_libs ca-certificates_data       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; };     cat /tmp/cut.log" did not complete successfully: exit code: 100

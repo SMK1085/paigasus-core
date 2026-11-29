@@ -1,0 +1,69 @@
+# F-two: made by hand from F-builder and F-rootfs (SMA-875)
+------
+ > [builder 5/5] RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git     --mount=type=cache,id=target-no-such-crate,target=/src/target     --mount=type=cache,id=target-policy-compiler,target=/src/tools/paigasus-policy-compiler/target     cargo auditable build --release --locked -p "no-such-crate" --bin "no-such-crate"  && mkdir -p /out/extra && cp "/src/target/release/no-such-crate" /out/service  && if [ "no-such-crate" = "paigasus-iam" ]; then       cargo auditable build --release --locked --manifest-path tools/paigasus-policy-compiler/Cargo.toml       && cp tools/paigasus-policy-compiler/target/release/paigasus-policy-compiler /out/extra/;     fi:
+14.84   Downloaded lalrpop v0.22.2
+15.28   Downloaded nix v0.31.4
+ object v0.39.1
+16.01   Downloaded icu_normalizer v2.4.0
+16.32   Downloaded petgraph v0.7.1
+ libc v0.2.191
+18.41   Downloaded libsqlite3-sys v0.40.0
+18.64   Downloaded linux-raw-sys v0.12.1
+18.91   Downloaded sea-orm v2.0.4
+19.01 error: package ID specification `no-such-crate` did not match any packages
+------
+WARNING: No output specified with docker-container driver. Build result will only remain in the build cache. To push result image into registry use --push or to load image into docker use --load
+Dockerfile:41
+--------------------
+  40 |     # `/out/extra` is made for every BIN: the final stage copies it, and for the gateway it is empty.
+  41 | >>> RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+  42 | >>>     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+  43 | >>>     --mount=type=cache,id=target-${BIN},target=/src/target \
+  44 | >>>     --mount=type=cache,id=target-policy-compiler,target=/src/tools/paigasus-policy-compiler/target \
+  45 | >>>     cargo auditable build --release --locked -p "${BIN}" --bin "${BIN}" \
+  46 | >>>  && mkdir -p /out/extra && cp "/src/target/release/${BIN}" /out/service \
+  47 | >>>  && if [ "${BIN}" = "paigasus-iam" ]; then \
+  48 | >>>       cargo auditable build --release --locked --manifest-path tools/paigasus-policy-compiler/Cargo.toml \
+  49 | >>>       && cp tools/paigasus-policy-compiler/target/release/paigasus-policy-compiler /out/extra/; \
+  50 | >>>     fi
+  51 |     
+--------------------
+------
+ > [rootfs 2/4] RUN set -eux;     arch="$(dpkg --print-architecture)";     case "$arch" in       amd64) sha="8e5e8df4dc783dcfa827ca9990ba871af350738de67c51706b3c06bfd4725ab0edbddd9ad4110d1047ecfdc586f7dac6" ;;       arm64) sha="216f10d4cc461411558fa4ac03fc24e104589126f87657457877389ae8015e1eac4299fcd8557c0dfea3d33342aa3297" ;;       *) echo "no pinned chisel checksum for architecture ${arch}" >&2; exit 1 ;;     esac;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20       install -y --no-install-recommends ca-certificates curl jq zstd;     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz       "https://github.com/canonical/chisel/releases/download/v1.4.2/chisel_v1.4.2_linux_${arch}.tar.gz";     echo "${sha}  /tmp/chisel.tar.gz" | sha384sum -c -;     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin;     mkdir -p /rootfs;     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs       base-files_base base-files_release-info base-files_chisel       libc6_libs libgcc-s1_libs ca-certificates_data       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; };     cat /tmp/cut.log:
+7.131 Building dependency tree...
+7.132 Reading state information...
+7.132 Package ca-certificates is not available, but is referred to by another package.
+7.132 This may mean that the package is missing, has been obsoleted, or
+7.132 is only available from another source
+7.132 
+7.132 E: Package 'ca-certificates' has no installation candidate
+7.132 E: Unable to locate package curl
+7.132 E: Unable to locate package jq
+7.132 E: Unable to locate package zstd
+------
+Dockerfile:71
+--------------------
+  70 |     # a `rootfs` step fails.
+  71 | >>> RUN set -eux; \
+  72 | >>>     arch="$(dpkg --print-architecture)"; \
+  73 | >>>     case "$arch" in \
+  74 | >>>       amd64) sha="${CHISEL_SHA384_amd64}" ;; \
+  75 | >>>       arm64) sha="${CHISEL_SHA384_arm64}" ;; \
+  76 | >>>       *) echo "no pinned chisel checksum for architecture ${arch}" >&2; exit 1 ;; \
+  77 | >>>     esac; \
+  78 | >>>     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update; \
+  79 | >>>     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
+  80 | >>>       install -y --no-install-recommends ca-certificates curl jq zstd; \
+  81 | >>>     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz \
+  82 | >>>       "https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_${arch}.tar.gz"; \
+  83 | >>>     echo "${sha}  /tmp/chisel.tar.gz" | sha384sum -c -; \
+  84 | >>>     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin; \
+  85 | >>>     mkdir -p /rootfs; \
+  86 | >>>     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs \
+  87 | >>>       base-files_base base-files_release-info base-files_chisel \
+  88 | >>>       libc6_libs libgcc-s1_libs ca-certificates_data \
+  89 | >>>       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; }; \
+  90 | >>>     cat /tmp/cut.log
+  91 |     COPY --chmod=0755 docker/chisel-dpkg-status.sh /usr/local/bin/chisel-dpkg-status.sh
+--------------------
+ERROR: failed to build: failed to solve: process "/bin/sh -c set -eux;     arch=\"$(dpkg --print-architecture)\";     case \"$arch\" in       amd64) sha=\"${CHISEL_SHA384_amd64}\" ;;       arm64) sha=\"${CHISEL_SHA384_arm64}\" ;;       *) echo \"no pinned chisel checksum for architecture ${arch}\" >&2; exit 1 ;;     esac;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update;     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20       install -y --no-install-recommends ca-certificates curl jq zstd;     curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz       \"https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_${arch}.tar.gz\";     echo \"${sha}  /tmp/chisel.tar.gz\" | sha384sum -c -;     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin;     mkdir -p /rootfs;     timeout 180 chisel cut --release ubuntu-24.04 --root /rootfs       base-files_base base-files_release-info base-files_chisel       libc6_libs libgcc-s1_libs ca-certificates_data       >/tmp/cut.log 2>&1 || { cat /tmp/cut.log; exit 1; };     cat /tmp/cut.log" did not complete successfully: exit code: 100

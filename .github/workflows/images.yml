@@ -141,11 +141,17 @@ jobs:
       - name: Decision script self-test
         run: bash ci/python-env/run.sh script ci/images/release_decision.py --self-test
 
+      # SMA-875: the self-test of the retry in ci/images/run.sh. It uses stub docker commands and
+      # needs no network. It runs before the first image build.
+      - name: Build retry self-test
+        run: ci/images/build-retry-selftest.sh
+
       # SMA-665 T2 (spec D10): the self-test of rs/docker/chisel-dpkg-status.sh. The target is the
       # chisel-dpkg-status-test stage of rs/Dockerfile, so BuildKit builds the rootfs stage and the
       # test, not the Rust builder. --no-cache-filter makes the test RUN on every build.
+      # SMA-875: the subcommand retries the build when the rootfs stage fails.
       - name: Chisel dpkg status generator self-test
-        run: docker buildx build --progress=plain --no-cache-filter=chisel-dpkg-status-test --target chisel-dpkg-status-test -f rs/Dockerfile rs/
+        run: ci/images/run.sh chisel-self-test
 
       - name: Build both images as OCI archives
         run: |

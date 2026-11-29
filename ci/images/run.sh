@@ -15,6 +15,7 @@
 #        ci/images/run.sh build-oci <key> <outdir>  # SMA-658/SMA-688: OCI archive, no --load
 #        ci/images/run.sh load-oci <archive> <image-name>     # load + identity check (prints M3)
 #        ci/images/run.sh rehearse <archive.oci.tar>...      # SMA-658: publish steps vs two local registries
+#        ci/images/run.sh chisel-self-test              # SMA-875: build the chisel-dpkg-status-test stage, with the rootfs retry
 #        ci/images/run.sh build-console [iam|gateway]   # SMA-513: console image; [iam|gateway] scopes the build
 #        ci/images/run.sh all-consoles                    # SMA-513: build both consoles + smoke; takes no service arg
 #        ci/images/run.sh context-check                   # SMA-671: fail on a host artifact in a Docker build context
@@ -31,6 +32,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 REGISTRY="${PAIGASUS_IMAGE_REGISTRY:-ghcr.io/smk1085}"
 REVISION="$(git -C "$ROOT" rev-parse HEAD)"
+
+# SMA-875. build_rs_with_retry makes at most RS_BUILD_ATTEMPTS attempts of an rs image build. The
+# pauses are the waits before attempt 2 and before attempt 3, in seconds. No environment variable
+# changes them: ci/images/build-retry-selftest.sh pins these two lines as they are.
+RS_BUILD_ATTEMPTS=3
+RS_BUILD_PAUSES=(30 60)
 
 # proto prints an NDJSON preamble on STDOUT inside an agent session, and that poisons every
 # `$(...)` capture of a shimmed tool such as the Python package manager (CLAUDE.md, SMA-609). Exported once here so every
@@ -510,6 +517,64 @@ extract_chisel_manifest() {
   fi
 }
 
+# SMA-875. Exit 0 when the build log holds at least one BuildKit error summary header of a
+# `rootfs` step, otherwise exit 1. A header line starts with ` > [rootfs N/M] ` (or with
+# ` > [linux/<arch> rootfs N/M] ` in a multi-platform build). Other summary blocks in the same log
+# do not matter. A vertex progress line (`#12 [rootfs 2/4] RUN …`) and the final stage's
+# `COPY --from=rootfs` do not match. The pattern comes from the real logs in
+# ci/images/fixtures/build-retry/. Do not loosen the anchor.
+rootfs_step_failed() {
+  grep -qE '^ > \[(linux/[^ ]+ )?rootfs [0-9]+/[0-9]+\] ' "$1"
+}
+
+# SMA-875. build_rs_with_retry <log> <docker buildx build args…> — runs
+# `docker buildx build --progress=plain <args…>` and writes its output to <log> and to stdout. The
+# function adds `--progress=plain` itself, so a caller must not pass it. When an attempt fails in
+# the `rootfs` stage (its network calls to the Ubuntu archive and to GitHub) and attempts remain,
+# it prints a warning, waits, and starts the build again. Every other failure returns at once.
+# It returns 0, or the docker status of the last attempt. <log> holds the last attempt only.
+build_rs_with_retry() {
+  local log="$1" attempt=1 rc pause line
+  shift
+  while :; do
+    : > "$log"
+    # The capture form keeps the docker status under `set -e` and `pipefail`. Do not change it to
+    # `…; rc=$?`, `if …; then …; fi; rc=$?` or `… || true; rc=${PIPESTATUS[0]}` (SMA-875 spec B).
+    rc=0; docker buildx build --progress=plain "$@" 2>&1 | tee "$log" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      if ! grep -qE '^#[0-9]+ \[(linux/[^ ]+ )?rootfs [0-9]+/[0-9]+\] ' "$log"; then
+        echo "::warning::the rs image build log holds no '#N [rootfs N/M]' line; the BuildKit log format may have changed, and then build_rs_with_retry in ci/images/run.sh cannot see a rootfs failure" >&2
+      fi
+      return 0
+    fi
+    if [ "$attempt" -lt "$RS_BUILD_ATTEMPTS" ] && rootfs_step_failed "$log"; then
+      pause="${RS_BUILD_PAUSES[attempt-1]}"
+      line="$(grep -E '^ > \[(linux/[^ ]+ )?rootfs [0-9]+/[0-9]+\] ' "$log" | sed -n 1p)"
+      echo "::warning::rs image build attempt ${attempt} of ${RS_BUILD_ATTEMPTS} failed in the rootfs stage: ${line}; retrying in ${pause} s" >&2
+      sleep "$pause"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    return "$rc"
+  done
+}
+
+# SMA-875: the self-test of rs/docker/chisel-dpkg-status.sh. It builds the chisel-dpkg-status-test
+# stage of rs/Dockerfile, which needs the rootfs stage, so it goes through build_rs_with_retry.
+# --no-cache-filter makes the test RUN on every build.
+chisel_self_test() {
+  local build_log
+  build_log="$(mktemp "${TMPDIR:-/tmp}/paigasus-build-chisel-self-test.XXXXXX")"
+  # The trap disarms itself, as in build_oci_service (SMA-688).
+  trap 'rm -f "$build_log"; trap - RETURN' RETURN
+  echo "== chisel dpkg status self-test =="
+  build_rs_with_retry "$build_log" \
+    --no-cache-filter=chisel-dpkg-status-test \
+    --target chisel-dpkg-status-test \
+    -f "$ROOT/rs/Dockerfile" \
+    "$ROOT/rs"
+}
+
 # The version that the image's version label must equal, read from the chain's version file
 # (ci/images/chains.toml). SMA-688: a console key reads the top-level "version" of its
 # package.json. The sed reads the two-space-indented top-level key only; release_plan.py reads
@@ -544,6 +609,8 @@ build_one() {
   build_log="$(mktemp "${TMPDIR:-/tmp}/paigasus-build-${service}.XXXXXX")"
   trap 'rm -f "$build_log"' RETURN
   echo "== build ${crate} =="
+  # SMA-875: build_rs_with_retry runs the build and retries it when the `rootfs` stage fails. It
+  # adds --progress=plain itself, so this call does not pass it.
   # --progress=plain so chisel's `Fetching pool/...` lines are capturable below: they name the
   # exact archive package versions this image resolved, which `chisel cut` re-resolves against
   # the LIVE archive on every build (SMA-500 limitation 2).
@@ -564,8 +631,7 @@ build_one() {
   # match). Without --load the failure mode is silent here and loud at the first `docker run`
   # below ("No such image"). Under the plain `docker` driver (no buildx container) --load is a
   # no-op-safe `--output=type=docker`, so it costs nothing locally.
-  docker buildx build \
-    --progress=plain \
+  build_rs_with_retry "$build_log" \
     --no-cache-filter=rootfs \
     --load \
     -f "$ROOT/rs/Dockerfile" \
@@ -576,7 +642,7 @@ build_one() {
     --label "org.opencontainers.image.revision=${REVISION}" \
     --label "org.opencontainers.image.licenses=Apache-2.0" \
     -t "$tag" -t "${crate}:dev" \
-    "$ROOT/rs" 2>&1 | tee "$build_log"
+    "$ROOT/rs"
   extract_chisel_manifest "$build_log" "$ROOT/chisel-manifest-${service}.txt"
   echo "  built ${tag}"
 }
@@ -695,9 +761,9 @@ build_oci_service() {
   # local and is out of scope in its caller. build_one's copy of this trap needs no such fix: it
   # is still called straight from the top-level case block, one call frame up, not two.
   trap 'rm -f "$build_log"; trap - RETURN' RETURN
+  # SMA-875: build_rs_with_retry adds --progress=plain itself and retries a `rootfs` stage failure.
   echo "== build-oci ${crate} ${version} (${arch}) =="
-  docker buildx build \
-    --progress=plain \
+  build_rs_with_retry "$build_log" \
     --no-cache-filter=rootfs \
     --provenance=false --sbom=false \
     --output "type=oci,dest=${archive},name=${crate}:dev" \
@@ -709,7 +775,7 @@ build_oci_service() {
     --label "org.opencontainers.image.revision=${REVISION}" \
     --label "org.opencontainers.image.version=${version}" \
     --label "org.opencontainers.image.licenses=Apache-2.0" \
-    "$ROOT/rs" 2>&1 | tee "$build_log"
+    "$ROOT/rs"
   extract_chisel_manifest "$build_log" "$ROOT/chisel-manifest-${service}-${arch}.txt"
   echo "  built ${archive}"
 }
@@ -2694,7 +2760,7 @@ rehearse() {
 
 # One usage string for both the missing-command case and the unknown-command case below, so the
 # two never drift apart. Lists every command the case block accepts, in the order it accepts them.
-USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host] | ci/images/run.sh build-oci <iam|gateway|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
+USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host] | ci/images/run.sh build-oci <iam|gateway|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
 cmd="${1:?$USAGE}"
 target="${2:-}"
 services=("iam" "gateway")
@@ -2767,6 +2833,7 @@ case "$cmd" in
     load_oci "$target" "$3"
     ;;
   rehearse) shift; rehearse "$@" ;;
+  chisel-self-test) chisel_self_test ;;
   build-console)
     assert_console_pins
     for s in "${console_services[@]}"; do build_console_one "$s"; done
