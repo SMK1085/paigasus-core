@@ -139,27 +139,57 @@ is healthy. Do the steps in section 5 for that organization.
 
 ## 5. History rules
 
-IAM refuses a save that holds a history rule (reason 62 `tool-policy-history-unsupported`) until
-the gateway can enforce them (SMA-753). The gateway also refuses a stored set that holds one. The
-floor and a tenant set are refused in different ways. The gateway treats a floor with a history
-rule as malformed, so the floor is unavailable. Under a global `closed`, such a floor blocks
-every call of every tenant.
+A history rule is a policy with a temporal block, for example `count_within` or `sum_within`. Two
+settings control it, and they control different things. The gateway evaluates the history
+conditions only when it has the `[tool_history]` table (section 10). The IAM setting
+`tool_policies.history_conditions` controls only whether IAM accepts a save with a condition. With
+the setting `false`, IAM refuses each such save (reason 62 `tool-policy-history-unsupported`). The
+setting does not remove a set that is already stored: the gateway still evaluates a stored history
+rule while the setting is `false`. The chart value is
+`zones.iam.backend.toolPolicies.historyConditions`, and its default is `false`.
 
-The gateway does not treat a tenant set with a history rule as malformed. It treats the answer
-as refused, and the settings of that organization from IAM in the same answer still decide. In
-mode `off`, the gateway does not use the set, so the set blocks no call. In mode `log_only`, the
-gateway records the set as unavailable and does not block the call. In mode `enforce`, the tenant
-`fail_mode` decides. The global `on_policy_unavailable` does not decide this case. The floor
-applies in every mode.
+Turn the rules on in this order. First configure the gateway and restart it. Then set the IAM
+setting. Turn the rules off in the opposite order. First set the IAM setting to `false`. Wait until
+every in-flight save has finished. Then change the gateway, for example a rollback from SMA-753 PR 2
+to PR 1. Section 10, "Gateway rollback", gives the full procedure.
+
+A denied call counts in the history. The gateway keeps the event of a blocked call with the verdict
+`denied`. So a rule such as `count_within(...) >= N` or a `sum_within` counts the blocked calls too.
+A client that retries a blocked call raises its own count each time.
+
+A call whose arguments are free text, or whose value has the wrong type, makes a dependent slot
+missing. The same is true for arguments that the gateway cannot parse. This lasts for up to 24
+hours, in the histories of that call. A missing slot fails closed. Only the session, the principal
+or the key of that client is affected. Section 10, "Known limits", gives more detail.
+
+A gateway without a `[tool_history]` table, and a gateway of SMA-753 PR 1, load a stored set that
+holds a history rule. They use the policy text and the catalog, but they do not fill the history
+slots. A policy that reads a slot then has an evaluation error. An errored `forbid` denies the call. An errored `permit` does not
+allow the call. So only the history rules fail closed. The other policies of the set work as
+usual. A floor history rule denies its calls in every mode, for every tenant. A tenant history
+rule follows the tenant mode: `enforce` blocks the call, `log_only` records the block and does not
+block, and `off` does not use the set.
+
+A gateway build older than SMA-753 PR 1 refuses such a set. The floor and a tenant set are
+refused in different ways. That build treats a floor with a history rule as malformed, so the
+floor is unavailable. Under a global `closed`, such a floor blocks every call of every tenant.
+That build does not treat a tenant set with a history rule as malformed. It treats the answer as
+refused, and the settings of that organization from IAM in the same answer still decide. In mode
+`off`, it does not use the set, so the set blocks no call. In mode `log_only`, it records the set
+as unavailable and does not block the call. In mode `enforce`, the tenant `fail_mode` decides.
+The global `on_policy_unavailable` does not decide this case. The floor applies in every mode.
 
 A set saved before this change can hold such a rule. Do these steps.
 
 1. Read the floor (`GET /v1/tool-policy-floor`) and the set of each tenant
    (`GET /v1/organizations/{id}/tool-policy-set`).
-2. Save each set that has a temporal block again, with no temporal block.
+2. Save each set that has a temporal block again, as a condition-free set. Section 10, "Gateway
+   rollback", gives the definition of condition-free.
 
-Until a tenant does this, that tenant cannot write its tool catalog. The write is refused with
-`tool-catalog-breaks-policy`, and the message names `tool-policy-history-unsupported`.
+While the IAM setting is `false` and the stored set still has a history rule, that tenant cannot
+write its tool catalog. A catalog write compiles the stored set again, and the setting refuses the
+condition. The write is refused with `tool-catalog-breaks-policy`, and the message names
+`tool-policy-history-unsupported`. With the setting `true`, the catalog write works again.
 
 ## 6. Concurrent first enables
 
@@ -186,6 +216,9 @@ The `down` step of the migration `m0015_tool_policy_held_versions` does two dele
 2. It deletes every row that has no compiled output. These are the held rows of a failed compile.
 
 So a rollback loses each pending proposal. The job makes them again after the next upgrade.
+
+For a gateway rollback, or a removal of `[tool_history]`, when sets hold history rules, read section 10,
+"Gateway rollback".
 
 ### Rollback of a compiler change
 
@@ -351,3 +384,506 @@ more effects.
 The first rollout of this release must finish before any compiler or schema change ships. No
 change of the Dogwood version and no change of the compiler output may merge without a bump of
 `COMPILER_GENERATION`. The golden test enforces this.
+
+### The detector release: generation 3 and schema revision 2 (SMA-855)
+
+This release changes the compiler generation from 2 to 3 and the tool schema revision from 1 to 2
+in one release. The new schema adds two attributes: `context.max_severity` and
+`context.call.hosts`. It removes or changes no attribute.
+
+- Before you deploy the gateway, find the live sets that compare the whole `context.call` record
+  with a value:
+
+  ```sql
+  SELECT kind, org_id, version
+  FROM tool_policy_set_version
+  WHERE status = 'live'
+    AND (source ~ 'context\.call\s*[!=]='
+      OR source ~ '[!=]=\s*context\.call([^.[:alnum:]_]|$)');
+  ```
+
+  The new gateway adds `hosts` to `context.call`. So a comparison such as
+  `context.call == {"declared": "yes"}` is false for every call after the gateway deploy. If that
+  comparison is the only permit that matches a call, the call is denied in mode `enforce`. IAM
+  cannot prevent this, because the gateway fills the record. The organization must change each
+  such comparison to `context.call.declared == "yes"` before you deploy the gateway. The query
+  does not find every form (for example `context["call"]`), so also read the sets of the
+  organizations that use mode `enforce`.
+- Deploy the gateway first, then IAM. A gateway of an older release does not fill the two
+  attributes. A tenant `forbid` that reads them then errors and denies the call. That is fail
+  closed, but it blocks calls.
+- The job compares the old and the new output with an additive rule. The policy text and the
+  conditions must be the same, and the new schema may only add attributes to Record types. So one
+  boot run re-compiles every live set that still compiles to an identical live version at
+  generation 3 and revision 2, when the write of that version succeeds. For these sets it writes
+  no held row, and no admin action is necessary. An `error` result writes nothing, so its set
+  stays stale. A `conflict` result also writes nothing: the set changed after the job read it, or
+  the organization is gone. If `iam_tool_policy_recompile_results_total` shows an `error` or a
+  `conflict`, start the job again with `POST /v1/tool-policy-recompile` (after the compiler is
+  healthy, see "The results"). The new run compiles each set that is still stale. A set that
+  holds a history rule does not compile (section 5): the job holds it as
+  `held_failed`, and its catalog writes stay refused with `tool-policy-recompile-pending`. A
+  non-zero `held_failed` in the metric `iam_tool_policy_recompile_results_total` shows that this
+  occurred, but the metric does not name the set. A later run returns `ALREADY_PROPOSED` for a set
+  that is already held. So find the held sets with `GET /v1/held-tool-policy-versions` and read
+  their reports (see "Held versions"). For each set that a history rule stops, do the steps of
+  section 5.
+- Each set that compiles and is written gets a new live version. So every gateway reloads every
+  such organization at about the same time.
+- Until the job reaches a set, a catalog write on that set is refused with
+  `tool-policy-recompile-pending`, as on every bump.
+- After the rollout, start the job one more time with `POST /v1/tool-policy-recompile`, as
+  "When the job runs" says.
+- Before you roll back IAM or the gateway, find the live sets that read the new attributes:
+
+  ```sql
+  SELECT kind, org_id, version
+  FROM tool_policy_set_version
+  WHERE status = 'live'
+    AND (source LIKE '%max_severity%' OR source LIKE '%hosts%');
+  ```
+
+  Each row is a set that fails closed on a gateway without the attributes. An IAM at revision 1
+  refuses to compile it. The organization must change the set first. The query also finds other
+  text that holds `hosts`, so read each row before you act.
+- An IAM rollback after this release makes every set stale for the older IAM. Its job returns
+  `older_replica` and writes nothing, and every catalog write is refused with
+  `tool-policy-recompile-pending` until an admin saves the set (see "Rollback of a compiler
+  change"). Roll back IAM first, then the gateway.
+
+## 10. Tool history (SMA-753)
+
+The tool history records each tool call and each tool result of a session. It also links each
+request to a session. Since PR 2, a policy rule can read the history window (section 5). The
+history also changes the policy input. With `[tool_history]` set, each response-side decision gets the findings
+`mixed_sessions` and `forged_history` in `context.findings` when the request has them.
+`context.session` then holds a real session id and turn. Before you turn the history on, check
+each policy that reads `context.findings` or `context.session`. A rule that forbids on a finding
+starts to block calls.
+
+The history findings have the detector `kernel` (SMA-855). Their severities are: `forged_history`
+`high`, `mixed_sessions` `medium` and `history_truncated` `low`. So a `forbid` on
+`context.max_severity >= 3`, as in the starter policy, also blocks each call of a request with
+`forged_history`.
+
+### Configuration
+
+Set the `[tool_history]` table. The gateway keeps the history only if the tool policy is on. If the
+tool policy is off, the gateway logs one `info` line and does not use the history.
+
+| Key | Meaning |
+|---|---|
+| `backend` | `memory` (default) or `redis`. |
+| `redis_url` | Required for `redis`. Set it with `GATEWAY_TOOL_HISTORY__REDIS_URL`. Refused for `memory`. |
+| `deadline` | The cumulative time budget of the latency-path store calls of one request (lookup, write, reserve). `settle` and `append` run off the latency path. Each has its own `deadline` timeout. So the total store time of one request can be more than `deadline`. Use `"<n>ms"` or `"<n>s"`. Default `"1s"`. |
+
+The `deadline` must be shorter than `tool_interception.decide_timeout_secs`. The gateway refuses a
+config where it is not.
+
+Two more keys are in the same table.
+
+| Key | Meaning |
+|---|---|
+| `digest_key` | The key that the gateway uses to store a string, bool or decimal argument value as a digest. Use at least 32 bytes. Optional. Environment: `GATEWAY_TOOL_HISTORY__DIGEST_KEY`. |
+| `previous_digest_key` | The old key during a rotation. The gateway only reads with it. Optional. Environment: `GATEWAY_TOOL_HISTORY__PREVIOUS_DIGEST_KEY`. |
+
+The key id is not a setting. The gateway derives it from the key bytes: the first 8 bytes of
+`HMAC-SHA-256(key, "paigasus-history-kid")`, as lower-case hex. So two keys never share one id. The
+gateway refuses a previous key that has the same id as the current key. A key never appears in a log
+or in a `Debug` output.
+
+With no `digest_key`, the gateway logs a warning at boot. It stores no string, bool or decimal
+value. It still stores a `Long` value and an absent value. Every condition with a string, bool or
+decimal literal then has a missing slot, with the reason `no_key`. A condition on a `Long` value
+still works.
+
+#### Rotate the key
+
+Use two phases. The order matters.
+
+1. Phase 1. On every replica, set the new key as `previous_digest_key`. Keep the current key as
+   `digest_key`. Deploy, and wait until every replica runs the new config.
+2. Phase 2. On every replica, swap the two keys. The new key becomes `digest_key`. The old key
+   becomes `previous_digest_key`.
+3. Keep the old key as `previous_digest_key` for 25 hours. This is the retention time of the
+   history (`RETENTION_MS`). The 25 hours start when the last replica runs the phase 2 config, not
+   when the first one does. A replica that still runs phase 1 writes events under the old key.
+   After that time, remove the old key.
+
+An event with a key id that no replica knows is an unknown event. A slot that reads it can be
+missing. So a wrong order fails closed. It never allows a call that the rule should block.
+
+A `previous_digest_key` without a `digest_key` fails the boot. So in phase 1, set the new key as
+`previous_digest_key` only on a replica that already has a `digest_key`.
+
+#### Failure rules
+
+The next table shows what the gateway does when a slot has no value. A missing slot fails closed: a
+`forbid` that reads it denies the call, and a `permit` that reads it does not allow the call. The
+`reason` is the label of the metric `gateway_tool_history_slots_missing_total`.
+
+| Case | Floor slots | Tenant part |
+|---|---|---|
+| No `[tool_history]` table | missing (`disabled`) | its slots are missing (`disabled`). The set is enforced. |
+| Reserve error, deadline or budget skip | missing (`store`) | unavailable when it has a condition. The tenant `fail_mode` decides. |
+| No session because the lookup failed | missing (`no_session`) | the same as a reserve error |
+| A set is truncated or over a read limit | the slots that read it are missing (`truncated`) | the same |
+| An unknown event | missing (`unknown`) | the same |
+| `any_catalog_tool` with no known catalog | missing (`catalog`) | not possible: the tenant set has its catalog |
+| No condition in either set | no effect on the decision | no effect |
+
+When the tenant part is unavailable for one hold, the gateway decides that hold with the floor
+only. Under a tenant `fail_mode = open`, every tenant policy is then only observed for that hold.
+This includes a `forbid` that reads no slot, and it includes the caps. A store error can therefore
+let a call pass that a tenant `forbid` would block. Under `closed`, every call of that hold is
+blocked.
+
+A missing floor slot denies the call in every mode, for every tenant. With the tenant mode `off`,
+the gateway still links the request when the floor has a condition. So a floor history rule also
+works for such a tenant. For a floor condition, the gateway uses the last known catalog of the
+organization when the tenant set is unavailable or the mode is `off`. With no known catalog, the
+slot is missing.
+
+### Redis requirements
+
+- Use a dedicated Redis instance or a dedicated logical database.
+- Set `maxmemory-policy noeviction`. Every history key has a TTL. Any other policy can evict a
+  history key. An evicting policy can remove any key of the history, an event body too.
+- A window read skips a member whose event body is gone. The event then does not count for a
+  condition. The metric `gateway_tool_history_events_missing_total` counts it. An expiry race
+  causes a rare count. A steady rise means eviction. Set `noeviction`.
+- The history can share the limits Redis of SMA-677. Split them when the hold read time grows
+  (see "Sizing").
+- The history must NOT share the IAM Redis.
+
+### The memory backend
+
+The `memory` backend is for development. It supports one replica only. A second replica does not
+see the history of the first replica. The gateway logs a warning at boot. Use `redis` when more than
+one replica runs.
+
+### Boot checks
+
+With `backend = "redis"` the gateway checks Redis at boot.
+
+- A Redis that is down fails the boot. The error names the error kind only. It never shows the URL.
+- A `maxmemory-policy` that can evict a history key fails the boot. The error names the policy.
+- If `CONFIG GET` is not allowed, the gateway logs a warning and continues. Check the policy by hand.
+
+### Sizing
+
+Memory is about: events per day x (event body of about 60 B + 3 sorted-set entries of about 60 B
+each) + the links. One history and tool pair holds at most 10,000 events. The retention is 25 hours.
+The gateway removes older events at each write.
+
+Each hold reads its window of events from Redis. The cost of the read is linear in the number of
+events in the window. It measured about 1 to 2 microseconds of Redis and client time for each event.
+Redis runs one hold read at a time. So the holds of concurrent requests wait for each other. The
+gateway tests measure a history of 1,000 events. The time grows with the number of events and with
+the number of concurrent requests.
+
+The read has limits. A request reads at most 64 entries, and at most 20,000 events in total. An
+entry is one tool set of one scope. The every-tool set counts as one entry. An `any_catalog_tool`
+rule over more than 64 tools (the catalog tools and the tools that the rule names) reads the
+every-tool set, not one entry for each tool. Its result is the same, because the gateway still
+matches each event against the catalog. A read plan with more than 64 entries in total is still
+truncated after the 64th entry. This can occur with many rules, or with catalog rules of up to 64
+tools in more than one scope. The slots that read such an entry are missing, with the reason
+`truncated`, and they fail closed. A read that goes past 20,000 events is truncated. The slots that read it are then missing, with the reason
+`truncated`, and they fail closed. A history of 3 tools with 10,000 events each, read by an
+every-tool rule, measured about 240 ms for one hold read on a development host.
+
+The design limit is a p99 of less than 15 ms for `gateway_tool_policy_overhead_seconds` (spec P15).
+This build does not meet it at 8 concurrent holds. With a history of 1,000 events and 8 holds in
+flight, the measured p99 was 17.5 to 19.0 ms in 5 of 5 runs. The host was a development Mac, with
+Redis in Docker Desktop. A change of the storage layout is expected to lower the Redis time. It is a
+follow-up.
+
+The 15 ms limit excludes the wait time of the late stages (the webhook providers and the judge).
+`gateway_tool_policy_detector_seconds{stage="webhook"}` measures the webhook time.
+
+Watch the time of the hold read. When it grows, move the history to its own Redis instance. Do not
+share it with the limits Redis. A long hold read on a shared instance delays the rate-limit calls.
+
+### Metrics
+
+Section 2.3 of `RUNBOOK-observability.md` lists the history metrics.
+
+- `gateway_tool_history_store_errors_total`: store calls that failed.
+- `gateway_tool_history_ids_capped_total`: ids that a request sent past the cap of 128 in one list.
+- `gateway_tool_history_events_trimmed_total`: events that a write removed, by `retention` or `cap`.
+- `gateway_tool_history_events_missing_total`: events that a window read skipped, because the event
+  body was gone. It has no label. A steady rise means that Redis evicts keys.
+- `gateway_tool_history_slots_missing_total{part, reason}`: slots with no value in a decision.
+  `part` is `floor` or `tenant`. `reason` is one of 8 values: `disabled` (no `[tool_history]`
+  table), `store` (a reserve error, a deadline or a budget skip), `no_session` (the session lookup
+  failed), `truncated` (a set over a read limit, or trimmed inside the window), `unknown` (an event
+  value that the rule cannot read), `retention` (a window longer than the retention), `no_key` (no
+  history key for a string, bool or decimal literal) and `catalog` (`any_catalog_tool` with no known
+  catalog). The metric counts once for each call and slot. A hold that timed out counts nothing.
+  Under a tenant `fail_mode = open`, every tenant policy is only observed for the hold of a missing
+  tenant part, also a `forbid` with no slot. Under `closed`, every call of that hold is blocked.
+  All 16 pairs start at 0.
+
+### Before you deploy SMA-753 PR 1
+
+A live set can already hold a history rule. SMA-774 (PR 478, merged 2026-11-16) saved compiled
+sets with no history check. SMA-775 (PR 485, merged 2026-11-17) added the check, but it did not
+change the rows that were already live. A gateway older than SMA-753 PR 1 refuses such a set. A
+gateway of PR 1 or later loads it (section 5). So the deploy changes the decisions of each such organization:
+
+- `enforce` with `fail_mode = open`: before the deploy, each call that the floor does not deny is
+  observed. After the deploy, the other policies are enforced, and the calls that depend on a slot
+  are blocked.
+- `enforce` with `fail_mode = closed`: before the deploy, every call is blocked. After the deploy,
+  only the calls that depend on a slot are blocked.
+- A floor with a history rule: before the deploy, the floor is unavailable. After the deploy, the
+  floor works, and its history forbids deny.
+
+The outcomes above hold for PR 1, where the history slots stay missing. They also hold for PR 2
+with history turned off.
+
+With PR 2 and history turned on, the gateway evaluates the slots. The decision then follows the
+condition. For example, a floor forbid with `count_within(...) >= 2` does not deny the first call
+when the count is 1.
+
+Do these steps before you deploy PR 1, or PR 2, to a gateway older than PR 1.
+
+1. Read the floor (`GET /v1/tool-policy-floor`) and the set of each tenant
+   (`GET /v1/organizations/{id}/tool-policy-set`), as in section 5.
+2. Look for a temporal block (a history condition) in each set.
+3. For each set that has one, tell the tenant about the change above. Or publish a condition-free
+   version (see "Gateway rollback" for the definition) before the deploy.
+
+### Gateway rollback
+
+A gateway of SMA-753 PR 1 loads a set that holds history rules, and it leaves the history slots
+empty (section 5). A gateway of SMA-753 PR 2 evaluates the history rules, and with PR 2, tenants can
+save history rules. After a rollback of the gateway from PR 2 to PR 1, the history rules fail
+closed. The other policies of each set work as usual.
+
+The effect of one history rule is its action scope, not one tool:
+
+- A permit over `InvokeTool`, or with no action constraint, that reads a slot allows no call. So
+  every tool call of that tenant that no other permit allows is denied. The rate-limit shape of the
+  golden case `scope_principal.result.json` is an example.
+- A floor forbid over `InvokeTool`, or with no action constraint, that reads a slot denies every
+  call of every tenant, in every mode.
+
+A gateway build older than SMA-753 PR 1 refuses the whole set (section 5). A refused tenant set
+under `fail_mode = closed` blocks every tool call of that tenant. A refused floor under a global
+`closed` blocks every tool call of every tenant. Before a rollback to such a build, run the procedure
+below for each set that has a temporal block.
+
+A condition-free set is a new published version whose source has no temporal block. Its compiled
+Cedar has no condition, and no policy reads a `context.<slot>` attribute. Removing only the condition
+definitions is not enough: a policy that still reads a slot errors, and an errored forbid denies every
+call in its scope.
+
+Use this procedure for each of three cases:
+
+- A gateway rollback from PR 2 to PR 1.
+- A gateway rollback to a build before SMA-753 PR 1.
+- Removal of the `[tool_history]` table, with a PR 1 or later build and no gateway rollback. Without
+  the table, every history slot is missing. The effect is the same as a rollback to PR 1.
+
+1. Set `tool_policies.history_conditions = false` in IAM. IAM then refuses each save with a condition.
+   Wait until every in-flight save has finished. Do this step also for a rollback of the gateway from
+   PR 2 to PR 1. The gateway rollback does not change IAM. A PR 2 IAM reads this setting, so the
+   setting controls the saves. The PR 1 constant `HISTORY_CONDITIONS_ENFORCED_BY_GATEWAY` disables
+   the saves only in a PR 1 IAM.
+2. Prepare the floor and the tenant sets.
+   - For a rollback from PR 2 to PR 1, and for removal of `[tool_history]` with a PR 1 or later
+     build, replace every history policy, whatever its action scope, with a reviewed replacement that
+     has no temporal block. A policy scoped to one tool, for example
+     `action == Pgs::Gateway::Action::"send"`, also errors when it reads a slot. A tenant set may move
+     to mode `log_only` instead. In PR 1, `log_only` only observes the slot policies, so the
+     tenant set blocks no call through them.
+   - For a rollback to a build before SMA-753 PR 1, publish a condition-free version of each set with
+     a condition. A tenant set may move to mode `off` instead. Mode `off` stops the tenant's
+     tool-policy checks during the rollback. The floor checks stay active.
+   - The floor has no alternative. The floor must be condition-free.
+3. Read the floor (`GET /v1/tool-policy-floor`) and each tenant set
+   (`GET /v1/organizations/{id}/tool-policy-set`) again. Verify that no compiled set has a condition,
+   and that no policy reads a `context.<slot>` attribute. Exempt, by name, each tenant that step 2
+   moved to its alternative mode. For every other set and for the floor, the check applies.
+4. Only then roll back the gateway. For the removal case, remove the `[tool_history]` table and
+   restart the gateway.
+
+Step 1 comes first. While saves are enabled, another writer can save a new condition after you
+prepared a set.
+
+To find these decisions after a rollback, look at the basis. A call that a history forbid denies
+has the basis `errored_forbid` in `gateway_tool_policy_decisions_total`. The decision log line
+names that forbid in `errored=`. A call that only a history permit can allow has the basis `policy`
+and an empty `determining=` list.
+
+### Known limits
+
+These limits apply after PR 2.
+
+- The settle is asynchronous. A very fast follow-up request can arrive before the settle ends. The
+  gateway can then report `forged_history` for a real call.
+- `forged_history` also fires for a blocked call, and for a link older than 25 hours.
+- A decision on the request side cannot act on the history findings. The findings exist only after
+  the model answers.
+- The `forged_history` check uses an anchor. The gateway checks the results after the last
+  assistant message that has tool calls. If no assistant message has tool calls, every tool
+  result in the request counts. After
+  the link expiry of 25 hours, the results of the last tool turn can fire `forged_history` on each
+  request until the next tool turn.
+- A client can still hide `forged_history`. A client that repeats a linked tool turn after the
+  forged results hides them. A trailing assistant message with text only no longer hides them. Do
+  not use `forged_history` as the only control.
+- A lost settle keeps the call link of a blocked call. A forged result for that call then counts
+  as linked, and it adds a result event. This can make a `formerly(x::response)` or a
+  `count_within(...) >= N` permit allow a call. The risk is low, because the client never sees the
+  call id of a blocked call. A deny append that runs before a late reserve has the same effect. The
+  reserve then writes the call link of the blocked call, and nothing deletes it.
+- One mistyped call, or one call with unparsed arguments, makes every condition that depends on it
+  missing for up to 24 hours, in the histories of that call. Only the session, the principal or
+  the key of that client is affected.
+- With no history key, every condition with a string, bool or decimal literal has a missing slot.
+- A field path that is not in an event reads as `false` (design R3). So a `sum_within` adds 0 for
+  that event, and a `count_within` or a `formerly` with a field test does not count it. A cap can
+  then count fewer events than were made, and it can allow a call that it should block. This
+  applies for up to 24 hours (the longest window) to the events of these four cases:
+  - A policy edit adds a field path. The events from before the edit do not have the path.
+  - A tool joins the catalog of an `any_catalog_tool` rule with a field test. Its events from
+    before the catalog change do not have the path.
+  - A replica of a build before PR 2 wrote the events, during the rolling deploy or before it, for
+    a live set that already holds a history rule (see "Before you deploy SMA-753 PR 1").
+  - The tenant set was unavailable on a replica that had no last known field plan of the
+    organization. That replica stores only the paths of the floor conditions.
+  So a new field cap starts from zero. Do not rely on it for the first 24 hours.
+- The tool index never removes a tool. A history that reaches 256 tools makes every-tool rules
+  fail closed (the slot is missing) while that history is active.
+- The hold read costs time in proportion to the events in the window (see "Sizing"). A truncated
+  hold that passes through still makes no event.
+- Under a tenant `fail_mode = open`, a store error makes every tenant policy only observed for that
+  hold. The caps are included.
+- Some providers use the same call id again, for example `call_0`. For one principal with
+  concurrent sessions, the last settle links that id to its own session. A result of the other
+  session can then give a false `mixed_sessions`. The gateway can also write no result event for
+  that other session.
+- At shutdown the gateway waits at most 5 seconds for the settle and append tasks. A settle that is
+  lost leaves its events `pending`. Pending events still count.
+
+## 11. Webhook providers (SMA-856)
+
+A webhook provider is a service that you register in the gateway configuration. The gateway sends
+it one signed request for each tool call. The provider answers with findings. The protocol is in
+[`docs/tool-policies/webhook-protocol.md`](../tool-policies/webhook-protocol.md).
+
+### Register a provider
+
+Add one `[[tool_policy.detectors.webhook]]` table for each provider. You can register at most 8.
+
+```toml
+[[tool_policy.detectors.webhook]]
+name = "acme_dlp"
+url = "https://dlp.acme.example/v1/findings"
+orgs = ["6f1c0000-0000-4000-8000-000000000001"]
+secret_env = "ACME_DLP_WEBHOOK_SECRET"
+kinds = ["pii_email", "pii_iban"]
+failure_severity = "high"
+```
+
+- `orgs` is required. It lists the organizations that may use the provider. Use `"*"` for a shared
+  provider. An opt-in from another organization sends no request. It gives a `not_permitted`
+  failure.
+- `secret_env` names an environment variable. The exact bytes of its value are the key. The value
+  has at least 32 bytes and no whitespace at its ends. The name must not start with `GATEWAY_`. A
+  missing or short secret stops the boot.
+- `url` uses `https`. It has no user information and no query. Redirects are off.
+- `failure_severity` is the severity of the finding that the gateway makes when the provider
+  fails. The default is `high`.
+- `extra_ca_bundle_path` ADDS certificates to the trust store. It does not replace the trust store.
+  The bundle holds roots only. The gateway reads it once at boot. An unreadable, malformed or
+  empty bundle stops the boot.
+- `timeout_ms` (default 300) is at most `[tool_policy.detectors] timeout_ms` minus 50.
+- The webhook clients use no proxy. The gateway ignores `HTTP_PROXY`, `HTTPS_PROXY` and
+  `ALL_PROXY` for the providers. The provider must be reachable directly from the gateway.
+- The gateway uses HTTP/1.1 with a connection pool. A request after an idle period pays for a new
+  TLS handshake. The first requests are slower.
+
+### Data that leaves the gateway
+
+The gateway sends the tool arguments to the provider as the model sent them. It does not redact
+them. It does this also when `secret_in_args` found a secret. The request also holds the PRN of the
+caller (`subject`), the organization and the session. Register only a provider that may see tool
+arguments and these identifiers.
+
+### Reserved names and kinds
+
+- A provider name is `[a-z0-9_]{1,64}`. It must not be a built-in detector name (`kernel`,
+  `built_in`, `undeclared_tool`, `invalid_args`, `unseen_host`, `secret_in_args`,
+  `injection_markers`). It must not be `judge`, `webhook` or `other`.
+- A declared kind must not be a kind that the gateway already uses (see the table of finding kinds
+  in the tenant guide). A later release can reserve a new kind. It lists the kind in its
+  changelog. A configuration that declares it then fails at boot.
+
+### What a tenant sees
+
+Cedar sees the kinds of the findings and `max_severity`. It does not see the provider name. So a
+`low` failure finding does not trigger a policy that blocks on `high`. Set `failure_severity` to
+the level that your tenants block on.
+
+### Failures and the counter
+
+A failure gives one `detector_error` finding for the affected call. Its detector is the provider
+name. Its severity is `failure_severity`. Its `version` is the reason. A failure of one call does
+not change the other calls.
+
+- The adapter reasons are `request_too_large`, `overloaded`, `transport`, `timeout`, `deadline`,
+  `status`, `response_too_large`, `signature` and `malformed`.
+- The pipeline reasons are `deadline`, `panic`, `error`, `shape`, `check`, `unknown_provider`,
+  `not_permitted` and `retired`. `unknown_provider` and `not_permitted` always give severity
+  `high`. `retired` uses `failure_severity`.
+- `gateway_tool_policy_webhook_failures_total{provider, reason}` counts each failed call once. It
+  is primed at zero for each provider. `provider` is `unknown` for `unknown_provider`. In one rare
+  case a call counts twice. The pipeline backstop cut counts `deadline` for every call of the
+  provider, also for a call that the provider had already counted.
+- The gateway writes at most one `warn` event for each provider and reason in 10 seconds. The event
+  has no body, no header value and no URL path.
+- A failure in mode `log_only` does not block a call.
+
+### Load and time
+
+- A hold sends at most 8 requests at one time to one provider. More calls wait in a queue.
+- `max_in_flight` (default 64) limits the open requests of one provider in one gateway process.
+  A call that gets no permit in time fails with `overloaded`.
+- A slow provider can reach the deadline of the hold. Then its calls fail with `deadline` or
+  `timeout`.
+- The 15 ms limit of `gateway_tool_policy_overhead_seconds` excludes the wait time of the late
+  stages (the webhook providers and the judge). `gateway_tool_policy_detector_seconds{stage="webhook"}`
+  measures the webhook time.
+
+### The rollout order
+
+1. Add the provider to every gateway pod. Set its secret in every pod.
+2. Roll out the gateway.
+3. Tell the tenants to opt in. A tenant opts in with `webhooks` in its tool policy settings.
+
+To remove a provider:
+
+1. Set `retired = true` on the entry. The provider gets no request. Each call of a tenant that is
+   still opted in gets a `retired` failure.
+2. Tell the tenants to opt out.
+3. Remove the entry.
+
+Keep the secret env var set until you remove the entry. A retired provider still needs its secret
+at boot.
+
+### Rotate a secret
+
+Use the order in the protocol document. In short: the provider accepts both secrets. Set
+`secret_env` to the new secret and `previous_secret_env` to the old secret, then roll out the
+gateway. The provider then signs with the new secret. Last, remove `previous_secret_env`.
+
+### The IAM rollback hazard
+
+Migration m0016 adds the column `webhooks` to `tool_policy_settings`. A down migration, or an older
+IAM, gives every tenant an empty list. Then no provider runs, and no finding shows it. An older IAM
+also ignores the `webhooks` key of a REST write and answers 200 without it stored. Roll out the new
+IAM before you tell a tenant to opt in.

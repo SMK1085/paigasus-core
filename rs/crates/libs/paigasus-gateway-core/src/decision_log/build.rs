@@ -6,9 +6,9 @@ use paigasus_kernel::tool_policy::{SessionInfo, normalise};
 use paigasus_kernel::{CedarUid, Prn, to_cedar_uid};
 use uuid::Uuid;
 
-use super::record::{AppliedEffect, DecisionRecord, Prevention, RecordBasis, RecordHeader, RecordedAction, ReportedCall, Side, ToolRef};
+use super::record::{AppliedEffect, CedarDetail, DecisionRecord, Prevention, RecordBasis, RecordHeader, RecordedAction, ReportedCall, Side, ToolRef};
 use crate::decider::DecisionContext;
-use crate::policy::{PolicySet, TenantMode};
+use crate::policy::{PolicySet, ScreenRecord, TenantMode};
 use crate::report::{ReportDecision, RequestAction, RequestEntry, sanitize_name};
 use crate::types::{Basis, BlockCode, ToolCallKind};
 
@@ -46,6 +46,9 @@ fn principal_of(ctx: &DecisionContext) -> Option<CedarUid> {
 }
 
 fn session_of(ctx: &DecisionContext) -> SessionInfo {
+    if let Some(s) = ctx.session.as_deref() {
+        return s.info.clone();
+    }
     match ctx.policy.as_deref().map(|p| &p.set) {
         Some(PolicySet::Available { facts, .. }) => facts.session.clone(),
         _ => SessionInfo::placeholder(),
@@ -168,9 +171,10 @@ fn recorded(a: RequestAction) -> RecordedAction {
     }
 }
 
-/// The record of one request-side change (P-5).
+/// The record of one request-side change (P-5). `cedar` is the decision detail of the entry: verdict
+/// A of a result that was replaced with findings (SMA-855 § 6.11.2), else `None`.
 #[must_use]
-pub fn build_request(h: RecordHeader, ctx: &DecisionContext, mode: Option<TenantMode>, e: &RequestEntry) -> DecisionRecord {
+pub fn build_request(h: RecordHeader, ctx: &DecisionContext, mode: Option<TenantMode>, e: &RequestEntry, cedar: Option<&CedarDetail>) -> DecisionRecord {
     let mut rec = base(h, ctx, Side::Request, mode, tool_ref(&e.tool, None, None, None));
     rec.applied = if e.enforced { AppliedEffect::Block } else { AppliedEffect::Observe };
     rec.block_code = Some(BlockCode::Policy);
@@ -182,6 +186,21 @@ pub fn build_request(h: RecordHeader, ctx: &DecisionContext, mode: Option<Tenant
         Prevention::NotApplicable
     };
     rec.request_action = Some(recorded(e.action));
+    rec.cedar = cedar.cloned();
+    rec
+}
+
+/// The record of a tool result with findings that the gateway did not replace (SMA-855 § 6.11.2):
+/// applied `Allow`, no block code, nothing prevented. It is not a report entry.
+#[must_use]
+pub fn build_screen(h: RecordHeader, ctx: &DecisionContext, mode: Option<TenantMode>, r: &ScreenRecord) -> DecisionRecord {
+    let mut rec = base(h, ctx, Side::Request, mode, tool_ref(&r.tool, None, None, None));
+    rec.applied = AppliedEffect::Allow;
+    rec.block_code = None;
+    rec.basis = RecordBasis::Policy;
+    rec.prevention = Prevention::NotApplicable;
+    rec.request_action = Some(RecordedAction::ScreenResult);
+    rec.cedar = Some(r.cedar.clone());
     rec
 }
 
@@ -198,14 +217,14 @@ pub fn build_refusal(h: RecordHeader, ctx: &DecisionContext, mode: Option<Tenant
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    use paigasus_kernel::tool_policy::{ActionGroup, Declared, Effect, Facts, RequestInfo, ToolPolicies};
+    use paigasus_kernel::detect::Severity;
+    use paigasus_kernel::tool_policy::{ActionGroup, Declared, Effect, Facts, Findings, RequestInfo, ToolPolicies};
 
     use super::*;
-    use crate::decision_log::record::{ArgumentDigest, CallFacts, CedarDetail, DecisionDetail};
+    use crate::decision_log::record::{ArgumentDigest, CallFacts, CedarDetail, DecisionDetail, FindingRecord};
     use crate::policy::{OnUnavailable, PolicySnapshot, TenantPart};
     use crate::report::{ReportEntry, RequestReason};
     use crate::types::ToolCall;
@@ -228,6 +247,7 @@ mod tests {
         let policies = Arc::new(ToolPolicies::compile(Arc::new(ToolPolicies::compile_floor("").unwrap()), "", &[]).unwrap());
         let snap = PolicySnapshot::new(
             PolicySet::Available {
+                floor_only: Arc::clone(&policies),
                 policies,
                 tenant: TenantPart::Evaluated,
                 facts,
@@ -273,7 +293,8 @@ mod tests {
             vec![],
             vec![],
             false,
-            BTreeSet::from(["f".to_owned()]),
+            vec![FindingRecord::new("f", Some(Severity::Low), "kernel", "")],
+            Some(Severity::Low),
             Declared::Yes,
             ActionGroup::Catalog,
             Duration::from_millis(2),
@@ -282,6 +303,17 @@ mod tests {
 
     fn detail(basis: RecordBasis, effect: Effect) -> Arc<DecisionDetail> {
         Arc::new(DecisionDetail::new(basis, Some(cedar(effect)), Some(ArgumentDigest::new([7; 32], "k1"))))
+    }
+
+    #[test]
+    fn the_record_takes_the_session_of_the_context() {
+        let (c, _) = available_ctx(TenantMode::Enforce);
+        let sid = Uuid::from_u128(77);
+        let session = crate::session::SessionContext::new(Uuid::from_u128(9), sid, 5, Findings::new(), crate::session::StoreBudget::new(Duration::from_secs(1)));
+        let with = c.clone().with_session(Arc::new(session));
+        assert_eq!(session_of(&with), SessionInfo::new(sid.to_string(), 5));
+        assert_eq!(session_of(&c), SessionInfo::new("s-1", 3));
+        assert_eq!(session_of(&ctx()), SessionInfo::placeholder());
     }
 
     #[test]
@@ -379,7 +411,7 @@ mod tests {
     #[test]
     fn a_request_entry_record() {
         let e = RequestEntry::new("Get_Weather".into(), RequestAction::RemoveDefinition, false, RequestReason::ToolCallDenied);
-        let rec = build_request(header(None), &ctx(), None, &e);
+        let rec = build_request(header(None), &ctx(), None, &e, None);
         assert_eq!(rec.side, Side::Request);
         assert_eq!(rec.applied, AppliedEffect::Observe);
         assert_eq!((rec.block_code, rec.basis), (Some(BlockCode::Policy), RecordBasis::Policy));
@@ -390,8 +422,33 @@ mod tests {
         assert_eq!(rec.principal, Some(to_cedar_uid(&Prn::parse(PRN).unwrap())));
         assert_eq!(rec.session, SessionInfo::placeholder());
         let e = RequestEntry::new("x".into(), RequestAction::ResetToolChoice, true, RequestReason::ToolCallDenied);
-        let rec = build_request(header(None), &ctx(), Some(TenantMode::Enforce), &e);
+        let rec = build_request(header(None), &ctx(), Some(TenantMode::Enforce), &e, None);
         assert_eq!((rec.applied, rec.mode), (AppliedEffect::Block, Some(TenantMode::Enforce)));
+    }
+
+    #[test]
+    fn a_request_entry_record_carries_its_detail() {
+        let e = RequestEntry::new("x".into(), RequestAction::ReplaceResult, true, RequestReason::ToolResultBlocked);
+        let detail = cedar(Effect::Deny);
+        let rec = build_request(header(None), &ctx(), Some(TenantMode::Enforce), &e, Some(&detail));
+        assert_eq!(rec.cedar, Some(detail));
+        assert_eq!((rec.applied, rec.request_action), (AppliedEffect::Block, Some(RecordedAction::ReplaceResult)));
+    }
+
+    #[test]
+    fn a_screen_record() {
+        let r = ScreenRecord {
+            tool: "Get_Weather".into(),
+            cedar: cedar(Effect::Allow),
+        };
+        let rec = build_screen(header(None), &ctx(), Some(TenantMode::LogOnly), &r);
+        assert_eq!(rec.side, Side::Request);
+        assert_eq!(rec.request_action, Some(RecordedAction::ScreenResult));
+        assert_eq!((rec.applied, rec.block_code, rec.prevention), (AppliedEffect::Allow, None, Prevention::NotApplicable));
+        assert_eq!((rec.basis, rec.mode), (RecordBasis::Policy, Some(TenantMode::LogOnly)));
+        assert_eq!(rec.tool.name, "Get_Weather");
+        assert_eq!(rec.cedar, Some(r.cedar));
+        assert_eq!(rec.arguments, None);
     }
 
     #[test]
@@ -402,6 +459,7 @@ mod tests {
                 &ctx(),
                 Some(TenantMode::Enforce),
                 &RequestEntry::new("x".into(), action, enforced, RequestReason::ToolCallDenied),
+                None,
             )
         };
         assert_eq!(mk(RequestAction::ReplaceResult, true).prevention, Prevention::NotApplicable);
@@ -433,7 +491,7 @@ mod tests {
     #[test]
     fn a_one_mib_name_is_capped() {
         let e = RequestEntry::new("a".repeat(1 << 20), RequestAction::RemoveDefinition, true, RequestReason::ToolCallDenied);
-        let rec = build_request(header(None), &ctx(), None, &e);
+        let rec = build_request(header(None), &ctx(), None, &e, None);
         assert_eq!(rec.tool.name.len(), 128);
         assert!(rec.tool.action_id.len() <= MAX_FIELD_BYTES);
         assert!(rec.tool.truncated);
@@ -457,6 +515,20 @@ mod tests {
     #[test]
     fn a_short_field_is_not_cut() {
         assert_eq!(cap("abc"), ("abc".to_owned(), false));
+    }
+
+    #[test]
+    fn the_record_holds_no_field() {
+        use paigasus_kernel::tool_policy::history::extract_fields;
+        let plan = crate::policy::test_plan("send", "amount");
+        let paths = plan.paths_for("send");
+        let fields = extract_fields(&paigasus_kernel::tool_policy::ToolInput::Json(r#"{"amount":"TOPSECRETVALUE"}"#.to_owned()), &paths);
+        let plain = ReportedCall::new(entry(ReportDecision::Allow, Some(Basis::Decider), None), Some(call(ToolCallKind::Function)), None);
+        let with = plain.clone().with_fields(Some(fields));
+        let (a, b) = (build_response(header(None), &ctx(), &plain), build_response(header(None), &ctx(), &with));
+        assert_eq!(a, b, "the builder ignores the fields");
+        assert!(!format!("{b:?}").contains("TOPSECRETVALUE"));
+        assert!(!format!("{with:?}").contains("TOPSECRETVALUE"), "Debug of the reported call prints no value");
     }
 
     #[test]

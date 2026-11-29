@@ -44,12 +44,24 @@ tasks:
   build:
     deps: ['^:build']
   test:
-    deps: ['^:build']
+    # SMA-790 §6.11: the tests build with the `test-model` feature (the file-scripted model and
+    # the file barrier of the SIGKILL test). Deliberately `args:`, NOT `command:`, as in
+    # `paigasus-iam/moon.yml`: Moon's default `mergeArgs: append` appends a project task's args
+    # onto the inherited `cargo nextest run --locked --no-tests=pass`, so a full `command:` here
+    # would double the command.
+    args: ['--features', 'test-model']
+    # `~:build` too (SMA-790, CI run 45141492979): `build` (no feature) and this task both write
+    # `rs/target/debug/paigasus-agent-host`. Run in parallel, the plain build could finish last
+    # and the boot tests then started a binary with no `scripted` model. With this dep the
+    # test task's own `test-model` compile always writes the binary last.
+    deps: ['^:build', '~:build']
     inputs:
       # SMA-787 Task 17: a unit test pins the NATS constants to this file.
       - '/ops/nats/subjects.env'
       # SMA-787 Task 18: the NATS consumer tests read this IAM fixture with `include_bytes!`.
       - '/rs/crates/libs/paigasus-cloudevents/tests/fixtures/iam/organization_created_trailing_zeros.json'
+      # SMA-851: the gateway model tests read the SMA-750 Anthropic fixtures with `include_str!`.
+      - '/rs/crates/services/paigasus-gateway/tests/fixtures/anthropic/**/*'
     # The Postgres tests start containers. They share a runner with the console e2e tasks.
     options:
       mutex: 'heavy-integration'

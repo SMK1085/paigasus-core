@@ -112,8 +112,7 @@ async fn the_real_compiler_compiles_a_generic_floor() {
     assert!(compiled.cedar_policies.contains("floor-no-unregistered"), "{}", compiled.cedar_policies);
 }
 
-// SMA-753: IAM refuses a history rule until the gateway evaluates one. When SMA-753 lifts that,
-// restore the round-trip test (slot, policy id, window and threshold of the stored condition).
+// IAM refuses a history rule while `tool_policies.history_conditions` is off (the default).
 #[tokio::test]
 async fn a_count_within_policy_is_refused_until_the_gateway_supports_history() {
     let Some(path) = support::real_compiler_path("a_count_within_policy_is_refused_until_the_gateway_supports_history") else {
@@ -155,7 +154,7 @@ async fn the_boot_probe_reads_the_current_generation() {
         ..ToolPoliciesConfig::default()
     };
     let compiler = probe(&config).await.expect("the boot probe accepts the real compiler");
-    assert_eq!(compiler.generation(), 2);
+    assert_eq!(compiler.generation(), 3);
 }
 
 /// Saves a policy that reads a field the JSON Schema mapping dropped. Prints the real message.
@@ -227,5 +226,5 @@ async fn the_job_applies_an_identical_result_with_the_real_compiler() {
     assert_eq!(results[0].outcome, RecompileOutcome::Identical { version: 2 });
     let repo = PgToolPolicies::new(env.state.db.clone());
     let live = repo.live(&ToolPolicySetKey::Floor).await.unwrap().expect("a live floor");
-    assert_eq!((live.version, live.origin, live.compiler_generation), (2, VersionOrigin::Recompile, 2));
+    assert_eq!((live.version, live.origin, live.compiler_generation), (2, VersionOrigin::Recompile, 3));
 }

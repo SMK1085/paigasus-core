@@ -2,12 +2,16 @@
 
 //! paigasus-agent-host composition root (spec §6.5). The boot order is:
 //!
-//! 1. load and validate the configuration, 2. start logging, 3. install the metrics recorder,
-//! 4. connect to the database, 5. bind the HTTP listener (and the metrics listener), 6. serve the
-//!    boot router, 7. start the Prometheus upkeep task, 8. migrate under the advisory lock,
-//! 9. when `[nats]` is set, check each channel inbox and the durable (spec §9.1), 10. install the
-//!    application router in the boot slot, 11. start the NATS source and, when `timers.enabled` is
-//!    true, the scheduler loop, 12. wait for a shutdown signal and drain.
+//! 1. load and validate the configuration, 2. start logging, 3. build the model registry (the
+//!    gateway models of `[[models]]` when `[gateway]` is set, SMA-851; the agents live in the
+//!    database, SMA-852), 4. install the metrics recorder,
+//! 5. connect to the database (and, when the worker pool starts, the lease pool), 6. bind the HTTP
+//!    listener (and the metrics and gRPC listeners), 7. serve the boot router, 8. start the Prometheus
+//!    upkeep task, 9. migrate under the advisory lock, refuse two organizations on the gateway
+//!    models (SMA-851 D3) and warn about each active agent whose model this host does not serve, 10. when `[nats]` is set, check each
+//!    channel inbox and the durable (spec §9.1), 11. install the application router in the boot
+//!    slot, 12. start the NATS source, the scheduler loop (when `timers.enabled` is true) and,
+//!    when the pool starts, the worker pool, 13. wait for a shutdown signal and drain.
 //!
 //! The binary connects to the database first and binds second, as `paigasus-iam` does. A replica
 //! that migrates, or that waits for the lock, is then present and not ready, and not absent.
@@ -15,20 +19,39 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
+use paigasus_agent_host::adapters::grpc::AgentGrpcSlot;
+use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
+use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
+use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
+use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
-use paigasus_agent_host::adapters::iam::IamClient;
+use paigasus_agent_host::adapters::iam::{Iam, IamClient};
+use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::nats::consumer::{NatsSource, bind_channels, connect_and_check};
+use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
+use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
+use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
+use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
+use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
+use paigasus_agent_host::application::worker::ports::RunLimits;
+use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::Config;
-use paigasus_agent_host_core::ports::{InboxRepository, Scheduler};
+use paigasus_agent_host_core::fault::FaultPoint;
+use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, RunCapabilities, Scheduler};
+use paigasus_agent_host_core::registry::GatewayModels;
+use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
-use sea_orm::Database;
+use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
+use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use tokio::task::JoinSet;
 
 /// How long the drain waits for the server tasks after the shutdown broadcast.
@@ -75,17 +98,35 @@ async fn serve() -> anyhow::Result<()> {
     config.validate()?;
     paigasus_logging::init("paigasus-agent-host", &config.log_level);
 
+    // SMA-852: the agents live in the database. The pool starts whenever the worker is on, and it
+    // takes the inboxes of the agents that exist, also those that are created later.
+    let (models, gateway_probe) = model_registry(&config)?;
+    let models = Arc::new(models);
+    let pool_starts = config.worker.enabled;
+    if !pool_starts {
+        tracing::info!("worker.enabled is false; the worker pool is off");
+    }
+
     // The recorder exists only when metrics are on. Without it, `/metrics` is never mounted.
     let metrics_handle = config.metrics.enabled.then(|| paigasus_observability::init("paigasus-agent-host"));
     if metrics_handle.is_some() {
         describe_agent_host_metrics();
     }
 
-    let db = Database::connect(config.database_url.as_str()).await?;
+    // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
+    // lease store has its own pool, so a busy main pool cannot delay a heartbeat.
+    let concurrency = config.worker.concurrency;
+    let db = connect(config.database_url.as_str(), 2 * concurrency + 8).await?;
+    let lease_db = if pool_starts { Some(connect(config.database_url.as_str(), concurrency + 1).await?) } else { None };
 
     // Bind here, before the migration, so a bind failure shows at once and the socket listens for
     // the whole migration window.
     let http_listener = tokio::net::TcpListener::bind(config.http_addr).await?;
+    // The gRPC `AgentService` listener (SMA-852). It answers `UNAVAILABLE` until boot installs the admin.
+    let grpc_listener = match config.grpc_addr {
+        Some(addr) => Some((tokio::net::TcpListener::bind(addr).await?, addr)),
+        None => None,
+    };
     let metrics_listener = match config.metrics.addr {
         Some(addr) if metrics_handle.is_some() => Some((tokio::net::TcpListener::bind(addr).await?, addr)),
         _ => None,
@@ -111,6 +152,22 @@ async fn serve() -> anyhow::Result<()> {
         servers.spawn(async move {
             axum::serve(http_listener, app)
                 .with_graceful_shutdown(async move {
+                    let _ = rx.changed().await;
+                })
+                .await
+                .map_err(anyhow::Error::from)
+        });
+    }
+    let grpc_slot = AgentGrpcSlot::default();
+    if let Some((listener, grpc_addr)) = grpc_listener {
+        let mut rx = rx.clone();
+        let service = AgentServiceServer::new(grpc_slot.clone());
+        servers.spawn(async move {
+            tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
+            tonic::transport::Server::builder()
+                .layer(paigasus_observability::CorrelationLayer)
+                .add_service(service)
+                .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
                     let _ = rx.changed().await;
                 })
                 .await
@@ -148,17 +205,25 @@ async fn serve() -> anyhow::Result<()> {
     }
     tracing::info!(%config.http_addr, "paigasus-agent-host listener bound; migrating");
 
+    // The probe is detached and is not in `servers`: an ended task there stops the process. The
+    // boot does not fail on the probe.
+    if let Some(probe) = gateway_probe {
+        tokio::spawn(async move {
+            let _ = probe.run().await;
+        });
+    }
+
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, &config, &slot) => r,
+        r = boot(&db, lease_db, &config, &slot, &grpc_slot, models) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
             Ok(BootTasks::default())
         }
     };
-    let BootTasks { nats, scheduler } = match outcome {
+    let BootTasks { nats, scheduler, workers } = match outcome {
         Ok(tasks) if !interrupted => tasks,
         Ok(_) => {
             let _ = tx.send(());
@@ -184,6 +249,19 @@ async fn serve() -> anyhow::Result<()> {
         // cuts a fire short.
         servers.spawn(async move { run_scheduler_loop(scheduler, settings, rx).await });
         tracing::info!("the scheduler loop started");
+    }
+    if let Some(WorkerPoolTask {
+        worker,
+        leases,
+        settings,
+        holder_prefix,
+    }) = workers
+    {
+        let rx = rx.clone();
+        // The pool ends on the shutdown watch: it cancels its runs and releases their leases.
+        // `drain` aborts it after `DRAIN_TIMEOUT`, and an aborted lease expires.
+        servers.spawn(async move { run_worker_pool(worker, leases, settings, holder_prefix, rx).await });
+        tracing::info!(concurrency = settings.concurrency, "the worker pool started");
     }
 
     tracing::info!(%config.http_addr, "paigasus-agent-host started");
@@ -225,12 +303,98 @@ struct NatsTask {
 struct BootTasks {
     nats: Option<NatsTask>,
     scheduler: Option<Arc<dyn Scheduler>>,
+    workers: Option<WorkerPoolTask>,
 }
 
-/// Everything between the bind and ready: the migration, the NATS boot checks and the install of
-/// the application router. It returns an error and does not use `?` out of `serve`, so that
-/// `serve` always drains.
-async fn boot(db: &sea_orm::DatabaseConnection, config: &Config, slot: &BootSlot) -> anyhow::Result<BootTasks> {
+/// The worker pool (spec §6.1): the run worker, the lease repository of the take, and the pool
+/// settings. `serve` spawns `run_worker_pool` with them.
+struct WorkerPoolTask {
+    worker: Arc<RunWorker>,
+    leases: Arc<dyn LeaseRepository>,
+    settings: PoolSettings,
+    holder_prefix: String,
+}
+
+/// A database pool of at most `max_connections` connections.
+async fn connect(url: &str, max_connections: u32) -> Result<DatabaseConnection, sea_orm::DbErr> {
+    let mut options = ConnectOptions::new(url);
+    options.max_connections(max_connections);
+    Database::connect(options).await
+}
+
+/// The model registry. With `[gateway]` set, it holds each `[[models]]` entry (SMA-851), also when
+/// `worker.enabled` is false. The `test-model` feature adds the file-scripted `scripted` model. The
+/// probe is `None` without a gateway.
+fn model_registry(config: &Config) -> anyhow::Result<(ModelRegistry, Option<GatewayProbe>)> {
+    let mut models = ModelRegistry::default();
+    let probe = match &config.gateway {
+        Some(gateway) => Some(gateway_model::register(&mut models, gateway, &config.models)?),
+        None => None,
+    };
+    #[cfg(feature = "test-model")]
+    paigasus_agent_host::adapters::test_model::register(&mut models)?;
+    Ok((models, probe))
+}
+
+/// The fault point of the run commit and the run worker. Only the `test-model` feature has one:
+/// the file barrier of the SIGKILL test.
+fn fault_point() -> Arc<dyn FaultPoint> {
+    #[cfg(feature = "test-model")]
+    if let Some(barrier) = paigasus_agent_host::adapters::test_model::FileBarrier::from_env() {
+        tracing::warn!("the test barrier is on");
+        return Arc::new(barrier);
+    }
+    Arc::new(paigasus_agent_host_core::fault::NoFaults)
+}
+
+/// Build the worker pool on the real adapters. The take, the heartbeat and the release use the
+/// lease pool. The claim, the run and the commit use the main pool.
+fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, config: &Config, models: Arc<ModelRegistry>, memory: MemoryCommit) -> anyhow::Result<WorkerPoolTask> {
+    let faults = fault_point();
+    let caps = config.memory.caps.to_caps();
+    let heartbeat_timeout = config.lease.heartbeat_statement_timeout();
+    let resolver = PgAgentResolver::new(db.clone());
+    // The store takes the inboxes of the active agents whose model this host serves.
+    let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(HelikonCapabilities::new(Arc::clone(&models)).model_ids()));
+    let ports = WorkerPorts {
+        leases: leases.clone(),
+        claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
+        committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
+        resolver: Arc::new(resolver),
+        screen: Arc::new(AllowAll),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), models)),
+        memory: memory.store(),
+        faults,
+        nonce: run_nonce,
+    };
+    let settings = WorkerSettings {
+        claim: config.claim.to_claim_config(),
+        timing: config.lease.keeper_timing()?,
+        limits: RunLimits {
+            max_turns: config.run.max_turns,
+            timeout: Duration::from_secs(config.run.timeout_secs),
+        },
+        retry: config.retry.to_policy(),
+        max_runs_per_lease: config.worker.max_runs_per_lease,
+        caps,
+        host_fault: config.worker.host_fault_settings(),
+    };
+    Ok(WorkerPoolTask {
+        worker: Arc::new(RunWorker::new(ports, settings)),
+        leases,
+        settings: PoolSettings {
+            concurrency: config.worker.concurrency,
+            poll_interval: Duration::from_millis(config.worker.poll_interval_ms),
+            lease_ttl: Duration::from_secs(config.lease.ttl_secs),
+        },
+        holder_prefix: holder_prefix(),
+    })
+}
+
+/// Everything between the bind and ready: the migration, the NATS boot checks, the build of the
+/// worker pool (when `lease_db` is set) and the install of the application router. It returns an
+/// error and does not use `?` out of `serve`, so that `serve` always drains.
+async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, config: &Config, slot: &BootSlot, grpc_slot: &AgentGrpcSlot, models: Arc<ModelRegistry>) -> anyhow::Result<BootTasks> {
     let migration = migrate_under_lock(db, config.migration.lock_wait()).await?;
     tracing::info!(
         waited = ?migration.waited,
@@ -238,6 +402,18 @@ async fn boot(db: &sea_orm::DatabaseConnection, config: &Config, slot: &BootSlot
         migrations_applied = migration.migrations_applied,
         "database migrations complete"
     );
+    let registry = PgAgentRegistry::new(db.clone());
+    // SMA-851 D3: every active agent on a gateway model has the same organization, because one
+    // gateway key serves them all. The agents live in the database (SMA-852), so the rule runs
+    // here, after the migration. A failed read stops the boot too: the rule is a check.
+    if !config.models.is_empty() {
+        config.check_gateway_agents_org(&registry.active_models().await?)?;
+    }
+    // SMA-852 spec §6.7: one warning for each active agent whose model this host does not serve.
+    // The boot goes on, also when the read fails: the warning is advice, not a check.
+    if let Err(e) = warn_unknown_models(&registry, &HelikonCapabilities::new(Arc::clone(&models))).await {
+        tracing::warn!(error = %e, "the check of the agent models failed");
+    }
     let inboxes: Arc<dyn InboxRepository> = Arc::new(PgInboxRepository::new(db.clone()));
     // Spec §9.1: after the migrations, each channel inbox must exist and the durable filters must
     // be the channel subjects. Each failure is a config error and stops the boot.
@@ -255,14 +431,27 @@ async fn boot(db: &sea_orm::DatabaseConnection, config: &Config, slot: &BootSlot
             None
         }
     };
-    let ingress = match &config.iam {
-        Some(iam) => Some(Arc::new(Ingress {
-            iam: Arc::new(IamClient::connect(iam)?),
-            max_body_bytes: config.ingress.max_body_bytes,
-        })),
+    let (ingress, agents) = match &config.iam {
+        Some(iam) => {
+            let iam: Arc<dyn Iam> = Arc::new(IamClient::connect(iam)?);
+            let ingress = Arc::new(Ingress {
+                iam: Arc::clone(&iam),
+                max_body_bytes: config.ingress.max_body_bytes,
+            });
+            // SMA-852: the agent API shares the IAM link with the ingress.
+            let admin = Arc::new(AgentAdmin::new(
+                Arc::new(PgAgentRegistry::new(db.clone())),
+                Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
+                iam,
+                Arc::new(MintIds),
+                // SMA-851 D3: the API refuses a write that breaks the one-organization rule.
+                GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
+            ));
+            (Some(ingress), Some(admin))
+        }
         None => {
-            tracing::info!("no [iam] section is set; the event ingress and the service-info route are off");
-            None
+            tracing::info!("no [iam] section is set; the event ingress, the service-info route and the agent API are off");
+            (None, None)
         }
     };
     // Only the resolver and the scheduler: the timer store has no caller in this binary yet.
@@ -273,16 +462,26 @@ async fn boot(db: &sea_orm::DatabaseConnection, config: &Config, slot: &BootSlot
         tracing::info!("timers.enabled is false; the scheduler loop is off");
         None
     };
-    tracing::info!(worker_enabled = config.worker.enabled, "worker.enabled is read, and SMA-787 starts no worker");
+    // One commit mode for the process: `memory.backend` selects it, and the worker pool and the
+    // application state share it. For `s3` the build runs the boot probe (SMA-829).
     let memory = MemoryCommit::build(&config.memory, db.clone(), utf8_env()).await?;
+    // `serve` sets `lease_db` only when the pool starts: `worker.enabled` is true.
+    let workers = match lease_db {
+        Some(lease_db) => Some(worker_pool_task(db, lease_db, config, models, memory.clone())?),
+        None => None,
+    };
+    if let Some(admin) = &agents {
+        grpc_slot.install(Arc::clone(admin))?;
+    }
     let state = AppState {
         db: db.clone(),
         inboxes,
         ingress,
+        agents,
         memory,
     };
     slot.install(app_router(state, None))?;
-    Ok(BootTasks { nats, scheduler })
+    Ok(BootTasks { nats, scheduler, workers })
 }
 
 /// The process environment as UTF-8 pairs. `std::env::vars()` panics on a non-UTF-8 value, so a pair
@@ -346,7 +545,7 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_LEASE_LOST_TOTAL,
-        "Inbox leases found lost, labeled by operation (heartbeat, claim, complete or deadline)."
+        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown or deadline)."
     );
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
@@ -364,7 +563,7 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_TIMER_FIRED_TOTAL,
-        "Timer firings, labeled by kind (follow_up or schedule), origin (agent or system) and outcome (inserted or duplicate)."
+        "Timer firings, labeled by kind (follow_up or schedule), origin (agent or system) and outcome (inserted, duplicate or agent_archived)."
     );
     describe_counter!(
         names::AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL,
@@ -382,6 +581,29 @@ fn describe_agent_host_metrics() {
         "Unix time in seconds of the last scheduler pass that finished."
     );
     describe_counter!(names::AGENT_HOST_TIMER_TOOL_CALLS_TOTAL, "Timer tool calls, labeled by tool and outcome (ok or refused).");
+    // The worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
+    describe_counter!(
+        names::AGENT_HOST_RUNS_TOTAL,
+        "Runs that ended, labeled by class (completed, stopped, deterministic, transient, host_fault, screened, discarded or shutdown)."
+    );
+    describe_histogram!(
+        names::AGENT_HOST_RUN_DURATION_SECONDS,
+        "Duration of one run, from just before the claim to the end of the commit, in seconds."
+    );
+    describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
+    describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
+    describe_counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, "Run commits whose COMMIT statement failed, so the outcome is unknown.");
+    describe_counter!(names::AGENT_HOST_WORKER_RESTARTS_TOTAL, "Restarts of a worker task of the pool.");
+    describe_gauge!(names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED, "1 while the worker pool pauses after host faults in a row, else 0.");
+    describe_gauge!(
+        names::AGENT_HOST_INBOX_LAG_SECONDS,
+        "Age in seconds of the oldest due pending event of the agents that this host can take: active, with a served model. It is 0 when nothing is due."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_ARCHIVED_PENDING_EVENTS,
+        "Pending events of the inboxes whose agent is archived. No worker takes these events."
+    );
+    describe_histogram!(names::AGENT_HOST_EVENT_ATTEMPTS, "The attempts of an inbox event when it goes to done or dead.");
     describe_counter!(
         names::AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
         "Objects under a memory scope that a read skipped or refused, labeled by reason. It counts events at each read, not distinct objects."

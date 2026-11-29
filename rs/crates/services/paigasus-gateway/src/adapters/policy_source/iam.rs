@@ -115,23 +115,17 @@ fn check_kind(set: &CompiledToolPolicySet, kind: ToolPolicySetKind) -> Result<()
     Ok(())
 }
 
-/// The checks of a set with no settings (the floor). R5: a set with a history condition is
-/// refused until SMA-753 (IAM refuses to save such a set; this is defence in depth). For the
-/// floor, the global fail mode then decides.
+/// The checks of a set with no settings (the floor). SMA-753 spec P6: the conditions are copied
+/// as they are; the cache maps and validates them at load. A malformed condition makes the set
+/// unavailable there, not here.
 fn check_set(set: &CompiledToolPolicySet, kind: ToolPolicySetKind) -> Result<(), SourceError> {
-    check_kind(set, kind)?;
-    if !set.conditions.is_empty() {
-        return Err(malformed("history conditions need SMA-753"));
-    }
-    Ok(())
+    check_kind(set, kind)
 }
 
 /// The tenant part of a `GetCompiledToolPolicies` answer. Version 0 is a valid empty set.
 ///
-/// The settings are read before the history check (final review I-1). R5 refuses a tenant set
-/// with a history condition, but the settings in the same answer still decide. In mode `off` the
-/// set is not used, so the answer is an empty set. In `log_only` and `enforce` the answer is
-/// `refused`: the tenant set is unavailable and the tenant's own fail mode decides.
+/// The history conditions and the window limit are copied from the set (SMA-753 spec P6). They
+/// change only with the set version, so the version token covers them.
 pub(crate) fn tenant_from_response(org: Uuid, r: GetCompiledToolPoliciesResponse) -> Result<TenantPolicies, SourceError> {
     let set = r.set.ok_or_else(|| malformed("the answer has no set"))?;
     let settings = r.settings.ok_or_else(|| malformed("the answer has no settings"))?;
@@ -150,27 +144,29 @@ pub(crate) fn tenant_from_response(org: Uuid, r: GetCompiledToolPoliciesResponse
         Ok(ToolPolicyFailMode::Closed) => (OnUnavailable::Closed, "closed"),
         _ => return Err(malformed("the fail mode is unspecified or unknown")),
     };
-    // R7: a change of the set version, the mode or the fail mode changes the token. The catalog
+    // R7: a change of the set version, the mode, the fail mode or the webhook list changes the token. The catalog
     // and the text change only with the set version.
-    let version = format!("t{}:{}:{}", set.version, mode.as_str(), fail);
-    let settings = Some(TenantSettings { mode, on_unavailable });
-    if !set.conditions.is_empty() {
-        // R5: the gateway never uses a set with a history condition, so the text and the catalog
-        // are dropped. Mode `off` does not use the set: an empty set, not a refusal.
-        return Ok(TenantPolicies {
-            text: String::new(),
-            catalog: Vec::new(),
-            version,
-            settings,
-            refused: mode != TenantMode::Off,
-        });
-    }
+    // The opt-in list is stored sorted and unique by IAM. The source sorts and de-duplicates again
+    // and keeps a name that fails the name rule: the pipeline refuses such a name later.
+    let mut webhooks = settings.webhooks;
+    webhooks.sort();
+    webhooks.dedup();
+    // Each name has its length in front (`<len>.<name>`), so the token is injective: `["a","b"]` and `["a,b"]`,
+    // or `[]` and `[""]`, give different tokens.
+    let hooks = webhooks.iter().map(|w| format!("{}.{w}", w.len())).collect::<Vec<_>>().join(",");
+    let version = format!("t{}:{}:{}:{}", set.version, mode.as_str(), fail, hooks);
+    let settings = Some(TenantSettings {
+        mode,
+        on_unavailable,
+        webhooks: webhooks.into(),
+    });
     Ok(TenantPolicies {
         text: set.cedar_policies,
         catalog: set.catalog_names,
         version,
         settings,
-        refused: false,
+        conditions: set.conditions,
+        max_window_ms: set.max_window_ms,
     })
 }
 
@@ -181,11 +177,15 @@ pub(crate) fn floor_from_response(r: GetCompiledFloorPoliciesResponse) -> Result
     Ok(PolicyText {
         text: set.cedar_policies,
         version: format!("f{}", set.version),
+        conditions: set.conditions,
+        max_window_ms: set.max_window_ms,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use paigasus_proto::paigasus::iam::v1::{HistoryCondition, ToolPolicySettings};
 
     use super::*;
@@ -215,6 +215,13 @@ mod tests {
         }
     }
 
+    fn with_hooks(names: &[&str]) -> ToolPolicySettings {
+        ToolPolicySettings {
+            webhooks: names.iter().map(|n| (*n).to_owned()).collect(),
+            ..settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Closed)
+        }
+    }
+
     fn response(set: CompiledToolPolicySet, settings: ToolPolicySettings) -> GetCompiledToolPoliciesResponse {
         GetCompiledToolPoliciesResponse {
             set: Some(set),
@@ -240,12 +247,13 @@ mod tests {
         let t = tenant_from_response(org(), response(set(7), settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Open))).expect("maps");
         assert_eq!(t.text, "permit(principal, action, resource);");
         assert_eq!(t.catalog, ["read_file"]);
-        assert_eq!(t.version, "t7:enforce:open");
+        assert_eq!(t.version, "t7:enforce:open:");
         assert_eq!(
             t.settings,
             Some(TenantSettings {
                 mode: TenantMode::Enforce,
-                on_unavailable: OnUnavailable::Open
+                on_unavailable: OnUnavailable::Open,
+                webhooks: Arc::from([])
             })
         );
     }
@@ -257,8 +265,37 @@ mod tests {
         let c = tenant_from_response(org(), response(set(7), settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Closed))).expect("c");
         assert_eq!(
             [a.version.as_str(), b.version.as_str(), c.version.as_str()],
-            ["t7:enforce:open", "t7:log_only:open", "t7:enforce:closed"]
+            ["t7:enforce:open:", "t7:log_only:open:", "t7:enforce:closed:"]
         );
+    }
+
+    #[test]
+    fn a_webhook_list_change_alone_changes_the_token() {
+        let a = tenant_from_response(org(), response(set(3), with_hooks(&["acme_dlp"]))).unwrap();
+        let b = tenant_from_response(org(), response(set(3), with_hooks(&[]))).unwrap();
+        assert_eq!(a.version, "t3:enforce:closed:8.acme_dlp");
+        assert_eq!(b.version, "t3:enforce:closed:");
+    }
+
+    #[test]
+    fn an_unsorted_or_doubled_list_gives_the_sorted_token() {
+        let t = tenant_from_response(org(), response(set(3), with_hooks(&["b", "a", "b"]))).unwrap();
+        assert_eq!(t.version, "t3:enforce:closed:1.a,1.b");
+        assert_eq!(&*t.settings.unwrap().webhooks, ["a", "b"]);
+    }
+
+    #[test]
+    fn the_token_tells_apart_lists_that_a_plain_join_would_merge() {
+        let token = |names: &[&str]| tenant_from_response(org(), response(set(3), with_hooks(names))).unwrap().version;
+        assert_ne!(token(&["a", "b"]), token(&["a,b"]));
+        assert_ne!(token(&[]), token(&[""]));
+    }
+
+    #[test]
+    fn a_bad_name_keeps_the_tenant_set_and_is_not_malformed() {
+        let t = tenant_from_response(org(), response(set(3), with_hooks(&["Bad Name\u{7}"]))).expect("not malformed");
+        assert_eq!(t.text, "permit(principal, action, resource);");
+        assert_eq!(&*t.settings.unwrap().webhooks, ["Bad Name\u{7}"]);
     }
 
     #[test]
@@ -268,36 +305,26 @@ mod tests {
             ..Default::default()
         };
         let t = tenant_from_response(org(), response(empty, settings(ToolPolicyMode::Off, ToolPolicyFailMode::Closed))).expect("valid");
-        assert_eq!((t.text.as_str(), t.catalog.len(), t.version.as_str()), ("", 0, "t0:off:closed"));
+        assert_eq!((t.text.as_str(), t.catalog.len(), t.version.as_str()), ("", 0, "t0:off:closed:"));
     }
 
     #[test]
-    fn a_set_with_a_history_condition_is_refused_but_keeps_its_settings() {
-        // R5 and final review I-1: the set is never used, and the settings of the answer stay.
+    fn a_set_with_a_history_condition_loads_with_its_text_catalog_and_settings() {
+        // The set loads in every mode, with its text, its catalog and its settings.
         for (mode, fail, token) in [
-            (ToolPolicyMode::LogOnly, ToolPolicyFailMode::Closed, "t2:log_only:closed"),
-            (ToolPolicyMode::Enforce, ToolPolicyFailMode::Open, "t2:enforce:open"),
+            (ToolPolicyMode::LogOnly, ToolPolicyFailMode::Closed, "t2:log_only:closed:"),
+            (ToolPolicyMode::Enforce, ToolPolicyFailMode::Open, "t2:enforce:open:"),
+            (ToolPolicyMode::Off, ToolPolicyFailMode::Closed, "t2:off:closed:"),
         ] {
             let mut s = set(2);
             s.conditions.push(condition());
-            let t = tenant_from_response(org(), response(s, settings(mode, fail))).expect("the settings are known");
-            assert!(t.refused, "{token}");
-            assert_eq!((t.text.as_str(), t.catalog.len(), t.version.as_str()), ("", 0, token));
+            let t = tenant_from_response(org(), response(s, settings(mode, fail))).expect("loads");
+            assert_eq!(
+                (t.text.as_str(), t.catalog.as_slice(), t.version.as_str()),
+                ("permit(principal, action, resource);", ["read_file".to_owned()].as_slice(), token)
+            );
             assert!(t.settings.is_some());
         }
-        // Mode off does not use the set: an empty set, not a refusal.
-        let mut s = set(2);
-        s.conditions.push(condition());
-        let t = tenant_from_response(org(), response(s, settings(ToolPolicyMode::Off, ToolPolicyFailMode::Closed))).expect("off");
-        assert!(!t.refused);
-        assert_eq!((t.text.as_str(), t.catalog.len(), t.version.as_str()), ("", 0, "t2:off:closed"));
-        assert_eq!(
-            t.settings,
-            Some(TenantSettings {
-                mode: TenantMode::Off,
-                on_unavailable: OnUnavailable::Closed
-            })
-        );
         // The org check and the kind check still refuse a set with a condition.
         let mut other = set(2);
         other.conditions.push(condition());
@@ -307,6 +334,28 @@ mod tests {
         floor_kind.conditions.push(condition());
         floor_kind.kind = ToolPolicySetKind::Floor as i32;
         assert!(is_malformed(tenant_from_response(org(), response(floor_kind, settings(ToolPolicyMode::Off, ToolPolicyFailMode::Open)))));
+    }
+
+    #[test]
+    fn the_iam_source_copies_the_conditions_and_the_window() {
+        let mut tenant = set(2);
+        tenant.conditions.push(condition());
+        tenant.max_window_ms = 86_400_000;
+        let t = tenant_from_response(org(), response(tenant, settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Closed))).expect("loads");
+        assert_eq!((t.conditions.len(), t.max_window_ms), (1, 86_400_000));
+        assert_eq!(t.conditions[0], condition());
+        let floor = GetCompiledFloorPoliciesResponse {
+            set: Some(CompiledToolPolicySet {
+                kind: ToolPolicySetKind::Floor as i32,
+                version: 4,
+                conditions: vec![condition()],
+                max_window_ms: 86_400_000,
+                ..Default::default()
+            }),
+        };
+        let f = floor_from_response(floor).expect("loads");
+        assert_eq!((f.conditions.len(), f.max_window_ms), (1, 86_400_000));
+        assert_eq!(f.conditions[0], condition());
     }
 
     #[test]
@@ -349,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_floor_is_valid_and_a_floor_with_a_condition_is_malformed() {
+    fn an_empty_floor_is_valid_and_a_floor_with_a_condition_loads() {
         let floor = |version, conditions: Vec<HistoryCondition>| GetCompiledFloorPoliciesResponse {
             set: Some(CompiledToolPolicySet {
                 kind: ToolPolicySetKind::Floor as i32,
@@ -362,7 +411,9 @@ mod tests {
         let ok = floor_from_response(floor(4, vec![])).expect("valid");
         assert_eq!((ok.text.as_str(), ok.version.as_str()), ("forbid(principal, action, resource);", "f4"));
         assert_eq!(floor_from_response(floor(0, vec![])).expect("empty floor").version, "f0");
-        assert!(is_malformed(floor_from_response(floor(4, vec![condition()]))));
+        // A floor with a condition loads with its text.
+        let with = floor_from_response(floor(4, vec![condition()])).expect("loads");
+        assert_eq!((with.text.as_str(), with.version.as_str()), ("forbid(principal, action, resource);", "f4"));
         assert!(is_malformed(floor_from_response(GetCompiledFloorPoliciesResponse::default())));
         let tenant_kind = GetCompiledFloorPoliciesResponse { set: Some(set(1)) };
         assert!(is_malformed(floor_from_response(tenant_kind)));

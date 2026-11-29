@@ -5,15 +5,21 @@
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, error::Error as FigmentError};
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
+use paigasus_kernel::detect::Severity;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::application::decision_log::DigestKey;
+use crate::application::detectors::pipeline::BUILT_IN_NAMES;
+use crate::application::tool_policy::FINDING_KINDS;
+use crate::domain::detectors::OrgScope;
 use crate::domain::limits::{BudgetPeriod, LimitRules, MAX_REQUESTS_PER_MINUTE, MAX_TOKENS_PER_PERIOD, OrgOverride};
 use crate::domain::parse_org_uuid;
 
@@ -56,12 +62,19 @@ pub struct GatewayConfig {
     /// SMA-769: the `POST /v1/responses` route. Off by default (D8).
     #[serde(default)]
     pub responses: ResponsesConfig,
+    /// SMA-750: the `POST /v1/messages` route. Off by default (D3).
+    #[serde(default)]
+    pub messages: MessagesConfig,
     /// SMA-752: tool-call decisions from Cedar policies. Off by default (D8).
     #[serde(default)]
     pub tool_policy: ToolPolicyConfig,
     /// SMA-755: the tool decision log. Off by default (§ 5.12).
     #[serde(default)]
     pub decision_log: DecisionLogConfig,
+    /// SMA-753: the tool-call history store. `None` (no `[tool_history]` table, the default)
+    /// means no history and no Redis connection (D12). The `Defaults` layer has no entry on purpose.
+    #[serde(default)]
+    pub tool_history: Option<ToolHistoryConfig>,
 }
 
 /// The IAM gRPC client endpoint G4 dials (`Introspect`/authorization calls). `tls` governs
@@ -129,6 +142,145 @@ impl Default for IamTlsConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UpstreamConfig {
     pub openai: OpenAiConfig,
+    /// SMA-750: the Anthropic egress target of `POST /v1/messages`. Absent by default. The table
+    /// is required when `[messages] enabled = true`.
+    #[serde(default)]
+    pub anthropic: Option<AnthropicConfig>,
+}
+
+fn default_anthropic_base_url() -> String {
+    "https://api.anthropic.com".to_string()
+}
+
+fn default_anthropic_version() -> String {
+    "2023-06-01".to_string()
+}
+
+const fn default_anthropic_non_stream_timeout_secs() -> u64 {
+    600
+}
+
+/// The longest `messages.max_hold_secs` (24 hours).
+const MAX_MESSAGES_HOLD_SECS: u64 = 86_400;
+
+/// `[upstream.anthropic]` (SMA-750 D3): the Anthropic egress target. Every key has a default
+/// except `api_key`, which has none. A misspelt key fails extraction.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnthropicConfig {
+    #[serde(default = "default_anthropic_base_url")]
+    pub base_url: String,
+    /// Read only from `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY`, never from `gateway.toml`. It is
+    /// never serialized, and `SecretString` redacts it on `Debug`.
+    #[serde(skip_serializing)]
+    pub api_key: SecretString,
+    /// Extra trust anchors, as a path to a PEM bundle. This ADDS to the trust store. The rule is
+    /// the same as `upstream.openai.extra_ca_bundle_path`.
+    #[serde(default)]
+    pub extra_ca_bundle_path: Option<String>,
+    /// The `anthropic-version` value that the gateway sends when the caller sends none.
+    #[serde(default = "default_anthropic_version")]
+    pub default_version: String,
+    /// The time limit of one non-stream upstream call, in seconds.
+    #[serde(default = "default_anthropic_non_stream_timeout_secs")]
+    pub non_stream_timeout_secs: u64,
+}
+
+/// `[messages]` (SMA-750 D3, D15). Off by default: with `enabled = false`, `/v1/messages` returns
+/// 404, and the key is the rollback with no deploy. A misspelt key fails extraction.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MessagesConfig {
+    pub enabled: bool,
+    /// The cap on one request body of the route.
+    pub max_request_bytes: usize,
+    /// One SSE record larger than this is a failure, never skipped.
+    pub max_record_bytes: usize,
+    /// The queued bytes of one stream. Also the cap on one non-stream body.
+    pub max_held_bytes: usize,
+    /// The longest time that one tool call is held.
+    pub max_hold_secs: u64,
+}
+
+impl Default for MessagesConfig {
+    fn default() -> Self {
+        MessagesConfig {
+            enabled: false,
+            max_request_bytes: 33_554_432,
+            max_record_bytes: 8_388_608,
+            max_held_bytes: 33_554_432,
+            max_hold_secs: 600,
+        }
+    }
+}
+
+impl MessagesConfig {
+    /// Every value is at least 1, one record must fit in the held bytes, and `max_hold_secs` is
+    /// at most 86 400. Each message names the key. Checked even when off.
+    pub fn validate(&self) -> Result<(), String> {
+        for (key, v) in [
+            ("messages.max_request_bytes", self.max_request_bytes as u64),
+            ("messages.max_record_bytes", self.max_record_bytes as u64),
+            ("messages.max_held_bytes", self.max_held_bytes as u64),
+            ("messages.max_hold_secs", self.max_hold_secs),
+        ] {
+            if v == 0 {
+                return Err(format!("{key} must be at least 1"));
+            }
+        }
+        if self.max_record_bytes > self.max_held_bytes {
+            return Err(format!(
+                "messages.max_record_bytes ({}) must not exceed messages.max_held_bytes ({})",
+                self.max_record_bytes, self.max_held_bytes
+            ));
+        }
+        if self.max_hold_secs > MAX_MESSAGES_HOLD_SECS {
+            return Err(format!("messages.max_hold_secs must be at most {MAX_MESSAGES_HOLD_SECS}; got {}", self.max_hold_secs));
+        }
+        Ok(())
+    }
+}
+
+impl AnthropicConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self.api_key.expose_secret().is_empty() {
+            return Err("upstream.anthropic.api_key must not be empty (set GATEWAY_UPSTREAM__ANTHROPIC__API_KEY)".to_string());
+        }
+        // The key becomes the `x-api-key` header value. A value that is not a valid header value
+        // (for example a trailing newline) would fail on every request. The key is not trimmed
+        // and never appears in the message.
+        if axum::http::HeaderValue::from_str(self.api_key.expose_secret()).is_err() {
+            return Err("upstream.anthropic.api_key has an invalid character (a header value cannot hold a newline or a control character; remove it from the secret)".to_string());
+        }
+        // The client builds every URL as `base_url + route path`: it needs an absolute URL with a
+        // scheme and a host. Without one, every request fails at run time.
+        match reqwest::Url::parse(&self.base_url) {
+            Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && u.query().is_none() && u.fragment().is_none() => {}
+            _ => {
+                return Err(format!(
+                    "upstream.anthropic.base_url must be an absolute http or https URL with a host and no query or fragment (for example https://api.anthropic.com); got {:?}",
+                    self.base_url
+                ));
+            }
+        }
+        if axum::http::HeaderValue::from_str(&self.default_version).is_err() || self.default_version.trim().is_empty() {
+            return Err(format!("upstream.anthropic.default_version is not a valid header value: {:?}", self.default_version));
+        }
+        if self.non_stream_timeout_secs == 0 {
+            return Err("upstream.anthropic.non_stream_timeout_secs must be at least 1".to_string());
+        }
+        if let Some(path) = self.extra_ca_bundle_path.as_deref() {
+            if path.trim().is_empty() {
+                return Err("upstream.anthropic.extra_ca_bundle_path must not be empty (omit the key entirely to use the default trust store)".to_string());
+            }
+            if path != path.trim() {
+                return Err(format!(
+                    "upstream.anthropic.extra_ca_bundle_path has leading/trailing whitespace, which is never valid config: {path:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The OpenAI egress target (G6 consumes this to build the outbound client).
@@ -226,6 +378,100 @@ pub enum LimitsBackend {
     #[default]
     Memory,
     Redis,
+}
+
+/// D10: which store backs `[tool_history]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryBackend {
+    #[default]
+    Memory,
+    Redis,
+}
+
+/// `[tool_history]` (SMA-753 § D10). A misspelt key fails extraction (`deny_unknown_fields`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolHistoryConfig {
+    /// `memory` (one replica, the default) or `redis` (shared across replicas).
+    pub backend: HistoryBackend,
+    /// Required for `backend = "redis"`, rejected for `memory`. It can carry a password, so it is
+    /// skipped on `Serialize` (the `limits.redis_url` pattern). Set it through `GATEWAY_TOOL_HISTORY__REDIS_URL`.
+    #[serde(skip_serializing)]
+    pub redis_url: Option<SecretString>,
+    /// The time limit of one store call: `"<n>ms"` or `"<n>s"`. It must be shorter than
+    /// `tool_interception.decide_timeout_secs`.
+    pub deadline: String,
+    /// The key of the field digests (SMA-753 P3), at least 32 bytes. With no key the history
+    /// stores no string, bool or decimal value. Set it through `GATEWAY_TOOL_HISTORY__DIGEST_KEY`.
+    #[serde(skip_serializing)]
+    pub digest_key: Option<SecretString>,
+    /// The key that the current key replaced. A literal in a policy gets a digest under both keys.
+    /// It needs `digest_key`. Set it through `GATEWAY_TOOL_HISTORY__PREVIOUS_DIGEST_KEY`.
+    #[serde(skip_serializing)]
+    pub previous_digest_key: Option<SecretString>,
+}
+
+impl Default for ToolHistoryConfig {
+    fn default() -> Self {
+        ToolHistoryConfig {
+            backend: HistoryBackend::default(),
+            redis_url: None,
+            deadline: "1s".to_string(),
+            digest_key: None,
+            previous_digest_key: None,
+        }
+    }
+}
+
+/// Parse `"<n>ms"` or `"<n>s"`, where n is a positive integer.
+///
+/// # Errors
+/// A message that states the accepted form.
+pub fn parse_deadline(s: &str) -> Result<Duration, String> {
+    let bad = || format!("{s:?} is not a duration: use \"<n>ms\" or \"<n>s\" with n a positive integer");
+    let (digits, to_duration): (&str, fn(u64) -> Duration) = if let Some(d) = s.strip_suffix("ms") {
+        (d, Duration::from_millis)
+    } else if let Some(d) = s.strip_suffix('s') {
+        (d, Duration::from_secs)
+    } else {
+        return Err(bad());
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    match digits.parse::<u64>() {
+        Ok(n) if n > 0 => Ok(to_duration(n)),
+        _ => Err(bad()),
+    }
+}
+
+impl ToolHistoryConfig {
+    /// # Errors
+    /// A message that names the key of the first invalid value.
+    pub fn validate(&self, ti: &ToolInterceptionConfig) -> Result<(), String> {
+        let deadline = parse_deadline(&self.deadline).map_err(|e| format!("tool_history.deadline: {e}"))?;
+        if deadline >= Duration::from_secs(ti.decide_timeout_secs) {
+            return Err(format!(
+                "tool_history.deadline ({}) must be less than tool_interception.decide_timeout_secs ({})",
+                self.deadline, ti.decide_timeout_secs
+            ));
+        }
+        crate::adapters::history::HmacHistoryDigester::from_config(self)?;
+        match self.backend {
+            HistoryBackend::Redis if is_blank(&self.redis_url) => Err("tool_history.backend = \"redis\" requires tool_history.redis_url (set GATEWAY_TOOL_HISTORY__REDIS_URL)".to_string()),
+            HistoryBackend::Memory if self.redis_url.is_some() => {
+                Err("tool_history.redis_url is set but tool_history.backend is \"memory\": the history would not be shared; set tool_history.backend = \"redis\" or unset the URL".to_string())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Only after `validate`. An invalid value reads as the default of one second.
+    #[must_use]
+    pub fn deadline(&self) -> Duration {
+        parse_deadline(&self.deadline).unwrap_or(Duration::from_secs(1))
+    }
 }
 
 /// `[dpop]` (SMA-700 § 4.10). With `enabled`, the gateway accepts `Authorization: DPoP <token>`
@@ -574,6 +820,19 @@ impl GatewayConfig {
         Self::figment().extract()
     }
 
+    /// The detector scan budget when `tool_policy.detectors.max_scan_bytes` is unset: the largest
+    /// request cap of the routes in use. `responses.max_request_bytes` always counts, so the
+    /// default does not drop when `[responses]` is off. `messages.max_request_bytes` counts only
+    /// when `[messages]` is on.
+    #[must_use]
+    pub fn default_detector_scan_bytes(&self) -> usize {
+        let mut n = self.max_request_bytes.max(self.responses.max_request_bytes);
+        if self.messages.enabled {
+            n = n.max(self.messages.max_request_bytes);
+        }
+        n
+    }
+
     /// Boot-time validation beyond what serde/figment structurally enforce: every
     /// `*_timeout_secs` is non-zero, `max_request_bytes` is non-zero, the OpenAI API key is
     /// non-empty (an empty key is a misconfiguration — reject at boot rather than fail every
@@ -631,7 +890,21 @@ impl GatewayConfig {
         }
         self.tool_interception.validate()?;
         self.responses.validate()?;
+        self.messages.validate()?;
+        if let Some(anthropic) = &self.upstream.anthropic {
+            anthropic.validate()?;
+        }
+        if self.messages.enabled && self.upstream.anthropic.is_none() {
+            return Err("messages.enabled = true requires the [upstream.anthropic] table (set GATEWAY_UPSTREAM__ANTHROPIC__API_KEY)".to_string());
+        }
         self.tool_policy.validate(&self.tool_interception)?;
+        // SMA-856: the provider table is validated even when the detectors are off.
+        self.tool_policy
+            .detectors
+            .validate_webhooks(self.tool_policy.detectors.max_scan_bytes.unwrap_or(self.default_detector_scan_bytes()))?;
+        if let Some(tool_history) = &self.tool_history {
+            tool_history.validate(&self.tool_interception)?;
+        }
         self.decision_log.validate(&self.tool_policy)?;
         // SMA-775: the cross-table rule that `ToolPolicyConfig::validate` cannot see (it has no `iam`).
         // A blank or padded path is refused at all times (as a blank `tool_policy.nats.creds_file` is).
@@ -668,6 +941,8 @@ pub struct ToolPolicyConfig {
     pub nats: Option<ToolPolicyNatsConfig>,
     /// TOML only (figment's environment provider cannot express an array of tables).
     pub org: Vec<OrgToolPolicyConfig>,
+    /// SMA-855 § 6.10: the tool-call detectors. The table is optional.
+    pub detectors: DetectorsConfig,
 }
 
 impl Default for ToolPolicyConfig {
@@ -683,8 +958,380 @@ impl Default for ToolPolicyConfig {
             source: None,
             nats: None,
             org: Vec::new(),
+            detectors: DetectorsConfig::default(),
         }
     }
+}
+
+/// D35: the time that the pipeline deadline leaves for the work it does not cover (the built-in
+/// run, the Cedar `decide` of each call, the kernel host pass and the scheduler delay). The value
+/// is provisional. The builder sets it from a measured p99. This is the only place that holds it.
+pub const DETECTOR_MARGIN_MS: u64 = 250;
+
+/// The smallest `tool_policy.detectors.max_scan_bytes` (§ 6.10).
+const MIN_DETECTOR_SCAN_BYTES: usize = 65_536;
+
+/// `[tool_policy.detectors]` (SMA-855 § 6.10, D23). The table is optional. A misspelt key fails
+/// extraction.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DetectorsConfig {
+    /// `false` builds no pipeline and runs no screen. That is fail open for a policy that reads
+    /// detector output, so it is a switch for an incident.
+    pub enabled: bool,
+    /// An upper bound for the webhook and judge stages of one run.
+    pub timeout_ms: u64,
+    /// The text that one run scans. `None` (the default) uses `GatewayConfig::default_detector_scan_bytes`:
+    /// the largest request cap of any route, so a request at the default caps is scanned in full
+    /// (S12). There is no upper bound (R10).
+    pub max_scan_bytes: Option<usize>,
+    /// SMA-856: the webhook providers, one `[[tool_policy.detectors.webhook]]` table each.
+    #[serde(default)]
+    pub webhook: Vec<WebhookConfig>,
+}
+
+impl Default for DetectorsConfig {
+    fn default() -> Self {
+        DetectorsConfig {
+            enabled: true,
+            timeout_ms: 500,
+            max_scan_bytes: None,
+            webhook: Vec::new(),
+        }
+    }
+}
+
+/// The orgs of a webhook provider as the config spells them: `"*"` (a shared provider) or a list of
+/// org UUIDs. `All` is valid only as `"*"`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum WebhookOrgs {
+    All(String),
+    List(Vec<String>),
+}
+
+/// The severity of the finding that a failed provider gives (D16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureSeverityConfig {
+    Info,
+    Low,
+    Medium,
+    High,
+}
+
+impl From<FailureSeverityConfig> for Severity {
+    fn from(s: FailureSeverityConfig) -> Self {
+        match s {
+            FailureSeverityConfig::Info => Severity::Info,
+            FailureSeverityConfig::Low => Severity::Low,
+            FailureSeverityConfig::Medium => Severity::Medium,
+            FailureSeverityConfig::High => Severity::High,
+        }
+    }
+}
+
+fn default_webhook_timeout_ms() -> u64 {
+    300
+}
+fn default_webhook_max_request_bytes() -> usize {
+    1_048_576
+}
+fn default_webhook_max_in_flight() -> usize {
+    64
+}
+fn default_failure_severity() -> FailureSeverityConfig {
+    FailureSeverityConfig::High
+}
+
+/// One `[[tool_policy.detectors.webhook]]` provider (SMA-856 § 6.2). `Serialize` and `Debug` are
+/// written by hand: they print the name, the URL host, the count of orgs and the limits. They never
+/// print the URL path, a secret env name, a secret or the CA path (A4).
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookConfig {
+    /// `[a-z0-9_]{1,64}`, unique, not reserved.
+    pub name: String,
+    /// `https`, no userinfo, no query. `http` only for a loopback host.
+    pub url: String,
+    pub orgs: WebhookOrgs,
+    /// The env var that holds the secret (the exact bytes are the key). Not `GATEWAY_*`.
+    pub secret_env: String,
+    /// The env var that holds the previous secret, for a rotation.
+    #[serde(default)]
+    pub previous_secret_env: Option<String>,
+    #[serde(default = "default_webhook_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_failure_severity")]
+    pub failure_severity: FailureSeverityConfig,
+    /// The finding kinds that the provider may return.
+    pub kinds: Vec<String>,
+    #[serde(default = "default_webhook_max_request_bytes")]
+    pub max_request_bytes: usize,
+    #[serde(default = "default_webhook_max_in_flight")]
+    pub max_in_flight: usize,
+    /// `true` sends no request; every call of an opted-in tenant gets a `retired` failure (D27).
+    /// Keep the secret env var set until you remove the entry. A retired provider still needs its
+    /// secret at boot (D20).
+    #[serde(default)]
+    pub retired: bool,
+    /// This ADDS to the trust store, it does not replace it. The client trusts the operating-system
+    /// store and every certificate here. Roots only. Read once at boot. An unreadable, malformed or
+    /// empty bundle is a hard boot failure.
+    #[serde(default)]
+    pub extra_ca_bundle_path: Option<String>,
+}
+
+impl WebhookConfig {
+    fn host(&self) -> String {
+        reqwest::Url::parse(&self.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// The orgs of the provider. Meaningful after `validate`.
+    #[must_use]
+    pub fn org_scope(&self) -> OrgScope {
+        match &self.orgs {
+            WebhookOrgs::All(_) => OrgScope::All,
+            WebhookOrgs::List(list) => OrgScope::Only(list.iter().filter_map(|s| parse_org_uuid(s)).collect()),
+        }
+    }
+
+    /// The parsed URL.
+    ///
+    /// # Panics
+    /// Panics when the URL does not parse, which `validate` refuses.
+    #[must_use]
+    pub fn parsed_url(&self) -> reqwest::Url {
+        reqwest::Url::parse(&self.url).expect("validate accepted the URL")
+    }
+
+    /// The declared kinds as a set.
+    #[must_use]
+    pub fn kind_set(&self) -> BTreeSet<String> {
+        self.kinds.iter().cloned().collect()
+    }
+}
+
+impl fmt::Debug for WebhookConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let orgs = match &self.orgs {
+            WebhookOrgs::All(_) => "*".to_string(),
+            WebhookOrgs::List(l) => l.len().to_string(),
+        };
+        f.debug_struct("WebhookConfig")
+            .field("name", &self.name)
+            .field("host", &self.host())
+            .field("orgs", &orgs)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_request_bytes", &self.max_request_bytes)
+            .field("max_in_flight", &self.max_in_flight)
+            .field("retired", &self.retired)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Serialize for WebhookConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum OrgsDump {
+            All(&'static str),
+            Count(usize),
+        }
+        let orgs = match &self.orgs {
+            WebhookOrgs::All(_) => OrgsDump::All("*"),
+            WebhookOrgs::List(l) => OrgsDump::Count(l.len()),
+        };
+        let mut st = serializer.serialize_struct("WebhookConfig", 7)?;
+        st.serialize_field("name", &self.name)?;
+        st.serialize_field("host", &self.host())?;
+        st.serialize_field("orgs", &orgs)?;
+        st.serialize_field("timeout_ms", &self.timeout_ms)?;
+        st.serialize_field("max_request_bytes", &self.max_request_bytes)?;
+        st.serialize_field("max_in_flight", &self.max_in_flight)?;
+        st.serialize_field("retired", &self.retired)?;
+        st.end()
+    }
+}
+
+/// The most providers (D18).
+const MAX_WEBHOOK_PROVIDERS: usize = 8;
+/// The shortest webhook secret in bytes (D20).
+const MIN_WEBHOOK_SECRET_BYTES: usize = 32;
+
+fn is_snake_ident(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// D20: `[A-Z][A-Z0-9_]{0,127}`, not starting with `GATEWAY_`.
+fn is_secret_env_name(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_uppercase()) && s.len() <= 128 && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') && !s.starts_with("GATEWAY_")
+}
+
+impl DetectorsConfig {
+    /// SMA-856 § 6.2: every rule of the provider table. Each message names the provider and the
+    /// field. `max_scan_bytes` is the effective scan budget.
+    pub fn validate_webhooks(&self, max_scan_bytes: usize) -> Result<(), String> {
+        const P: &str = "tool_policy.detectors";
+        if self.webhook.len() > MAX_WEBHOOK_PROVIDERS {
+            return Err(format!("{P}.webhook has {} providers, at most {MAX_WEBHOOK_PROVIDERS} are allowed", self.webhook.len()));
+        }
+        let timeout_max = self.timeout_ms.saturating_sub(50);
+        let mut names = HashSet::new();
+        let mut urls = HashSet::new();
+        for (i, w) in self.webhook.iter().enumerate() {
+            if !is_snake_ident(&w.name, 64) {
+                return Err(format!("{P}.webhook[{i}].name must match [a-z0-9_]{{1,64}}; got {:?}", w.name));
+            }
+            if BUILT_IN_NAMES.contains(&w.name.as_str()) || ["judge", "webhook", "other"].contains(&w.name.as_str()) {
+                return Err(format!("{P}.webhook[{i}].name {:?} is a reserved detector name", w.name));
+            }
+            if !names.insert(w.name.as_str()) {
+                return Err(format!("{P}.webhook[{i}].name {:?} is already used by an earlier provider", w.name));
+            }
+            let at = format!("{P}.webhook[{}]", w.name);
+            match reqwest::Url::parse(&w.url) {
+                Err(_) => return Err(format!("{at}.url must be an absolute URL")),
+                Ok(u) => {
+                    let scheme_ok = u.scheme() == "https" || (u.scheme() == "http" && is_loopback_host(u.as_str()));
+                    if !scheme_ok || u.host_str().is_none() {
+                        return Err(format!("{at}.url must use https (http is accepted only for a loopback host)"));
+                    }
+                    if !u.username().is_empty() || u.password().is_some() {
+                        return Err(format!("{at}.url must not hold user information"));
+                    }
+                    if u.query().is_some() {
+                        return Err(format!("{at}.url must not hold a query"));
+                    }
+                    if u.fragment().is_some() {
+                        return Err(format!("{at}.url must not hold a fragment"));
+                    }
+                    if !urls.insert(u.as_str().to_owned()) {
+                        return Err(format!("{at}.url is already used by an earlier provider"));
+                    }
+                }
+            }
+            match &w.orgs {
+                WebhookOrgs::All(s) if s == "*" => {}
+                WebhookOrgs::All(_) => return Err(format!("{at}.orgs must be \"*\" or a list of org UUIDs")),
+                WebhookOrgs::List(l) if l.is_empty() => return Err(format!("{at}.orgs must not be empty")),
+                WebhookOrgs::List(l) => {
+                    if let Some(bad) = l.iter().find(|s| parse_org_uuid(s).is_none()) {
+                        return Err(format!("{at}.orgs holds {bad:?}, which is not an org UUID in the 36-character form"));
+                    }
+                }
+            }
+            if !is_secret_env_name(&w.secret_env) {
+                return Err(format!("{at}.secret_env must match [A-Z][A-Z0-9_]{{0,127}} and must not start with GATEWAY_"));
+            }
+            if w.previous_secret_env.as_deref().is_some_and(|n| !is_secret_env_name(n)) {
+                return Err(format!("{at}.previous_secret_env must match [A-Z][A-Z0-9_]{{0,127}} and must not start with GATEWAY_"));
+            }
+            if w.timeout_ms == 0 || w.timeout_ms > timeout_max {
+                return Err(format!("{at}.timeout_ms must be from 1 to {timeout_max} ({P}.timeout_ms minus 50); got {}", w.timeout_ms));
+            }
+            if w.kinds.is_empty() || w.kinds.len() > 16 {
+                return Err(format!("{at}.kinds must hold 1 to 16 kinds; got {}", w.kinds.len()));
+            }
+            let mut seen = HashSet::new();
+            for k in &w.kinds {
+                if !is_snake_ident(k, 64) {
+                    return Err(format!("{at}.kinds holds {k:?}, which does not match [a-z0-9_]{{1,64}}"));
+                }
+                if FINDING_KINDS.contains(&k.as_str()) {
+                    return Err(format!("{at}.kinds holds {k:?}, which is a reserved finding kind"));
+                }
+                if !seen.insert(k.as_str()) {
+                    return Err(format!("{at}.kinds holds {k:?} more than once"));
+                }
+            }
+            if w.max_request_bytes == 0 || w.max_request_bytes > max_scan_bytes {
+                return Err(format!("{at}.max_request_bytes must be from 1 to {max_scan_bytes} ({P}.max_scan_bytes); got {}", w.max_request_bytes));
+            }
+            if w.max_in_flight == 0 || w.max_in_flight > 1024 {
+                return Err(format!("{at}.max_in_flight must be from 1 to 1024; got {}", w.max_in_flight));
+            }
+            if let Some(path) = w.extra_ca_bundle_path.as_deref() {
+                if path.trim().is_empty() {
+                    return Err(format!("{at}.extra_ca_bundle_path must not be empty (omit the key to use the default trust store)"));
+                }
+                if path != path.trim() {
+                    return Err(format!("{at}.extra_ca_bundle_path has leading or trailing whitespace, which is never valid config"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reads environment variables. Tests inject a map, so they need no `set_var`.
+pub trait EnvReader {
+    fn var(&self, name: &str) -> Option<String>;
+}
+
+/// The process environment.
+pub struct ProcessEnv;
+
+impl EnvReader for ProcessEnv {
+    fn var(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+}
+
+impl EnvReader for HashMap<String, String> {
+    fn var(&self, name: &str) -> Option<String> {
+        self.get(name).cloned()
+    }
+}
+
+/// The secrets of one provider. `Debug` prints no value.
+pub struct ProviderSecrets {
+    pub current: SecretString,
+    pub previous: Option<SecretString>,
+}
+
+impl fmt::Debug for ProviderSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderSecrets").field("previous", &self.previous.is_some()).finish_non_exhaustive()
+    }
+}
+
+/// D20: reads and checks the secret of each provider. An error names the provider, the field and the
+/// env var, and never holds the value.
+pub fn load_webhook_secrets(config: &GatewayConfig, env: &dyn EnvReader) -> Result<BTreeMap<String, ProviderSecrets>, String> {
+    let read = |provider: &str, field: &str, var: &str| -> Result<SecretString, String> {
+        let at = format!("tool_policy.detectors.webhook[{provider}].{field}");
+        let Some(value) = env.var(var) else {
+            return Err(format!("{at}: the environment variable {var} is not set (or is not valid UTF-8)"));
+        };
+        if value.len() < MIN_WEBHOOK_SECRET_BYTES {
+            return Err(format!("{at}: the environment variable {var} must hold at least {MIN_WEBHOOK_SECRET_BYTES} bytes"));
+        }
+        if value != value.trim() {
+            return Err(format!("{at}: the environment variable {var} has leading or trailing whitespace"));
+        }
+        Ok(SecretString::from(value))
+    };
+    let mut out = BTreeMap::new();
+    for w in &config.tool_policy.detectors.webhook {
+        let current = read(&w.name, "secret_env", &w.secret_env)?;
+        let previous = w.previous_secret_env.as_deref().map(|v| read(&w.name, "previous_secret_env", v)).transpose()?;
+        out.insert(w.name.clone(), ProviderSecrets { current, previous });
+    }
+    Ok(out)
+}
+
+/// What the gateway reads at run time from `[tool_policy.detectors]` (built by
+/// `ToolPolicyConfig::detector_settings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetectorSettings {
+    pub enabled: bool,
+    pub timeout: Duration,
+    pub max_scan_bytes: usize,
+    /// `DETECTOR_MARGIN_MS` as a `Duration`.
+    pub margin: Duration,
 }
 
 /// The tenant mode as the config spells it (D8). D33: there is no `floor_mode`.
@@ -846,6 +1493,10 @@ pub struct OrgToolPolicyConfig {
     pub mode: TenantModeConfig,
     #[serde(default)]
     pub on_policy_unavailable: Option<OnUnavailableConfig>,
+    /// SMA-856 D9: the webhook providers that this org opts in to. Used only when the policy source
+    /// is not IAM (with IAM, the org settings in IAM hold the opt-in list).
+    #[serde(default)]
+    pub webhooks: Vec<String>,
 }
 
 impl From<TenantModeConfig> for TenantMode {
@@ -911,6 +1562,7 @@ impl ToolPolicyConfig {
                 self.load_timeout_ms, ti.decide_timeout_secs
             ));
         }
+        self.detectors.validate(self.enabled, ti)?;
         let mut seen = HashSet::new();
         for (i, entry) in self.org.iter().enumerate() {
             let Some(id) = parse_org_uuid(&entry.id) else {
@@ -918,6 +1570,16 @@ impl ToolPolicyConfig {
             };
             if !seen.insert(id) {
                 return Err(format!("tool_policy.org[{i}].id {:?} names an org that an earlier [[tool_policy.org]] entry already lists", entry.id));
+            }
+            for name in &entry.webhooks {
+                let Some(provider) = self.detectors.webhook.iter().find(|w| &w.name == name) else {
+                    return Err(format!(
+                        "tool_policy.org[{i}].webhooks names {name:?}, which is not a registered [[tool_policy.detectors.webhook]] provider"
+                    ));
+                };
+                if !provider.org_scope().permits(id) {
+                    return Err(format!("tool_policy.org[{i}].webhooks names {name:?}, but the orgs of webhook[{name}] do not hold org {:?}", entry.id));
+                }
             }
         }
         // SMA-775: with the IAM source, IAM holds the mode and the fail mode of each org. An entry
@@ -960,6 +1622,32 @@ impl ToolPolicyConfig {
         Ok(())
     }
 
+    /// SMA-856 D9: the opt-in list of each org in the TOML, sorted and unique. An org with an empty
+    /// list has no entry. Meaningful only after `validate` returned `Ok`.
+    #[must_use]
+    pub fn org_webhooks(&self) -> HashMap<Uuid, Arc<[String]>> {
+        let mut out = HashMap::new();
+        for entry in &self.org {
+            let Some(id) = parse_org_uuid(&entry.id) else { continue };
+            let names: BTreeSet<&String> = entry.webhooks.iter().collect();
+            if !names.is_empty() {
+                out.insert(id, names.into_iter().cloned().collect::<Arc<[String]>>());
+            }
+        }
+        out
+    }
+
+    /// The runtime view of `[tool_policy.detectors]`. Meaningful only after `validate` returned `Ok`.
+    #[must_use]
+    pub fn detector_settings(&self, default_scan_bytes: usize) -> DetectorSettings {
+        DetectorSettings {
+            enabled: self.detectors.enabled,
+            timeout: Duration::from_millis(self.detectors.timeout_ms),
+            max_scan_bytes: self.detectors.max_scan_bytes.unwrap_or(default_scan_bytes),
+            margin: Duration::from_millis(DETECTOR_MARGIN_MS),
+        }
+    }
+
     /// The runtime view: durations, the per-org map keyed by the parsed `Uuid`, and the defaults.
     /// The values are meaningful only after `validate` returned `Ok`.
     ///
@@ -988,6 +1676,29 @@ impl ToolPolicyConfig {
             // Only the IAM source returns the tenant settings. The file source has none.
             settings_from_source: matches!(self.source, Some(PolicySourceConfig::Iam {})),
         }
+    }
+}
+
+impl DetectorsConfig {
+    /// The rules of spec § 6.10. Each message names the key. The D35 margin rule holds only when
+    /// `[tool_policy]` is enabled, so a disabled table never refuses a valid `[tool_interception]`.
+    fn validate(&self, tool_policy_enabled: bool, ti: &ToolInterceptionConfig) -> Result<(), String> {
+        if self.timeout_ms == 0 {
+            return Err("tool_policy.detectors.timeout_ms must be at least 1".to_string());
+        }
+        if let Some(n) = self.max_scan_bytes
+            && n < MIN_DETECTOR_SCAN_BYTES
+        {
+            return Err(format!("tool_policy.detectors.max_scan_bytes must be at least {MIN_DETECTOR_SCAN_BYTES}; got {n}"));
+        }
+        let decide_ms = ti.decide_timeout_secs.saturating_mul(1000);
+        if tool_policy_enabled && self.timeout_ms.saturating_add(DETECTOR_MARGIN_MS) > decide_ms {
+            return Err(format!(
+                "tool_policy.detectors.timeout_ms ({}) plus the {DETECTOR_MARGIN_MS} ms margin must not exceed tool_interception.decide_timeout_secs ({}) in milliseconds",
+                self.timeout_ms, ti.decide_timeout_secs
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1511,6 +2222,149 @@ mod tests {
         });
     }
 
+    fn th_toml(body: &str) -> String {
+        format!("{}\n[tool_history]\n{body}\n", valid_toml())
+    }
+
+    #[test]
+    fn parse_deadline_accepts_ms_and_s() {
+        assert_eq!(parse_deadline("1s"), Ok(Duration::from_millis(1000)));
+        assert_eq!(parse_deadline("250ms"), Ok(Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn parse_deadline_refuses_other_forms() {
+        for s in ["", "0s", "0ms", "1.5s", "1m", " 1s", "-1s", "s", "ms", "1 s", "+1s"] {
+            assert!(parse_deadline(s).is_err(), "{s:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn no_tool_history_table_is_none() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert!(cfg.tool_history.is_none(), "D12: no table means no history");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_default_deadline_is_one_second() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &th_toml(""))?;
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            let th = cfg.tool_history.as_ref().expect("an empty table is Some");
+            assert_eq!(th.backend, HistoryBackend::Memory);
+            assert_eq!(th.deadline, "1s");
+            assert_eq!(th.deadline(), Duration::from_secs(1));
+            assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn validate_rejects_each_bad_tool_history_value_and_names_the_key() {
+        let cases = [
+            ("deadline = \"\"", "tool_history.deadline"),
+            ("deadline = \"0s\"", "tool_history.deadline"),
+            ("deadline = \"1.5s\"", "tool_history.deadline"),
+            ("deadline = \"1m\"", "tool_history.deadline"),
+            (
+                "deadline = \"5s\"\n[tool_interception]\ndecide_timeout_secs = 5",
+                "tool_history.deadline (5s) must be less than tool_interception.decide_timeout_secs (5)",
+            ),
+            ("backend = \"redis\"", "tool_history.backend = \"redis\" requires tool_history.redis_url"),
+            ("backend = \"redis\"\nredis_url = \"  \"", "tool_history.backend = \"redis\" requires tool_history.redis_url"),
+            ("redis_url = \"redis://127.0.0.1:6379\"", "tool_history.redis_url is set but tool_history.backend is \"memory\""),
+        ];
+        for (body, want) in cases {
+            figment::Jail::expect_with(|jail| {
+                // A `[tool_interception]` table inside `body` must follow the `[tool_history]` keys.
+                jail.create_file("gateway.toml", &th_toml(body))?;
+                let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+                let err = cfg.validate().expect_err(body);
+                assert!(err.contains(want), "{body}: got {err}");
+                Ok(())
+            });
+        }
+    }
+
+    #[test]
+    fn a_misspelt_tool_history_key_fails_extraction() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &th_toml("deadlin = \"1s\""))?;
+            assert!(GatewayConfig::figment().extract::<GatewayConfig>().is_err());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_redis_url_comes_from_the_environment() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_TOOL_HISTORY__BACKEND", "redis");
+            jail.set_env("GATEWAY_TOOL_HISTORY__REDIS_URL", "redis://:hunter2@127.0.0.1:6379/3");
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+            let th = cfg.tool_history.as_ref().expect("the env vars create the table");
+            assert_eq!(th.backend, HistoryBackend::Redis);
+            assert_eq!(th.redis_url.as_ref().map(|u| u.expose_secret().to_owned()), Some("redis://:hunter2@127.0.0.1:6379/3".to_owned()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_history_keys_come_from_the_environment() {
+        const K1: &str = "0123456789abcdef0123456789abcdef-one";
+        const K2: &str = "0123456789abcdef0123456789abcdef-two";
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_TOOL_HISTORY__DIGEST_KEY", K1);
+            jail.set_env("GATEWAY_TOOL_HISTORY__PREVIOUS_DIGEST_KEY", K2);
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+            let th = cfg.tool_history.as_ref().expect("the env vars create the table");
+            assert_eq!(th.digest_key.as_ref().map(|k| k.expose_secret().to_owned()), Some(K1.to_owned()));
+            assert_eq!(th.previous_digest_key.as_ref().map(|k| k.expose_secret().to_owned()), Some(K2.to_owned()));
+            let json = serde_json::to_string(th).expect("serializes");
+            assert!(!json.contains(K1) && !json.contains(K2) && !json.contains("digest_key"), "{json}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_pr1_config_with_no_key_still_validates() {
+        let ti = ToolInterceptionConfig::default();
+        assert!(ToolHistoryConfig::default().validate(&ti).is_ok());
+    }
+
+    #[test]
+    fn a_bad_history_key_names_its_config_key() {
+        let ti = ToolInterceptionConfig::default();
+        let short = ToolHistoryConfig {
+            digest_key: Some(SecretString::from("short".to_owned())),
+            ..ToolHistoryConfig::default()
+        };
+        assert!(short.validate(&ti).unwrap_err().starts_with("tool_history.digest_key: "));
+        let orphan = ToolHistoryConfig {
+            previous_digest_key: Some(SecretString::from("0123456789abcdef0123456789abcdef".to_owned())),
+            ..ToolHistoryConfig::default()
+        };
+        assert!(orphan.validate(&ti).unwrap_err().starts_with("tool_history.previous_digest_key: "));
+    }
+
+    #[test]
+    fn the_redis_url_is_not_serialized() {
+        let th = ToolHistoryConfig {
+            backend: HistoryBackend::Redis,
+            redis_url: Some(SecretString::from("redis://:hunter2@h:6379".to_owned())),
+            ..ToolHistoryConfig::default()
+        };
+        let json = serde_json::to_string(&th).expect("serializes");
+        assert!(!json.contains("hunter2") && !json.contains("redis_url"), "{json}");
+    }
+
     fn ti_toml(body: &str) -> String {
         format!("{}\n[tool_interception]\n{body}\n", valid_toml())
     }
@@ -1990,6 +2844,536 @@ mod tests {
             let err = tp_load(&tp_toml(body)).expect("loads").validate().expect_err(body);
             assert!(err.contains(key), "{body}: {err}");
         }
+    }
+
+    // --- SMA-855 `[tool_policy.detectors]` -------------------------------------------------------
+
+    /// A TOML that enables tool policy with the given `decide_timeout_secs` and detector body.
+    fn det_toml(decide: u64, body: &str) -> String {
+        format!(
+            "{}\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {decide}\n\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"file\", dir = \"/p\" }}\n\n[tool_policy.detectors]\n{body}\n",
+            valid_toml()
+        )
+    }
+
+    #[test]
+    fn detectors_defaults_pass() {
+        let cfg = tp_load(&tp_enabled_toml("")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let s = cfg.tool_policy.detector_settings(cfg.default_detector_scan_bytes());
+        assert!(s.enabled);
+        assert_eq!(s.timeout, Duration::from_millis(500));
+        assert_eq!(s.max_scan_bytes, 16_777_216);
+        assert_eq!(s.margin, Duration::from_millis(DETECTOR_MARGIN_MS));
+        // The default scan budget covers the largest request cap of any route (S12, R10).
+        assert!(s.max_scan_bytes >= cfg.responses.max_request_bytes);
+    }
+
+    #[test]
+    fn detectors_disabled_loads_and_validates() {
+        let cfg = tp_load(&det_toml(5, "enabled = false")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        assert!(!cfg.tool_policy.detector_settings(cfg.default_detector_scan_bytes()).enabled);
+    }
+
+    #[test]
+    fn timeout_equal_to_decide_timeout_fails() {
+        let cfg = tp_load(&det_toml(2, "timeout_ms = 2000")).expect("loads");
+        let err = cfg.validate().expect_err("D35");
+        assert!(err.contains("tool_policy.detectors.timeout_ms"), "{err}");
+        assert!(err.contains("tool_interception.decide_timeout_secs"), "{err}");
+    }
+
+    #[test]
+    fn timeout_inside_the_margin_fails_and_at_the_margin_passes() {
+        let decide_ms = 3_000_u64;
+        let inside = decide_ms - DETECTOR_MARGIN_MS + 1;
+        let cfg = tp_load(&det_toml(3, &format!("timeout_ms = {inside}"))).expect("loads");
+        let err = cfg.validate().expect_err("inside the margin");
+        assert!(err.contains("tool_policy.detectors.timeout_ms"), "{err}");
+        let exact = decide_ms - DETECTOR_MARGIN_MS;
+        let cfg = tp_load(&det_toml(3, &format!("timeout_ms = {exact}"))).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn the_margin_rule_holds_only_when_tool_policy_is_enabled() {
+        let toml = format!("{}\n[tool_interception]\ndecide_timeout_secs = 1\n\n[tool_policy.detectors]\ntimeout_ms = 5000\n", valid_toml());
+        let cfg = tp_load(&toml).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn an_unknown_detectors_key_fails() {
+        let err = tp_load(&det_toml(5, "typo = 1")).expect_err("deny_unknown_fields");
+        assert!(err.contains("typo"), "{err}");
+    }
+
+    #[test]
+    fn small_scan_budget_and_zero_timeout_fail() {
+        let cfg = tp_load(&det_toml(5, "max_scan_bytes = 65535")).expect("loads");
+        let err = cfg.validate().expect_err("scan budget");
+        assert!(err.contains("tool_policy.detectors.max_scan_bytes"), "{err}");
+        let cfg = tp_load(&det_toml(5, "max_scan_bytes = 65536")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let cfg = tp_load(&det_toml(5, "timeout_ms = 0")).expect("loads");
+        let err = cfg.validate().expect_err("zero timeout");
+        assert!(err.contains("tool_policy.detectors.timeout_ms"), "{err}");
+    }
+
+    #[test]
+    fn the_example_file_parses() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("# [tool_policy.detectors]").expect("the example holds the detectors block");
+        let block: Vec<String> = example[start..]
+            .lines()
+            .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty() || l.trim() == "#")
+            .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+            .collect();
+        let cfg = tp_load(&format!("{}\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
+        let s = cfg.tool_policy.detector_settings(cfg.default_detector_scan_bytes());
+        assert!(s.enabled);
+        assert_eq!(s.timeout, Duration::from_millis(500));
+        assert_eq!(s.max_scan_bytes, 16_777_216);
+    }
+
+    // --- SMA-856 `[[tool_policy.detectors.webhook]]` and the secret loader --------------------------
+
+    const WH_ORG_A: &str = "6f1c0000-0000-4000-8000-000000000001";
+    const WH_ORG_B: &str = "6f1c0000-0000-4000-8000-000000000002";
+
+    /// `det_toml(5, "timeout_ms = 2000")` plus one valid webhook table. `fields` replaces a key (matched by its name).
+    fn wh_toml(fields: &str) -> String {
+        let mut lines: Vec<String> = vec![
+            "name = \"acme_dlp\"".to_string(),
+            "url = \"https://dlp.acme.example/v1/findings\"".to_string(),
+            format!("orgs = [\"{WH_ORG_A}\"]"),
+            "secret_env = \"ACME_DLP_WEBHOOK_SECRET\"".to_string(),
+            "kinds = [\"pii_email\", \"pii_iban\"]".to_string(),
+        ];
+        for extra in fields.lines().filter(|l| !l.trim().is_empty()) {
+            let key = extra.split('=').next().unwrap_or("").trim().to_owned();
+            lines.retain(|l| l.split('=').next().unwrap_or("").trim() != key);
+            lines.push(extra.to_owned());
+        }
+        format!("{}\n[[tool_policy.detectors.webhook]]\n{}\n", det_toml(5, "timeout_ms = 2000"), lines.join("\n"))
+    }
+
+    fn env_of(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+
+    #[test]
+    fn a_valid_webhook_table_loads_with_its_defaults() {
+        let cfg = tp_load(&wh_toml("")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let w = &cfg.tool_policy.detectors.webhook[0];
+        assert_eq!((w.timeout_ms, w.max_request_bytes, w.max_in_flight, w.retired), (300, 1_048_576, 64, false));
+        assert_eq!(Severity::from(w.failure_severity), Severity::High);
+        assert_eq!(w.kind_set().len(), 2);
+        assert_eq!(w.org_scope(), OrgScope::Only(BTreeSet::from([parse_org_uuid(WH_ORG_A).unwrap()])));
+    }
+
+    #[test]
+    fn each_webhook_rule_fails_and_names_the_provider_and_the_field() {
+        let cases: &[(&str, &str)] = &[
+            ("name = \"Acme\"", "webhook[0].name"),
+            ("name = \"kernel\"", "webhook[0].name"),
+            ("name = \"webhook\"", "webhook[0].name"),
+            ("name = \"judge\"", "webhook[0].name"),
+            ("name = \"other\"", "webhook[0].name"),
+            ("name = \"built_in\"", "webhook[0].name"),
+            ("name = \"secret_in_args\"", "webhook[0].name"),
+            ("url = \"http://dlp.acme.example/x\"", "webhook[acme_dlp].url"),
+            ("url = \"https://u:p@dlp.acme.example/x\"", "webhook[acme_dlp].url"),
+            ("url = \"https://dlp.acme.example/x?a=1\"", "webhook[acme_dlp].url"),
+            ("url = \"https://dlp.acme.example/x#frag\"", "webhook[acme_dlp].url"),
+            ("url = \"not a url\"", "webhook[acme_dlp].url"),
+            ("orgs = []", "webhook[acme_dlp].orgs"),
+            ("orgs = \"all\"", "webhook[acme_dlp].orgs"),
+            ("orgs = [\"not-a-uuid\"]", "webhook[acme_dlp].orgs"),
+            ("secret_env = \"GATEWAY_X_SECRET\"", "webhook[acme_dlp].secret_env"),
+            ("secret_env = \"lower\"", "webhook[acme_dlp].secret_env"),
+            ("previous_secret_env = \"1BAD\"", "webhook[acme_dlp].previous_secret_env"),
+            ("timeout_ms = 0", "webhook[acme_dlp].timeout_ms"),
+            ("timeout_ms = 1951", "webhook[acme_dlp].timeout_ms"),
+            ("kinds = []", "webhook[acme_dlp].kinds"),
+            ("kinds = [\"secret_in_args\"]", "webhook[acme_dlp].kinds"),
+            ("kinds = [\"other\"]", "webhook[acme_dlp].kinds"),
+            ("kinds = [\"a\", \"a\"]", "webhook[acme_dlp].kinds"),
+            ("kinds = [\"Bad\"]", "webhook[acme_dlp].kinds"),
+            ("max_request_bytes = 0", "webhook[acme_dlp].max_request_bytes"),
+            ("max_request_bytes = 16777217", "webhook[acme_dlp].max_request_bytes"),
+            ("max_in_flight = 0", "webhook[acme_dlp].max_in_flight"),
+            ("max_in_flight = 1025", "webhook[acme_dlp].max_in_flight"),
+            ("extra_ca_bundle_path = \"\"", "webhook[acme_dlp].extra_ca_bundle_path"),
+            ("extra_ca_bundle_path = \" /x\"", "webhook[acme_dlp].extra_ca_bundle_path"),
+        ];
+        for (field, want) in cases {
+            let err = tp_load(&wh_toml(field)).and_then(|c| c.validate()).expect_err(field);
+            assert!(err.contains(want), "{field}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_webhook_limits_hold_at_their_edges() {
+        for field in [
+            "timeout_ms = 1950",
+            "timeout_ms = 1",
+            "max_request_bytes = 16777216",
+            "max_in_flight = 1024",
+            "failure_severity = \"info\"",
+            "retired = true",
+            "extra_ca_bundle_path = \"/etc/ca.pem\"",
+            "secret_env = \"A\"",
+        ] {
+            let cfg = tp_load(&wh_toml(field)).expect(field);
+            assert!(cfg.validate().is_ok(), "{field}: {:?}", cfg.validate());
+        }
+        let sixteen: Vec<String> = (0..16).map(|i| format!("\"k{i}\"")).collect();
+        let cfg = tp_load(&wh_toml(&format!("kinds = [{}]", sixteen.join(",")))).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn too_many_kinds_providers_names_and_urls_fail() {
+        let seventeen: Vec<String> = (0..17).map(|i| format!("\"k{i}\"")).collect();
+        let err = tp_load(&wh_toml(&format!("kinds = [{}]", seventeen.join(",")))).and_then(|c| c.validate()).expect_err("17 kinds");
+        assert!(err.contains("webhook[acme_dlp].kinds"), "{err}");
+
+        let table = |name: &str, url: &str| {
+            format!(
+                "\n[[tool_policy.detectors.webhook]]\nname = \"{name}\"\nurl = \"{url}\"\norgs = \"*\"\nsecret_env = \"S_{}\"\nkinds = [\"k_{name}\"]\n",
+                name.to_uppercase()
+            )
+        };
+        let base = det_toml(5, "timeout_ms = 2000");
+        let nine: String = (0..9).map(|i| table(&format!("p{i}"), &format!("https://p{i}.example/x"))).collect();
+        let err = tp_load(&format!("{base}{nine}")).and_then(|c| c.validate()).expect_err("9 providers");
+        assert!(err.contains("at most 8"), "{err}");
+        let eight: String = (0..8).map(|i| table(&format!("p{i}"), &format!("https://p{i}.example/x"))).collect();
+        let cfg = tp_load(&format!("{base}{eight}")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+
+        let dup_name = format!("{base}{}{}", table("p0", "https://a.example/x"), table("p0", "https://b.example/x"));
+        let err = tp_load(&dup_name).and_then(|c| c.validate()).expect_err("duplicate name");
+        assert!(err.contains("webhook[1].name") && err.contains("p0"), "{err}");
+        let dup_url = format!("{base}{}{}", table("p0", "https://a.example/x"), table("p1", "https://a.example/x"));
+        let err = tp_load(&dup_url).and_then(|c| c.validate()).expect_err("duplicate url");
+        assert!(err.contains("webhook[p1].url"), "{err}");
+    }
+
+    #[test]
+    fn http_is_accepted_only_for_a_loopback_host() {
+        for url in ["http://127.0.0.1:9/x", "http://localhost:9/x"] {
+            let cfg = tp_load(&wh_toml(&format!("url = \"{url}\""))).expect("loads");
+            assert!(cfg.validate().is_ok(), "{url}: {:?}", cfg.validate());
+        }
+        let err = tp_load(&wh_toml("url = \"http://10.0.0.1/x\"")).and_then(|c| c.validate()).expect_err("non-loopback http");
+        assert!(err.contains("webhook[acme_dlp].url"), "{err}");
+    }
+
+    #[test]
+    fn orgs_star_is_a_shared_provider() {
+        let cfg = tp_load(&wh_toml("orgs = \"*\"")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        assert_eq!(cfg.tool_policy.detectors.webhook[0].org_scope(), OrgScope::All);
+    }
+
+    #[test]
+    fn the_webhook_table_is_validated_when_the_detectors_are_off() {
+        let toml = wh_toml("name = \"Acme\"").replace("[tool_policy.detectors]\ntimeout_ms = 2000", "[tool_policy.detectors]\nenabled = false\ntimeout_ms = 2000");
+        assert!(toml.contains("enabled = false"));
+        let err = tp_load(&toml).and_then(|c| c.validate()).expect_err("still validated");
+        assert!(err.contains("webhook[0].name"), "{err}");
+    }
+
+    #[test]
+    fn the_timeout_bound_follows_the_detectors_timeout() {
+        let with = |detectors_ms: u64, provider_ms: u64| {
+            let toml = wh_toml(&format!("timeout_ms = {provider_ms}")).replace("timeout_ms = 2000", &format!("timeout_ms = {detectors_ms}"));
+            tp_load(&toml).and_then(|c| c.validate())
+        };
+        assert!(with(500, 450).is_ok(), "{:?}", with(500, 450));
+        let err = with(500, 451).expect_err("451 > 450");
+        assert!(err.contains("webhook[acme_dlp].timeout_ms"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_webhook_key_fails() {
+        let err = tp_load(&wh_toml("typo = 1")).expect_err("deny_unknown_fields");
+        assert!(err.contains("typo"), "{err}");
+    }
+
+    #[test]
+    fn org_webhooks_must_name_a_registered_permitted_provider() {
+        let org = |id: &str, webhooks: &str| format!("\n[[tool_policy.org]]\nid = \"{id}\"\nmode = \"enforce\"\nwebhooks = {webhooks}\n");
+        let load = |fields: &str, org_entry: &str| tp_load(&format!("{}{org_entry}", wh_toml(fields)));
+        let err = load("", &org(WH_ORG_A, "[\"nobody\"]")).and_then(|c| c.validate()).expect_err("unregistered");
+        assert!(err.contains("tool_policy.org[0].webhooks"), "{err}");
+        let err = load(&format!("orgs = [\"{WH_ORG_B}\"]"), &org(WH_ORG_A, "[\"acme_dlp\"]"))
+            .and_then(|c| c.validate())
+            .expect_err("not permitted");
+        assert!(err.contains("tool_policy.org[0].webhooks"), "{err}");
+        let cfg = load("", &org(WH_ORG_A, "[\"acme_dlp\"]")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let cfg = load("orgs = \"*\"", &org(WH_ORG_A, "[\"acme_dlp\"]")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let cfg = load("", &org(WH_ORG_A, "[\"acme_dlp\", \"acme_dlp\"]")).expect("loads");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let map = cfg.tool_policy.org_webhooks();
+        assert_eq!(map.len(), 1);
+        assert_eq!(&*map[&parse_org_uuid(WH_ORG_A).unwrap()], ["acme_dlp".to_string()]);
+    }
+
+    #[test]
+    fn the_secret_loader_checks_each_secret() {
+        let ok = "k".repeat(32);
+        let cfg = tp_load(&wh_toml("previous_secret_env = \"ACME_DLP_WEBHOOK_SECRET_OLD\"")).unwrap();
+        let got = load_webhook_secrets(&cfg, &env_of(&[("ACME_DLP_WEBHOOK_SECRET", &ok), ("ACME_DLP_WEBHOOK_SECRET_OLD", &ok)])).unwrap();
+        assert_eq!(got["acme_dlp"].current.expose_secret(), ok);
+        assert_eq!(got["acme_dlp"].previous.as_ref().map(|p| p.expose_secret().to_owned()), Some(ok.clone()));
+        for (value, why) in [
+            (None, "is not set"),
+            (Some("k".repeat(31)), "at least 32 bytes"),
+            (Some(format!("{ok}\n")), "whitespace"),
+            (Some(format!(" {ok}")), "whitespace"),
+        ] {
+            let e = value.map_or_else(HashMap::new, |v| env_of(&[("ACME_DLP_WEBHOOK_SECRET", &v), ("ACME_DLP_WEBHOOK_SECRET_OLD", &ok)]));
+            let err = load_webhook_secrets(&cfg, &e).expect_err(why);
+            assert!(err.contains("webhook[acme_dlp].secret_env") && err.contains(why), "{err}");
+            assert!(!err.contains(&ok), "the error holds no secret");
+        }
+        // A bad previous secret names `previous_secret_env`.
+        let err = load_webhook_secrets(&cfg, &env_of(&[("ACME_DLP_WEBHOOK_SECRET", &ok)])).expect_err("missing previous");
+        assert!(err.contains("webhook[acme_dlp].previous_secret_env") && err.contains("is not set"), "{err}");
+        let short = "p".repeat(5);
+        let err = load_webhook_secrets(&cfg, &env_of(&[("ACME_DLP_WEBHOOK_SECRET", &ok), ("ACME_DLP_WEBHOOK_SECRET_OLD", &short)])).expect_err("short previous");
+        assert!(err.contains("previous_secret_env") && !err.contains(&short), "{err}");
+    }
+
+    #[test]
+    fn the_secret_loader_gives_one_entry_per_provider_and_a_secret_has_no_debug_value() {
+        let ok = "canary-secret-value-0123456789abcdefXYZ";
+        let cfg = tp_load(&wh_toml("")).unwrap();
+        let got = load_webhook_secrets(&cfg, &env_of(&[("ACME_DLP_WEBHOOK_SECRET", ok)])).unwrap();
+        assert_eq!(got.keys().collect::<Vec<_>>(), ["acme_dlp"]);
+        assert!(got["acme_dlp"].previous.is_none());
+        let dbg = format!("{:?}", got["acme_dlp"]);
+        assert!(!dbg.contains("canary") && !dbg.contains(ok), "{dbg}");
+        let none = load_webhook_secrets(&tp_load(valid_toml()).unwrap(), &HashMap::new()).unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_process_env_reader_reads_the_process_environment() {
+        assert!(ProcessEnv.var("PAIGASUS_SMA856_SURELY_UNSET_VARIABLE").is_none());
+        assert!(ProcessEnv.var("PATH").is_some());
+    }
+
+    #[test]
+    fn the_readiness_dump_holds_no_secret_and_no_path() {
+        let secret = "canary-secret-value-0123456789abcdefXYZ";
+        let cfg = tp_load(&wh_toml("url = \"https://dlp.acme.example/v1/canary-path-77\"\nextra_ca_bundle_path = \"/etc/canary-ca.pem\"")).unwrap();
+        assert!(cfg.validate().is_ok());
+        let w = &cfg.tool_policy.detectors.webhook[0];
+        assert_eq!(w.parsed_url().host_str(), Some("dlp.acme.example"));
+        let json = serde_json::to_string(&cfg).unwrap();
+        let dbg = format!("{cfg:?}");
+        for text in [&json, &dbg] {
+            assert!(text.contains("acme_dlp") && text.contains("dlp.acme.example"), "{text}");
+            assert!(!text.contains("canary-path-77") && !text.contains("canary-ca.pem") && !text.contains(secret), "{text}");
+            assert!(!text.contains("ACME_DLP_WEBHOOK_SECRET"), "the env var name is not dumped either: {text}");
+        }
+        assert!(json.contains("\"orgs\":1"), "{json}");
+        let star = tp_load(&wh_toml("orgs = \"*\"")).unwrap();
+        assert!(serde_json::to_string(&star).unwrap().contains("\"orgs\":\"*\""));
+    }
+
+    #[test]
+    fn the_example_webhook_block_parses() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("# [[tool_policy.detectors.webhook]]").expect("the example holds the webhook block");
+        let block: Vec<String> = example[start..]
+            .lines()
+            .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty() || l.trim() == "#")
+            .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+            .collect();
+        let cfg = tp_load(&format!("{}\n[tool_policy.detectors]\ntimeout_ms = 500\n\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let list = &cfg.tool_policy.detectors.webhook;
+        assert_eq!(list.len(), 1);
+        let w = &list[0];
+        assert_eq!((w.name.as_str(), w.timeout_ms, w.max_in_flight, w.retired), ("acme_dlp", 300, 64, false));
+        assert_eq!(Severity::from(w.failure_severity), Severity::High);
+    }
+
+    // --- SMA-750 `[upstream.anthropic]` and `[messages]` ----------------------------------------
+
+    fn anthropic_toml(extra: &str) -> String {
+        format!("{}\n[upstream.anthropic]\napi_key = \"sk-ant-test\"\n{extra}\n", valid_toml())
+    }
+
+    #[test]
+    fn anthropic_and_messages_defaults_match_the_spec() {
+        let cfg = tp_load(&anthropic_toml("")).expect("loads");
+        let a = cfg.upstream.anthropic.as_ref().expect("the table is present");
+        assert_eq!(a.base_url, "https://api.anthropic.com");
+        assert_eq!(a.default_version, "2023-06-01");
+        assert_eq!(a.non_stream_timeout_secs, 600);
+        assert!(a.extra_ca_bundle_path.is_none());
+        assert_eq!(
+            cfg.messages,
+            MessagesConfig {
+                enabled: false,
+                max_request_bytes: 33_554_432,
+                max_record_bytes: 8_388_608,
+                max_held_bytes: 33_554_432,
+                max_hold_secs: 600,
+            }
+        );
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let bare = tp_load(valid_toml()).expect("loads");
+        assert!(bare.upstream.anthropic.is_none());
+        assert!(bare.validate().is_ok());
+    }
+
+    #[test]
+    fn the_anthropic_key_loads_from_the_environment_only() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY", "sk-ant-env");
+            jail.create_file("gateway.toml", valid_toml())?;
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            let a = cfg.upstream.anthropic.as_ref().expect("the env key makes the table");
+            assert_eq!(a.api_key.expose_secret(), "sk-ant-env");
+            assert_eq!(a.base_url, "https://api.anthropic.com");
+            assert!(cfg.validate().is_ok());
+            let json = serde_json::to_string(&cfg).expect("serializes");
+            assert!(!json.contains("sk-ant-env"), "the key must not be serialized");
+            let v: serde_json::Value = serde_json::from_str(&json).expect("json");
+            assert!(v["upstream"]["anthropic"].get("api_key").is_none());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn an_empty_anthropic_key_fails() {
+        let cfg = tp_load(&anthropic_toml("").replace("sk-ant-test", "")).expect("loads");
+        let err = cfg.validate().expect_err("empty key");
+        assert!(err.contains("upstream.anthropic.api_key"), "{err}");
+    }
+
+    #[test]
+    fn an_anthropic_key_that_is_not_a_header_value_fails_without_printing_it() {
+        // A trailing newline (a Kubernetes secret made from a file) is the usual cause. The key
+        // is not trimmed: trimming would hide a fault in the secret store.
+        for bad in ["sk-ant-secret-body\\n", "sk-ant-secret-body\\r", "sk-ant-\\u0001-secret-body"] {
+            let cfg = tp_load(&anthropic_toml("").replace("sk-ant-test", bad)).expect("loads");
+            let err = cfg.validate().expect_err("invalid header value");
+            assert!(err.contains("upstream.anthropic.api_key"), "{err}");
+            assert!(err.contains("invalid character"), "{err}");
+            assert!(!err.contains("secret-body"), "the key must not appear in the error: {err}");
+        }
+    }
+
+    #[test]
+    fn an_anthropic_base_url_must_be_absolute_with_a_host() {
+        for bad in [
+            "api.anthropic.com",
+            "/v1",
+            "",
+            "https://",
+            "ftp://api.anthropic.com",
+            "http:",
+            "https://proxy.internal/anthropic#gateway",
+            "https://proxy.internal/anthropic?x=1",
+            "https://proxy.internal/anthropic?",
+            "https://proxy.internal/anthropic#",
+        ] {
+            let cfg = tp_load(&anthropic_toml(&format!("base_url = \"{bad}\""))).expect("loads");
+            let err = cfg.validate().expect_err(bad);
+            assert!(err.contains("upstream.anthropic.base_url"), "{bad}: {err}");
+        }
+        for good in ["https://api.anthropic.com", "http://127.0.0.1:8080", "https://proxy.internal/anthropic"] {
+            let cfg = tp_load(&anthropic_toml(&format!("base_url = \"{good}\""))).expect("loads");
+            cfg.validate().unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+    }
+
+    #[test]
+    fn an_invalid_default_version_fails() {
+        let cfg = tp_load(&anthropic_toml("default_version = \"2023\\n06\"")).expect("loads");
+        let err = cfg.validate().expect_err("bad header value");
+        assert!(err.contains("upstream.anthropic.default_version"), "{err}");
+    }
+
+    #[test]
+    fn messages_without_the_anthropic_upstream_fails() {
+        let cfg = tp_load(&format!("{}\n[messages]\nenabled = true\n", valid_toml())).expect("loads");
+        let err = cfg.validate().expect_err("no upstream");
+        assert!(err.contains("upstream.anthropic"), "{err}");
+        let ok = tp_load(&format!("{}\n[messages]\nenabled = true\n", anthropic_toml(""))).expect("loads");
+        assert!(ok.validate().is_ok(), "{:?}", ok.validate());
+    }
+
+    #[test]
+    fn messages_validation_names_the_key() {
+        for (body, key) in [
+            ("max_request_bytes = 0", "messages.max_request_bytes"),
+            ("max_record_bytes = 0", "messages.max_record_bytes"),
+            ("max_held_bytes = 0", "messages.max_held_bytes"),
+            ("max_hold_secs = 0", "messages.max_hold_secs"),
+            ("max_record_bytes = 9000000\nmax_held_bytes = 8000000", "messages.max_record_bytes"),
+            ("max_hold_secs = 86401", "messages.max_hold_secs"),
+        ] {
+            let cfg = tp_load(&format!("{}\n[messages]\n{body}\n", anthropic_toml(""))).expect("loads");
+            let err = cfg.validate().expect_err(body);
+            assert!(err.contains(key), "{body}: {err}");
+        }
+        let ok = tp_load(&format!("{}\n[messages]\nmax_hold_secs = 86400\n", anthropic_toml(""))).expect("loads");
+        assert!(ok.validate().is_ok());
+        let cfg = tp_load(&anthropic_toml("non_stream_timeout_secs = 0")).expect("loads");
+        let err = cfg.validate().expect_err("zero timeout");
+        assert!(err.contains("upstream.anthropic.non_stream_timeout_secs"), "{err}");
+    }
+
+    #[test]
+    fn the_anthropic_ca_path_follows_the_openai_rule() {
+        for body in ["extra_ca_bundle_path = \"\"", "extra_ca_bundle_path = \"/etc/ca.pem\\n\""] {
+            let cfg = tp_load(&anthropic_toml(body)).expect("loads");
+            let err = cfg.validate().expect_err(body);
+            assert!(err.contains("upstream.anthropic.extra_ca_bundle_path"), "{err}");
+        }
+        let cfg = tp_load(&anthropic_toml("extra_ca_bundle_path = \"/etc/ca.pem\"")).expect("loads");
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn an_unknown_messages_key_fails() {
+        let err = tp_load(&format!("{}\n[messages]\nenabeld = true\n", anthropic_toml(""))).expect_err("typo");
+        assert!(err.contains("enabeld"), "{err}");
+        let err = tp_load(&anthropic_toml("bogus = 1")).expect_err("typo");
+        assert!(err.contains("bogus"), "{err}");
+    }
+
+    #[test]
+    fn the_detector_default_covers_every_route_cap() {
+        let cfg = tp_load(&tp_enabled_toml("")).expect("loads");
+        assert_eq!(cfg.default_detector_scan_bytes(), 16_777_216);
+        assert_eq!(cfg.tool_policy.detector_settings(cfg.default_detector_scan_bytes()).max_scan_bytes, 16_777_216);
+        let on = tp_load(&format!("{}\n[upstream.anthropic]\napi_key = \"k\"\n[messages]\nenabled = true\n", tp_enabled_toml(""))).expect("loads");
+        assert_eq!(on.default_detector_scan_bytes(), 33_554_432);
+        assert_eq!(on.tool_policy.detector_settings(on.default_detector_scan_bytes()).max_scan_bytes, 33_554_432);
+        // `[messages]` off does not count its cap, even with a larger value.
+        let off = tp_load(&format!("{}\n[messages]\nmax_request_bytes = 67108864\n", tp_enabled_toml(""))).expect("loads");
+        assert_eq!(off.default_detector_scan_bytes(), 16_777_216);
+        // An explicit value wins.
+        let explicit = tp_load(&format!(
+            "{}\n[upstream.anthropic]\napi_key = \"k\"\n[messages]\nenabled = true\n[tool_policy.detectors]\nmax_scan_bytes = 100000\n",
+            tp_enabled_toml("")
+        ))
+        .expect("loads");
+        assert_eq!(explicit.tool_policy.detector_settings(explicit.default_detector_scan_bytes()).max_scan_bytes, 100_000);
     }
 
     // --- SMA-755 `[decision_log]` ---------------------------------------------------------------

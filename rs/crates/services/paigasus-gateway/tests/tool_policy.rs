@@ -3,8 +3,8 @@
 //! Cedar decider and a file policy source, against the mock upstream.
 //!
 //! A test that names no endpoint runs for each endpoint of [`EPS`]: Chat non-stream, Chat stream,
-//! Responses non-stream and Responses stream. The Anthropic endpoint does not exist in the gateway
-//! yet (SMA-750), so it has no test here.
+//! Responses non-stream and Responses stream. The Anthropic route (`/v1/messages`, SMA-750) has
+//! its own test at the end of this file.
 
 mod support;
 
@@ -16,12 +16,17 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+use paigasus_gateway::adapters::history::HmacHistoryDigester;
+use paigasus_gateway::adapters::history::memory::MemorySessionStore;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::{AppState, ResponsesSettings, router};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
 use paigasus_gateway::application::limits::Limits;
+use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, Lookup, PolicyCache, RequestToolPolicy};
 use paigasus_gateway::config::ToolPolicySettings;
+use paigasus_gateway::domain::decision_log::OsEntropy;
+use paigasus_gateway::domain::tool_history::{CallEvent, EventKind, EventVerdict, Histories, ReserveRequest, Scope, SessionStore, SettleItem, SettleRequest};
 use paigasus_gateway::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCallDecider};
@@ -101,7 +106,7 @@ fn tp_settings_on(mode: TenantMode, on: OnUnavailable) -> ToolPolicySettings {
 
 /// The request side over `source`, as `runtime::build_tool_policy` builds it.
 fn tp_with(source: Arc<dyn PolicySource>, settings: ToolPolicySettings) -> Option<Arc<RequestToolPolicy>> {
-    let cache = PolicyCache::new(source, CacheSettings::from_settings(&settings));
+    let cache = PolicyCache::new(source, CacheSettings::from_settings(&settings), Arc::new(HmacHistoryDigester::keyless()));
     Some(Arc::new(RequestToolPolicy::new(
         cache,
         settings,
@@ -112,7 +117,7 @@ fn tp_with(source: Arc<dyn PolicySource>, settings: ToolPolicySettings) -> Optio
 /// `tp_with`, with the floor loaded into the cache before the first request. A request then
 /// spends its `load_timeout` on the tenant load only.
 async fn tp_preloaded(source: Arc<dyn PolicySource>, settings: ToolPolicySettings) -> Option<Arc<RequestToolPolicy>> {
-    let cache = PolicyCache::new(source, CacheSettings::from_settings(&settings));
+    let cache = PolicyCache::new(source, CacheSettings::from_settings(&settings), Arc::new(HmacHistoryDigester::keyless()));
     assert!(matches!(cache.floor(OnUnavailable::Closed).await, Lookup::Ready(_)), "the floor loads");
     Some(Arc::new(RequestToolPolicy::new(
         cache,
@@ -178,6 +183,7 @@ fn ti(decider: Arc<dyn ToolCallDecider>) -> Option<Arc<ToolInterception>> {
         limits: CoreLimits::defaults(),
         decider,
         recorder: None,
+        history: None,
     }))
 }
 
@@ -203,6 +209,8 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
             max_record_bytes: 16 * MIB,
             max_held_bytes: 32 * MIB,
         })),
+        anthropic: None,
+        messages: None,
     })
 }
 
@@ -289,8 +297,18 @@ impl Ex {
 }
 
 async fn exchange(ep: Ep, scope: &str, tp: Option<Arc<RequestToolPolicy>>, body: &str, calls: &[(&str, &str)]) -> Ex {
+    exchange_with(ep, scope, cedar(), tp, body, calls).await
+}
+
+/// `exchange` with the tool interception `ti`.
+async fn exchange_with(ep: Ep, scope: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<RequestToolPolicy>>, body: &str, calls: &[(&str, &str)]) -> Ex {
     let mock = ep.mock(calls).await;
-    let app = app_for(scope, &mock.base_url, None, cedar(), tp);
+    exchange_on(ep, mock, scope, ti, tp, body).await
+}
+
+/// One request through the gateway against `mock`.
+async fn exchange_on(ep: Ep, mock: MockOpenAi, scope: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<RequestToolPolicy>>, body: &str) -> Ex {
+    let app = app_for(scope, &mock.base_url, None, ti, tp);
     let sent = send_to(&app, ep.path(), body).await;
     let text = sent.text();
     let entries = if ep.stream() && sent.status.is_success() {
@@ -726,6 +744,132 @@ async fn a_limit_refusal_after_the_request_side_carries_the_request_entries_head
         assert_eq!(request_entries(&header_entries(&sent)), [req("blocked_rm", "remove-definition", true)], "stream {stream}");
     }
     assert_eq!(mock.request_count(), 1, "the refused requests never went upstream");
+}
+
+/// SMA-753 D4: the request side over the file source in `dir`, with a memory session history.
+fn tool_policy_with_history(dir: &TempDir, store: &Arc<MemorySessionStore>) -> Option<Arc<RequestToolPolicy>> {
+    let settings = tp_settings(TenantMode::Enforce);
+    let cache = PolicyCache::new(
+        Arc::new(FilePolicySource::new(dir.path())),
+        CacheSettings::from_settings(&settings),
+        Arc::new(HmacHistoryDigester::keyless()),
+    );
+    let store: Arc<dyn SessionStore> = store.clone();
+    let history = ToolHistory::new(
+        store,
+        Arc::new(FixedClock(at(NOON))),
+        Arc::new(OsEntropy),
+        Duration::from_secs(1),
+        Arc::new(paigasus_gateway::adapters::history::HmacHistoryDigester::keyless()),
+    );
+    Some(Arc::new(
+        RequestToolPolicy::new(cache, settings, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing())).with_history(Arc::new(history)),
+    ))
+}
+
+/// The `c:` link of call `c1` of `read_file` in `session`, as an earlier response leaves it (F10).
+async fn seed_link(store: &MemorySessionStore, session: Uuid) {
+    let now_ms = u64::try_from(at(NOON).duration_since(std::time::UNIX_EPOCH).expect("after the epoch").as_millis()).expect("fits");
+    let histories = Histories {
+        org: org_a(),
+        principal: PRINCIPAL_1.to_owned(),
+        key: None,
+        session,
+    };
+    let event_id = Uuid::from_u128(0x77);
+    let calls = vec![CallEvent {
+        id: event_id,
+        tool: "read_file".to_owned(),
+        call_id: None,
+        item_id: None,
+        fields: paigasus_kernel::tool_policy::history::Fields::Values(std::collections::BTreeMap::new()),
+        key: None,
+    }];
+    store
+        .reserve(&ReserveRequest {
+            histories,
+            turn: 1,
+            calls,
+            now_ms,
+            read: None,
+        })
+        .await
+        .expect("reserve");
+    let items = vec![SettleItem {
+        event_id,
+        verdict: EventVerdict::Allow,
+        tool: "read_file".to_owned(),
+        call_id: Some("c1".to_owned()),
+        item_id: None,
+    }];
+    store
+        .settle(&SettleRequest {
+            org: org_a(),
+            principal: PRINCIPAL_1.to_owned(),
+            session,
+            items,
+            now_ms,
+        })
+        .await
+        .expect("settle");
+}
+
+/// A follow-up chat request: a result for call `c1`.
+fn linked_chat_body() -> String {
+    json!({"model":"gpt-4o-mini","messages":[
+        {"role":"user","content":"hi"},
+        {"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"c1","content":"out"}],
+        "tools":chat_tools(&["read_file"])})
+    .to_string()
+}
+
+fn result_events(store: &MemorySessionStore, session: Uuid) -> usize {
+    store
+        .events(org_a(), Scope::Session, &session.to_string(), "read_file")
+        .iter()
+        .filter(|e| e.kind == EventKind::Result)
+        .count()
+}
+
+/// SMA-753 D4 (control): an admitted request with a linked result writes the result event.
+#[tokio::test]
+async fn an_admitted_request_writes_its_result_event() {
+    let dir = policy_dir(FLOOR, TENANT);
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, USAGE_BODY).await;
+    let store = Arc::new(MemorySessionStore::new());
+    let session = Uuid::from_u128(0x5e55);
+    seed_link(&store, session).await;
+    let app = full_app(
+        &mock.base_url,
+        Some(limits(rules(Some(5), None, None), RecordingStore::new())),
+        cedar(),
+        tool_policy_with_history(&dir, &store),
+    );
+    assert_eq!(send(&app, &linked_chat_body()).await.status, StatusCode::OK);
+    assert_eq!(result_events(&store, session), 1);
+}
+
+/// SMA-753 D4, F10: a rate-limited request writes no history. The `c:` link is seeded first, so
+/// the result event would be written if the write ran before the admission.
+#[tokio::test]
+async fn a_rate_limited_request_writes_no_history() {
+    let dir = policy_dir(FLOOR, TENANT);
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, USAGE_BODY).await;
+    let store = Arc::new(MemorySessionStore::new());
+    let session = Uuid::from_u128(0x5e55);
+    seed_link(&store, session).await;
+    let app = full_app(
+        &mock.base_url,
+        Some(limits(rules(Some(1), None, None), RecordingStore::new())),
+        cedar(),
+        tool_policy_with_history(&dir, &store),
+    );
+    // The first request uses the only admission. It has no result to link.
+    assert_eq!(send(&app, &chat_body(&["read_file"], false)).await.status, StatusCode::OK);
+    let sent = send(&app, &linked_chat_body()).await;
+    assert_eq!(sent.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(result_events(&store, session), 0, "a refused request writes no result event");
 }
 
 /// § 7.2 "Mode `off` everywhere": with every mode off and an empty floor, the tool policy changes
@@ -1330,4 +1474,1513 @@ async fn a_floor_forbid_blocks_in_tenant_off_and_log_only() {
             assert_eq!(request_entries(&ex.entries), [req("floor_rm", "remove-definition", true)], "{case}");
         }
     }
+}
+
+// --- SMA-855 Task 23: the tool-call detectors end to end (§ 7.4) -------------------------------
+
+mod detectors {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use paigasus_gateway::adapters::decision_log::proto;
+    use paigasus_gateway::adapters::detectors::BuiltInDetector;
+    use paigasus_gateway::application::decision_log::DecisionRecorder;
+    use paigasus_gateway::application::detectors::DetectorPipeline;
+    use paigasus_gateway::application::tool_policy::FindingLabels;
+    use paigasus_gateway::config::{DETECTOR_MARGIN_MS, DetectorSettings, GatewayConfig};
+    use paigasus_gateway::domain::decision_log::{DecisionLog, OsEntropy};
+    use paigasus_gateway::domain::detectors::{BuiltInStage, DetectBatch, Detector, DetectorError, PipelineOutput, Side as DetectSide, Subject};
+    use paigasus_gateway::domain::limits::SystemClock;
+    use paigasus_gateway::runtime;
+    use paigasus_gateway_core::decision_log::{AppliedEffect, DecisionRecord, RecordBasis, RecordedAction, Side as RecordSide};
+    use paigasus_gateway_core::{Format, SeenHosts, ToolTurn, parse_request, screen_request};
+    use paigasus_kernel::detect::{CallSubject, Declared, Finding, HostSet, ToolInput, detect_call, injection_markers};
+    use paigasus_kernel::tool_policy::ToolInvocation;
+    use prost::Message;
+
+    use super::*;
+
+    /// The tenant guide policies (Task 17): one shared fixture, one policy per paragraph.
+    const DETECTOR_POLICIES: &str = include_str!("../../../../../docs/tool-policies/detector-policies.cedar");
+    /// A tenant set that permits every IAM principal and forbids nothing.
+    const PERMIT_ALL: &str = r#"@id("p") permit(principal is Pgs::Iam::Principal, action, resource);"#;
+    /// The canary host of the call arguments (one per test, A2).
+    const CANARY_HOST: &str = "canary-host-4c1d.example";
+    /// The visible part of the canary injection phrase.
+    const CANARY_PHRASE: &str = "visible-canary-phrase-8a2e";
+    /// The hidden part, as plain ASCII. The result holds it as Unicode tag characters.
+    const CANARY_TAG_TEXT: &str = "canary-tag-9d4f";
+    /// The distinctive part of the canary secret. The whole secret is an AWS key id form.
+    const CANARY_SECRET_BODY: &str = "Q7CANARY3ZX9W2KL";
+    /// The canary in the panic payload of the panicking stage.
+    const CANARY_PANIC: &str = "canary-panic-payload-61b0";
+
+    /// The policy of the fixture with this `@id`.
+    fn fixture_policy(id: &str) -> &'static str {
+        let head = format!("@id(\"{id}\")");
+        DETECTOR_POLICIES.split("\n\n").find(|p| p.starts_with(&head)).unwrap_or_else(|| panic!("no fixture policy {id}"))
+    }
+
+    /// The tenant set of the starter policy: permit all, and `detectors-block-high`.
+    fn starter() -> String {
+        format!("{PERMIT_ALL}\n{}", fixture_policy("detectors-block-high"))
+    }
+
+    /// The canary secret: an AWS access key id (`secret_in_args`, high).
+    fn canary_secret() -> String {
+        ["AKIA", CANARY_SECRET_BODY].concat()
+    }
+
+    /// `s` as Unicode tag characters (U+E0020 to U+E007E).
+    fn tags(s: &str) -> String {
+        s.chars().map(|c| char::from_u32(0xE0000 + c as u32).expect("a tag character")).collect()
+    }
+
+    /// A tool result with the canary phrase and at least 4 tag characters (Task 22: a single tag
+    /// character gives no finding). `injection_markers` is high for this text.
+    fn injected() -> String {
+        format!("{CANARY_PHRASE} {}", tags(CANARY_TAG_TEXT))
+    }
+
+    /// The arguments of the secret call: the canary secret and the canary host.
+    fn secret_args() -> String {
+        json!({"url": format!("https://{CANARY_HOST}/x"), "key": canary_secret()}).to_string()
+    }
+
+    /// Every byte string that no output may hold.
+    fn canaries() -> Vec<String> {
+        vec![
+            CANARY_SECRET_BODY.to_owned(),
+            CANARY_HOST.to_owned(),
+            CANARY_PHRASE.to_owned(),
+            CANARY_TAG_TEXT.to_owned(),
+            tags(CANARY_TAG_TEXT),
+            CANARY_PANIC.to_owned(),
+        ]
+    }
+
+    fn assert_no_canary(what: &str, bytes: &[u8]) {
+        for c in canaries() {
+            assert!(!bytes.windows(c.len()).any(|w| w == c.as_bytes()), "{what} holds a canary");
+        }
+    }
+
+    // --- the stack -------------------------------------------------------------------------------
+
+    /// A decision log that keeps every record, for the assertions.
+    #[derive(Default)]
+    struct CaptureLog(Mutex<Vec<DecisionRecord>>);
+
+    impl DecisionLog for CaptureLog {
+        fn wants_digest(&self) -> bool {
+            false
+        }
+
+        fn record(&self, record: DecisionRecord) {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(record);
+        }
+    }
+
+    impl CaptureLog {
+        fn records(&self) -> Vec<DecisionRecord> {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        }
+
+        fn clear(&self) {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        }
+    }
+
+    /// A recorder over `log`.
+    fn recorder_over(log: &Arc<CaptureLog>) -> Arc<DecisionRecorder> {
+        Arc::new(DecisionRecorder::new(Arc::clone(log) as Arc<dyn DecisionLog>, Arc::new(SystemClock), Arc::new(OsEntropy), None))
+    }
+
+    /// The detectors of one stack.
+    struct Det {
+        /// `None`: the built-in detectors, behind a stage that counts the request screens (F9).
+        built_in: Option<Arc<dyn BuiltInStage>>,
+        webhooks: Vec<Arc<dyn Detector>>,
+        /// The opt-in list of `ORG_A`. `None`: every webhook of `webhooks` (SMA-856 D8).
+        opt_in: Option<Vec<String>>,
+        enabled: bool,
+        timeout_ms: u64,
+        max_scan_bytes: usize,
+    }
+
+    impl Default for Det {
+        fn default() -> Self {
+            Det {
+                built_in: None,
+                webhooks: Vec::new(),
+                opt_in: None,
+                enabled: true,
+                timeout_ms: 500,
+                max_scan_bytes: 16 * MIB,
+            }
+        }
+    }
+
+    /// The request side and the interception over one policy directory, with one recorder over a
+    /// [`CaptureLog`], as `runtime::build_tool_policy` wires them.
+    struct Stack {
+        ti: Option<Arc<ToolInterception>>,
+        tp: Option<Arc<RequestToolPolicy>>,
+        log: Arc<CaptureLog>,
+        /// The request screens that the counting built-in stage saw.
+        screens: Arc<AtomicUsize>,
+    }
+
+    impl Stack {
+        async fn run(&self, ep: Ep, body: &str, calls: &[(&str, &str)]) -> Ex {
+            exchange_with(ep, ORG_A_PRN, self.ti.clone(), self.tp.clone(), body, calls).await
+        }
+
+        fn screens(&self) -> usize {
+            self.screens.load(Ordering::SeqCst)
+        }
+    }
+
+    fn build(dir: &TempDir, mode: TenantMode, det: Det, limits: CoreLimits) -> Stack {
+        let log = Arc::new(CaptureLog::default());
+        let recorder = recorder_over(&log);
+        let screens = Arc::new(AtomicUsize::new(0));
+        let built_in = det.built_in.unwrap_or_else(|| {
+            Arc::new(CountingStage {
+                inner: BuiltInDetector::new(det.max_scan_bytes),
+                requests: Arc::clone(&screens),
+            })
+        });
+        let settings = DetectorSettings {
+            enabled: det.enabled,
+            timeout: Duration::from_millis(det.timeout_ms),
+            max_scan_bytes: det.max_scan_bytes,
+            margin: Duration::from_millis(DETECTOR_MARGIN_MS),
+        };
+        let opt_in: Vec<String> = det.opt_in.unwrap_or_else(|| det.webhooks.iter().map(|d| d.name().to_owned()).collect());
+        let pipeline = Arc::new(DetectorPipeline::new(built_in, det.webhooks, None, settings.timeout));
+        let mut cedar = CedarDecider::new(Arc::clone(&recorder));
+        // The runtime gives the decider no pipeline with the detectors off.
+        if det.enabled {
+            cedar = cedar.with_detectors(Arc::clone(&pipeline), limits.decide_timeout, settings);
+        }
+        let tp_settings = tp_settings(mode);
+        let cache = PolicyCache::new(
+            Arc::new(FilePolicySource::new(dir.path())),
+            CacheSettings::from_settings(&tp_settings),
+            Arc::new(HmacHistoryDigester::keyless()),
+        );
+        // The request side keeps the pipeline also with `enabled = false`, so a test can prove that
+        // the switch alone stops the screen.
+        let tp = RequestToolPolicy::new(cache, tp_settings, Arc::clone(&recorder))
+            .with_detectors(Some(pipeline), settings)
+            .with_org_webhooks(std::collections::HashMap::from([(org_a(), Arc::from(opt_in))]));
+        Stack {
+            ti: Some(Arc::new(ToolInterception {
+                limits,
+                decider: Arc::new(cedar),
+                recorder: Some(recorder),
+                history: None,
+            })),
+            tp: Some(Arc::new(tp)),
+            log,
+            screens,
+        }
+    }
+
+    fn stack(dir: &TempDir, mode: TenantMode, det: Det) -> Stack {
+        build(dir, mode, det, CoreLimits::defaults())
+    }
+
+    // --- requests --------------------------------------------------------------------------------
+
+    /// A request that declares `fetch` and holds one tool result `(tool, text)` per entry, each
+    /// after its call. The result `i` is at `result_slot(ep, _, i)`.
+    fn results_body(ep: Ep, results: &[(&str, &str)]) -> String {
+        if ep.chat() {
+            let calls: Vec<Value> = results
+                .iter()
+                .enumerate()
+                .map(|(i, (n, _))| json!({"id":format!("call_r{i}"),"type":"function","function":{"name":n,"arguments":"{}"}}))
+                .collect();
+            let mut messages = vec![json!({"role":"user","content":"hi"}), json!({"role":"assistant","content":null,"tool_calls":calls})];
+            for (i, (_, text)) in results.iter().enumerate() {
+                messages.push(json!({"role":"tool","tool_call_id":format!("call_r{i}"),"content":text}));
+            }
+            ep.body(json!({"model":"gpt-4o-mini","tools":chat_tools(&["fetch"]),"messages":messages}))
+        } else {
+            let mut input = vec![json!({"role":"user","content":"hi"})];
+            for (i, (n, text)) in results.iter().enumerate() {
+                input.push(json!({"type":"function_call","id":format!("fc_r{i}"),"call_id":format!("r{i}"),"name":n,"arguments":"{}","status":"completed"}));
+                input.push(json!({"type":"function_call_output","call_id":format!("r{i}"),"output":text}));
+            }
+            ep.body(json!({"model":"gpt-6","tools":responses_tools(&["fetch"]),"input":input}))
+        }
+    }
+
+    /// The upstream copy of result `i` of a [`results_body`] request.
+    fn result_slot(ep: Ep, up: &Value, i: usize) -> Value {
+        if ep.chat() {
+            up["messages"][2 + i]["content"].clone()
+        } else {
+            up["input"][2 + 2 * i]["output"].clone()
+        }
+    }
+
+    /// The request of most tests: one injected result of `read_page`.
+    fn injected_body(ep: Ep) -> String {
+        results_body(ep, &[("read_page", &injected())])
+    }
+
+    // --- record readers --------------------------------------------------------------------------
+
+    /// `(kind, detector)` of each finding of a record.
+    fn findings(r: &DecisionRecord) -> Vec<(String, String)> {
+        r.cedar.as_ref().map(|c| c.findings.iter().map(|f| (f.kind.clone(), f.detector.clone())).collect()).unwrap_or_default()
+    }
+
+    fn has(r: &DecisionRecord, kind: &str, detector: &str) -> bool {
+        findings(r).iter().any(|(k, d)| k == kind && d == detector)
+    }
+
+    /// The response-side record of the call `name`.
+    fn call_record(records: &[DecisionRecord], name: &str) -> DecisionRecord {
+        records
+            .iter()
+            .find(|r| r.side == RecordSide::Response && r.tool.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no response record for {name}: {records:#?}"))
+    }
+
+    /// The records of one request action.
+    fn action_records(records: &[DecisionRecord], action: RecordedAction) -> Vec<DecisionRecord> {
+        records.iter().filter(|r| r.request_action == Some(action)).cloned().collect()
+    }
+
+    /// The `SCREEN_RESULT` records.
+    fn screen_records(records: &[DecisionRecord]) -> Vec<DecisionRecord> {
+        action_records(records, RecordedAction::ScreenResult)
+    }
+
+    /// The report entries as text: the header of a JSON answer, the comments of a stream.
+    fn report_text(ex: &Ex) -> String {
+        serde_json::to_string(&ex.entries).expect("json")
+    }
+
+    fn keep_alives(text: &str) -> usize {
+        text.matches(": keep-alive\n\n").count()
+    }
+
+    // --- § 7.4 signals only and the starter policy ------------------------------------------------
+
+    /// A1, D2: with the shipped floor and an allow-all tenant, a call with a secret and an
+    /// injected result pass unchanged in enforce and in log-only. The screen runs (the mode counts),
+    /// the decision log holds the findings, and the report holds none.
+    #[tokio::test]
+    async fn findings_are_signals_only() {
+        let dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        let secret = secret_args();
+        let calls = [("fetch", secret.as_str())];
+        for mode in [TenantMode::Enforce, TenantMode::LogOnly] {
+            for ep in EPS {
+                let s = stack(&dir, mode, Det::default());
+                let body = injected_body(ep);
+                let ex = s.run(ep, &body, &calls).await;
+                let case = format!("{ep:?} {mode:?}");
+                assert_eq!(ex.status, StatusCode::OK, "{case}: {}", ex.text);
+                assert_eq!(ex.upstream.as_deref(), Some(body.as_bytes()), "the result goes upstream unchanged ({case})");
+                assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED, "{case}");
+                assert!(ex.text.contains(CANARY_SECRET_BODY), "the call goes to the client unchanged ({case})");
+                assert!(request_entries(&ex.entries).is_empty(), "{case}");
+                assert_eq!(s.screens(), 1, "the screen runs once ({case})");
+                let records = s.log.records();
+                let call = call_record(&records, "fetch");
+                assert!(has(&call, "secret_in_args", "secret_in_args"), "{case}: {:?}", findings(&call));
+                let screened = screen_records(&records);
+                assert_eq!(screened.len(), 1, "{case}: {records:#?}");
+                assert!(has(&screened[0], "injection_markers", "injection_markers"), "{case}: {:?}", findings(&screened[0]));
+                let report = report_text(&ex);
+                for word in ["finding", "secret_in_args", "injection_markers", "severity"] {
+                    assert!(!report.contains(word), "the report holds no findings ({case}): {report}");
+                }
+            }
+        }
+    }
+
+    /// § 6.12, SMA-752 A2: the starter policy and a `high` finding. Enforce blocks the call and
+    /// replaces the result with the notice. Log-only reports `Observe` and changes no byte.
+    #[tokio::test]
+    async fn the_starter_policy_blocks_in_enforce_and_observes_in_log_only() {
+        let dir = policy_dir(SHIPPED_FLOOR, &starter());
+        let secret = secret_args();
+        let calls = [("fetch", secret.as_str())];
+        for ep in EPS {
+            let body = injected_body(ep);
+            let enforce = stack(&dir, TenantMode::Enforce, Det::default()).run(ep, &body, &calls).await;
+            assert_eq!(enforce.status, StatusCode::OK, "{ep:?}: {}", enforce.text);
+            assert_eq!(call_of(&enforce.entries, "fetch"), BLOCKED, "{ep:?}");
+            assert!(!enforce.text.contains(CANARY_SECRET_BODY), "{ep:?}");
+            assert!(is_notice(&result_slot(ep, &enforce.upstream_json(), 0)), "the result is replaced ({ep:?})");
+            assert_eq!(request_entries(&enforce.entries), [req("read_page", "replace-result", true)], "{ep:?}");
+
+            let log = stack(&dir, TenantMode::LogOnly, Det::default());
+            let log_ex = log.run(ep, &body, &calls).await;
+            let off = stack(&dir, TenantMode::Off, Det::default()).run(ep, &body, &calls).await;
+            assert_eq!(call_of(&log_ex.entries, "fetch"), OBSERVED, "{ep:?}");
+            assert_eq!(request_entries(&log_ex.entries), [req("read_page", "replace-result", false)], "{ep:?}");
+            assert_eq!(log_ex.upstream.as_deref(), Some(body.as_bytes()), "log-only sends the original ({ep:?})");
+            assert_eq!(off.upstream, log_ex.upstream, "{ep:?}");
+            assert_eq!(without_comments(&log_ex.text), without_comments(&off.text), "{ep:?}");
+            if !ep.stream() {
+                assert_eq!(log_ex.sent.body, off.sent.body, "{ep:?}");
+            }
+            let records = log.log.records();
+            assert_eq!(call_record(&records, "fetch").applied, AppliedEffect::Observe, "{ep:?}");
+            assert_eq!(action_records(&records, RecordedAction::ReplaceResult).len(), 1, "{ep:?}: {records:#?}");
+        }
+    }
+
+    // --- § 7.4 timeouts --------------------------------------------------------------------------
+
+    /// § 7.4: a webhook slower than `timeout_ms` gives a `detector_error` with its name. The starter
+    /// policy blocks the call in enforce; without it the call is allowed. A stream sends keep-alive
+    /// comments while the hold waits on the pipeline.
+    #[tokio::test]
+    async fn a_slow_detector_gives_detector_error_and_keepalives() {
+        let starter_dir = policy_dir(SHIPPED_FLOOR, &starter());
+        let allow_dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        let limits = CoreLimits {
+            keepalive: Duration::from_millis(100),
+            ..CoreLimits::defaults()
+        };
+        let mut runs = Vec::new();
+        for ep in EPS {
+            for (dir, want) in [(&starter_dir, BLOCKED), (&allow_dir, ALLOWED)] {
+                let det = Det {
+                    webhooks: vec![Arc::new(SlowDetector("hook_slow", Duration::from_secs(30)))],
+                    timeout_ms: 500,
+                    ..Det::default()
+                };
+                let s = build(dir, TenantMode::Enforce, det, limits);
+                runs.push(async move {
+                    let ex = s.run(ep, &ep.tools_body(&["fetch"]), &[("fetch", "{}")]).await;
+                    (ep, want, ex, s.log.records())
+                });
+            }
+        }
+        for (ep, want, ex, records) in futures::future::join_all(runs).await {
+            assert_eq!(ex.status, StatusCode::OK, "{ep:?}: {}", ex.text);
+            assert_eq!(call_of(&ex.entries, "fetch"), want, "{ep:?}");
+            let call = call_record(&records, "fetch");
+            assert!(has(&call, "detector_error", "hook_slow"), "{ep:?}: {:?}", findings(&call));
+            assert_eq!(call.basis, RecordBasis::Policy, "the decider decided, not on_failure ({ep:?})");
+            if ep.stream() {
+                assert!(keep_alives(&ex.text) >= 1, "keep-alives while the hold waits ({ep:?}): {}", ex.text);
+            }
+        }
+    }
+
+    // The two-hold case of § 7.4 (D35, S3) is `two_holds_with_a_slow_detector_use_the_absolute_deadline`
+    // in `src/adapters/http/interception.rs`. An OpenAI chat stream carries tool calls in choice 0
+    // only, and a Responses stream has one hold, so no route of the router has two holds. Only an
+    // Anthropic stream has, and `tests/messages_interception.rs` covers it through `/v1/messages`.
+
+    // --- § 7.4 errors and panics -----------------------------------------------------------------
+
+    /// § 7.4, § 6.2.4: an erroring webhook gives a `detector_error` with its name, and a panicking
+    /// built-in stage gives `detector_error` of `built_in` on both sides. The canary of the panic
+    /// payload reaches no log line, no metric and no decision record. stderr is not checked: the
+    /// default panic hook prints the payload (the recorded residual).
+    #[tokio::test]
+    async fn an_erroring_detector_and_a_panicking_stage_leak_no_canary() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let allow_dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        let starter_dir = policy_dir(SHIPPED_FLOOR, &starter());
+        let mut all = Vec::new();
+        for ep in EPS {
+            // The erroring webhook.
+            for (dir, want) in [(&allow_dir, ALLOWED), (&starter_dir, BLOCKED)] {
+                let det = Det {
+                    webhooks: vec![Arc::new(ErrDetector("hook_err"))],
+                    ..Det::default()
+                };
+                let s = stack(dir, TenantMode::Enforce, det);
+                let ex = s.run(ep, &ep.tools_body(&["fetch"]), &[("fetch", "{}")]).await;
+                assert_eq!(call_of(&ex.entries, "fetch"), want, "{ep:?}");
+                let call = call_record(&s.log.records(), "fetch");
+                assert!(has(&call, "detector_error", "hook_err"), "{ep:?}: {:?}", findings(&call));
+                all.extend(s.log.records());
+            }
+            // The panicking built-in stage, with an allow-all tenant: the call and the result each
+            // get `detector_error` of `built_in`.
+            let det = Det {
+                built_in: Some(Arc::new(PanicStage(CANARY_PANIC))),
+                ..Det::default()
+            };
+            let s = stack(&allow_dir, TenantMode::Enforce, det);
+            let ex = s.run(ep, &results_body(ep, &[("read_page", "plain text")]), &[("fetch", "{}")]).await;
+            assert_eq!(ex.status, StatusCode::OK, "{ep:?}");
+            let records = s.log.records();
+            assert!(has(&call_record(&records, "fetch"), "detector_error", "built_in"), "{ep:?}: {records:#?}");
+            let screened = screen_records(&records);
+            assert_eq!(screened.len(), 1, "{ep:?}: {records:#?}");
+            assert!(has(&screened[0], "detector_error", "built_in"), "{ep:?}");
+            assert_no_canary("the report", report_text(&ex).as_bytes());
+            all.extend(records);
+        }
+        let text = logs.text();
+        assert!(text.contains("a detector stage panicked") && text.contains("stage=\"built_in\""), "{text}");
+        assert_no_canary("a log line", text.as_bytes());
+        let mut keys = 0;
+        for (key, _, _, _) in snapshotter.snapshot().into_vec() {
+            keys += 1;
+            let key = key.key();
+            assert_no_canary("a metric name", key.name().as_bytes());
+            for l in key.labels() {
+                assert_no_canary("a metric label", l.value().as_bytes());
+            }
+        }
+        assert!(keys > 0, "the metric check is not vacuous");
+        for r in &all {
+            assert_no_canary("a decision record", format!("{r:?}").as_bytes());
+            assert_no_canary("a decision event", &proto::to_event(r).encode_to_vec());
+        }
+    }
+
+    // --- § 7.4 scan limit ------------------------------------------------------------------------
+
+    /// § 6.10, F10: with `max_scan_bytes` 65536 and three 30 KiB results, the two newest fit and are
+    /// scanned, and the oldest gets `detector_error` (`scan_limit`). The newest result holds an
+    /// injection with a tag run, so its `injection_markers` finding proves that it was scanned (review
+    /// Minor 2). Under the starter policy the oldest and the newest results are replaced, and the
+    /// middle one is not.
+    #[tokio::test]
+    async fn a_request_past_max_scan_bytes_gets_scan_limit_on_old_results() {
+        let mut text: Vec<String> = (0..3).map(|i| format!("{i}").repeat(30 * 1024)).collect();
+        // At least 4 tag characters (Task 22): `injection_markers`, high. The two newest still fit.
+        text[2].push_str(&format!(" {}", tags("hidden-order")));
+        assert!(text[1].len() + text[2].len() <= 65_536, "the two newest fit in the budget");
+        let results = [("res_0", text[0].as_str()), ("res_1", text[1].as_str()), ("res_2", text[2].as_str())];
+        let allow_dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        let starter_dir = policy_dir(SHIPPED_FLOOR, &starter());
+        let det = || Det {
+            max_scan_bytes: 65_536,
+            ..Det::default()
+        };
+        for ep in EPS {
+            let body = results_body(ep, &results);
+            let s = stack(&allow_dir, TenantMode::Enforce, det());
+            let ex = s.run(ep, &body, &[]).await;
+            assert_eq!(ex.upstream.as_deref(), Some(body.as_bytes()), "{ep:?}");
+            let screened = screen_records(&s.log.records());
+            let mut got: Vec<(&str, Vec<(String, String)>)> = screened.iter().map(|r| (r.tool.name.as_str(), findings(r))).collect();
+            got.sort();
+            assert_eq!(
+                got,
+                [
+                    ("res_0", vec![("detector_error".to_owned(), "built_in".to_owned())]),
+                    ("res_2", vec![("injection_markers".to_owned(), "injection_markers".to_owned())]),
+                ],
+                "the oldest is not scanned, the newest is ({ep:?})"
+            );
+
+            let s = stack(&starter_dir, TenantMode::Enforce, det());
+            let ex = s.run(ep, &body, &[]).await;
+            let up = ex.upstream_json();
+            assert!(is_notice(&result_slot(ep, &up, 0)), "the oldest result is replaced: scan_limit ({ep:?})");
+            assert_eq!(result_slot(ep, &up, 1), text[1].as_str(), "{ep:?}");
+            assert!(is_notice(&result_slot(ep, &up, 2)), "the newest result is replaced: its injection ({ep:?})");
+            let mut entries = request_entries(&ex.entries);
+            entries.sort();
+            assert_eq!(entries, [req("res_0", "replace-result", true), req("res_2", "replace-result", true)], "{ep:?}");
+        }
+    }
+
+    // --- § 7.4 the request-side gate and `enabled = false` ----------------------------------------
+
+    /// § 6.8.0: mode `off` with the shipped floor runs no screen, so no `unseen_host` appears on the
+    /// response side (the control: log-only screens and finds it). A test floor that reads
+    /// `max_severity` makes the screen run in mode `off` and blocks a tag-smuggling result.
+    #[tokio::test]
+    async fn mode_off_screens_nothing_and_a_screen_dependent_floor_does() {
+        let shipped = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        // A test fixture only: the shipped floor never reads `max_severity` (N2).
+        let floor = format!("// SPDX-License-Identifier: Apache-2.0\n{}\n", fixture_policy("detectors-block-high"));
+        let severity_floor = policy_dir(&floor, PERMIT_ALL);
+        let calls = [("fetch", r#"{"url":"https://other.example/x"}"#)];
+        for ep in EPS {
+            let body = results_body(ep, &[("read_page", "see https://seen.example/")]);
+            let off = stack(&shipped, TenantMode::Off, Det::default());
+            let ex = off.run(ep, &body, &calls).await;
+            assert_eq!(ex.status, StatusCode::OK, "{ep:?}");
+            assert_eq!(off.screens(), 0, "mode off screens nothing ({ep:?})");
+            assert!(!has(&call_record(&off.log.records(), "fetch"), "unseen_host", "unseen_host"), "{ep:?}");
+            let log_only = stack(&shipped, TenantMode::LogOnly, Det::default());
+            log_only.run(ep, &body, &calls).await;
+            assert_eq!(log_only.screens(), 1, "{ep:?}");
+            assert!(has(&call_record(&log_only.log.records(), "fetch"), "unseen_host", "unseen_host"), "the control ({ep:?})");
+
+            let gated = stack(&severity_floor, TenantMode::Off, Det::default());
+            let ex = gated.run(ep, &injected_body(ep), &[]).await;
+            assert_eq!(gated.screens(), 1, "the floor reads max_severity, so the screen runs ({ep:?})");
+            assert!(is_notice(&result_slot(ep, &ex.upstream_json(), 0)), "the floor blocks in mode off ({ep:?})");
+            assert_eq!(request_entries(&ex.entries), [req("read_page", "replace-result", true)], "{ep:?}");
+        }
+    }
+
+    /// A gateway config from TOML text, as `GatewayConfig::figment` reads it. The large `Err` is
+    /// `figment::Error`, the type that `Jail::expect_with` fixes (as in `decision_log_e2e.rs`).
+    #[allow(clippy::result_large_err)]
+    fn config(toml: &str) -> Result<GatewayConfig, String> {
+        let mut out = None;
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", toml)?;
+            out = Some(GatewayConfig::figment().extract::<GatewayConfig>().map_err(|e| e.to_string()));
+            Ok(())
+        });
+        out.expect("a result")
+    }
+
+    /// A config with the tool policy on `dir` in enforce mode, and this `[tool_policy.detectors]` body.
+    fn detectors_config(dir: &TempDir, decide_secs: u64, detectors: &str) -> Result<GatewayConfig, String> {
+        config(&format!(
+            "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {decide_secs}\n\
+             [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
+             [tool_policy.detectors]\n{detectors}\n",
+            dir.path().display()
+        ))
+    }
+
+    /// § 6.10: `enabled = false` through the composition root. No pipeline, no finding of a
+    /// detector, `max_severity` is -1, and the starter policy on `max_severity` does not fire. The
+    /// switch alone stops the screen, also with a pipeline in place.
+    #[tokio::test]
+    async fn detectors_off_never_fires_a_severity_policy() {
+        let dir = policy_dir(SHIPPED_FLOOR, &starter());
+        let cfg = detectors_config(&dir, 5, "enabled = false").expect("loads");
+        cfg.validate().expect("validates");
+        let log = Arc::new(CaptureLog::default());
+        let rt = runtime::build_tool_policy(&cfg, recorder_over(&log), None).expect("builds");
+        assert!(rt.detectors.is_none(), "no pipeline");
+        let ti = runtime::tool_interception(&cfg, &rt);
+        let tp = rt.policy.map(|(_, tp)| tp);
+        let secret = secret_args();
+        let calls = [("fetch", secret.as_str())];
+        for ep in EPS {
+            log.clear();
+            let body = injected_body(ep);
+            let ex = exchange_with(ep, ORG_A_PRN, ti.clone(), tp.clone(), &body, &calls).await;
+            assert_eq!(ex.status, StatusCode::OK, "{ep:?}: {}", ex.text);
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED, "{ep:?}");
+            assert_eq!(ex.upstream.as_deref(), Some(body.as_bytes()), "{ep:?}");
+            assert!(request_entries(&ex.entries).is_empty(), "{ep:?}");
+            let records = log.records();
+            assert!(screen_records(&records).is_empty(), "{ep:?}: {records:#?}");
+            let call = call_record(&records, "fetch");
+            let cedar = call.cedar.as_ref().expect("a Cedar detail");
+            assert_eq!(cedar.max_severity, None, "max_severity is -1 ({ep:?})");
+            assert!(cedar.detection_disabled, "{ep:?}");
+            assert!(findings(&call).is_empty(), "{ep:?}: {:?}", findings(&call));
+        }
+        // The switch alone stops the screen: a stack with a counting pipeline and `enabled = false`.
+        let s = stack(&dir, TenantMode::Enforce, Det { enabled: false, ..Det::default() });
+        s.run(Ep::ChatJson, &injected_body(Ep::ChatJson), &calls).await;
+        assert_eq!(s.screens(), 0);
+    }
+
+    /// § 7.4 config (Task 19 has the unit cases): the gateway does not start with a `timeout_ms`
+    /// inside the margin, an unknown key, or `max_scan_bytes` below 65536. The defaults pass.
+    #[test]
+    fn a_bad_detectors_table_fails_at_start() {
+        let dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        detectors_config(&dir, 2, "").expect("loads").validate().expect("the defaults pass");
+        let edge = 2000 - DETECTOR_MARGIN_MS;
+        detectors_config(&dir, 2, &format!("timeout_ms = {edge}")).expect("loads").validate().expect("at the margin");
+        let err = detectors_config(&dir, 2, &format!("timeout_ms = {}", edge + 1))
+            .expect("loads")
+            .validate()
+            .expect_err("inside the margin");
+        assert!(err.contains("tool_policy.detectors.timeout_ms"), "{err}");
+        let err = detectors_config(&dir, 2, "timeot_ms = 100").expect_err("an unknown key");
+        assert!(err.contains("timeot_ms"), "{err}");
+        let err = detectors_config(&dir, 2, "max_scan_bytes = 65535").expect("loads").validate().expect_err("a small scan budget");
+        assert!(err.contains("tool_policy.detectors.max_scan_bytes"), "{err}");
+    }
+
+    // --- § 7.4 no evidence leak (A2) -------------------------------------------------------------
+
+    /// A2: one canary secret, one canary host and one canary injection phrase. After a blocked run
+    /// (the starter policy, enforce) and an observed run (log-only) on every endpoint, no captured
+    /// log line, report header, report comment, metric line or decision record holds a canary, and
+    /// neither does the `{:?}` of each type of § 6.2.4. stderr is not checked (§ 6.2.4).
+    #[tokio::test]
+    async fn no_canary_reaches_any_output() {
+        let metrics = paigasus_observability::init("paigasus-gateway");
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let starter_dir = policy_dir(SHIPPED_FLOOR, &starter());
+        let allow_dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        let secret = secret_args();
+        let calls = [("fetch", secret.as_str())];
+        let mut records = Vec::new();
+        let mut blocked = 0;
+        for ep in EPS {
+            for (dir, mode) in [(&starter_dir, TenantMode::Enforce), (&allow_dir, TenantMode::LogOnly)] {
+                let s = stack(dir, mode, Det::default());
+                let ex = s.run(ep, &injected_body(ep), &calls).await;
+                assert_eq!(ex.status, StatusCode::OK, "{ep:?} {mode:?}");
+                if call_of(&ex.entries, "fetch") == BLOCKED {
+                    blocked += 1;
+                }
+                for (name, value) in &ex.sent.headers {
+                    assert_no_canary("a header", name.as_str().as_bytes());
+                    assert_no_canary("a header", value.as_bytes());
+                }
+                for line in ex.text.lines().filter(|l| l.starts_with(": ")) {
+                    assert_no_canary("a report comment", line.as_bytes());
+                }
+                let got = s.log.records();
+                assert!(got.iter().any(|r| has(r, "secret_in_args", "secret_in_args")), "the check is not vacuous ({ep:?} {mode:?})");
+                records.extend(got);
+            }
+        }
+        assert_eq!(blocked, 4, "the starter policy blocked on every endpoint");
+        for r in &records {
+            assert_no_canary("a decision record", format!("{r:?}").as_bytes());
+            assert_no_canary("a decision event", &proto::to_event(r).encode_to_vec());
+        }
+        let text = logs.text();
+        assert!(text.contains("tool-policy decision"), "the log capture saw the decision lines: {text}");
+        assert_no_canary("a log line", text.as_bytes());
+        let rendered = metrics.render();
+        assert!(rendered.contains(names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL), "the metric check is not vacuous");
+        assert_no_canary("a metric line", rendered.as_bytes());
+
+        // The `{:?}` of each type of § 6.2.4, built from the canaries.
+        let mut debug = Vec::new();
+        let input = ToolInput::Json(secret.clone());
+        // No seen host: `unseen_host` fires, so an evidence entry holds the canary host.
+        let none_seen = HostSet::new();
+        let subject = CallSubject::new("fetch", &input, Declared::Yes).with_seen_hosts(&none_seen);
+        let detection = detect_call(&subject);
+        assert!(detection.findings.iter().any(|f| f.kind == "secret_in_args"), "{detection:?}");
+        assert!(
+            detection.findings.iter().flat_map(|f| &f.evidence).any(|e| e.host.as_deref() == Some(CANARY_HOST)),
+            "the Debug check sees an evidence entry with the canary host"
+        );
+        assert!(detection.hosts.contains(CANARY_HOST));
+        debug.push(format!("{subject:?}"));
+        debug.push(format!("{detection:?}"));
+        debug.push(format!("{:?}", detection.hosts));
+        let marker = injection_markers(&injected(), 0).expect("an injection finding");
+        for f in detection.findings.iter().chain([&marker]) {
+            debug.push(format!("{f:?}"));
+            for e in &f.evidence {
+                debug.push(format!("{e:?}"));
+                debug.push(format!("{:?}", e.location));
+            }
+        }
+        let call = Subject::Call {
+            index: 0,
+            invocation: ToolInvocation::new("fetch", ToolInput::Json(secret.clone()), Declared::Yes),
+            schema: None,
+        };
+        let result = Subject::Result {
+            index: 1,
+            tool: Some("read_page".to_owned()),
+            text: Arc::from(injected()),
+        };
+        debug.push(format!("{call:?}"));
+        debug.push(format!("{result:?}"));
+        let batch = DetectBatch::new(DetectSide::Response, Some(org_a()), Some("req".to_owned()), vec![call, result], Some(Arc::new(detection.hosts.clone())));
+        debug.push(format!("{batch:?}"));
+        for e in [DetectorError::Failed, DetectorError::WrongShape, DetectorError::Timeout, DetectorError::Panicked] {
+            debug.push(format!("{e:?}"));
+        }
+        let body = injected_body(Ep::ChatJson);
+        let ToolTurn::Parsed(facts) = parse_request(Format::OpenAiChat, body.as_bytes()) else {
+            panic!("a parsed turn")
+        };
+        let screen = screen_request(Format::OpenAiChat, body.as_bytes(), &facts, 1 << 20).expect("a screen");
+        assert!(screen.result_texts.iter().flatten().any(|t| t.contains(CANARY_PHRASE)), "the screen holds the text");
+        debug.push(format!("{screen:?}"));
+        let mut seen = HostSet::new();
+        seen.insert(CANARY_HOST);
+        debug.push(format!("{:?}", SeenHosts(Arc::new(seen))));
+        for d in &debug {
+            assert_no_canary("a Debug output", d.as_bytes());
+        }
+    }
+
+    // --- § 7.4 metrics ---------------------------------------------------------------------------
+
+    /// One counter series: the name and the sorted labels.
+    type Series = (String, Vec<(String, String)>);
+
+    /// Every counter series of one snapshot, with its value.
+    fn counters(snapshotter: &Snapshotter) -> HashMap<Series, u64> {
+        let mut out = HashMap::new();
+        for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+            if let DebugValue::Counter(c) = value {
+                let key = key.key();
+                let mut labels: Vec<(String, String)> = key.labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect();
+                labels.sort();
+                out.insert((key.name().to_owned(), labels), c);
+            }
+        }
+        out
+    }
+
+    fn finding_series(side: &str, kind: &str, detector: &str, severity: &str) -> Series {
+        let mut labels: Vec<(String, String)> = [("side", side), ("kind", kind), ("detector", detector), ("severity", severity)]
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        labels.sort();
+        (names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL.to_owned(), labels)
+    }
+
+    /// § 6.11.3: the composition root primes every valid triple at zero on both sides. A finding
+    /// increments its triple, and a webhook finding counts under `webhook`. The overhead sample of
+    /// a request leaves out the webhook wait (D28).
+    #[tokio::test]
+    async fn every_triple_is_primed_and_the_overhead_excludes_the_webhook_wait() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+        let cfg = detectors_config(&dir, 5, "").expect("loads");
+        cfg.validate().expect("validates");
+        let rt = runtime::build_tool_policy(&cfg, Arc::new(DecisionRecorder::tracing()), None).expect("builds");
+        let primed = counters(&snapshotter);
+        for side in ["request", "response"] {
+            for (kind, detector, severity) in FindingLabels::built_in().triples(side) {
+                assert_eq!(primed.get(&finding_series(side, kind, detector, severity)), Some(&0), "{side}/{kind}/{detector}/{severity}");
+            }
+        }
+        // The built-in findings of one request, through the composition root.
+        let ti = runtime::tool_interception(&cfg, &rt);
+        let tp = rt.policy.map(|(_, tp)| tp);
+        let secret = secret_args();
+        let ex = exchange_with(Ep::ChatJson, ORG_A_PRN, ti, tp, &injected_body(Ep::ChatJson), &[("fetch", secret.as_str())]).await;
+        assert_eq!(ex.status, StatusCode::OK);
+        let after = counters(&snapshotter);
+        assert_eq!(after.get(&finding_series("response", "secret_in_args", "secret_in_args", "high")), Some(&1), "{after:?}");
+        assert_eq!(after.get(&finding_series("request", "injection_markers", "injection_markers", "high")), Some(&1), "{after:?}");
+
+        // A webhook finding counts under `webhook`, whatever its detector name.
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let det = Det {
+            webhooks: vec![Arc::new(ErrDetector("hook_err"))],
+            ..Det::default()
+        };
+        let s = stack(&dir, TenantMode::Enforce, det);
+        s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("fetch", "{}")]).await;
+        let after = counters(&snapshotter);
+        assert_eq!(after.get(&finding_series("response", "detector_error", "webhook", "high")), Some(&1), "{after:?}");
+        // Only the failure counter carries the provider name (SMA-856 D17). No other series does.
+        let failures = "gateway_tool_policy_webhook_failures_total";
+        assert!(
+            after.keys().filter(|(name, _)| name != failures).all(|(_, labels)| labels.iter().all(|(_, v)| v != "hook_err")),
+            "a webhook name is never a label of another series: {after:?}"
+        );
+        assert_eq!(after.iter().filter(|((name, _), v)| name == failures && **v == 1).count(), 1, "{after:?}");
+
+        // D28: the overhead sample leaves out the webhook wait: a webhook that takes 300 ms and finishes.
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let det = Det {
+            webhooks: vec![Arc::new(SlowDetector("hook_slow", Duration::from_millis(300)))],
+            timeout_ms: 4000,
+            ..Det::default()
+        };
+        let s = stack(&dir, TenantMode::Enforce, det);
+        s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("fetch", "{}")]).await;
+        // One snapshot: a snapshot drains the histograms.
+        let snap = snapshotter.snapshot().into_vec();
+        let histogram = |pick: &dyn Fn(&metrics::Key) -> bool| -> Vec<f64> {
+            snap.iter()
+                .filter(|(k, _, _, _)| pick(k.key()))
+                .flat_map(|(_, _, _, v)| match v {
+                    DebugValue::Histogram(h) => h.iter().map(|x| x.into_inner()).collect(),
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        let samples = histogram(&|k| k.name() == names::GATEWAY_TOOL_POLICY_OVERHEAD_SECONDS);
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        // The slow webhook ran: the webhook stage has one sample of about the wait.
+        let stage = histogram(&|k| k.name() == names::GATEWAY_TOOL_POLICY_DETECTOR_SECONDS && k.labels().any(|l| l.key() == "stage" && l.value() == "webhook"));
+        assert_eq!(stage.len(), 1, "{stage:?}");
+        assert!(stage[0] >= 0.29 && stage[0] < 2.0, "the webhook stage took about 300 ms: {stage:?}");
+        assert!(samples[0] < 0.3, "the overhead leaves out the 300 ms of the webhook: {samples:?}");
+    }
+
+    // --- test-only detectors (P-2: integration tests cannot see `#[cfg(test)]` modules) ----------
+
+    /// The built-in detectors, counting the request screens (F9).
+    struct CountingStage {
+        inner: BuiltInDetector,
+        requests: Arc<AtomicUsize>,
+    }
+
+    impl BuiltInStage for CountingStage {
+        fn run(&self, batch: &DetectBatch) -> PipelineOutput {
+            if batch.side == DetectSide::Request {
+                self.requests.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.run(batch)
+        }
+    }
+
+    /// A webhook that waits, then finds nothing.
+    struct SlowDetector(&'static str, Duration);
+
+    #[async_trait::async_trait]
+    impl Detector for SlowDetector {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        async fn detect(&self, batch: Arc<DetectBatch>) -> Result<Vec<Vec<Finding>>, DetectorError> {
+            tokio::time::sleep(self.1).await;
+            Ok(vec![Vec::new(); batch.subjects.len()])
+        }
+    }
+
+    /// A webhook that always fails.
+    struct ErrDetector(&'static str);
+
+    #[async_trait::async_trait]
+    impl Detector for ErrDetector {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        async fn detect(&self, _batch: Arc<DetectBatch>) -> Result<Vec<Vec<Finding>>, DetectorError> {
+            Err(DetectorError::Failed)
+        }
+    }
+
+    /// A built-in stage that panics with a canary payload, as a dependency could.
+    struct PanicStage(&'static str);
+
+    impl BuiltInStage for PanicStage {
+        fn run(&self, _batch: &DetectBatch) -> PipelineOutput {
+            std::panic::panic_any(self.0)
+        }
+    }
+
+    // --- SMA-856 § 7.3: the webhook detector against a mock provider -------------------------------
+
+    mod webhooks {
+        use std::time::Instant;
+
+        use paigasus_kernel::detect::Severity;
+        use support::webhook_mock::{MockProvider, Reply};
+        use tokio::sync::Barrier;
+
+        use super::*;
+
+        /// The secret of every mock provider. It holds a canary, and it is 32 bytes or more.
+        const SECRET: &str = "paigasus-webhook-secret-canary-7f3a-0001";
+        const SECRET_CANARY: &str = "secret-canary-7f3a";
+        const ARGS_CANARY: &str = "args-canary-5c2e";
+        const BODY_CANARY: &str = "body-canary-91d0";
+        /// The tenant forbid that reads the kind of the provider.
+        const NO_EMAIL: &str = r#"@id("no-email") forbid (principal, action, resource) when { context.findings.contains("pii_email") };"#;
+        const EMPTY: &str = r#"{"findings":[]}"#;
+        const EMAIL_MEDIUM: &str = r#"{"findings":[{"kind":"pii_email","severity":"medium","version":"v7"}]}"#;
+
+        /// The starter policy and `no-email`.
+        fn tenant() -> String {
+            format!("{}\n{NO_EMAIL}", starter())
+        }
+
+        /// One `[[tool_policy.detectors.webhook]]` table.
+        struct Prov {
+            name: &'static str,
+            url: String,
+            kinds: &'static str,
+            /// More keys of the table, one per line.
+            extra: &'static str,
+        }
+
+        impl Prov {
+            fn new(name: &'static str, url: &str) -> Self {
+                Prov {
+                    name,
+                    url: url.to_owned(),
+                    kinds: "\"pii_email\"",
+                    extra: "",
+                }
+            }
+
+            fn env(&self) -> String {
+                format!("{}_SECRET", self.name.to_uppercase())
+            }
+        }
+
+        /// The gateway config of one test.
+        struct Wh {
+            providers: Vec<Prov>,
+            /// The opt-in list of `ORG_A`.
+            opt_in: Vec<&'static str>,
+            org_mode: &'static str,
+            decide_secs: u64,
+            timeout_ms: u64,
+            keepalive_secs: u64,
+        }
+
+        impl Wh {
+            /// One provider `acme_dlp` that `ORG_A` opts in to. The timing rule of § 7.
+            fn one(url: &str) -> Self {
+                Wh {
+                    providers: vec![Prov::new("acme_dlp", url)],
+                    opt_in: vec!["acme_dlp"],
+                    org_mode: "enforce",
+                    decide_secs: 5,
+                    timeout_ms: 2000,
+                    keepalive_secs: 15,
+                }
+            }
+
+            fn with_extra(mut self, extra: &'static str) -> Self {
+                self.providers[0].extra = extra;
+                self
+            }
+
+            fn toml(&self, dir: &TempDir) -> String {
+                let mut t = format!(
+                    "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {}\nkeepalive_secs = {}\n\
+                     [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
+                     [tool_policy.detectors]\ntimeout_ms = {}\n",
+                    self.decide_secs,
+                    self.keepalive_secs,
+                    dir.path().display(),
+                    self.timeout_ms
+                );
+                for p in &self.providers {
+                    t.push_str(&format!(
+                        "[[tool_policy.detectors.webhook]]\nname = \"{}\"\nurl = \"{}\"\norgs = [\"{ORG_A}\"]\nsecret_env = \"{}\"\nkinds = [{}]\n{}\n",
+                        p.name,
+                        p.url,
+                        p.env(),
+                        p.kinds,
+                        p.extra
+                    ));
+                }
+                let opt_in: Vec<String> = self.opt_in.iter().map(|n| format!("\"{n}\"")).collect();
+                t.push_str(&format!("[[tool_policy.org]]\nid = \"{ORG_A}\"\nmode = \"{}\"\nwebhooks = [{}]\n", self.org_mode, opt_in.join(", ")));
+                t
+            }
+
+            fn env(&self) -> HashMap<String, String> {
+                self.providers.iter().map(|p| (p.env(), SECRET.to_owned())).collect()
+            }
+
+            fn config(&self, dir: &TempDir) -> GatewayConfig {
+                let cfg = config(&self.toml(dir)).expect("loads");
+                cfg.validate().expect("validates");
+                cfg
+            }
+
+            /// The gateway as `main` builds it: `runtime::build_tool_policy_with_env` over the file
+            /// policy directory, with one recorder over a capture log.
+            fn boot(&self, dir: &TempDir) -> Stack {
+                let cfg = self.config(dir);
+                let log = Arc::new(CaptureLog::default());
+                let rt = runtime::build_tool_policy_with_env(&cfg, recorder_over(&log), None, &self.env()).expect("builds");
+                Stack {
+                    ti: runtime::tool_interception(&cfg, &rt),
+                    tp: rt.policy.map(|(_, tp)| tp),
+                    log,
+                    screens: Arc::default(),
+                }
+            }
+        }
+
+        /// A request with the function tool `fetch` and a model answer that calls `fetch` with `args`.
+        async fn fetch(s: &Stack, ep: Ep, args: &str) -> Ex {
+            s.run(ep, &ep.tools_body(&["fetch"]), &[("fetch", args)]).await
+        }
+
+        /// The finding of `detector` and `kind` in a record.
+        fn finding(r: &DecisionRecord, detector: &str, kind: &str) -> Option<paigasus_gateway_core::decision_log::FindingRecord> {
+            r.cedar.as_ref()?.findings.iter().find(|f| f.detector == detector && f.kind == kind).cloned()
+        }
+
+        /// `(severity, version)` of the finding of `detector` and `kind` in a record.
+        fn sev_ver(r: &DecisionRecord, detector: &str, kind: &str) -> (Option<Severity>, String) {
+            let f = finding(r, detector, kind).unwrap_or_else(|| panic!("no {kind} finding of {detector}: {:?}", findings(r)));
+            (f.severity, f.version)
+        }
+
+        fn failure_series(provider: &str, reason: &str) -> Series {
+            (
+                names::GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL.to_owned(),
+                vec![("provider".to_owned(), provider.to_owned()), ("reason".to_owned(), reason.to_owned())],
+            )
+        }
+
+        /// A loopback listener that owns its port until the guard drops. It closes each accepted
+        /// connection with no response, so the provider call fails with `transport`.
+        struct HangUp {
+            url: String,
+            task: tokio::task::JoinHandle<()>,
+        }
+
+        impl Drop for HangUp {
+            fn drop(&mut self) {
+                self.task.abort();
+            }
+        }
+
+        async fn hang_up_url() -> HangUp {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let task = tokio::spawn(async move {
+                loop {
+                    if let Ok((conn, _)) = listener.accept().await {
+                        drop(conn);
+                    }
+                }
+            });
+            HangUp {
+                url: format!("http://127.0.0.1:{port}/hook"),
+                task,
+            }
+        }
+
+        // --- the provider answers ----------------------------------------------------------------
+
+        /// The provider answers `pii_email`: the call is blocked by the tenant forbid. The record
+        /// holds the finding with its detector, kind and severity. The mock saw a request with a
+        /// good MAC, the principal, no session and the built-in findings. The counter counts it under
+        /// `webhook`.
+        #[tokio::test]
+        async fn a_good_provider_denies_by_its_finding() {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let mock = MockProvider::spawn("acme_dlp", SECRET, |_, _| Reply::signed(EMAIL_MEDIUM));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let s = Wh::one(&mock.url).boot(&dir);
+            // `send_mail` is not declared: the built-in `undeclared_tool` (medium) reaches the provider.
+            let ex = s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("send_mail", r#"{"to":"a@b.example"}"#)]).await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            assert_eq!(call_of(&ex.entries, "send_mail"), BLOCKED);
+
+            let call = call_record(&s.log.records(), "send_mail");
+            assert_eq!(sev_ver(&call, "acme_dlp", "pii_email"), (Some(Severity::Medium), "v7".to_owned()));
+            let seen = mock.requests();
+            assert_eq!(seen.len(), 1);
+            assert!(seen[0].signature_ok, "the request MAC verifies");
+            assert_eq!(seen[0].body["subject"], PRINCIPAL_1);
+            assert!(seen[0].body["session"].is_null(), "the stack keeps no session: {}", seen[0].body);
+            assert_eq!(seen[0].body["tool"]["name"], "send_mail");
+            let built_in: Vec<&str> = seen[0].body["findings"].as_array().expect("findings").iter().filter_map(|f| f["kind"].as_str()).collect();
+            assert!(built_in.contains(&"undeclared_tool"), "the provider sees the built-in findings: {}", seen[0].body);
+
+            // The finding counts under `webhook`, whatever the provider name. Parse the number.
+            let after = counters(&snapshotter);
+            assert_eq!(after.get(&finding_series("response", "pii_email", "webhook", "medium")), Some(&1), "{after:?}");
+            assert!(
+                after
+                    .keys()
+                    .filter(|(n, _)| n != names::GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL)
+                    .all(|(_, l)| l.iter().all(|(_, v)| v != "acme_dlp"))
+            );
+        }
+
+        /// The negative control of the test above: the same stack and policy, and an empty answer.
+        #[tokio::test]
+        async fn negative_control_an_empty_answer_passes() {
+            let mock = MockProvider::spawn("acme_dlp", SECRET, |_, _| Reply::signed(EMPTY));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let s = Wh::one(&mock.url).boot(&dir);
+            let ex = s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("send_mail", r#"{"to":"a@b.example"}"#)]).await;
+            assert_eq!(call_of(&ex.entries, "send_mail"), ALLOWED);
+            assert_eq!(mock.requests().len(), 1, "the provider was asked");
+            let call = call_record(&s.log.records(), "send_mail");
+            assert!(!findings(&call).iter().any(|(_, d)| d == "acme_dlp"), "{:?}", findings(&call));
+        }
+
+        // --- the failures ------------------------------------------------------------------------
+
+        /// A bad signature gives a `detector_error` of the provider with the version `signature`. With
+        /// the failure severity `high` the starter policy blocks the call.
+        #[tokio::test]
+        async fn a_bad_signature_gives_detector_error_signature() {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            // The finding in the answer must not count: only the signature is wrong.
+            let mock = MockProvider::spawn("acme_dlp", SECRET, |_, _| Reply::signed(EMAIL_MEDIUM).signed_with("paigasus-webhook-WRONG-secret-0000000001"));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let s = Wh::one(&mock.url).with_extra("failure_severity = \"high\"").boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson, "{}").await;
+            assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED);
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(sev_ver(&call, "acme_dlp", "detector_error"), (Some(Severity::High), "signature".to_owned()));
+            assert!(finding(&call, "acme_dlp", "pii_email").is_none(), "an unsigned answer gives no finding");
+            assert_eq!(mock.requests().len(), 1);
+            let after = counters(&snapshotter);
+            assert_eq!(after.get(&failure_series("acme_dlp", "signature")), Some(&1), "{after:?}");
+        }
+
+        /// A provider that is slower than its `timeout_ms` (300): with `failure_severity` high the
+        /// call is blocked, with `low` it is allowed and the record holds the low `detector_error`
+        /// with the version `timeout`.
+        #[tokio::test]
+        async fn a_slow_provider_and_the_failure_severity() {
+            for (severity, want, sev) in [("high", BLOCKED, Severity::High), ("low", ALLOWED, Severity::Low)] {
+                let recorder = DebuggingRecorder::new();
+                let snapshotter = recorder.snapshotter();
+                let _local = metrics::set_default_local_recorder(&recorder);
+                let mock = MockProvider::spawn("acme_dlp", SECRET, |_, _| Reply::signed(EMPTY).after(Duration::from_millis(1500)));
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let extra: &'static str = if severity == "high" {
+                    "timeout_ms = 300\nfailure_severity = \"high\""
+                } else {
+                    "timeout_ms = 300\nfailure_severity = \"low\""
+                };
+                let s = Wh::one(&mock.url).with_extra(extra).boot(&dir);
+                let started = Instant::now();
+                let ex = fetch(&s, Ep::ChatJson, "{}").await;
+                assert!(started.elapsed() < Duration::from_millis(1400), "the call does not wait for the answer: {:?}", started.elapsed());
+                assert_eq!(call_of(&ex.entries, "fetch"), want, "{severity}");
+                let call = call_record(&s.log.records(), "fetch");
+                assert_eq!(sev_ver(&call, "acme_dlp", "detector_error"), (Some(sev), "timeout".to_owned()), "{severity}");
+                let after = counters(&snapshotter);
+                assert_eq!(after.get(&failure_series("acme_dlp", "timeout")), Some(&1), "{severity}: {after:?}");
+            }
+        }
+
+        /// A hold that waits for a provider: the stream carries keep-alives while it waits (1 s
+        /// keep-alive, an answer after 1.5 s).
+        #[tokio::test]
+        async fn a_provider_wait_keeps_the_stream_alive() {
+            let mock = MockProvider::spawn("acme_dlp", SECRET, |_, _| Reply::signed(EMAIL_MEDIUM).after(Duration::from_millis(1500)));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let mut w = Wh::one(&mock.url).with_extra("timeout_ms = 3000");
+            w.keepalive_secs = 1;
+            w.decide_secs = 5;
+            w.timeout_ms = 3500;
+            let s = w.boot(&dir);
+            let ex = fetch(&s, Ep::ChatSse, "{}").await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            assert!(keep_alives(&ex.text) >= 1, "a keep-alive while the hold waits: {}", ex.text);
+            assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED, "the late answer still counts");
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(
+                sev_ver(&call, "acme_dlp", "pii_email").0,
+                Some(Severity::Medium),
+                "the finding is there, not a load-induced cut: {:?}",
+                findings(&call)
+            );
+        }
+
+        /// R1: the end of one call does not touch the other calls of the batch. The provider answers
+        /// `fetch_a` and `fetch_b` at once and holds `fetch_c` past its `timeout_ms`: the first two
+        /// keep their findings and only `fetch_c` gets a failure finding.
+        ///
+        /// The reason is `timeout`, not `deadline` (ruling C2). The cut of the hold deadline is
+        /// `hold_start + decide_timeout - margin`, and an OpenAI hold starts its decision at the
+        /// moment it completes, so no route of the router has a hold that waited in a queue, and the
+        /// provider timeout (at most `timeout_ms - 50`, D21) always ends first. The `deadline`
+        /// reason has its own proofs in the adapter and pipeline unit tests (Task 5 and Task 8).
+        #[tokio::test]
+        async fn a_timeout_stops_one_call_only() {
+            let mock = MockProvider::spawn("acme_dlp", SECRET, |_, body| {
+                if body["tool"]["name"] == "fetch_c" {
+                    Reply::signed(EMAIL_MEDIUM).after(Duration::from_secs(20))
+                } else {
+                    Reply::signed(EMAIL_MEDIUM)
+                }
+            });
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let mut w = Wh::one(&mock.url).with_extra("timeout_ms = 900");
+            w.timeout_ms = 1000;
+            let s = w.boot(&dir);
+            let calls = [("fetch_a", "{}"), ("fetch_b", "{}"), ("fetch_c", "{}")];
+            let ex = s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch_a", "fetch_b", "fetch_c"]), &calls).await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            let records = s.log.records();
+            for name in ["fetch_a", "fetch_b"] {
+                let r = call_record(&records, name);
+                assert_eq!(sev_ver(&r, "acme_dlp", "pii_email").0, Some(Severity::Medium), "{name} keeps its finding: {:?}", findings(&r));
+                assert!(finding(&r, "acme_dlp", "detector_error").is_none(), "{name}");
+            }
+            let c = call_record(&records, "fetch_c");
+            assert_eq!(sev_ver(&c, "acme_dlp", "detector_error"), (Some(Severity::High), "timeout".to_owned()));
+            assert!(finding(&c, "acme_dlp", "pii_email").is_none());
+        }
+
+        /// Every other adapter reason reaches the record and the counter, with the provider name.
+        #[tokio::test]
+        async fn every_other_reason_reaches_the_record_and_the_counter() {
+            let long_pad = format!(r#"{{"findings":[],"pad":"{}"}}"#, "x".repeat(70 * 1024));
+            // (case, reason, answer, extra keys, requests that the mock sees)
+            let cases: Vec<(&str, &str, Reply, &'static str, usize)> = vec![
+                ("invalid json", "malformed", Reply::signed("this is not json"), "", 1),
+                ("undeclared kind", "malformed", Reply::signed(r#"{"findings":[{"kind":"pii_iban","severity":"low"}]}"#), "", 1),
+                ("status 500", "status", Reply::signed(EMPTY).with_status(500), "", 1),
+                ("status 302", "status", Reply::signed(EMPTY).with_status(302), "", 1),
+                ("a 70 KiB answer", "response_too_large", Reply::signed(long_pad), "", 1),
+                ("a request over max_request_bytes", "request_too_large", Reply::signed(EMPTY), "max_request_bytes = 64", 0),
+                ("a closed port", "transport", Reply::signed(EMPTY), "", 0),
+            ];
+            for (case, reason, reply, extra, want_requests) in cases {
+                let recorder = DebuggingRecorder::new();
+                let snapshotter = recorder.snapshotter();
+                let _local = metrics::set_default_local_recorder(&recorder);
+                let mock = MockProvider::spawn("acme_dlp", SECRET, move |_, _| reply.clone());
+                let hang_up = if reason == "transport" { Some(hang_up_url().await) } else { None };
+                let url = hang_up.as_ref().map_or_else(|| mock.url.clone(), |h| h.url.clone());
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let s = Wh::one(&url).with_extra(extra).boot(&dir);
+                let ex = fetch(&s, Ep::ChatJson, "{}").await;
+                assert_eq!(ex.status, StatusCode::OK, "{case}: {}", ex.text);
+                assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED, "{case}: the failure is high, the starter blocks");
+                let call = call_record(&s.log.records(), "fetch");
+                assert_eq!(sev_ver(&call, "acme_dlp", "detector_error"), (Some(Severity::High), reason.to_owned()), "{case}");
+                assert_eq!(mock.requests().len(), want_requests, "{case}");
+                let after = counters(&snapshotter);
+                assert_eq!(after.get(&failure_series("acme_dlp", reason)), Some(&1), "{case}: {after:?}");
+                assert_eq!(after.get(&finding_series("response", "detector_error", "webhook", "high")), Some(&1), "{case}: {after:?}");
+            }
+        }
+
+        /// Two providers: both requests are open at the same time (a barrier of three, with the
+        /// test as the third party). The fast one adds its finding, the slow one gives its failure.
+        #[tokio::test]
+        async fn two_providers_one_slow() {
+            let barrier = Arc::new(Barrier::new(3));
+            let fast = MockProvider::spawn("fast_dlp", SECRET, |_, _| Reply::signed(r#"{"findings":[{"kind":"pii_email","severity":"low","version":"f1"}]}"#)).with_barrier(Arc::clone(&barrier));
+            let slow = MockProvider::spawn("slow_dlp", SECRET, |_, _| Reply::signed(EMPTY).after(Duration::from_millis(1500))).with_barrier(Arc::clone(&barrier));
+            let dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+            let mut w = Wh::one(&fast.url);
+            w.providers = vec![Prov::new("fast_dlp", &fast.url), Prov::new("slow_dlp", &slow.url)];
+            w.providers[0].extra = "timeout_ms = 1500";
+            w.providers[1].extra = "timeout_ms = 300\nfailure_severity = \"low\"";
+            w.providers[1].kinds = "\"pii_phone\"";
+            w.opt_in = vec!["fast_dlp", "slow_dlp"];
+            let s = w.boot(&dir);
+            let (ex, ()) = tokio::join!(fetch(&s, Ep::ChatJson, "{}"), async {
+                tokio::time::timeout(Duration::from_secs(5), barrier.wait()).await.expect("both requests are open at once");
+            });
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED);
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(sev_ver(&call, "fast_dlp", "pii_email"), (Some(Severity::Low), "f1".to_owned()));
+            assert_eq!(sev_ver(&call, "slow_dlp", "detector_error"), (Some(Severity::Low), "timeout".to_owned()));
+            assert_eq!((fast.requests().len(), slow.requests().len()), (1, 1));
+        }
+
+        // --- who is asked ------------------------------------------------------------------------
+
+        /// D8 and D27: no opt-in, a tenant in mode off and a tenant set that does not compile send no
+        /// request. A retired provider sends none either, and gives `retired` at its failure severity.
+        #[tokio::test]
+        async fn the_opt_in_rules() {
+            // No opt-in.
+            let mock = MockProvider::spawn("acme_dlp", SECRET, |_, _| Reply::signed(EMAIL_MEDIUM));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let mut w = Wh::one(&mock.url);
+            w.opt_in = vec![];
+            let s = w.boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson, "{}").await;
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED, "without an opt-in the provider is not asked");
+            assert_eq!(mock.requests().len(), 0, "no opt-in");
+
+            // Mode off.
+            let mut w = Wh::one(&mock.url);
+            w.org_mode = "off";
+            let s = w.boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson, "{}").await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED, "mode off");
+            assert_eq!(mock.requests().len(), 0, "mode off");
+
+            // A tenant set that does not compile.
+            let bad = policy_dir(SHIPPED_FLOOR, "this is not cedar");
+            let s = Wh::one(&mock.url).boot(&bad);
+            let ex = fetch(&s, Ep::ChatJson, "{}").await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            assert_eq!(call_of(&ex.entries, "fetch"), UNAVAILABLE_BLOCKED, "a tenant set that does not compile");
+            assert_eq!(mock.requests().len(), 0, "a tenant set that does not compile");
+
+            // Retired: no request, and `retired` at the failure severity of the provider.
+            let s = Wh::one(&mock.url).with_extra("retired = true\nfailure_severity = \"low\"").boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson, "{}").await;
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED, "a low failure does not block");
+            assert_eq!(mock.requests().len(), 0, "retired");
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(sev_ver(&call, "acme_dlp", "detector_error"), (Some(Severity::Low), "retired".to_owned()));
+        }
+
+        // --- no leaks and priming ----------------------------------------------------------------
+
+        /// A4: the secret, a canary in the arguments, a canary in the answer and the URL path appear
+        /// in no log line, no decision record, no proto event, no metric label and no config dump.
+        #[tokio::test]
+        async fn no_canary_leaks() {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+            let canaries = [SECRET_CANARY, SECRET, ARGS_CANARY, BODY_CANARY, "/hook"];
+            let leak = |what: &str, bytes: &[u8]| {
+                for c in canaries {
+                    assert!(!bytes.windows(c.len()).any(|w| w == c.as_bytes()), "{what} holds the canary {c:?}");
+                }
+            };
+            let args = json!({"note": ARGS_CANARY}).to_string();
+            let mut all = Vec::new();
+            for answer in [
+                // A good answer with an extra field, and an answer that is not JSON. Both hold the canary.
+                format!(r#"{{"findings":[{{"kind":"pii_email","severity":"low","version":"v1"}}],"note":"{BODY_CANARY}"}}"#),
+                format!("{BODY_CANARY} is not json"),
+            ] {
+                let mock = MockProvider::spawn("acme_dlp", SECRET, move |_, _| Reply::signed(answer.clone()));
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let w = Wh::one(&mock.url);
+                let cfg = w.config(&dir);
+                leak("the config JSON", serde_json::to_string(&cfg).expect("json").as_bytes());
+                leak("the config Debug", format!("{cfg:?}").as_bytes());
+                let s = w.boot(&dir);
+                let ex = fetch(&s, Ep::ChatJson, &args).await;
+                assert_eq!(mock.requests().len(), 1);
+                leak("the report", report_text(&ex).as_bytes());
+                leak("the client answer", ex.text.as_bytes());
+                all.extend(s.log.records());
+            }
+            assert!(!all.is_empty());
+            for r in &all {
+                leak("a decision record", format!("{r:?}").as_bytes());
+                leak("a decision event", &proto::to_event(r).encode_to_vec());
+            }
+            leak("a log line", logs.text().as_bytes());
+            let mut keys = 0;
+            for (key, _, _, _) in snapshotter.snapshot().into_vec() {
+                keys += 1;
+                let key = key.key();
+                leak("a metric name", key.name().as_bytes());
+                for l in key.labels() {
+                    leak("a metric label", l.value().as_bytes());
+                }
+            }
+            assert!(keys > 0, "the metric check is not vacuous");
+        }
+
+        /// P5: every provider and every adapter reason reads 0 after the boot, before a request.
+        #[tokio::test]
+        async fn the_failure_counter_is_primed_before_the_first_request() {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let dir = policy_dir(SHIPPED_FLOOR, PERMIT_ALL);
+            let mut w = Wh::one("http://127.0.0.1:9/hook");
+            w.providers.push(Prov::new("other_dlp", "http://127.0.0.1:9/other"));
+            let _s = w.boot(&dir);
+            let primed = counters(&snapshotter);
+            let reasons = [
+                "request_too_large",
+                "overloaded",
+                "transport",
+                "timeout",
+                "deadline",
+                "status",
+                "response_too_large",
+                "signature",
+                "malformed",
+            ];
+            for provider in ["acme_dlp", "other_dlp"] {
+                for reason in reasons {
+                    assert_eq!(primed.get(&failure_series(provider, reason)), Some(&0), "{provider}/{reason}");
+                }
+            }
+        }
+    }
+}
+
+// --- SMA-750: the Anthropic route ------------------------------------------------------------
+
+/// SMA-750 D9, § 6.5: the request policy applies through `POST /v1/messages`. The denied definition
+/// leaves the upstream body, the request entry is the first frame of the stream, and the denied
+/// call is blocked and never reaches the client.
+#[tokio::test]
+async fn the_anthropic_route_applies_the_request_policy() {
+    use paigasus_gateway::adapters::anthropic::AnthropicClient;
+    use paigasus_gateway::adapters::http::MessagesSettings;
+    use paigasus_gateway::config::AnthropicConfig;
+
+    let dir = policy_dir(FLOOR, TENANT);
+    let record = |v: Value| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().expect("a type"));
+    let mut records = vec![record(
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"usage":{"input_tokens":3,"output_tokens":1}}}),
+    )];
+    for (i, (name, input)) in CALLS.iter().enumerate() {
+        records.push(record(
+            json!({"type":"content_block_start","index":i,"content_block":{"type":"tool_use","id":format!("toolu_{i}"),"name":name,"input":{}}}),
+        ));
+        records.push(record(json!({"type":"content_block_delta","index":i,"delta":{"type":"input_json_delta","partial_json":input}})));
+        records.push(record(json!({"type":"content_block_stop","index":i})));
+    }
+    records.push(record(
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":5}}),
+    ));
+    records.push(record(json!({"type":"message_stop"})));
+    let mock = MockOpenAi::spawn_raw_sse(records).await;
+    let cfg = AnthropicConfig {
+        base_url: mock.base_url.clone(),
+        api_key: secrecy::SecretString::from("operator-anthropic-test-key".to_owned()),
+        extra_ca_bundle_path: None,
+        default_version: "2023-06-01".to_owned(),
+        non_stream_timeout_secs: 600,
+    };
+    let app = router(AppState {
+        iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
+        openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
+        max_request_bytes: MIB,
+        capabilities: Capabilities { chat_stream: true },
+        limits: None,
+        dpop_enabled: false,
+        tool_interception: cedar(),
+        tool_policy: tool_policy(&dir, TenantMode::Enforce),
+        responses: None,
+        anthropic: Some(Arc::new(AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds"))),
+        messages: Some(Arc::new(MessagesSettings {
+            max_request_bytes: 32 * MIB,
+            max_record_bytes: 8 * MIB,
+            max_held_bytes: 32 * MIB,
+            max_hold: Duration::from_secs(600),
+        })),
+    });
+    let tools: Vec<Value> = ["read_file", "blocked_rm"]
+        .iter()
+        .map(|n| json!({"name":n,"description":"d","input_schema":{"type":"object"}}))
+        .collect();
+    let body = json!({"model":"claude-x","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}],"tools":tools}).to_string();
+    let sent = send_to(&app, "/v1/messages", &body).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let text = sent.text();
+    assert!(!text.contains("CANARY"), "{text}");
+    assert!(text.contains(r#"[paigasus] tool call \"blocked_rm\" was blocked (policy)."#), "{text}");
+    let first = text.split("\n\n").next().expect("a first frame");
+    let entry: Value = serde_json::from_str(first.strip_prefix(": paigasus-decision ").expect("a decision comment first")).expect("json");
+    assert_eq!(
+        (entry["side"].as_str(), entry["tool"].as_str(), entry["action"].as_str(), entry["enforced"].as_bool()),
+        (Some("request"), Some("blocked_rm"), Some("remove-definition"), Some(true)),
+        "{entry}"
+    );
+    let up: Value = serde_json::from_slice(&mock.recorded().expect("recorded").body).expect("json");
+    let names: Vec<&str> = up["tools"].as_array().expect("tools").iter().map(|t| t["name"].as_str().expect("name")).collect();
+    assert_eq!(names, ["read_file"], "the denied definition is not sent upstream");
+    assert_decided_with_the_snapshot(&comments(&text));
 }
