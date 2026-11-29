@@ -16,6 +16,8 @@ mod policy;
 mod protocol;
 mod report;
 mod responses;
+mod screen;
+mod session;
 mod sse;
 mod turn;
 mod types;
@@ -26,9 +28,12 @@ pub use interceptor::{Action, DeciderError, Interceptor, Metric};
 pub use json::Malformed;
 pub use limits::{Limits, OnFailure};
 pub use policy::{
-    CallOutcome, ChoiceRewrite, OnUnavailable, PlanItem, PolicyBasis, PolicySet, PolicySnapshot, RefusalCause, RequestPlan, ResultTarget, TenantMode, TenantPart, call_findings, decide_calls, ingress,
-    invocation, name_collisions, plan_request, result_notice, rewrite_request,
+    CallOutcome, CallScan, ChoiceRewrite, FieldPlan, HistoryPolicy, MAX_PREDICATE_DEPTH, MalformedCondition, OnUnavailable, PlanItem, PolicyBasis, PolicySet, PolicySnapshot, ReadPlan, ReadSet,
+    RefusalCause, RequestPlan, ResultTarget, ScreenRecord, SeenHosts, TenantMode, TenantPart, call_fields, call_findings, call_schema, decide_calls, decide_calls_with, ingress, invocation,
+    map_conditions, name_collisions, plan_request, result_notice, rewrite_request,
 };
-pub use report::{ReportDecision, ReportEntry, RequestAction, RequestEntry, RequestReason, notice_line, reason_label, report_header, request_comments, sanitize_name};
-pub use turn::{PriorCall, ResultShape, ToolChoice, ToolDefinition, ToolResultRef, ToolTurn, TurnFacts, parse_request};
+pub use report::{ReportDecision, ReportEntry, RequestAction, RequestEntry, RequestReason, notice_line, notice_ref, reason_label, report_header, request_comments, sanitize_name};
+pub use screen::{RequestScreen, ScreenError, screen_request, screens, seen_hosts};
+pub use session::{SessionContext, StoreBudget};
+pub use turn::{LatestTurn, MAX_LINK_IDS, PriorCall, ResultShape, ToolChoice, ToolDefinition, ToolResultRef, ToolTurn, TurnFacts, parse_request};
 pub use types::{Basis, BlockCode, Decision, Format, HoldKey, ToolCall, ToolCallKind};

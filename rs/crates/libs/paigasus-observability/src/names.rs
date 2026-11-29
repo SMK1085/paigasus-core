@@ -74,9 +74,35 @@ pub const GATEWAY_TOOL_POLICY_OVERHEAD_SECONDS: &str = "gateway_tool_policy_over
 pub const GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL: &str = "gateway_tool_policy_nats_invalidations_total";
 /// 1 while the tool-policy NATS client is connected, else 0. Set on each connect and disconnect event.
 pub const GATEWAY_TOOL_POLICY_NATS_CONNECTED: &str = "gateway_tool_policy_nats_connected";
-/// Tool-policy findings (SMA-755 § 5.9). `side` = `request` | `response`; `kind` = `name_collision` |
-/// `unparsed_arguments` | `other` (a kind that this service does not know).
+/// Tool-policy findings (SMA-755 § 5.9, SMA-753, SMA-855 § 6.11.3). `side` = `request` | `response`; the
+/// labels `kind`, `detector` and `severity` come from a closed table of 16 valid triples. A finding
+/// outside the table counts as `kind="other", detector="other"` with its severity.
 pub const GATEWAY_TOOL_POLICY_FINDINGS_TOTAL: &str = "gateway_tool_policy_findings_total";
+/// Seconds one detector stage of the tool-call detector pipeline takes (SMA-855 § 6.11.3).
+/// `side` = `request` | `response`; `stage` = `built_in` | `webhook` | `judge`. No label carries a
+/// detector name, a host or any content.
+pub const GATEWAY_TOOL_POLICY_DETECTOR_SECONDS: &str = "gateway_tool_policy_detector_seconds";
+/// Tool calls whose webhook provider failed (SMA-856 D17). `provider` = the configured provider name
+/// (at most 8, set by the operator, never tenant content; `unknown` for `unknown_provider`);
+/// `reason` = one of the 16 fixed failure reasons. No label carries tenant content.
+pub const GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL: &str = "gateway_tool_policy_webhook_failures_total";
+/// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
+/// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
+/// for all twenty pairs.
+pub const GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL: &str = "gateway_tool_history_store_errors_total";
+/// Call, result or `ref=` ids that a request sent past the cap of 128 per list (SMA-753 D4). `list` =
+/// `calls` | `results` | `refs`. Primed at 0 for all three values.
+pub const GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL: &str = "gateway_tool_history_ids_capped_total";
+/// History events that a write removed (SMA-753 D11). `reason` = `retention` (older than the retention) |
+/// `cap` (past 10,000 events for one tool). Primed at 0 for both values.
+pub const GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL: &str = "gateway_tool_history_events_trimmed_total";
+/// History members that the window read skipped because their event body was gone (SMA-753 spec
+/// P10): an expiry race or an eviction. No label. Primed at 0.
+pub const GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL: &str = "gateway_tool_history_events_missing_total";
+/// History slots with no value in a decision (SMA-753 spec P7), once per call and slot. Labels
+/// `part` (`floor`, `tenant`) and `reason` (`disabled`, `store`, `no_session`, `truncated`,
+/// `unknown`, `retention`, `no_key`, `catalog`). All 16 pairs are primed at 0.
+pub const GATEWAY_TOOL_HISTORY_SLOTS_MISSING_TOTAL: &str = "gateway_tool_history_slots_missing_total";
 // Gateway tool decision log (SMA-755 § 5.9). No label carries a tool name, an org or an argument.
 /// Records that the decision log accepted from the recorder (counted before the queue).
 pub const GATEWAY_DECISION_LOG_RECORDED_TOTAL: &str = "gateway_decision_log_recorded_total";
@@ -145,6 +171,32 @@ pub const AGENT_HOST_SCHEDULER_LAG_SECONDS: &str = "agent_host_scheduler_lag_sec
 pub const AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS: &str = "agent_host_scheduler_last_pass_timestamp_seconds";
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
+// Agent host worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
+/// Runs that ended. Label: `class` (`completed`, `stopped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
+pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
+/// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
+pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_seconds";
+/// Inbox events that the screen flagged. No label.
+pub const AGENT_HOST_EVENTS_SCREENED_TOTAL: &str = "agent_host_events_screened_total";
+/// Run commits that the memory store refused with a version conflict. No label.
+pub const AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL: &str = "agent_host_commit_memory_conflicts_total";
+/// Run commits whose COMMIT statement failed, so the outcome is unknown. No label.
+pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_outcome_unknown_total";
+/// Restarts of a worker of the pool. No label.
+pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";
+/// A gauge: 1 while the worker pool pauses after host faults in a row, else 0. No label.
+pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
+/// The age in seconds of the oldest due pending event (`status = 'pending'`, `not_before <= now()`)
+/// of every inbox of an active agent with a model this binary has, on the database clock, or 0 when there is
+/// none. An event in a leased or locked inbox counts too. Read in each poll of `acquire_next`.
+/// No label.
+pub const AGENT_HOST_INBOX_LAG_SECONDS: &str = "agent_host_inbox_lag_seconds";
+/// The number of `pending` events of the inboxes whose agent is archived (SMA-852). No worker takes
+/// these inboxes, so the events stay pending. It is read in the same statement as the lag, in each
+/// poll of `acquire_next`. No label.
+pub const AGENT_HOST_ARCHIVED_PENDING_EVENTS: &str = "agent_host_archived_pending_events";
+/// A histogram of the `attempts` of an event when it goes to `done` or `dead`. No label.
+pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
 // Agent host S3 memory store (SMA-829 spec §6.11). No label holds a path or a key.
 /// Objects under a memory scope that a read skipped or refused. Label: `reason` (`key`, `size`,
 /// `header` or `unparsable`). It counts events at each read, not distinct objects.
@@ -411,6 +463,16 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_SCHEDULER_LAG_SECONDS,
     AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS,
     AGENT_HOST_TIMER_TOOL_CALLS_TOTAL,
+    AGENT_HOST_RUNS_TOTAL,
+    AGENT_HOST_RUN_DURATION_SECONDS,
+    AGENT_HOST_EVENTS_SCREENED_TOTAL,
+    AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL,
+    AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
+    AGENT_HOST_WORKER_RESTARTS_TOTAL,
+    AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+    AGENT_HOST_INBOX_LAG_SECONDS,
+    AGENT_HOST_ARCHIVED_PENDING_EVENTS,
+    AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
@@ -443,6 +505,13 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL,
     GATEWAY_TOOL_POLICY_NATS_CONNECTED,
     GATEWAY_TOOL_POLICY_FINDINGS_TOTAL,
+    GATEWAY_TOOL_POLICY_DETECTOR_SECONDS,
+    GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
+    GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
+    GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
+    GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
+    GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL,
+    GATEWAY_TOOL_HISTORY_SLOTS_MISSING_TOTAL,
     GATEWAY_DECISION_LOG_RECORDED_TOTAL,
     GATEWAY_DECISION_LOG_WRITTEN_TOTAL,
     GATEWAY_DECISION_LOG_DROPPED_TOTAL,
@@ -519,6 +588,24 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_host_worker_families_are_registered() {
+        for name in [
+            AGENT_HOST_RUNS_TOTAL,
+            AGENT_HOST_RUN_DURATION_SECONDS,
+            AGENT_HOST_EVENTS_SCREENED_TOTAL,
+            AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL,
+            AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
+            AGENT_HOST_WORKER_RESTARTS_TOTAL,
+            AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+            AGENT_HOST_INBOX_LAG_SECONDS,
+            AGENT_HOST_ARCHIVED_PENDING_EVENTS,
+            AGENT_HOST_EVENT_ATTEMPTS,
+        ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
     fn the_agent_host_memory_s3_families_are_registered() {
         assert!(ALL.contains(&AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL), "the S3 skipped counter is missing from ALL");
         assert!(ALL.contains(&AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL), "the S3 partial counter is missing from ALL");
@@ -572,6 +659,21 @@ mod tests {
             GATEWAY_TOOL_POLICY_REQUEST_REFUSALS_TOTAL,
             GATEWAY_TOOL_POLICY_OVERHEAD_SECONDS,
             GATEWAY_TOOL_POLICY_FINDINGS_TOTAL,
+            GATEWAY_TOOL_POLICY_DETECTOR_SECONDS,
+            GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
+        ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_gateway_tool_history_families_are_registered() {
+        for name in [
+            GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
+            GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
+            GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
+            GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL,
+            GATEWAY_TOOL_HISTORY_SLOTS_MISSING_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

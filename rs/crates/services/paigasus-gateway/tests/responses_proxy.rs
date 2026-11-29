@@ -66,6 +66,7 @@ fn ti_with(on_failure: OnFailure, decider: Arc<dyn ToolCallDecider>) -> Option<A
         limits: CoreLimits { on_failure, ..CoreLimits::defaults() },
         decider,
         recorder: None,
+        history: None,
     }))
 }
 
@@ -99,6 +100,8 @@ fn app(base_url: &str, o: Opts) -> Router {
         tool_interception: o.ti,
         tool_policy: None,
         responses: o.responses.map(Arc::new),
+        anthropic: None,
+        messages: None,
     })
 }
 

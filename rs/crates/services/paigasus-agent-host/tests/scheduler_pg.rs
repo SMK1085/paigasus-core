@@ -111,6 +111,39 @@ async fn events_like(env: &Env, ib: &Ib, ce_id_prefix: &str) -> i64 {
     .await
 }
 
+/// The agent is archived with SQL, not through `archive`, so that the timer is still `active` when
+/// the scheduler fires. The pass counts the row, the timer is `cancelled` and no event exists.
+#[tokio::test]
+async fn a_due_timer_of_an_archived_agent_is_cancelled_and_writes_no_event() {
+    let Some(env) = env().await else {
+        eprintln!("skipping scheduler_pg: Docker unavailable");
+        return;
+    };
+    let ib = new_inbox(&env).await;
+    let id = due_follow_up(&env, &ib, 5).await;
+    exec(&env, &format!("UPDATE agent SET archived_at = now() WHERE id = (SELECT agent_id FROM inbox WHERE id = '{}')", ib.uuid)).await;
+    assert_eq!(support::timer::timer_state(&env.db, id).await.status, "active", "the archive by SQL leaves the timer active");
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let sched = scheduler(&env.db, settings());
+    assert_eq!(sched.fire_due(1).await.expect("pass"), 1, "the pass counts the row as processed");
+
+    let state = support::timer::timer_state(&env.db, id).await;
+    assert_eq!((state.status.as_str(), state.fire_count), ("cancelled", 0));
+    assert_eq!(support::timer::timer_events(&env.db, ib.uuid).await.len(), 0);
+    let fired = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == names::AGENT_HOST_TIMER_FIRED_TOTAL)
+        .any(|(key, ..)| key.key().labels().any(|l| l.key() == "outcome" && l.value() == "agent_archived"));
+    assert!(fired, "the fire counter has the outcome agent_archived");
+    // A second pass finds nothing due.
+    assert_eq!(sched.fire_due(1).await.expect("pass"), 0);
+}
+
 #[tokio::test]
 async fn restart_fires_a_missed_daily_slot_once() {
     let Some(env) = env().await else {
@@ -121,7 +154,7 @@ async fn restart_fires_a_missed_daily_slot_once() {
     let tz = BundledTzResolver::new();
     let berlin = tz.resolve("Europe/Berlin").expect("zone");
     let now = db_now(&env).await;
-    let local_now = now.to_zoned(berlin.clone());
+    let local_now = now.to_zoned_datetime(berlin.clone());
     let slot_civil = local_now.date().checked_sub(Span::new().days(2)).expect("date").at(9, 0, 0, 0);
     let schedule = CronSchedule::parse("0 9 * * *", "Europe/Berlin", &tz).expect("schedule");
     let stored_at = schedule.instant(Slot { civil: slot_civil, second: false }).expect("instant");
@@ -138,7 +171,7 @@ async fn restart_fires_a_missed_daily_slot_once() {
     // The planner's "now" is the `time` of the event. The next slot comes from that time, not from
     // a sample that the test took before the pass.
     let fired_now: Timestamp = events[0].envelope["time"].as_str().expect("event time").parse().expect("RFC 3339 time");
-    let fired_local = fired_now.to_zoned(berlin.clone());
+    let fired_local = fired_now.to_zoned_datetime(berlin.clone());
     let today_nine = fired_local.with().time(civil::time(9, 0, 0, 0)).build().expect("zoned");
     let want_next = if today_nine.timestamp() > fired_now {
         today_nine
@@ -330,9 +363,9 @@ async fn a_double_fire_is_a_matching_duplicate() {
     };
     let ib = new_inbox(&env).await;
     let now = db_now(&env).await;
-    let slot = (now - SignedDuration::from_hours(3)).to_zoned(TimeZone::UTC).datetime();
+    let slot = (now - SignedDuration::from_hours(3)).to_zoned_datetime(TimeZone::UTC).datetime();
     let slot = slot.with().minute(0).second(0).subsec_nanosecond(0).build().expect("slot");
-    let at = slot.to_zoned(TimeZone::UTC).expect("zoned").timestamp();
+    let at = slot.to_zoned_datetime(TimeZone::UTC).expect("zoned").timestamp();
     let id = due_schedule(&env, &ib, "0 * * * *", "UTC", &civil_text(slot), at).await;
 
     let recorder = DebuggingRecorder::new();
@@ -468,7 +501,7 @@ async fn a_back_off_from_before_a_fire_changes_nothing() {
     let now = db_now(&env).await;
     let back = (now - SignedDuration::from_hours(2)).as_second();
     let at = Timestamp::from_second(back - back.rem_euclid(3600)).expect("ts");
-    let slot = at.to_zoned(TimeZone::UTC).datetime();
+    let slot = at.to_zoned_datetime(TimeZone::UTC).datetime();
     let id = due_schedule(&env, &ib, "0 * * * *", "UTC", &civil_text(slot), at).await;
     let sched = scheduler(&env.db, settings());
     // Worker A reads the row and cannot decode it. Worker B fires the row.
@@ -500,7 +533,7 @@ async fn missed_slots_fire_once() {
     let now = db_now(&env).await;
     let back = (now - SignedDuration::from_hours(6)).as_second();
     let at = Timestamp::from_second(back - back.rem_euclid(900)).expect("ts");
-    let slot = at.to_zoned(TimeZone::UTC).datetime();
+    let slot = at.to_zoned_datetime(TimeZone::UTC).datetime();
     let id = due_schedule(&env, &ib, "*/15 * * * *", "UTC", &civil_text(slot), at).await;
 
     let sched = scheduler(&env.db, settings());
@@ -554,7 +587,7 @@ async fn a_low_walk_bound_is_permanent() {
     let ib = new_inbox(&env).await;
     let now = db_now(&env).await;
     let at = Timestamp::from_second(now.as_second() - 365 * 86_400).expect("ts");
-    let slot = at.to_zoned(TimeZone::UTC).datetime();
+    let slot = at.to_zoned_datetime(TimeZone::UTC).datetime();
     let id = due_schedule(&env, &ib, "*/15 * * * *", "UTC", &civil_text(slot), at).await;
 
     let sched = scheduler(&env.db, SchedulerSettings { walk_bound: 1, ..settings() });
@@ -662,7 +695,7 @@ async fn a_schedule_over_the_budget_still_fires() {
     assert!(created > BUDGET, "the inbox is over the budget: {created} created, budget {BUDGET}");
     let now = db_now(&env).await;
     let at = Timestamp::from_second(now.as_second() - 3600).expect("ts");
-    let slot = at.to_zoned(TimeZone::UTC).datetime();
+    let slot = at.to_zoned_datetime(TimeZone::UTC).datetime();
     let id = due_schedule(&env, &ib, "0 * * * *", "UTC", &civil_text(slot), at).await;
 
     let sched = scheduler(&env.db, settings());
@@ -733,7 +766,7 @@ async fn a_schedule_fire_after_a_back_off_advances_both_times() {
     let now = db_now(&env).await;
     let back = (now - SignedDuration::from_hours(2)).as_second();
     let at = Timestamp::from_second(back - back.rem_euclid(3600)).expect("ts");
-    let slot = at.to_zoned(TimeZone::UTC).datetime();
+    let slot = at.to_zoned_datetime(TimeZone::UTC).datetime();
     let id = due_schedule(&env, &ib, "0 * * * *", "UTC", &civil_text(slot), at).await;
     let sched = scheduler(&env.db, settings());
     let backed = back_off_once(&sched, &env, id).await;

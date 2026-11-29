@@ -9,19 +9,23 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::iam::{CallerCredential, Iam, IamClient};
 use paigasus_gateway::adapters::policy_source::iam::IamPolicySource;
 use paigasus_gateway::application::tool_policy::{CacheSettings, Lookup, PolicyCache, RequestToolPolicy};
 use paigasus_gateway::config::{GatewayConfig, IamClientConfig, IamTlsConfig, ToolPolicySettings};
 use paigasus_gateway::domain::tool_policy::{PolicySource, SourceError};
-use paigasus_gateway::runtime::build_tool_policy;
-use paigasus_gateway_core::{DecisionContext, Format, OnUnavailable, TenantMode, parse_request};
+use paigasus_gateway::runtime::{ToolPolicyRuntime, build_tool_policy, build_tool_policy_with_env};
+use paigasus_gateway_core::{BlockCode, Decision, DecisionContext, Format, OnUnavailable, PolicyBasis, TenantMode, decide_calls, parse_body, parse_request};
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_server::{ToolPolicyService, ToolPolicyServiceServer};
 use tonic::codegen::http;
 use tonic::transport::{Endpoint, Server};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
+
+#[path = "support/webhook_mock.rs"]
+mod webhook_mock;
 
 const ORG: &str = "0190a100-0000-7000-8000-0000000000a1";
 const ORG_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
@@ -243,7 +247,7 @@ async fn the_fetch_sends_the_service_credential_as_bearer() {
     let source = s.source(&path);
 
     let tenant = source.tenant(org()).await.expect("tenant");
-    assert_eq!(tenant.version, "t2:enforce:closed");
+    assert_eq!(tenant.version, "t2:enforce:closed:");
     let floor = source.floor().await.expect("floor");
     assert_eq!(floor.version, "f1");
 
@@ -386,7 +390,7 @@ async fn an_org_in_mode_off_still_gets_the_floor() {
     s.script_tenant(Ok(tenant_response(1, pb::ToolPolicyMode::Off, "@id(\"p\") permit(principal, action, resource);")));
     let (_dir, path) = credential("K");
     let cfg = settings();
-    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg));
+    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg), Arc::new(HmacHistoryDigester::keyless()));
     let policy = RequestToolPolicy::new(cache, cfg, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()));
 
     let body = Bytes::from_static(br#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"rm","parameters":{}}},{"type":"function","function":{"name":"ls","parameters":{}}}]}"#);
@@ -411,7 +415,7 @@ async fn a_mode_change_alone_at_iam_applies_on_the_next_load() {
     s.script_tenant(Ok(tenant_response(3, pb::ToolPolicyMode::LogOnly, FORBID_X)));
     let (_dir, path) = credential("K");
     let cfg = settings();
-    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg));
+    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg), Arc::new(HmacHistoryDigester::keyless()));
     let policy = RequestToolPolicy::new(Arc::clone(&cache), cfg, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()));
 
     let body = Bytes::from_static(br#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"x","parameters":{}}},{"type":"function","function":{"name":"y","parameters":{}}}]}"#);
@@ -456,7 +460,286 @@ async fn an_iam_that_is_down_at_boot_does_not_stop_the_gateway() {
         config = Some(cfg);
         Ok(())
     });
-    let runtime = build_tool_policy(&config.expect("config"), Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing())).expect("the gateway builds with IAM down");
+    let runtime = build_tool_policy(&config.expect("config"), Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()), None).expect("the gateway builds with IAM down");
     let (cache, _) = runtime.policy.expect("the tool policy is on");
     assert!(matches!(cache.floor(OnUnavailable::Closed).await, Lookup::Unavailable));
+}
+
+// --- SMA-753: a set with history conditions loads; its slots are still empty ---------------------
+//
+// The cache maps and validates the conditions at load (PR 2), but no code fills a slot yet. The
+// kernel builds each Cedar request with no schema (`decide.rs`), so a policy that reads
+// `context.<slot>` errors. An errored forbid denies and an errored permit does not allow (SMA-752
+// D26). So only the history policies fail closed, and the other policies of the set still decide.
+
+/// The window limit that these answers report.
+const MAX_WINDOW_MS: u64 = 86_400_000;
+
+/// A valid `formerly` condition on `slot`: a call of `rm` in the session within one minute.
+fn slot_condition(slot: &str, policy_id: &str) -> pb::HistoryCondition {
+    let tool = pb::HistoryPredicate {
+        node: Some(pb::history_predicate::Node::Tool(pb::ToolMatch {
+            name_key: "rm".to_owned(),
+            any_catalog_tool: false,
+        })),
+    };
+    pb::HistoryCondition {
+        slot: slot.to_owned(),
+        policy_id: policy_id.to_owned(),
+        scope: pb::HistoryScope::Session as i32,
+        window_ms: 60_000,
+        shape: Some(pb::history_condition::Shape::Formerly(pb::FormerlyShape { predicate: Some(tool) })),
+    }
+}
+
+/// A tenant answer of IAM with one history condition on the slot `h0`.
+fn tenant_with_slot(mode: pb::ToolPolicyMode, text: &str) -> pb::GetCompiledToolPoliciesResponse {
+    let mut r = tenant_response(5, mode, text);
+    let set = r.set.as_mut().expect("set");
+    set.conditions.push(slot_condition("h0", "t"));
+    set.max_window_ms = MAX_WINDOW_MS;
+    r
+}
+
+/// A floor answer of IAM with one history condition on the slot `fh0`. A tenant slot must not
+/// equal a floor slot, so the floor uses its own name.
+fn floor_with_slot(text: &str) -> pb::GetCompiledFloorPoliciesResponse {
+    let mut r = floor_response(2, text);
+    let set = r.set.as_mut().expect("set");
+    set.conditions.push(slot_condition("fh0", "floor-h"));
+    set.max_window_ms = MAX_WINDOW_MS;
+    r
+}
+
+/// The outcome of [`decide_through_iam`].
+struct Decided {
+    /// The function tool names that go upstream.
+    upstream: Vec<String>,
+    mode: TenantMode,
+    /// The decision on each call, in order.
+    decisions: Vec<Decision>,
+    /// The basis on each call, in order.
+    bases: Vec<PolicyBasis>,
+    /// The `(determining, errored)` policy ids on each call, in order.
+    refs: Vec<(Vec<String>, Vec<String>)>,
+}
+
+/// One request with the function tools `tools` through the real IAM source and the policy cache,
+/// then the kernel decision on one call to each of `calls`.
+async fn decide_through_iam(s: &Server_, tools: &[&str], calls: &[&str]) -> Decided {
+    let (_dir, path) = credential("K");
+    let cfg = settings();
+    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg), Arc::new(HmacHistoryDigester::keyless()));
+    let policy = RequestToolPolicy::new(cache, cfg, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()));
+
+    let defs: Vec<serde_json::Value> = tools.iter().map(|n| serde_json::json!({"type":"function","function":{"name":n,"parameters":{}}})).collect();
+    let body = Bytes::from(serde_json::json!({"model":"m","messages":[{"role":"user","content":"hi"}],"tools":defs}).to_string());
+    let turn = parse_request(Format::OpenAiChat, &body);
+    let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some("req-1".into()));
+    let out = policy.apply(&ctx, "m", Format::OpenAiChat, &turn, body).await.expect("apply");
+    let v: serde_json::Value = serde_json::from_slice(&out.body).expect("json");
+    let upstream = v["tools"].as_array().expect("tools").iter().map(|t| t["function"]["name"].as_str().expect("name").to_owned()).collect();
+
+    let tool_calls: Vec<serde_json::Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, n)| serde_json::json!({"id":format!("c{i}"),"type":"function","function":{"name":n,"arguments":"{}"}}))
+        .collect();
+    let answer = serde_json::json!({"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","tool_calls":tool_calls},"finish_reason":"tool_calls"}]}).to_string();
+    let parsed = parse_body(Format::OpenAiChat, answer.as_bytes(), 1 << 20).expect("answer").calls;
+    let outcomes = decide_calls(&out.snapshot, &turn, &parsed, &[], &std::time::Instant::now);
+    let ids = |r: &[paigasus_kernel::tool_policy::PolicyRef]| r.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    Decided {
+        upstream,
+        mode: out.snapshot.mode,
+        decisions: outcomes.iter().map(|o| o.decision).collect(),
+        bases: outcomes.iter().map(|o| o.basis).collect(),
+        refs: outcomes
+            .iter()
+            .map(|o| o.cedar.as_ref().map_or_else(Default::default, |c| (ids(&c.determining), ids(&c.errored))))
+            .collect(),
+    }
+}
+
+const BLOCK: Decision = Decision::Block { code: BlockCode::Policy };
+const OBSERVE: Decision = Decision::Observe { would: BlockCode::Policy };
+
+#[tokio::test]
+async fn a_tenant_set_with_a_history_condition_loads_and_only_its_slot_policies_fail_closed() {
+    // `ls` has its own permit. `y` is allowed only by a permit that reads the slot. `rm` has a
+    // permit, and a forbid that reads the slot.
+    const TENANT_SLOTS: &str = r#"@id("ls") permit(principal, action == Pgs::Gateway::Action::"ls", resource);
+        @id("y") permit(principal, action == Pgs::Gateway::Action::"y", resource) when { context.h0 };
+        @id("rm-ok") permit(principal, action == Pgs::Gateway::Action::"rm", resource);
+        @id("t") forbid(principal, action == Pgs::Gateway::Action::"rm", resource) when { context.h0 };"#;
+    for (mode, want_mode, slot_effect) in [(pb::ToolPolicyMode::Enforce, TenantMode::Enforce, BLOCK), (pb::ToolPolicyMode::LogOnly, TenantMode::LogOnly, OBSERVE)] {
+        let s = start().await;
+        s.script_floor(Ok(floor_response(1, "")));
+        s.script_tenant(Ok(tenant_with_slot(mode, TENANT_SLOTS)));
+        let d = decide_through_iam(&s, &["ls", "y", "rm"], &["ls", "y", "rm"]).await;
+        assert_eq!(d.mode, want_mode);
+        // The set loads: its own permit allows `ls`, not a fail mode.
+        assert_eq!(d.decisions[0], Decision::Allow, "{want_mode:?}: an unrelated policy still allows its call");
+        assert_eq!(d.decisions[1], slot_effect, "{want_mode:?}: a permit that reads a slot does not allow");
+        assert_eq!(d.decisions[2], slot_effect, "{want_mode:?}: a forbid that reads a slot denies");
+        // How an operator sees these decisions (runbook section 10): the slot forbid has the basis
+        // `errored_forbid` and is named in `errored`; a call that only a slot permit could allow
+        // has the basis `policy` and no determining policy.
+        assert_eq!(d.bases, [PolicyBasis::Policy, PolicyBasis::Policy, PolicyBasis::ErroredForbid], "{want_mode:?}");
+        assert!(d.refs[1].0.is_empty(), "{want_mode:?}: {:?}", d.refs[1]);
+        assert!(d.refs[2].1.contains(&"t".to_owned()), "{want_mode:?}: {:?}", d.refs[2]);
+        // D6: a forbid that reads a slot is never in the optimistic set, so the request side keeps `rm`.
+        assert!(d.upstream.iter().any(|n| n == "rm"), "{want_mode:?}: {:?}", d.upstream);
+    }
+}
+
+#[tokio::test]
+async fn a_floor_with_a_history_condition_loads_and_its_slot_forbid_denies_in_every_mode() {
+    const FLOOR_SLOTS: &str = r#"@id("floor-h") forbid(principal, action == Pgs::Gateway::Action::"rm", resource) when { context.fh0 };
+        @id("floor-del") forbid(principal, action == Pgs::Gateway::Action::"del", resource);"#;
+    const PERMIT: &str = r#"@id("p") permit(principal, action, resource);"#;
+    for mode in [pb::ToolPolicyMode::Enforce, pb::ToolPolicyMode::LogOnly, pb::ToolPolicyMode::Off] {
+        let s = start().await;
+        s.script_floor(Ok(floor_with_slot(FLOOR_SLOTS)));
+        s.script_tenant(Ok(tenant_response(1, mode, PERMIT)));
+        let d = decide_through_iam(&s, &["ls", "rm", "del"], &["ls", "rm", "del"]).await;
+        assert_eq!(d.decisions, [Decision::Allow, BLOCK, BLOCK], "{mode:?}: D33, the floor denies in every mode");
+        // The floor forbid with no slot still removes `del` on the request side. The slot forbid is
+        // not in the optimistic set, so `rm` stays.
+        assert_eq!(d.upstream, ["ls", "rm"], "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_negated_slot_forbid_also_denies() {
+    // `unless` on a temporal block compiles to `when { !context.<slot> }`. The negation of an
+    // empty slot errors too, so the forbid denies. It must never allow.
+    const TENANT_NOT: &str = r#"@id("p") permit(principal, action, resource);
+        @id("t") forbid(principal, action == Pgs::Gateway::Action::"rm", resource) when { !context.h0 };"#;
+    const FLOOR_NOT: &str = r#"@id("floor-h") forbid(principal, action == Pgs::Gateway::Action::"del", resource) when { !context.fh0 };"#;
+    let s = start().await;
+    s.script_floor(Ok(floor_with_slot(FLOOR_NOT)));
+    s.script_tenant(Ok(tenant_with_slot(pb::ToolPolicyMode::Enforce, TENANT_NOT)));
+    let d = decide_through_iam(&s, &["ls", "rm", "del"], &["ls", "rm", "del"]).await;
+    assert_eq!(d.decisions, [Decision::Allow, BLOCK, BLOCK]);
+    assert_eq!(d.bases, [PolicyBasis::Policy, PolicyBasis::ErroredForbid, PolicyBasis::ErroredForbid]);
+}
+
+// --- SMA-856: the webhook opt-in from IAM reaches the provider --------------------------------
+
+/// A tenant answer of IAM in mode enforce with the webhook opt-in `webhooks`.
+fn tenant_with_webhooks(version: u64, webhooks: &[&str]) -> pb::GetCompiledToolPoliciesResponse {
+    let mut r = tenant_response(version, pb::ToolPolicyMode::Enforce, "@id(\"p\") permit(principal, action, resource);");
+    r.settings.as_mut().expect("settings").webhooks = webhooks.iter().map(|w| (*w).to_owned()).collect();
+    r
+}
+
+/// A gateway config with the IAM source and one webhook provider.
+// `figment::Jail::expect_with` fixes its closure's `Err` type to `figment::Error`.
+#[allow(clippy::result_large_err)]
+fn gateway_config(addr: std::net::SocketAddr, credential_file: &std::path::Path, webhook_url: &str, orgs: &str) -> GatewayConfig {
+    let toml = format!(
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n[[tool_policy.detectors.webhook]]\nname = \"acme_dlp\"\nurl = {webhook_url:?}\norgs = [\"{orgs}\"]\nsecret_env = \"ACME_DLP_SECRET\"\nkinds = [\"pii_email\"]\n",
+        credential_file.to_string_lossy()
+    );
+    let mut out = None;
+    figment::Jail::expect_with(|jail| {
+        jail.create_file("gateway.toml", &toml)?;
+        let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+        cfg.validate().expect("the config validates");
+        out = Some(cfg);
+        Ok(())
+    });
+    out.expect("a config")
+}
+
+#[tokio::test]
+async fn an_opt_in_from_iam_reaches_the_provider_and_an_empty_list_stops_it() {
+    const SECRET: &str = "paigasus-webhook-example-secret-0001";
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, "")));
+    s.script_tenant(Ok(tenant_with_webhooks(1, &["acme_dlp"])));
+    let mock = webhook_mock::MockProvider::spawn("acme_dlp", SECRET, |_, _| webhook_mock::Reply::signed(r#"{"findings":[]}"#));
+    let (_dir, path) = credential("K");
+    let cfg = gateway_config(s.addr, &path, &mock.url, ORG);
+    let env: HashMap<String, String> = HashMap::from([("ACME_DLP_SECRET".to_owned(), SECRET.to_owned())]);
+    let rt = build_tool_policy_with_env(&cfg, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()), None, &env).expect("builds");
+    let (cache, policy) = rt.policy.clone().expect("the request side");
+
+    let hold = |request_id: &'static str| hold_once(&rt, &policy, request_id);
+
+    hold("req-1").await;
+    let seen = mock.requests();
+    assert_eq!(seen.len(), 1, "the opt-in from IAM runs the provider once");
+    assert!(seen[0].signature_ok);
+
+    // IAM drops the opt-in. The set version stays 1, so the list is the only change in the cache identity. The token changes, so the next load takes the empty list.
+    s.script_tenant(Ok(tenant_with_webhooks(1, &[])));
+    cache.invalidate_all();
+    hold("req-2").await;
+    assert_eq!(mock.requests().len(), 1, "an empty opt-in list stops the provider");
+}
+
+/// One request with the function tool `ls` and one call to `ls`, through the request side and the decider of `rt`.
+async fn hold_once(rt: &ToolPolicyRuntime, policy: &Arc<RequestToolPolicy>, request_id: &'static str) -> Vec<paigasus_gateway_core::DecidedCall> {
+    let body = Bytes::from(serde_json::json!({"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"ls","parameters":{}}}]}).to_string());
+    let turn = parse_request(Format::OpenAiChat, &body);
+    let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some(request_id.into()));
+    let out = policy.apply(&ctx, "m", Format::OpenAiChat, &turn, body).await.expect("apply");
+    let answer = serde_json::json!({"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c0","type":"function","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}).to_string();
+    let calls = parse_body(Format::OpenAiChat, answer.as_bytes(), 1 << 20).expect("answer").calls;
+    rt.decider.decide(Arc::new(ctx.with_policy(out.snapshot)), Arc::new(turn), calls).await.expect("decide")
+}
+
+/// `(severity, version)` of each finding `detector_error` of `detector` in the decided calls.
+fn failure_of(decided: &[paigasus_gateway_core::DecidedCall], detector: &str) -> Vec<(Option<paigasus_kernel::detect::Severity>, String)> {
+    decided
+        .iter()
+        .filter_map(|d| d.detail.as_ref())
+        .filter_map(|d| d.cedar.as_ref())
+        .flat_map(|c| c.findings.iter())
+        .filter(|f| f.kind == "detector_error" && f.detector == detector)
+        .map(|f| (f.severity, f.version.clone()))
+        .collect()
+}
+
+/// IAM gives an opt-in that this gateway cannot run for the org. The pipeline gives a high
+/// `detector_error` with the reason as its version, and sends no request. The cache warns once and
+/// the warn names the reason (not the URL, the secret or the answer).
+async fn an_unrunnable_opt_in(opt_in: &[&str], provider_orgs: &str, name: &str, reason: &str) {
+    const SECRET: &str = "paigasus-webhook-example-secret-0001";
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, "")));
+    s.script_tenant(Ok(tenant_with_webhooks(1, opt_in)));
+    let mock = webhook_mock::MockProvider::spawn("acme_dlp", SECRET, |_, _| webhook_mock::Reply::signed(r#"{"findings":[]}"#));
+    let (_dir, path) = credential("K");
+    let cfg = gateway_config(s.addr, &path, &mock.url, provider_orgs);
+    let env: HashMap<String, String> = HashMap::from([("ACME_DLP_SECRET".to_owned(), SECRET.to_owned())]);
+    let recorder = Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing());
+    let rt = build_tool_policy_with_env(&cfg, recorder, None, &env).expect("builds");
+    let (_cache, policy) = rt.policy.clone().expect("the request side");
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+
+    let decided = hold_once(&rt, &policy, "req-1").await;
+
+    assert_eq!(mock.requests().len(), 0, "{reason}: no request");
+    assert_eq!(failure_of(&decided, name), [(Some(paigasus_kernel::detect::Severity::High), reason.to_owned())], "{reason}");
+    let text = logs.text();
+    let warns: Vec<&str> = text.lines().filter(|l| l.contains("cannot run for it")).collect();
+    assert_eq!(warns.len(), 1, "{text}");
+    assert!(
+        warns[0].contains(&format!("name=\"{name}\"")) && warns[0].contains(&format!("reason=\"{reason}\"")),
+        "the warn names the reason: {}",
+        warns[0]
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_opt_in_from_iam_gives_unknown_provider() {
+    an_unrunnable_opt_in(&["nobody"], ORG, "nobody", "unknown_provider").await;
+}
+
+#[tokio::test]
+async fn an_opt_in_outside_orgs_gives_not_permitted() {
+    an_unrunnable_opt_in(&["acme_dlp"], "0190a100-0000-7000-8000-0000000000b2", "acme_dlp", "not_permitted").await;
 }

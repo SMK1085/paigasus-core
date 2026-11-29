@@ -8,6 +8,7 @@ pub mod agent;
 pub mod claim;
 pub mod deferral;
 pub mod error;
+pub mod fault;
 pub mod ids;
 pub mod inbox;
 pub mod lease;
@@ -15,8 +16,11 @@ pub mod memory;
 pub mod mid_run;
 pub mod outbox;
 pub mod ports;
+pub mod registry;
 pub mod render;
+pub mod retry;
 pub mod run;
+pub mod screen;
 pub mod timer;
 
 #[cfg(test)]
@@ -40,7 +44,11 @@ mod port_tests {
         assert_port::<dyn MemoryStore>();
         assert_port::<dyn Outbox>();
         assert_port::<dyn AgentResolver>();
+        assert_port::<dyn AgentRegistry>();
+        assert_port::<dyn RunCapabilities>();
         assert_port::<dyn RunCommitter>();
+        assert_port::<dyn EventScreen>();
+        assert_port::<dyn FaultPoint>();
     }
 }
 

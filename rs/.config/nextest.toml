@@ -128,10 +128,17 @@ filter = 'package(=paigasus-gateway) and binary(docker_preflight)'
 retries = 1
 
 [[profile.default.overrides]]
+# SMA-753 PR 2: the cap test and the p99 test. No retry: a retry can hide a race (design § 9).
+filter = 'package(=paigasus-gateway) and (binary(history_cap_redis) or binary(perf))'
+retries = 0
+test-group = 'docker-containers'
+
+[[profile.default.overrides]]
 # SMA-677 D22: the gateway's Redis-backed binaries, named one by one so the crate's pure unit
 # tests keep retries = 0. Same retry budget and container cap as paigasus-iam's suites. SMA-752
-# Task 18 adds the NATS-backed `tool_policy_nats`.
-filter = 'package(=paigasus-gateway) and (binary(docker_preflight) or binary(limits_store_redis) or binary(limits_redis_e2e) or binary(tool_policy_nats) or binary(decision_log_redis) or binary(decision_log_e2e) or binary(decision_export_nats))'
+# Task 18 adds the NATS-backed `tool_policy_nats`. SMA-753 adds the history store binary
+# `history_store_redis`.
+filter = 'package(=paigasus-gateway) and (binary(docker_preflight) or binary(limits_store_redis) or binary(limits_redis_e2e) or binary(tool_policy_nats) or binary(decision_log_redis) or binary(decision_log_e2e) or binary(decision_export_nats) or binary(history_store_redis))'
 retries = { backoff = "exponential", count = 2, delay = "15s", max-delay = "60s", jitter = true }
 test-group = 'docker-containers'
 
@@ -188,9 +195,10 @@ retries = 0
 [[profile.default.overrides]]
 # SMA-786: the agent host's Postgres-backed binaries, named one by one so the crate's pure unit
 # tests keep retries = 0. Same retry budget and container cap as the gateway's suites. SMA-789
-# adds the memory store binaries `memory_pg` and `memory_resume_pg`. SMA-829 adds the S3 memory
-# store binary `memory_s3` (rustfs and versitygw containers).
-filter = 'package(=paigasus-agent-host) and (binary(docker_preflight) or binary(boot_pg) or binary(migration_isolation_pg) or binary(schema_pg) or binary(inbox_repository_pg) or binary(lease_pg) or binary(claim_pg) or binary(complete_pg) or binary(keeper_pg) or binary(lease_property_pg) or binary(lease_stress_pg) or binary(lease_crash_pg) or binary(ingress_pg) or binary(ingress_latency_pg) or binary(nats_source) or binary(memory_pg) or binary(memory_resume_pg) or binary(memory_s3) or binary(timer_store_pg) or binary(scheduler_pg) or binary(timer_wake_pg))'
+# adds the memory store binaries `memory_pg` and `memory_resume_pg`. SMA-790 moves the tests of
+# `complete_pg` into `run_commit_pg`. SMA-829 adds the S3 memory store binary `memory_s3` (rustfs
+# and versitygw containers).
+filter = 'package(=paigasus-agent-host) and (binary(docker_preflight) or binary(boot_pg) or binary(migration_isolation_pg) or binary(schema_pg) or binary(inbox_repository_pg) or binary(lease_pg) or binary(claim_pg) or binary(run_commit_pg) or binary(keeper_pg) or binary(lease_property_pg) or binary(lease_stress_pg) or binary(lease_crash_pg) or binary(ingress_pg) or binary(ingress_latency_pg) or binary(nats_source) or binary(memory_pg) or binary(memory_resume_pg) or binary(memory_s3) or binary(timer_store_pg) or binary(scheduler_pg) or binary(timer_wake_pg) or binary(run_session_pg) or binary(agents_pg) or binary(worker_pg) or binary(worker_pool_pg) or binary(worker_crash_pg) or binary(worker_sigkill_pg))'
 retries = { backoff = "exponential", count = 2, delay = "15s", max-delay = "60s", jitter = true }
 test-group = 'docker-containers'
 

@@ -2,7 +2,7 @@
 
 The agent host service. This crate holds the configuration, the database migrations, the event
 inbox and the HTTP surface of the service. The surface serves `/healthz`, `/readyz` and `/metrics`.
-It also serves the event ingress when `[iam]` is set. Any other path returns the 404 error envelope.
+It also serves the event ingress and the agent API when `[iam]` is set. Any other path returns the 404 error envelope.
 
 The agent host needs its own database. A separate schema in a shared database is not supported.
 
@@ -15,12 +15,22 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
 | `http_addr` | `AGENT_HOST_HTTP_ADDR` | `0.0.0.0:8086` | Address of the HTTP listener. |
+| `grpc_addr` | `AGENT_HOST_GRPC_ADDR` | none | Address of the gRPC listener of the agent API. It needs `[iam]`. Its port must differ from the ports of `http_addr` and `metrics.addr`. |
 | `database_url` | `AGENT_HOST_DATABASE_URL` | none (required) | Postgres connection string. |
 | `log_level` | `AGENT_HOST_LOG_LEVEL` | `info` | Log filter. |
 | `metrics.enabled` | `AGENT_HOST_METRICS__ENABLED` | `true` | Serve `/metrics`. |
 | `metrics.addr` | `AGENT_HOST_METRICS__ADDR` | none | Separate metrics listener. Its port must differ from the port of `http_addr`. |
 | `migration.lock_wait_secs` | `AGENT_HOST_MIGRATION__LOCK_WAIT_SECS` | `120` | Seconds to wait for the migration lock. Range 1 to 3600. |
-| `worker.enabled` | `AGENT_HOST_WORKER__ENABLED` | `true` | The service reads and validates this value. It has no effect until SMA-790. |
+| `worker.enabled` | `AGENT_HOST_WORKER__ENABLED` | `true` | Start the worker pool. `memory.backend = "s3"` needs `false`. |
+| `worker.host_fault_pause_after` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_AFTER` | `3` | Number of host faults in a row after which the worker pool pauses its claims. Range 1 to 100. |
+| `worker.host_fault_pause_secs` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_SECS` | `30` | Length of the first pause. Each next pause is double, up to 600 seconds. Range 1 to 600. |
+| `gateway.base_url` | `AGENT_HOST_GATEWAY__BASE_URL` | none (required in `[gateway]`) | URL of the AI Gateway. The scheme is `https`, or `http` for a loopback host. No user name, password, query or fragment. A path prefix is allowed. |
+| `gateway.api_key_file` | `AGENT_HOST_GATEWAY__API_KEY_FILE` | none (required in `[gateway]`) | Path of the file that holds the gateway API key. No config key holds the key. The path has no space at the start or end. |
+| `gateway.ca_file` | `AGENT_HOST_GATEWAY__CA_FILE` | none | PEM file of trust anchors. The file REPLACES the platform roots. It must hold every root that the gateway chain needs. |
+| `gateway.connect_timeout_ms` | `AGENT_HOST_GATEWAY__CONNECT_TIMEOUT_MS` | `5000` | Time limit to make the connection. Range 100 to 60000. It counts in the run budget rule of `gateway.read_timeout_ms`. |
+| `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
+| `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model` and `max_output_tokens`. |
+| `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -66,6 +76,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 Set `memory.backend = "s3"` and the `memory.s3` section to keep the agent memory in an S3 bucket.
 The store works with AWS S3 and with S3-compatible stores.
 
+- The worker supports only the Postgres store. `worker.enabled` is `true` by default, so an S3 configuration must set `worker.enabled = false`. Without it, the boot stops. An agent can now arrive at run time, so the check no longer looks at the agent list.
+
 - A backend switch does not move data. The old backend keeps its files. The destination shows the data that it already holds. Only a fresh destination starts empty. A switch back shows the old data again.
 - The bucket must not keep object versions. The boot probe refuses a bucket that keeps versions.
 - When the probe refuses a versioned bucket, its first `PUT` already made an object version. The cleanup delete adds only a delete marker. Each boot uses a new probe key. So after such a refusal, remove the probe versions and delete markers under `<prefix>/_probe/` with an S3 tool.
@@ -108,6 +120,94 @@ A `Put` has no race: the store checks its condition, so a stale `Put` never over
 
 The `[iam]`, `[nats]` and `[timers]` sections are optional. A nested value that has no default, for example
 `iam.tls`, is easiest to set in the TOML file. `agent-host.toml.example` shows every key.
+
+## Model gateway
+
+The agent host calls Claude only through the gateway route `POST /v1/messages`. It never calls
+`api.anthropic.com`. An agent uses a gateway model when its `model` names a `[[models]]` entry.
+The `[gateway]` section and the `[[models]]` list go together. The service refuses one without the other.
+
+Each `[[models]]` table has these keys:
+
+- `name`: the model name that an agent uses. It is unique and not empty. The name `scripted` is reserved.
+- `provider`: the only value is `anthropic`.
+- `model`: the model id that the gateway gets. It is not empty.
+- `max_output_tokens`: required. Range 1 to 128000.
+
+The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
+The agent host sends no `cache_control` and no native tool types. A model call has 3 attempts: the first call and 2 retries.
+A retry obeys `retry_after_ms` when the gateway sends it.
+When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fault. The event then waits at least `retry_after`.
+
+**Gateway prerequisites.** The gateway needs these settings.
+
+- `[messages] enabled = true`.
+- An `[upstream.anthropic]` section.
+- Streaming on.
+- A service-account API key with the `gateway_user` role on the target scope.
+
+**The organization rule.** Every active agent on a gateway model has the same organization. The key must have the scope of that organization or a project in it.
+The agents live in the `agent` table (SMA-852). The boot reads the active agents after the migration.
+When two active agents on a gateway model have different organizations, the boot stops with the error `GatewayAgentsOrgMismatch`.
+The boot also stops when it cannot read the agents.
+The agent API also checks this rule on each create and each update (SMA-851).
+When the new model of the agent is a gateway model, and an active agent of another organization is on a gateway model, the API refuses the write.
+The HTTP API answers 409 with the code `gateway-org-taken`. The gRPC API answers `FAILED_PRECONDITION`. In both cases the API writes nothing.
+The answer does not name the other organization.
+An agent on a model that is not in `[[models]]` is not checked. When `[[models]]` is empty, the API does not check the rule.
+A transaction-scoped advisory lock serializes these writes, so two concurrent writes in two organizations cannot both pass.
+The boot check stays. It finds rows that were written outside the API.
+Every agent host that shares one agent database must use the same `[[models]]` list and the same `[gateway]`.
+The write check and the boot check count only the agents on the models in the host's own list, so a host with a different list can miss an agent of another organization.
+
+**The link.** The HTTP client of the gateway follows these rules.
+
+- `ca_file` REPLACES the platform roots, as `nats.ca_file` does. The file must hold every root of the gateway chain.
+- The client uses no proxy. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` do not apply to the gateway link.
+- The client follows no redirect. A redirect is an error of the link, so it is a host fault.
+
+**The key file.** The file holds one key on one line. The host reads it once at boot.
+The host removes a trailing newline. A byte order mark, or a space, a tab or another white-space character inside the key, stops the boot.
+The error text names the path and never the key. To rotate the key, issue the new key and write it into the configured `gateway.api_key_file` of every host. Then restart every host.
+Revoke the old key only after every host runs with the new key.
+
+**Rollback.** The gateway model writes `provider_data` (signed thinking blocks) into the session rows.
+A rollback of the agent host to a build with Helikon core below 0.8 needs a database restore.
+
+### Host faults
+
+A host fault is a fault of the host or of the gateway link. It is not a fault of the event.
+A host fault gives the attempt back and never moves an event to `dead`, with one exception. See Known limit. The run row gets `status = 'failed'` and `error_class = 'host_fault'`.
+The event gets a delay of at least `retry_after`, up to 86400 seconds. No memory commit happens.
+The worker writes one `error` log line for each host fault. The line never holds the key.
+
+**Known limit.** A gateway stall on a later model turn can last until the outer run timeout. The read timeout does not shrink to the time left in the run.
+The run then ends as `RunError::Timeout`. This error stays deterministic and costs an attempt. A long gateway outage can so move an event to `dead`.
+This is an explicit exception to the host-fault rule: after repeated outages of this kind, an event can reach `dead`.
+The author chose to keep this behavior for this release. The follow-up sweep covers it.
+The read timeout bounds one read, not one attempt: a stream that keeps sending data resets the read timer.
+So the boot budget check is a lower bound, not a guarantee. A total deadline for each attempt is part of the same follow-up.
+
+| Error of the model call | Class |
+|---|---|
+| Status 401 or 403 (the gateway rejected the agent host credential) | host fault |
+| Status 404 (the route is off, or the model id is unknown) | host fault |
+| Rate limit or budget refusal, after the in-run retries | host fault, delay at least `retry_after` |
+| `Unavailable` or `Transport`, after the in-run retries (connect failure, read timeout, redirect) | host fault |
+| Status 400 or 413 | deterministic |
+| `Refused` (a model refusal) | deterministic |
+| `ContextLengthExceeded` | deterministic, and the thread closes |
+| Other error | transient |
+
+**The pool pause.** The worker pool counts host faults in a row. After `worker.host_fault_pause_after` faults (default 3), every worker waits before its next claim.
+The first pause is `worker.host_fault_pause_secs` (default 30). Each further host fault doubles the pause, up to 600 seconds.
+A completed or stopped run resets the count and ends the pause. The pause check runs before every claim, also between claims inside one lease.
+A host fault of a run that started before the current pause began does not double the pause.
+
+**Metrics.** The counter `agent_host_runs_total{class="host_fault"}` counts the host faults. The gauge `agent_host_worker_host_fault_paused` is 1 during a pause and 0 at other times.
+
+**The boot probe.** At boot, the host sends `GET <base_url>/v1/models` with the key. Any status that is not 2xx, or a connect failure, writes one `warn` line.
+The boot does not stop, because the gateway can be down for a short time during a deploy. A 404 means that `[messages] enabled = true` is missing on the gateway.
 
 ## Event ingress
 
@@ -173,6 +273,133 @@ An API key must have the scope Root or the organization of the inbox. Then two c
 The service compares principals by UUID, not by string. The owner path does not run the IAM policy
 `forbid-archived-writes`. An owner in an archived organization can still write to the own inbox.
 
+## Agent API
+
+An agent is a row of the table `agent`. It holds the name, the model, the instructions and the list
+of tool names. The API makes, changes and archives agents, and binds an agent to a principal through
+an inbox. The `[[agents]]` section of the configuration is removed. A configuration that has it, or
+an `AGENT_HOST_AGENTS*` variable, fails the boot with the message "`[[agents]]` is removed; use the
+agent API (SMA-852)". The API needs `[iam]`.
+
+The API is on `http_addr` (REST) and, when `grpc_addr` is set, on `grpc_addr` (gRPC `AgentService`).
+The service does not terminate TLS. The ingress or the mesh in front of it does.
+
+| Route | RPC | Action |
+|---|---|---|
+| `POST /v1/agents` | `CreateAgent` | Make an agent. Answer 201. |
+| `GET /v1/agents?org=<org PRN>` | `ListAgents` | List the agents of an organization. Optional `include_archived`, `page_size` (1 to 100), `page_token`. |
+| `GET /v1/agents/{agent}` | `GetAgent` | Read one agent. |
+| `PATCH /v1/agents/{agent}` | `UpdateAgent` | Replace `name`, `model`, `instructions` and `tools`. The body needs the current `version`. |
+| `DELETE /v1/agents/{agent}` | `ArchiveAgent` | Archive the agent. It keeps the row and frees the name. |
+| `POST /v1/agents/{agent}/inboxes` | `CreateInbox` | Bind the agent to a principal. Answer 201. |
+| `GET /v1/agents/{agent}/inboxes` | `ListInboxes` | List the inboxes of an agent. |
+| `GET /v1/inboxes/{inbox}` | `GetInbox` | Read one inbox. |
+
+`{agent}` and `{inbox}` are UUIDs. An answer gives the PRN of an agent in `agent` and the PRN of
+an inbox in `inbox`. A path takes only the last segment of the PRN, which is the UUID. A page token
+is opaque. Use it only with the same organization and filter that made it. The default page size is
+50. The maximum page size is 100.
+
+The field names differ between the transports. REST uses `org` and `principal`. gRPC uses
+`org_prn` and `principal_prn`. The metadata of `invalid-agent-field` names the field of the
+transport that was called. A negative `version` is `invalid-agent-field` over gRPC and
+`invalid-request-schema` over REST.
+
+```sh
+# Make an agent. The answer holds the PRN of the agent in "agent".
+# The path takes only the UUID, the last segment of the PRN.
+AGENT=$(curl -sS -X POST http://localhost:8086/v1/agents \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"org":"<org PRN>","name":"support","model":"<model id>",
+       "instructions":"Answer the customer.","tools":[]}' | jq -r '.agent | split("/") | last')
+
+# Bind the agent to a principal. The answer holds the PRN of the inbox in "inbox".
+# Use the same extraction for GET /v1/inboxes/{inbox}.
+curl -sS -X POST "http://localhost:8086/v1/agents/$AGENT/inboxes" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"principal":"<principal PRN>"}' | jq -r '.inbox | split("/") | last'
+```
+
+The `model` must be a model that this host serves. A tool name must be a tool that this host has.
+In a build with no model, every create fails with `unknown-model` until SMA-851 adds a model.
+
+### Authorization
+
+The service authenticates the caller as the event ingress does. Then it asks IAM about the
+organization of the agent. Two IAM actions apply:
+
+- `ManageAgents` allows create, update, archive and bind.
+- `ReadAgents` allows get and list.
+
+The role template `agent_admin` holds both actions at an organization. The role `org_admin` holds
+`ReadAgents` only. An `org_admin` grants `agent_admin` through the IAM call `GrantRole`, with the
+`principal_prn`, the `role_key` `agent_admin` and the `scope_prn` of the organization. IAM audits
+the grant. An API key must have the scope Root or the organization of the agent. An unknown id, an
+id of another organization, a key of another organization and a missing right all give the same
+403 answer.
+
+A bind does not check the principal. A holder of `ManageAgents` can bind an agent to any principal.
+SMA-793 must add a check before a run acts for the principal.
+
+### Rollout
+
+IAM must deploy before the agent host. The new IAM has the starter policy revision 9 and knows the
+actions `ManageAgents` and `ReadAgents`. An agent host that asks an older IAM about them gets
+`InvalidAction`, and the API answers 503.
+
+The starter policy id `agent_admin` can collide with a policy of the same id that an operator made.
+IAM then refuses the upgrade with `StarterPolicyIdCollision`. Rename that policy before the IAM
+upgrade.
+
+### NATS channels
+
+A `[[nats.channels]]` entry needs its inbox at boot. The API is mounted after that check. So make
+the inbox through the API first, then add the channel and restart the service once. HTTP ingress
+works at once, with no restart.
+
+### Errors
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `unknown-model` | The host does not serve the model. The metadata key `model` names it. |
+| 400 | `unknown-tool` | The host does not have the tool. The metadata key `tool` names it. |
+| 400 | `invalid-agent-field` | A field is empty, too long or not valid. The metadata key `field` names the field. |
+| 400 | `invalid-pagination` | The page size is out of range. |
+| 400 | `invalid-cursor` | The page token is not valid for this list. |
+| 400 | `invalid-query-parameter` | A query parameter is not valid or occurs twice. REST only. |
+| 400 | `invalid-request-body` | The body is not JSON. REST only. |
+| 400 | `invalid-request-schema` | The JSON does not have the shape of the route. REST only. |
+| 400 | `invalid-uuid` | A path segment is not a UUID. REST only. |
+| 413 | `request-too-large` | The body is larger than the limit. REST only. |
+| 409 | `agent-name-taken` | An active agent of the organization has this name. |
+| 409 | `agent-version-mismatch` | The `version` is not the current version. The metadata key `version` holds the current one. |
+| 409 | `agent-archived` | The agent is archived. |
+| 409 | `inbox-exists` | The agent has an inbox for this principal. The metadata key `inbox` holds its PRN. |
+| 409 | `gateway-org-taken` | The model is a gateway model, and an active agent of another organization is on a gateway model. The gateway serves one organization. There is no metadata. |
+
+The shared codes `invalid-token` (401), `forbidden` (403), `iam-unavailable` (503),
+`store-unavailable` (503) and `internal` (500) also apply. The error envelope has the optional key
+`metadata` when the error has metadata.
+
+### Rollback
+
+Migration `m0006_create_agent` makes the table `agent` and the foreign key `inbox_agent_fk`. An
+older binary (the build before SMA-852) does not start on a database that has m0006. It stops with
+exit code 1 and this message:
+
+```text
+Error: migration failed under the advisory lock: Custom Error: Migration file of version 'm0006_create_agent' is missing, this migration has been applied but its file is missing
+```
+
+The refusal was measured with a binary built from the base of the branch against a Postgres 16
+database that the new binary migrated. The old binary does not run `down`. To roll back, restore a
+backup that was made before the upgrade. Or run `ALTER TABLE inbox DROP CONSTRAINT inbox_agent_fk`
+and `DROP TABLE agent`, and delete the row `m0006_create_agent` from `agent_host_migrations`. These
+manual steps are not measured. The old binary has no code that inserts a row into the table
+`inbox`. Rows reach it only by SQL. With `inbox_agent_fk` in place, such an insert for an agent
+with no `agent` row fails with `violates foreign key constraint "inbox_agent_fk"`. The old binary
+does not read `agent`, so it serves no agent that was made through the API.
+
 ## Storage
 
 The migration `m0003_create_inbox_event_tables` adds five tables: `thread`, `inbox_lease`, `run`,
@@ -186,8 +413,7 @@ kept, or null. From the first claim, it is the thread of the run that claimed th
 and `actorprn` from the envelope before the insert.
 
 An inbox has one lease row. The service takes the lease, claims a batch of events, and renews the
-lease with a heartbeat. SMA-787 starts no worker. `worker.enabled` is read and validated only.
-SMA-790 adds the worker.
+lease with a heartbeat. The worker (SMA-790) runs after it takes the lease.
 
 ## NATS source
 
