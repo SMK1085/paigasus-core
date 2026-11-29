@@ -599,9 +599,9 @@ than before. Redis runs one hold read at a time. So the holds of concurrent requ
 other. The time grows with the number of events and with the number of concurrent requests.
 
 The design limit is a p99 of less than 15 ms for `gateway_tool_policy_overhead_seconds` (spec P15).
-With a history of 1,000 events, the latest measured p99 is 6.420 ms. The host was a development
-Mac, with Redis in Docker Desktop. The final five runs are recorded in the pull request of
-SMA-867 (Task 11).
+This build meets it. With a history of 1,000 events and 8 holds in flight, the measured p99 was
+5.55 to 5.95 ms in 5 of 5 runs (SMA-867). The p50 was about 4.0 ms. The host was a development Mac,
+with Redis in Docker Desktop. Before SMA-867, the p99 was 17.5 to 19.0 ms.
 
 The read has limits. A request reads at most 64 entries, and at most 20,000 events in total. An
 entry is one tool set of one scope. The every-tool set counts as one entry. When a read passes a
