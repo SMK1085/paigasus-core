@@ -45,7 +45,7 @@ const DATA_PREFIX: &[u8] = b"data:";
 
 /// Reads a copy of a forwarded Anthropic SSE stream (§ 7.2). It dispatches on the top-level
 /// `type` of each complete `data:` record, never on a substring.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct AnthropicUsageScanner {
     line: Vec<u8>,
     line_len: usize,
@@ -64,6 +64,41 @@ pub struct AnthropicUsageScanner {
     delta_seen: bool,
     /// Complete data records after `message_start`.
     records: u64,
+}
+
+/// SMA-760: shows the lengths, the flags and the counts, never `line`, `data` or `line_head`.
+impl std::fmt::Debug for AnthropicUsageScanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            line: _,
+            line_len,
+            after_cr,
+            data,
+            has_data,
+            record_bytes,
+            oversized,
+            line_head,
+            saw_data,
+            counts,
+            started,
+            delta_seen,
+            records,
+        } = self;
+        f.debug_struct("AnthropicUsageScanner")
+            .field("line_len", line_len)
+            .field("after_cr", after_cr)
+            .field("data_len", &data.len())
+            .field("has_data", has_data)
+            .field("record_bytes", record_bytes)
+            .field("oversized", oversized)
+            .field("line_head_len", &line_head.len())
+            .field("saw_data", saw_data)
+            .field("counts", counts)
+            .field("started", started)
+            .field("delta_seen", delta_seen)
+            .field("records", records)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AnthropicUsageScanner {
@@ -460,5 +495,16 @@ mod tests {
         assert_eq!(request_tokens_estimate(&json!({"messages":[]}), 10_000_000), 32_768);
         assert_eq!(request_tokens_estimate(&json!({"messages":["x"]}), 400), 100);
         assert_eq!(request_tokens_estimate(&json!({"messages":[{"role":"user","content":7}]}), 400), 100);
+    }
+
+    /// SMA-760: the Debug output shows counts, never the buffered stream bytes.
+    #[test]
+    fn debug_hides_stream_bytes() {
+        let mut scanner = AnthropicUsageScanner::new();
+        scanner.feed(b"data: {\"x\":\"CANARY-ARGS-7f3a\"");
+        for out in [format!("{scanner:?}"), format!("{scanner:#?}")] {
+            assert!(!out.contains("CANARY"), "Debug leaked stream bytes: {out}");
+            assert!(out.contains("data_len:"), "Debug lacks data_len: {out}");
+        }
     }
 }

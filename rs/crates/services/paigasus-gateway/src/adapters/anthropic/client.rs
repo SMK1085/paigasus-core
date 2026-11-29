@@ -38,10 +38,22 @@ impl AnthropicRoute {
 }
 
 /// What the gateway forwards of one caller request: the raw query and the `anthropic-*` headers.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Forward {
     query: Option<String>,
     headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+/// SMA-760: shows the query length and the header names, never the query or a header value.
+impl std::fmt::Debug for Forward {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { query, headers } = self;
+        let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Forward")
+            .field("query_len", &query.as_ref().map(String::len))
+            .field("headers", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Forward {
@@ -174,4 +186,29 @@ fn idle_limited(inner: UpstreamByteStream, idle: Duration) -> UpstreamByteStream
         }
     })
     .boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use secrecy::SecretString;
+
+    /// SMA-760: the Debug output shows the query length and the header names, never the values.
+    #[test]
+    fn debug_hides_forward_values() {
+        let cfg = AnthropicConfig {
+            base_url: "http://localhost".to_string(),
+            api_key: SecretString::from("test-operator-key".to_string()),
+            extra_ca_bundle_path: None,
+            default_version: "2023-06-01".to_string(),
+            non_stream_timeout_secs: 60,
+        };
+        let client = AnthropicClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1)).expect("client builds");
+        let mut headers = HeaderMap::new();
+        headers.insert("anthropic-beta", HeaderValue::from_static("CANARY-ARGS-7f3a"));
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        let fwd = client.forward(&headers, Some("k=CANARY-ARGS-7f3a"));
+        assert_eq!(format!("{fwd:?}"), "Forward { query_len: Some(18), headers: [\"anthropic-beta\", \"anthropic-version\"], .. }");
+        assert!(!format!("{fwd:#?}").contains("CANARY"));
+    }
 }
