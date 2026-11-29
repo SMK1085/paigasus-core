@@ -705,7 +705,11 @@ You accept these three costs when you deploy:
 
 1. The history conditions see no event from before the deploy, for up to 24 hours (the longest
    window). A rule such as "deny X after Y" can allow a call that it must deny in that time.
-2. During the rollout, old and new replicas do not see the events of each other.
+2. During the rollout, old and new replicas do not see the events of each other. A call link
+   stays on `v1:`, so a result is never counted as forged. But when an old replica records a call
+   and its result reaches a new replica, the new replica writes no result event: it finds no
+   `v2:e:` key for the call (rule F5). A `formerly(x::response)` or result count can then see one
+   result too few. The same is true in the other direction.
 3. A rollback within 25 hours reads the old `v1:` events. Its history goes back in time to the
    deploy, and the events of the new build are absent. After 25 hours, a rollback starts empty.
 
