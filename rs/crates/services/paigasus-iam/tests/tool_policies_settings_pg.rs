@@ -304,8 +304,10 @@ async fn the_down_migration_drops_the_column() {
     let repo = PgToolPolicies::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
     write_with(&repo, &uow, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), list(&["a"])).await;
-    // The count depends on the number of later migrations: raise it when one is added.
-    Migrator::down(&db, Some(1)).await.expect("m0016 down must succeed");
+    // Revert m0016 and everything above it. Computed, so a new migration does not shift it.
+    Migrator::down(&db, Some(support::steps_down_to("m0015_tool_policy_held_versions")))
+        .await
+        .expect("m0016 down must succeed");
     let columns = db
         .query_all_raw(Statement::from_string(
             DbBackend::Postgres,
