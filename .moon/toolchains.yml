@@ -9,7 +9,7 @@ node:
   # next LTS line.
   version: '26.13.1'
 pnpm:
-  version: '12.22.0'
+  version: '12.23.0'
 
 rust:
   version: '1.100.0'
@@ -34,4 +34,4 @@ unstable_python:
   version: '3.12.16'
   packageManager: 'uv'
 unstable_uv:
-  version: '0.13.9'
+  version: '0.13.10'
