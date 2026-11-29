@@ -11,9 +11,10 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use paigasus_gateway_core::{
-    Action, DecidedCall, Decision, Format, Interceptor, Limits, OnUnavailable, PolicySet, PolicySnapshot, TenantMode, TenantPart, ToolCall, ToolTurn, decide_calls, ingress, parse_body, parse_request,
-    plan_request,
+    Action, Basis, DecidedCall, Decision, FieldPlan, Format, Interceptor, Limits, OnUnavailable, PolicySet, PolicySnapshot, TenantMode, TenantPart, ToolCall, ToolTurn, decide_calls, ingress,
+    parse_body, parse_request, plan_request,
 };
+use paigasus_kernel::tool_policy::history::{Catalog, CmpOp, Condition, Extracted, ExtractedFields, FieldPath, FieldTest, Literal, Part, Predicate, Scalar, Scope, Shape, ToolMatch};
 use paigasus_kernel::tool_policy::{Facts, RequestInfo, SessionInfo, ToolPolicies};
 use paigasus_kernel::{Prn, to_cedar_uid};
 use serde_json::{Value, json};
@@ -43,6 +44,31 @@ fn snapshot(format: Format) -> PolicySnapshot {
         facts: facts(format),
     };
     PolicySnapshot::new(set, TenantMode::Enforce, OnUnavailable::Closed)
+}
+
+fn path() -> FieldPath {
+    FieldPath::new(vec!["path".to_owned()]).expect("path")
+}
+
+/// A field plan that stores `path` of `read_file`: the one content-bearing field of a report.
+fn field_plan() -> Arc<FieldPlan> {
+    let predicate = Predicate::AllOf(
+        Box::new(Predicate::Tool(ToolMatch::NameKey("read_file".to_owned()))),
+        Box::new(Predicate::Field(FieldTest::new(path(), CmpOp::Gt, Literal::Long(1)))),
+    );
+    Arc::new(FieldPlan::of(
+        &[Condition::new("s", Part::Tenant, Scope::Session, 1000, Shape::Formerly { predicate })],
+        &Catalog::unknown(),
+    ))
+}
+
+/// Assert that the stored fields hold the canary at `path`, so the sweep below is not vacuous.
+fn assert_fields_hold_canary(what: &str, format: Format, fields: Option<&ExtractedFields>) {
+    let fields = fields.unwrap_or_else(|| panic!("{what} ({format:?}): no fields, so the field plan did not apply"));
+    match fields.get(&path()) {
+        Some(Extracted::Scalar(Scalar::Str(v))) => assert_eq!(v, CANARY, "{what} ({format:?})"),
+        other => panic!("{what} ({format:?}): the stored path holds no canary string, only {other:?}"),
+    }
 }
 
 /// The canary stream: one tool call, its arguments split over two deltas just before the canary.
@@ -187,7 +213,7 @@ fn request(format: Format) -> Value {
 /// Drive an interceptor over `bytes` in two cuts, allow every call, and collect every action.
 fn drive(format: Format, bytes: &[u8]) -> Vec<Action> {
     let now = Instant::now();
-    let mut i = Interceptor::new(format, Limits::defaults(), Bytes::from_static(TERMINAL), now);
+    let mut i = Interceptor::new(format, Limits::defaults(), Bytes::from_static(TERMINAL), now).with_field_plan(Some(field_plan()));
     let mut all = Vec::new();
     let mut pending = Vec::new();
     let mid = bytes.len() / 2;
@@ -229,8 +255,14 @@ fn no_debug_output_holds_a_canary() {
             "{format:?}: the emitted bytes hold no canary, so the test is vacuous"
         );
         assert!(actions.iter().any(|a| matches!(a, Action::Decide { .. })), "{format:?}: no Decide action");
+        let mut reported = 0;
         for a in &actions {
             assert_clean("an Action", format, a);
+            if let Action::Reported(r) = a {
+                reported += 1;
+                assert_fields_hold_canary("a Reported action", format, r.fields.as_ref());
+                assert_clean("a ReportedCall", format, r);
+            }
             if let Action::Decide { calls, .. } = a {
                 assert!(calls.iter().any(|c| c.arguments.contains(CANARY)), "{format:?}: a decided call holds no canary");
                 for c in calls {
@@ -238,6 +270,8 @@ fn no_debug_output_holds_a_canary() {
                 }
             }
         }
+
+        assert!(reported > 0, "{format:?}: no Reported action");
 
         // The body.
         let body = response_body(format).to_string();
@@ -247,6 +281,15 @@ fn no_debug_output_holds_a_canary() {
         assert_clean("BodyCalls.calls", format, &parsed.calls);
         for c in &parsed.calls {
             assert_clean("a ToolCall", format, c);
+        }
+
+        let plan = field_plan();
+        let allowed: Vec<DecidedCall> = parsed.calls.iter().map(|_| DecidedCall::from(Decision::Allow)).collect();
+        let reports = parsed.reported(&allowed, Basis::Decider, Some(&plan));
+        assert!(!reports.is_empty(), "{format:?}: no reported call");
+        for r in &reports {
+            assert_fields_hold_canary("a body ReportedCall", format, r.fields.as_ref());
+            assert_clean("a body ReportedCall", format, r);
         }
 
         // The request.
