@@ -36,12 +36,15 @@
 //!
 //! The window read (spec P4) runs at the end of a reserve, after its writes, so the reply holds the
 //! pending events of the reserve. It reads at most `MAX_READ_SETS` sets and `MAX_READ_EVENTS`
-//! events: when any set passes a limit, every set comes back truncated, with no event. A
-//! member whose `e:` body is gone is skipped and counted (spec P10). The reply carries the body and
-//! the verdict of each event, not the member or the score: the adapter takes the id and the time
-//! from the body. The script checks the body id against the member, and the read fails closed on a
-//! body that names another id. The body time is trusted as the score, as the `v` and `f` fields of
-//! the `e:` hash are trusted: every write puts one `now_ms` into both.
+//! events. A count pass runs first. When any set passes a limit, every set comes back truncated,
+//! with no member and no mark.
+//! An `h:` member is the body text itself (spec § 6.1). The read never reads an `e:` key.
+//! The window read returns each `ZRANGEBYSCORE` reply as it is, one array per set. It returns no verdict.
+//! Rust (`window_reply`) decodes each member with `decode_body`.
+//! It fails the read closed when a member does not decode.
+//! It also fails the read closed on a time before the window.
+//! It also fails the read closed on two events with the same id in one set.
+//! The body time is trusted as the score, as the `v` and `f` fields of the `e:` hash are trusted: every write puts one `now_ms` into both.
 //!
 //! The body `b` (spec P3, `body.rs`) keeps `v: 1` and has these members: `id`, `ts`, `k`, `t`, and
 //! then the stored fields of the call: `f` (path to value) and `kid` (the hex key id), or `b: 1`
