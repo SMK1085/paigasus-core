@@ -564,8 +564,15 @@ slot is missing.
   kind or one access type inside these prefixes (for example `%R~paigasus:gateway:history:v2:e:*`).
   A script can get a denial after its first write. Two examples are an ACL rule that denies a
   command that the script uses (for example `-zpopmin`), and a denial on a key that the window read
-  builds itself. The script then stops there. Redis does not roll back the earlier writes. The script can then leave an `e:` key with no member in its sets. The next write
-  of that event completes it, but until then a history condition does not see the event.
+  builds itself. The script then stops there. Redis does not roll back the earlier writes.
+  The effect depends on the event:
+  - A new event can get an `e:` key with no member in its sets and no `w` field. The next write
+    of that event completes it. Until then, a history condition does not see the event.
+  - A rewrite of an event that has `w` can stop between its `ZREM` of the old member and its
+    `ZADD` of the new member. A later append then counts the member as missing and does not
+    restore it. The history condition does not see the event in that set until the TTL of the
+    set ends.
+  - Both cases need an ACL configuration that this runbook does not support.
 
 ### A history key of the wrong type
 
@@ -872,8 +879,8 @@ These limits apply after PR 2.
   So a new field cap starts from zero. Do not rely on it for the first 24 hours.
 - The tool index never removes a tool. A history that reaches 256 tools makes every-tool rules
   fail closed (the slot is missing) while that history is active. An `any_catalog_tool` rule over
-  more than 64 tools reads the `Every` set, so the same 256-tool limit applies to it. Every condition
-  of a scope that fell back to its `Every` set reads that set too (see "Sizing"). Below the limits,
+  more than 64 tools reads the `Every` set, so the same 256-tool limit applies to it. Every
+  condition of a scope that fell back to its `Every` set reads that set too (see "Sizing"). Below the limits,
   such a read is exact. A read of the `Every` set reaches the 20,000-event limit and the marks of
   all tools sooner, so these slots are `Truncated` more often. A `Truncated` slot fails closed.
 - The hold read costs time in proportion to the events in the window (see "Sizing"). A truncated
@@ -888,10 +895,15 @@ These limits apply after PR 2.
   lost leaves its events `pending`. Pending events still count.
 - A history script can still stop after its first write for a cause that the type check does not
   prevent. Two examples are an ACL rule that denies a command that the script uses (for example
-  `-zpopmin`), and a denial on a key that the window read builds itself. The script can then leave an `e:` key with no
-  member. The next reserve or append of that event
-  completes it. Until then, a history condition does not see the event. Give the ACL user full
-  access to both prefixes to remove the first cause (see "Redis requirements").
+  `-zpopmin`), and a denial on a key that the window read builds itself. The effect depends on
+  the event:
+  - A new event can get an `e:` key with no member and no `w` field. The next reserve or append
+    of that event completes it. Until then, a history condition does not see the event.
+  - A rewrite of an event that has `w` can stop between its `ZREM` and its `ZADD`. A later
+    append counts the member as missing and does not restore it. The event stays lost from that
+    set until its TTL ends.
+  - Both cases need an ACL configuration that this runbook does not support. Give the ACL user
+    full access to both prefixes to remove the first cause (see "Redis requirements").
 
 ## 11. Webhook providers (SMA-856)
 

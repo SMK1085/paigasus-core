@@ -19,8 +19,8 @@ use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::{SystemClock, UnavailableKind};
 use paigasus_gateway::domain::tool_history::{
-    AppendCall, AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, ResultEvent, Scope, SessionStore,
-    SettleItem, SettleReply, SettleRequest, StoredEvent, WriteRequest,
+    AppendCall, AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, MAX_INDEXED_TOOLS, ReadRequest, ReserveRequest, ResultEvent, Scope,
+    SessionStore, SettleItem, SettleReply, SettleRequest, StoredEvent, WriteRequest,
 };
 use paigasus_gateway_core::{Basis, DecidedCall, Decision, DecisionContext, Format, ToolTurn, TurnFacts, parse_body};
 use paigasus_kernel::tool_policy::history::{Fields, SetTool};
@@ -520,6 +520,38 @@ async fn a_complete_event_keeps_the_a2_rule_after_a_trim() {
         let got = members_of(&h.node, key).await;
         assert_eq!(got.len(), 1, "{key}");
         assert_eq!((member_id(&got[0].0), got[0].1.clone()), (id, NOW.to_string()), "{key}");
+    }
+}
+
+/// A mark that is a string and not a number is a corrupt mark. The script replaces it with a valid
+/// one and goes on. It must not stop after the trim and the `ZADD`, before `w`: that would leave a
+/// partial event. Here the `t:` index of the principal is full, so the append of a new tool raises
+/// the every-tool mark, and that mark holds text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mark_that_is_not_a_number_is_replaced_and_the_event_is_complete() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a non-numeric mark is replaced").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(5);
+    let sets = completion_sets(&hs);
+    let id = Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2006);
+    let tkey = tools_key(hs.org, Scope::Principal, &hs.principal);
+    let xkey = tools_mark_key(hs.org, Scope::Principal, &hs.principal);
+    let digests: Vec<String> = (0..MAX_INDEXED_TOOLS).map(|n| format!("filler-{n}")).collect();
+    let mut args: Vec<&str> = vec!["SADD", &tkey];
+    args.extend(digests.iter().map(String::as_str));
+    assert_eq!(redis_cli(&h.node, &args).await, MAX_INDEXED_TOOLS.to_string());
+    assert_eq!(redis_cli(&h.node, &["SET", &xkey, "not a number"]).await, "OK");
+    store.append(&send_append(&hs, id, EventVerdict::Allow, NOW)).await.expect("the append replaces the bad mark");
+    let mark = redis_cli(&h.node, &["GET", &xkey]).await;
+    assert_eq!(mark.parse::<u64>().ok(), Some(NOW), "the mark is a number now: {mark}");
+    let ekey = event_key(hs.org, id);
+    assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "the event is complete");
+    let body = redis_cli(&h.node, &["HGET", &ekey, "b"]).await;
+    for key in &sets {
+        assert_eq!(members_of(&h.node, key).await, vec![(body.clone(), NOW.to_string())], "{key}");
     }
 }
 

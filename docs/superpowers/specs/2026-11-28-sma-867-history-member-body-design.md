@@ -142,6 +142,10 @@ The rest of this spec describes A′ (confirmed by Sven, 2026-11-29).
 - **An `e:` key with no `w` (an earlier script stopped after `e:` and before the members).** A
   reserve or an append completes it: it adds the member to each set of the tool that does not hold
   it, counts no missing copy, and then writes `w` last. An `e:` key with `w` follows the rules above.
+  Limit: this repairs only an event with no `w`. A rewrite of an event that has `w` can stop between
+  its `ZREM` and its `ZADD`. A later append then counts the member as missing and does not restore
+  it, so the event is lost from that set until its TTL ends. Both cases need an ACL configuration
+  that the runbook does not support.
 - **The key type guard (added after review).** Before its first write, each write script runs
   `TYPE` once on each distinct key that it can write. A `d:` link is not checked: `SET ... EX`
   replaces a key of any type. A key of the wrong type stops the script with

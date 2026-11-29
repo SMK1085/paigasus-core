@@ -83,7 +83,11 @@
 //! to each set of the tool in the request that does not hold it, and counts no missing copy. A
 //! reserve adds the stored body at the time of that body, and keeps the body and the link rules of
 //! a late reserve. An append writes its new body and score, as a rewrite does. An `e:` key with `w`
-//! keeps the rules above. The memory store has no partial write, so it has no such field.
+//! keeps the rules above. The memory store has no partial write, so it has no such field. The
+//! repair covers only an event with no `w`. A rewrite of an event that has `w` can stop between its
+//! `ZREM` and its `ZADD`. A later append then counts the member as missing and does not restore it,
+//! so the event is lost from that set until its TTL ends. Both cases need an ACL configuration that
+//! the runbook does not support.
 //!
 //! The key type guard (`key_type_lua`). Before its first write, each write script runs `TYPE` once
 //! on each distinct key that it can write. A key that exists with the wrong type stops the script
@@ -231,10 +235,12 @@ local function xkey(t, i)
   return KEYS[1 + 2 * H + T * H + (t - 1) * H + i]
 end
 
--- A truncation mark keeps the larger value, and gets the TTL of its set.
+-- A truncation mark keeps the larger value, and gets the TTL of its set. A stored value that is
+-- not a number counts as no mark: the new value replaces it, and the script goes on. An error
+-- here would stop the script after the trim and before `w`.
 local function raise_mark(key, value)
-  local old = redis.call('GET', key)
-  if not old or tonumber(old) < value then
+  local old = tonumber(redis.call('GET', key) or '')
+  if not old or old < value then
     redis.call('SET', key, string.format('%.0f', value))
   end
   redis.call('EXPIRE', key, ttl)
@@ -510,8 +516,8 @@ if tools_touched then
 end
 
 -- The completion fields and the result guards go LAST, after the bodies, the links and the
--- history writes. A script that stops before this point leaves no `w`, and the next write of the
--- event completes its members.
+-- history writes. A script that stops before this point leaves no `w` on a new event, and the next
+-- write of that event completes its members. A rewrite of an event that has `w` is not repaired.
 for _, ekey in ipairs(completed) do
   redis.call('HSET', ekey, 'w', '1')
 end
