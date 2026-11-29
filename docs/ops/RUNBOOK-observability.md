@@ -2013,7 +2013,7 @@ already restarted by itself.
 The export CLI prints this warning with every summary. Dogwood 1.2 checks each replayed call
 against the signature of its action. The trace has no tool arguments, so every `request` line has
 `input: {}`. A tool whose schema declares a required `context.input` attribute then replays as `DENY`
-with the error "nonconforming request", whatever the policy says. A `Custom` tool has a required
+with the error "nonconforming decision event", whatever the policy says. A `Custom` tool has a required
 `context.input_text`. It also replays as `DENY` with "nonconforming request". The temporal slot
 attributes of the served schema (`p_<id>_<n>__temporal_<j>`) give the same error. No `dogwood replay`
 flag changes this, and replay still exits 0.
@@ -2040,13 +2040,13 @@ deploy the copy.
 
 **Residuals.** Replay of a relaxed copy is not a full proof of the gateway decision.
 
-- A line whose action the schema does not declare replays as `DENY`. The summary counts these lines.
+- A line whose action the schema does not declare replays as `DENY`. The export summary counts these lines only when you give `--policy-schema`.
 - A `forbid` policy that reads `context.input` or `context.input_text` never applies on replay. Replay
   can `ALLOW` a call that the gateway blocked.
 - A revision 1 schema has no `max_severity`. Every call then replays as `DENY`.
 - Replay omits the floor policy set.
 
-**Manual step (fallback).** If the commands do not work, make the copy by hand. Make every
+**Manual step (fallback).** Use it in two cases. The command refuses the schema, for example a context or an `input` that is not an inline record. Or the gateway binary is not available on the host. Make the copy by hand. Make every
 `context.input` attribute optional (`name?: Type`). Make `context.input_text` optional. Remove every
 top-level context attribute with a name that ends in `__temporal_<digits>`. Remove `providers`. The
 fixtures `rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace.strict.cedarschema` and

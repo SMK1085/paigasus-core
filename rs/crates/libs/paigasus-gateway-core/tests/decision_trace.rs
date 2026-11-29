@@ -388,15 +388,24 @@ fn the_id_generator_keeps_most_ids_and_the_hostile_ones_are_skipped() {
     assert!(kept.iter().any(|id| id.starts_with('\u{301}')));
 }
 
+/// The text of one action: from `action "<name>"` to the next `};`.
+fn action_block<'a>(schema: &'a str, name: &str) -> &'a str {
+    let start = schema.find(&format!("action \"{name}\"")).unwrap_or_else(|| panic!("no action {name}"));
+    let rest = &schema[start..];
+    &rest[..rest.find("};").map_or(rest.len(), |i| i + 2)]
+}
+
 #[test]
 fn the_strict_fixture_has_the_three_strict_cases() {
     let strict = strict_schema();
     assert!(strict.contains("q: __cedar::String"), "{strict}");
     assert!(strict.contains("n: __cedar::Long"), "{strict}");
-    assert!(strict.contains("input_text: __cedar::String"), "{strict}");
+    let strict_read = action_block(&strict, "read_file");
+    assert!(strict_read.contains("input_text: __cedar::String"), "{strict_read}");
     assert!(strict.contains("p_search_hrate_0__temporal_0: __cedar::Bool"), "{strict}");
     let relaxed = relax(&strict).unwrap();
     assert!(relaxed.contains("q?: __cedar::String"), "{relaxed}");
-    assert!(relaxed.contains("input_text?: __cedar::String"), "{relaxed}");
+    let relaxed_read = action_block(&relaxed, "read_file");
+    assert!(relaxed_read.contains("input_text?: __cedar::String"), "{relaxed_read}");
     assert!(!relaxed.contains("p_search_hrate_0__temporal_0"), "{relaxed}");
 }

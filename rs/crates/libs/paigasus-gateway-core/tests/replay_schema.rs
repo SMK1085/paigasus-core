@@ -222,6 +222,15 @@ fn the_input_forms_give_the_same_output() {
 }
 
 #[test]
+fn set_cedar_schema_wins_over_a_top_level_cedar_schema() {
+    let j = json_of(SCHEMA).to_string();
+    let other = json!({"Pgs::Gateway": {"entityTypes": {}, "actions": {}}}).to_string();
+    let body = format!("{{\"cedar_schema\": {other}, \"set\": {{\"cedar_schema\": {j}}}}}");
+    assert_eq!(relax(&body).unwrap(), relax(SCHEMA).unwrap());
+    assert_ne!(relax(&other).unwrap(), relax(SCHEMA).unwrap());
+}
+
+#[test]
 fn a_body_with_a_null_schema_is_a_parse_error() {
     match relax(r#"{"set": {"cedar_schema": null}}"#) {
         Err(RelaxError::Parse(m)) => assert!(m.contains("cedar_schema is null"), "{m}"),

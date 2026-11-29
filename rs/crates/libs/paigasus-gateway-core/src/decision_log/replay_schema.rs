@@ -49,9 +49,9 @@ fn parse(schema: &str) -> Result<SchemaFragment, RelaxError> {
     let text = schema.strip_prefix('\u{feff}').unwrap_or(schema);
     if text.trim_start().starts_with('{') {
         let body: Value = serde_json::from_str(text).map_err(|e| RelaxError::Parse(e.to_string()))?;
-        let chosen = if let Some(v) = body.get("cedar_schema") {
+        let chosen = if let Some(v) = body.get("set").and_then(|s| s.get("cedar_schema")) {
             v
-        } else if let Some(v) = body.get("set").and_then(|s| s.get("cedar_schema")) {
+        } else if let Some(v) = body.get("cedar_schema") {
             v
         } else {
             &body

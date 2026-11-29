@@ -252,7 +252,7 @@ pub async fn run(args: Vec<String>) -> Exit {
         match write_guarded(path, &others, &summary) {
             Ok(()) => {}
             Err(WriteError::Alias) => {
-                eprintln!("error: --out and --report must be different files");
+                eprintln!("error: {}", report_alias_text(relaxed_file.is_some()));
                 return Exit::BadArgs;
             }
             Err(WriteError::Io(e)) => {
@@ -262,6 +262,16 @@ pub async fn run(args: Vec<String>) -> Exit {
         }
     }
     Exit::Done
+}
+
+/// The error text for a `--report` file that aliases another output. The text names the relaxed schema file
+/// only when one is written.
+fn report_alias_text(has_relaxed_file: bool) -> &'static str {
+    if has_relaxed_file {
+        "--report must be a different file from --out and the relaxed schema file"
+    } else {
+        "--out and --report must be different files"
+    }
 }
 
 enum WriteError {
@@ -334,6 +344,12 @@ mod tests {
         std::fs::hard_link(&relaxed, &report).unwrap();
         assert!(matches!(write_guarded(&report, &[&out, &relaxed], "summary"), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&relaxed).unwrap(), "relaxed");
+    }
+
+    #[test]
+    fn the_report_alias_text_names_the_relaxed_file_only_when_there_is_one() {
+        assert_eq!(report_alias_text(false), "--out and --report must be different files");
+        assert_eq!(report_alias_text(true), "--report must be a different file from --out and the relaxed schema file");
     }
 
     #[test]
