@@ -68,12 +68,24 @@ pub struct RequestSettings {
     pub token_field: TokenField,
 }
 
+/// Why a judge could not be built. A boot-time fault. No variant holds the key value.
+#[derive(Debug, thiserror::Error)]
+pub enum JudgeBuildError {
+    /// The CA bundle is unusable or the client does not build.
+    #[error(transparent)]
+    Client(#[from] ExtraCaError),
+    /// The key is not a valid HTTP header value (for example, it holds a control character).
+    #[error("tool_policy.detectors.judge: the API key is not a valid HTTP header value (the value is not shown)")]
+    InvalidKey,
+}
+
 /// The OpenAI-compatible judge model.
 pub struct OpenAiJudge {
     url: reqwest::Url,
     host: String,
     model: String,
-    key: SecretString,
+    /// `Bearer <key>`, built and checked once, marked sensitive.
+    auth: HeaderValue,
     settings: RequestSettings,
     in_flight: Semaphore,
     client: reqwest::Client,
@@ -84,7 +96,8 @@ impl OpenAiJudge {
     /// posts to `<base_url>/chat/completions`.
     ///
     /// # Errors
-    /// [`ExtraCaError`] when the CA bundle is unusable or the client does not build.
+    /// [`JudgeBuildError::InvalidKey`] when the key is not a valid header value, and
+    /// [`JudgeBuildError::Client`] when the CA bundle is unusable or the client does not build.
     pub fn new(
         base_url: reqwest::Url,
         model: String,
@@ -93,15 +106,16 @@ impl OpenAiJudge {
         max_in_flight: usize,
         use_env_proxy: bool,
         extra_ca_bundle_path: Option<&str>,
-    ) -> Result<Self, ExtraCaError> {
+    ) -> Result<Self, JudgeBuildError> {
         Self::build(base_url, model, key, settings, max_in_flight, use_env_proxy, extra_ca_bundle_path, DEFAULT_CONNECT_TIMEOUT)
     }
 
     /// Build the judge of the config. The connect timeout is `timeout_ms`.
     ///
     /// # Errors
-    /// [`ExtraCaError`] when the CA bundle is unusable or the client does not build.
-    pub fn from_config(cfg: &JudgeConfig, key: SecretString) -> Result<Self, ExtraCaError> {
+    /// [`JudgeBuildError::InvalidKey`] when the key is not a valid header value, and
+    /// [`JudgeBuildError::Client`] when the CA bundle is unusable or the client does not build.
+    pub fn from_config(cfg: &JudgeConfig, key: SecretString) -> Result<Self, JudgeBuildError> {
         let settings = RequestSettings {
             max_output_tokens: cfg.max_output_tokens,
             temperature: cfg.temperature,
@@ -131,7 +145,11 @@ impl OpenAiJudge {
         use_env_proxy: bool,
         extra_ca_bundle_path: Option<&str>,
         connect_timeout: Duration,
-    ) -> Result<Self, ExtraCaError> {
+    ) -> Result<Self, JudgeBuildError> {
+        // The key is checked before anything else, so a bad key never reaches a request.
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", key.expose_secret())).map_err(|_| JudgeBuildError::InvalidKey)?;
+        auth.set_sensitive(true);
+        drop(key);
         // D15: no redirects (the shared builder), a pool bounded by `max_in_flight`, and no env
         // proxy unless the config asks for one: a proxy sees the message text.
         let client = build_extra_ca_client(CA_LABEL, extra_ca_bundle_path, connect_timeout, |b| {
@@ -145,7 +163,7 @@ impl OpenAiJudge {
             host: url.host_str().unwrap_or_default().to_owned(),
             url,
             model,
-            key,
+            auth,
             settings,
             in_flight: Semaphore::new(max_in_flight),
             client,
@@ -180,15 +198,12 @@ impl OpenAiJudge {
 
     /// Send the request, read the body with its cap, then parse the answer.
     async fn exchange(&self, body: Vec<u8>) -> Result<Verdict, JudgeFailure> {
-        // A key that is not a valid header value cannot be sent. Never print it.
-        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.key.expose_secret())).map_err(|_| JudgeFailure::Transport)?;
-        auth.set_sensitive(true);
         let mut response = self
             .client
             .post(self.url.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT_ENCODING, "identity")
-            .header(AUTHORIZATION, auth)
+            .header(AUTHORIZATION, self.auth.clone())
             .body(body)
             .send()
             .await
@@ -255,17 +270,16 @@ fn check_answer(answer: &Value) -> Option<(bool, f64, Category)> {
     Some((block, score, category))
 }
 
-/// The token use of the envelope. `None` when there is no `usage` object with a token count
-/// (D10, F26). The total is never below `prompt + completion`.
+/// The token use of the envelope (D10, F26). `None` when there is no `usage` object, or when
+/// `prompt_tokens` or `completion_tokens` is missing or is not a non-negative integer: the
+/// detector then charges the D10 estimate, not a partial count. `total_tokens` is optional, and
+/// the total is never below `prompt + completion`.
 fn usage_of(usage: Option<&Value>) -> Option<TokenUsage> {
     let u = usage?.as_object()?;
     let get = |k: &str| u.get(k).and_then(Value::as_u64);
-    let (p, c, t) = (get("prompt_tokens"), get("completion_tokens"), get("total_tokens"));
-    if p.is_none() && c.is_none() && t.is_none() {
-        return None;
-    }
-    let prompt = p.unwrap_or(0);
-    let completion = c.unwrap_or(0);
+    let prompt = get("prompt_tokens")?;
+    let completion = get("completion_tokens")?;
+    let t = get("total_tokens");
     Some(TokenUsage {
         prompt,
         completion,
@@ -475,9 +489,27 @@ mod tests {
         assert_eq!(parse_answer(no_usage.as_bytes()).unwrap().usage, None);
         let null_usage = json!({"choices": [{"message": {"content": ALLOW}}], "usage": null}).to_string();
         assert_eq!(parse_answer(null_usage.as_bytes()).unwrap().usage, None);
-        // A partial usage object: the total is never below prompt + completion.
-        let partial = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).to_string();
-        assert_eq!(parse_answer(partial.as_bytes()).unwrap().usage, Some(TokenUsage { prompt: 7, completion: 3, total: 10 }));
+        // No total: the total is prompt + completion. A total below that is raised to it.
+        let no_total = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).to_string();
+        assert_eq!(parse_answer(no_total.as_bytes()).unwrap().usage, Some(TokenUsage { prompt: 7, completion: 3, total: 10 }));
+        // A missing or non-integer prompt or completion count gives `None` (the D10 estimate),
+        // never a partial count. The verdict itself is still good.
+        for usage in [
+            json!({"completion_tokens": 3, "total_tokens": 10}),
+            json!({"prompt_tokens": 7, "total_tokens": 10}),
+            json!({"total_tokens": 10}),
+            json!({}),
+            json!({"prompt_tokens": "7", "completion_tokens": 3}),
+            json!({"prompt_tokens": 7, "completion_tokens": 3.5}),
+            json!({"prompt_tokens": -7, "completion_tokens": 3}),
+            json!({"prompt_tokens": 7, "completion_tokens": null}),
+            json!([7, 3]),
+        ] {
+            let body = json!({"choices": [{"message": {"content": ALLOW}}], "usage": usage}).to_string();
+            let v = parse_answer(body.as_bytes()).unwrap();
+            assert_eq!(v.usage, None, "{usage}");
+            assert!(!v.block);
+        }
         let low = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 1}}).to_string();
         assert_eq!(parse_answer(low.as_bytes()).unwrap().usage, Some(TokenUsage { prompt: 7, completion: 3, total: 10 }));
     }
@@ -756,6 +788,32 @@ mod tests {
         assert!(!shown.contains("CANARYKEY"), "{shown}");
         assert!(!shown.contains("/v1"), "no URL path: {shown}");
         assert!(shown.contains("127.0.0.1") && shown.contains(MODEL), "{shown}");
+    }
+
+    #[test]
+    fn an_invalid_key_fails_at_build_time() {
+        for bad in ["sk-judge\nCANARYKEY", "sk-judge\rx", "sk\u{0}x", "sk-\u{7f}x"] {
+            let err = OpenAiJudge::new(
+                reqwest::Url::parse("http://127.0.0.1:9/v1").unwrap(),
+                MODEL.to_owned(),
+                SecretString::from(bad),
+                settings(),
+                4,
+                false,
+                None,
+            )
+            .unwrap_err();
+            assert!(matches!(err, JudgeBuildError::InvalidKey), "{err:?}");
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains("CANARYKEY") && !shown.contains("sk-"), "{shown}");
+        }
+        // The same rule holds through the config.
+        let cfg: JudgeConfig = serde_json::from_value(json!({"base_url": "http://127.0.0.1:9/v1", "model": MODEL, "api_key_env": "JUDGE_API_KEY"})).unwrap();
+        assert!(matches!(OpenAiJudge::from_config(&cfg, SecretString::from("a\nb")), Err(JudgeBuildError::InvalidKey)));
+        // A good key builds, and its header value is marked sensitive.
+        let judge = judge_with("http://127.0.0.1:9/v1", settings(), 4);
+        assert!(judge.auth.is_sensitive());
+        assert!(!format!("{:?}", judge.auth).contains("CANARYKEY"));
     }
 
     #[tokio::test]

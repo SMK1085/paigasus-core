@@ -5,4 +5,4 @@
 pub mod openai;
 pub mod prompt;
 
-pub use openai::{OpenAiJudge, RequestSettings, TokenField};
+pub use openai::{JudgeBuildError, OpenAiJudge, RequestSettings, TokenField};
