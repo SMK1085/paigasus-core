@@ -130,6 +130,7 @@ fn settings_to_pb(s: &ToolPolicySettings) -> pb::ToolPolicySettings {
         updated_at: s.updated_at.map(convert::ts),
         updated_by: s.updated_by.clone().unwrap_or_default(),
         webhooks: s.webhooks.clone(),
+        judge: false,
     }
 }
 
