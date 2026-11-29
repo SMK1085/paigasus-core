@@ -50,9 +50,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   refused the body. A non-2xx body over the cap is not charged (SMA-759).
 - Rollback: raise the key of the route. For chat, raise `max_response_bytes`. It has no effect on
   streams. For responses and messages, raise `max_held_bytes`. It also raises the stream hold limit
-  (SMA-759). For chat with interception on, a body over `[tool_interception].max_held_bytes` is
-  still refused through the interception check. So raising `max_response_bytes` alone does not
-  change that.
+  (SMA-759). For chat with interception on and `on_failure = "block"`, a body over
+  `[tool_interception].max_held_bytes` is still refused through the interception check. So raising
+  `max_response_bytes` alone does not change that. With `on_failure = "allow"`, the gateway
+  forwards that body without a rewrite, so raising `max_response_bytes` restores the forward.
 - The OpenAI upstream client no longer follows redirects. An upstream 3xx answer now gives a 502
   `UpstreamUnavailable` (SMA-750).
 - `gateway_tool_policy_overhead_seconds` no longer includes the wait time of the late stages (the
