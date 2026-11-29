@@ -60,6 +60,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   opts in to the judge. An old gateway reads no `judge` field, so it ignores the opt-in and gives
   no `not_configured` finding. A rollback of
   migration m0017 drops every judge opt-in, and no finding shows it (SMA-857).
+- The key `max_response_bytes` (default 33554432, env `GATEWAY_MAX_RESPONSE_BYTES`, minimum 1). It
+  caps the non-stream upstream read of chat, with tool interception on or off. Responses and messages use their own `max_held_bytes`.
+- The error code `upstream-response-too-large`: a 502 of type `api_error`. It is not retryable, and
+  the answer has `x-should-retry: false` (SMA-759).
 
 ### Changed
 
@@ -70,6 +74,24 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - **Breaking for a webhook configuration:** `judge_block` is now a reserved finding kind. A
   webhook provider that returns `judge_block` now gets a `check` failure for that call, and a
   webhook that declares `judge_block` in `kinds` fails at boot (SMA-857 D13).
+- The gateway now caps the non-stream upstream body. A body over the cap gives a 502
+  `upstream-response-too-large`. Three deployments change with no config change (SMA-759):
+  1. Chat with interception off: an answer over 32 MiB changes from 200 to 502.
+  2. Responses and messages with interception off: an answer over `max_held_bytes` changes from
+     200 to 502.
+  3. Interception on with `on_failure = "allow"`: a 2xx over the cap changes from a forwarded 200
+     to a 502.
+  With interception on and `on_failure = "block"`, a 2xx over the cap is a 502
+  `tool-interception-malformed-response`.
+- The gateway charges a 2xx body over the cap an estimate of the completion tokens. It computes the
+  estimate from the bytes read, about bytes / 4. It charges the cap when the `Content-Length` check
+  refused the body. A non-2xx body over the cap is not charged (SMA-759).
+- Rollback: raise the key of the route. For chat, raise `max_response_bytes`. It has no effect on
+  streams. For responses and messages, raise `max_held_bytes`. It also raises the stream hold limit
+  (SMA-759). For chat with interception on and `on_failure = "block"`, a body over
+  `[tool_interception].max_held_bytes` is still refused through the interception check. So raising
+  `max_response_bytes` alone does not change that. With `on_failure = "allow"`, the gateway
+  forwards that body without a rewrite, so raising `max_response_bytes` restores the forward.
 - The OpenAI upstream client no longer follows redirects. An upstream 3xx answer now gives a 502
   `UpstreamUnavailable` (SMA-750).
 - `gateway_tool_policy_overhead_seconds` no longer includes the wait time of the late stages (the

@@ -6,6 +6,6 @@ mod fields;
 mod tools;
 mod types;
 
-pub use evaluate::evaluate;
+pub use evaluate::{evaluate, evaluate_with};
 pub use fields::*;
 pub use types::*;

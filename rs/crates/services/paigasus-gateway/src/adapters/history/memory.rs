@@ -33,7 +33,7 @@ use uuid::Uuid;
 use super::body::decode_body;
 use crate::domain::tool_history::{
     AppendReply, AppendRequest, CallLink, EventKind, EventVerdict, Histories, HistoryStoreError, KEY_TTL_SECS, LookupReply, LookupRequest, MAX_EVENTS_PER_TOOL, MAX_INDEXED_TOOLS, MAX_READ_EVENTS,
-    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WriteRequest, link_digest,
+    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleReply, SettleRequest, StoredEvent, WindowEvent, WriteRequest, link_digest,
 };
 
 const TTL_MS: u64 = KEY_TTL_SECS * 1000;
@@ -66,8 +66,8 @@ struct HistoryKey {
     scope_id: String,
 }
 
-/// Events ascending by (ts, id).
-type EventList = Vec<(u64, Uuid)>;
+/// Events ascending by (ts, id). A list entry carries the body, as a Redis member does.
+type EventList = Vec<WindowEvent>;
 
 struct Body {
     kind: EventKind,
@@ -106,6 +106,15 @@ struct NewEvent {
     verdict: EventVerdict,
     fields: Fields,
     key: Option<KeyId>,
+}
+
+/// How `add_events` treats an event whose body is live.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteMode {
+    /// The reserve: a live body stays, and the event writes nothing.
+    Reserve,
+    /// The append and the result write: a live body and its entries are replaced.
+    Replace,
 }
 
 fn hkey(org: Uuid, scope: Scope, scope_id: String) -> HistoryKey {
@@ -165,16 +174,24 @@ impl State {
         }
     }
 
-    /// Put `events` into every history, then trim each touched list.
-    fn add_events(&mut self, h: &Histories, events: &[NewEvent], now_ms: u64, window_from_ms: Option<u64>) -> AppendReply {
-        let mut reply = AppendReply {
-            written: events.len(),
-            ..AppendReply::empty()
-        };
+    /// Put `events` into every history, then trim each touched list (spec SMA-867 § 6.2). A new event
+    /// (no live body) gets a body and an entry in each history. An event with a live body: with
+    /// `Reserve` (a late reserve or a retry) nothing changes; with `Replace` its body and the entry
+    /// of each history are replaced, at `now_ms`. A history with no live entry of the id gets no
+    /// entry and counts one in `missing_bodies` (A2). Events run in order, so a second event of an
+    /// id in one call finds the first.
+    fn add_events(&mut self, h: &Histories, events: &[NewEvent], now_ms: u64, window_from_ms: Option<u64>, mode: WriteMode) -> AppendReply {
+        let mut reply = AppendReply::empty();
+        // The events that this call writes, and if each one rewrites a live body.
+        let mut writes: Vec<(&NewEvent, bool)> = Vec::new();
         for e in events {
             // A rewrite of a live body keeps its result guard (as `HSET` keeps the `r` field).
             let clock = self.clock_ms;
             let live = self.bodies.get(&(h.org, e.id)).filter(|b| b.alive(clock));
+            if live.is_some() && mode == WriteMode::Reserve {
+                continue;
+            }
+            writes.push((e, live.is_some()));
             let result_written = live.is_some_and(|b| b.value.result_written);
             // A write with an older `now_ms` never shortens a live expiry.
             let live_exp = live.map_or(0, |b| b.exp_ms);
@@ -192,10 +209,15 @@ impl State {
             fresh.exp_ms = fresh.exp_ms.max(live_exp);
             self.bodies.insert((h.org, e.id), fresh);
         }
+        reply.written = writes.len();
+        if writes.is_empty() {
+            return reply;
+        }
         let cutoff = now_ms.saturating_sub(RETENTION_MS);
+        let clock = self.clock_ms;
         let mut by_retention: HashSet<Uuid> = HashSet::new();
         let mut by_cap: HashSet<Uuid> = HashSet::new();
-        let tools: BTreeSet<&str> = events.iter().map(|e| e.tool.as_str()).collect();
+        let tools: BTreeSet<&str> = writes.iter().map(|(e, _)| e.tool.as_str()).collect();
         for (scope, scope_id) in h.scopes() {
             let key = hkey(h.org, scope, scope_id);
             // An expired index counts as absent: drop it, so its old tools do not come back.
@@ -205,7 +227,7 @@ impl State {
             let index = self.index.entry(key.clone()).or_insert_with(|| Exp::new(BTreeSet::new(), now_ms));
             index.exp_ms = index.exp_ms.max(now_ms.saturating_add(TTL_MS));
             let mut index_full = false;
-            for e in events {
+            for &(e, rewrite) in &writes {
                 if index.value.contains(&e.tool) || index.value.len() < MAX_INDEXED_TOOLS {
                     index.value.insert(e.tool.clone());
                 } else {
@@ -218,18 +240,36 @@ impl State {
                 {
                     // A dropped member older than the retention still counts as trimmed by it, as
                     // the Redis list would have trimmed it.
-                    by_retention.extend(dead.value.iter().filter(|(ts, _)| *ts < cutoff).map(|(_, id)| *id));
+                    by_retention.extend(dead.value.iter().filter(|m| m.ts_ms < cutoff).map(|m| m.id));
                 }
-                let list = self.lists.entry(lkey).or_insert_with(|| Exp::new(Vec::new(), now_ms));
+                // A rewrite replaces the live entry of its id and moves it to `now_ms` (plan decision
+                // D-E). With no live entry it adds none (A2), and an absent list is not created. A
+                // list that is expired at the store clock is not live, even for an older `now_ms`.
+                let list = if rewrite {
+                    match self.lists.get_mut(&lkey).filter(|l| l.alive(clock) && l.value.iter().any(|m| m.id == e.id)) {
+                        Some(list) => list,
+                        None => {
+                            reply.missing_bodies += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    self.lists.entry(lkey).or_insert_with(|| Exp::new(Vec::new(), now_ms))
+                };
                 list.exp_ms = list.exp_ms.max(now_ms.saturating_add(TTL_MS));
-                // A replay moves the list entry of its id, as `ZADD` moves the score of a member
-                // (plan decision D-E). The id in the list decides, not the body: an evicted body
-                // leaves its member in the list.
-                list.value.retain(|(_, id)| *id != e.id);
-                let entry = (now_ms, e.id);
-                if let Err(at) = list.value.binary_search(&entry) {
-                    list.value.insert(at, entry);
-                }
+                // The id in the list decides, not the body: an evicted body leaves its entry in the
+                // list, and a new event of that id replaces it.
+                list.value.retain(|m| m.id != e.id);
+                let entry = WindowEvent {
+                    id: e.id,
+                    ts_ms: now_ms,
+                    kind: e.kind,
+                    tool: e.tool.clone(),
+                    fields: e.fields.clone(),
+                    key: e.key,
+                };
+                let at = list.value.partition_point(|m| (m.ts_ms, m.id) < (entry.ts_ms, entry.id));
+                list.value.insert(at, entry);
             }
             if index_full {
                 let exp_ms = self.index.get(&key).map_or(0, |i| i.exp_ms);
@@ -237,20 +277,20 @@ impl State {
             }
             for tool in &tools {
                 let Some(list) = self.lists.get_mut(&(key.clone(), (*tool).to_string())) else { continue };
-                list.value.retain(|(ts, id)| {
-                    let keep = *ts >= cutoff;
+                list.value.retain(|m| {
+                    let keep = m.ts_ms >= cutoff;
                     if !keep {
-                        by_retention.insert(*id);
+                        by_retention.insert(m.id);
                     }
                     keep
                 });
                 let mut cut_in_window = false;
                 let mut largest_cut: Option<u64> = None;
                 let over = list.value.len().saturating_sub(MAX_EVENTS_PER_TOOL);
-                for (ts, id) in list.value.drain(..over) {
-                    by_cap.insert(id);
-                    largest_cut = largest_cut.max(Some(ts));
-                    cut_in_window |= window_from_ms.is_some_and(|w| ts >= w);
+                for m in list.value.drain(..over) {
+                    by_cap.insert(m.id);
+                    largest_cut = largest_cut.max(Some(m.ts_ms));
+                    cut_in_window |= window_from_ms.is_some_and(|w| m.ts_ms >= w);
                 }
                 if let Some(cut) = largest_cut {
                     let exp_ms = list.exp_ms;
@@ -306,13 +346,17 @@ impl State {
         Some(link)
     }
 
-    /// The window read of a reserve (spec P4), at the clock and after its writes. A set past a read
-    /// limit, and every later set, is truncated with no event and no mark.
-    fn read_window(&self, h: &Histories, read: &ReadRequest) -> (Vec<SetWindow>, u64) {
+    /// The window read of a reserve (spec P4, 6.4), at the clock and after its writes. A count pass
+    /// runs first. When a limit is passed, every set is truncated with no event and no mark.
+    fn read_window(&self, h: &Histories, read: &ReadRequest) -> Vec<SetWindow> {
         let clock = self.clock_ms;
-        let mut window = Vec::with_capacity(read.sets.len());
-        let (mut read_events, mut missing, mut stopped) = (0usize, 0u64, false);
-        for (n, (scope, set)) in read.sets.iter().enumerate() {
+        let mut stopped = read.sets.len() > MAX_READ_SETS;
+        let mut plan = Vec::with_capacity(read.sets.len());
+        let mut read_events = 0usize;
+        for (scope, set) in &read.sets {
+            if stopped {
+                break;
+            }
             let key = hkey(h.org, *scope, h.scope_id(*scope));
             let (tools, index_mark): (Vec<String>, Option<u64>) = match set {
                 SetTool::Tool(t) => (vec![t.clone()], None),
@@ -323,47 +367,37 @@ impl State {
                 // A set kind that this adapter does not know: fail closed.
                 _ => {
                     stopped = true;
-                    (Vec::new(), None)
+                    break;
                 }
             };
             let lists: Vec<&EventList> = tools
                 .iter()
                 .filter_map(|t| self.lists.get(&(key.clone(), t.clone())).filter(|l| l.alive(clock)).map(|l| &l.value))
                 .collect();
-            stopped = stopped || n >= MAX_READ_SETS;
-            if !stopped {
-                let count: usize = lists.iter().map(|l| l.iter().filter(|(ts, _)| *ts >= read.from_ms).count()).sum();
-                stopped = read_events + count > MAX_READ_EVENTS;
-                read_events += count;
-            }
-            let mut entry = SetWindow {
-                scope: *scope,
-                tool: set.clone(),
-                events: Vec::new(),
-                mark_ms: None,
-                truncated: stopped,
-            };
-            if !stopped {
-                entry.mark_ms = tools.iter().filter_map(|t| self.mark(&(key.clone(), Some(t.clone())))).chain(index_mark).max();
-                for (ts, id) in lists.iter().flat_map(|l| l.iter()).filter(|(ts, _)| *ts >= read.from_ms) {
-                    match self.bodies.get(&(h.org, *id)).filter(|b| b.alive(clock)) {
-                        Some(body) => entry.events.push(StoredEvent {
-                            id: *id,
-                            ts_ms: *ts,
-                            kind: body.value.kind,
-                            tool: body.value.tool.clone(),
-                            verdict: body.value.verdict,
-                            fields: body.value.fields.clone(),
-                            key: body.value.key,
-                        }),
-                        None => missing += 1,
-                    }
-                }
-                entry.events.sort_by_key(|e| (e.ts_ms, e.id));
-            }
-            window.push(entry);
+            read_events += lists.iter().map(|l| l.iter().filter(|m| m.ts_ms >= read.from_ms).count()).sum::<usize>();
+            stopped = read_events > MAX_READ_EVENTS;
+            plan.push((key, tools, index_mark, lists));
         }
-        (window, missing)
+        read.sets
+            .iter()
+            .enumerate()
+            .map(|(n, (scope, set))| {
+                let mut entry = SetWindow {
+                    scope: *scope,
+                    tool: set.clone(),
+                    events: Vec::new(),
+                    mark_ms: None,
+                    truncated: stopped,
+                };
+                if !stopped {
+                    let (key, tools, index_mark, lists) = &plan[n];
+                    entry.mark_ms = tools.iter().filter_map(|t| self.mark(&(key.clone(), Some(t.clone())))).chain(*index_mark).max();
+                    entry.events.extend(lists.iter().flat_map(|l| l.iter()).filter(|m| m.ts_ms >= read.from_ms).cloned());
+                    entry.events.sort_by_key(|e| (e.ts_ms, e.id));
+                }
+                entry
+            })
+            .collect()
     }
 }
 
@@ -391,16 +425,22 @@ impl MemorySessionStore {
         };
         list.value
             .iter()
-            .filter_map(|(ts, id)| {
-                let body = st.bodies.get(&(org, *id)).filter(|b| b.exp_ms >= st.clock_ms)?;
+            .filter_map(|m| {
+                let body = st.bodies.get(&(org, m.id)).filter(|b| b.exp_ms >= st.clock_ms)?;
+                // I1 (harness only): the member and the body of one event agree.
+                assert!(
+                    m.kind == body.value.kind && m.tool == body.value.tool && m.fields == body.value.fields && m.key == body.value.key,
+                    "the member of event {} differs from its body",
+                    m.id
+                );
                 Some(StoredEvent {
-                    id: *id,
-                    ts_ms: *ts,
-                    kind: body.value.kind,
-                    tool: body.value.tool.clone(),
+                    id: m.id,
+                    ts_ms: m.ts_ms,
+                    kind: m.kind,
+                    tool: m.tool.clone(),
                     verdict: body.value.verdict,
-                    fields: body.value.fields.clone(),
-                    key: body.value.key,
+                    fields: m.fields.clone(),
+                    key: m.key,
                 })
             })
             .collect()
@@ -431,9 +471,21 @@ impl MemorySessionStore {
             )
         });
         entry.value.kind = decoded.kind;
-        entry.value.tool = decoded.tool;
-        entry.value.fields = decoded.fields;
+        entry.value.tool = decoded.tool.clone();
+        entry.value.fields = decoded.fields.clone();
         entry.value.key = decoded.key;
+        // The member carries the body: the list entries of this id follow it, in every list of the org.
+        for ((hk, _), list) in &mut st.lists {
+            if hk.org != org {
+                continue;
+            }
+            for m in list.value.iter_mut().filter(|m| m.id == id) {
+                m.kind = decoded.kind;
+                m.tool = decoded.tool.clone();
+                m.fields = decoded.fields.clone();
+                m.key = decoded.key;
+            }
+        }
         Ok(())
     }
 
@@ -515,7 +567,11 @@ impl SessionStore for MemorySessionStore {
                 key: call.value.key,
             });
         }
-        let reply = if events.is_empty() { AppendReply::empty() } else { st.add_events(h, &events, req.now_ms, None) };
+        let reply = if events.is_empty() {
+            AppendReply::empty()
+        } else {
+            st.add_events(h, &events, req.now_ms, None, WriteMode::Replace)
+        };
         if let Some(turn) = req.turn {
             st.touch_session(h.org, h.session, turn, req.now_ms);
         }
@@ -538,7 +594,15 @@ impl SessionStore for MemorySessionStore {
                 key: c.key,
             })
             .collect();
-        let mut reply = st.add_events(h, &events, req.now_ms, req.read.as_ref().map(|r| r.from_ms));
+        // A late reserve after a deny append writes no `c:` link (spec SMA-867 § 6.2).
+        let clock = st.clock_ms;
+        let denied: HashSet<Uuid> = req
+            .calls
+            .iter()
+            .filter(|c| st.bodies.get(&(h.org, c.id)).is_some_and(|b| b.alive(clock) && b.value.verdict == EventVerdict::Deny))
+            .map(|c| c.id)
+            .collect();
+        let mut reply = st.add_events(h, &events, req.now_ms, req.read.as_ref().map(|r| r.from_ms), WriteMode::Reserve);
         let clock = st.clock_ms;
         for c in &req.calls {
             let key = (h.org, h.principal.clone(), c.id);
@@ -552,23 +616,30 @@ impl SessionStore for MemorySessionStore {
                 event_id: c.id,
                 result_written: false,
             };
+            if denied.contains(&c.id) {
+                continue;
+            }
             for id in c.call_id.iter().chain(c.item_id.iter()) {
                 st.keep_or_put_call_link(h.org, &h.principal, id, call_link.clone(), req.now_ms);
             }
         }
         st.touch_session(h.org, h.session, req.turn, req.now_ms);
         if let Some(read) = &req.read {
-            (reply.window, reply.missing_bodies) = st.read_window(h, read);
+            reply.window = st.read_window(h, read);
         }
         Ok(reply)
     }
 
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
         let mut st = self.lock();
         st.advance(req.now_ms);
+        let mut missing_bodies = 0;
         for item in &req.items {
             let clock = st.clock_ms;
             let Some(body) = st.bodies.get_mut(&(req.org, item.event_id)).filter(|b| b.alive(clock)) else {
+                // A settle of a gone event keeps its `c:` links (spec § 6.2: a settle does not
+                // change, except the count).
+                missing_bodies += 1;
                 continue;
             };
             if body.value.verdict == EventVerdict::Pending {
@@ -598,7 +669,7 @@ impl SessionStore for MemorySessionStore {
                 st.put_call_link(req.org, &req.principal, id, link.clone(), req.now_ms);
             }
         }
-        Ok(())
+        Ok(SettleReply { missing_bodies })
     }
 
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
@@ -617,7 +688,7 @@ impl SessionStore for MemorySessionStore {
                 key: c.key,
             })
             .collect();
-        let reply = st.add_events(h, &events, req.now_ms, None);
+        let reply = st.add_events(h, &events, req.now_ms, None, WriteMode::Replace);
         // Only an allowed call is linked: a denied call was not forwarded (spec P9). A denied call
         // deletes each link that still names its event: a reserve that returned too late for the
         // report site wrote them (spec P8).
@@ -647,7 +718,11 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    use crate::debug_guard::assert_no_debug;
     use crate::domain::tool_history::{AppendCall, CallEvent};
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Body, State);
 
     fn histories(org: u128) -> Histories {
         Histories {
@@ -738,18 +813,42 @@ mod tests {
         assert!(ttls.iter().flatten().all(|t| *t >= TTL_MS), "{ttls:?}");
     }
 
+    /// A rewrite does not bring back a list that is expired at the store clock, even when the
+    /// append carries an older time (A2, as the Redis server TTL decides).
     #[tokio::test]
-    async fn a_replay_with_a_missing_body_counts_once() {
+    async fn an_older_append_does_not_revive_a_list_expired_at_the_store_clock() {
+        let store = MemorySessionStore::new();
+        store.reserve(&reserve_at(1_000, 10)).await.unwrap();
+        // A settle keeps the body alive; the list keeps its first expiry.
+        {
+            let mut st = store.lock();
+            st.bodies.get_mut(&(Uuid::from_u128(1), Uuid::from_u128(10))).unwrap().exp_ms = 4 * TTL_MS;
+        }
+        // Another org's write moves the store clock past the list expiry.
+        store.append(&append_req(9, TTL_MS + 1_500)).await.unwrap();
+        let mut req = append_req(1, 2_000);
+        req.calls[0].id = Uuid::from_u128(10);
+        let reply = store.append(&req).await.unwrap();
+        assert_eq!(reply.missing_bodies, 2, "the session and principal lists are expired");
+        let ids: Vec<Uuid> = store.events(Uuid::from_u128(1), Scope::Session, &Uuid::from_u128(2).to_string(), "send").iter().map(|e| e.id).collect();
+        assert!(ids.is_empty(), "{ids:?}");
+    }
+
+    /// The member carries the body: a window read returns an event whose `e:` body is gone (spec 6.1).
+    #[tokio::test]
+    async fn a_window_member_is_read_without_its_body() {
         let store = MemorySessionStore::new();
         store.reserve(&reserve_at(1_000, 10)).await.unwrap();
         assert!(store.drop_body(Uuid::from_u128(1), Uuid::from_u128(10)));
-        store.reserve(&reserve_at(2_000, 10)).await.unwrap();
-        let ids: Vec<Uuid> = store.events(Uuid::from_u128(1), Scope::Session, &Uuid::from_u128(2).to_string(), "send").iter().map(|e| e.id).collect();
-        // `ZADD` moves the member: one list entry, at the time of the replay.
-        assert_eq!(ids, vec![Uuid::from_u128(10)]);
-        let st = store.lock();
-        let entries: Vec<_> = st.lists.values().flat_map(|l| l.value.iter().copied()).collect();
-        assert!(entries.iter().all(|(ts, _)| *ts == 2_000), "{entries:?}");
+        let mut req = reserve_at(2_000, 11);
+        req.read = Some(ReadRequest {
+            from_ms: 0,
+            sets: vec![(Scope::Session, SetTool::Tool("send".into()))],
+        });
+        let reply = store.reserve(&req).await.unwrap();
+        let ids: Vec<Uuid> = reply.window[0].events.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![Uuid::from_u128(10), Uuid::from_u128(11)]);
+        assert_eq!(reply.missing_bodies, 0);
     }
 
     #[tokio::test]

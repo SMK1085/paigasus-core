@@ -164,7 +164,7 @@ catalog:
   '@types/react-dom': ^19.3.0
   # Track the Node runtime major (Active LTS 26); Dependabot ignores major bumps so
   # the types can't drift ahead of the runtime (see .github/dependabot.yml).
-  '@types/node': ^26.6.6
+  '@types/node': ^26.6.11
   # Per-package add-ons (catalog-listed so they bump centrally even when used in only one app)
   '@next/eslint-plugin-next': ^16.4.6
   '@tanstack/eslint-plugin-query': ^5.100.14
@@ -254,7 +254,7 @@ catalog:
   '@testing-library/react': ^16.3.3
   '@testing-library/dom': ^10.4.2
   '@testing-library/user-event': ^14.6.12
-  '@testing-library/jest-dom': ^7.0.1
+  '@testing-library/jest-dom': ^8.0.0
   'axe-core': ^4.14.1
   # Request interception for the iam-console vitest tier (SMA-511 spec § 9, AC 5). It intercepts
   # `fetch` — @paigasus/discovery's `GET /v1/service-info` probe. It cannot intercept the SDK's gRPC

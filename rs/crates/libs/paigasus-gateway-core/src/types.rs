@@ -5,6 +5,8 @@
 //! breaking change. These types move to `paigasus-kernel` with SMA-752, when a binding needs
 //! them (spec D1).
 
+use crate::report::sanitize_name;
+
 /// Which wire shape a tool call came from.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,10 +82,9 @@ impl ToolCallKind {
 /// stream, or the compact JSON of a non-stream `input` (AnthropicToolUse); and the raw JSON of the
 /// whole entry, as a JSON array of its fragments (Other).
 ///
-/// `Debug` prints `arguments`, which are model output and may carry secrets. Never log a
-/// `ToolCall` with `{:?}`; log its sanitized name only (spec § 4.5).
+/// `Debug` shows the sanitized identifiers, the kind and `arguments_len`, never the arguments.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ToolCall {
     /// OpenAI choice index. Always 0 for Anthropic.
     pub choice: u32,
@@ -96,6 +97,29 @@ pub struct ToolCall {
     pub namespace: Option<String>,
     pub kind: ToolCallKind,
     pub arguments: String,
+}
+
+impl std::fmt::Debug for ToolCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            choice,
+            position,
+            id,
+            name,
+            namespace,
+            kind,
+            arguments,
+        } = self;
+        f.debug_struct("ToolCall")
+            .field("choice", choice)
+            .field("position", position)
+            .field("id", &id.as_deref().map(sanitize_name))
+            .field("name", &sanitize_name(name))
+            .field("namespace", &namespace.as_deref().map(sanitize_name))
+            .field("kind", kind)
+            .field("arguments_len", &arguments.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ToolCall {
@@ -231,6 +255,63 @@ pub enum Format {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CANARY: &str = "CANARY-ARGS-7f3a";
+
+    fn call(args: &str) -> ToolCall {
+        ToolCall {
+            choice: 0,
+            position: 1,
+            id: Some("call_1".into()),
+            name: "read_file".into(),
+            namespace: None,
+            kind: ToolCallKind::Function,
+            arguments: args.into(),
+        }
+    }
+
+    #[test]
+    fn debug_hides_tool_call_content() {
+        let args = format!(r#"{{"key":"{CANARY}"}}"#);
+        let v = call(&args);
+        assert_eq!(
+            format!("{v:?}"),
+            format!(
+                "ToolCall {{ choice: 0, position: 1, id: Some(\"call_1\"), name: \"read_file\", namespace: None, kind: Function, arguments_len: {}, .. }}",
+                args.len()
+            )
+        );
+        assert!(!format!("{v:#?}").contains(CANARY));
+    }
+
+    #[test]
+    fn debug_sanitizes_identifiers() {
+        let mut v = call("{}");
+        v.name = "read file\n".into();
+        v.id = Some("call\"1".into());
+        v.namespace = Some("ns \u{e9}".into());
+        let s = format!("{v:?}");
+        assert!(s.contains("name: \"read_file_\""), "{s}");
+        assert!(s.contains("id: Some(\"call_1\")"), "{s}");
+        assert!(s.contains("namespace: Some(\"ns___\")"), "{s}");
+    }
+
+    #[test]
+    fn debug_bounds_a_long_name() {
+        let mut v = call("{}");
+        v.name = "a".repeat(4096);
+        let s = format!("{v:?}");
+        assert!(s.contains(&format!("name: \"{}\"", "a".repeat(128))), "{s}");
+    }
+
+    #[test]
+    fn debug_of_empty_arguments() {
+        let mut v = call("");
+        v.id = None;
+        let s = format!("{v:?}");
+        assert!(s.contains("id: None"), "{s}");
+        assert!(s.contains("arguments_len: 0"), "{s}");
+    }
 
     #[test]
     fn provider_may_run_per_kind() {

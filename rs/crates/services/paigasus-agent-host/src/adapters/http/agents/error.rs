@@ -63,6 +63,12 @@ impl AgentApiError {
                 "a field of the agent is not valid",
                 vec![("field", (*field).to_owned())],
             ),
+            AdminError::GatewayOrgTaken => (
+                StatusCode::CONFLICT,
+                "gateway-org-taken",
+                "the model gateway serves one organization, and another organization has agents on a gateway model",
+                Vec::new(),
+            ),
             AdminError::InvalidPagination => (StatusCode::BAD_REQUEST, "invalid-pagination", "the page size is out of range", Vec::new()),
             AdminError::InvalidPageToken => (StatusCode::BAD_REQUEST, "invalid-cursor", "the page token is not valid for this list", Vec::new()),
         }
@@ -110,6 +116,7 @@ mod tests {
             (AdminError::UnknownModel("m".to_owned()), ErrorReason::UnknownModel),
             (AdminError::UnknownTool("t".to_owned()), ErrorReason::UnknownTool),
             (AdminError::InvalidField("name"), ErrorReason::InvalidAgentField),
+            (AdminError::GatewayOrgTaken, ErrorReason::GatewayOrgTaken),
             (AdminError::InvalidPagination, ErrorReason::InvalidPagination),
             (AdminError::InvalidPageToken, ErrorReason::InvalidCursor),
             (AdminError::InvalidRequestBody, ErrorReason::InvalidRequestBody),

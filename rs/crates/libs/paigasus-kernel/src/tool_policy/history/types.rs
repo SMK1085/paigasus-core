@@ -398,4 +398,111 @@ impl ToolSet {
             Some(names) => names.len() + self.names.iter().filter(|n| !names.contains(*n)).count() > MAX_READ_SETS,
         }
     }
+
+    /// The tools of the set as the store keys them: `None` for the `Every` set (when
+    /// `requires_every`), else the named tools and, when `catalog`, each catalog tool. The one
+    /// expansion of a tool set: `ReadSets::of` and the plans of the gateway use it.
+    pub fn read_tools(&self, catalog: &Catalog) -> Option<BTreeSet<String>> {
+        if self.requires_every(catalog) {
+            return None;
+        }
+        let mut names = self.names.clone();
+        if self.catalog {
+            names.extend(catalog.names().into_iter().flatten().cloned());
+        }
+        Some(names)
+    }
+}
+
+/// The sets that each condition reads (SMA-867 § 6.5). The one place of the fallback rule:
+/// `ReadPlan::of` and `evaluate` both use it, so the plan and the evaluator read the same sets.
+///
+/// The rule, in this order:
+/// 1. Each condition starts with `{Every}` when `requires_every`, else with its named tools and,
+///    when `catalog`, each catalog tool.
+/// 2. For each scope in the order Session, Principal, Key: while the total passes
+///    `MAX_READ_SETS`, every `catalog` condition of that scope reads `{Every}`.
+/// 3. If the total still passes `MAX_READ_SETS`, for each scope in the same order: every
+///    condition of that scope reads `{Every}`.
+///
+/// The `Every` set holds every tool and the evaluator still matches each event against the
+/// predicate, so a fallback does not change a result. It only reads more events.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadSets {
+    /// (scope, the tool set has `catalog`, the sets) per condition, in condition order.
+    conditions: Vec<(Scope, bool, BTreeSet<SetTool>)>,
+    fell_back: bool,
+}
+
+impl ReadSets {
+    pub fn of(conditions: &[Condition], catalog: &Catalog) -> Self {
+        let mut out = Self {
+            conditions: conditions
+                .iter()
+                .map(|c| {
+                    let tools = c.tools();
+                    let sets = match tools.read_tools(catalog) {
+                        None => BTreeSet::from([SetTool::Every]),
+                        Some(names) => names.into_iter().map(SetTool::Tool).collect(),
+                    };
+                    (c.scope, tools.catalog, sets)
+                })
+                .collect(),
+            fell_back: false,
+        };
+        for catalog_only in [true, false] {
+            for scope in [Scope::Session, Scope::Principal, Scope::Key] {
+                if !out.over() {
+                    return out;
+                }
+                out.move_to_every(scope, catalog_only);
+            }
+        }
+        out
+    }
+
+    /// The sets of the condition at `index`: `{Every}`, or its named (and catalog) tool sets.
+    ///
+    /// # Panics
+    ///
+    /// When `index` is not the index of a condition of `of`.
+    pub fn sets(&self, index: usize) -> &BTreeSet<SetTool> {
+        &self.conditions[index].2
+    }
+
+    /// At least one condition moved to the `Every` set of its scope.
+    pub fn fell_back(&self) -> bool {
+        self.fell_back
+    }
+
+    /// The number of distinct (scope, set) pairs over all conditions.
+    pub fn total(&self) -> usize {
+        self.conditions.iter().flat_map(|(scope, _, sets)| sets.iter().map(move |t| (*scope, t))).collect::<BTreeSet<_>>().len()
+    }
+
+    /// The number of conditions.
+    pub fn len(&self) -> usize {
+        self.conditions.len()
+    }
+
+    /// No condition.
+    pub fn is_empty(&self) -> bool {
+        self.conditions.is_empty()
+    }
+
+    /// `total() > MAX_READ_SETS`. The sum of the set counts is an upper bound of the total, so a
+    /// small plan needs no distinct count.
+    fn over(&self) -> bool {
+        self.conditions.iter().map(|(_, _, sets)| sets.len()).sum::<usize>() > MAX_READ_SETS && self.total() > MAX_READ_SETS
+    }
+
+    fn move_to_every(&mut self, scope: Scope, catalog_only: bool) {
+        for (s, catalog, sets) in &mut self.conditions {
+            if *s == scope && (*catalog || !catalog_only) && !(sets.len() == 1 && sets.contains(&SetTool::Every)) {
+                *sets = BTreeSet::from([SetTool::Every]);
+                self.fell_back = true;
+            }
+        }
+    }
 }

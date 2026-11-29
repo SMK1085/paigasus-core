@@ -76,6 +76,8 @@ enum MockResponse {
     },
     /// A `3xx` with a `location` header.
     Redirect { status: StatusCode, location: String },
+    /// Chunked transfer with no `content-length`: `count` copies of `chunk` (`None` = endless).
+    Chunked { status: StatusCode, chunk: Bytes, count: Option<usize> },
 }
 
 /// A Drop guard carried inside the abortable-stream response body: dropping it (which hyper does
@@ -92,6 +94,8 @@ struct MockState {
     response: MockResponse,
     recorded: Mutex<Option<RecordedRequest>>,
     requests: AtomicUsize,
+    /// Body bytes the chunked mode yielded into the response body stream.
+    written: Arc<AtomicUsize>,
 }
 
 /// A running mock OpenAI server. Its `base_url` is what you feed into [`OpenAiConfig`]; the server
@@ -156,6 +160,17 @@ impl MockOpenAi {
         Self::spawn(MockResponse::Redirect { status, location }).await
     }
 
+    /// Start a mock that answers every path with a chunked body and no `content-length`: `count`
+    /// copies of `chunk`, or an endless stream when `count` is `None` (SMA-759).
+    pub async fn spawn_chunked(status: StatusCode, chunk: Bytes, count: Option<usize>) -> Self {
+        Self::spawn(MockResponse::Chunked { status, chunk, count }).await
+    }
+
+    /// Body bytes the chunked mock has yielded into its response body so far.
+    pub fn bytes_written(&self) -> usize {
+        self.state.written.load(Ordering::SeqCst)
+    }
+
     /// How many requests reached the upstream (SMA-677: a refused request makes none).
     pub fn request_count(&self) -> usize {
         self.state.requests.load(Ordering::SeqCst)
@@ -166,14 +181,20 @@ impl MockOpenAi {
             response,
             recorded: Mutex::new(None),
             requests: AtomicUsize::new(0),
+            written: Arc::new(AtomicUsize::new(0)),
         });
-        let router = Router::new()
+        let chunked = matches!(state.response, MockResponse::Chunked { .. });
+        let mut router = Router::new()
             .route("/v1/chat/completions", post(handle))
             .route("/v1/responses", post(handle))
             .route("/v1/messages", post(handle))
             .route("/v1/messages/count_tokens", post(handle))
-            .route("/v1/models", get(handle))
-            .with_state(state.clone());
+            .route("/v1/models", get(handle));
+        if chunked {
+            // The chunked mock answers every path, like a catch-all upstream.
+            router = router.fallback(handle);
+        }
+        let router = router.with_state(state.clone());
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
         let addr = listener.local_addr().expect("local addr");
@@ -232,6 +253,22 @@ async fn handle(State(state): State<Arc<MockState>>, method: axum::http::Method,
                 .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
                 .body(Body::from_stream(stream))
                 .expect("build sse response")
+        }
+        MockResponse::Chunked { status, chunk, count } => {
+            use futures::StreamExt;
+            let written = Arc::clone(&state.written);
+            let chunk = chunk.clone();
+            let len = chunk.len();
+            // `map` runs when the body polls the stream, so the counter tracks bytes yielded.
+            let counted = futures::stream::repeat(chunk).map(move |c| {
+                written.fetch_add(len, Ordering::SeqCst);
+                Ok::<Bytes, std::convert::Infallible>(c)
+            });
+            let body = match count {
+                Some(n) => Body::from_stream(counted.take(*n)),
+                None => Body::from_stream(counted),
+            };
+            Response::builder().status(*status).body(body).expect("build chunked response")
         }
         MockResponse::Json { status, body } => (*status, [(axum::http::header::CONTENT_TYPE, "application/json")], body.clone()).into_response(),
         MockResponse::Sse { events } => {

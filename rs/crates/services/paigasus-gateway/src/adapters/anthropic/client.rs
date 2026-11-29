@@ -15,7 +15,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
 use secrecy::ExposeSecret;
 
-use crate::adapters::upstream::{Provider, ResponseHead, StreamReadError, UpstreamByteStream, UpstreamError, UpstreamResponse, build_client, classify};
+use crate::adapters::upstream::{Provider, Read, ResponseHead, StreamReadError, UpstreamByteStream, UpstreamError, UpstreamResponse, build_client, classify, read_capped};
 use crate::config::AnthropicConfig;
 
 /// The upstream routes the client can call. A closed set, so a caller never picks a path.
@@ -38,10 +38,22 @@ impl AnthropicRoute {
 }
 
 /// What the gateway forwards of one caller request: the raw query and the `anthropic-*` headers.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Forward {
     query: Option<String>,
     headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+/// SMA-760: shows the query length and the header names, never the query or a header value.
+impl std::fmt::Debug for Forward {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { query, headers } = self;
+        let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Forward")
+            .field("query_len", &query.as_ref().map(String::len))
+            .field("headers", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Forward {
@@ -112,9 +124,11 @@ impl AnthropicClient {
         }
     }
 
-    /// Send one request upstream. `body` is the caller's raw body. `stream` picks the SSE path
-    /// (no total timeout) or the buffered path (`non_stream_timeout`).
-    pub async fn send(&self, route: AnthropicRoute, method: Method, body: Bytes, stream: bool, fwd: &Forward) -> Result<UpstreamResponse, UpstreamError> {
+    /// Send one request upstream. `body` is the caller's raw body. `read` picks the SSE path
+    /// (no total timeout) or the buffered path (`non_stream_timeout`). A [`Read::Full`] read stops
+    /// when the body passes its cap (SMA-759).
+    pub async fn send(&self, route: AnthropicRoute, method: Method, body: Bytes, read: Read, fwd: &Forward) -> Result<UpstreamResponse, UpstreamError> {
+        let stream = matches!(read, Read::Stream);
         let mut url = format!("{}{}", self.base_url, route.path());
         if let Some(q) = fwd.query.as_deref().filter(|q| !q.is_empty()) {
             url.push('?');
@@ -145,15 +159,18 @@ impl AnthropicClient {
         }
         let head = ResponseHead::from_headers(response.headers());
 
-        if stream {
-            Ok(UpstreamResponse::Stream {
+        match read {
+            Read::Stream => Ok(UpstreamResponse::Stream {
                 status,
                 head,
                 stream: idle_limited(response.bytes_stream().map(|r| r.map_err(StreamReadError::from)).boxed(), self.stream_idle_timeout),
-            })
-        } else {
-            let body = response.bytes().await.map_err(|e| classify(Provider::Anthropic, e))?;
-            Ok(UpstreamResponse::Full { status, head, body })
+            }),
+            Read::Full { max_bytes } => {
+                // SMA-759: the read stops when the body passes the cap; it never buffers more.
+                let content_length = response.content_length();
+                let body = read_capped(Provider::Anthropic, status, head.clone(), content_length, response.bytes_stream(), max_bytes).await?;
+                Ok(UpstreamResponse::Full { status, head, body })
+            }
         }
     }
 }
@@ -174,4 +191,113 @@ fn idle_limited(inner: UpstreamByteStream, idle: Duration) -> UpstreamByteStream
         }
     })
     .boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use secrecy::SecretString;
+
+    use crate::config::AnthropicConfig;
+
+    // ---- the capped non-stream read (SMA-759 T1b) ---------------------------------------------
+
+    /// A raw HTTP/1 upstream that declares `Content-Length: 2001`, sends no body and keeps the
+    /// socket open. A client that waits for the body would hang.
+    async fn declared_over_cap_upstream() -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2001\r\nContent-Type: application/json\r\n\r\n").await;
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    drop(socket);
+                });
+            }
+        });
+        addr
+    }
+
+    /// An axum upstream with a chunked 2xx body of 3 x 1000 bytes (no `Content-Length`).
+    async fn chunked_upstream() -> std::net::SocketAddr {
+        use axum::Router;
+        use axum::body::Body;
+        use axum::routing::any;
+        let app = Router::new().fallback(any(|| async {
+            let chunks = (0..3).map(|_| Ok::<_, std::convert::Infallible>(Bytes::from(vec![b'a'; 1000])));
+            Body::from_stream(futures::stream::iter(chunks))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    fn local_client(addr: std::net::SocketAddr) -> AnthropicClient {
+        let cfg = AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            api_key: SecretString::from("sk-ant-x".to_string()),
+            extra_ca_bundle_path: None,
+            default_version: "2023-06-01".to_string(),
+            non_stream_timeout_secs: 600,
+        };
+        AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_content_length_over_the_cap_is_refused_before_any_body() {
+        let client = local_client(declared_over_cap_upstream().await);
+        let fwd = client.forward(&HeaderMap::new(), None);
+        let out = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.send(AnthropicRoute::Messages, Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }, &fwd),
+        )
+        .await;
+        assert!(
+            matches!(
+                out,
+                Ok(Err(UpstreamError::BodyTooLarge {
+                    provider: Provider::Anthropic,
+                    status: StatusCode::OK,
+                    read: 0,
+                    limit: 2000,
+                    ..
+                }))
+            ),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_over_the_cap_is_refused() {
+        let client = local_client(chunked_upstream().await);
+        let fwd = client.forward(&HeaderMap::new(), None);
+        let out = client
+            .send(AnthropicRoute::Messages, Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }, &fwd)
+            .await;
+        assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 2000, limit: 2000, .. })), "{out:?}");
+    }
+
+    /// SMA-760: the Debug output shows the query length and the header names, never the values.
+    #[test]
+    fn debug_hides_forward_values() {
+        let cfg = AnthropicConfig {
+            base_url: "http://localhost".to_string(),
+            api_key: SecretString::from("test-operator-key".to_string()),
+            extra_ca_bundle_path: None,
+            default_version: "2023-06-01".to_string(),
+            non_stream_timeout_secs: 60,
+        };
+        let client = AnthropicClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1)).expect("client builds");
+        let mut headers = HeaderMap::new();
+        headers.insert("anthropic-beta", HeaderValue::from_static("CANARY-ARGS-7f3a"));
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        let fwd = client.forward(&headers, Some("k=CANARY-ARGS-7f3a"));
+        assert_eq!(format!("{fwd:?}"), "Forward { query_len: Some(18), headers: [\"anthropic-beta\", \"anthropic-version\"], .. }");
+        assert!(!format!("{fwd:#?}").contains("CANARY"));
+    }
 }

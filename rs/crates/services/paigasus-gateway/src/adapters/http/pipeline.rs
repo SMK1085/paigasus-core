@@ -32,7 +32,9 @@ use axum::http::header;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use metrics::{counter, histogram};
-use paigasus_gateway_core::{DecisionContext, Format, Limits, RequestEntry};
+use paigasus_gateway_core::{DecisionContext, Format, Limits, Metric, OnFailure, RequestEntry};
+use paigasus_observability::Retryable;
+use paigasus_observability::correlation::RETRYABLE_HEADER;
 use paigasus_observability::names;
 
 use super::AppState;
@@ -40,10 +42,10 @@ use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use super::interception::{self, ToolInterception};
 use super::relay::terminal_sse_error_stream;
-use super::usage::{BodyUsage, StreamUsage};
+use super::usage::{BodyUsage, StreamUsage, bytes_to_tokens};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
-use crate::adapters::upstream::{ResponseHead, UpstreamError, UpstreamResponse};
+use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamResponse};
 use crate::application::charge_guard::ChargeGuard;
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::{CallerContext, Credential};
@@ -88,6 +90,12 @@ pub struct Endpoint {
     pub terminal: &'static str,
     /// The interception limits for this endpoint.
     pub limits: fn(&ToolInterception, &AppState) -> Limits,
+    /// SMA-759: the cap on one non-stream upstream answer of this endpoint. `None` means that the
+    /// settings of the route are missing, which boot validation makes unreachable.
+    pub max_body_bytes: fn(&AppState) -> Option<usize>,
+    /// SMA-759 § 4.5: the config key of [`max_body_bytes`](Self::max_body_bytes), for the warn
+    /// line of a cap hit.
+    pub cap_key: &'static str,
 }
 
 /// Proxy one request through `endpoint`. See the module docs for the rules that bind it.
@@ -120,6 +128,16 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
         (Upstream::OpenAi(route), _) => Client::OpenAi(Arc::clone(&state.openai), route),
         (Upstream::Anthropic(route), Some(anthropic)) => Client::Anthropic(Arc::clone(anthropic), route),
         (Upstream::Anthropic(_), None) => return GatewayError::Internal.into_response(),
+    };
+    // SMA-759: a non-stream read stops at the cap of the endpoint. A missing cap is an internal
+    // fault, refused before the limits so it uses no quota.
+    let read = if stream {
+        Read::Stream
+    } else {
+        match (endpoint.max_body_bytes)(&state) {
+            Some(max_bytes) => Read::Full { max_bytes },
+            None => return GatewayError::Internal.into_response(),
+        }
     };
 
     // SMA-749: capture what the decider needs while the request ids still exist (SMA-504 § 4.3:
@@ -217,8 +235,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     let started = Instant::now();
     // EGRESS HYGIENE: only the raw body bytes cross the boundary — never the caller's headers.
     let result = match &client {
-        Client::OpenAi(openai, route) => openai.send(*route, body, stream).await,
-        Client::Anthropic(anthropic, route) => anthropic.send(*route, Method::POST, body, stream, &fwd).await,
+        Client::OpenAi(openai, route) => openai.send(*route, body, read).await,
+        Client::Anthropic(anthropic, route) => anthropic.send(*route, Method::POST, body, read, &fwd).await,
     };
 
     let (response, status) = match result {
@@ -329,6 +347,49 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             };
             (resp, status)
         }
+        Err(UpstreamError::BodyTooLarge { status, head, read, limit, .. }) => {
+            // SMA-759 § 4.3–4.5: the upstream answered, so the metric records its own status (D5).
+            record_upstream_call(status, started, endpoint.name);
+            tracing::warn!(
+                endpoint = endpoint.name,
+                status = status.as_u16(),
+                limit,
+                config_key = endpoint.cap_key,
+                "the upstream answer passed the body cap"
+            );
+            // D4: a 2xx did the work, and its usage is in the part of the body that was not read,
+            // so the charge is the byte estimate of what was read (the cap after the pre-check).
+            // A non-2xx charges nothing.
+            if let Some(guard) = guard.as_mut() {
+                if status.is_success() {
+                    guard.set_completion_estimate(bytes_to_tokens(if read == 0 { limit } else { read }));
+                } else {
+                    guard.mark_no_charge();
+                }
+            }
+            // G2: with interception on, a 2xx counts as a malformed body. `block` refuses it as one;
+            // `allow` has no body to forward, so it gets the too-large error.
+            let err = match &interception {
+                Some((_, limits, _, _)) if status.is_success() => {
+                    interception::record(Metric::OnFailure("malformed"));
+                    match limits.on_failure {
+                        OnFailure::Block => GatewayError::ToolInterceptionMalformedResponse,
+                        OnFailure::Allow => GatewayError::UpstreamResponseTooLarge,
+                    }
+                }
+                _ => GatewayError::UpstreamResponseTooLarge,
+            };
+            let mut resp = err.into_response();
+            // Only the upstream `request-id` is copied: `retry-after` and `x-should-retry` of the
+            // upstream do not describe this gateway answer. The 502 is not retryable, also when
+            // the interception error (which sends no `x-should-retry` itself) is the answer.
+            head.apply_request_id(resp.headers_mut());
+            resp.headers_mut().insert("x-should-retry", HeaderValue::from_static("false"));
+            resp.headers_mut().insert(RETRYABLE_HEADER, HeaderValue::from_static(Retryable::No.as_wire()));
+            add_request_report(&mut resp, &request_entries);
+            let status = resp.status();
+            (resp, status)
+        }
         Err(err) => {
             // Connect/transport/build → 502; timeout → 504 (see `GatewayError::from`). No upstream
             // HTTP status exists in this case at all, so record under the MAPPED gateway status
@@ -417,7 +478,9 @@ fn add_request_report(resp: &mut Response, requests: &[RequestEntry]) {
 /// for one upstream call. `status` is either the upstream's OWN status (a completed response,
 /// full or streamed) or, on a transport/connect/timeout failure, the GATEWAY status the error
 /// was mapped to (502/504 — see `GatewayError::from<UpstreamError>`), since no upstream status
-/// exists in that case. See the call sites above for the TTFB-vs-stream-vs-full timing note.
+/// exists in that case. A cap hit (`UpstreamError::BodyTooLarge`, SMA-759 D5) records the
+/// upstream's OWN status, because the upstream did answer: the read stopped at the cap, not the
+/// call. See the call sites above for the TTFB-vs-stream-vs-full timing note.
 pub(crate) fn record_upstream_call(status: StatusCode, started: Instant, endpoint: &'static str) {
     let status_class = format!("{}xx", status.as_u16() / 100);
     counter!(names::GATEWAY_UPSTREAM_REQUESTS_TOTAL, "status_class" => status_class, "endpoint" => endpoint).increment(1);

@@ -11,7 +11,7 @@ use paigasus_kernel::tool_policy::{ActionGroup, Declared, Effect, FORGED_HISTORY
 use uuid::Uuid;
 
 use crate::policy::{PolicyBasis, TenantMode};
-use crate::report::ReportEntry;
+use crate::report::{ReportEntry, sanitize_name};
 use crate::types::{BlockCode, ToolCall, ToolCallKind};
 
 /// Which side of the exchange the decision applied to.
@@ -103,10 +103,21 @@ pub struct ToolRef {
 
 /// A keyed digest of the arguments. Never a plain hash (A1).
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ArgumentDigest {
     pub hmac_sha256: [u8; 32],
     pub key_id: String,
+}
+
+/// The digest is keyed, but its bytes still must not reach a log (SMA-760). Only the key id prints.
+impl std::fmt::Debug for ArgumentDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { hmac_sha256: _, key_id } = self;
+        f.debug_struct("ArgumentDigest")
+            .field("key_id", &sanitize_name(key_id))
+            .field("hmac_sha256", &format_args!(".."))
+            .finish_non_exhaustive()
+    }
 }
 
 impl ArgumentDigest {
@@ -479,6 +490,15 @@ mod tests {
         let f = Finding::new("secret_in_args", "secret_in_args", Severity::High, "v1").with_evidence(paigasus_kernel::detect::Evidence::host("r", Some("/CANARY"), "CANARY-host.example".into()));
         let d = format!("{:?}", FindingRecord::from_finding(&f));
         assert!(!d.contains("CANARY"), "{d}");
+    }
+
+    #[test]
+    fn debug_hides_the_digest_bytes() {
+        let d = ArgumentDigest::new([0xab; 32], "k1");
+        assert_eq!(format!("{d:?}"), r#"ArgumentDigest { key_id: "k1", hmac_sha256: .., .. }"#);
+        let detail = DecisionDetail::new(RecordBasis::Policy, None, Some(d));
+        let dump = format!("{detail:#?}");
+        assert!(!dump.contains("171"), "{dump}");
     }
 
     #[test]

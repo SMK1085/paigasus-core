@@ -36,7 +36,7 @@ use crate::domain::decision_log::Entropy;
 use crate::domain::limits::{Clock, UnavailableKind};
 use crate::domain::tool_history::{
     AppendCall, AppendReply, AppendRequest, CallEvent, EventKind, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, ResultEvent, Scope,
-    SessionStore, SetWindow, SettleItem, SettleRequest, StoredEvent, WriteRequest, check_window, history_tool, link_session,
+    SessionStore, SetWindow, SettleItem, SettleRequest, WindowEvent, WriteRequest, check_window, history_tool, link_session,
 };
 
 const OPS: [&str; 5] = ["lookup", "write", "reserve", "settle", "append"];
@@ -110,7 +110,7 @@ fn read_request(plan: &ReadPlan, now_ms: u64, keyed: bool) -> ReadRequest {
     }
 }
 
-fn kernel_event(e: &StoredEvent) -> Event {
+fn kernel_event(e: &WindowEvent) -> Event {
     let kind = match e.kind {
         EventKind::Call => KernelEventKind::Request,
         EventKind::Result => KernelEventKind::Response,
@@ -236,12 +236,28 @@ fn count_error(op: &'static str, kind: &'static str) {
     counter!(names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL, "op" => op, "kind" => kind).increment(1);
 }
 
+/// `count_error` for a store error, with its `detail` in the log line. The detail never holds the
+/// store URL. For the key type guard of the Redis store, it names the bad key and its type.
+fn count_store_error(op: &'static str, e: &HistoryStoreError) {
+    let HistoryStoreError::Unavailable { detail, .. } = e;
+    let kind = error_label(e);
+    tracing::warn!(op, kind, detail = %detail, "tool history store call failed");
+    counter!(names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL, "op" => op, "kind" => kind).increment(1);
+}
+
 fn count_trimmed(reply: &AppendReply) {
     if reply.trimmed_retention > 0 {
         counter!(names::GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL, "reason" => "retention").increment(reply.trimmed_retention);
     }
     if reply.trimmed_cap > 0 {
         counter!(names::GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL, "reason" => "cap").increment(reply.trimmed_cap);
+    }
+}
+
+/// An event whose body was gone at a write (spec § 6.3): the reserve, the append and the settle count it.
+fn count_missing(n: u64) {
+    if n > 0 {
+        counter!(names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL).increment(n);
     }
 }
 
@@ -325,7 +341,7 @@ impl ToolHistory {
         match tokio::time::timeout(self.deadline, call).await {
             Ok(Ok(v)) => Some(v),
             Ok(Err(e)) => {
-                count_error(op, error_label(&e));
+                count_store_error(op, &e);
                 None
             }
             Err(_) => {
@@ -340,7 +356,7 @@ impl ToolHistory {
             Ok(Ok(v)) => Some(v),
             Ok(Err(e)) => {
                 budget.fail();
-                count_error(op, error_label(&e));
+                count_store_error(op, &e);
                 None
             }
             Err(_) => {
@@ -510,9 +526,7 @@ impl ToolHistory {
         // Only a reserve that returned wrote its events. The report site appends the others.
         session.mark_reserved(ids);
         count_trimmed(&reply);
-        if reply.missing_bodies > 0 {
-            counter!(names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL).increment(reply.missing_bodies);
-        }
+        count_missing(reply.missing_bodies);
         if !reply.truncated.is_empty() {
             outcome.findings.add(HISTORY_TRUNCATED, Severity::Low);
         }
@@ -558,7 +572,9 @@ impl ToolHistory {
                 now_ms,
             };
             // An error is counted. It does not stop the append: the two are independent (spec D8).
-            self.off_path("settle", self.store.settle(&req)).await;
+            if let Some(reply) = self.off_path("settle", self.store.settle(&req)).await {
+                count_missing(reply.missing_bodies);
+            }
         }
         if !plan.append.is_empty() {
             let req = AppendRequest {
@@ -574,6 +590,7 @@ impl ToolHistory {
             };
             if let Some(reply) = self.off_path("append", self.store.append(&req)).await {
                 count_trimmed(&reply);
+                count_missing(reply.missing_bodies);
             }
         }
     }
@@ -614,6 +631,20 @@ mod tests {
     const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000004";
     const KEY: &str = "key-1";
 
+    /// A store error logs its detail: the key type guard of the Redis store names the bad key there.
+    #[test]
+    fn a_store_error_logs_its_detail() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let text = "PGSKEYTYPE paigasus:gateway:history:v2:e:o:1 is a string, not a hash";
+        let e = HistoryStoreError::Unavailable {
+            kind: UnavailableKind::Server,
+            detail: text.into(),
+        };
+        count_store_error("reserve", &e);
+        let out = logs.text();
+        assert!(out.contains("tool history store call failed") && out.contains(text), "{out}");
+    }
+
     /// Distinct ids from a counter, so two ids minted at the same fixed time differ.
     struct CountingEntropy(AtomicU64);
 
@@ -643,6 +674,7 @@ mod tests {
         mode: Mode,
         calls: AtomicUsize,
         reserve_reply: Mutex<VecDeque<AppendReply>>,
+        append_reply: Mutex<VecDeque<AppendReply>>,
         /// The `read` of each reserve, in call order.
         reads: Mutex<Vec<Option<ReadRequest>>>,
     }
@@ -654,6 +686,7 @@ mod tests {
                 mode,
                 calls: AtomicUsize::new(0),
                 reserve_reply: Mutex::new(VecDeque::new()),
+                append_reply: Mutex::new(VecDeque::new()),
                 reads: Mutex::new(Vec::new()),
             })
         }
@@ -668,7 +701,7 @@ mod tests {
                 Mode::Pass | Mode::FailSettle | Mode::FailReserve => Ok(()),
                 Mode::Fail => Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
-                    detail: "down".into(),
+                    detail: "store-down-marker".into(),
                 }),
                 Mode::Sleep(d) => {
                     tokio::time::sleep(d).await;
@@ -694,7 +727,7 @@ mod tests {
             if matches!(self.mode, Mode::FailReserve) {
                 return Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
-                    detail: "down".into(),
+                    detail: "store-down-marker".into(),
                 });
             }
             if let Some(r) = self.reserve_reply.lock().unwrap().pop_front() {
@@ -702,18 +735,21 @@ mod tests {
             }
             self.inner.reserve(req).await
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<crate::domain::tool_history::SettleReply, HistoryStoreError> {
             self.gate().await?;
             if matches!(self.mode, Mode::FailSettle) {
                 return Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
-                    detail: "down".into(),
+                    detail: "store-down-marker".into(),
                 });
             }
             self.inner.settle(req).await
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
             self.gate().await?;
+            if let Some(r) = self.append_reply.lock().unwrap().pop_front() {
+                return Ok(r);
+            }
             self.inner.append(req).await
         }
     }
@@ -1300,6 +1336,25 @@ mod tests {
         assert_eq!((e("reserve"), e("settle"), e("append")), (1, 0, 1));
     }
 
+    /// A failing store logs its detail on the latency path (reserve, through `timed`) and off it
+    /// (append, through `off_path`). Both call sites use `count_store_error`.
+    #[tokio::test]
+    async fn a_failing_store_logs_its_detail_on_both_call_paths() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let store = Fake::new(Mode::Fail);
+        let h = history(&store, Duration::from_secs(1));
+        let session = Arc::new(SessionContext::new(ORG_A, u(5), 1, Findings::new(), StoreBudget::new(Duration::from_secs(1))));
+        h.reserve(&ctx(), &session, &calls(&[("c-1", "a")]), &[u(1)], None).await;
+        let out = logs.text();
+        assert_eq!(out.matches("store-down-marker").count(), 1, "the reserve logs its detail: {out}");
+        let reported = reported_of(&[("c-1", "a")], &[(Decision::Allow, None)]);
+        h.settle(&ctx().with_session(session.clone()), &reported);
+        h.tasks().close();
+        h.tasks().wait().await;
+        let out = logs.text();
+        assert_eq!(out.matches("store-down-marker").count(), 2, "the append logs its detail too: {out}");
+    }
+
     #[tokio::test]
     async fn a_settle_error_is_counted_and_the_append_is_still_written() {
         let (rec, snap) = metrics();
@@ -1568,7 +1623,21 @@ mod tests {
         assert_eq!(reply.trimmed_cap, 1);
         let policy = policy_of(&[count_of(KernelScope::Session, "a")]);
         let out = h.reserve(&ctx(), &session, &calls(&[("c-1", "b")]), &[u(1)], Some(&policy)).await;
-        let kept: Vec<Event> = store.inner.events(ORG_A, Scope::Session, &session.session_id.to_string(), "a").iter().map(kernel_event).collect();
+        let kept: Vec<Event> = store
+            .inner
+            .events(ORG_A, Scope::Session, &session.session_id.to_string(), "a")
+            .iter()
+            .map(|e| {
+                kernel_event(&WindowEvent {
+                    id: e.id,
+                    ts_ms: e.ts_ms,
+                    kind: e.kind,
+                    tool: e.tool.clone(),
+                    fields: e.fields.clone(),
+                    key: e.key,
+                })
+            })
+            .collect();
         assert_eq!(kept.len(), MAX_EVENTS_PER_TOOL);
         let window = Window::new(vec![WindowSet::new(KernelScope::Session, SetTool::Tool("a".into()), kept, Some(flooded_at), false)]);
         assert_eq!(out.window, WindowRead::Read(window.clone()), "the set of `a` carries the mark of the trim");
@@ -1577,11 +1646,12 @@ mod tests {
         assert_eq!(e.missing, vec![Missing::new("c_a", Part::Tenant, MissingReason::Truncated)]);
     }
 
-    /// A read plan of more than 64 sets: each set past 64 comes back truncated in the kernel
-    /// window, and its condition is missing (`Truncated`). A set before the limit is evaluated.
+    /// A policy whose conditions name more than 64 sets: the read plan falls back to the `Every`
+    /// set of the scope (SMA-867 6.5), so the store reads one set and no slot is missing. The early
+    /// stop of a read past the set limit (6.4) has its own tests in the store adapters.
     #[tokio::test]
-    async fn a_set_past_the_read_set_limit_is_truncated_and_its_slot_is_missing() {
-        use paigasus_kernel::tool_policy::history::{Missing, MissingReason};
+    async fn a_policy_past_the_read_set_limit_reads_the_every_set_and_no_slot_is_missing() {
+        use paigasus_kernel::tool_policy::history::MissingReason;
 
         use crate::domain::tool_history::MAX_READ_SETS;
 
@@ -1590,23 +1660,26 @@ mod tests {
         let conditions: Vec<Condition> = (0..=MAX_READ_SETS).map(|i| count_of(KernelScope::Session, &format!("t{i}"))).collect();
         let policy = policy_of(&conditions);
         let plan = policy.read().expect("a read plan");
-        assert_eq!(plan.sets.len(), MAX_READ_SETS + 1);
+        assert_eq!(
+            plan.sets,
+            vec![paigasus_gateway_core::ReadSet {
+                scope: KernelScope::Session,
+                tool: SetTool::Every
+            }]
+        );
         let out = h.reserve(&ctx(), &session, &calls(&[("c-1", "z")]), &[u(1)], Some(&policy)).await;
-        let want: Vec<WindowSet> = plan
-            .sets
-            .iter()
-            .enumerate()
-            .map(|(i, s)| WindowSet::new(s.scope, s.tool.clone(), vec![], None, i >= MAX_READ_SETS))
-            .collect();
-        let window = Window::new(want);
+        let window = Window::new(vec![WindowSet::new(KernelScope::Session, SetTool::Every, vec![], None, false)]);
         assert_eq!(out.window, WindowRead::Read(window.clone()));
-        let slot_of = |i: usize| match &plan.sets[i].tool {
-            SetTool::Tool(name) => format!("c_{name}"),
-            other => panic!("a named set, not {other:?}"),
-        };
         let e = evaluate(policy.conditions(), &window, &out.hold, 0, out.now_ms, policy.catalog());
-        assert_eq!(e.missing, vec![Missing::new(slot_of(MAX_READ_SETS), Part::Tenant, MissingReason::Truncated)]);
-        assert_eq!(e.slots.get(&slot_of(0)), Some(false), "a set before the limit is read");
+        assert_eq!(e.missing, vec![], "the Every set is complete");
+        for i in 0..=MAX_READ_SETS {
+            assert_eq!(e.slots.get(&format!("c_t{i}")), Some(false), "no call of t{i}");
+        }
+        // A truncated Every set still makes every slot missing: the fallback does not fail open.
+        let truncated = Window::new(vec![WindowSet::new(KernelScope::Session, SetTool::Every, vec![], None, true)]);
+        let e = evaluate(policy.conditions(), &truncated, &out.hold, 0, out.now_ms, policy.catalog());
+        assert_eq!(e.missing.len(), MAX_READ_SETS + 1);
+        assert!(e.missing.iter().all(|m| (m.part, m.reason) == (Part::Tenant, MissingReason::Truncated)));
     }
 
     /// Final review I-2: an `any_catalog_tool` condition over a catalog of 65 tools reads the
@@ -1769,6 +1842,28 @@ mod tests {
         });
         let session = link(&h, &turn(&[], &[])).await.expect("a session").session;
         h.reserve(&ctx(), &session, &calls(&[("c-1", "a")]), &[u(1)], None).await;
+        assert_eq!(counter(&snap, names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL, &[]), Some(3));
+    }
+
+    #[tokio::test]
+    async fn the_missing_counter_counts_the_settle_and_append_replies() {
+        let (rec, snap) = metrics();
+        let _local = metrics::set_default_local_recorder(&rec);
+        prime_tool_history_metrics();
+        let (store, h) = setup();
+        store.append_reply.lock().unwrap().push_back(AppendReply {
+            missing_bodies: 2,
+            ..AppendReply::empty()
+        });
+        let session = link(&h, &turn(&[], &[])).await.expect("a session").session;
+        let items = [("c-1", "a"), ("c-2", "a")];
+        h.reserve(&ctx(), &session, &calls(&items[..1]), &[u(1)], None).await;
+        assert!(store.inner.drop_body(session.org, u(1)));
+        // u(1) is reserved: a settle. u(2) is not: an append.
+        let reported = reported_of(&items, &[(Decision::Allow, Some(u(1))), (Decision::Allow, Some(u(2)))]);
+        h.settle(&ctx().with_session(session.clone()), &reported);
+        h.tasks().close();
+        h.tasks().wait().await;
         assert_eq!(counter(&snap, names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL, &[]), Some(3));
     }
 }

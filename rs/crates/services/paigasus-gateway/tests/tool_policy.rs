@@ -19,7 +19,7 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::history::memory::MemorySessionStore;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
-use paigasus_gateway::adapters::http::{AppState, ResponsesSettings, router};
+use paigasus_gateway::adapters::http::{AppState, ChatCompletionRequest, ResponsesSettings, router};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::application::tool_history::ToolHistory;
@@ -199,6 +199,7 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
         iam: ScopedIam::arc(PRINCIPAL_1, scope),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
+        max_response_bytes: 33_554_432,
         capabilities: Capabilities { chat_stream: true },
         limits,
         dpop_enabled: false,
@@ -2199,10 +2200,20 @@ mod detectors {
         for e in [DetectorError::Failed, DetectorError::WrongShape, DetectorError::Timeout, DetectorError::Panicked] {
             debug.push(format!("{e:?}"));
         }
-        let body = injected_body(Ep::ChatJson);
+        // The earlier assistant call holds the canary arguments, so the parsed turn holds them.
+        let mut body_json: Value = serde_json::from_str(&injected_body(Ep::ChatJson)).expect("a json body");
+        body_json["messages"][1]["tool_calls"][0]["function"]["arguments"] = Value::String(secret_args());
+        let body = body_json.to_string();
+        assert!(body.contains(CANARY_HOST) && body.contains(CANARY_SECRET_BODY), "the body holds the canary arguments");
         let ToolTurn::Parsed(facts) = parse_request(Format::OpenAiChat, body.as_bytes()) else {
             panic!("a parsed turn")
         };
+        assert!(facts.prior_calls.iter().any(|c| c.arguments.contains(CANARY_SECRET_BODY)), "the parsed turn holds the canary");
+        debug.push(format!("{facts:?}"));
+        debug.push(format!("{facts:#?}"));
+        let request: ChatCompletionRequest = serde_json::from_str(&body).expect("a chat request");
+        debug.push(format!("{request:?}"));
+        debug.push(format!("{request:#?}"));
         let screen = screen_request(Format::OpenAiChat, body.as_bytes(), &facts, 1 << 20).expect("a screen");
         assert!(screen.result_texts.iter().flatten().any(|t| t.contains(CANARY_PHRASE)), "the screen holds the text");
         debug.push(format!("{screen:?}"));
@@ -3088,6 +3099,7 @@ mod detectors {
                 iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
                 openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
                 max_request_bytes: MIB,
+                max_response_bytes: 33_554_432,
                 capabilities: Capabilities { chat_stream: true },
                 limits: None,
                 dpop_enabled: false,
@@ -3619,6 +3631,7 @@ async fn the_anthropic_route_applies_the_request_policy() {
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
+        max_response_bytes: 33_554_432,
         capabilities: Capabilities { chat_stream: true },
         limits: None,
         dpop_enabled: false,

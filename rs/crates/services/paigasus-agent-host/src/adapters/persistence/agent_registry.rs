@@ -8,8 +8,8 @@ use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::Inbox;
 use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
-use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, QueryResult, SqlErr, Statement, TransactionTrait, Value};
+use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, GatewayModels, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, QueryResult, SqlErr, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
 use super::time::from_micros;
@@ -77,6 +77,16 @@ const GET_INBOX_SQL: &str = concat!(inbox_select!(), "WHERE i.id = $1");
 
 const LIST_INBOXES_SQL: &str = concat!(inbox_select!(), "WHERE i.org_id = $1 AND i.agent_id = $2 AND ($3::uuid IS NULL OR i.id > $3) ORDER BY i.id LIMIT $4");
 
+/// The key of the transaction-scoped advisory lock that serializes every agent write on a gateway
+/// model (SMA-851 D3). It must not be the key of another lock: the migration lock of this host is
+/// 5_580_786, and IAM has 5_580_559, 5_580_467 and 5_580_781.
+pub const GATEWAY_ORG_LOCK_KEY: i64 = 5_580_851;
+
+const GATEWAY_ORG_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1)";
+
+/// The organizations of the active agents on a gateway model, the agent of the write excluded.
+const GATEWAY_ORGS_SQL: &str = "SELECT DISTINCT org_id FROM agent WHERE archived_at IS NULL AND model = ANY($1) AND id <> $2";
+
 const ACTIVE_MODELS_SQL: &str = "SELECT id, org_id, model FROM agent WHERE archived_at IS NULL ORDER BY id";
 
 /// The agent registry on a Postgres pool.
@@ -118,6 +128,22 @@ pub async fn warn_unknown_models(registry: &PgAgentRegistry, caps: &dyn RunCapab
         }
     }
     Ok(warned)
+}
+
+/// Take the lock of the gateway writes in `tx`. Postgres releases it at the commit or the
+/// rollback. Under `READ COMMITTED` each later statement of `tx` sees every write that committed
+/// before the lock was free, so the check after the write sees the agent of a concurrent writer.
+async fn lock_gateway_writes(tx: &DatabaseTransaction) -> Result<(), RegistryError> {
+    tx.query_one_raw(stmt(GATEWAY_ORG_LOCK_SQL, vec![GATEWAY_ORG_LOCK_KEY.into()])).await.map_err(store)?;
+    Ok(())
+}
+
+/// The one-organization rule after the write of `id`, in the same transaction (SMA-851 D3). The
+/// rule itself is [`GatewayModels::check_one_org`].
+async fn check_gateway_org(tx: &DatabaseTransaction, gateway: &GatewayModels, id: &AgentId) -> Result<(), RegistryError> {
+    let rows = tx.query_all_raw(stmt(GATEWAY_ORGS_SQL, vec![gateway.names().to_vec().into(), id.uuid().into()])).await.map_err(store)?;
+    let others = rows.iter().map(|row| row.try_get::<Uuid>("", "org_id").map_err(store)).collect::<Result<Vec<_>, _>>()?;
+    GatewayModels::check_one_org(id.org(), &others)
 }
 
 fn store(e: impl std::fmt::Display) -> RegistryError {
@@ -189,7 +215,11 @@ fn finish_page<T>(mut items: Vec<T>, size: usize, id_of: impl Fn(&T) -> Uuid) ->
 
 #[async_trait]
 impl AgentRegistry for PgAgentRegistry {
-    async fn create(&self, id: &AgentId, fields: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn create(&self, id: &AgentId, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
+        let tx = self.db.begin().await.map_err(store)?;
+        if gateway.is_some() {
+            lock_gateway_writes(&tx).await?;
+        }
         let values = vec![
             id.org().into(),
             id.uuid().into(),
@@ -198,12 +228,18 @@ impl AgentRegistry for PgAgentRegistry {
             fields.instructions.clone().into(),
             fields.tool_names.clone().into(),
         ];
-        match self.db.query_one_raw(stmt(INSERT_AGENT_SQL, values)).await {
-            Ok(Some(row)) => row_to_agent(&row),
-            Ok(None) => Err(RegistryError::Store("the insert of an agent returned no row".to_string())),
-            Err(e) if is_unique_violation(&e, NAME_INDEX) => Err(RegistryError::NameTaken),
-            Err(e) => Err(store(e)),
+        let record = match tx.query_one_raw(stmt(INSERT_AGENT_SQL, values)).await {
+            Ok(Some(row)) => row_to_agent(&row)?,
+            Ok(None) => return Err(RegistryError::Store("the insert of an agent returned no row".to_string())),
+            Err(e) if is_unique_violation(&e, NAME_INDEX) => return Err(RegistryError::NameTaken),
+            Err(e) => return Err(store(e)),
+        };
+        // A refusal drops `tx`, so the insert rolls back.
+        if let Some(gateway) = gateway {
+            check_gateway_org(&tx, gateway, id).await?;
         }
+        tx.commit().await.map_err(store)?;
+        Ok(record)
     }
 
     async fn get(&self, id: Uuid) -> Result<Option<AgentRecord>, RegistryError> {
@@ -222,9 +258,12 @@ impl AgentRegistry for PgAgentRegistry {
         Ok(finish_page(items, size, |a| a.definition.id.uuid()))
     }
 
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
         let version = i64::try_from(version).map_err(|_| RegistryError::Invalid("version"))?;
         let tx = self.db.begin().await.map_err(store)?;
+        if gateway.is_some() {
+            lock_gateway_writes(&tx).await?;
+        }
         let values = vec![
             id.org().into(),
             id.uuid().into(),
@@ -237,6 +276,10 @@ impl AgentRegistry for PgAgentRegistry {
         match tx.query_one_raw(stmt(UPDATE_AGENT_SQL, values)).await {
             Ok(Some(row)) => {
                 let record = row_to_agent(&row)?;
+                // A refusal drops `tx`, so the update rolls back.
+                if let Some(gateway) = gateway {
+                    check_gateway_org(&tx, gateway, id).await?;
+                }
                 tx.commit().await.map_err(store)?;
                 return Ok(record);
             }

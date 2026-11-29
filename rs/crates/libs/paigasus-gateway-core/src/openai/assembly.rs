@@ -431,6 +431,10 @@ impl ChoiceAssembly {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(ChoiceAssembly);
     use crate::json::parse_strict;
     use crate::openai::classify::{Chunk, chunk};
     use crate::types::ToolCallKind;

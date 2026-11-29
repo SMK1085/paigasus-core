@@ -33,7 +33,7 @@ use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use super::pipeline::record_upstream_call;
 use crate::adapters::anthropic::AnthropicRoute;
-use crate::adapters::upstream::UpstreamResponse;
+use crate::adapters::upstream::{Read, UpstreamError, UpstreamResponse};
 use crate::domain::{CallerContext, Credential};
 
 /// What differs between the two routes.
@@ -107,6 +107,11 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
     let Some(client) = state.anthropic.as_ref() else {
         return GatewayError::Internal.into_response();
     };
+    // SMA-759: the answer is read with the `[messages]` hold cap. The routes are mounted only
+    // with `[messages]` on, so a missing table is an internal fault, refused before the limits.
+    let Some(max_bytes) = state.messages.as_ref().map(|m| m.max_held_bytes) else {
+        return GatewayError::Internal.into_response();
+    };
     let fwd = client.forward(headers, query);
 
     // D11: one unit of the request rate; no token is charged (the guard drops with no charge).
@@ -126,7 +131,7 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
     }
 
     let started = Instant::now();
-    let (response, status) = match client.send(route, method, body, false, &fwd).await {
+    let (response, status) = match client.send(route, method, body, Read::Full { max_bytes }, &fwd).await {
         Ok(UpstreamResponse::Full { status, head, body }) => {
             record_upstream_call(status, started, endpoint);
             let mut resp = with_upstream_content_type(status, &head, Body::from(body));
@@ -137,6 +142,23 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
             record_upstream_call(status, started, endpoint);
             let mut resp = with_upstream_content_type(status, &head, Body::from_stream(stream));
             head.apply(resp.headers_mut());
+            (resp, status)
+        }
+        Err(UpstreamError::BodyTooLarge { status, head, limit, .. }) => {
+            // SMA-759 § 4.3–4.5: the upstream status goes to the metric (D5), and the answer keeps
+            // its `request-id`. The guard is already no-charge, so nothing is charged.
+            record_upstream_call(status, started, endpoint);
+            tracing::warn!(
+                endpoint,
+                status = status.as_u16(),
+                limit,
+                config_key = super::messages::MESSAGES.cap_key,
+                "the upstream answer passed the body cap"
+            );
+            let mut resp = GatewayError::UpstreamResponseTooLarge.into_response();
+            // Only the upstream `request-id` is copied, not `retry-after` or `x-should-retry`.
+            head.apply_request_id(resp.headers_mut());
+            let status = resp.status();
             (resp, status)
         }
         Err(err) => {
@@ -174,4 +196,114 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
     }
     drop(guard);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Call);
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use axum::Extension;
+    use axum::http::{HeaderMap, Method, StatusCode};
+    use bytes::Bytes;
+    use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+    use secrecy::SecretString;
+
+    use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute};
+    use crate::adapters::http::AppState;
+    use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+    use crate::adapters::openai::OpenAiClient;
+    use crate::config::{AnthropicConfig, OpenAiConfig};
+    use crate::domain::{CallerContext, Credential};
+
+    /// The handler runs after auth, so it never calls IAM.
+    struct UnusedIam;
+
+    #[async_trait::async_trait]
+    impl Iam for UnusedIam {
+        async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            unreachable!("the handler never calls IAM")
+        }
+        async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
+            unreachable!("the handler never calls IAM")
+        }
+        async fn introspect_token(&self, _token: &str, _dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+            unreachable!("the handler never calls IAM")
+        }
+    }
+
+    /// A TCP listener that counts the connections it accepts and answers none of them.
+    async fn counting_upstream() -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&accepted);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                held.push(socket);
+            }
+        });
+        (base_url, accepted)
+    }
+
+    /// Review Focus 5 (SMA-759 § 4.3): with an Anthropic client but no `[messages]` settings, the
+    /// passthrough has no cap. It refuses with `Internal` and never falls back to "no cap". The
+    /// router mounts the route only with `[messages]`, so this test calls the handler directly.
+    #[tokio::test]
+    async fn a_passthrough_without_messages_settings_is_internal() {
+        let (base_url, accepted) = counting_upstream().await;
+        let anthropic = AnthropicConfig {
+            base_url: base_url.clone(),
+            api_key: SecretString::from("operator-key".to_owned()),
+            extra_ca_bundle_path: None,
+            default_version: "2023-06-01".to_owned(),
+            non_stream_timeout_secs: 5,
+        };
+        let openai = OpenAiConfig {
+            base_url,
+            api_key: SecretString::from("sk-unused".to_owned()),
+            extra_ca_bundle_path: None,
+        };
+        let state = AppState {
+            iam: Arc::new(UnusedIam),
+            openai: Arc::new(OpenAiClient::new(&openai, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")),
+            max_request_bytes: 1_048_576,
+            max_response_bytes: 33_554_432,
+            capabilities: crate::service_info::Capabilities { chat_stream: true },
+            limits: None,
+            dpop_enabled: false,
+            tool_interception: None,
+            tool_policy: None,
+            responses: None,
+            anthropic: Some(Arc::new(AnthropicClient::new(&anthropic, Duration::from_secs(1), Duration::from_secs(1)).expect("client builds"))),
+            messages: None,
+        };
+        let caller = CallerContext {
+            principal_prn: "prn:pgs:iam:::principal/p".to_owned(),
+            scope_prn: "prn:pgs:iam:::organization/o".to_owned(),
+            credential: Credential::Oidc,
+        };
+        let call = Call {
+            route: AnthropicRoute::CountTokens,
+            method: Method::POST,
+            body: Bytes::from_static(b"{}"),
+            endpoint: "messages_count_tokens",
+        };
+        let resp = pass_through(state, Some(Extension(caller)), &HeaderMap::new(), None, call).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("the body reads");
+        let v: serde_json::Value = serde_json::from_slice(&body).expect("a JSON body");
+        assert_eq!(v["error"]["code"], "internal", "{v}");
+        tokio::task::yield_now().await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 0, "no request reached the upstream");
+    }
 }

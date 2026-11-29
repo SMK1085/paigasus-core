@@ -26,7 +26,7 @@ use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
 use metrics::{counter, gauge, histogram};
 use paigasus_gateway_core::{FieldPlan, HistoryPolicy, MalformedCondition, OnUnavailable, map_conditions};
-use paigasus_kernel::tool_policy::history::{Catalog, Condition, HistoryDigester, Part};
+use paigasus_kernel::tool_policy::history::{Catalog, Condition, HistoryDigester, MAX_READ_SETS, Part};
 use paigasus_kernel::tool_policy::{FloorPolicies, ToolPolicies, normalise};
 use paigasus_observability::names;
 use tokio::sync::watch;
@@ -411,6 +411,12 @@ impl PolicyCache {
         let conditions = map_conditions(Part::Tenant, &source.conditions, source.max_window_ms, &floor.slots()).map_err(CompileFailure::History)?;
         let policies = ToolPolicies::compile(Arc::clone(&floor.floor), &source.text, &source.catalog).map_err(|_| CompileFailure::Cedar)?;
         let history = HistoryPolicy::build(&floor.conditions, &conditions, org, catalog_of(source), None, self.digester.as_ref());
+        // Once per tenant compile (a new policy version or a new floor): the warning fires on each
+        // compile of the org. The floor-only policy (`floor_history`) falls back with no log
+        // (SMA-867 § 7.2).
+        if history.read().is_some_and(|r| r.fell_back) {
+            tracing::warn!(org = %org, limit = MAX_READ_SETS, "the history read plan of the tool-policy set falls back to every-tool sets");
+        }
         Ok(CompiledTenant {
             policies: Arc::new(policies),
             history: Arc::new(history),
@@ -1961,6 +1967,52 @@ mod tests {
         tokio::time::advance(secs(3601)).await;
         cache.refresh_once().await;
         assert!(cache.floor_history(ORG, &floor).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tenant_compile_that_falls_back_warns_once() {
+        use paigasus_kernel::tool_policy::history::MAX_READ_SETS;
+        use paigasus_logging::test_support::capture_logs;
+        let src = FakeSource::new();
+        let conditions = (0..=MAX_READ_SETS).map(|i| formerly(&format!("t_{i}"), &format!("tool_{i}"), "amount")).collect();
+        src.set_tenant_conditions(conditions, &[]);
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        let (logs, _guard) = capture_logs();
+        let floor = ready_floor(&cache, OnUnavailable::Closed).await;
+        let compiled = ready_compiled(&cache, &floor, OnUnavailable::Closed).await;
+        assert!(compiled.history.read().is_some_and(|r| r.fell_back));
+        let warns = || logs.text().lines().filter(|l| l.contains("falls back to every-tool sets")).count();
+        assert_eq!(warns(), 1, "{}", logs.text());
+        assert!(cache.refresh_entry(Key::Tenant(ORG), Some(floor.clone())).await);
+        assert_eq!(warns(), 1, "the same version does not warn again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tenant_compile_within_the_limit_does_not_warn() {
+        use paigasus_logging::test_support::capture_logs;
+        let src = FakeSource::new();
+        src.set_tenant_conditions(vec![formerly("t_a", "send", "amount")], &["send"]);
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        let (logs, _guard) = capture_logs();
+        let floor = ready_floor(&cache, OnUnavailable::Closed).await;
+        let compiled = ready_compiled(&cache, &floor, OnUnavailable::Closed).await;
+        assert!(compiled.history.read().is_some_and(|r| !r.fell_back));
+        assert_eq!(logs.text().lines().filter(|l| l.contains("falls back to every-tool sets")).count(), 0);
+    }
+
+    /// Review Focus 5: the floor-only policy falls back too, and logs nothing.
+    #[tokio::test(start_paused = true)]
+    async fn the_floor_history_read_plan_falls_back_too() {
+        use paigasus_kernel::tool_policy::history::MAX_READ_SETS;
+        use paigasus_logging::test_support::capture_logs;
+        let src = FakeSource::new();
+        src.set_floor_conditions((0..=MAX_READ_SETS).map(|i| formerly(&format!("f_{i}"), &format!("tool_{i}"), "amount")).collect());
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        let (logs, _guard) = capture_logs();
+        let floor = ready_floor(&cache, OnUnavailable::Closed).await;
+        let history = cache.floor_history(ORG, &floor).expect("a floor condition");
+        assert!(history.read().expect("a read plan").fell_back);
+        assert_eq!(logs.text().lines().filter(|l| l.contains("falls back to every-tool sets")).count(), 0, "{}", logs.text());
     }
 
     /// `formerly` with the string literal `"x"` in place of the Long literal.

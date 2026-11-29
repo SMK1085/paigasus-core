@@ -253,6 +253,8 @@ mod tests {
         "tool-policy-unavailable",
         // Gateway tool decisions: the one HTTP error of the banner (SMA-776)
         "tool-result-unreplaceable",
+        // Gateway non-stream body cap (SMA-759)
+        "upstream-response-too-large",
         // Shared
         "internal",
         "invalid-request-body",
@@ -272,6 +274,7 @@ mod tests {
         "unknown-model",
         "unknown-tool",
         "invalid-agent-field",
+        "gateway-org-taken",
     ];
 
     #[test]
@@ -283,7 +286,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 101, "the registry should hold 101 reasons");
+        assert_eq!(actual.len(), 103, "the registry should hold 103 reasons");
     }
 
     #[test]

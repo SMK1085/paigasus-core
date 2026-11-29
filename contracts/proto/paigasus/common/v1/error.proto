@@ -337,6 +337,8 @@ enum ErrorReason {
   ERROR_REASON_TOOL_POLICY_UNAVAILABLE = 317;
   // "tool-result-unreplaceable" — the tool policy blocked a Responses computer_call_output, and that item has no field that can carry the notice, so the gateway refused the request (400, OpenAI type "invalid_request_error", param "input"). It is the only code of this banner that is an HTTP error (SMA-776).
   ERROR_REASON_TOOL_RESULT_UNREPLACEABLE = 318;
+  // "upstream-response-too-large" — a non-stream upstream answer passed the cap of its route (max_response_bytes, responses.max_held_bytes or messages.max_held_bytes), so the gateway stopped the read (502, OpenAI type "api_error", not retryable, SMA-759).
+  ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE = 319;
 
   // ---- Shared (900-999) ----------------------------------------------------
   // Any domain may emit these; `domain` is what distinguishes them.
@@ -424,4 +426,10 @@ enum ErrorReason {
   // "invalid-agent-field" — a field of the agent is empty, too long or malformed. HTTP 400.
   // Metadata key `field`: the name of the field.
   ERROR_REASON_INVALID_AGENT_FIELD = 917;
+  // In the shared range (900-999). Emitted by the agent host (SMA-851).
+  // "gateway-org-taken" — the model of the agent is a gateway model, and an active agent of
+  // another organization is on a gateway model. The gateway key serves one organization, so
+  // the write is refused. HTTP 409. No metadata: the answer does not name the other
+  // organization.
+  ERROR_REASON_GATEWAY_ORG_TAKEN = 918;
 }

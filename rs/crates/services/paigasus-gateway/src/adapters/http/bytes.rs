@@ -53,8 +53,15 @@ fn classify(status: StatusCode) -> Option<GatewayError> {
 }
 
 /// `Bytes` with the gateway's OpenAI-compatible envelope on rejection.
-#[derive(Debug)]
 pub(crate) struct EnvelopeBytes(pub(crate) Bytes);
+
+/// SMA-760: the Debug output shows the length, never the body bytes.
+impl std::fmt::Debug for EnvelopeBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(b) = self;
+        f.debug_struct("EnvelopeBytes").field("len", &b.len()).finish()
+    }
+}
 
 impl<S: Send + Sync> FromRequest<S> for EnvelopeBytes {
     type Rejection = Response;
@@ -83,6 +90,13 @@ mod tests {
     use axum::routing::post;
 
     use tower::ServiceExt;
+
+    #[test]
+    fn debug_hides_envelope_bytes_content() {
+        let b = EnvelopeBytes(Bytes::from_static(b"CANARY-7f3a"));
+        assert_eq!(format!("{b:?}"), "EnvelopeBytes { len: 11 }");
+        assert!(!format!("{b:#?}").contains("CANARY"));
+    }
 
     async fn ok(EnvelopeBytes(b): EnvelopeBytes) -> String {
         format!("{}", b.len())

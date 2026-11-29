@@ -195,6 +195,7 @@ impl Rig {
             iam: ScopedIam::arc(principal, ORG_A_PRN),
             openai: Arc::new(openai(base_url, Duration::from_secs(30))),
             max_request_bytes: MIB,
+            max_response_bytes: 33_554_432,
             capabilities: Capabilities { chat_stream: true },
             limits: None,
             dpop_enabled: false,
@@ -635,6 +636,7 @@ impl Rig {
             iam: ScopedIam::arc(principal, ORG_A_PRN),
             openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
             max_request_bytes: MIB,
+            max_response_bytes: 33_554_432,
             capabilities: Capabilities { chat_stream: true },
             limits: None,
             dpop_enabled: false,
@@ -702,7 +704,7 @@ use paigasus_gateway::application::detectors::DetectorPipeline;
 use paigasus_gateway::config::{DETECTOR_MARGIN_MS, DetectorSettings};
 use paigasus_gateway::domain::detectors::{DetectBatch, Detector, DetectorError};
 use paigasus_gateway::domain::limits::UnavailableKind;
-use paigasus_gateway::domain::tool_history::{AppendReply, AppendRequest, HistoryStoreError, LookupReply, LookupRequest, ReserveRequest, SettleRequest, WriteRequest};
+use paigasus_gateway::domain::tool_history::{AppendReply, AppendRequest, HistoryStoreError, LookupReply, LookupRequest, ReserveRequest, SettleReply, SettleRequest, WriteRequest};
 use paigasus_gateway::domain::tool_policy::{PolicyText, SourceError, TenantPolicies};
 use paigasus_gateway_core::OnFailure;
 use paigasus_kernel::detect::Finding;
@@ -778,7 +780,7 @@ impl SessionStore for LookupDown {
     async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError> {
         self.0.reserve(req).await
     }
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
         self.0.settle(req).await
     }
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {

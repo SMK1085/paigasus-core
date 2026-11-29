@@ -103,8 +103,9 @@ pub const GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL: &str = "gateway_tool_history_id
 /// History events that a write removed (SMA-753 D11). `reason` = `retention` (older than the retention) |
 /// `cap` (past 10,000 events for one tool). Primed at 0 for both values.
 pub const GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL: &str = "gateway_tool_history_events_trimmed_total";
-/// History members that the window read skipped because their event body was gone (SMA-753 spec
-/// P10): an expiry race or an eviction. No label. Primed at 0.
+/// History event copies that a write could not find (SMA-867 § 6.3): an append under a reserved id
+/// with no old member in a set, or a settle of an event with no body. An expiry race or an
+/// eviction. No label. Primed at 0.
 pub const GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL: &str = "gateway_tool_history_events_missing_total";
 /// History slots with no value in a decision (SMA-753 spec P7), once per call and slot. Labels
 /// `part` (`floor`, `tenant`) and `reason` (`disabled`, `store`, `no_session`, `truncated`,
@@ -179,9 +180,9 @@ pub const AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS: &str = "agent_host_s
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
 // Agent host worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
-/// Runs that ended. Label: `class` (`completed`, `stopped`, `deterministic`, `transient`, `screened`, `discarded` or `shutdown`).
+/// Runs that ended. Label: `class` (`completed`, `stopped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
 pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
-/// The duration of one run, from the claim to the end of the commit, in seconds. No label.
+/// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
 pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_seconds";
 /// Inbox events that the screen flagged. No label.
 pub const AGENT_HOST_EVENTS_SCREENED_TOTAL: &str = "agent_host_events_screened_total";
@@ -191,6 +192,8 @@ pub const AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL: &str = "agent_host_commit_me
 pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_outcome_unknown_total";
 /// Restarts of a worker of the pool. No label.
 pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";
+/// A gauge: 1 while the worker pool pauses after host faults in a row, else 0. No label.
+pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
 /// The age in seconds of the oldest due pending event (`status = 'pending'`, `not_before <= now()`)
 /// of every inbox of an active agent with a model this binary has, on the database clock, or 0 when there is
 /// none. An event in a leased or locked inbox counts too. Read in each poll of `acquire_next`.
@@ -474,6 +477,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL,
     AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
     AGENT_HOST_WORKER_RESTARTS_TOTAL,
+    AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
     AGENT_HOST_INBOX_LAG_SECONDS,
     AGENT_HOST_ARCHIVED_PENDING_EVENTS,
     AGENT_HOST_EVENT_ATTEMPTS,
@@ -602,6 +606,7 @@ mod tests {
             AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL,
             AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
             AGENT_HOST_WORKER_RESTARTS_TOTAL,
+            AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
             AGENT_HOST_INBOX_LAG_SECONDS,
             AGENT_HOST_ARCHIVED_PENDING_EVENTS,
             AGENT_HOST_EVENT_ATTEMPTS,

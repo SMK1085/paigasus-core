@@ -97,7 +97,6 @@ pub struct Refused {
 
 /// What the request side gives back: the body to send, the request-side report entries, and the
 /// snapshot for `DecisionContext` (D30).
-#[derive(Debug)]
 pub struct RequestOutcome {
     pub body: Bytes,
     pub entries: Vec<RequestEntry>,
@@ -107,6 +106,27 @@ pub struct RequestOutcome {
     pub session: Option<Arc<SessionContext>>,
     /// The write that runs after the limits admission (spec D4). `None` when there is nothing to write.
     pub history: Option<PendingWrite>,
+}
+
+/// SMA-760: the Debug output shows the body length, never the body bytes. The other fields hold
+/// identifiers only and keep their derived output.
+impl std::fmt::Debug for RequestOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            body,
+            entries,
+            snapshot,
+            session,
+            history,
+        } = self;
+        f.debug_struct("RequestOutcome")
+            .field("body_len", &body.len())
+            .field("entries", entries)
+            .field("snapshot", snapshot)
+            .field("session", session)
+            .field("history", history)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the request screen found (SMA-855 § 6.8.1). The result texts live in `screen` and drop
@@ -757,6 +777,19 @@ mod tests {
     async fn run(policy: &RequestToolPolicy, body: Bytes) -> Result<RequestOutcome, Refused> {
         let turn = parse_request(Format::OpenAiChat, &body);
         policy.apply(&ctx(), "m", Format::OpenAiChat, &turn, body).await
+    }
+
+    #[tokio::test]
+    async fn debug_hides_request_outcome_body() {
+        let source = FakeSource::new(testing::FLOOR, FORBID_X);
+        let policy = testing::policy(&source, settings(TenantMode::LogOnly));
+        let body = chat_request(&["x"], r#","note":"CANARY-7f3a""#);
+        let len = body.len();
+        let out = run(&policy, body).await.expect("apply");
+        let text = format!("{out:?}");
+        assert!(text.starts_with(&format!("RequestOutcome {{ body_len: {len}, entries: [")), "{text}");
+        assert!(text.ends_with(", .. }"), "{text}");
+        assert!(!text.contains("CANARY") && !format!("{out:#?}").contains("CANARY"));
     }
 
     fn tool_names(body: &[u8]) -> Vec<String> {
@@ -2161,7 +2194,7 @@ mod tests {
         async fn reserve(&self, req: &ReserveRequest) -> Result<crate::domain::tool_history::AppendReply, crate::domain::tool_history::HistoryStoreError> {
             self.0.reserve(req).await
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), crate::domain::tool_history::HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<crate::domain::tool_history::SettleReply, crate::domain::tool_history::HistoryStoreError> {
             self.0.settle(req).await
         }
         async fn append(&self, req: &crate::domain::tool_history::AppendRequest) -> Result<crate::domain::tool_history::AppendReply, crate::domain::tool_history::HistoryStoreError> {

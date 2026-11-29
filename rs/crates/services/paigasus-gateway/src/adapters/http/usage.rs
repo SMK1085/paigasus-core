@@ -127,7 +127,7 @@ impl StreamUsage {
 /// usually carries one token). A record that holds `"usage":{` is parsed, and the last
 /// `usage.total_tokens` seen wins. A blank line completes a record. At the end of the stream,
 /// `finish()` also completes the last record (SMA-730).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct UsageScanner {
     /// The current partial line, bounded by `MAX_RECORD_BYTES`.
     line: Vec<u8>,
@@ -142,6 +142,33 @@ pub struct UsageScanner {
     oversized: bool,
     records: u64,
     reported: Option<u64>,
+}
+
+/// SMA-760: shows the lengths and the counters, never `line` or `data` (the buffered stream bytes).
+impl std::fmt::Debug for UsageScanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            line: _,
+            line_len,
+            after_cr,
+            data,
+            has_data,
+            record_bytes,
+            oversized,
+            records,
+            reported,
+        } = self;
+        f.debug_struct("UsageScanner")
+            .field("line_len", line_len)
+            .field("after_cr", after_cr)
+            .field("data_len", &data.len())
+            .field("has_data", has_data)
+            .field("record_bytes", record_bytes)
+            .field("oversized", oversized)
+            .field("records", records)
+            .field("reported", reported)
+            .finish_non_exhaustive()
+    }
 }
 
 impl UsageScanner {
@@ -453,5 +480,25 @@ mod tests {
         assert_eq!(non_stream_usage(body), BodyUsage::Completion(4));
         assert_eq!(non_stream_usage(b"not json"), BodyUsage::Completion(0));
         assert_eq!(non_stream_usage(br#"{"usage":{"total_tokens":"many"},"choices":[]}"#), BodyUsage::Completion(0));
+    }
+
+    /// SMA-760: the Debug output shows counts, never the buffered stream bytes.
+    #[test]
+    fn debug_hides_stream_bytes() {
+        let mut scanner = UsageScanner::new();
+        scanner.feed(b"data: {\"x\":\"CANARY-ARGS-7f3a\"");
+        for out in [format!("{scanner:?}"), format!("{scanner:#?}")] {
+            assert!(!out.contains("CANARY"), "Debug leaked stream bytes: {out}");
+            assert!(out.contains("data_len:"), "Debug lacks data_len: {out}");
+        }
+    }
+
+    /// SMA-760: the exact `Debug` of a fresh scanner pins the field list and its order.
+    #[test]
+    fn debug_of_a_new_scanner_is_exact() {
+        assert_eq!(
+            format!("{:?}", UsageScanner::new()),
+            "UsageScanner { line_len: 0, after_cr: false, data_len: 0, has_data: false, record_bytes: 0, oversized: false, records: 0, reported: None, .. }"
+        );
     }
 }

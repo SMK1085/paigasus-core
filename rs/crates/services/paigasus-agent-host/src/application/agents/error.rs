@@ -34,6 +34,9 @@ pub enum AdminError {
     UnknownModel(String),
     /// The host does not have the tool. The value is the tool name.
     UnknownTool(String),
+    /// Another organization has an active agent on a gateway model, and the gateway serves one
+    /// organization (SMA-851 D3).
+    GatewayOrgTaken,
     /// A field breaks a rule. The value is the field name only.
     InvalidField(&'static str),
     /// The page size is out of range.
@@ -81,6 +84,7 @@ impl From<RegistryError> for AdminError {
             RegistryError::Invalid(field) => AdminError::InvalidField(field),
             RegistryError::UnknownModel(model) => AdminError::UnknownModel(model),
             RegistryError::UnknownTool(tool) => AdminError::UnknownTool(tool),
+            RegistryError::GatewayOrgTaken => AdminError::GatewayOrgTaken,
         }
     }
 }
@@ -112,6 +116,7 @@ mod tests {
             (RegistryError::Invalid("name"), AdminError::InvalidField("name")),
             (RegistryError::UnknownModel("m".to_owned()), AdminError::UnknownModel("m".to_owned())),
             (RegistryError::UnknownTool("t".to_owned()), AdminError::UnknownTool("t".to_owned())),
+            (RegistryError::GatewayOrgTaken, AdminError::GatewayOrgTaken),
         ];
         for (from, want) in cases {
             assert_eq!(AdminError::from(from), want);

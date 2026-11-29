@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::json::{Malformed, ResponsesDoc, opt_obj, opt_str, parse_strict, parse_strict_anthropic_request, parse_strict_responses};
 use crate::message_text::TextRole;
-use crate::report::notice_ref;
+use crate::report::{notice_ref, sanitize_name};
 use crate::responses::assembly::tool_call;
 use crate::responses::classify::{ItemClass, item_class};
 use crate::types::{Format, ToolCallKind};
@@ -134,9 +134,10 @@ impl Default for TurnFacts {
     }
 }
 
-/// A tool the caller declared. `Debug` prints `schema`; never log a definition with `{:?}`.
+/// A tool the caller declared. `Debug` shows the sanitized identifiers, the kind and
+/// `has_schema`, never the schema.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ToolDefinition {
     pub name: String,
     /// The tool namespace of a Responses API definition. `None` for every other format.
@@ -144,6 +145,18 @@ pub struct ToolDefinition {
     pub kind: ToolCallKind,
     /// Shared, so a detector can hold the schema without a copy.
     pub schema: Option<Arc<Value>>,
+}
+
+impl std::fmt::Debug for ToolDefinition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name, namespace, kind, schema } = self;
+        f.debug_struct("ToolDefinition")
+            .field("name", &sanitize_name(name))
+            .field("namespace", &namespace.as_deref().map(sanitize_name))
+            .field("kind", kind)
+            .field("has_schema", &schema.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ToolDefinition {
@@ -157,10 +170,10 @@ impl ToolDefinition {
     }
 }
 
-/// A call the caller made on an earlier turn. `Debug` prints `arguments`, which may carry
-/// secrets; never log a prior call with `{:?}`.
+/// A call the caller made on an earlier turn. `Debug` shows the sanitized identifiers, the kind
+/// and `arguments_len`, never the arguments.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PriorCall {
     pub id: Option<String>,
     /// The display name, as `ToolCall::display_name` gives it: `ns.name` for a Responses
@@ -174,6 +187,27 @@ pub struct PriorCall {
     pub local_shell: bool,
     /// The item `id` of a Responses `local_shell_call`. `None` for every other call.
     pub item_id: Option<String>,
+}
+
+impl std::fmt::Debug for PriorCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            id,
+            name,
+            arguments,
+            kind,
+            local_shell,
+            item_id,
+        } = self;
+        f.debug_struct("PriorCall")
+            .field("id", &id.as_deref().map(sanitize_name))
+            .field("name", &sanitize_name(name))
+            .field("kind", kind)
+            .field("local_shell", local_shell)
+            .field("item_id", &item_id.as_deref().map(sanitize_name))
+            .field("arguments_len", &arguments.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A reference to a tool result. It never holds the result content.
@@ -994,6 +1028,88 @@ fn anthropic_latest(messages: &[Value]) -> LatestTurn {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const CANARY: &str = "CANARY-ARGS-7f3a";
+
+    #[test]
+    fn debug_hides_tool_definition_content() {
+        let v = ToolDefinition {
+            name: "read_file".into(),
+            namespace: None,
+            kind: ToolCallKind::Function,
+            schema: Some(Arc::new(json!({"key": CANARY}))),
+        };
+        assert_eq!(format!("{v:?}"), "ToolDefinition { name: \"read_file\", namespace: None, kind: Function, has_schema: true, .. }");
+        assert!(!format!("{v:#?}").contains(CANARY));
+    }
+
+    #[test]
+    fn debug_hides_prior_call_content() {
+        let args = format!(r#"{{"key":"{CANARY}"}}"#);
+        let v = PriorCall {
+            id: Some("call_1".into()),
+            name: "read_file".into(),
+            arguments: args.clone(),
+            kind: ToolCallKind::Function,
+            local_shell: false,
+            item_id: None,
+        };
+        assert_eq!(
+            format!("{v:?}"),
+            format!(
+                "PriorCall {{ id: Some(\"call_1\"), name: \"read_file\", kind: Function, local_shell: false, item_id: None, arguments_len: {}, .. }}",
+                args.len()
+            )
+        );
+        assert!(!format!("{v:#?}").contains(CANARY));
+    }
+
+    #[test]
+    fn debug_sanitizes_prior_call_identifiers() {
+        let v = PriorCall {
+            id: Some("call\"1".into()),
+            name: "read file\n".into(),
+            arguments: String::new(),
+            kind: ToolCallKind::LocalShell,
+            local_shell: true,
+            item_id: Some("item \u{e9}".into()),
+        };
+        assert_eq!(
+            format!("{v:?}"),
+            "PriorCall { id: Some(\"call_1\"), name: \"read_file_\", kind: LocalShell, local_shell: true, item_id: Some(\"item___\"), arguments_len: 0, .. }"
+        );
+    }
+
+    #[test]
+    fn debug_sanitizes_tool_definition_identifiers() {
+        let v = ToolDefinition {
+            name: "read file\n".into(),
+            namespace: Some("ns \u{e9}".into()),
+            kind: ToolCallKind::Function,
+            schema: None,
+        };
+        assert_eq!(
+            format!("{v:?}"),
+            "ToolDefinition { name: \"read_file_\", namespace: Some(\"ns___\"), kind: Function, has_schema: false, .. }"
+        );
+    }
+
+    #[test]
+    fn debug_of_a_parsed_turn_hides_content() {
+        let body = json!({
+            "model": "m",
+            "tools": [{"type":"function","function":{"name":"read","parameters":{"key": CANARY}}}],
+            "messages": [
+                {"role":"user","content":"hi"},
+                {"role":"assistant","tool_calls":[{"id":"c1","type":"function",
+                    "function":{"name":"read","arguments": format!(r#"{{"key":"{CANARY}"}}"#)}}]}
+            ]
+        });
+        let turn = parse_request(Format::OpenAiChat, body.to_string().as_bytes());
+        assert!(matches!(&turn, ToolTurn::Parsed(f) if !f.definitions.is_empty() && !f.prior_calls.is_empty()));
+        assert!(!format!("{turn:?}").contains(CANARY));
+        assert!(!format!("{turn:#?}").contains(CANARY));
+    }
 
     fn facts(format: Format, v: serde_json::Value) -> TurnFacts {
         match parse_request(format, v.to_string().as_bytes()) {

@@ -30,6 +30,17 @@ beside `main`.
   it. The sidebar is open by default from 768px up and collapsed below. On a
   narrow screen it opens over `main`, and Escape or a followed link closes it.
   The choice lasts until the next full page load.
+- **Scrolling:** `main#main` is the scroll container. The window does not
+  scroll. `window.scrollTo`, a `scroll` listener on `window`, and `sticky`
+  relative to the window have no effect. A pathname change resets `main` to the
+  top. This also applies to `scroll={false}`. The reset does not happen when the
+  URL hash names an element. Back and Forward restore the stored offset for each
+  pathname plus query string until the next full page load. Back between two
+  queries of the same pathname does not restore the offset. The stored offset is
+  the last offset before the navigation. Focus moves to `main` only when no element has focus.
+  After a page load, no element has focus. A scroll key then moves focus to
+  `main`, and `main` scrolls. The scroll keys are Page Up, Page Down, Space,
+  the up and down arrows, Home, and End. Tab is not changed.
 - **Groups:** give a `NavEntry` a `group` to put it under that heading.
 - **Switcher badge:** pass `initials` for a square badge of the current item's
   initials. The name then truncates, and hides below 768px. `icon` (for example

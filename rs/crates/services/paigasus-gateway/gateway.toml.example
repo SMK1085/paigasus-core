@@ -18,6 +18,10 @@
 # stream_idle_timeout_secs = 300      # max gap between streamed chunks — default shown
 # max_request_bytes        = 1048576  # reject larger request bodies before parsing (1 MiB) —
 #                                      # default shown
+# max_response_bytes       = 33554432 # env GATEWAY_MAX_RESPONSE_BYTES — default shown
+#                                      # It caps one non-stream chat answer from the upstream.
+#                                      # A larger answer gives a 502 "upstream-response-too-large".
+#                                      # Responses and messages use their own max_held_bytes.
 
 # Serve streamed (SSE) chat completions (default true). When false, a request carrying
 # `stream: true` is rejected with 400 and `param: "stream"`, and the gateway.chat.stream
@@ -169,7 +173,8 @@
 # [tool_interception]
 # enabled             = false      # env GATEWAY_TOOL_INTERCEPTION__ENABLED
 # max_record_bytes    = 1048576    # one SSE record; larger is a failure
-# max_held_bytes      = 4194304    # all held bytes of one stream; also the cap on one non-stream body
+# max_held_bytes      = 4194304    # all held bytes of one stream; for a non-stream chat body, the cap on the body that
+#                                  # interception checks (max_response_bytes caps the read itself)
 # max_hold_secs       = 300        # from a tool call's first fragment to its completion
 # decide_timeout_secs = 5
 # keepalive_secs      = 10         # ": keep-alive" comment while a call is held; < max_hold_secs
@@ -185,7 +190,8 @@
 # enabled           = false      # env GATEWAY_RESPONSES__ENABLED
 # max_request_bytes = 16777216   # env GATEWAY_RESPONSES__MAX_REQUEST_BYTES; over this is a 413
 # max_record_bytes  = 16777216   # env GATEWAY_RESPONSES__MAX_RECORD_BYTES; one SSE record
-# max_held_bytes    = 33554432   # env GATEWAY_RESPONSES__MAX_HELD_BYTES; all held bytes of one stream
+# max_held_bytes    = 33554432   # env GATEWAY_RESPONSES__MAX_HELD_BYTES; all held bytes of one stream.
+#                                # Also caps the non-stream upstream read, with interception on or off; over it is a 502.
 #   # Operator notes (spec 9):
 #   # 1. The gateway does not rewrite "store". With store = true (the OpenAI default),
 #   #    OpenAI keeps the output, a blocked call included, for its retention period.
@@ -220,7 +226,8 @@
 # enabled           = false      # env GATEWAY_MESSAGES__ENABLED
 # max_request_bytes = 33554432   # env GATEWAY_MESSAGES__MAX_REQUEST_BYTES; over this is a 413
 # max_record_bytes  = 8388608    # env GATEWAY_MESSAGES__MAX_RECORD_BYTES; one SSE record
-# max_held_bytes    = 33554432   # env GATEWAY_MESSAGES__MAX_HELD_BYTES; all held bytes of one stream
+# max_held_bytes    = 33554432   # env GATEWAY_MESSAGES__MAX_HELD_BYTES; all held bytes of one stream.
+#                                # Also caps the non-stream upstream read (and count_tokens, models), with interception on or off; over it is a 502.
 # max_hold_secs     = 600        # env GATEWAY_MESSAGES__MAX_HOLD_SECS; longest hold of one tool call, at most 86400
 #
 # SMA-752: Cedar tool-call decisions (spec 6.4). Off by default; with enabled = false the

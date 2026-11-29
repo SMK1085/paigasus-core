@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::domain::limits::UnavailableKind;
-use crate::domain::tool_history::{EventKind, HistoryStoreError};
+use crate::domain::tool_history::{EventKind, HistoryStoreError, WindowEvent};
 
 /// The version of the event body encoding. A reader ignores unknown fields (rolling upgrade).
 pub const BODY_VERSION: u64 = 1;
@@ -69,12 +69,6 @@ fn id_prefix() -> String {
     format!(r#"{{"v":{BODY_VERSION},"id":""#)
 }
 
-/// The byte offset of the id in every body that `encode_body` writes. The id is the 36-character
-/// hyphenated text of the uuid. The Redis window read compares these 36 bytes with the member.
-pub fn id_offset() -> usize {
-    id_prefix().len()
-}
-
 fn encode_field(field: &Field) -> Value {
     match field {
         Field::Long(n) => Value::from(*n),
@@ -99,6 +93,19 @@ struct Body {
     kid: Option<String>,
     #[serde(default)]
     b: Option<u64>,
+}
+
+impl From<DecodedBody> for WindowEvent {
+    fn from(b: DecodedBody) -> Self {
+        WindowEvent {
+            id: b.id,
+            ts_ms: b.ts_ms,
+            kind: b.kind,
+            tool: b.tool,
+            fields: b.fields,
+            key: b.key,
+        }
+    }
 }
 
 pub fn decode_error(detail: impl Into<String>) -> HistoryStoreError {
@@ -163,6 +170,10 @@ fn decode_field(value: &Value) -> Result<Field, HistoryStoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Body);
 
     fn path(text: &str) -> FieldPath {
         FieldPath::new(text.split('.').map(str::to_owned).collect()).expect("a path")
@@ -190,18 +201,6 @@ mod tests {
         assert!(unparsed.ends_with(r#""t":"send","b":1}"#), "{unparsed}");
         let head = encode_body(id, 42, EventKind::Result, "send", None);
         assert!(head.ends_with(r#""t":"send"}"#), "{head}");
-    }
-
-    /// The Redis window read checks the member against these bytes of the body.
-    #[test]
-    fn the_id_is_at_the_id_offset_of_every_body() {
-        let id = Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0000_0042);
-        let at = id_offset();
-        assert_eq!(at, r#"{"v":1,"id":""#.len());
-        for stored in [Some((&sample(), Some(KeyId::new([1; 8])))), Some((&Fields::Unparsed, None)), None] {
-            let body = encode_body(id, 7, EventKind::Call, r#"x","id":"y"#, stored);
-            assert_eq!(&body[at..at + 36], id.to_string(), "{body}");
-        }
     }
 
     #[test]

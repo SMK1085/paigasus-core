@@ -731,6 +731,11 @@ class ErrorReason(betterproto2.Enum):
     "tool-result-unreplaceable" — the tool policy blocked a Responses computer_call_output, and that item has no field that can carry the notice, so the gateway refused the request (400, OpenAI type "invalid_request_error", param "input"). It is the only code of this banner that is an HTTP error (SMA-776).
     """
 
+    UPSTREAM_RESPONSE_TOO_LARGE = 319
+    """
+    "upstream-response-too-large" — a non-stream upstream answer passed the cap of its route (max_response_bytes, responses.max_held_bytes or messages.max_held_bytes), so the gateway stopped the read (502, OpenAI type "api_error", not retryable, SMA-759).
+    """
+
     INTERNAL = 900
     """
     ---- Shared (900-999) ----------------------------------------------------
@@ -871,6 +876,15 @@ class ErrorReason(betterproto2.Enum):
     Metadata key `field`: the name of the field.
     """
 
+    GATEWAY_ORG_TAKEN = 918
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-851).
+    "gateway-org-taken" — the model of the agent is a gateway model, and an active agent of
+    another organization is on a gateway model. The gateway key serves one organization, so
+    the write is refused. HTTP 409. No metadata: the answer does not name the other
+    organization.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -958,6 +972,7 @@ class ErrorReason(betterproto2.Enum):
             316: "ERROR_REASON_TOOL_RESULT_BLOCKED",
             317: "ERROR_REASON_TOOL_POLICY_UNAVAILABLE",
             318: "ERROR_REASON_TOOL_RESULT_UNREPLACEABLE",
+            319: "ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -976,6 +991,7 @@ class ErrorReason(betterproto2.Enum):
             915: "ERROR_REASON_UNKNOWN_MODEL",
             916: "ERROR_REASON_UNKNOWN_TOOL",
             917: "ERROR_REASON_INVALID_AGENT_FIELD",
+            918: "ERROR_REASON_GATEWAY_ORG_TAKEN",
         }
 
     @classmethod
@@ -1065,6 +1081,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TOOL_RESULT_BLOCKED": 316,
             "ERROR_REASON_TOOL_POLICY_UNAVAILABLE": 317,
             "ERROR_REASON_TOOL_RESULT_UNREPLACEABLE": 318,
+            "ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE": 319,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,
@@ -1083,6 +1100,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_UNKNOWN_MODEL": 915,
             "ERROR_REASON_UNKNOWN_TOOL": 916,
             "ERROR_REASON_INVALID_AGENT_FIELD": 917,
+            "ERROR_REASON_GATEWAY_ORG_TAKEN": 918,
         }
 
 
@@ -1098,11 +1116,12 @@ class Actor(betterproto2.Message):
     what stops that from becoming a second spelling of "unknown".
 
     Deliberately carries no `kind` enum: the PRN's resource-type segment already
-    encodes it (user / service-account / principal), and the resource-type accessor is
-    exported from the kernel bindings in every language (`prnResourceType` in TS/JS,
-    `prn_resource_type` in Rust/Python), so branching on kind does not require a
-    duplicated field. It also carries no `display_name`: adding a proto field is
-    non-breaking, so it can land the day a consumer needs one.
+    encodes it (user / service-account / principal), and the resource-type segment is
+    readable in every language: `prnParse(prn)` returns it as `resourceType` when `ok`
+    is true (TS/JS), `Prn::resource_type()` returns it (Rust), and `prn_resource_type`
+    returns it (Python), so branching on kind does not require a duplicated field.
+    It also carries no `display_name`: adding a proto field is non-breaking, so it
+    can land the day a consumer needs one.
     """
 
     prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)

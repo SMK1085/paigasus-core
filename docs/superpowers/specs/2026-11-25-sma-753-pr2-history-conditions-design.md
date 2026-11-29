@@ -242,6 +242,8 @@ the `ToolCall` is there. `ReportedCall` carries the fields. The decision record 
 
 ### P4. The window read (S4)
 
+Changed by SMA-867 (`2026-11-28-sma-867-history-member-body-design.md` § 6.4).
+
 - The cache computes a `ReadPlan` for each set at load: the scopes, the tool sets, and `W_max`.
   Each request computes `from_ms = now - W_max`.
 - `ReserveRequest` gets `read: Option<ReadPlan>`. With no condition, it is `None`, and the reserve
@@ -301,6 +303,8 @@ unavailable. Each form has a test.
 
 ### P7. Failure rules for the slots (S5)
 
+Changed by SMA-867 (`2026-11-28-sma-867-history-member-body-design.md` § 6.5).
+
 The rules are the table of design D10, with the rows that the PR 1 code needs.
 
 | Case | Floor slots | Tenant part |
@@ -351,6 +355,8 @@ The rules are the table of design D10, with the rows that the PR 1 code needs.
 - A settle for an event that the reserve never wrote is a no-op, as today (`redis.rs:284`).
 
 ### P10. A missing event body (S8)
+
+Changed by SMA-867 (`2026-11-28-sma-867-history-member-body-design.md` § 6.3).
 
 The window read skips a member whose `e:` body does not exist. It does not fail the reserve, and
 the event does not count. A new metric counts it:

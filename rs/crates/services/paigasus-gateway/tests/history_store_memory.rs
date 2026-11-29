@@ -80,6 +80,16 @@ async fn settle_sets_the_verdict_and_writes_the_call_link() {
 }
 
 #[tokio::test]
+async fn a_settle_of_an_event_whose_body_is_gone_counts_it_missing() {
+    contract::a_settle_of_an_event_whose_body_is_gone_counts_it_missing(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_settle_counts_a_gone_event_once_not_once_per_link() {
+    contract::a_settle_counts_a_gone_event_once_not_once_per_link(&harness()).await;
+}
+
+#[tokio::test]
 async fn settle_twice_is_idempotent() {
     contract::settle_twice_is_idempotent(&harness()).await;
 }
@@ -275,6 +285,36 @@ async fn a_result_copies_the_exact_fields_of_an_adversarial_call() {
 }
 
 #[tokio::test]
+async fn an_append_under_a_reserved_id_rewrites_its_one_member() {
+    contract::an_append_under_a_reserved_id_rewrites_its_one_member(&harness()).await;
+}
+
+#[tokio::test]
+async fn an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member() {
+    contract::an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link() {
+    contract::a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link() {
+    contract::a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_rewrite_finds_the_member_of_an_adversarial_tool_name() {
+    contract::a_rewrite_finds_the_member_of_an_adversarial_tool_name(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_repeated_id_in_one_batch_leaves_one_member() {
+    contract::a_repeated_id_in_one_batch_leaves_one_member(&harness()).await;
+}
+
+#[tokio::test]
 async fn the_window_returns_the_events_of_each_requested_set_in_order() {
     contract::the_window_returns_the_events_of_each_requested_set_in_order(&harness()).await;
 }
@@ -300,13 +340,18 @@ async fn the_mark_keeps_the_larger_value() {
 }
 
 #[tokio::test]
-async fn a_read_over_64_sets_returns_the_rest_as_truncated() {
-    contract::a_read_over_64_sets_returns_the_rest_as_truncated(&harness()).await;
+async fn a_read_over_64_sets_truncates_every_set() {
+    contract::a_read_over_64_sets_truncates_every_set(&harness()).await;
 }
 
 #[tokio::test]
-async fn a_read_over_20_000_events_returns_the_rest_as_truncated() {
-    contract::a_read_over_20_000_events_returns_the_rest_as_truncated(&harness()).await;
+async fn a_read_over_20_000_events_truncates_every_set() {
+    contract::a_read_over_20_000_events_truncates_every_set(&harness()).await;
+}
+
+#[tokio::test]
+async fn an_early_stop_still_writes_the_events_of_the_hold() {
+    contract::an_early_stop_still_writes_the_events_of_the_hold(&harness()).await;
 }
 
 #[tokio::test]
@@ -315,8 +360,8 @@ async fn a_tool_past_256_in_the_index_marks_every_tool() {
 }
 
 #[tokio::test]
-async fn a_missing_body_is_skipped_and_counted() {
-    contract::a_missing_body_is_skipped_and_counted(&harness()).await;
+async fn a_window_read_returns_an_event_whose_body_is_gone() {
+    contract::a_window_read_returns_an_event_whose_body_is_gone(&harness()).await;
 }
 
 #[tokio::test]

@@ -24,6 +24,7 @@ use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::{AgentAdmin, ResourceKey};
 use paigasus_agent_host::application::auth::{Caller, CallerKind};
 use paigasus_agent_host::application::lease_keeper::KeeperTiming;
+use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, run_worker_pool};
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
@@ -33,7 +34,7 @@ use paigasus_agent_host_core::ids::{EventId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::NewInboxEvent;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::{InboxRepository, InsertOutcome, LeaseRepository};
-use paigasus_agent_host_core::registry::AgentFields;
+use paigasus_agent_host_core::registry::{AgentFields, GatewayModels};
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_observability::names;
@@ -116,6 +117,10 @@ fn worker_with(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<Mo
         },
         max_runs_per_lease,
         caps: MemoryCaps::default(),
+        host_fault: HostFaultSettings {
+            pause_after: 3,
+            pause: Duration::from_secs(30),
+        },
     };
     RunWorker::new(ports, settings)
 }
@@ -462,6 +467,7 @@ async fn an_agent_created_while_the_pool_runs_is_served_without_a_restart() {
         Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
         Arc::new(StubIam::api_key(principal)),
         Arc::new(MintIds),
+        GatewayModels::default(),
     );
     let caller = Caller {
         principal: PrincipalId::from_uuid(principal),

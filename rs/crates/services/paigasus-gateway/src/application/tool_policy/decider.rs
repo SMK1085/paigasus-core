@@ -1242,7 +1242,7 @@ mod tests {
         async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError> {
             if self.1.fetch_add(1, Ordering::SeqCst) == 0 { self.0.reserve(req).await } else { Err(down()) }
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
             self.0.settle(req).await
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
@@ -1628,7 +1628,7 @@ mod tests {
     use crate::domain::decision_log::OsEntropy;
     use crate::domain::limits::{SystemClock, UnavailableKind};
     use crate::domain::tool_history::{
-        AppendReply, AppendRequest, EventKind, EventVerdict, HistoryStoreError, LookupReply, LookupRequest, ReserveRequest, Scope, SessionStore, SettleRequest, WriteRequest,
+        AppendReply, AppendRequest, EventKind, EventVerdict, HistoryStoreError, LookupReply, LookupRequest, ReserveRequest, Scope, SessionStore, SettleReply, SettleRequest, WriteRequest,
     };
 
     /// A store whose every call fails.
@@ -1652,7 +1652,7 @@ mod tests {
         async fn reserve(&self, _: &ReserveRequest) -> Result<AppendReply, HistoryStoreError> {
             Err(down())
         }
-        async fn settle(&self, _: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, _: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
             Err(down())
         }
         async fn append(&self, _: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
@@ -1757,7 +1757,7 @@ mod tests {
             tokio::time::sleep(self.1).await;
             self.0.reserve(req).await
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
             self.0.settle(req).await
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
@@ -2075,7 +2075,7 @@ mod tests {
             self.1.notified().await;
             self.0.reserve(req).await
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
             self.0.settle(req).await
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
@@ -2157,7 +2157,7 @@ mod tests {
             }
             self.0.reserve(req).await
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
             self.0.settle(req).await
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
