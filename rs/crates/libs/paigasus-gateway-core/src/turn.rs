@@ -1055,6 +1055,36 @@ mod tests {
     }
 
     #[test]
+    fn debug_sanitizes_prior_call_identifiers() {
+        let v = PriorCall {
+            id: Some("call\"1".into()),
+            name: "read file\n".into(),
+            arguments: String::new(),
+            kind: ToolCallKind::LocalShell,
+            local_shell: true,
+            item_id: Some("item \u{e9}".into()),
+        };
+        assert_eq!(
+            format!("{v:?}"),
+            "PriorCall { id: Some(\"call_1\"), name: \"read_file_\", kind: LocalShell, local_shell: true, item_id: Some(\"item___\"), arguments_len: 0, .. }"
+        );
+    }
+
+    #[test]
+    fn debug_sanitizes_tool_definition_identifiers() {
+        let v = ToolDefinition {
+            name: "read file\n".into(),
+            namespace: Some("ns \u{e9}".into()),
+            kind: ToolCallKind::Function,
+            schema: None,
+        };
+        assert_eq!(
+            format!("{v:?}"),
+            "ToolDefinition { name: \"read_file_\", namespace: Some(\"ns___\"), kind: Function, has_schema: false, .. }"
+        );
+    }
+
+    #[test]
     fn debug_of_a_parsed_turn_hides_content() {
         let body = json!({
             "model": "m",

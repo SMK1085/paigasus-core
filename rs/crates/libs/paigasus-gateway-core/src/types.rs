@@ -5,6 +5,8 @@
 //! breaking change. These types move to `paigasus-kernel` with SMA-752, when a binding needs
 //! them (spec D1).
 
+use crate::report::sanitize_name;
+
 /// Which wire shape a tool call came from.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,9 +113,9 @@ impl std::fmt::Debug for ToolCall {
         f.debug_struct("ToolCall")
             .field("choice", choice)
             .field("position", position)
-            .field("id", &id.as_deref().map(crate::report::sanitize_name))
-            .field("name", &crate::report::sanitize_name(name))
-            .field("namespace", &namespace.as_deref().map(crate::report::sanitize_name))
+            .field("id", &id.as_deref().map(sanitize_name))
+            .field("name", &sanitize_name(name))
+            .field("namespace", &namespace.as_deref().map(sanitize_name))
             .field("kind", kind)
             .field("arguments_len", &arguments.len())
             .finish_non_exhaustive()
