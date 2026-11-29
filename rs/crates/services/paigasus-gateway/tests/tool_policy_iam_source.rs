@@ -743,3 +743,98 @@ async fn an_unknown_opt_in_from_iam_gives_unknown_provider() {
 async fn an_opt_in_outside_orgs_gives_not_permitted() {
     an_unrunnable_opt_in(&["acme_dlp"], "0190a100-0000-7000-8000-0000000000b2", "acme_dlp", "not_permitted").await;
 }
+
+// --- SMA-857: the judge opt-in from IAM --------------------------------------------------------
+
+/// A tenant answer of IAM in mode enforce with the judge opt-in `judge`.
+fn tenant_with_judge(version: u64, judge: bool) -> pb::GetCompiledToolPoliciesResponse {
+    let mut r = tenant_response(version, pb::ToolPolicyMode::Enforce, "@id(\"p\") permit(principal, action, resource);");
+    r.settings.as_mut().expect("settings").judge = judge;
+    r
+}
+
+/// A gateway config with the IAM source, the detectors on and no judge table.
+// `figment::Jail::expect_with` fixes its closure's `Err` type to `figment::Error`.
+#[allow(clippy::result_large_err)]
+fn no_judge_config(addr: std::net::SocketAddr, credential_file: &std::path::Path) -> GatewayConfig {
+    let toml = format!(
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n",
+        credential_file.to_string_lossy()
+    );
+    let mut out = None;
+    figment::Jail::expect_with(|jail| {
+        jail.create_file("gateway.toml", &toml)?;
+        let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+        cfg.validate().expect("the config validates");
+        out = Some(cfg);
+        Ok(())
+    });
+    out.expect("a config")
+}
+
+/// § 7.4, § 6.6: IAM answers `judge = true` and the gateway has no judge table. A call with an
+/// `invalid_args` finding (low, in the default band) gets `detector_error` from `judge` with the
+/// version `not_configured` at `high`.
+#[tokio::test]
+async fn an_iam_opt_in_with_no_judge_table_gives_not_configured() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, "")));
+    s.script_tenant(Ok(tenant_with_judge(1, true)));
+    let (_dir, path) = credential("K");
+    let cfg = no_judge_config(s.addr, &path);
+    let recorder = Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing());
+    let rt = build_tool_policy_with_env(&cfg, recorder, None, &HashMap::<String, String>::new()).expect("builds");
+    let (_cache, policy) = rt.policy.clone().expect("the request side");
+
+    // The tool needs `path`, and the call sends `{}`: one `invalid_args` finding at `low`.
+    let tools = serde_json::json!([{"type":"function","function":{"name":"ls","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}]);
+    let body = Bytes::from(serde_json::json!({"model":"m","messages":[{"role":"user","content":"hi"}],"tools":tools}).to_string());
+    let turn = parse_request(Format::OpenAiChat, &body);
+    let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some("req-1".into()));
+    let out = policy.apply(&ctx, "m", Format::OpenAiChat, &turn, body).await.expect("apply");
+    assert!(out.snapshot.judge, "the opt-in from IAM reaches the snapshot");
+    let answer = serde_json::json!({"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c0","type":"function","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}).to_string();
+    let calls = parse_body(Format::OpenAiChat, answer.as_bytes(), 1 << 20).expect("answer").calls;
+    let decide = rt.decider.decide(Arc::new(ctx.with_policy(out.snapshot)), Arc::new(turn), calls);
+    let decided = tokio::time::timeout(Duration::from_secs(10), decide).await.expect("the decision ends in time").expect("decide");
+
+    let invalid = decided
+        .iter()
+        .filter_map(|d| d.detail.as_ref())
+        .filter_map(|d| d.cedar.as_ref())
+        .flat_map(|c| c.findings.iter())
+        .filter(|f| f.kind == "invalid_args")
+        .count();
+    assert_eq!(invalid, 1, "the call has its low finding");
+    assert_eq!(failure_of(&decided, "judge"), [(Some(paigasus_kernel::detect::Severity::High), "not_configured".to_owned())]);
+}
+
+/// § 7.4: a change of the judge flag alone at IAM reaches the snapshot of the gateway on the next
+/// load. The set version stays 1, so only the version token changes.
+#[tokio::test]
+async fn an_iam_judge_flag_change_reaches_the_gateway() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, "")));
+    s.script_tenant(Ok(tenant_with_judge(1, true)));
+    let (_dir, path) = credential("K");
+    let cfg = no_judge_config(s.addr, &path);
+    let recorder = Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing());
+    let rt = build_tool_policy_with_env(&cfg, recorder, None, &HashMap::<String, String>::new()).expect("builds");
+    let (cache, policy) = rt.policy.clone().expect("the request side");
+    let body = Bytes::from_static(br#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#);
+    let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some("req-1".into()));
+
+    let first = policy
+        .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+        .await
+        .expect("apply");
+    assert!(first.snapshot.judge, "on");
+
+    s.script_tenant(Ok(tenant_with_judge(1, false)));
+    cache.invalidate_all();
+    let second = policy
+        .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+        .await
+        .expect("apply");
+    assert!(!second.snapshot.judge, "off after the flag change");
+}

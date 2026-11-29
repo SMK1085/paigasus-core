@@ -19,6 +19,7 @@ use metrics::counter;
 use paigasus_gateway_core::{AllowAll, ToolCallDecider};
 use paigasus_kernel::tool_policy::history::HistoryDigester;
 use paigasus_observability::names;
+use secrecy::SecretString;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
@@ -29,14 +30,20 @@ use crate::adapters::detectors::{BuiltInDetector, NonceSource, OsNonce, WebhookD
 use crate::adapters::history::HmacHistoryDigester;
 use crate::adapters::http::interception::ToolInterception;
 use crate::adapters::iam::client::build_channel;
+use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
+use crate::adapters::upstream::ExtraCaError;
 use crate::application::decision_log::DecisionRecorder;
 use crate::application::detectors::DetectorPipeline;
+use crate::application::detectors::judge::JudgeDetector;
+use crate::application::detectors::judge_cache::JudgeCache;
+use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
+use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
-use crate::config::{EnvReader, GatewayConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_webhook_secrets};
+use crate::config::{EnvReader, GatewayConfig, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key, load_webhook_secrets};
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
@@ -370,22 +377,38 @@ pub fn build_tool_policy_with_env(config: &GatewayConfig, recorder: Arc<Decision
             "the tool policy is on (SMA-752): tool definitions, results and calls are checked against the Cedar policies"
         );
     }
-    // The labels hold every kind that a configured webhook declares (SMA-856 D17). One value is
-    // shared by the priming, the decider and the request side.
-    let labels = Arc::new(FindingLabels::with_webhook_kinds(
-        config.tool_policy.detectors.webhook.iter().flat_map(|w| w.kinds.iter().map(String::as_str)),
-    ));
+    // SMA-857: the judge counts only with the detectors on. `load_judge_key` reads nothing with
+    // the detectors off or with no judge table.
+    let judge = config.tool_policy.detectors.judge.as_ref().filter(|_| config.tool_policy.detectors.enabled);
+    // The labels hold every kind that a configured webhook declares (SMA-856 D17), and the judge
+    // triples when a judge is configured (SMA-857 D13). One value is shared by the priming, the
+    // decider and the request side.
+    let mut labels = FindingLabels::with_webhook_kinds(config.tool_policy.detectors.webhook.iter().flat_map(|w| w.kinds.iter().map(String::as_str)));
+    if judge.is_some() {
+        labels = labels.with_judge();
+    }
+    let labels = Arc::new(labels);
     prime_tool_policy_metrics(&labels);
     // With the detectors off no secret is read and no client is built.
-    let secrets = if config.tool_policy.detectors.enabled {
-        load_webhook_secrets(config, env).map_err(anyhow::Error::msg)?
+    let (secrets, judge_key) = if config.tool_policy.detectors.enabled {
+        (load_webhook_secrets(config, env).map_err(anyhow::Error::msg)?, load_judge_key(config, env).map_err(anyhow::Error::msg)?)
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), None)
     };
-    let detectors = build_detectors(config, secrets)?;
+    let detectors = build_detectors(config, secrets, judge_key)?;
+    // D18, ruling C11: with the detectors on, every judge series that can move is primed. With no
+    // judge, only `not_configured` can move (an IAM opt-in, PD11).
+    if detectors.is_some() {
+        if judge.is_some() {
+            prime_judge_metrics();
+        } else {
+            prime_judge_not_configured();
+        }
+    }
     if let Some(pipeline) = &detectors {
         cache.set_webhook_registry(Arc::clone(pipeline.registry()));
     }
+    cache.set_judge_configured(judge.is_some());
     let mut cedar = CedarDecider::new(Arc::clone(&recorder)).with_finding_labels(Arc::clone(&labels));
     if let Some(pipeline) = &detectors {
         cedar = cedar.with_detectors(
@@ -397,7 +420,9 @@ pub fn build_tool_policy_with_env(config: &GatewayConfig, recorder: Arc<Decision
     let mut request_side = RequestToolPolicy::new(Arc::clone(&cache), settings, Arc::clone(&recorder))
         .with_detectors(detectors.clone(), config.tool_policy.detector_settings(config.default_detector_scan_bytes()))
         .with_finding_labels(labels)
-        .with_org_webhooks(config.tool_policy.org_webhooks());
+        .with_org_webhooks(config.tool_policy.org_webhooks())
+        .with_org_judge(config.tool_policy.org_judge())
+        .with_judge_text(judge.map(|j| j.max_message_bytes));
     if let Some(h) = &history {
         cedar = cedar.with_history(Arc::clone(h));
         request_side = request_side.with_history(Arc::clone(h));
@@ -432,14 +457,16 @@ pub fn history_digester(config: Option<&ToolHistoryConfig>) -> anyhow::Result<Ar
 }
 
 /// The one detector pipeline of the gateway (SMA-855 § 6.6.4): the built-in stage and one webhook
-/// detector for each `[[tool_policy.detectors.webhook]]`, in config order. No judge yet. With
-/// `[tool_policy.detectors] enabled = false` there is none, and one info line says so at boot.
+/// detector for each `[[tool_policy.detectors.webhook]]`, in config order, and the judge stage
+/// when `[tool_policy.detectors.judge]` is set (SMA-857). With `[tool_policy.detectors] enabled =
+/// false` there is none, and one info line says so at boot.
 ///
 /// # Errors
 ///
 /// A provider with no secret in `secrets`, or a CA bundle or client that does not build. The error
-/// names the provider.
-fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, ProviderSecrets>) -> anyhow::Result<Option<Arc<DetectorPipeline>>> {
+/// names the provider. A judge table with no `judge_key`, or a judge key or CA bundle that is not
+/// usable: the error names `tool_policy.detectors.judge`, never the key or the path (A4).
+fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, ProviderSecrets>, judge_key: Option<SecretString>) -> anyhow::Result<Option<Arc<DetectorPipeline>>> {
     let settings = config.tool_policy.detector_settings(config.default_detector_scan_bytes());
     if !settings.enabled {
         tracing::info!("tool-policy detectors are off: findings come only from the kernel");
@@ -463,12 +490,60 @@ fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, Provide
     prime_webhook_failure_metrics(&names);
     // A4: the count only. No URL, path or secret reaches the log.
     tracing::info!(webhooks = entries.len(), "tool-policy detectors are on: the built-in stage and the configured webhook providers");
+    let judge = match &config.tool_policy.detectors.judge {
+        Some(cfg) => {
+            let key = judge_key.ok_or_else(|| anyhow::anyhow!("tool_policy.detectors.judge.api_key_env: no key was loaded"))?;
+            Some(build_judge(cfg, key, clock)?)
+        }
+        None => None,
+    };
     Ok(Some(Arc::new(DetectorPipeline::new(
         Arc::new(BuiltInDetector::new(settings.max_scan_bytes)),
         WebhookRegistry::new(entries),
-        None,
+        judge,
         settings.timeout,
     ))))
+}
+
+/// The judge stage of `[tool_policy.detectors.judge]` (SMA-857): the adapter, the verdict cache,
+/// the detector, its own budget (D6) and its selection (D4). The boot line names the model id and
+/// the host only (A4).
+fn build_judge(cfg: &JudgeConfig, key: SecretString, clock: Arc<dyn Clock>) -> anyhow::Result<JudgeStage> {
+    let model = OpenAiJudge::from_config(cfg, key).map_err(judge_build_error)?;
+    let cache = JudgeCache::new(cfg.cache_entries, Duration::from_secs(cfg.cache_ttl_secs), clock);
+    let detector = JudgeDetector::new(Arc::new(model), cache, cfg.billing, cfg.failure_severity.into(), cfg.max_concurrency, cfg.max_output_tokens);
+    let url = cfg.parsed_url();
+    tracing::info!(
+        model = cfg.model.as_str(),
+        host = url.host_str().unwrap_or_default(),
+        timeout_ms = cfg.timeout_ms,
+        "the judge model is on (SMA-857): selected calls of opted-in tenants are sent to the judge"
+    );
+    Ok(JudgeStage {
+        detector: Arc::new(detector),
+        timeout: Duration::from_millis(cfg.timeout_ms),
+        select: JudgeSelect {
+            min: cfg.min_severity.into(),
+            max: cfg.max_severity.into(),
+            always_tools: cfg.always_tool_set(),
+        },
+    })
+}
+
+/// The boot error of a judge that does not build. A4: the text holds no key, no CA bundle path and
+/// no `Display` of a `reqwest::Error`. The reason is only a class.
+fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
+    const J: &str = "tool_policy.detectors.judge";
+    match e {
+        JudgeBuildError::InvalidKey => anyhow::Error::new(e),
+        JudgeBuildError::Client(ExtraCaError::CaBundle { source, .. }) => match source.downcast_ref::<std::io::Error>() {
+            Some(io) => anyhow::anyhow!("{J}.extra_ca_bundle_path: the CA bundle cannot be read ({}; the path is not shown)", io.kind()),
+            None => anyhow::anyhow!("{J}.extra_ca_bundle_path: the CA bundle is not a usable PEM bundle of root certificates (the path is not shown)"),
+        },
+        JudgeBuildError::Client(ExtraCaError::Build { .. }) => {
+            anyhow::anyhow!("{J}: the HTTP client of the judge did not build (the platform trust store may contain no parseable certificates)")
+        }
+    }
 }
 
 /// SMA-752 § 6.3.5: the NATS invalidation subscription for `cache`, only with `[tool_policy]
@@ -761,6 +836,183 @@ mod tool_policy_tests {
         let rt = build_tool_policy_with_env(&cfg, rec(), None, &env_with(&["acme_dlp"])).expect("builds");
         assert_eq!(rt.detectors.expect("pipeline").registry().len(), 1);
         assert!(rt.policy.is_some() && rt.cedar.is_some());
+    }
+
+    // --- SMA-857: the judge model -------------------------------------------------------------
+
+    const JUDGE_KEY: &str = "sk-judge-example-key-0001";
+    const JUDGE_HOST: &str = "judge.example.com";
+    const JUDGE_MODEL: &str = "acme/judge-small";
+
+    /// A config with the tool policy on, the detectors on or off, and a judge table when `judge`.
+    /// The D6 budget: 2 × (500 + 1250) + 250 = 3750 ms, inside 5 s.
+    fn judge_config(detectors_on: bool, judge: bool, extra: &str) -> GatewayConfig {
+        let table = if judge {
+            format!("[tool_policy.detectors.judge]\nbase_url = \"https://{JUDGE_HOST}/v1\"\nmodel = \"{JUDGE_MODEL}\"\napi_key_env = \"JUDGE_API_KEY\"\n{extra}")
+        } else {
+            String::new()
+        };
+        config(
+            &format!(
+                "{BASE}[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"/nonexistent\" }}\n[tool_policy.detectors]\nenabled = {detectors_on}\ntimeout_ms = 500\n{table}"
+            ),
+            true,
+        )
+    }
+
+    fn judge_env(key: &str) -> std::collections::HashMap<String, String> {
+        std::collections::HashMap::from([("JUDGE_API_KEY".to_owned(), key.to_owned())])
+    }
+
+    /// The counters of one snapshot: `(name, sorted labels)` to the value.
+    type Counters = BTreeMap<(String, Vec<(String, String)>), u64>;
+
+    /// Every counter of one snapshot by name and sorted labels. The snapshotter clears what it
+    /// reads, so a test reads all its values from one snapshot.
+    fn counters(snapshotter: &metrics_util::debugging::Snapshotter) -> Counters {
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _, _, value)| {
+                let key = key.key();
+                let mut labels: Vec<(String, String)> = key.labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect();
+                labels.sort();
+                match value {
+                    metrics_util::debugging::DebugValue::Counter(n) => Some(((key.name().to_owned(), labels), n)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    fn series(name: &str, labels: &[(&str, &str)]) -> (String, Vec<(String, String)>) {
+        let mut labels: Vec<(String, String)> = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        labels.sort();
+        (name.to_owned(), labels)
+    }
+
+    /// The `(kind, severity)` of each findings series of `side` with the detector label `judge`.
+    fn judge_finding_series(snap: &Counters, side: &str) -> Vec<(String, String)> {
+        let label = |l: &[(String, String)], key: &str| l.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+        snap.keys()
+            .filter(|(n, l)| n == names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL && label(l, "side") == side && label(l, "detector") == "judge")
+            .map(|(_, l)| (label(l, "kind"), label(l, "severity")))
+            .collect()
+    }
+
+    #[test]
+    fn a_judge_table_builds_the_judge_stage() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let rt = build_tool_policy_with_env(&judge_config(true, true, ""), rec(), None, &judge_env(JUDGE_KEY)).expect("builds");
+        let pipeline = rt.detectors.expect("the pipeline");
+        assert_eq!(pipeline.judge_budget(), Duration::from_millis(1250));
+        assert!(pipeline.known_detector("judge"));
+        // A4: the boot line names the model and the host, never the key.
+        let text = logs.text();
+        let line = text.lines().find(|l| l.contains("judge model is on")).unwrap_or_else(|| panic!("a boot line: {text}"));
+        assert!(line.contains(JUDGE_MODEL) && line.contains(JUDGE_HOST), "{line}");
+        assert!(!text.contains(JUDGE_KEY), "{text}");
+    }
+
+    /// C11: with the detectors on and no judge table, only the `not_configured` series is primed,
+    /// because an IAM opt-in with no judge counts it (PD11).
+    #[test]
+    fn no_judge_table_builds_no_judge() {
+        let debugging = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = debugging.snapshotter();
+        let _local = metrics::set_default_local_recorder(&debugging);
+        let rt = build_tool_policy_with_env(&judge_config(true, false, ""), rec(), None, &std::collections::HashMap::new()).expect("builds");
+        let pipeline = rt.detectors.expect("the pipeline");
+        assert_eq!(pipeline.judge_budget(), Duration::ZERO);
+        assert!(!pipeline.known_detector("judge"));
+        let snap = counters(&snapshotter);
+        assert_eq!(snap.get(&series(names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL, &[("outcome", "not_configured")])), Some(&0));
+        let judge_calls: Vec<_> = snap.keys().filter(|(n, _)| n == names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL).collect();
+        assert_eq!(judge_calls.len(), 1, "only not_configured: {judge_calls:?}");
+        assert!(!snap.keys().any(|(n, _)| n == names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL), "no token series");
+        // Only the built-in `(detector_error, judge, high)` triple, on each side (Task 10): no
+        // `judge_block` and no lower `detector_error` triple without a judge.
+        assert_eq!(judge_finding_series(&snap, "request"), [("detector_error".to_owned(), "high".to_owned())]);
+        assert_eq!(judge_finding_series(&snap, "response"), [("detector_error".to_owned(), "high".to_owned())]);
+    }
+
+    #[test]
+    fn a_missing_judge_key_stops_the_boot() {
+        let err = build_tool_policy_with_env(&judge_config(true, true, ""), rec(), None, &std::collections::HashMap::new())
+            .err()
+            .expect("a boot error");
+        assert!(err.to_string().contains("judge.api_key_env"), "{err}");
+    }
+
+    #[test]
+    fn the_detectors_off_read_no_judge_key() {
+        let debugging = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = debugging.snapshotter();
+        let _local = metrics::set_default_local_recorder(&debugging);
+        let rt = build_tool_policy_with_env(&judge_config(false, true, ""), rec(), None, &std::collections::HashMap::new()).expect("builds without a key");
+        assert!(rt.detectors.is_none());
+        let snap = counters(&snapshotter);
+        assert!(
+            !snap
+                .keys()
+                .any(|(n, _)| n == names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL || n == names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL),
+            "the detectors off: no judge series"
+        );
+    }
+
+    #[test]
+    fn the_runtime_primes_the_judge_series() {
+        let debugging = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = debugging.snapshotter();
+        let _local = metrics::set_default_local_recorder(&debugging);
+        build_tool_policy_with_env(&judge_config(true, true, ""), rec(), None, &judge_env(JUDGE_KEY)).expect("builds");
+        let snap = counters(&snapshotter);
+        for outcome in crate::domain::judge::JUDGE_OUTCOMES {
+            assert_eq!(snap.get(&series(names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL, &[("outcome", outcome)])), Some(&0), "{outcome}");
+        }
+        assert_eq!(crate::domain::judge::JUDGE_OUTCOMES.len(), 14);
+        for billing in ["tenant", "operator"] {
+            assert_eq!(snap.get(&series(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, &[("billing", billing)])), Some(&0), "{billing}");
+        }
+        for (kind, severity) in [("judge_block", "high"), ("detector_error", "info"), ("detector_error", "low"), ("detector_error", "medium")] {
+            let labels = [("side", "response"), ("kind", kind), ("detector", "judge"), ("severity", severity)];
+            assert_eq!(snap.get(&series(names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL, &labels)), Some(&0), "{kind}/{severity}");
+        }
+        // The request side keeps only the built-in `(detector_error, judge, high)` triple: no
+        // request-side `judge_block` series.
+        assert_eq!(judge_finding_series(&snap, "request"), [("detector_error".to_owned(), "high".to_owned())]);
+        assert_eq!(judge_finding_series(&snap, "response").len(), 5);
+    }
+
+    /// A4: a CA bundle that does not load stops the boot. The error names the judge table, never
+    /// the path or the key.
+    #[test]
+    fn a_bad_judge_ca_bundle_stops_the_boot_without_the_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("judge-ca-canary.pem");
+        std::fs::write(&ca, "not a certificate").expect("write");
+        let cfg = judge_config(true, true, &format!("extra_ca_bundle_path = {:?}\n", ca.to_string_lossy()));
+        let err = build_tool_policy_with_env(&cfg, rec(), None, &judge_env(JUDGE_KEY)).err().expect("a boot error");
+        let text = format!("{err:#}");
+        assert!(text.contains("tool_policy.detectors.judge"), "{text}");
+        assert!(!text.contains("judge-ca-canary"), "no path: {text}");
+        assert!(!text.contains(JUDGE_KEY), "no key: {text}");
+        // A missing file gives a reason too, still with no path.
+        let missing = dir.path().join("missing-canary.pem");
+        let cfg = judge_config(true, true, &format!("extra_ca_bundle_path = {:?}\n", missing.to_string_lossy()));
+        let text = format!("{:#}", build_tool_policy_with_env(&cfg, rec(), None, &judge_env(JUDGE_KEY)).err().expect("a boot error"));
+        assert!(text.contains("tool_policy.detectors.judge") && !text.contains("missing-canary"), "{text}");
+    }
+
+    /// A key that is not a valid header value stops the boot, and the error does not hold it.
+    #[test]
+    fn an_invalid_judge_key_stops_the_boot_without_the_key() {
+        let key = "sk-judge\u{1}canary";
+        let err = build_tool_policy_with_env(&judge_config(true, true, ""), rec(), None, &judge_env(key)).err().expect("a boot error");
+        let text = format!("{err:#}");
+        assert!(text.contains("tool_policy.detectors.judge"), "{text}");
+        assert!(!text.contains("canary"), "{text}");
     }
 
     /// A tool policy config, on or off, with an optional `[tool_policy.nats]` table.
