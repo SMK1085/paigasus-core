@@ -299,6 +299,7 @@ fn no_debug_output_holds_a_canary() {
         let ToolTurn::Parsed(facts) = &turn else {
             panic!("{format:?}: the request does not parse: {turn:?}")
         };
+        assert!(facts.prior_calls.iter().any(|c| c.arguments.contains(CANARY)), "{format:?}: the parsed turn holds no canary");
         assert_clean("ToolTurn", format, &turn);
         assert_clean("TurnFacts", format, facts);
         let snap = snapshot(format);

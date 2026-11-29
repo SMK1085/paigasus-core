@@ -2207,6 +2207,7 @@ mod detectors {
         let ToolTurn::Parsed(facts) = parse_request(Format::OpenAiChat, body.as_bytes()) else {
             panic!("a parsed turn")
         };
+        assert!(facts.prior_calls.iter().any(|c| c.arguments.contains(CANARY_SECRET_BODY)), "the parsed turn holds the canary");
         debug.push(format!("{facts:?}"));
         debug.push(format!("{facts:#?}"));
         let request: ChatCompletionRequest = serde_json::from_str(&body).expect("a chat request");

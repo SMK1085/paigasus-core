@@ -507,4 +507,13 @@ mod tests {
             assert!(out.contains("data_len:"), "Debug lacks data_len: {out}");
         }
     }
+
+    /// SMA-760: the exact `Debug` of a fresh scanner pins the field list and its order.
+    #[test]
+    fn debug_of_a_new_scanner_is_exact() {
+        assert_eq!(
+            format!("{:?}", AnthropicUsageScanner::new()),
+            "AnthropicUsageScanner { line_len: 0, after_cr: false, data_len: 0, has_data: false, record_bytes: 0, oversized: false, line_head_len: 0, saw_data: false, counts: Counts { input: [0, 0, 0], output: 0 }, started: false, delta_seen: false, records: 0, .. }"
+        );
+    }
 }

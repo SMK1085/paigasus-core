@@ -713,6 +713,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // Holds raw content: a Debug must redact it (SMA-760).
+    crate::debug_guard::assert_no_debug!(JsonScan, TypeBuf);
+
     fn scan(chunks: &[&[u8]]) -> ResponsesUsageScanner {
         let mut scanner = ResponsesUsageScanner::new();
         for chunk in chunks {
@@ -1130,5 +1133,14 @@ mod tests {
             assert!(out.contains("data_len:"), "Debug lacks data_len: {out}");
             assert!(!out.contains("head:") && !out.contains("json:") && !out.contains("type_buf"), "Debug shows byte state: {out}");
         }
+    }
+
+    /// SMA-760: the exact `Debug` of a fresh scanner pins the field list and its order.
+    #[test]
+    fn debug_of_a_new_scanner_is_exact() {
+        assert_eq!(
+            format!("{:?}", ResponsesUsageScanner::new()),
+            "ResponsesUsageScanner { line_started: false, after_cr: false, line: Prefix, prefix_len: 0, has_data: false, data_len: 0, records: 0, reported: None, .. }"
+        );
     }
 }
