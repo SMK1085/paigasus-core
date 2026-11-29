@@ -39,7 +39,16 @@ pub struct MaintenanceReport {
     pub created: u64,
     pub dropped_denied: u64,
     pub dropped_committed: u64,
+    pub dropped_allowed: u64,
     pub errored: bool,
+}
+
+/// Leaves dropped by one `prune`, per outcome subtree.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Pruned {
+    denied: u64,
+    committed: u64,
+    allowed: u64,
 }
 
 const LOCK_TIMEOUT: &str = "5s";
@@ -69,9 +78,10 @@ impl PgPartitionMaintainer {
         }
         // prune runs regardless of create-ahead's outcome (independence, §5.1).
         match self.prune(now, policy).await {
-            Ok((d, c)) => {
-                report.dropped_denied = d;
-                report.dropped_committed = c;
+            Ok(p) => {
+                report.dropped_denied = p.denied;
+                report.dropped_committed = p.committed;
+                report.dropped_allowed = p.allowed;
             }
             Err(e) => {
                 report.errored = true;
@@ -95,17 +105,19 @@ impl PgPartitionMaintainer {
         counter!(names::IAM_AUDIT_PARTITIONS_CREATED_TOTAL).increment(report.created);
         counter!(names::IAM_AUDIT_PARTITIONS_DROPPED_TOTAL, "outcome" => "denied").increment(report.dropped_denied);
         counter!(names::IAM_AUDIT_PARTITIONS_DROPPED_TOTAL, "outcome" => "committed").increment(report.dropped_committed);
+        counter!(names::IAM_AUDIT_PARTITIONS_DROPPED_TOTAL, "outcome" => "allowed").increment(report.dropped_allowed);
         tracing::info!(
             created = report.created,
             dropped_denied = report.dropped_denied,
             dropped_committed = report.dropped_committed,
+            dropped_allowed = report.dropped_allowed,
             errored = report.errored,
             "audit partition maintenance tick"
         );
         report
     }
 
-    /// `CREATE TABLE IF NOT EXISTS` a monthly leaf for both outcome subtrees for each month in
+    /// `CREATE TABLE IF NOT EXISTS` a monthly leaf for each of the three outcome subtrees for each month in
     /// `[now, now + ahead_months]`.
     ///
     /// `created` only counts leaves that did NOT already exist. Each check-then-create is done by
@@ -119,7 +131,7 @@ impl PgPartitionMaintainer {
         let mut created = 0;
         let mut ym = (now.year(), now.month());
         for _ in 0..=ahead_months {
-            for sub in ["committed", "denied"] {
+            for sub in ["committed", "denied", "allowed"] {
                 if self.ensure_leaf(sub, ym.0, ym.1).await? {
                     created += 1;
                 }
@@ -154,13 +166,13 @@ impl PgPartitionMaintainer {
         Ok(created)
     }
 
-    /// Drop denied leaves older than `denied_months` and (only if `committed_months > 0`) committed
-    /// leaves older than `committed_months`. Enumerates ACTUAL child leaves from the catalog and
-    /// drops those whose parsed `YYYY_MM` is strictly before the cutoff month. Never drops a
-    /// `*_default`. Returns `(dropped_denied, dropped_committed)`.
-    async fn prune(&self, now: DateTime<Utc>, policy: RetentionPolicy) -> Result<(u64, u64), DbErr> {
-        let mut dropped = (0u64, 0u64);
-        for (sub, months, slot) in [("denied", policy.denied_months, 0usize), ("committed", policy.committed_months, 1usize)] {
+    /// Drop denied leaves older than `denied_months`, and (only if non-zero) committed and allowed
+    /// leaves older than `committed_months` (`allowed` shares the committed retention). Enumerates
+    /// ACTUAL child leaves from the catalog and drops those whose parsed `YYYY_MM` is strictly
+    /// before the cutoff month. Never drops a `*_default`.
+    async fn prune(&self, now: DateTime<Utc>, policy: RetentionPolicy) -> Result<Pruned, DbErr> {
+        let mut dropped = Pruned::default();
+        for (sub, months) in [("denied", policy.denied_months), ("committed", policy.committed_months), ("allowed", policy.committed_months)] {
             if months == 0 {
                 continue; // 0 = never drop this outcome
             }
@@ -170,7 +182,11 @@ impl PgPartitionMaintainer {
                     && ym < cutoff
                 {
                     self.run_ddl(&format!("DROP TABLE IF EXISTS {leaf};")).await?;
-                    if slot == 0 { dropped.0 += 1 } else { dropped.1 += 1 }
+                    match sub {
+                        "denied" => dropped.denied += 1,
+                        "committed" => dropped.committed += 1,
+                        _ => dropped.allowed += 1,
+                    }
                 }
             }
         }
@@ -191,7 +207,7 @@ impl PgPartitionMaintainer {
     async fn default_partition_rows(&self) -> Result<i64, DbErr> {
         let stmt = Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
-            "SELECT (SELECT count(*) FROM audit_log_committed_default) + (SELECT count(*) FROM audit_log_denied_default) + (SELECT count(*) FROM audit_log_other) AS n".to_string(),
+            "SELECT (SELECT count(*) FROM audit_log_committed_default) + (SELECT count(*) FROM audit_log_denied_default) + (SELECT count(*) FROM audit_log_allowed_default) + (SELECT count(*) FROM audit_log_other) AS n".to_string(),
         );
         Ok(self.db.query_one_raw(stmt).await?.and_then(|r| r.try_get::<i64>("", "n").ok()).unwrap_or(0))
     }
