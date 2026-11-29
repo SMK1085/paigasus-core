@@ -175,3 +175,12 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
     drop(guard);
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Call);
+}

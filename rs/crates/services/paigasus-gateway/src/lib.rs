@@ -60,6 +60,8 @@
 pub mod adapters;
 pub mod application;
 pub mod config;
+#[cfg(test)]
+mod debug_guard;
 pub mod domain;
 pub mod runtime;
 pub mod service_info;

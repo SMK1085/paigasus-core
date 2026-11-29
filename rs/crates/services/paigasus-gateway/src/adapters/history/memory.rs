@@ -718,7 +718,11 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    use crate::debug_guard::assert_no_debug;
     use crate::domain::tool_history::{AppendCall, CallEvent};
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Body, State);
 
     fn histories(org: u128) -> Histories {
         Histories {
