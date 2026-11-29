@@ -2,9 +2,13 @@
 //! The request side of a turn (spec D19): what tools the caller declared, what it called before,
 //! and which results it sent back. Never the content of a tool result. No request rewrite.
 
-use serde_json::{Map, Value};
+use std::sync::Arc;
 
-use crate::json::{Malformed, ResponsesDoc, opt_obj, opt_str, parse_strict, parse_strict_responses};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::json::{Malformed, ResponsesDoc, opt_obj, opt_str, parse_strict, parse_strict_anthropic_request, parse_strict_responses};
+use crate::report::notice_ref;
 use crate::responses::assembly::tool_call;
 use crate::responses::classify::{ItemClass, item_class};
 use crate::types::{Format, ToolCallKind};
@@ -32,6 +36,73 @@ pub struct TurnFacts {
     /// Whether an Anthropic `tools[]` entry is a server tool, which `definitions` does not list. The
     /// request plan needs it for § 6.5.1 step 5. `false` for the other formats.
     pub server_tools: bool,
+    /// The newest model turn and the results after it. Session linking reads it (SMA-753).
+    pub latest: LatestTurn,
+}
+
+/// The most ids that `LatestTurn` keeps in one list.
+pub const MAX_LINK_IDS: usize = 128;
+
+/// The newest part of the conversation: the last assistant turn and the tool results after it.
+/// It holds ids and notice references only, never the text or a result content.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LatestTurn {
+    /// The ids of the tool calls in the last assistant message, at most `MAX_LINK_IDS`.
+    pub call_ids: Vec<String>,
+    /// The call ids of the tool results after that message, at most `MAX_LINK_IDS`.
+    pub result_call_ids: Vec<String>,
+    /// The `ref=` ids in the text of that message, at most `MAX_LINK_IDS`.
+    pub refs: Vec<Uuid>,
+    pub dropped_calls: usize,
+    pub dropped_results: usize,
+    pub dropped_refs: usize,
+}
+
+fn push_capped<T>(list: &mut Vec<T>, dropped: &mut usize, v: T) {
+    if list.len() < MAX_LINK_IDS {
+        list.push(v);
+    } else {
+        *dropped += 1;
+    }
+}
+
+impl LatestTurn {
+    fn call(&mut self, id: &str) {
+        push_capped(&mut self.call_ids, &mut self.dropped_calls, id.to_owned());
+    }
+
+    fn result(&mut self, id: &str) {
+        push_capped(&mut self.result_call_ids, &mut self.dropped_results, id.to_owned());
+    }
+
+    /// Keep the `ref=` of every line of `text` that is an exact notice line.
+    fn refs_in(&mut self, text: &str) {
+        for r in text.split('\n').filter_map(notice_ref) {
+            push_capped(&mut self.refs, &mut self.dropped_refs, r);
+        }
+    }
+
+    /// Read the text of a message `content`: a string, or the parts of the given `kind`.
+    fn content(&mut self, content: Option<&Value>, kind: &str) {
+        match content {
+            Some(Value::String(t)) => self.refs_in(t),
+            Some(Value::Array(parts)) => {
+                for p in parts {
+                    if p.get("type").and_then(Value::as_str) == Some(kind)
+                        && let Some(t) = p.get("text").and_then(Value::as_str)
+                    {
+                        self.refs_in(t);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn role(m: &Value) -> Option<&str> {
+    m.get("role").and_then(Value::as_str)
 }
 
 /// The caller's `tool_choice`. Names are display names (`ns.name` for a Responses namespace tool).
@@ -57,6 +128,7 @@ impl Default for TurnFacts {
             definitions_complete: true,
             tool_choice: ToolChoice::Auto,
             server_tools: false,
+            latest: LatestTurn::default(),
         }
     }
 }
@@ -69,7 +141,8 @@ pub struct ToolDefinition {
     /// The tool namespace of a Responses API definition. `None` for every other format.
     pub namespace: Option<String>,
     pub kind: ToolCallKind,
-    pub schema: Option<Value>,
+    /// Shared, so a detector can hold the schema without a copy.
+    pub schema: Option<Arc<Value>>,
 }
 
 impl ToolDefinition {
@@ -94,6 +167,8 @@ pub struct PriorCall {
     /// The request plan decides a result by this name, so it must match the call's name.
     pub name: String,
     pub arguments: String,
+    /// How the call arrived. It decides whether `arguments` is JSON or text.
+    pub kind: ToolCallKind,
     /// `true` for a Responses `local_shell_call`. Its result may name it by `id` alone.
     pub local_shell: bool,
     /// The item `id` of a Responses `local_shell_call`. `None` for every other call.
@@ -137,14 +212,210 @@ pub(crate) fn responses_result_shape(ty: &str) -> Option<ResultShape> {
 
 #[must_use]
 pub fn parse_request(format: Format, body: &[u8]) -> ToolTurn {
-    let parsed = match format {
-        Format::OpenAiResponses => parse_strict_responses(body, ResponsesDoc::Request).and_then(|v| responses(&v)),
-        Format::OpenAiChat => parse_strict(body).and_then(|v| openai(&v)),
-        Format::AnthropicMessages => parse_strict(body).and_then(|v| anthropic(&v)),
-    };
-    match parsed {
+    match parse_value(format, body).and_then(|v| walk(format, &v, None)) {
         Ok(f) => ToolTurn::Parsed(f),
         Err(_) => ToolTurn::Unavailable("malformed"),
+    }
+}
+
+/// The strict parse of a request body. `parse_request` and the request screen use the same one.
+pub(crate) fn parse_value(format: Format, body: &[u8]) -> Result<Value, Malformed> {
+    match format {
+        Format::OpenAiResponses => parse_strict_responses(body, ResponsesDoc::Request),
+        Format::AnthropicMessages => parse_strict_anthropic_request(body),
+        Format::OpenAiChat => parse_strict(body),
+    }
+}
+
+/// The one format walker (§ 6.8.1, S13). With a sink, it also gives the text of each tool result
+/// and of each seen message source (§ 6.3.3). The sink never changes the facts or the errors.
+pub(crate) fn walk<'a>(format: Format, v: &'a Value, sink: Option<&mut (dyn TextSink<'a> + '_)>) -> Result<TurnFacts, Malformed> {
+    match format {
+        Format::OpenAiResponses => responses(v, sink),
+        Format::OpenAiChat => openai(v, sink),
+        Format::AnthropicMessages => anthropic(v, sink),
+    }
+}
+
+/// Receives the texts that the request screen reads. The texts borrow from the parsed request.
+pub(crate) trait TextSink<'a> {
+    /// The text parts of the tool result with this index in `TurnFacts.tool_results`. A result
+    /// with no text (a screenshot, an approval) gives no parts. `complete` is `false` when the
+    /// result holds content that the walker cannot read as text (an object `content`, a
+    /// `document` block): the parts then miss some of the result, and the screen reports it.
+    fn result(&mut self, index: usize, parts: &[&'a str], complete: bool);
+    /// One text of a seen message source (§ 6.3.3).
+    fn message(&mut self, text: &'a str);
+}
+
+/// The `text` of each part of `parts` whose `type` is `ty`. Other parts are skipped.
+fn typed_texts<'a>(parts: &'a [Value], ty: &str, out: &mut Vec<&'a str>) {
+    for p in parts {
+        if p.get("type").and_then(Value::as_str) == Some(ty)
+            && let Some(t) = p.get("text").and_then(Value::as_str)
+        {
+            out.push(t);
+        }
+    }
+}
+
+/// The texts of a content value: the string itself, or the `text` of each part of type `ty`.
+fn content_texts<'a>(content: Option<&'a Value>, ty: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    match content {
+        Some(Value::String(s)) => out.push(s.as_str()),
+        Some(Value::Array(parts)) => typed_texts(parts, ty, &mut out),
+        _ => {}
+    }
+    out
+}
+
+/// The part types of a tool result that hold no text: an image. Any other part type that is not
+/// the text type of the format holds content the screen cannot read, except the Anthropic blocks
+/// of [`anthropic_part_texts`].
+const NO_TEXT_PARTS: [&str; 3] = ["image", "image_url", "input_image"];
+
+/// The texts of the content of a tool result, and whether they are all of it: `false` for a
+/// content that is not a string, an array or null, and for an array part that the screen cannot
+/// read (see [`part_texts`]). `anthropic` turns on the Anthropic result blocks.
+fn result_texts<'a>(content: Option<&'a Value>, ty: &str, anthropic: bool) -> (Vec<&'a str>, bool) {
+    let mut out = Vec::new();
+    let complete = content_parts(content, ty, anthropic, &mut out);
+    (out, complete)
+}
+
+/// Push the texts of a content value: a string, or an array of parts. Return whether all of it was
+/// read. An absent or null content holds nothing, so it is read in full.
+fn content_parts<'a>(content: Option<&'a Value>, ty: &str, anthropic: bool, out: &mut Vec<&'a str>) -> bool {
+    match content {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => {
+            out.push(s);
+            true
+        }
+        Some(Value::Array(parts)) => {
+            // No early stop: a part that cannot be read does not hide the texts of later parts.
+            let mut complete = true;
+            for p in parts {
+                complete &= part_texts(p, ty, anthropic, out);
+            }
+            complete
+        }
+        Some(_) => false,
+    }
+}
+
+/// Push the texts of one part of a tool result. Return whether all of it was read: `true` for a
+/// text part of type `ty` with a string `text` and for an image part, `false` for any other part,
+/// except the Anthropic blocks when `anthropic` is set.
+fn part_texts<'a>(p: &'a Value, ty: &str, anthropic: bool, out: &mut Vec<&'a str>) -> bool {
+    let Some(part_ty) = p.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    if part_ty == ty {
+        return match p.get("text") {
+            Some(Value::String(t)) => {
+                out.push(t);
+                true
+            }
+            _ => false,
+        };
+    }
+    if NO_TEXT_PARTS.contains(&part_ty) {
+        return true;
+    }
+    anthropic && anthropic_part_texts(p, part_ty, out)
+}
+
+/// The Anthropic result blocks that hold readable text (controller ruling, Task 22 review):
+/// - `search_result`: its `title`, its `source` and the text blocks of its `content`;
+/// - `document` with a `source` of type `text` (`data`) or `content` (text blocks): that text, and
+///   its `title` and `context`. A document with a base64, URL or file source is not read (fail
+///   closed);
+/// - `tool_reference`: a tool name and no free text, so there is nothing to read.
+fn anthropic_part_texts<'a>(p: &'a Value, part_ty: &str, out: &mut Vec<&'a str>) -> bool {
+    match part_ty {
+        "tool_reference" => true,
+        "search_result" => {
+            let strings = strings_of(p, &["title", "source"], out);
+            content_parts(p.get("content"), "text", false, out) && strings
+        }
+        "document" => {
+            let strings = strings_of(p, &["title", "context"], out);
+            let source = p.get("source");
+            let read = match source.and_then(|s| s.get("type")).and_then(Value::as_str) {
+                Some("text") => match source.and_then(|s| s.get("data")) {
+                    Some(Value::String(d)) => {
+                        out.push(d);
+                        true
+                    }
+                    _ => false,
+                },
+                Some("content") => content_parts(source.and_then(|s| s.get("content")), "text", false, out),
+                _ => false,
+            };
+            read && strings
+        }
+        _ => false,
+    }
+}
+
+/// Push the string values of these keys of `p`. Return `false` when one of them holds another
+/// value (it cannot be read); an absent or null key holds nothing.
+fn strings_of<'a>(p: &'a Value, keys: &[&str], out: &mut Vec<&'a str>) -> bool {
+    keys.iter().fold(true, |complete, k| match p.get(*k) {
+        None | Some(Value::Null) => complete,
+        Some(Value::String(s)) => {
+            out.push(s);
+            complete
+        }
+        Some(_) => false,
+    })
+}
+
+/// Give each text of a seen message source to the sink.
+fn sink_messages<'a>(sink: &mut Option<&mut (dyn TextSink<'a> + '_)>, content: Option<&'a Value>, ty: &str) {
+    if let Some(s) = sink.as_deref_mut() {
+        for t in content_texts(content, ty) {
+            s.message(t);
+        }
+    }
+}
+
+/// Whether a message role is a seen source (§ 6.3.3).
+fn seen_role(role: Option<&str>) -> bool {
+    matches!(role, Some("system" | "developer" | "user"))
+}
+
+/// The text parts of a Responses result item of this shape, and whether they are all of it (see
+/// [`result_texts`]).
+fn responses_result_texts(item: &Map<String, Value>, shape: ResultShape) -> (Vec<&str>, bool) {
+    match shape {
+        ResultShape::Text => result_texts(item.get("output"), "input_text", false),
+        ResultShape::ShellChunks => {
+            let mut out = Vec::new();
+            let mut complete = true;
+            match item.get("output") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(chunks)) => {
+                    for c in chunks {
+                        if !c.is_object() {
+                            complete = false;
+                        }
+                        for k in ["stdout", "stderr"] {
+                            match c.get(k) {
+                                None | Some(Value::Null) => {}
+                                Some(Value::String(t)) => out.push(t.as_str()),
+                                Some(_) => complete = false,
+                            }
+                        }
+                    }
+                }
+                Some(_) => complete = false,
+            }
+            (out, complete)
+        }
+        ResultShape::Screenshot | ResultShape::Approval => (Vec::new(), true),
     }
 }
 
@@ -164,7 +435,7 @@ fn req_str(o: &Map<String, Value>, k: &'static str) -> Result<String, Malformed>
     opt_str(o.get(k), k)?.ok_or(Malformed(k))
 }
 
-fn openai(v: &Value) -> Result<TurnFacts, Malformed> {
+fn openai<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -> Result<TurnFacts, Malformed> {
     let top = obj(v)?;
     let mut f = TurnFacts {
         tool_choice: chat_choice(top),
@@ -179,7 +450,7 @@ fn openai(v: &Value) -> Result<TurnFacts, Malformed> {
                     name: req_str(func, "name")?,
                     namespace: None,
                     kind: ToolCallKind::Function,
-                    schema: func.get("parameters").cloned(),
+                    schema: func.get("parameters").cloned().map(Arc::new),
                 });
             }
             Some("custom") => {
@@ -200,7 +471,7 @@ fn openai(v: &Value) -> Result<TurnFacts, Malformed> {
             name: req_str(d, "name")?,
             namespace: None,
             kind: ToolCallKind::LegacyFunctionCall,
-            schema: d.get("parameters").cloned(),
+            schema: d.get("parameters").cloned().map(Arc::new),
         });
     }
     for m in arr(top, "messages")? {
@@ -209,11 +480,12 @@ fn openai(v: &Value) -> Result<TurnFacts, Malformed> {
             Some("assistant") => {
                 for c in arr(m, "tool_calls")? {
                     let c = obj(c)?;
-                    let (name, arguments) = prior_body(c)?;
+                    let (name, arguments, kind) = prior_body(c)?;
                     f.prior_calls.push(PriorCall {
                         id: opt_str(c.get("id"), "id")?,
                         name,
                         arguments,
+                        kind,
                         local_shell: false,
                         item_id: None,
                     });
@@ -223,40 +495,81 @@ fn openai(v: &Value) -> Result<TurnFacts, Malformed> {
                         id: None,
                         name: req_str(fc, "name")?,
                         arguments: opt_str(fc.get("arguments"), "arguments")?.unwrap_or_default(),
+                        kind: ToolCallKind::LegacyFunctionCall,
                         local_shell: false,
                         item_id: None,
                     });
                 }
             }
-            Some("tool") => f.tool_results.push(ToolResultRef {
-                call_id: opt_str(m.get("tool_call_id"), "tool_call_id")?,
-                name: None,
-                item_id: None,
-                shape: ResultShape::Text,
-            }),
-            Some("function") => f.tool_results.push(ToolResultRef {
-                call_id: None,
-                name: opt_str(m.get("name"), "name")?,
-                item_id: None,
-                shape: ResultShape::Text,
-            }),
-            _ => {}
+            Some(role @ ("tool" | "function")) => {
+                let (call_id, name) = if role == "tool" {
+                    (opt_str(m.get("tool_call_id"), "tool_call_id")?, None)
+                } else {
+                    (None, opt_str(m.get("name"), "name")?)
+                };
+                if let Some(s) = sink.as_deref_mut() {
+                    let (parts, complete) = result_texts(m.get("content"), "text", false);
+                    s.result(f.tool_results.len(), &parts, complete);
+                }
+                f.tool_results.push(ToolResultRef {
+                    call_id,
+                    name,
+                    item_id: None,
+                    shape: ResultShape::Text,
+                });
+            }
+            role => {
+                if seen_role(role) {
+                    sink_messages(&mut sink, m.get("content"), "text");
+                }
+            }
         }
     }
+    f.latest = chat_latest(arr(top, "messages")?);
     Ok(f)
+}
+
+/// The last assistant message of a chat request, and the `tool` messages after the last assistant
+/// message that has tool calls (the forged-history anchor, P11). With no such message, every `tool`
+/// message counts. A legacy
+/// `function_call` has no id, and a `function` result has no call id, so both are ignored.
+fn chat_latest(messages: &[Value]) -> LatestTurn {
+    let mut l = LatestTurn::default();
+    let last = messages.iter().rposition(|m| role(m) == Some("assistant"));
+    if let Some(m) = last.map(|i| &messages[i]) {
+        for c in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(id) = c.get("id").and_then(Value::as_str) {
+                l.call(id);
+            }
+        }
+        l.content(m.get("content"), "text");
+    }
+    let anchor = messages
+        .iter()
+        .rposition(|m| role(m) == Some("assistant") && m.get("tool_calls").and_then(Value::as_array).is_some_and(|c| !c.is_empty()));
+    // Without a call-bearing assistant message, every result counts (a forged result has no call
+    // to match), also one before a text-only assistant message.
+    for m in &messages[anchor.map_or(0, |a| a + 1)..] {
+        if role(m) == Some("tool")
+            && let Some(id) = m.get("tool_call_id").and_then(Value::as_str)
+        {
+            l.result(id);
+        }
+    }
+    l
 }
 
 /// The (name, arguments) of a prior OpenAI tool call: a `function` body's name and arguments, or a
 /// `custom` body's name and input. An entry with neither body, both, or a body that disagrees with
 /// its `type` is malformed: an empty name would read as a call to no tool at all.
-fn prior_body(c: &Map<String, Value>) -> Result<(String, String), Malformed> {
+fn prior_body(c: &Map<String, Value>) -> Result<(String, String, ToolCallKind), Malformed> {
     let ty = opt_str(c.get("type"), "type")?;
-    let (body, input) = match (opt_obj(c.get("function"), "function")?, opt_obj(c.get("custom"), "custom")?, ty.as_deref()) {
-        (Some(x), None, None | Some("function")) => (x, "arguments"),
-        (None, Some(x), None | Some("custom")) => (x, "input"),
+    let (body, input, kind) = match (opt_obj(c.get("function"), "function")?, opt_obj(c.get("custom"), "custom")?, ty.as_deref()) {
+        (Some(x), None, None | Some("function")) => (x, "arguments", ToolCallKind::Function),
+        (None, Some(x), None | Some("custom")) => (x, "input", ToolCallKind::Custom),
         _ => return Err(Malformed("tool_call")),
     };
-    Ok((req_str(body, "name")?, opt_str(body.get(input), input)?.unwrap_or_default()))
+    Ok((req_str(body, "name")?, opt_str(body.get(input), input)?.unwrap_or_default(), kind))
 }
 
 /// The request side of a Responses turn (spec § 7.2), read by `parse_request`.
@@ -268,7 +581,7 @@ fn prior_body(c: &Map<String, Value>) -> Result<(String, String), Malformed> {
 /// prior calls (read as a response reads them, `assembly::tool_call`), and each output item is a
 /// tool result (`responses_result_shape` is the one list of the result types). An `mcp_approval_response` refers to its request by `approval_request_id`, and the
 /// id of an `mcp_approval_request` call is its item `id`. A string `input` has no items.
-fn responses(v: &Value) -> Result<TurnFacts, Malformed> {
+fn responses<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -> Result<TurnFacts, Malformed> {
     let top = obj(v)?;
     let mut f = TurnFacts {
         tool_choice: responses_choice(top.get("tool_choice")),
@@ -303,6 +616,14 @@ fn responses(v: &Value) -> Result<TurnFacts, Malformed> {
             }
         }
     }
+    if let Some(s) = sink.as_deref_mut() {
+        if let Some(Value::String(t)) = top.get("instructions") {
+            s.message(t);
+        }
+        if let Some(Value::String(t)) = top.get("input") {
+            s.message(t);
+        }
+    }
     // A string `input` is one user message. Only an array has items.
     let items: &[Value] = match top.get("input") {
         Some(Value::Array(a)) => a,
@@ -311,19 +632,23 @@ fn responses(v: &Value) -> Result<TurnFacts, Malformed> {
     };
     for (i, item) in items.iter().enumerate() {
         let item = obj(item)?;
-        // A message in the short form has no `type`.
-        let Some(ty) = opt_str(item.get("type"), "type")? else { continue };
+        // A message in the short form has no `type`. It is still a seen source (§ 6.3.3).
+        let ty = opt_str(item.get("type"), "type")?;
+        if matches!(ty.as_deref(), None | Some("message")) && seen_role(item.get("role").and_then(Value::as_str)) {
+            sink_messages(&mut sink, item.get("content"), "input_text");
+        }
+        let Some(ty) = ty else { continue };
         if let Some(shape) = responses_result_shape(&ty) {
             let key = if shape == ResultShape::Approval { "approval_request_id" } else { "call_id" };
             // Only a `local_shell_call_output` refers to its call by `id`. For the other output
             // types, `id` is the id of the output item itself.
             let item_id = if ty == "local_shell_call_output" { opt_str(item.get("id"), "id")? } else { None };
-            f.tool_results.push(ToolResultRef {
-                call_id: opt_str(item.get(key), key)?,
-                name: None,
-                item_id,
-                shape,
-            });
+            let call_id = opt_str(item.get(key), key)?;
+            if let Some(s) = sink.as_deref_mut() {
+                let (parts, complete) = responses_result_texts(item, shape);
+                s.result(f.tool_results.len(), &parts, complete);
+            }
+            f.tool_results.push(ToolResultRef { call_id, name: None, item_id, shape });
             continue;
         }
         match ty.as_str() {
@@ -343,6 +668,7 @@ fn responses(v: &Value) -> Result<TurnFacts, Malformed> {
                         name: c.display_name(), // PRIOR-DISPLAY-NAME
                         id: c.id,
                         arguments: c.arguments,
+                        kind,
                         local_shell,
                         item_id: if local_shell { opt_str(item.get("id"), "id")? } else { None },
                     });
@@ -350,7 +676,81 @@ fn responses(v: &Value) -> Result<TurnFacts, Malformed> {
             }
         }
     }
+    f.latest = responses_latest(items);
     Ok(f)
+}
+
+/// What a Responses input item is to the newest model turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelItem {
+    /// An assistant message.
+    Text,
+    Reasoning,
+    /// A client-run call item.
+    Call,
+    /// A provider-run item (`web_search_call` and the like). It is part of the model run, but it is
+    /// no client-run call and has no call id.
+    ProviderRun,
+    Other,
+}
+
+fn model_item(item: &Value) -> ModelItem {
+    let ty = item.get("type").and_then(Value::as_str);
+    match ty {
+        None | Some("message") if role(item) == Some("assistant") => ModelItem::Text,
+        Some("reasoning") => ModelItem::Reasoning,
+        Some(t) if responses_result_shape(t).is_none() && item_class(t) == ItemClass::ProviderRun => ModelItem::ProviderRun,
+        Some(t) if responses_result_shape(t).is_none() && matches!(item_class(t), ItemClass::ClientRun(k) if k != ToolCallKind::Other) => ModelItem::Call,
+        _ => ModelItem::Other,
+    }
+}
+
+/// The last model turn of a Responses request is the longest run of contiguous items that ends at
+/// the last assistant message or client-run call, and holds only assistant messages, reasoning
+/// items and client-run calls. The results are the result items after the start of the last such run
+/// that holds a call item (P11), which can be an earlier run than this one. With no call item, every
+/// result item counts.
+fn responses_latest(items: &[Value]) -> LatestTurn {
+    let mut l = LatestTurn::default();
+    let kinds: Vec<ModelItem> = items.iter().map(model_item).collect();
+    let end = kinds.iter().rposition(|k| matches!(k, ModelItem::Text | ModelItem::Call));
+    let start = end.map(|e| kinds[..=e].iter().rposition(|k| *k == ModelItem::Other).map_or(0, |i| i + 1));
+    let run = end.zip(start).map_or(0..0, |(e, s)| s..e + 1);
+    for (item, kind) in items[run.clone()].iter().zip(&kinds[run]) {
+        match kind {
+            ModelItem::Text => l.content(item.get("content"), "output_text"),
+            ModelItem::Call => {
+                let key = if item.get("type").and_then(Value::as_str) == Some("mcp_approval_request") {
+                    "id"
+                } else {
+                    "call_id"
+                };
+                if let Some(id) = item.get(key).and_then(Value::as_str) {
+                    l.call(id);
+                }
+            }
+            ModelItem::Reasoning | ModelItem::ProviderRun | ModelItem::Other => {}
+        }
+    }
+    // The results anchor on the last run that holds a call item, not on the last run (P11). Without
+    // a call item every result counts (a forged result has no call to match).
+    let anchor = kinds
+        .iter()
+        .rposition(|k| *k == ModelItem::Call)
+        .map_or(0, |call_end| kinds[..=call_end].iter().rposition(|k| *k == ModelItem::Other).map_or(0, |i| i + 1));
+    for item in &items[anchor..] {
+        let Some(ty) = item.get("type").and_then(Value::as_str) else { continue };
+        let Some(shape) = responses_result_shape(ty) else { continue };
+        let key = if shape == ResultShape::Approval { "approval_request_id" } else { "call_id" };
+        let id = item
+            .get(key)
+            .and_then(Value::as_str)
+            .or_else(|| if ty == "local_shell_call_output" { item.get("id").and_then(Value::as_str) } else { None });
+        if let Some(id) = id {
+            l.result(id);
+        }
+    }
+    l
 }
 
 /// A tool name from a `{"name": ..}` object, or `None` when it is absent or not a string.
@@ -482,11 +882,11 @@ fn responses_definition(t: &Map<String, Value>, ty: &str, namespace: Option<Stri
         name: req_str(t, "name")?,
         namespace,
         kind: if function { ToolCallKind::Function } else { ToolCallKind::Custom },
-        schema: if function { t.get("parameters").cloned() } else { None },
+        schema: if function { t.get("parameters").cloned().map(Arc::new) } else { None },
     })
 }
 
-fn anthropic(v: &Value) -> Result<TurnFacts, Malformed> {
+fn anthropic<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -> Result<TurnFacts, Malformed> {
     let top = obj(v)?;
     let mut f = TurnFacts {
         tool_choice: anthropic_choice(top.get("tool_choice")),
@@ -499,13 +899,18 @@ fn anthropic(v: &Value) -> Result<TurnFacts, Malformed> {
                 name: req_str(t, "name")?,
                 namespace: None,
                 kind: ToolCallKind::AnthropicToolUse,
-                schema: t.get("input_schema").cloned(),
+                schema: t.get("input_schema").cloned().map(Arc::new),
             }),
             Some(_) => f.server_tools = true, // a server tool
         }
     }
+    sink_messages(&mut sink, top.get("system"), "text");
     for m in arr(top, "messages")? {
         let m = obj(m)?;
+        // Only `user` text is a seen source. Its `tool_result` blocks are results, not messages.
+        if m.get("role").and_then(Value::as_str) == Some("user") {
+            sink_messages(&mut sink, m.get("content"), "text");
+        }
         let Some(Value::Array(blocks)) = m.get("content") else { continue };
         for b in blocks {
             let b = obj(b)?;
@@ -514,20 +919,65 @@ fn anthropic(v: &Value) -> Result<TurnFacts, Malformed> {
                     id: opt_str(b.get("id"), "id")?,
                     name: req_str(b, "name")?,
                     arguments: b.get("input").map(Value::to_string).unwrap_or_default(),
+                    kind: ToolCallKind::AnthropicToolUse,
                     local_shell: false,
                     item_id: None,
                 }),
-                Some("tool_result") => f.tool_results.push(ToolResultRef {
-                    call_id: opt_str(b.get("tool_use_id"), "tool_use_id")?,
-                    name: None,
-                    item_id: None,
-                    shape: ResultShape::Text,
-                }),
+                Some("tool_result") => {
+                    let call_id = opt_str(b.get("tool_use_id"), "tool_use_id")?;
+                    if let Some(s) = sink.as_deref_mut() {
+                        let (parts, complete) = result_texts(b.get("content"), "text", true);
+                        s.result(f.tool_results.len(), &parts, complete);
+                    }
+                    f.tool_results.push(ToolResultRef {
+                        call_id,
+                        name: None,
+                        item_id: None,
+                        shape: ResultShape::Text,
+                    });
+                }
                 _ => {}
             }
         }
     }
+    f.latest = anthropic_latest(arr(top, "messages")?);
     Ok(f)
+}
+
+/// The last assistant message of an Anthropic request, and the `tool_result` blocks after the last
+/// assistant message that has a `tool_use` block (the forged-history anchor, P11). With no such
+/// message, every `tool_result` block counts.
+fn anthropic_latest(messages: &[Value]) -> LatestTurn {
+    let mut l = LatestTurn::default();
+    let last = messages.iter().rposition(|m| role(m) == Some("assistant"));
+    if let Some(i) = last {
+        let content = messages[i].get("content");
+        for b in content.and_then(Value::as_array).into_iter().flatten() {
+            if b.get("type").and_then(Value::as_str) == Some("tool_use")
+                && let Some(id) = b.get("id").and_then(Value::as_str)
+            {
+                l.call(id);
+            }
+        }
+        l.content(content, "text");
+    }
+    let anchor = messages.iter().rposition(|m| {
+        role(m) == Some("assistant")
+            && m.get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|bs| bs.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_use")))
+    });
+    // Without an assistant message that has a `tool_use` block, every result counts.
+    for m in &messages[anchor.map_or(0, |a| a + 1)..] {
+        for b in m.get("content").and_then(Value::as_array).into_iter().flatten() {
+            if b.get("type").and_then(Value::as_str) == Some("tool_result")
+                && let Some(id) = b.get("tool_use_id").and_then(Value::as_str)
+            {
+                l.result(id);
+            }
+        }
+    }
+    l
 }
 
 #[cfg(test)]
@@ -557,6 +1007,21 @@ mod tests {
             assert!(!f.definitions.is_empty());
             assert!(f.definitions.iter().all(|d| d.namespace.is_none()));
         }
+    }
+
+    #[test]
+    fn an_anthropic_request_with_user_data_keys_parses() {
+        let props = json!({"properties":{"Name":{},"ID":{}}});
+        for body in [
+            json!({"model":"m","messages":[{"role":"user","content":"hi"}],
+                   "tools":[{"name":"read","input_schema":props,"input_examples":[{"Name":1,"constructor":2}]}]}),
+            json!({"model":"m","messages":[{"role":"user","content":"hi"}],"output_format":{"type":"json_schema","schema":props}}),
+            json!({"model":"m","messages":[{"role":"user","content":"hi"}],"output_config":{"format":{"type":"json_schema","schema":props}}}),
+        ] {
+            assert!(matches!(parse_request(Format::AnthropicMessages, body.to_string().as_bytes()), ToolTurn::Parsed(_)), "{body}");
+        }
+        let bad = json!({"model":"m","messages":[],"Type":"x"});
+        assert!(matches!(parse_request(Format::AnthropicMessages, bad.to_string().as_bytes()), ToolTurn::Unavailable("malformed")));
     }
 
     #[test]
@@ -690,7 +1155,8 @@ mod tests {
 
     #[test]
     fn a_responses_request_yields_definitions_calls_and_results() {
-        let f = responses(&json!({"model":"m",
+        let f = responses(
+            &json!({"model":"m",
             "tools":[{"type":"function","name":"read","parameters":{"type":"object"}},
                      {"type":"custom","name":"sql"},
                      {"type":"namespace","name":"db","tools":[{"type":"function","name":"query","parameters":{}},{"type":"custom","name":"raw"}]},
@@ -707,7 +1173,9 @@ mod tests {
                      {"type":"apply_patch_call_output","call_id":"c6","status":"completed"},
                      {"type":"mcp_approval_request","id":"mcpr_1","name":"rm","server_label":"srv","arguments":"{}"},
                      {"type":"mcp_approval_response","approval_request_id":"mcpr_1","approve":true},
-                     {"type":"reasoning","id":"rs_1","summary":[]}]}))
+                     {"type":"reasoning","id":"rs_1","summary":[]}]}),
+            None,
+        )
         .unwrap();
         assert!(f.definitions_complete);
         assert_eq!(
@@ -737,10 +1205,13 @@ mod tests {
 
     #[test]
     fn a_local_shell_call_and_output_keep_their_item_ids() {
-        let f = responses(&json!({"input":[
+        let f = responses(
+            &json!({"input":[
             {"type":"local_shell_call","id":"ls_1","call_id":"c1","action":{"type":"exec","command":["ls"],"env":{}},"status":"completed"},
             {"type":"local_shell_call_output","id":"ls_1","output":"x"},
-            {"type":"function_call_output","id":"fco_1","call_id":"c2","output":"x"}]}))
+            {"type":"function_call_output","id":"fco_1","call_id":"c2","output":"x"}]}),
+            None,
+        )
         .unwrap();
         assert_eq!(
             f.prior_calls.iter().map(|c| (c.id.as_deref(), c.local_shell, c.item_id.as_deref())).collect::<Vec<_>>(),
@@ -755,13 +1226,13 @@ mod tests {
 
     #[test]
     fn a_namespaced_prior_call_keeps_its_display_name() {
-        let f = responses(&json!({"input":[{"type":"function_call","call_id":"c1","namespace":"db","name":"query","arguments":"{}"}]})).unwrap();
+        let f = responses(&json!({"input":[{"type":"function_call","call_id":"c1","namespace":"db","name":"query","arguments":"{}"}]}), None).unwrap();
         assert_eq!(f.prior_calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["db.query"]);
     }
 
     #[test]
     fn a_string_input_has_no_calls() {
-        let f = responses(&json!({"model":"m","input":"hi"})).unwrap();
+        let f = responses(&json!({"model":"m","input":"hi"}), None).unwrap();
         assert_eq!(f, TurnFacts::default());
         assert!(f.definitions_complete);
     }
@@ -773,7 +1244,7 @@ mod tests {
             json!({"input":[{"type":"additional_tools","id":"at_1","tools":[]}]}),
             json!({"input":[{"type":"tool_search_output","id":"tso_1","tools":[]}]}),
         ] {
-            assert!(!responses(&v).unwrap().definitions_complete, "{v}");
+            assert!(!responses(&v, None).unwrap().definitions_complete, "{v}");
         }
     }
 
@@ -792,7 +1263,7 @@ mod tests {
             json!({"input":true}),
             json!({"input":[{"type":"function_call","name":"f"}]}),
         ] {
-            assert!(responses(&v).is_err(), "{v}");
+            assert!(responses(&v, None).is_err(), "{v}");
         }
     }
 
@@ -876,5 +1347,324 @@ mod tests {
         assert_eq!(c(json!({"type":"tool"})), ToolChoice::Unknown);
         assert_eq!(c(json!({"type":"x"})), ToolChoice::Unknown);
         assert_eq!(c(json!("auto")), ToolChoice::Unknown);
+    }
+
+    #[test]
+    fn prior_calls_carry_their_kind() {
+        let kinds = |f: &TurnFacts| f.prior_calls.iter().map(|c| c.kind).collect::<Vec<_>>();
+        let chat = facts(
+            Format::OpenAiChat,
+            json!({"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[
+                {"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},
+                {"id":"b","type":"custom","custom":{"name":"sql","input":"x"}}],
+                "function_call":{"name":"old","arguments":"{}"}}]}),
+        );
+        assert_eq!(kinds(&chat), [ToolCallKind::Function, ToolCallKind::Custom, ToolCallKind::LegacyFunctionCall]);
+        let anthropic = facts(
+            Format::AnthropicMessages,
+            json!({"model":"c","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{}}]}]}),
+        );
+        assert_eq!(kinds(&anthropic), [ToolCallKind::AnthropicToolUse]);
+        let responses = facts(
+            Format::OpenAiResponses,
+            json!({"model":"m","input":[
+                {"type":"function_call","call_id":"c1","name":"read","arguments":"{}"},
+                {"type":"custom_tool_call","call_id":"c2","name":"sql","input":"x"},
+                {"type":"local_shell_call","id":"i","call_id":"c3","action":{"type":"exec","command":["ls"]}}]}),
+        );
+        assert_eq!(kinds(&responses), [ToolCallKind::Function, ToolCallKind::Custom, ToolCallKind::LocalShell]);
+    }
+
+    fn notice(name: &str, id: uuid::Uuid) -> String {
+        crate::notice_line(name, crate::BlockCode::ALL[0], Some(id))
+    }
+
+    #[test]
+    fn chat_latest_turn_reads_the_last_assistant_message_and_later_results() {
+        let f = facts(
+            Format::OpenAiChat,
+            json!({"model":"m","messages":[
+                {"role":"user","content":"hi"},
+                {"role":"assistant","tool_calls":[{"id":"old","type":"function","function":{"name":"a","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"old","content":"SECRET"},
+                {"role":"assistant","tool_calls":[{"id":"n1","type":"function","function":{"name":"a","arguments":"{}"}},{"id":"n2","type":"function","function":{"name":"a","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"n1","content":"SECRET"},
+                {"role":"tool","tool_call_id":"n2","content":"SECRET"}]}),
+        );
+        assert_eq!(f.latest.call_ids, ["n1", "n2"]);
+        assert_eq!(f.latest.result_call_ids, ["n1", "n2"]);
+        assert!(!format!("{f:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn anthropic_latest_turn_reads_tool_use_and_later_tool_result_blocks() {
+        let f = facts(
+            Format::AnthropicMessages,
+            json!({"model":"c","messages":[
+                {"role":"assistant","content":[{"type":"tool_use","id":"old","name":"a","input":{}}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"old","content":"SECRET"}]},
+                {"role":"assistant","content":[{"type":"text","text":"x"},{"type":"tool_use","id":"t1","name":"a","input":{}}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"SECRET"}]}]}),
+        );
+        assert_eq!(f.latest.call_ids, ["t1"]);
+        assert_eq!(f.latest.result_call_ids, ["t1"]);
+        assert!(!format!("{f:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn responses_latest_turn_reads_the_last_run_of_model_items() {
+        let f = facts(
+            Format::OpenAiResponses,
+            json!({"model":"m","input":[
+                {"type":"message","role":"user","content":"hi"},
+                {"type":"function_call","call_id":"old","name":"a","arguments":"{}"},
+                {"type":"function_call_output","call_id":"old","output":"SECRET"},
+                {"type":"message","role":"user","content":"again"},
+                {"type":"reasoning","id":"r1","summary":[]},
+                {"type":"function_call","call_id":"c1","name":"a","arguments":"{}"},
+                {"type":"mcp_approval_request","id":"mcpr_1","server_label":"s","name":"n","arguments":"{}"},
+                {"type":"function_call_output","call_id":"c1","output":"SECRET"},
+                {"type":"mcp_approval_response","approval_request_id":"mcpr_1","approve":true}]}),
+        );
+        assert_eq!(f.latest.call_ids, ["c1", "mcpr_1"]);
+        assert_eq!(f.latest.result_call_ids, ["c1", "mcpr_1"]);
+        assert!(!format!("{f:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn a_provider_run_item_does_not_split_the_latest_turn() {
+        let id = "0192f0a0-0000-7000-8000-000000000001";
+        let notice = format!("[paigasus] tool call \"send\" was blocked (policy). ref={id}");
+        let f = facts(
+            Format::OpenAiResponses,
+            json!({"model":"m","input":[
+                {"type":"message","role":"user","content":"hi"},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":notice}]},
+                {"type":"web_search_call","id":"ws_1","status":"completed"},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}),
+        );
+        assert_eq!(f.latest.refs, [Uuid::try_parse(id).unwrap()]);
+        assert!(f.latest.call_ids.is_empty());
+    }
+
+    #[test]
+    fn a_local_shell_output_without_call_id_uses_its_item_id() {
+        let f = facts(
+            Format::OpenAiResponses,
+            json!({"model":"m","input":[
+                {"type":"local_shell_call","id":"lsh_1","call_id":"call_1","action":{"type":"exec","command":["ls"]},"status":"completed"},
+                {"type":"local_shell_call_output","id":"lsh_1","output":"SECRET"}]}),
+        );
+        assert_eq!(f.latest.call_ids, ["call_1"]);
+        assert_eq!(f.latest.result_call_ids, ["lsh_1"]);
+    }
+
+    #[test]
+    fn a_legacy_function_result_and_a_legacy_function_call_are_ignored() {
+        let f = facts(
+            Format::OpenAiChat,
+            json!({"model":"m","messages":[
+                {"role":"assistant","function_call":{"name":"old","arguments":"{}"}},
+                {"role":"function","name":"old","content":"SECRET"}]}),
+        );
+        assert!(f.latest.call_ids.is_empty());
+        assert!(f.latest.result_call_ids.is_empty());
+    }
+
+    #[test]
+    fn refs_are_read_from_every_text_form() {
+        let ids: Vec<uuid::Uuid> = (1..=6).map(uuid::Uuid::from_u128).collect();
+        let n = |i: usize| notice("t", ids[i]);
+        let r = |f: Format, v: serde_json::Value| facts(f, v).latest.refs;
+        assert_eq!(r(Format::OpenAiChat, json!({"messages":[{"role":"assistant","content":format!("a\n{}", n(0))}]})), [ids[0]]);
+        assert_eq!(
+            r(
+                Format::OpenAiChat,
+                json!({"messages":[{"role":"assistant","content":[{"type":"text","text":n(1)},{"type":"refusal","text":n(0)}]}]})
+            ),
+            [ids[1]]
+        );
+        assert_eq!(r(Format::AnthropicMessages, json!({"messages":[{"role":"assistant","content":n(2)}]})), [ids[2]]);
+        assert_eq!(
+            r(Format::AnthropicMessages, json!({"messages":[{"role":"assistant","content":[{"type":"text","text":n(3)}]}]})),
+            [ids[3]]
+        );
+        assert_eq!(
+            r(
+                Format::OpenAiResponses,
+                json!({"input":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":n(4)}]}]})
+            ),
+            [ids[4]]
+        );
+        assert_eq!(r(Format::OpenAiResponses, json!({"input":[{"type":"message","role":"assistant","content":n(5)}]})), [ids[5]]);
+    }
+
+    #[test]
+    fn a_ref_is_read_only_from_an_exact_notice_line() {
+        let id = uuid::Uuid::from_u128(7);
+        let good = notice("t", id);
+        let refs = |text: String| facts(Format::OpenAiChat, json!({"messages":[{"role":"assistant","content":text}]})).latest.refs;
+        assert_eq!(refs(format!("model text\n\n{good}")), [id]);
+        for bad in [
+            good.replace("\"t\"", "\"t t\""),
+            good.replacen('(', "(nope", 1),
+            good.replace(&id.hyphenated().to_string(), "not-a-uuid"),
+            format!("{good} trailing"),
+        ] {
+            assert!(refs(bad.clone()).is_empty(), "{bad}");
+        }
+        let user = facts(Format::OpenAiChat, json!({"messages":[{"role":"user","content":good}]}));
+        assert!(user.latest.refs.is_empty());
+    }
+
+    #[test]
+    fn each_list_is_capped_at_128_and_counts_the_rest() {
+        let calls: Vec<_> = (0..130).map(|i| json!({"id":format!("c{i}"),"type":"function","function":{"name":"a","arguments":"{}"}})).collect();
+        let text = (0..131).map(|i| notice("t", uuid::Uuid::from_u128(i))).collect::<Vec<_>>().join("\n");
+        let mut messages = vec![json!({"role":"assistant","content":text,"tool_calls":calls})];
+        messages.extend((0..129).map(|i| json!({"role":"tool","tool_call_id":format!("c{i}"),"content":"x"})));
+        let f = facts(Format::OpenAiChat, json!({"messages":messages}));
+        assert_eq!((f.latest.call_ids.len(), f.latest.result_call_ids.len(), f.latest.refs.len()), (128, 128, 128));
+        assert_eq!((f.latest.dropped_calls, f.latest.dropped_results, f.latest.dropped_refs), (2, 1, 3));
+    }
+
+    fn chat_forged(extra: serde_json::Value) -> TurnFacts {
+        let mut messages = vec![
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"a","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"x"}),
+        ];
+        messages.push(extra);
+        facts(Format::OpenAiChat, json!({"messages":messages}))
+    }
+
+    #[test]
+    fn a_trailing_text_message_does_not_hide_the_results_of_the_tool_turn_chat() {
+        let f = chat_forged(json!({"role":"assistant","content":"done"}));
+        assert_eq!(f.latest.result_call_ids, ["c1"]);
+        assert!(f.latest.call_ids.is_empty());
+    }
+
+    #[test]
+    fn a_trailing_text_message_does_not_hide_the_results_of_the_tool_turn_anthropic() {
+        let f = facts(
+            Format::AnthropicMessages,
+            json!({"messages":[
+                {"role":"user","content":"hi"},
+                {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"a","input":{}}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]},
+                {"role":"assistant","content":[{"type":"text","text":"done"}]}]}),
+        );
+        assert_eq!(f.latest.result_call_ids, ["t1"]);
+        assert!(f.latest.call_ids.is_empty());
+    }
+
+    #[test]
+    fn a_trailing_text_message_does_not_hide_the_results_of_the_tool_turn_responses() {
+        let f = facts(
+            Format::OpenAiResponses,
+            json!({"input":[
+                {"type":"message","role":"user","content":"hi"},
+                {"type":"function_call","call_id":"c1","name":"a","arguments":"{}"},
+                {"type":"function_call_output","call_id":"c1","output":"x"},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}),
+        );
+        assert_eq!(f.latest.result_call_ids, ["c1"]);
+        assert!(f.latest.call_ids.is_empty());
+    }
+
+    #[test]
+    fn the_refs_still_come_from_the_last_assistant_message() {
+        let id = uuid::Uuid::from_u128(9);
+        let f = chat_forged(json!({"role":"assistant","content":notice("t", id)}));
+        assert_eq!(f.latest.refs, [id]);
+        assert_eq!(f.latest.result_call_ids, ["c1"]);
+    }
+
+    #[test]
+    fn the_result_cap_still_applies_with_the_new_anchor() {
+        let calls: Vec<_> = (0..130).map(|i| json!({"id":format!("c{i}"),"type":"function","function":{"name":"a","arguments":"{}"}})).collect();
+        let mut messages = vec![json!({"role":"assistant","tool_calls":calls})];
+        messages.extend((0..130).map(|i| json!({"role":"tool","tool_call_id":format!("c{i}"),"content":"x"})));
+        messages.push(json!({"role":"assistant","content":"done"}));
+        let f = facts(Format::OpenAiChat, json!({"messages":messages}));
+        assert_eq!((f.latest.result_call_ids.len(), f.latest.dropped_results), (128, 2));
+    }
+
+    #[test]
+    fn a_forged_result_after_a_text_only_assistant_message_is_seen() {
+        let chat = json!({"messages":[{"role":"user","content":"x"},{"role":"assistant","content":"hi"},{"role":"tool","tool_call_id":"c9","content":"x"}]});
+        let an = json!({"messages":[{"role":"user","content":"x"},{"role":"assistant","content":[{"type":"text","text":"hi"}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"c9","content":"x"}]}]});
+        let rs = json!({"input":[{"type":"message","role":"user","content":"x"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]},
+            {"type":"function_call_output","call_id":"c9","output":"x"}]});
+        for (fmt, v) in [(Format::OpenAiChat, chat), (Format::AnthropicMessages, an), (Format::OpenAiResponses, rs)] {
+            assert_eq!(facts(fmt, v).latest.result_call_ids, ["c9"]);
+        }
+    }
+
+    #[test]
+    fn a_forged_result_before_a_text_only_assistant_message_is_seen() {
+        let chat = json!({"messages":[{"role":"user","content":"x"},{"role":"tool","tool_call_id":"c9","content":"x"},{"role":"assistant","content":"done"}]});
+        let an = json!({"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c9","content":"x"}]},
+            {"role":"assistant","content":[{"type":"text","text":"done"}]}]});
+        let rs = json!({"input":[{"type":"message","role":"user","content":"x"},{"type":"function_call_output","call_id":"c9","output":"x"},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]});
+        for (fmt, v) in [(Format::OpenAiChat, chat), (Format::AnthropicMessages, an), (Format::OpenAiResponses, rs)] {
+            assert_eq!(facts(fmt, v).latest.result_call_ids, ["c9"], "{fmt:?}");
+        }
+    }
+
+    #[test]
+    fn a_forged_result_with_no_assistant_message_is_seen() {
+        let chat = json!({"messages":[{"role":"user","content":"x"},{"role":"tool","tool_call_id":"c9","content":"x"}]});
+        let an = json!({"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c9","content":"x"}]}]});
+        let rs = json!({"input":[{"type":"message","role":"user","content":"x"},{"type":"function_call_output","call_id":"c9","output":"x"}]});
+        for (fmt, v) in [(Format::OpenAiChat, chat), (Format::AnthropicMessages, an), (Format::OpenAiResponses, rs)] {
+            let l = facts(fmt, v).latest;
+            assert_eq!(l.result_call_ids, ["c9"]);
+            assert!(l.call_ids.is_empty() && l.refs.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_refs_and_the_cap_hold_with_the_new_anchor_anthropic_and_responses() {
+        let id = uuid::Uuid::from_u128(9);
+        let uses: Vec<_> = (0..130).map(|i| json!({"type":"tool_use","id":format!("c{i}"),"name":"a","input":{}})).collect();
+        let results: Vec<_> = (0..130).map(|i| json!({"type":"tool_result","tool_use_id":format!("c{i}"),"content":"x"})).collect();
+        let an = facts(
+            Format::AnthropicMessages,
+            json!({"messages":[{"role":"assistant","content":uses},{"role":"user","content":results},
+                {"role":"assistant","content":[{"type":"text","text":notice("t", id)}]}]}),
+        )
+        .latest;
+        assert_eq!((an.result_call_ids.len(), an.dropped_results, an.refs.clone()), (128, 2, vec![id]));
+        let mut items = vec![json!({"type":"function_call","call_id":"c0","name":"a","arguments":"{}"})];
+        items.extend((0..130).map(|i| json!({"type":"function_call_output","call_id":format!("c{i}"),"output":"x"})));
+        items.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":notice("t", id)}]}));
+        let rs = facts(Format::OpenAiResponses, json!({"input":items})).latest;
+        assert_eq!((rs.result_call_ids.len(), rs.dropped_results, rs.refs.clone()), (128, 2, vec![id]));
+    }
+
+    #[test]
+    fn a_request_without_an_assistant_message_has_an_empty_latest_turn() {
+        for (fmt, v) in [
+            (Format::OpenAiChat, json!({"messages":[{"role":"user","content":"hi"}]})),
+            (Format::AnthropicMessages, json!({"messages":[{"role":"user","content":"hi"}]})),
+            (Format::OpenAiResponses, json!({"input":"hi"})),
+        ] {
+            assert_eq!(facts(fmt, v).latest, LatestTurn::default());
+        }
+    }
+
+    #[test]
+    fn a_local_shell_call_gives_its_item_id() {
+        let item = json!({"type":"local_shell_call","id":"lsh_1","call_id":"call_1","action":{"type":"exec","command":["ls"]},"status":"completed"});
+        let call = tool_call(0, item.as_object().unwrap(), ToolCallKind::LocalShell).unwrap();
+        assert_eq!(call.id.as_deref(), Some("call_1"));
+        assert_eq!(call.item_id().as_deref(), Some("lsh_1"));
+        assert_eq!(crate::decision_log::CallFacts::of(&call).item_id.as_deref(), Some("lsh_1"));
+        let f = json!({"type":"function_call","call_id":"c","name":"f","arguments":"{}"});
+        assert_eq!(tool_call(0, f.as_object().unwrap(), ToolCallKind::Function).unwrap().item_id(), None);
     }
 }

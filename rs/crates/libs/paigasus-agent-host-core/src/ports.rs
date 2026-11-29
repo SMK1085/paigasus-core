@@ -14,12 +14,15 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
-use crate::ids::{EventId, InboxId, OutboxMessageId, TimerId};
+pub use crate::fault::FaultPoint;
+use crate::ids::{AgentId, EventId, InboxId, OutboxMessageId, PrincipalId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
-use crate::lease::{ClaimError, CompleteError, HeartbeatError, LeaseHandle};
+use crate::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use crate::memory::{CapError, MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
 use crate::outbox::OutboxMessage;
-use crate::run::{CommitError, Committed, RunHandle, RunOutcome};
+use crate::registry::{AgentFields, AgentRecord, GatewayModels, InboxRecord, Page, PageRequest, RegistryError};
+use crate::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult};
+pub use crate::screen::EventScreen;
 use crate::timer::{TimerOrigin, TimerView};
 
 /// The error of a repository port.
@@ -48,6 +51,8 @@ pub enum InsertOutcome {
         /// True when the stored payload equals the new payload.
         payload_matches: bool,
     },
+    /// The inbox has no active agent (the agent is archived). The store wrote no event.
+    AgentArchived,
 }
 
 /// The error of a lease or claim store call. The text is the cause.
@@ -81,15 +86,12 @@ pub trait LeaseRepository: Send + Sync {
 }
 
 /// The store of claims. Owner: SMA-787.
-/// `complete` is replaced by `RunCommitter` in SMA-790.
+/// A claim ends through `RunCommitter` (SMA-790 §6.8), which replaced `complete`.
 /// Provisional: the owner may change the methods, not the responsibility.
 #[async_trait]
 pub trait ClaimRepository: Send + Sync {
     /// Claim a batch of events. Returns `None` when there is nothing to claim.
     async fn claim(&self, handle: &mut LeaseHandle, cfg: &ClaimConfig) -> Result<Option<Claim>, ClaimError>;
-    /// Complete a claim. Returns the IDs of the events that it finished.
-    /// A poisoned handle gives `LeaseLost` with no SQL.
-    async fn complete(&self, handle: &mut LeaseHandle, claim: Claim) -> Result<Vec<EventId>, CompleteError>;
 }
 
 /// The read side of the timer store. Owner: SMA-788.
@@ -232,17 +234,68 @@ pub trait AgentResolver: Send + Sync {
     async fn resolve(&self, inbox: &InboxId) -> Result<ResolvedAgent, RepositoryError>;
 }
 
+/// The registry of agent definitions and their inboxes. Owner: SMA-852.
+/// Used outside a run, by the agent administration service.
+/// Provisional: the owner may change the methods, not the responsibility.
+#[async_trait]
+pub trait AgentRegistry: Send + Sync {
+    /// Store a new agent. When `gateway` is set, the write keeps the one-organization rule of
+    /// the model gateway (SMA-851 D3): the check and the write are one transaction, serialized
+    /// against every other such write. A break is [`RegistryError::GatewayOrgTaken`], and
+    /// nothing is written.
+    async fn create(&self, id: &AgentId, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError>;
+    /// Read an agent by id. It returns `None` when the agent does not exist.
+    async fn get(&self, id: Uuid) -> Result<Option<AgentRecord>, RegistryError>;
+    /// List the agents of an organization, in order of id.
+    async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<AgentRecord>, RegistryError>;
+    /// Replace the fields of an agent. `version` is the version that the caller read. `gateway`
+    /// has the meaning of [`AgentRegistry::create`].
+    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError>;
+    /// Archive an agent.
+    async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError>;
+    /// Store a new inbox for an agent.
+    async fn create_inbox(&self, id: &InboxId, agent: &AgentId, principal: &PrincipalId) -> Result<InboxRecord, RegistryError>;
+    /// Read an inbox by id. It returns `None` when the inbox does not exist.
+    async fn get_inbox(&self, id: Uuid) -> Result<Option<InboxRecord>, RegistryError>;
+    /// List the inboxes of an agent, in order of id.
+    async fn list_inboxes(&self, agent: &AgentId, page: PageRequest) -> Result<Page<InboxRecord>, RegistryError>;
+}
+
+/// What this host can run. The registry checks the model and the tools of an agent against it.
+/// Owner: SMA-852.
+pub trait RunCapabilities: Send + Sync {
+    /// True when the host serves the model.
+    fn has_model(&self, model: &str) -> bool;
+    /// True when the host has the tool.
+    fn has_tool(&self, tool: &str) -> bool;
+    /// The ids of every model that the host serves.
+    fn model_ids(&self) -> Vec<String>;
+}
+
 /// The committer of a run outcome. Owner: SMA-790.
 /// Used inside a run: this is the only writer.
 /// Provisional: the owner may change the methods, not the responsibility.
 ///
+/// The port has five methods. `commit` writes a run outcome. `screen_out` closes the events that
+/// the screen flagged. `back_off` returns the events to the inbox with a delay. `host_fault` does the same for a host
+/// fault and gives back the attempts. `release_after_shutdown` gives up the lease when the worker stops.
+///
 /// There is no `Transient` outcome. A transient failure rolls back and does not commit.
-/// A database error is `Store`, never `LeaseLost`. SMA-790 adds an "outcome unknown" case. The
-/// shape of the buffered changes is the design of SMA-790 (spec sections 6.2 and 7).
+/// A database error is `Store`, never `LeaseLost`. Only `CommitError::LeaseLost` counts as a lost
+/// lease. `OutcomeUnknown` means that the store may have committed.
 #[async_trait]
 pub trait RunCommitter: Send + Sync {
     /// Commit the outcome of a run in one transaction.
-    async fn commit(&self, handle: RunHandle, outcome: RunOutcome) -> Result<Committed, CommitError>;
+    async fn commit(&self, h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError>;
+    /// Close the events that the screen flagged.
+    async fn screen_out(&self, h: &mut LeaseHandle, s: ScreenOut) -> Result<ScreenResult, CommitError>;
+    /// Return the events of a failed run to the inbox with a delay.
+    async fn back_off(&self, h: &mut LeaseHandle, b: BackOff) -> Result<(), CommitError>;
+    /// Return the events of a run that a host fault ended. Fail the run as `host_fault`, delay
+    /// the events and give back the attempt of each, in one transaction (SMA-851 D1).
+    async fn host_fault(&self, h: &mut LeaseHandle, b: BackOff) -> Result<(), CommitError>;
+    /// Release the lease after a shutdown.
+    async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError>;
 }
 
 /// The time zone name is not in the time zone database.

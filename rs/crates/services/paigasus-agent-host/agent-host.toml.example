@@ -1,6 +1,7 @@
 # The agent host needs its own database. A separate schema in a shared database is not supported.
 
 # http_addr = "0.0.0.0:8086"
+# grpc_addr = "0.0.0.0:8087"   # the gRPC AgentService. Needs [iam]. The port must differ from http_addr and metrics.addr
 # database_url = "postgres://user:password@localhost/agent_host"   # required
 # log_level = "info"
 
@@ -12,7 +13,45 @@
 # lock_wait_secs = 120      # 1 to 3600
 
 # [worker]
-# enabled = true            # read and checked; no effect until SMA-790
+# enabled = true
+# concurrency = 4           # runs at the same time. Range 1 to 64
+#                           # One replica opens 2 x concurrency + 8 main connections and
+#                           # concurrency + 1 lease connections (201 at the maximum of 64).
+#                           # The sum over all replicas must stay below the Postgres
+#                           # max_connections (default 100).
+# poll_interval_ms = 1000   # the time between two claim polls. Range 100 to 60000
+# max_runs_per_lease = 8    # the most runs that one lease serves. Range 1 to 1000
+# host_fault_pause_after = 3   # host faults in a row before the pool pauses its claims. Range 1 to 100
+# host_fault_pause_secs = 30   # the first pause. Each next pause is double, up to 600. Range 1 to 600
+
+# [run]
+# max_turns = 16            # the most model turns of one run. Range 1 to 256
+# timeout_secs = 300        # the time limit of one run. Range 1 to 3600
+
+# [retry]
+# base_delay_secs = 30      # the delay before the first retry. Range 1 to 3600
+# max_delay_secs = 1800     # the cap of the delay. Range 1 to 86400, and at least base_delay_secs
+
+# The gateway and the models are optional. Use both sections or neither.
+# The agent host calls Claude only through the gateway route POST /v1/messages.
+# The gateway needs [messages] enabled = true, an [upstream.anthropic] section and streaming on.
+# The key needs the gateway_user role. Every active agent on a gateway model has the same
+# organization. The boot checks this over the agent table.
+# [gateway]
+# base_url = "https://gateway.internal.example.com"   # https, or http for a loopback host. No user name, query or fragment
+# api_key_file = "/etc/agent-host/gateway.key"        # one line, read once at boot. No config key holds the key
+# ca_file = "/etc/agent-host/gateway-ca.pem"          # optional; REPLACES the platform roots, so it must hold every root the gateway chain needs
+# connect_timeout_ms = 5000     # 100 to 60000
+# read_timeout_ms = 60000       # 1000 to 600000. 3 x (connect_timeout_ms + read_timeout_ms) + 2 x 5000 must be less than run.timeout_secs x 1000
+#
+# One table per model. The provider "anthropic" is the only value. The name "scripted" is reserved.
+# Every agent host that shares one agent database must use the same [[models]] list and the same [gateway].
+# A host with a different list can miss an agent of another organization, because the checks count only the models in the host's own list.
+# [[models]]
+# name = "claude"
+# provider = "anthropic"
+# model = "claude-sonnet-5-5"   # the model id that the gateway gets
+# max_output_tokens = 4096      # required. Range 1 to 128000
 
 # [lease]
 # ttl_secs = 30             # 3 to 600, and at least 3 x heartbeat_interval_secs
@@ -58,6 +97,7 @@
 
 # [memory]
 # backend = "postgres"      # "postgres" or "s3". A backend switch does not move data. "s3" needs [memory.s3]
+#                           # "s3" needs worker.enabled = false: the worker supports only "postgres" for now
 # [memory.caps]
 # max_file_bytes = 65536          # greater than 0
 # max_store_bytes = 1048576       # greater than 0

@@ -14,6 +14,9 @@
 //!
 //! On a client disconnect mid-hold, billing follows what the relay had read from the upstream so
 //! far, read-ahead included, exactly as in the plain relay (SMA-730 D3).
+//!
+//! SMA-753: the report site settles the reserved events of the session (spec D8), because only it
+//! knows what the gateway did. The settle runs on the tracker of `ToolHistory`, not in the relay.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -24,6 +27,7 @@ use std::time::Instant;
 use axum::body::Bytes;
 use futures::{Stream, StreamExt};
 use metrics::{counter, histogram};
+use paigasus_gateway_core::decision_log::ReportedCall;
 use paigasus_gateway_core::{
     Action, Basis, BlockCode, DecideFuture, DecidedCall, DeciderError, Decision, DecisionContext, Format, HoldKey, Interceptor, Limits, Metric, OnFailure, RequestEntry, ToolCall, ToolCallDecider,
     ToolTurn, parse_body, report_header,
@@ -32,9 +36,10 @@ use paigasus_observability::names;
 
 use crate::adapters::http::relay::{feed_scan, finish_scan};
 use crate::adapters::http::usage::StreamUsage;
-use crate::adapters::openai::OpenAiByteStream;
+use crate::adapters::upstream::{StreamReadError, UpstreamByteStream};
 use crate::application::charge_guard::ChargeGuard;
 use crate::application::decision_log::DecisionRecorder;
+use crate::application::tool_history::ToolHistory;
 
 /// A response chunk. The alias keeps the body type `Bytes` out of a function parameter list: the
 /// `repo:http-extractor-envelope` gate bans `Bytes` as a REQUEST extractor there, and this is a
@@ -47,6 +52,32 @@ pub struct ToolInterception {
     pub decider: Arc<dyn ToolCallDecider>,
     /// The shared decision recorder (SMA-755, P-8). `None` with the tool policy off: nothing is recorded.
     pub recorder: Option<Arc<DecisionRecorder>>,
+    /// The tool history (SMA-753). `None`: the report site settles nothing.
+    pub history: Option<Arc<ToolHistory>>,
+}
+
+impl ToolInterception {
+    /// Settle the report entries of one batch (spec D8), when the request has a session. A store
+    /// error is counted inside `ToolHistory` and changes nothing here (PR 1).
+    fn settle(&self, ctx: &DecisionContext, reported: &[ReportedCall]) {
+        if let Some(history) = &self.history
+            && ctx.session.is_some()
+            && !reported.is_empty()
+        {
+            history.settle(ctx, reported);
+        }
+    }
+}
+
+/// The `reason` values of `Metric::RecordDropped` (core `interceptor.rs`).
+pub(crate) const RECORD_DROP_REASONS: [&str; 4] = ["after_done", "oversized", "malformed", "late_fragment"];
+
+/// Register the record-dropped counter at zero for every reason, so that `increase()` sees the
+/// first drop.
+pub(crate) fn prime_interception_metrics() {
+    for reason in RECORD_DROP_REASONS {
+        counter!(names::GATEWAY_TOOL_INTERCEPTION_RECORDS_DROPPED_TOTAL, "reason" => reason).increment(0);
+    }
 }
 
 /// Map one core metric to the registered names (P-9).
@@ -127,7 +158,8 @@ pub(crate) async fn intercept_body(ti: &ToolInterception, limits: Limits, format
     let (decisions, basis) = if n == 0 {
         (Vec::new(), Basis::Decider)
     } else {
-        let fut = ti.decider.decide(Arc::clone(&ctx), turn, calls.calls.clone());
+        // The body is the hold: its decide_timeout starts now (D35).
+        let fut = ti.decider.decide_by(Arc::clone(&ctx), turn, calls.calls.clone(), Instant::now());
         match tokio::time::timeout(limits.decide_timeout, fut).await {
             Ok(Ok(d)) if d.len() == n => (d, Basis::Decider),
             _ => {
@@ -144,16 +176,18 @@ pub(crate) async fn intercept_body(ti: &ToolInterception, limits: Limits, format
         record(Metric::Decision { decision, basis: basis.as_str() });
     }
     // One record per report entry, at the same place as the header (SMA-755 P-1).
-    let reported = calls.reported(&decisions, basis);
+    let plan = ctx.policy.as_ref().and_then(|p| p.history.as_ref()).map(|h| Arc::clone(h.fields()));
+    let reported = calls.reported(&decisions, basis, plan.as_deref());
     if let Some(recorder) = &ti.recorder {
         for r in &reported {
             recorder.record_response(&ctx, r);
         }
     }
+    // Intended: the settle starts before the body reaches the client. The event counts either way.
+    ti.settle(&ctx, &reported);
     let entries: Vec<_> = reported.into_iter().map(|r| r.entry).collect();
     let report = report_header(&entries, requests);
-    let plain: Vec<Decision> = decisions.iter().map(|d| d.decision).collect();
-    let rewritten = calls.apply(&plain).map(Bytes::from);
+    let rewritten = calls.apply(&decisions).map(Bytes::from);
     BodyOutcome::Forward { rewritten, report: Some(report) }
 }
 
@@ -161,7 +195,7 @@ pub(crate) async fn intercept_body(ti: &ToolInterception, limits: Limits, format
 /// client disconnect drops all three (D25), exactly as the plain relay drops the first two.
 struct Relay {
     /// `None` once the upstream has ended, failed, or been drained.
-    inner: Option<OpenAiByteStream>,
+    inner: Option<UpstreamByteStream>,
     scan: StreamUsage,
     guard: Option<ChargeGuard>,
     icpt: Interceptor,
@@ -180,11 +214,13 @@ struct Relay {
 enum Event {
     Decided(Result<Vec<DecidedCall>, DeciderError>),
     Wake,
-    Upstream(Option<Result<Bytes, reqwest::Error>>),
+    Upstream(Option<Result<Bytes, StreamReadError>>),
 }
 
 impl Relay {
     fn apply(&mut self, actions: Vec<Action>) {
+        // The report entries of this call, settled once after the loop (SMA-753).
+        let mut reported = Vec::new();
         for a in actions {
             match a {
                 Action::Emit(b) => self.out.push_back(b),
@@ -197,9 +233,14 @@ impl Relay {
                     if let Some(recorder) = &self.ti.recorder {
                         recorder.record_response(&self.ctx, &r);
                     }
+                    if self.ti.history.is_some() {
+                        reported.push(*r);
+                    }
                 }
             }
         }
+        // Intended: the settle starts when the batch is applied, before its bytes reach the client. The event counts either way.
+        self.ti.settle(&self.ctx, &reported);
         // A hold that is no longer deciding (a timeout ruled on it) needs no answer. Drop
         // its future so the next hold is not stuck behind it.
         if let Some((hold, _)) = &self.pending
@@ -214,7 +255,10 @@ impl Relay {
         while self.pending.is_none() {
             let Some((hold, calls)) = self.decide_queue.pop_front() else { return };
             if self.icpt.is_deciding(hold) {
-                let fut = self.ti.decider.decide(Arc::clone(&self.ctx), Arc::clone(&self.turn), calls);
+                // The deadline of the hold counts from its completion, not from now: it can have
+                // waited behind an earlier hold (D35, P-10).
+                let hold_start = self.icpt.deciding_since(hold).unwrap_or_else(Instant::now);
+                let fut = self.ti.decider.decide_by(Arc::clone(&self.ctx), Arc::clone(&self.turn), calls, hold_start);
                 self.pending = Some((hold, fut));
             }
         }
@@ -273,7 +317,7 @@ impl Relay {
 pub(crate) fn intercepted_stream(
     format: Format,
     limits: Limits,
-    inner: OpenAiByteStream,
+    inner: UpstreamByteStream,
     guard: Option<ChargeGuard>,
     usage: StreamUsage,
     ti: Arc<ToolInterception>,
@@ -293,7 +337,7 @@ pub(crate) fn intercepted_stream(
 fn relay(
     format: Format,
     limits: Limits,
-    inner: OpenAiByteStream,
+    inner: UpstreamByteStream,
     guard: Option<ChargeGuard>,
     usage: StreamUsage,
     ti: Arc<ToolInterception>,
@@ -303,7 +347,8 @@ fn relay(
     prelude: Vec<Chunk>,
 ) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
     let now = Instant::now();
-    let icpt = Interceptor::new(format, limits, Bytes::from_static(terminal), now);
+    let plan = ctx.policy.as_ref().and_then(|p| p.history.as_ref()).map(|h| Arc::clone(h.fields()));
+    let icpt = Interceptor::new(format, limits, Bytes::from_static(terminal), now).with_field_plan(plan);
     let sleep = Box::pin(tokio::time::sleep(limits.keepalive));
     let start = Relay {
         inner: Some(inner),
@@ -407,16 +452,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn prime_primes_every_reason_at_zero() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        prime_interception_metrics();
+        for reason in RECORD_DROP_REASONS {
+            let v = crate::test_support::counter(&snapshotter, names::GATEWAY_TOOL_INTERCEPTION_RECORDS_DROPPED_TOTAL, &[("reason", reason)]);
+            assert_eq!(v, Some(0), "{reason} is primed at 0");
+        }
+        assert_eq!(snapshotter.snapshot().into_vec().len(), RECORD_DROP_REASONS.len());
+    }
+
     const TERMINAL: &[u8] = b"\n\ndata: {\"error\":\"terminal\"}\n\n";
 
     /// Two complete `tool_use` blocks: two holds, `Block(0)` and `Block(1)`, completed in order,
     /// with `gap` between the first block's end and the second block's start.
-    fn two_tool_blocks(first: &str, second: &str, gap: Duration) -> OpenAiByteStream {
+    fn two_tool_blocks(first: &str, second: &str, gap: Duration) -> UpstreamByteStream {
         tool_blocks(&[first, second], gap)
     }
 
     /// One complete `tool_use` block per name, with `gap` before the second one starts.
-    fn tool_blocks(names: &[&str], gap: Duration) -> OpenAiByteStream {
+    fn tool_blocks(names: &[&str], gap: Duration) -> UpstreamByteStream {
         let ev = |name: &str, data: String| Ok(Bytes::from(format!("event: {name}\ndata: {data}\n\n")));
         let block = |i: u32, name: &str| {
             vec![
@@ -457,13 +515,18 @@ mod tests {
             .boxed()
     }
 
-    async fn run(decider: Arc<dyn ToolCallDecider>, limits: Limits, upstream: OpenAiByteStream) -> String {
-        let ti = Arc::new(ToolInterception { limits, decider, recorder: None });
+    async fn run(decider: Arc<dyn ToolCallDecider>, limits: Limits, upstream: UpstreamByteStream) -> String {
+        let ti = Arc::new(ToolInterception {
+            limits,
+            decider,
+            recorder: None,
+            history: None,
+        });
         let ctx = Arc::new(DecisionContext::new("principal", "scope", None));
         run_ctx(ti, ctx, upstream).await
     }
 
-    async fn run_ctx(ti: Arc<ToolInterception>, ctx: Arc<DecisionContext>, upstream: OpenAiByteStream) -> String {
+    async fn run_ctx(ti: Arc<ToolInterception>, ctx: Arc<DecisionContext>, upstream: UpstreamByteStream) -> String {
         let turn = Arc::new(ToolTurn::Unavailable("unit test"));
         let out: Vec<Bytes> = relay(
             Format::AnthropicMessages,
@@ -527,12 +590,13 @@ mod tests {
         use crate::test_support::ScriptedStore;
         let store = ScriptedStore::new(admit);
         let upstream = futures::stream::iter(vec![Ok(Bytes::from_static(UNTERMINATED_USAGE))])
-            .chain(futures::stream::once(async { Err(make_reqwest_error().await) }))
+            .chain(futures::stream::once(async { Err(make_reqwest_error().await.into()) }))
             .boxed();
         let ti = Arc::new(ToolInterception {
             limits: Limits::defaults(),
             decider: Arc::new(paigasus_gateway_core::AllowAll),
             recorder: None,
+            history: None,
         });
         let ctx = Arc::new(DecisionContext::new("principal", "scope", None));
         let turn = Arc::new(ToolTurn::Unavailable("unit test"));
@@ -595,6 +659,51 @@ mod tests {
         assert!(text.contains(r#""name":"read_file","input":{}"#), "the allowed call is forwarded: {text}");
     }
 
+    /// Records the hold start that the relay gives and the instant of the call, and allows
+    /// everything after `wait`.
+    struct HoldStarts {
+        wait: Duration,
+        seen: Arc<std::sync::Mutex<Vec<(Instant, Instant)>>>,
+    }
+
+    impl ToolCallDecider for HoldStarts {
+        fn decide(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, _calls: Vec<ToolCall>) -> DecideFuture {
+            unreachable!("the relay calls decide_by")
+        }
+
+        fn decide_by(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, calls: Vec<ToolCall>, hold_start: Instant) -> DecideFuture {
+            self.seen.lock().expect("lock").push((hold_start, Instant::now()));
+            let wait = self.wait;
+            Box::pin(async move {
+                tokio::time::sleep(wait).await;
+                Ok(vec![DecidedCall::from(Decision::Allow); calls.len()])
+            })
+        }
+    }
+
+    /// SMA-855 D35, P-10: the second hold of a stream waits behind the first decision, and the
+    /// relay still gives its own completion instant as the hold start, not the instant its
+    /// decision starts. The first decision takes 300 ms; the assertion needs only 200 ms of the
+    /// wait, so a loaded runner (which only makes the wait longer) cannot red it.
+    #[tokio::test]
+    async fn a_queued_hold_is_decided_by_its_own_completion() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let decider = Arc::new(HoldStarts {
+            wait: Duration::from_millis(300),
+            seen: Arc::clone(&seen),
+        });
+        let text = run(decider, Limits::defaults(), two_tool_blocks("read_file", "list_dir", Duration::ZERO)).await;
+        assert!(text.contains(r#""name":"list_dir","input":{}"#), "{text}");
+        let seen = seen.lock().expect("lock").clone();
+        assert_eq!(seen.len(), 2, "two holds, two decide_by calls");
+        let (hold_start, called) = seen[1];
+        assert!(
+            called.saturating_duration_since(hold_start) >= Duration::from_millis(200),
+            "{:?}",
+            called.saturating_duration_since(hold_start)
+        );
+    }
+
     /// Counts the decide calls of the Cedar decider.
     #[derive(Default)]
     struct CountingCedar(Arc<AtomicUsize>);
@@ -630,6 +739,7 @@ mod tests {
             limits: Limits::defaults(),
             decider: Arc::new(CountingCedar(Arc::clone(&calls))),
             recorder: None,
+            history: None,
         });
         let s = relay(
             Format::AnthropicMessages,
@@ -660,6 +770,7 @@ mod tests {
             limits: Limits::defaults(),
             decider: Arc::new(paigasus_gateway_core::AllowAll),
             recorder: None,
+            history: None,
         });
         let ctx = Arc::new(DecisionContext::new("principal", "scope", None));
         let turn = Arc::new(ToolTurn::Unavailable("unit test"));
@@ -706,6 +817,7 @@ mod tests {
             limits,
             decider,
             recorder: Some(Arc::clone(rec)),
+            history: None,
         })
     }
 
@@ -740,6 +852,11 @@ mod tests {
 
     /// A context with the request snapshot of the Cedar policy: the floor forbids `rm`.
     async fn cedar_ctx(mode: paigasus_gateway_core::TenantMode) -> Arc<DecisionContext> {
+        cedar_ctx_opted(mode, &[]).await
+    }
+
+    /// A context whose org opted in to the webhook providers `webhooks` (SMA-856 D8).
+    async fn cedar_ctx_opted(mode: paigasus_gateway_core::TenantMode, webhooks: &[&str]) -> Arc<DecisionContext> {
         use paigasus_gateway_core::{Format as Fmt, parse_request};
         let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
         let policy = testing::policy(&source, settings(mode));
@@ -747,11 +864,48 @@ mod tests {
         let turn = parse_request(Fmt::OpenAiChat, &req);
         let ctx = DecisionContext::new(PRINCIPAL, ORG_A_PRN, None);
         let out = policy.apply(&ctx, "m", Fmt::OpenAiChat, &turn, req).await.expect("apply");
-        Arc::new(ctx.with_policy(out.snapshot))
+        Arc::new(ctx.with_policy(Arc::new(
+            paigasus_gateway_core::PolicySnapshot::clone(&out.snapshot).with_webhooks(webhooks.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>().into()),
+        )))
     }
 
     fn names_of(records: &[DecisionRecord]) -> Vec<String> {
         records.iter().map(|r| r.tool.name.clone()).collect()
+    }
+
+    /// The `ref=<uuid>` of the one notice in the client bytes.
+    fn notice_ref_of(text: &str) -> uuid::Uuid {
+        let (_, rest) = text.split_once(" ref=").unwrap_or_else(|| panic!("no ref= in the client bytes: {text}"));
+        rest[..36].parse().unwrap_or_else(|e| panic!("bad uuid in {rest}: {e}"))
+    }
+
+    #[tokio::test]
+    async fn the_notice_ref_is_the_record_id_on_the_stream_path() {
+        let (log, rec) = memory_recorder(false, false);
+        let ti = ti_with_recorder(Limits::defaults(), Arc::new(crate::application::tool_policy::CedarDecider::new(Arc::clone(&rec))), &rec);
+        let text = run_ctx(ti, cedar_ctx(paigasus_gateway_core::TenantMode::Enforce).await, tool_blocks(&["rm"], Duration::ZERO)).await;
+        let records = log.records();
+        let blocks: Vec<_> = records.iter().filter(|r| r.applied == AppliedEffect::Block).collect();
+        assert_eq!(blocks.len(), 1, "{records:?}");
+        assert_eq!(notice_ref_of(&text), blocks[0].decision_id, "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_notice_ref_is_the_record_id_on_the_body_path() {
+        let (log, rec) = memory_recorder(false, false);
+        let ti = ti_with_recorder(Limits::defaults(), Arc::new(crate::application::tool_policy::CedarDecider::new(Arc::clone(&rec))), &rec);
+        let calls = vec![serde_json::json!({"id": "c0", "type": "function", "function": {"name": "rm", "arguments": "{}"}})];
+        let body = serde_json::json!({"object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "tool_calls": calls}, "finish_reason": "tool_calls"}]}).to_string();
+        let ctx = cedar_ctx(paigasus_gateway_core::TenantMode::Enforce).await;
+        let out = intercept_body(&ti, ti.limits, Format::OpenAiChat, ctx, Arc::new(ToolTurn::Unavailable("unit test")), body.as_bytes(), &[]).await;
+        let BodyOutcome::Forward { rewritten: Some(bytes), .. } = out else {
+            panic!("expected a rewritten body")
+        };
+        let text = String::from_utf8(bytes.to_vec()).expect("utf-8");
+        let records = log.records();
+        let blocks: Vec<_> = records.iter().filter(|r| r.applied == AppliedEffect::Block).collect();
+        assert_eq!(blocks.len(), 1, "{records:?}");
+        assert_eq!(notice_ref_of(&text), blocks[0].decision_id, "{text}");
     }
 
     #[tokio::test]
@@ -898,5 +1052,328 @@ mod tests {
                 assert!(records[0].arguments.is_none(), "the log does not want it");
             }
         }
+    }
+
+    /// SMA-855 D35, S3 (Task 23, the Task 21 carry), end to end through the relay: two holds, the
+    /// real Cedar decider with the detector pipeline, and a slow webhook that takes most of the
+    /// hold budget. Only an Anthropic stream has two holds. The test stays a unit test because it
+    /// pins the relay timing: it drives the relay itself, and time is paused, so the values are exact.
+    ///
+    /// Both holds complete at t = 0. The first run ends at 600 ms, inside its deadline of 750 ms.
+    /// The second run starts at 600 ms and ends at the absolute deadline `hold start +
+    /// decide_timeout - margin` = 750 ms: the decider gives `detector_error` (record basis
+    /// `RecordBasis::Policy`), not `RecordBasis::OnFailure`. With a relative deadline (`now + timeout_ms` = 1350 ms) the relay would
+    /// rule `on_failure` at 1000 ms. Keep-alive comments go out while the holds wait.
+    #[tokio::test(start_paused = true)]
+    async fn two_holds_with_a_slow_detector_use_the_absolute_deadline() {
+        use crate::adapters::detectors::BuiltInDetector;
+        use crate::application::detectors::DetectorPipeline;
+        use crate::application::tool_policy::CedarDecider;
+        use crate::application::tool_policy::testing::SlowDetector;
+        use crate::config::{DETECTOR_MARGIN_MS, DetectorSettings};
+        use paigasus_gateway_core::TenantMode;
+
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let decide_timeout = Duration::from_secs(1);
+        let settings = DetectorSettings {
+            enabled: true,
+            timeout: Duration::from_millis(750),
+            max_scan_bytes: 16 << 20,
+            margin: Duration::from_millis(DETECTOR_MARGIN_MS),
+        };
+        assert!(settings.timeout + settings.margin <= decide_timeout, "the config rule holds");
+        let pipeline = Arc::new(DetectorPipeline::new(
+            Arc::new(BuiltInDetector::new(settings.max_scan_bytes)),
+            vec![Arc::new(SlowDetector("hook_slow", Duration::from_millis(600))) as Arc<dyn crate::domain::detectors::Detector>],
+            None,
+            settings.timeout,
+        ));
+        let (log, rec) = memory_recorder(false, false);
+        let decider = CedarDecider::new(Arc::clone(&rec)).with_detectors(pipeline, decide_timeout, settings);
+        let limits = Limits {
+            decide_timeout,
+            keepalive: Duration::from_millis(100),
+            ..Limits::defaults()
+        };
+        let ti = ti_with_recorder(limits, Arc::new(decider), &rec);
+        let text = run_ctx(ti, cedar_ctx_opted(TenantMode::Enforce, &["hook_slow"]).await, tool_blocks(&["fetch_a", "fetch_b"], Duration::ZERO)).await;
+
+        let records = log.records();
+        assert_eq!(names_of(&records), ["fetch_a", "fetch_b"], "{records:?}");
+        let has_error = |r: &DecisionRecord| r.cedar.as_ref().is_some_and(|c| c.findings.iter().any(|f| f.kind == "detector_error" && f.detector == "hook_slow"));
+        assert!(records.iter().all(|r| r.basis == RecordBasis::Policy && r.applied == AppliedEffect::Allow), "{records:?}");
+        assert!(!has_error(&records[0]), "the first hold finished inside its run: {:?}", records[0]);
+        assert!(has_error(&records[1]), "the absolute deadline cut the second hold: {:?}", records[1]);
+        assert!(text.contains(r#""name":"fetch_b","input":{}"#), "the second call is allowed and forwarded: {text}");
+        assert!(!text.contains(r#""basis":"on_failure""#), "{text}");
+        assert!(text.matches("event: ping\ndata: {\"type\":\"ping\"}\n\n").count() >= 2, "ping keep-alives while the holds wait: {text}");
+        let on_failure = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter(|(k, _, _, _)| k.key().name() == names::GATEWAY_TOOL_INTERCEPTION_ON_FAILURE_TOTAL)
+            .count();
+        assert_eq!(on_failure, 0, "no on_failure increment");
+    }
+
+    // ---- the settle (SMA-753) ------------------------------------------------------------------
+
+    use crate::adapters::history::memory::MemorySessionStore;
+    use crate::application::tool_history::ToolHistory;
+    use crate::application::tool_policy::CedarDecider;
+    use crate::domain::tool_history::{EventVerdict, LookupRequest, Scope, SessionStore, StoredEvent};
+
+    /// A memory store and a tool history over it.
+    fn memory_history() -> (Arc<MemorySessionStore>, Arc<ToolHistory>) {
+        let store = Arc::new(MemorySessionStore::new());
+        let h = Arc::new(ToolHistory::new(
+            store.clone(),
+            Arc::new(SystemClock),
+            Arc::new(OsEntropy),
+            Duration::from_secs(1),
+            Arc::new(crate::adapters::history::HmacHistoryDigester::keyless()),
+        ));
+        (store, h)
+    }
+
+    /// The tool interception with the Cedar decider and the history `h`.
+    fn ti_with_history(limits: Limits, decider: Arc<dyn ToolCallDecider>, h: &Arc<ToolHistory>) -> Arc<ToolInterception> {
+        Arc::new(ToolInterception {
+            limits,
+            decider,
+            recorder: None,
+            history: Some(Arc::clone(h)),
+        })
+    }
+
+    fn cedar_with(h: &Arc<ToolHistory>) -> Arc<CedarDecider> {
+        Arc::new(CedarDecider::new(Arc::new(DecisionRecorder::tracing())).with_history(Arc::clone(h)))
+    }
+
+    /// The Cedar context with a new session of the memory history.
+    async fn session_ctx(h: &ToolHistory) -> Arc<DecisionContext> {
+        let base = cedar_ctx_opted(paigasus_gateway_core::TenantMode::Enforce, &["hook_slow"]).await;
+        let linked = h.link(PRINCIPAL, testing::ORG_A, None, &ToolTurn::Unavailable("unit test")).await.expect("a session");
+        Arc::new(DecisionContext::clone(&base).with_session(linked.session))
+    }
+
+    /// Wait for every settle and append task.
+    async fn drain(h: &ToolHistory) {
+        h.tasks().close();
+        h.tasks().wait().await;
+    }
+
+    fn session_events(store: &MemorySessionStore, ctx: &DecisionContext, tool: &str) -> Vec<StoredEvent> {
+        let session = ctx.session.as_ref().expect("a session");
+        store.events(testing::ORG_A, Scope::Session, &session.session_id.to_string(), tool)
+    }
+
+    /// The `c:` link of a client call id: `(session, event id)`.
+    async fn call_link(store: &MemorySessionStore, call_id: &str) -> Option<(uuid::Uuid, uuid::Uuid)> {
+        let req = LookupRequest {
+            org: testing::ORG_A,
+            principal: PRINCIPAL.to_owned(),
+            call_ids: vec![call_id.to_owned()],
+            result_call_ids: Vec::new(),
+            refs: Vec::new(),
+            now_ms: 0,
+        };
+        let reply = store.lookup(&req).await.expect("lookup");
+        reply.calls[0].as_ref().map(|l| (l.session, l.event_id))
+    }
+
+    fn chat_body(names: &[&str]) -> String {
+        let calls: Vec<serde_json::Value> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| serde_json::json!({"id": format!("c{i}"), "type": "function", "function": {"name": n, "arguments": "{}"}}))
+            .collect();
+        serde_json::json!({"object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "tool_calls": calls}, "finish_reason": "tool_calls"}]}).to_string()
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_call_is_settled_allow_with_its_call_link() {
+        let (store, h) = memory_history();
+        let ctx = session_ctx(&h).await;
+        let ti = ti_with_history(Limits::defaults(), cedar_with(&h), &h);
+        let text = run_ctx(ti, Arc::clone(&ctx), tool_blocks(&["ok"], Duration::ZERO)).await;
+        assert!(text.contains(r#""name":"ok","input":{}"#), "{text}");
+        drain(&h).await;
+        let events = session_events(&store, &ctx, "ok");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].verdict, EventVerdict::Allow);
+        let session = ctx.session.as_ref().expect("a session").session_id;
+        assert_eq!(call_link(&store, "toolu_0").await, Some((session, events[0].id)));
+    }
+
+    #[tokio::test]
+    async fn a_blocked_call_is_settled_deny_without_a_call_link() {
+        let (store, h) = memory_history();
+        let ctx = session_ctx(&h).await;
+        let ti = ti_with_history(Limits::defaults(), cedar_with(&h), &h);
+        let text = run_ctx(ti, Arc::clone(&ctx), tool_blocks(&["rm"], Duration::ZERO)).await;
+        drain(&h).await;
+        let events = session_events(&store, &ctx, "rm");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].verdict, EventVerdict::Deny);
+        assert_eq!(notice_ref_of(&text), events[0].id, "the notice ref is the event id (spec D1)");
+        assert_eq!(call_link(&store, "toolu_0").await, None);
+    }
+
+    #[tokio::test]
+    async fn the_body_path_settles_like_the_stream_path() {
+        let (store, h) = memory_history();
+        let ctx = session_ctx(&h).await;
+        let ti = ti_with_history(Limits::defaults(), cedar_with(&h), &h);
+        let body = chat_body(&["ok", "rm"]);
+        let out = intercept_body(&ti, ti.limits, Format::OpenAiChat, Arc::clone(&ctx), Arc::new(ToolTurn::Unavailable("unit test")), body.as_bytes(), &[]).await;
+        assert!(matches!(out, BodyOutcome::Forward { rewritten: Some(_), .. }));
+        drain(&h).await;
+        let ok = session_events(&store, &ctx, "ok");
+        let rm = session_events(&store, &ctx, "rm");
+        assert_eq!((ok.len(), rm.len()), (1, 1), "{ok:?} {rm:?}");
+        assert_eq!((ok[0].verdict, rm[0].verdict), (EventVerdict::Allow, EventVerdict::Deny));
+        let session = ctx.session.as_ref().expect("a session").session_id;
+        assert_eq!(call_link(&store, "c0").await, Some((session, ok[0].id)));
+        assert_eq!(call_link(&store, "c1").await, None);
+    }
+
+    /// The Cedar decider with a webhook that sleeps 5 s. The reserve runs first and returns, then the
+    /// pipeline waits past the decide timeout of the hold, so the interceptor drops the future after
+    /// the reserve, with the hold intent still recorded.
+    fn cedar_slow_after_reserve(h: &Arc<ToolHistory>) -> Arc<CedarDecider> {
+        use crate::adapters::detectors::BuiltInDetector;
+        use crate::application::detectors::DetectorPipeline;
+        use crate::application::tool_policy::testing::SlowDetector;
+        use crate::config::{DETECTOR_MARGIN_MS, DetectorSettings};
+
+        let settings = DetectorSettings {
+            enabled: true,
+            timeout: Duration::from_secs(10),
+            max_scan_bytes: 16 << 20,
+            margin: Duration::from_millis(DETECTOR_MARGIN_MS),
+        };
+        let pipeline = Arc::new(DetectorPipeline::new(
+            Arc::new(BuiltInDetector::new(settings.max_scan_bytes)),
+            vec![Arc::new(SlowDetector("hook_slow", Duration::from_secs(5))) as Arc<dyn crate::domain::detectors::Detector>],
+            None,
+            settings.timeout,
+        ));
+        Arc::new(
+            CedarDecider::new(Arc::new(DecisionRecorder::tracing()))
+                .with_history(Arc::clone(h))
+                .with_detectors(pipeline, Duration::from_secs(20), settings),
+        )
+    }
+
+    /// The id of the pending event that the reserve of the hold wrote. It polls the store and must
+    /// see the event before the 200 ms decide timeout settles it. So a test can tell a settle of
+    /// the reserved event from an append under a new id.
+    async fn reserved_id(store: &MemorySessionStore, ctx: &DecisionContext, tool: &str) -> uuid::Uuid {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        loop {
+            if let Some(e) = session_events(store, ctx, tool).into_iter().find(|e| e.verdict == EventVerdict::Pending) {
+                return e.id;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the reserve wrote no pending event before the timeout");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// Limits with a decide timeout of 200 ms and `on_failure`.
+    fn short_hold(on_failure: OnFailure) -> Limits {
+        Limits {
+            on_failure,
+            decide_timeout: Duration::from_millis(200),
+            ..Limits::defaults()
+        }
+    }
+
+    /// Spec P9: a forward under `on_failure = allow` settles the reserved event `allow` and appends
+    /// nothing, so the call counts once (design R10).
+    #[tokio::test]
+    async fn a_timed_out_hold_under_allow_settles_the_reserved_event_allow() {
+        let (store, h) = memory_history();
+        let ctx = session_ctx(&h).await;
+        let ti = ti_with_history(short_hold(OnFailure::Allow), cedar_slow_after_reserve(&h), &h);
+        let (text, reserved) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(4), run_ctx(ti, Arc::clone(&ctx), tool_blocks(&["ok"], Duration::ZERO))),
+            reserved_id(&store, &ctx, "ok")
+        );
+        let text = text.expect("the timeout ends the hold");
+        assert!(text.contains(r#""name":"ok","input":{}"#), "allowed on failure: {text}");
+        drain(&h).await;
+        let events = session_events(&store, &ctx, "ok");
+        assert_eq!(
+            events.iter().map(|e| (e.id, e.verdict)).collect::<Vec<_>>(),
+            [(reserved, EventVerdict::Allow)],
+            "the reserved event, settled: {events:?}"
+        );
+        let session = ctx.session.as_ref().expect("a session").session_id;
+        assert_eq!(call_link(&store, "toolu_0").await, Some((session, events[0].id)));
+    }
+
+    #[tokio::test]
+    async fn without_a_session_nothing_is_settled() {
+        let (store, h) = memory_history();
+        let ctx = cedar_ctx(paigasus_gateway_core::TenantMode::Enforce).await;
+        let ti = ti_with_history(Limits::defaults(), cedar_with(&h), &h);
+        let _ = run_ctx(Arc::clone(&ti), ctx.clone(), tool_blocks(&["ok"], Duration::ZERO)).await;
+        let body = chat_body(&["ok"]);
+        let _ = intercept_body(&ti, ti.limits, Format::OpenAiChat, ctx, Arc::new(ToolTurn::Unavailable("unit test")), body.as_bytes(), &[]).await;
+        assert!(h.tasks().is_empty(), "no settle task");
+        drain(&h).await;
+        assert!(store.events(testing::ORG_A, Scope::Principal, PRINCIPAL, "ok").is_empty());
+        assert_eq!(call_link(&store, "toolu_0").await, None);
+        assert_eq!(call_link(&store, "c0").await, None);
+    }
+
+    /// Spec P9: a block that the interceptor makes itself (`decider-error` under `block`) finds the
+    /// reserved event through the hold intent and settles it `deny`. Nothing is appended, and the
+    /// settle deletes the `c:` link of the reserve.
+    #[tokio::test]
+    async fn an_interceptor_block_settles_the_reserved_event_deny() {
+        let (store, h) = memory_history();
+        let ctx = session_ctx(&h).await;
+        let ti = ti_with_history(short_hold(OnFailure::Block), cedar_slow_after_reserve(&h), &h);
+        let (text, reserved) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(4), run_ctx(ti, Arc::clone(&ctx), tool_blocks(&["ok"], Duration::ZERO))),
+            reserved_id(&store, &ctx, "ok")
+        );
+        let text = text.expect("the timeout ends the hold");
+        assert!(text.contains(&format!(r#""code":"{}""#, BlockCode::DeciderError.as_kebab())), "{text}");
+        drain(&h).await;
+        let events = session_events(&store, &ctx, "ok");
+        assert_eq!(
+            events.iter().map(|e| (e.id, e.verdict)).collect::<Vec<_>>(),
+            [(reserved, EventVerdict::Deny)],
+            "the reserved event, settled: {events:?}"
+        );
+        assert_eq!(call_link(&store, "toolu_0").await, None, "the deny settle deletes the link of its event");
+    }
+
+    /// Spec P9 on the body path: a decide timeout under `allow` settles the reserved event `allow`.
+    #[tokio::test]
+    async fn a_timed_out_body_under_allow_settles_the_reserved_event_allow() {
+        let (store, h) = memory_history();
+        let ctx = session_ctx(&h).await;
+        let ti = ti_with_history(short_hold(OnFailure::Allow), cedar_slow_after_reserve(&h), &h);
+        let body = chat_body(&["ok"]);
+        let (out, reserved) = tokio::join!(
+            intercept_body(&ti, ti.limits, Format::OpenAiChat, Arc::clone(&ctx), Arc::new(ToolTurn::Unavailable("unit test")), body.as_bytes(), &[]),
+            reserved_id(&store, &ctx, "ok")
+        );
+        assert!(matches!(out, BodyOutcome::Forward { .. }));
+        drain(&h).await;
+        let events = session_events(&store, &ctx, "ok");
+        assert_eq!(
+            events.iter().map(|e| (e.id, e.verdict)).collect::<Vec<_>>(),
+            [(reserved, EventVerdict::Allow)],
+            "the reserved event, settled: {events:?}"
+        );
+        let session = ctx.session.as_ref().expect("a session").session_id;
+        assert_eq!(call_link(&store, "c0").await, Some((session, events[0].id)));
     }
 }

@@ -100,7 +100,16 @@ pub trait ToolPolicyRepository: Send + Sync {
     /// Insert the settings of an organization, or replace them. `s.updated_at` and
     /// `s.updated_by` must be set: a `None` is an error (`Backend`), not a panic.
     /// `first_enabled_at` is written once: a stored non-null value is kept, whatever `s` holds.
-    async fn upsert_settings_in(&self, tx: &dyn Transaction, org: Uuid, s: &ToolPolicySettings) -> Result<(), RepositoryError>;
+    /// `s.webhooks` is ignored. `webhooks` `Some` replaces the stored opt-in list. `None` keeps
+    /// it, and a new row gets an empty list. Returns the stored list after the write.
+    async fn upsert_settings_in(&self, tx: &dyn Transaction, org: Uuid, s: &ToolPolicySettings, webhooks: Option<Vec<String>>) -> Result<Vec<String>, RepositoryError>;
+    /// The stored webhook opt-in list of an organization, read inside `tx` under a row lock
+    /// (`SELECT ... FOR UPDATE`). The lock lasts until `tx` ends, so a second settings write for
+    /// the same organization waits, and the list that this call returns is the list that the
+    /// write of `tx` replaces. An organization with no settings row gives an empty list. The
+    /// adapter makes a default row inside `tx` first, so the first write is locked too. The
+    /// caller must write the settings in `tx` afterwards.
+    async fn webhooks_for_update_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<Vec<String>, RepositoryError>;
 }
 
 /// A lock that lets one re-compile job run at a time across replicas (spec section 8).

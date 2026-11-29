@@ -10,12 +10,14 @@
 //! (SMA-463). Mirrors `paigasus-iam`'s composition-root supervision so both services
 //! share one model.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use metrics::counter;
 use paigasus_gateway_core::{AllowAll, ToolCallDecider};
+use paigasus_kernel::tool_policy::history::HistoryDigester;
 use paigasus_observability::names;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
@@ -23,16 +25,21 @@ use tokio_util::task::TaskTracker;
 
 use crate::adapters::decision_log::jetstream;
 use crate::adapters::decision_log::{RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, prime_decision_log_metrics, run_relay, run_writer};
+use crate::adapters::detectors::{BuiltInDetector, NonceSource, OsNonce, WebhookDetector, prime_webhook_failure_metrics};
+use crate::adapters::history::HmacHistoryDigester;
 use crate::adapters::http::interception::ToolInterception;
 use crate::adapters::iam::client::build_channel;
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::application::decision_log::DecisionRecorder;
-use crate::application::tool_policy::{CacheSettings, CedarDecider, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
-use crate::config::{GatewayConfig, PolicySourceConfig};
+use crate::application::detectors::DetectorPipeline;
+use crate::application::tool_history::ToolHistory;
+use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
+use crate::config::{EnvReader, GatewayConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_webhook_secrets};
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
-use crate::domain::limits::{ChargeDropReason, Clock};
+use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
+use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
 use crate::domain::tool_policy::PolicySource;
 
 /// D16: how long shutdown waits for in-flight limit charges.
@@ -55,6 +62,9 @@ pub const DECISION_LOG_DRAIN_BUDGET: Duration = Duration::from_secs(2);
 ///   first `changed().await` correctly waits.
 /// - `charges`: the Redis limit store's spawned charges (SMA-677 D16). After the servers drain,
 ///   they get at most [`CHARGE_DRAIN_BUDGET`]; the rest are counted as dropped.
+/// - `history`: the settle and append tasks of the tool history (SMA-753). They drain together with the charges, for at
+///   most [`CHARGE_DRAIN_BUDGET`] in all. A settle that still runs is lost and logged. It leaves its events `pending`,
+///   and `pending` events still count.
 /// - `decision_log`: the writer and the relay run outside `servers`, on a shutdown watch of their own (P-18).
 ///   They drain last, after the servers and after the charges, because a server that stops can still
 ///   record a decision. They get at most [`DECISION_LOG_DRAIN_BUDGET`]. They never end the gateway.
@@ -66,6 +76,7 @@ pub async fn supervise(
     shutdown: impl Future<Output = ()>,
     tx: watch::Sender<()>,
     charges: Option<TaskTracker>,
+    history: Option<TaskTracker>,
     decision_log: Option<DecisionLogTasks>,
 ) -> anyhow::Result<()> {
     // Stop on the first of: shutdown signal, or a server task ending.
@@ -106,9 +117,19 @@ pub async fn supervise(
             Err(_) => {}
         }
     }
-    if let Some(charges) = charges {
-        drain_charges(&charges, CHARGE_DRAIN_BUDGET).await;
-    }
+    // The charge drain and the history drain run together, so the worst case is one budget, not two.
+    tokio::join!(
+        async {
+            if let Some(charges) = &charges {
+                drain_charges(charges, CHARGE_DRAIN_BUDGET).await;
+            }
+        },
+        async {
+            if let Some(history) = &history {
+                drain_history(history, CHARGE_DRAIN_BUDGET).await;
+            }
+        }
+    );
     if let Some(tasks) = decision_log {
         tasks.drain(DECISION_LOG_DRAIN_BUDGET).await;
     }
@@ -231,6 +252,20 @@ pub async fn drain_charges(charges: &TaskTracker, budget: Duration) -> usize {
     lost
 }
 
+/// Close the history tracker and wait at most `budget`. Returns the number of tasks that were lost.
+async fn drain_history(history: &TaskTracker, budget: Duration) -> usize {
+    history.close();
+    if tokio::time::timeout(budget, history.wait()).await.is_ok() {
+        return 0;
+    }
+    let lost = history.len();
+    tracing::warn!(
+        lost,
+        "shutdown: tool history tasks still running after the drain budget were lost (a lost settle leaves its events pending)"
+    );
+    lost
+}
+
 /// SMA-752 D19: what the composition root wires for the tool policy.
 pub struct ToolPolicyRuntime {
     /// The cache (for its refresh task) and the request side. `None` with `[tool_policy] enabled = false`.
@@ -244,6 +279,11 @@ pub struct ToolPolicyRuntime {
     pub cedar: Option<Arc<CedarDecider>>,
     /// The one decision recorder (P-8). `None` with the tool policy off: nothing is recorded.
     pub recorder: Option<Arc<DecisionRecorder>>,
+    /// The one detector pipeline (SMA-855 § 6.6.4). `None` with the tool policy off or with
+    /// `[tool_policy.detectors] enabled = false`.
+    pub detectors: Option<Arc<DetectorPipeline>>,
+    /// The tool history (SMA-753). `None` with the tool policy off or without `[tool_history]`.
+    pub history: Option<Arc<ToolHistory>>,
 }
 
 /// The tool interception of the composition root, only with `[tool_interception] enabled = true`.
@@ -253,11 +293,13 @@ pub struct ToolPolicyRuntime {
 pub fn tool_interception(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> Option<Arc<ToolInterception>> {
     config.tool_interception.enabled.then(|| {
         tracing::info!("tool-call interception is on (SMA-749): tool calls in chat completions are held, checked and may be rewritten");
+        crate::adapters::http::interception::prime_interception_metrics();
         // SMA-752: the Cedar decider only with the tool policy on (`build_tool_policy`).
         Arc::new(ToolInterception {
             limits: config.tool_interception.limits(),
             decider: Arc::clone(&rt.decider),
             recorder: rt.recorder.clone(),
+            history: rt.history.clone(),
         })
     })
 }
@@ -269,13 +311,29 @@ pub fn tool_interception(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> Opti
 /// # Errors
 ///
 /// `enabled = true` with no `[tool_policy.source]` (a config that skipped `validate`).
-pub fn build_tool_policy(config: &GatewayConfig, recorder: Arc<DecisionRecorder>) -> anyhow::Result<ToolPolicyRuntime> {
+pub fn build_tool_policy(config: &GatewayConfig, recorder: Arc<DecisionRecorder>, history: Option<Arc<ToolHistory>>) -> anyhow::Result<ToolPolicyRuntime> {
+    build_tool_policy_with_env(config, recorder, history, &ProcessEnv)
+}
+
+/// [`build_tool_policy`] with the environment as an input: the webhook secrets come from `env`, so a
+/// test needs no `set_var` (SMA-856).
+///
+/// # Errors
+///
+/// As [`build_tool_policy`], and a webhook secret or CA bundle that is not usable. The error names
+/// the provider, never a secret value or a URL path.
+pub fn build_tool_policy_with_env(config: &GatewayConfig, recorder: Arc<DecisionRecorder>, history: Option<Arc<ToolHistory>>, env: &dyn EnvReader) -> anyhow::Result<ToolPolicyRuntime> {
     if !config.tool_policy.enabled {
+        if history.is_some() {
+            tracing::info!("[tool_history] is set, but the tool policy is off: the history is not used");
+        }
         return Ok(ToolPolicyRuntime {
             policy: None,
             decider: Arc::new(AllowAll),
             cedar: None,
             recorder: None,
+            detectors: None,
+            history: None,
         });
     }
     let settings = config.tool_policy.settings();
@@ -292,7 +350,13 @@ pub fn build_tool_policy(config: &GatewayConfig, recorder: Arc<DecisionRecorder>
         }
         None => anyhow::bail!("tool_policy.enabled = true requires tool_policy.source"),
     };
-    let cache = PolicyCache::new(source, CacheSettings::from_settings(&settings));
+    // The history's digester when there is a history: one digester for the literals and the stored
+    // values (spec P3), and one no-key warning at boot.
+    let digester = match &history {
+        Some(h) => h.digester(),
+        None => history_digester(config.tool_history.as_ref())?,
+    };
+    let cache = PolicyCache::new(source, CacheSettings::from_settings(&settings), digester);
     if settings.settings_from_source {
         // The source holds the mode of each org, so `default_mode` applies to no org (final review M-2).
         tracing::info!(
@@ -306,14 +370,105 @@ pub fn build_tool_policy(config: &GatewayConfig, recorder: Arc<DecisionRecorder>
             "the tool policy is on (SMA-752): tool definitions, results and calls are checked against the Cedar policies"
         );
     }
-    prime_tool_policy_metrics();
-    let cedar = Arc::new(CedarDecider::new(Arc::clone(&recorder)));
+    // The labels hold every kind that a configured webhook declares (SMA-856 D17). One value is
+    // shared by the priming, the decider and the request side.
+    let labels = Arc::new(FindingLabels::with_webhook_kinds(
+        config.tool_policy.detectors.webhook.iter().flat_map(|w| w.kinds.iter().map(String::as_str)),
+    ));
+    prime_tool_policy_metrics(&labels);
+    // With the detectors off no secret is read and no client is built.
+    let secrets = if config.tool_policy.detectors.enabled {
+        load_webhook_secrets(config, env).map_err(anyhow::Error::msg)?
+    } else {
+        BTreeMap::new()
+    };
+    let detectors = build_detectors(config, secrets)?;
+    if let Some(pipeline) = &detectors {
+        cache.set_webhook_registry(Arc::clone(pipeline.registry()));
+    }
+    let mut cedar = CedarDecider::new(Arc::clone(&recorder)).with_finding_labels(Arc::clone(&labels));
+    if let Some(pipeline) = &detectors {
+        cedar = cedar.with_detectors(
+            Arc::clone(pipeline),
+            config.tool_interception.limits().decide_timeout,
+            config.tool_policy.detector_settings(config.default_detector_scan_bytes()),
+        );
+    }
+    let mut request_side = RequestToolPolicy::new(Arc::clone(&cache), settings, Arc::clone(&recorder))
+        .with_detectors(detectors.clone(), config.tool_policy.detector_settings(config.default_detector_scan_bytes()))
+        .with_finding_labels(labels)
+        .with_org_webhooks(config.tool_policy.org_webhooks());
+    if let Some(h) = &history {
+        cedar = cedar.with_history(Arc::clone(h));
+        request_side = request_side.with_history(Arc::clone(h));
+    }
+    let cedar = Arc::new(cedar);
     Ok(ToolPolicyRuntime {
-        policy: Some((Arc::clone(&cache), Arc::new(RequestToolPolicy::new(cache, settings, Arc::clone(&recorder))))),
+        policy: Some((cache, Arc::new(request_side))),
         decider: Arc::clone(&cedar) as Arc<dyn ToolCallDecider>,
         cedar: Some(cedar),
         recorder: Some(recorder),
+        detectors,
+        history,
     })
+}
+
+/// The history digester of the gateway (SMA-753 spec P3), built once from `[tool_history]`. With no
+/// table there is no history, so no key is needed and nothing is logged. A table with no
+/// `digest_key` logs one boot warning: a condition on a string, bool or decimal value then has a
+/// missing slot (reason `no_key`).
+///
+/// # Errors
+///
+/// A key that `GatewayConfig::validate` refuses (a config that skipped `validate`).
+pub fn history_digester(config: Option<&ToolHistoryConfig>) -> anyhow::Result<Arc<dyn HistoryDigester>> {
+    let Some(config) = config else {
+        return Ok(Arc::new(HmacHistoryDigester::keyless()));
+    };
+    if config.digest_key.is_none() {
+        tracing::warn!("[tool_history] has no digest_key: conditions on string, bool or decimal values have no value (missing slot, reason no_key)");
+    }
+    Ok(Arc::new(HmacHistoryDigester::from_config(config).map_err(anyhow::Error::msg)?))
+}
+
+/// The one detector pipeline of the gateway (SMA-855 § 6.6.4): the built-in stage and one webhook
+/// detector for each `[[tool_policy.detectors.webhook]]`, in config order. No judge yet. With
+/// `[tool_policy.detectors] enabled = false` there is none, and one info line says so at boot.
+///
+/// # Errors
+///
+/// A provider with no secret in `secrets`, or a CA bundle or client that does not build. The error
+/// names the provider.
+fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, ProviderSecrets>) -> anyhow::Result<Option<Arc<DetectorPipeline>>> {
+    let settings = config.tool_policy.detector_settings(config.default_detector_scan_bytes());
+    if !settings.enabled {
+        tracing::info!("tool-policy detectors are off: findings come only from the kernel");
+        return Ok(None);
+    }
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let nonce: Arc<dyn NonceSource> = Arc::new(OsNonce);
+    let mut entries = Vec::with_capacity(config.tool_policy.detectors.webhook.len());
+    for w in &config.tool_policy.detectors.webhook {
+        let own = secrets
+            .remove(&w.name)
+            .ok_or_else(|| anyhow::anyhow!("tool_policy.detectors.webhook[{}]: no secret was loaded", w.name))?;
+        let detector = WebhookDetector::from_config(w, own, Arc::clone(&clock), Arc::clone(&nonce)).map_err(|e| anyhow::Error::new(e).context("a webhook detector did not build"))?;
+        entries.push(WebhookEntry {
+            detector: Arc::new(detector),
+            orgs: w.org_scope(),
+            retired: w.retired,
+        });
+    }
+    let names: Vec<&str> = config.tool_policy.detectors.webhook.iter().map(|w| w.name.as_str()).collect();
+    prime_webhook_failure_metrics(&names);
+    // A4: the count only. No URL, path or secret reaches the log.
+    tracing::info!(webhooks = entries.len(), "tool-policy detectors are on: the built-in stage and the configured webhook providers");
+    Ok(Some(Arc::new(DetectorPipeline::new(
+        Arc::new(BuiltInDetector::new(settings.max_scan_bytes)),
+        WebhookRegistry::new(entries),
+        None,
+        settings.timeout,
+    ))))
 }
 
 /// SMA-752 § 6.3.5: the NATS invalidation subscription for `cache`, only with `[tool_policy]
@@ -381,7 +536,7 @@ mod tool_policy_tests {
     #[tokio::test]
     async fn the_tool_policy_off_builds_nothing_and_allows_every_call() {
         let cfg = config(&format!("{BASE}[tool_interception]\nenabled = true\n"), true);
-        let rt = build_tool_policy(&cfg, rec()).expect("builds");
+        let rt = build_tool_policy(&cfg, rec(), None).expect("builds");
         assert!(rt.policy.is_none());
         assert_eq!(decide_one(&rt.decider).await, Decision::Allow);
     }
@@ -397,7 +552,7 @@ mod tool_policy_tests {
             ),
             true,
         );
-        let rt = build_tool_policy(&cfg, rec()).expect("builds");
+        let rt = build_tool_policy(&cfg, rec(), None).expect("builds");
         assert!(rt.policy.is_some());
         assert_eq!(decide_one(&rt.decider).await, Decision::Block { code: BlockCode::PolicyUnavailable });
     }
@@ -406,7 +561,7 @@ mod tool_policy_tests {
     #[test]
     fn the_tool_policy_on_without_a_source_is_an_error() {
         let cfg = config(&format!("{BASE}[tool_policy]\nenabled = true\non_policy_unavailable = \"open\"\n"), false);
-        let err = build_tool_policy(&cfg, rec()).err().expect("an error");
+        let err = build_tool_policy(&cfg, rec(), None).err().expect("an error");
         assert!(err.to_string().contains("tool_policy.source"), "{err}");
     }
 
@@ -433,7 +588,7 @@ mod tool_policy_tests {
         let key = DigestKey::new("k1".into(), "k".repeat(32).into()).expect("key");
         let recorder = Arc::new(DecisionRecorder::new(Arc::new(MemoryDecisionLog::new(true)), Arc::new(SystemClock), Arc::new(OsEntropy), Some(key)));
         let cfg = enabled_config();
-        let rt = build_tool_policy(&cfg, Arc::clone(&recorder)).expect("builds");
+        let rt = build_tool_policy(&cfg, Arc::clone(&recorder), None).expect("builds");
         let (_, request_side) = rt.policy.as_ref().expect("on");
         assert!(Arc::ptr_eq(request_side.recorder(), &recorder), "the request side");
         assert!(Arc::ptr_eq(rt.recorder.as_ref().expect("a recorder"), &recorder), "the runtime");
@@ -446,34 +601,166 @@ mod tool_policy_tests {
         assert!(std::ptr::addr_eq(Arc::as_ptr(&cedar_as_dyn), Arc::as_ptr(&rt.decider)), "the runtime decider is the Cedar decider");
     }
 
+    /// SMA-855 § 6.6.4: with the detectors on (the default), one pipeline, and the Cedar decider
+    /// holds that same pipeline.
+    #[test]
+    fn detectors_on_build_one_pipeline_for_the_decider() {
+        let rt = build_tool_policy(&enabled_config(), rec(), None).expect("builds");
+        let pipeline = rt.detectors.as_ref().expect("the detectors are on by default");
+        let held = rt.cedar.as_ref().and_then(|c| c.pipeline()).expect("the decider holds the pipeline");
+        assert!(Arc::ptr_eq(pipeline, held));
+    }
+
+    /// `[tool_policy.detectors] enabled = false`: no pipeline, and one info line at boot.
+    #[test]
+    fn detectors_off_builds_no_pipeline_and_logs_once() {
+        let cfg = config(
+            &format!(
+                "{BASE}[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"/nonexistent\" }}\n[tool_policy.detectors]\nenabled = false\n"
+            ),
+            true,
+        );
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let rt = build_tool_policy(&cfg, rec(), None).expect("builds");
+        assert!(rt.detectors.is_none());
+        assert!(rt.cedar.as_ref().expect("the Cedar decider").pipeline().is_none());
+        let text = logs.text();
+        assert_eq!(text.matches("tool-policy detectors are off: findings come only from the kernel").count(), 1, "{text}");
+        // With the detectors on, the line does not appear.
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        build_tool_policy(&enabled_config(), rec(), None).expect("builds");
+        assert!(!logs.text().contains("tool-policy detectors are off"));
+    }
+
     /// With the tool policy off nothing is recorded: no recorder is kept.
     #[test]
     fn the_tool_policy_off_keeps_no_recorder() {
         let cfg = config(&format!("{BASE}[tool_interception]\nenabled = true\n"), true);
-        let rt = build_tool_policy(&cfg, rec()).expect("builds");
+        let rt = build_tool_policy(&cfg, rec(), None).expect("builds");
         assert!(rt.recorder.is_none());
         assert!(tool_interception(&cfg, &rt).expect("on").recorder.is_none());
     }
 
     #[test]
-    fn prime_tool_policy_metrics_primes_six_series_at_zero() {
+    fn prime_tool_policy_metrics_primes_every_triple_at_zero() {
         let debugging = metrics_util::debugging::DebuggingRecorder::new();
         let snapshotter = debugging.snapshotter();
         let _local = metrics::set_default_local_recorder(&debugging);
-        build_tool_policy(&enabled_config(), rec()).expect("builds");
+        build_tool_policy(&enabled_config(), rec(), None).expect("builds");
+        let mut n = 0;
         for side in ["request", "response"] {
-            for kind in ["name_collision", "unparsed_arguments", "other"] {
-                let v = crate::test_support::counter(&snapshotter, names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL, &[("side", side), ("kind", kind)]);
-                assert_eq!(v, Some(0), "{side}/{kind} is primed at 0");
+            for (kind, detector, severity) in FindingLabels::built_in().triples(side) {
+                let labels = [("side", side), ("kind", kind), ("detector", detector), ("severity", severity)];
+                let v = crate::test_support::counter(&snapshotter, names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL, &labels);
+                assert_eq!(v, Some(0), "{side}/{kind}/{detector}/{severity} is primed at 0");
+                n += 1;
             }
         }
+        assert_eq!(n, 40);
         let series = snapshotter
             .snapshot()
             .into_vec()
             .into_iter()
             .filter(|(k, ..)| k.key().name() == names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL)
             .count();
-        assert_eq!(series, 6);
+        assert_eq!(series, 40);
+    }
+
+    const WH_SECRET: &str = "paigasus-webhook-example-secret-0001";
+
+    /// A config with the tool policy on and one webhook table for each of `names`, each with the
+    /// kind `pii_email` and a secret env var `<NAME>_SECRET`.
+    fn webhook_config(names: &[&str], detectors_on: bool) -> GatewayConfig {
+        let mut toml = format!(
+            "{BASE}[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"/nonexistent\" }}\n[tool_policy.detectors]\nenabled = {detectors_on}\ntimeout_ms = 1000\n"
+        );
+        for n in names {
+            toml.push_str(&format!(
+                "[[tool_policy.detectors.webhook]]\nname = \"{n}\"\nurl = \"https://dlp.example.com/v1/{n}\"\norgs = [\"0190a100-0000-7000-8000-0000000000a1\"]\nsecret_env = \"{}_SECRET\"\nkinds = [\"pii_email\"]\n",
+                n.to_uppercase()
+            ));
+        }
+        config(&toml, true)
+    }
+
+    fn env_with(names: &[&str]) -> std::collections::HashMap<String, String> {
+        names.iter().map(|n| (format!("{}_SECRET", n.to_uppercase()), WH_SECRET.to_owned())).collect()
+    }
+
+    #[test]
+    fn two_providers_give_a_pipeline_with_two_webhooks_in_config_order() {
+        let cfg = webhook_config(&["zeta_dlp", "acme_dlp"], true);
+        let rt = build_tool_policy_with_env(&cfg, rec(), None, &env_with(&["zeta_dlp", "acme_dlp"])).expect("builds");
+        let pipeline = rt.detectors.expect("the pipeline");
+        let names: Vec<&str> = pipeline.registry().iter().map(|e| e.detector.name()).collect();
+        assert_eq!(names, ["zeta_dlp", "acme_dlp"]);
+    }
+
+    #[test]
+    fn a_missing_webhook_secret_stops_the_boot() {
+        let cfg = webhook_config(&["acme_dlp"], true);
+        let err = build_tool_policy_with_env(&cfg, rec(), None, &std::collections::HashMap::new()).err().expect("a boot error");
+        assert!(err.to_string().contains("webhook[acme_dlp].secret_env"), "{err}");
+    }
+
+    #[test]
+    fn the_detectors_off_read_no_secret() {
+        let cfg = webhook_config(&["acme_dlp"], false);
+        let rt = build_tool_policy_with_env(&cfg, rec(), None, &std::collections::HashMap::new()).expect("builds without a secret");
+        assert!(rt.detectors.is_none());
+    }
+
+    #[test]
+    fn a_bad_ca_bundle_stops_the_boot_and_names_the_provider() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, "not a certificate").expect("write");
+        let mut cfg = webhook_config(&["acme_dlp"], true);
+        cfg.tool_policy.detectors.webhook[0].extra_ca_bundle_path = Some(ca.to_string_lossy().into_owned());
+        let err = build_tool_policy_with_env(&cfg, rec(), None, &env_with(&["acme_dlp"])).err().expect("a boot error");
+        let text = format!("{err:#}");
+        assert!(text.contains("webhook[acme_dlp]"), "{text}");
+        // The cause stays in the chain: the reason that the bundle is unusable.
+        assert!(text.to_lowercase().contains("certificate"), "{text}");
+    }
+
+    #[test]
+    fn the_runtime_primes_the_webhook_triples_and_failures() {
+        let debugging = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = debugging.snapshotter();
+        let _local = metrics::set_default_local_recorder(&debugging);
+        let cfg = webhook_config(&["acme_dlp"], true);
+        build_tool_policy_with_env(&cfg, rec(), None, &env_with(&["acme_dlp"])).expect("builds");
+        let finding = [("side", "response"), ("kind", "pii_email"), ("detector", "webhook"), ("severity", "low")];
+        assert_eq!(crate::test_support::counter(&snapshotter, names::GATEWAY_TOOL_POLICY_FINDINGS_TOTAL, &finding), Some(0));
+        for reason in [
+            "request_too_large",
+            "overloaded",
+            "transport",
+            "timeout",
+            "deadline",
+            "status",
+            "response_too_large",
+            "signature",
+            "malformed",
+        ] {
+            let labels = [("provider", "acme_dlp"), ("reason", reason)];
+            assert_eq!(
+                crate::test_support::counter(&snapshotter, names::GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL, &labels),
+                Some(0),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_runtime_builds_the_pipeline_with_one_registry_entry_and_the_request_side() {
+        // The end-to-end tests in `tests/tool_policy.rs` prove that the registry reaches the cache
+        // and that the labels reach the decider.
+        let cfg = webhook_config(&["acme_dlp"], true);
+        let rt = build_tool_policy_with_env(&cfg, rec(), None, &env_with(&["acme_dlp"])).expect("builds");
+        assert_eq!(rt.detectors.expect("pipeline").registry().len(), 1);
+        assert!(rt.policy.is_some() && rt.cedar.is_some());
     }
 
     /// A tool policy config, on or off, with an optional `[tool_policy.nats]` table.
@@ -497,7 +784,7 @@ mod tool_policy_tests {
     #[tokio::test]
     async fn the_nats_subscription_is_built_only_with_the_policy_on_and_a_nats_table() {
         let url = format!("nats://127.0.0.1:{}", closed_port());
-        let cache = build_tool_policy(&tp_config(true, None), rec()).expect("builds").policy.expect("on").0;
+        let cache = build_tool_policy(&tp_config(true, None), rec(), None).expect("builds").policy.expect("on").0;
 
         assert!(build_policy_events(&tp_config(true, None), &cache).await.expect("no error").is_none(), "no nats table: refresh only");
         assert!(build_policy_events(&tp_config(false, Some(&url)), &cache).await.expect("no error").is_none(), "the tool policy is off");
@@ -552,7 +839,7 @@ mod tool_policy_tests {
         assert!(dl.recorder.log().wants_digest(), "the Redis log wants the digest");
         let tasks = dl.tasks.expect("the three tasks");
         let recorder = dl.recorder;
-        let rt = build_tool_policy(&cfg, Arc::clone(&recorder)).expect("builds");
+        let rt = build_tool_policy(&cfg, Arc::clone(&recorder), None).expect("builds");
         let (_, request_side) = rt.policy.as_ref().expect("on");
         assert!(Arc::ptr_eq(request_side.recorder(), &recorder), "the request side");
         assert!(Arc::ptr_eq(rt.cedar.as_ref().expect("cedar").recorder(), &recorder), "the decider");
@@ -566,11 +853,107 @@ mod tool_policy_tests {
     async fn a_missing_creds_file_is_a_boot_error_without_the_url() {
         let mut cfg = tp_config(true, Some("nats://user:hunter2@127.0.0.1:1"));
         cfg.tool_policy.nats.as_mut().expect("nats").creds_file = Some("/nonexistent/gw.creds".to_string());
-        let cache = build_tool_policy(&cfg, rec()).expect("builds").policy.expect("on").0;
+        let cache = build_tool_policy(&cfg, rec(), None).expect("builds").policy.expect("on").0;
         let err = build_policy_events(&cfg, &cache).await.err().expect("an error");
         let text = format!("{err:#}");
         assert!(text.contains("/nonexistent/gw.creds"), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    /// SMA-753: one `ToolHistory` reaches the request side, the decider and the report site.
+    #[tokio::test]
+    async fn the_history_reaches_the_request_side_the_decider_and_the_report_site() {
+        use crate::adapters::history::MemorySessionStore;
+        use crate::domain::decision_log::OsEntropy;
+        use crate::domain::limits::SystemClock;
+
+        let history = Arc::new(ToolHistory::new(
+            Arc::new(MemorySessionStore::new()),
+            Arc::new(SystemClock),
+            Arc::new(OsEntropy),
+            Duration::from_secs(1),
+            Arc::new(crate::adapters::history::HmacHistoryDigester::keyless()),
+        ));
+        let cfg = enabled_config();
+        let rt = build_tool_policy(&cfg, rec(), Some(Arc::clone(&history))).expect("builds");
+        let (_, request_side) = rt.policy.as_ref().expect("on");
+        assert!(Arc::ptr_eq(request_side.history().expect("request side history"), &history), "the request side");
+        assert!(Arc::ptr_eq(rt.cedar.as_ref().expect("cedar").history().expect("decider history"), &history), "the decider");
+        let ti = tool_interception(&cfg, &rt).expect("interception is on");
+        assert!(Arc::ptr_eq(ti.history.as_ref().expect("report site history"), &history), "the report site");
+    }
+
+    const NO_KEY_WARNING: &str = "[tool_history] has no digest_key: conditions on string, bool or decimal values have no value (missing slot, reason no_key)";
+
+    /// SMA-753 spec P3: a `[tool_history]` table with no `digest_key` logs one boot warning. A
+    /// table with a key, or no table, logs none.
+    #[test]
+    fn a_history_table_with_no_digest_key_warns_once_at_boot() {
+        let with_table = |extra: &str| {
+            config(
+                &format!(
+                    "{BASE}[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"/nonexistent\" }}\n[tool_history]\n{extra}"
+                ),
+                true,
+            )
+        };
+        let warnings = |cfg: &GatewayConfig| {
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+            build_tool_policy(cfg, rec(), None).expect("builds");
+            logs.text().matches(NO_KEY_WARNING).count()
+        };
+        assert_eq!(warnings(&with_table("")), 1, "no key: one warning");
+        assert_eq!(warnings(&with_table("digest_key = \"0123456789abcdef0123456789abcdef-one\"\n")), 0, "a key: no warning");
+        assert_eq!(warnings(&enabled_config()), 0, "no table: no history and no warning");
+    }
+
+    /// SMA-753 spec P3: the boot builds ONE digester (`history_digester`, one warning). The history
+    /// keeps it, and `build_tool_policy` uses the history's digester: it builds no second one, so it
+    /// logs no second warning.
+    #[test]
+    fn the_history_digester_is_built_once_and_reaches_the_policy() {
+        use crate::adapters::history::MemorySessionStore;
+        use crate::domain::decision_log::OsEntropy;
+        use crate::domain::limits::SystemClock;
+
+        let cfg = config(
+            &format!(
+                "{BASE}[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"/nonexistent\" }}\n[tool_history]\n"
+            ),
+            true,
+        );
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let digester = history_digester(cfg.tool_history.as_ref()).expect("a digester");
+        let history = Arc::new(ToolHistory::new(
+            Arc::new(MemorySessionStore::new()),
+            Arc::new(SystemClock),
+            Arc::new(OsEntropy),
+            Duration::from_secs(1),
+            Arc::clone(&digester),
+        ));
+        assert!(Arc::ptr_eq(&history.digester(), &digester), "the history keeps the one digester");
+        build_tool_policy(&cfg, rec(), Some(history)).expect("builds");
+        assert_eq!(logs.text().matches(NO_KEY_WARNING).count(), 1, "{}", logs.text());
+    }
+
+    /// With the tool policy off the history is not used.
+    #[tokio::test]
+    async fn the_tool_policy_off_does_not_use_the_history() {
+        use crate::adapters::history::MemorySessionStore;
+        use crate::domain::decision_log::OsEntropy;
+        use crate::domain::limits::SystemClock;
+
+        let history = Arc::new(ToolHistory::new(
+            Arc::new(MemorySessionStore::new()),
+            Arc::new(SystemClock),
+            Arc::new(OsEntropy),
+            Duration::from_secs(1),
+            Arc::new(crate::adapters::history::HmacHistoryDigester::keyless()),
+        ));
+        let cfg = config(&format!("{BASE}[tool_interception]\nenabled = true\n"), true);
+        let rt = build_tool_policy(&cfg, rec(), Some(history)).expect("builds");
+        assert!(rt.history.is_none());
+        assert!(tool_interception(&cfg, &rt).expect("on").history.is_none());
     }
 }
 
@@ -612,7 +995,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("boom")) });
 
         // `shutdown` never fires; the only way out is the failing task.
-        let result = supervise(servers, pending(), tx, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, None).await;
 
         let err = result.expect_err("a failing task must surface as Err");
         assert_eq!(err.to_string(), "boom");
@@ -626,7 +1009,7 @@ mod tests {
         spawn_until_shutdown(&mut servers, rx.clone());
 
         // `shutdown` is ready immediately → supervise broadcasts, both tasks drain Ok.
-        let result = supervise(servers, ready(()), tx, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, None).await;
 
         assert!(result.is_ok(), "clean shutdown must drain all tasks to Ok, got {result:?}");
     }
@@ -639,7 +1022,7 @@ mod tests {
         // A task that returns Ok before any shutdown — the warn branch, not an error.
         servers.spawn(async { Ok(()) });
 
-        let result = supervise(servers, pending(), tx, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, None).await;
 
         assert!(result.is_ok(), "a clean early return is not an error, got {result:?}");
     }
@@ -653,7 +1036,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("late boom")) });
 
         // Whichever `select!` arm wins, the drain must still surface the error.
-        let result = supervise(servers, ready(()), tx, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, None).await;
 
         let err = result.expect_err("the error must survive even when shutdown wins the select");
         assert_eq!(err.to_string(), "late boom");
@@ -736,7 +1119,7 @@ mod tests {
             server_log.record(build_response(header, &ctx, &ReportedCall::new(entry, None, None)));
             Ok(())
         });
-        let result = supervise(servers, ready(()), tx, None, Some(tasks)).await;
+        let result = supervise(servers, ready(()), tx, None, None, Some(tasks)).await;
         assert!(result.is_ok());
         assert_eq!(seen.load(Ordering::SeqCst), 1, "the writer saw the decision that a server recorded while it stopped");
     }
@@ -753,8 +1136,34 @@ mod tests {
             tokio::task::yield_now().await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = supervise(servers, ready(()), tx, Some(charges), None).await;
+        let result = supervise(servers, ready(()), tx, Some(charges), None, None).await;
         assert!(result.is_ok());
         assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight charge");
+    }
+
+    #[tokio::test]
+    async fn supervise_drains_the_history_tasks() {
+        let (tx, rx) = watch::channel(());
+        let mut servers = JoinSet::new();
+        spawn_until_shutdown(&mut servers, rx.clone());
+        let history = TaskTracker::new();
+        let landed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&landed);
+        history.spawn(async move {
+            tokio::task::yield_now().await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        let result = supervise(servers, ready(()), tx, None, Some(history), None).await;
+        assert!(result.is_ok());
+        assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight history task");
+    }
+
+    #[tokio::test]
+    async fn a_history_task_past_the_budget_is_lost_and_logged() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let history = TaskTracker::new();
+        history.spawn(std::future::pending::<()>());
+        assert_eq!(drain_history(&history, Duration::from_millis(50)).await, 1);
+        assert!(logs.text().contains("tool history tasks still running"), "{}", logs.text());
     }
 }
