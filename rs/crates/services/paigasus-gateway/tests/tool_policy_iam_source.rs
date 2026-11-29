@@ -838,3 +838,56 @@ async fn an_iam_judge_flag_change_reaches_the_gateway() {
         .expect("apply");
     assert!(!second.snapshot.judge, "off after the flag change");
 }
+
+/// A gateway config with the IAM source, the detectors on and a judge table. The judge is never
+/// called here, so its loopback URL needs no server.
+// `figment::Jail::expect_with` fixes its closure's `Err` type to `figment::Error`.
+#[allow(clippy::result_large_err)]
+fn judge_config(addr: std::net::SocketAddr, credential_file: &std::path::Path) -> GatewayConfig {
+    let toml = format!(
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n[tool_policy.detectors.judge]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\n",
+        credential_file.to_string_lossy()
+    );
+    let mut out = None;
+    figment::Jail::expect_with(|jail| {
+        jail.create_file("gateway.toml", &toml)?;
+        let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+        cfg.validate().expect("the config validates");
+        out = Some(cfg);
+        Ok(())
+    });
+    out.expect("a config")
+}
+
+/// § 6.6: IAM answers `judge = true`, and the gateway has a judge table and its key. The load of
+/// the tenant entry writes no "no judge is configured" warn. The control: the same IAM answer to a
+/// gateway with no judge table writes the warn, so the log capture sees it.
+#[tokio::test]
+async fn a_configured_judge_writes_no_missing_judge_warn() {
+    const LINE: &str = "no judge is configured";
+    let body = Bytes::from_static(br#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#);
+    for configured in [false, true] {
+        let s = start().await;
+        s.script_floor(Ok(floor_response(1, "")));
+        s.script_tenant(Ok(tenant_with_judge(1, true)));
+        let (_dir, path) = credential("K");
+        let (cfg, env) = if configured {
+            (judge_config(s.addr, &path), HashMap::from([("JUDGE_API_KEY".to_owned(), "sk-judge-test-key".to_owned())]))
+        } else {
+            (no_judge_config(s.addr, &path), HashMap::new())
+        };
+        let recorder = Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing());
+        let rt = build_tool_policy_with_env(&cfg, recorder, None, &env).expect("builds");
+        let (_cache, policy) = rt.policy.clone().expect("the request side");
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some("req-1".into()));
+        let out = policy
+            .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+            .await
+            .expect("apply");
+        assert!(out.snapshot.judge, "configured={configured}: the opt-in from IAM reaches the snapshot");
+        let text = logs.text();
+        let warns = text.lines().filter(|l| l.contains(LINE)).count();
+        assert_eq!(warns, usize::from(!configured), "configured={configured}: {text}");
+    }
+}

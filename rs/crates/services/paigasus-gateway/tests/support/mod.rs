@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 pub mod history_contract;
+pub mod judge_mock;
 pub mod limits;
 pub mod limits_contract;
 pub mod webhook_mock;
