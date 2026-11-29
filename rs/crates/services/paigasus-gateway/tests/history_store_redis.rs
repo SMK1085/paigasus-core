@@ -370,6 +370,43 @@ async fn the_early_stop_reads_no_member_on_redis() {
     assert!(stopped.window.iter().all(|w| w.truncated), "every set is truncated");
     let after_stop = zrangebyscore_calls(&h.node).await;
     assert_eq!(after_stop, after_control, "the early stop runs no ZRANGEBYSCORE");
+
+    // The event-limit stop: 20,001 events in the window of the every-tool set. The count pass
+    // stops it, so the reply is truncated and no ZRANGEBYSCORE runs.
+    let seed = |tool: &'static str, from: usize, to: usize| {
+        (from..to)
+            .map(|n| CallEvent {
+                id: Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0001_0000_0000 + n as u128),
+                tool: tool.into(),
+                call_id: None,
+                item_id: None,
+                fields: Fields::Unparsed,
+                key: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let per_tool = paigasus_gateway::domain::tool_history::MAX_EVENTS_PER_TOOL;
+    let mut all = seed("a", 0, per_tool);
+    all.extend(seed("b", per_tool, 2 * per_tool));
+    all.extend(seed("c", 2 * per_tool, 2 * per_tool + 1));
+    assert!(all.len() > paigasus_gateway::domain::tool_history::MAX_READ_EVENTS);
+    for chunk in all.chunks(1_000) {
+        let request = ReserveRequest {
+            histories: histories.clone(),
+            turn: 1,
+            calls: chunk.to_vec(),
+            now_ms: NOW - 10,
+            read: None,
+        };
+        store.reserve(&request).await.expect("the seed reserve");
+    }
+    let before_limit = zrangebyscore_calls(&h.node).await;
+    let by_events = store
+        .reserve(&reserve(vec![(Scope::Session, SetTool::Every), (Scope::Session, SetTool::Tool("c".into()))]))
+        .await
+        .expect("the event-limit read");
+    assert!(by_events.window.iter().all(|w| w.truncated && w.events.is_empty()), "every set is truncated by the event limit");
+    assert_eq!(zrangebyscore_calls(&h.node).await, before_limit, "the event-limit stop runs no ZRANGEBYSCORE");
 }
 
 /// After the whole contract suite, every key has one of the two prefix forms (spec 7.1).
