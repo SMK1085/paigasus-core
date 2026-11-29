@@ -646,6 +646,10 @@ fn reframe_error(frame: &Frame) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Track, Interceptor);
     use crate::decision_log::{DecisionDetail, RecordBasis};
     use crate::limits::OnFailure;
     use crate::types::{BlockCode, Decision};

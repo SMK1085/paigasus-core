@@ -6,6 +6,8 @@
 
 mod anthropic;
 mod body;
+#[cfg(test)]
+mod debug_guard;
 mod decider;
 pub mod decision_log;
 mod interceptor;

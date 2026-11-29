@@ -222,6 +222,10 @@ pub(crate) fn name_args(f: &Map<String, Value>, args_key: &'static str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Fragment, NameArgs);
     use crate::json::parse_strict;
 
     /// Classify `s`, adding `"object":"chat.completion.chunk"` when it is an object without one.

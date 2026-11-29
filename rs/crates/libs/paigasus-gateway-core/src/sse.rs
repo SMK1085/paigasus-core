@@ -234,6 +234,10 @@ pub(crate) fn comment(text: &str) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(SseSplitter, BomState);
 
     fn records(items: Vec<SseItem>) -> Vec<(Option<String>, String)> {
         items

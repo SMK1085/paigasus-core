@@ -365,6 +365,10 @@ fn rewrite_choice(ch: &mut Value, verdict: &Verdict, st: &mut ChoiceState) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(OpenAiStream);
     use crate::protocol::{Protocol, Step, Verdict, Verdicts, per_call};
     use crate::sse::Record;
     use crate::types::{BlockCode, Decision, HoldKey};
