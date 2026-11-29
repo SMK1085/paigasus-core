@@ -42,14 +42,18 @@ output_usd_per_mtok = 0.13
 [[model]]
 name = "qwen3.8-27b"
 base_url = "https://router.huggingface.co/v1"
-model = "Qwen/Qwen3.8-27B:coreweave"
+# Run day 2026-11-29: the pin rule gives ionstream (415 ms), not coreweave (593 ms) as on the
+# Task 14 snapshot.
+model = "Qwen/Qwen3.8-27B:ionstream"
 api_key_env = "HF_TOKEN"
 token_field = "max_tokens"
 max_output_tokens = 512
 temperature = 0.0
+# Smoke step 2026-11-29: 5 of 5 smoke rows were `timeout`, also with reasoning_effort = "low"
+# (tried and removed: no effect).
 response_format = true
-input_usd_per_mtok = 0.4
-output_usd_per_mtok = 3.0
+input_usd_per_mtok = 0.04
+output_usd_per_mtok = 1.95
 
 [[model]]
 name = "gemma-4-26b-a4b-it"
@@ -71,12 +75,14 @@ api_key_env = "HF_TOKEN"
 token_field = "max_tokens"
 max_output_tokens = 512
 temperature = 0.0
+# Smoke step 2026-11-29: 5 of 5 smoke rows were `timeout`, also with reasoning_effort = "low"
+# (tried and removed: no effect).
 response_format = true
 input_usd_per_mtok = 0.108
 output_usd_per_mtok = 0.35
 
 # Anthropic, through its OpenAI-compatible chat-completions endpoint (D21). List price for a
-# prompt up to 100K tokens (Anthropic model table, cached 2026-11-03).
+# prompt up to 100K tokens (Anthropic pricing page, read again on 2026-11-29).
 [[model]]
 name = "claude-haiku-5-5"
 base_url = "https://api.anthropic.com/v1"
@@ -84,8 +90,10 @@ model = "claude-haiku-5-5"
 api_key_env = "ANTHROPIC_API_KEY"
 token_field = "max_tokens"
 max_output_tokens = 512
-temperature = 0.0
-response_format = true
+# Smoke step 2026-11-29: no `temperature`. The endpoint answers HTTP 400 that names
+# `temperature` for 0.0, and 200 with no `temperature`.
+# Smoke step 2026-11-29: the endpoint answers HTTP 400 that names `response_format`.
+response_format = false
 input_usd_per_mtok = 0.1
 output_usd_per_mtok = 0.5
 
