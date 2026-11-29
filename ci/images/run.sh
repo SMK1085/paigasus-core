@@ -32,6 +32,12 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 REGISTRY="${PAIGASUS_IMAGE_REGISTRY:-ghcr.io/smk1085}"
 REVISION="$(git -C "$ROOT" rev-parse HEAD)"
 
+# SMA-875. build_rs_with_retry makes at most RS_BUILD_ATTEMPTS attempts of an rs image build. The
+# pauses are the waits before attempt 2 and before attempt 3, in seconds. No environment variable
+# changes them: ci/images/build-retry-selftest.sh pins these two lines as they are.
+RS_BUILD_ATTEMPTS=3
+RS_BUILD_PAUSES=(30 60)
+
 # proto prints an NDJSON preamble on STDOUT inside an agent session, and that poisons every
 # `$(...)` capture of a shimmed tool such as the Python package manager (CLAUDE.md, SMA-609). Exported once here so every
 # capture below inherits it.
@@ -508,6 +514,48 @@ extract_chisel_manifest() {
     echo "::error::$(basename "$out") is empty; the package-fetch log format may have changed — update the grep pattern in ci/images/run.sh." >&2
     return 1
   fi
+}
+
+# SMA-875. Exit 0 when the build log holds at least one BuildKit error summary header of a
+# `rootfs` step, otherwise exit 1. A header line starts with ` > [rootfs N/M] ` (or with
+# ` > [linux/<arch> rootfs N/M] ` in a multi-platform build). Other summary blocks in the same log
+# do not matter. A vertex progress line (`#12 [rootfs 2/4] RUN …`) and the final stage's
+# `COPY --from=rootfs` do not match. The pattern comes from the real logs in
+# ci/images/fixtures/build-retry/. Do not loosen the anchor.
+rootfs_step_failed() {
+  grep -qE '^ > \[(linux/[^ ]+ )?rootfs [0-9]+/[0-9]+\] ' "$1"
+}
+
+# SMA-875. build_rs_with_retry <log> <docker buildx build args…> — runs
+# `docker buildx build --progress=plain <args…>` and writes its output to <log> and to stdout. The
+# function adds `--progress=plain` itself, so a caller must not pass it. When an attempt fails in
+# the `rootfs` stage (its network calls to the Ubuntu archive and to GitHub) and attempts remain,
+# it prints a warning, waits, and starts the build again. Every other failure returns at once.
+# It returns 0, or the docker status of the last attempt. <log> holds the last attempt only.
+build_rs_with_retry() {
+  local log="$1" attempt=1 rc pause line
+  shift
+  while :; do
+    : > "$log"
+    # The capture form keeps the docker status under `set -e` and `pipefail`. Do not change it to
+    # `…; rc=$?`, `if …; then …; fi; rc=$?` or `… || true; rc=${PIPESTATUS[0]}` (SMA-875 spec B).
+    rc=0; docker buildx build --progress=plain "$@" 2>&1 | tee "$log" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      if ! grep -qE '^#[0-9]+ \[(linux/[^ ]+ )?rootfs [0-9]+/[0-9]+\] ' "$log"; then
+        echo "::warning::the rs image build log holds no '#N [rootfs N/M]' line; the BuildKit log format may have changed, and then build_rs_with_retry in ci/images/run.sh cannot see a rootfs failure" >&2
+      fi
+      return 0
+    fi
+    if [ "$attempt" -lt "$RS_BUILD_ATTEMPTS" ] && rootfs_step_failed "$log"; then
+      pause="${RS_BUILD_PAUSES[attempt-1]}"
+      line="$(grep -E '^ > \[(linux/[^ ]+ )?rootfs [0-9]+/[0-9]+\] ' "$log" | sed -n 1p)"
+      echo "::warning::rs image build attempt ${attempt} of ${RS_BUILD_ATTEMPTS} failed in the rootfs stage: ${line}; retrying in ${pause} s" >&2
+      sleep "$pause"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    return "$rc"
+  done
 }
 
 # The version that the image's version label must equal, read from the chain's version file
