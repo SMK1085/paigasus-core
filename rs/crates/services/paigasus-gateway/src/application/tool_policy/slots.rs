@@ -9,7 +9,7 @@
 
 use metrics::counter;
 use paigasus_gateway_core::HistoryPolicy;
-use paigasus_kernel::tool_policy::history::{Missing, MissingReason, Part, Slots, evaluate};
+use paigasus_kernel::tool_policy::history::{Missing, MissingReason, Part, Slots, evaluate_with};
 use paigasus_observability::names;
 
 use crate::application::tool_history::{ReserveOutcome, WindowRead};
@@ -61,7 +61,7 @@ pub fn hold_slots(policy: Option<&HistoryPolicy>, outcome: &StoreOutcome, calls:
     };
     let mut slots = HoldSlots::default();
     for index in 0..calls {
-        let evaluation = evaluate(policy.conditions(), window, &reserve.hold, index, reserve.now_ms, policy.catalog());
+        let evaluation = evaluate_with(policy.conditions(), policy.read_sets(), window, &reserve.hold, index, reserve.now_ms, policy.catalog());
         slots.per_call.push(evaluation.slots);
         slots.missing.extend(evaluation.missing);
     }

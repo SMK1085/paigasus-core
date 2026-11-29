@@ -1604,10 +1604,11 @@ mod tests {
         assert_eq!(e.missing, vec![Missing::new("c_a", Part::Tenant, MissingReason::Truncated)]);
     }
 
-    /// A read plan of more than 64 sets: every set comes back truncated in the kernel window
-    /// (SMA-867 6.4), and the condition of each is missing (`Truncated`).
+    /// A policy whose conditions name more than 64 sets: the read plan falls back to the `Every`
+    /// set of the scope (SMA-867 6.5), so the store reads one set and no slot is missing. The early
+    /// stop of a read past the set limit (6.4) has its own tests in the store adapters.
     #[tokio::test]
-    async fn a_set_past_the_read_set_limit_truncates_every_set_and_its_slot_is_missing() {
+    async fn a_policy_past_the_read_set_limit_reads_the_every_set_and_no_slot_is_missing() {
         use paigasus_kernel::tool_policy::history::MissingReason;
 
         use crate::domain::tool_history::MAX_READ_SETS;
@@ -1617,28 +1618,26 @@ mod tests {
         let conditions: Vec<Condition> = (0..=MAX_READ_SETS).map(|i| count_of(KernelScope::Session, &format!("t{i}"))).collect();
         let policy = policy_of(&conditions);
         let plan = policy.read().expect("a read plan");
-        assert_eq!(plan.sets.len(), MAX_READ_SETS + 1);
+        assert_eq!(
+            plan.sets,
+            vec![paigasus_gateway_core::ReadSet {
+                scope: KernelScope::Session,
+                tool: SetTool::Every
+            }]
+        );
         let out = h.reserve(&ctx(), &session, &calls(&[("c-1", "z")]), &[u(1)], Some(&policy)).await;
-        let want: Vec<WindowSet> = plan.sets.iter().map(|s| WindowSet::new(s.scope, s.tool.clone(), vec![], None, true)).collect();
-        let window = Window::new(want);
+        let window = Window::new(vec![WindowSet::new(KernelScope::Session, SetTool::Every, vec![], None, false)]);
         assert_eq!(out.window, WindowRead::Read(window.clone()));
-        let slot_of = |i: usize| match &plan.sets[i].tool {
-            SetTool::Tool(name) => format!("c_{name}"),
-            other => panic!("a named set, not {other:?}"),
-        };
         let e = evaluate(policy.conditions(), &window, &out.hold, 0, out.now_ms, policy.catalog());
-        // The plan orders the sets by name and the conditions keep their own order: compare as sets.
-        let mut got: Vec<String> = e
-            .missing
-            .iter()
-            .inspect(|m| assert_eq!((m.part, m.reason), (Part::Tenant, MissingReason::Truncated)))
-            .map(|m| m.slot.clone())
-            .collect();
-        let mut want: Vec<String> = (0..=MAX_READ_SETS).map(slot_of).collect();
-        got.sort();
-        want.sort();
-        assert_eq!(got, want, "every set is truncated, so every slot is missing");
-        assert_eq!(e.slots.get(&slot_of(0)), None, "a truncated set has no slot value");
+        assert_eq!(e.missing, vec![], "the Every set is complete");
+        for i in 0..=MAX_READ_SETS {
+            assert_eq!(e.slots.get(&format!("c_t{i}")), Some(false), "no call of t{i}");
+        }
+        // A truncated Every set still makes every slot missing: the fallback does not fail open.
+        let truncated = Window::new(vec![WindowSet::new(KernelScope::Session, SetTool::Every, vec![], None, true)]);
+        let e = evaluate(policy.conditions(), &truncated, &out.hold, 0, out.now_ms, policy.catalog());
+        assert_eq!(e.missing.len(), MAX_READ_SETS + 1);
+        assert!(e.missing.iter().all(|m| (m.part, m.reason) == (Part::Tenant, MissingReason::Truncated)));
     }
 
     /// Final review I-2: an `any_catalog_tool` condition over a catalog of 65 tools reads the

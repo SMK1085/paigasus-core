@@ -5,22 +5,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use paigasus_kernel::tool_policy::history::{Catalog, Condition, FieldPath, HistoryDigester, Part, PathSet, Scope, SetTool, Shape, ToolSet};
+use paigasus_kernel::tool_policy::history::{Catalog, Condition, FieldPath, HistoryDigester, Part, PathSet, ReadSets, Scope, SetTool, Shape, ToolSet};
 use uuid::Uuid;
 
 /// The tools of a tool set as the store keys them: `None` for every tool (the `Every` set), else
 /// the named tools and, when `catalog`, each catalog tool. A `catalog` set that would list more
-/// than `MAX_READ_SETS` tools is `None` too. This is the rule of the evaluator
-/// (`ToolSet::requires_every`), so the plans and the evaluator read the same sets.
+/// than `MAX_READ_SETS` tools is `None` too. The rule is `ToolSet::read_tools` of the kernel, the
+/// one that the evaluator uses (through `ReadSets::of`), so the plans and the evaluator read the
+/// same sets.
 fn set_tools(tools: &ToolSet, catalog: &Catalog) -> Option<BTreeSet<String>> {
-    if tools.requires_every(catalog) {
-        return None;
-    }
-    let mut names = tools.names.clone();
-    if tools.catalog {
-        names.extend(catalog.names().into_iter().flatten().cloned());
-    }
-    Some(names)
+    tools.read_tools(catalog)
 }
 
 /// The argument paths that the history stores for each tool (spec P3): the paths of one tool, and
@@ -114,17 +108,21 @@ impl ReadPlan {
     ///
     /// The `AllOf` catalog over-approximation of `Predicate::tools` can list more sets than the
     /// predicate can match. Each one is in `sets`, so it counts against the read-set limit.
+    ///
+    /// The sets are the sets of `ReadSets::of` (SMA-867 § 6.5), the sets that the evaluator reads:
+    /// when the sets of all conditions pass `MAX_READ_SETS`, conditions move to the `Every` set of
+    /// their scope, so the plan holds at most `MAX_READ_SETS` sets.
     #[must_use]
     pub fn of(conditions: &[Condition], catalog: &Catalog) -> Option<ReadPlan> {
+        Self::of_sets(conditions, &ReadSets::of(conditions, catalog))
+    }
+
+    /// The plan of `conditions` that read `read_sets` (`ReadSets::of(conditions, ..)`).
+    fn of_sets(conditions: &[Condition], read_sets: &ReadSets) -> Option<ReadPlan> {
         let w_max_ms = conditions.iter().map(|c| c.window_ms).max()?;
         let mut sets: BTreeSet<(Scope, SetTool)> = BTreeSet::new();
-        for condition in conditions {
-            match set_tools(&condition.tools(), catalog) {
-                None => {
-                    sets.insert((condition.scope, SetTool::Every));
-                }
-                Some(names) => sets.extend(names.into_iter().map(|n| (condition.scope, SetTool::Tool(n)))),
-            }
+        for (i, condition) in conditions.iter().enumerate() {
+            sets.extend(read_sets.sets(i).iter().map(|tool| (condition.scope, tool.clone())));
         }
         let sets = sets.into_iter().map(|(scope, tool)| ReadSet { scope, tool }).collect();
         Some(ReadPlan { w_max_ms, sets })
@@ -139,6 +137,9 @@ pub struct HistoryPolicy {
     conditions: Vec<Condition>,
     fields: Arc<FieldPlan>,
     read: Option<ReadPlan>,
+    /// The sets that each condition reads (`ReadSets::of`), made once here so that the evaluator
+    /// does not make them again for each call of a hold.
+    read_sets: ReadSets,
     catalog: Catalog,
 }
 
@@ -152,11 +153,13 @@ impl HistoryPolicy {
         if let Some(stored) = stored {
             fields = fields.union(stored);
         }
-        let read = ReadPlan::of(&conditions, &catalog);
+        let read_sets = ReadSets::of(&conditions, &catalog);
+        let read = ReadPlan::of_sets(&conditions, &read_sets);
         Self {
             conditions,
             fields: Arc::new(fields),
             read,
+            read_sets,
             catalog,
         }
     }
@@ -183,6 +186,12 @@ impl HistoryPolicy {
     #[must_use]
     pub fn read(&self) -> Option<&ReadPlan> {
         self.read.as_ref()
+    }
+
+    /// The sets that each condition reads, in condition order: pass them to `evaluate_with`.
+    #[must_use]
+    pub fn read_sets(&self) -> &ReadSets {
+        &self.read_sets
     }
 
     /// The catalog that the plans were made with.

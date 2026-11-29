@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::fields::{Field, Fields};
-use super::types::{Catalog, CmpOp, Condition, Evaluation, Event, FieldTest, Literal, Missing, MissingReason, Predicate, RETENTION_MS, SetTool, Shape, Slots, ToolMatch, Window, WindowSet};
+use super::types::{Catalog, CmpOp, Condition, Evaluation, Event, FieldTest, Literal, Missing, MissingReason, Predicate, RETENTION_MS, ReadSets, SetTool, Shape, Slots, ToolMatch, Window, WindowSet};
 
 /// Kleene truth values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,13 +44,26 @@ impl Tri {
     }
 }
 
-/// Evaluate each condition on its own. Call `index` sees `hold[0..=index]` only.
+/// Evaluate each condition on its own. Call `index` sees `hold[0..=index]` only. Each condition
+/// reads the sets of `ReadSets::of(conditions, catalog)`, computed once per call.
 pub fn evaluate(conditions: &[Condition], window: &Window, hold: &[Event], index: usize, now_ms: u64, catalog: &Catalog) -> Evaluation {
+    evaluate_with(conditions, &ReadSets::of(conditions, catalog), window, hold, index, now_ms, catalog)
+}
+
+/// `evaluate` with the sets computed before: `sets` must be `ReadSets::of(conditions, catalog)`.
+/// A caller that evaluates the same conditions many times (once per hold index) computes the
+/// sets once per policy.
+///
+/// # Panics
+///
+/// When `sets` has fewer conditions than `conditions`.
+pub fn evaluate_with(conditions: &[Condition], sets: &ReadSets, window: &Window, hold: &[Event], index: usize, now_ms: u64, catalog: &Catalog) -> Evaluation {
+    debug_assert_eq!(sets.len(), conditions.len(), "the read sets of other conditions");
     let hold = &hold[..hold.len().min(index.saturating_add(1))];
     let mut slots = Slots::new();
     let mut missing = Vec::new();
-    for condition in conditions {
-        match evaluate_one(condition, window, hold, now_ms, catalog) {
+    for (i, condition) in conditions.iter().enumerate() {
+        match evaluate_one(condition, sets.sets(i), window, hold, now_ms, catalog) {
             Ok(value) => slots.insert(condition.slot.clone(), value),
             Err(reason) => missing.push(Missing::new(condition.slot.clone(), condition.part, reason)),
         }
@@ -58,7 +71,9 @@ pub fn evaluate(conditions: &[Condition], window: &Window, hold: &[Event], index
     Evaluation::new(slots, missing)
 }
 
-fn evaluate_one(condition: &Condition, window: &Window, hold: &[Event], now_ms: u64, catalog: &Catalog) -> Result<bool, MissingReason> {
+/// `required` is the sets of the condition (`ReadSets::sets`): `{Every}` reads every set of the
+/// scope, else the named sets.
+fn evaluate_one(condition: &Condition, required: &BTreeSet<SetTool>, window: &Window, hold: &[Event], now_ms: u64, catalog: &Catalog) -> Result<bool, MissingReason> {
     if condition.window_ms > RETENTION_MS {
         return Err(MissingReason::Retention);
     }
@@ -71,24 +86,17 @@ fn evaluate_one(condition: &Condition, window: &Window, hold: &[Event], now_ms: 
     if unbound {
         return Err(MissingReason::NoKey);
     }
-    let tools = condition.tools();
-    if tools.catalog && catalog.0.is_none() {
+    if condition.tools().catalog && catalog.0.is_none() {
         return Err(MissingReason::Catalog);
     }
     let sets = window.0.as_ref().map_err(|reason| *reason)?;
     let start = now_ms.saturating_sub(condition.window_ms);
     let of_scope: Vec<&WindowSet> = sets.iter().filter(|s| s.scope == condition.scope).collect();
 
-    let (required, read): (BTreeSet<SetTool>, Vec<&WindowSet>) = if tools.requires_every(catalog) {
-        ([SetTool::Every].into(), of_scope.clone())
+    let read: Vec<&WindowSet> = if required.contains(&SetTool::Every) {
+        of_scope.clone()
     } else {
-        let mut names = tools.names.clone();
-        if tools.catalog {
-            names.extend(catalog.0.iter().flatten().cloned());
-        }
-        let required: BTreeSet<SetTool> = names.into_iter().map(SetTool::Tool).collect();
-        let read = of_scope.iter().copied().filter(|s| required.contains(&s.tool)).collect();
-        (required, read)
+        of_scope.iter().copied().filter(|s| required.contains(&s.tool)).collect()
     };
     if required.iter().any(|tool| !of_scope.iter().any(|s| &s.tool == tool)) {
         return Err(MissingReason::Store);
