@@ -99,6 +99,22 @@ wrapper. The builder selects the method (for example, a column wrapper with a gr
   does not change. The Next.js handler still applies: for a search-param change, Next.js makes a
   new page segment and scrolls `main` to it when the top of that segment is out of view. A
   hash-only change scrolls to its target.
+- **"Names an element".** The hash names an element when `document.getElementById` or
+  `document.getElementsByName` finds it, in that order, as Next.js 16.4.6 does. The hook decodes
+  the hash with `decodeURIComponent`. A malformed escape (for example `%E0`) does not throw: the
+  hook then uses the raw text.
+- **The first render.** The hook keeps the pathname of its last run in a ref, not a first-render
+  flag. `next dev` runs StrictMode, which runs the mount effect twice, and a flag would let the
+  second run reset `main` on the initial load.
+- **The keyboard after a full page load.** After a full page load, focus is on `body`. The window
+  does not scroll, so PageUp, PageDown, Space, ArrowUp, ArrowDown, Home and End then scroll
+  nothing. A capture-phase `keydown` listener on `document` focuses `main` (with
+  `preventScroll`) before the default action, but only when focus is on `body` or null, the key is
+  one of these seven, and no Alt, Ctrl or Meta key is pressed. Tab and every other key do nothing
+  here, so Tab still starts at the skip link.
+- **Known limit: a mouse click on a sidebar link.** The link keeps focus after the navigation, and
+  the effect does not take focus from it. PageDown then does not scroll `main` until the user
+  clicks in `main` or tabs to it. This follows the focus rule above and is accepted.
 - **`scroll={false}`.** The AppShell effect cannot see this option and resets anyway. Today no
   caller uses it: `ZoneLink` does not expose `scroll` (`zone-link.tsx:12-13`), and no app code
   calls `router.push`. Record this in the package README.
@@ -117,11 +133,24 @@ change resets `main`, also for `scroll={false}`. Today no code in `ts/` uses the
    today. This is from the source code; nobody measured it in a browser. Without more code, the
    document has no offset to restore after the change, and the reset sets `main` to 0 on Back.
    Sven chose to restore:
-   - A `popstate` listener marks the next pathname change as a traversal.
-   - A `scroll` listener on `main` stores the offset (`scrollTop` and `scrollLeft`) for the
-     current URL (pathname plus search) in an in-memory map.
+   - A `popstate` listener marks the next pathname change as a traversal. It reads
+     `window.location.pathname` and removes the zone base path (for example `/iam`), because
+     `usePathname()` has no base path. If a console's Next.js `basePath` ever differs from its
+     zone base path, Back resets to 0 instead of a restore. It does not crash.
+   - A `scroll` listener on `main` stores the offset (`scrollTop` and `scrollLeft`) in an
+     in-memory map. The key is the URL: the pathname of the page that `main` shows (from
+     `usePathname()`) plus `window.location.search`. The listener reads the search when the scroll
+     event occurs, because a query-only change does not run the effect. The hook does not use
+     `useSearchParams()`: it forces a Suspense boundary in the shared shell.
    - On a traversal, the effect restores the stored offset for the new URL, or 0 when there is
      none, instead of the reset. A pathname change that is not a traversal resets as described.
+     The traversal compare uses the pathname only.
+   - Known limit: Back or Forward between two queries of one pathname does not restore. The
+     pathname does not change, so the effect does not run, and the Next.js handler applies.
+   - Known limit: the browser can deliver a scroll event of the old page after the new page is
+     shown. The listener then stores that offset under the new key. The window is one frame. A
+     read in the layout effect does not fix it, because Next.js has already changed the DOM and
+     scrolled at that time.
    - A reload or another full page load clears the map. That is accepted.
    - The restore runs after the new content is in the DOM (the layout effect), so the stored
      offset can be reached. If the new content is shorter, the browser clamps the offset.
@@ -147,6 +176,10 @@ jsdom has no layout, but it stores `scrollTop` and `scrollLeft` as plain values.
 - Back and forward: scroll `main` on `/a`, change to `/b` (reset to 0), then dispatch `popstate`
   and change back to `/a`. The stored offset returns. A new forward navigation to `/a` with no
   `popstate` resets to 0.
+- Back per query: offsets stored on `/a?page=1` and `/a?page=2` stay apart. A traversal to
+  `/a?page=1` restores its own offset, and a query with no stored offset restores 0.
+- Keyboard: with focus on `body`, a scroll key focuses `main`. Tab, a key with Ctrl, and a key
+  with focus on a link do not.
 - `tests/shell/sidebar.test.tsx:64` asserts that `className` is exactly `'hidden'`. Change it if
   the new classes reach that element.
 
@@ -178,8 +211,15 @@ uncached Rust build. The package fixture needs no Docker and no auth stack.
 - Goal 6, small offset: measure the header height. Scroll `main` by a value from 1 px to less than
   the header height. Navigate to a page that is taller than `main`. `main.scrollTop` is 0. With the
   effect deleted, this row must fail. The builder runs that check once and records the result.
-- Goal 6, large offset: the same with an offset of more than the header height.
+- Goal 6, large offset: the same with an offset of more than the header height. Measured: this
+  row passes with the effect deleted, because the Next.js handler resets a large offset itself.
+  The small-offset row is the row that proves the effect.
+- A row that navigates clicks the sidebar link, not a link inside `main`. Playwright scrolls a
+  container to show its click target, so a click on a link in `main` changes the offset before
+  the navigation, and the row then proves nothing. A capture `pointerdown` probe records the
+  offset at the click.
 - Keyboard: after the skip link, ArrowDown scrolls `main`.
+- Keyboard after a full page load: with focus on `body`, PageDown scrolls `main`.
 - Back: scroll `main` on the first tall page, navigate to the second page, then `page.goBack()`.
   The window marker is still there, and `main.scrollTop` equals the offset from before.
 - axe in the browser on the tall page, which has links. The rare case in "Decisions made at

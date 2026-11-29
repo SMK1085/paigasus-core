@@ -223,7 +223,7 @@ describe('useMainScroll (SMA-862)', () => {
     const main = screen.getByRole('main');
     scrollTo(main, 900);
     // The reset fires a scroll event while `window.location` still shows /a. The store must write
-    // under the shown pathname and must never read `window.location`.
+    // under the shown pathname. Only the search comes from `window.location`.
     setPathname('/b');
     view.rerender(inShell(<Shell />));
     scrollTo(main, 0);
@@ -233,6 +233,25 @@ describe('useMainScroll (SMA-862)', () => {
     setPathname('/a');
     view.rerender(inShell(<Shell />));
     expect(main.scrollTop).toBe(900);
+  });
+
+  it('restores the offset of the query on back', () => {
+    const { main, go } = setup('/a?page=1');
+    scrollTo(main, 300);
+    go('/b');
+    go('/a?page=2');
+    scrollTo(main, 700);
+    go('/b');
+    go('/a?page=1', { traversal: true });
+    expect(main.scrollTop).toBe(300);
+  });
+
+  it('restores 0 on a traversal to a query with no stored offset', () => {
+    const { main, go } = setup('/a?page=1');
+    scrollTo(main, 300);
+    go('/b');
+    go('/a?page=9', { traversal: true });
+    expect(main.scrollTop).toBe(0);
   });
 
   it('restores on back when the location carries the base path and the hook pathname does not', () => {

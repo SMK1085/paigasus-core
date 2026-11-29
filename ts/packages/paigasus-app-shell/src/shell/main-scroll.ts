@@ -24,9 +24,10 @@ function hashNamesElement(id: string): boolean {
 /**
  * Gives `main`, the scroll container of the shell, its navigation behaviour (SMA-862).
  * A pathname change resets the offset, unless the hash names an element. Back and Forward restore
- * the stored offset for each pathname. The offset is stored under the pathname that `usePathname()`
- * reports, never under `window.location`: the browser delivers a scroll event at a later frame, and
- * `window.location` does not change at the same time as the page that `main` shows. The stored
+ * the stored offset for each pathname plus query string. The key is the pathname from `usePathname()`
+ * plus `window.location.search`. The scroll listener reads the search at scroll time. A change of
+ * the query alone does not run the layout effect, so Next.js handles its scroll. Back between two
+ * queries of one pathname does not restore the offset. The stored
  * offset is the last offset of the page, so a scroll to the top just before the click is what Back
  * restores. Focus moves to `main` only when no element has it. The layout effect runs after Next's
  * own scroll handler, so this hook has the last word.
@@ -45,7 +46,7 @@ export function useMainScroll(main: RefObject<HTMLElement | null>, basePath: str
     const element = main.current;
     if (element === null) return;
     const onScroll = (): void => {
-      if (shown.current !== null) offsets.current.set(shown.current, { top: element.scrollTop, left: element.scrollLeft });
+      if (shown.current !== null) offsets.current.set(shown.current + window.location.search, { top: element.scrollTop, left: element.scrollLeft });
     };
     const onPopState = (): void => {
       // `usePathname()` has the base path removed; `window.location` keeps it.
@@ -83,7 +84,7 @@ export function useMainScroll(main: RefObject<HTMLElement | null>, basePath: str
     if (element === null) return;
     const hash = window.location.hash;
     if (traversalTo.current === pathname) {
-      const stored = offsets.current.get(pathname);
+      const stored = offsets.current.get(pathname + window.location.search);
       element.scrollTop = stored?.top ?? 0;
       element.scrollLeft = stored?.left ?? 0;
     } else if (hash === '' || !hashNamesElement(hashId(hash))) {

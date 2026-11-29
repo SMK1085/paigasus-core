@@ -35,8 +35,9 @@ beside `main`.
   relative to the window have no effect. A pathname change resets `main` to the
   top. This also applies to `scroll={false}`. The reset does not happen when the
   URL hash names an element. Back and Forward restore the stored offset for each
-  pathname until the next full page load. The stored offset is the last offset
-  before the navigation. Focus moves to `main` only when no element has focus.
+  pathname plus query string until the next full page load. Back between two
+  queries of the same pathname does not restore the offset. The stored offset is
+  the last offset before the navigation. Focus moves to `main` only when no element has focus.
   After a page load, no element has focus. A scroll key then moves focus to
   `main`, and `main` scrolls. The scroll keys are Page Up, Page Down, Space,
   the up and down arrows, Home, and End. Tab is not changed.
