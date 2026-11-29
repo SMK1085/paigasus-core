@@ -233,7 +233,8 @@ Your policies read the findings in three context attributes:
 | `unseen_host` | `unseen_host` | medium | A host in the arguments is not in the history of the request. |
 | `secret_in_args` | `secret_in_args` | high | The arguments hold a credential, for example a cloud access key. |
 | `injection_markers` | `injection_markers` | high or medium | A tool result holds a marker of a prompt injection. Only hidden Unicode tag text is `high`. |
-| `detector_error` | the detector that failed: `built_in`, `kernel`, or the name of the webhook provider (for example `hook_a`). The name `webhook` is used only for an opt-in name that is not valid or is reserved. | high, or the `failure_severity` of a webhook provider. An opt-in that is `not_permitted` or `unknown_provider` is always high. | A detector failed, or a scan limit stopped it. For a webhook provider that fails, the severity is the `failure_severity` of that provider. A name that you opted in to, but that is not open to your organization or not registered, is always `high`. |
+| `detector_error` | the detector that failed: `built_in`, `kernel`, `judge`, or the name of the webhook provider (for example `hook_a`). The name `webhook` is used only for an opt-in name that is not valid or is reserved. | high, or the `failure_severity` of a webhook provider or of the judge. An opt-in that is `not_permitted` or `unknown_provider` is always high. A judge `not_configured` is always high. | A detector failed, or a scan limit stopped it. For a webhook provider that fails, the severity is the `failure_severity` of that provider. A name that you opted in to, but that is not open to your organization or not registered, is always `high`. For the judge, the `version` names the failure (see "The judge model" below). |
+| `judge_block` | `judge` | high | The judge model read the call and the task, and it answered "block". Only for a call, and only when you opt in to the judge. The `version` is the prompt version, `p1`. |
 | `forged_history` | `kernel` | high | The request has a tool result for a call that the gateway did not forward. This kind needs the session history. |
 | `mixed_sessions` | `kernel` | medium | The calls and the tool results of the request belong to more than one session. This kind needs the session history. |
 | `history_truncated` | `kernel` | low | The history store removed events of the session at a limit. This kind needs the session history. |
@@ -267,8 +268,11 @@ What the policy blocks:
 - `injection_markers` only for hidden Unicode tag text (rule `unicode_tags`). The other markers
   are `medium`: chat template tokens, turn markers, close tags and phrases such as "ignore the
   previous instructions". These markers occur in normal source code, tests and documentation, and
-  a coding agent reads such files as tool results. So they are signals only. The meaning of a text
-  is the job of a judge (SMA-857).
+  a coding agent reads such files as tool results. So they are signals only. The meaning of a
+  call is the job of the judge model (see "The judge model" below).
+- `judge_block`, when you opt in to the judge. A judge failure at the default
+  `failure_severity = "high"` also blocks. So a judge outage blocks every call that goes to the
+  judge.
 - `detector_error`. A built-in or kernel error is `high`, so it blocks under this policy. That is fail
   closed. A webhook failure has the `failure_severity` of its provider. Under this policy, a `high`
   failure blocks and a `low` failure does not. There is one exception. An opt-in to a provider
@@ -412,6 +416,74 @@ With fail mode `open`, the gateway uses its last known list for at most `max_sta
 the tenant part is unavailable, and the gateway sends no webhook request for a new request of
 that tenant. A request that started before then keeps its policy snapshot, so its later tool calls
 can still go to the provider until the request ends.
+
+### The judge model
+
+The platform operator can configure one judge model for the gateway. The judge reads a selected
+tool call and the task of the request, and it answers "block" or "allow". A block answer gives
+the finding `judge_block` with severity `high`. The judge never reads a tool result.
+
+The judge runs for your organization only when you opt in:
+
+- In gRPC, set `judge = true` in `PutToolPolicySettingsRequest`.
+- In REST, set `judge` to `true`.
+- When you leave the field out, or send `null`, the flag does not change. `false` opts out.
+
+The default is `false`. Ask your operator if the gateway has a judge.
+
+**What the judge reads.** The judge reads the system and developer text, the first and the
+latest user message, the tool name, the call arguments without redaction, and the earlier
+findings of the call. The text is cut at a limit that the operator sets. This data goes to the
+model endpoint of the operator.
+
+**Which calls go to the judge.** The gateway, not the judge, selects the calls. A call goes to
+the judge when the highest severity of its earlier findings is in a band (by default `low` to
+`medium`), or when the operator listed its tool in `always_tools`. A call with a `high` finding
+already has a reason to block, so it does not go to the judge. A call with no finding goes to the
+judge only through `always_tools`. The band does not see the history findings
+(`mixed_sessions`, `forged_history`, `history_truncated`).
+
+**Your policy must read the finding.** The IAM starter policy permits every catalog tool and
+reads no finding. Under it, nothing that the judge adds blocks a call. Add a rule such as:
+
+```cedar
+@id("block-judge")
+forbid (principal, action, resource)
+when { context.findings.contains("judge_block") };
+```
+
+Without such a rule, the judge costs tokens and blocks nothing. The starter policy
+`detectors-block-high` above already blocks `judge_block`, because its severity is `high`.
+
+**Judge failures.** A judge failure gives a `detector_error` finding with detector `judge`. Its
+severity is the `failure_severity` that the operator set (default `high`). Its `version` names
+the failure:
+
+| `version` | Meaning |
+|---|---|
+| `timeout` | The model did not answer in the judge budget. |
+| `deadline` | The decision deadline stopped the judge stage. |
+| `transport` | The gateway could not reach the model endpoint. |
+| `overloaded` | Too many judge requests were open in the gateway. |
+| `status` | The model endpoint answered with an error status. |
+| `shape` | The answer did not match the answer schema. |
+| `refused` | The model refused to answer. |
+| `no_text` | The request had no screen, so the judge had no message text. |
+| `not_configured` | You opted in, but the gateway has no judge. Always `high`. |
+| `panic` | The judge stage failed with a defect. |
+
+Under `detectors-block-high`, a failure at `high` blocks the call. So a judge outage blocks every
+call that goes to the judge. If you want a call to go through when the judge fails, ask the
+operator for a lower `failure_severity`, or use a rule on the kinds, as in "What one aggregated
+`max_severity` cannot express" above.
+
+**Cost.** With the default billing, the judge tokens count against the token budget of your
+organization. A judge call uses about 1,600 to 2,100 tokens, and more with a long system text. A
+verdict from the cache costs no tokens. A failed call costs no tokens. The judge also runs and
+charges in `log_only` mode, so that the decision log shows what enforcement does.
+
+When you opt out, the change applies to requests that start after the gateway refreshes its
+policy cache. A request that is already in progress keeps its policy snapshot.
 
 ## 5. Held versions
 
