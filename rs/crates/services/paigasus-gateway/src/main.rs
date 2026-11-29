@@ -162,6 +162,7 @@ async fn serve() -> anyhow::Result<()> {
         iam: Arc::new(iam),
         openai: Arc::new(openai),
         max_request_bytes: config.max_request_bytes,
+        max_response_bytes: config.max_response_bytes,
         capabilities: Capabilities::from_config(&config),
         limits: limits.limits,
         dpop_enabled: config.dpop.enabled,

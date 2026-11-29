@@ -15,7 +15,7 @@ use secrecy::SecretString;
 use support::MockOpenAi;
 
 use paigasus_gateway::adapters::anthropic::{AnthropicClient, AnthropicRoute};
-use paigasus_gateway::adapters::upstream::{Provider, StreamReadError, UpstreamError, UpstreamResponse};
+use paigasus_gateway::adapters::upstream::{Provider, Read, StreamReadError, UpstreamError, UpstreamResponse};
 use paigasus_gateway::config::AnthropicConfig;
 
 const KEY: &str = "test-operator-key";
@@ -60,7 +60,10 @@ async fn the_operator_key_and_only_anthropic_headers_go_upstream() {
         h.insert(k, hv(v));
     }
     let fwd = client.forward(&h, None);
-    client.send(AnthropicRoute::Messages, Method::POST, body(), false, &fwd).await.expect("send");
+    client
+        .send(AnthropicRoute::Messages, Method::POST, body(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("send");
     let rec = mock.recorded().expect("recorded");
     assert_eq!(rec.header("x-api-key"), Some(KEY));
     assert_eq!(rec.header("anthropic-beta"), Some("a"));
@@ -88,7 +91,10 @@ async fn forward_keeps_every_anthropic_value_in_order() {
     h.append("anthropic-version", hv("2024-01-01"));
     let fwd = client.forward(&h, None);
     assert_eq!(fwd.beta_values().as_deref(), Some("b1,b2"));
-    client.send(AnthropicRoute::Messages, Method::POST, body(), false, &fwd).await.expect("send");
+    client
+        .send(AnthropicRoute::Messages, Method::POST, body(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("send");
     let rec = mock.recorded().unwrap();
     let betas: Vec<&str> = rec.headers.get_all("anthropic-beta").iter().map(|v| v.to_str().unwrap()).collect();
     assert_eq!(betas, ["b1", "b2"]);
@@ -98,7 +104,10 @@ async fn forward_keeps_every_anthropic_value_in_order() {
     // No caller version: the default is sent once.
     let fwd = client.forward(&HeaderMap::new(), None);
     assert_eq!(fwd.beta_values(), None);
-    client.send(AnthropicRoute::Messages, Method::POST, body(), false, &fwd).await.expect("send");
+    client
+        .send(AnthropicRoute::Messages, Method::POST, body(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("send");
     let rec = mock.recorded().unwrap();
     let versions: Vec<&str> = rec.headers.get_all("anthropic-version").iter().map(|v| v.to_str().unwrap()).collect();
     assert_eq!(versions, ["2023-06-01"]);
@@ -110,7 +119,10 @@ async fn the_query_cannot_change_the_host_or_the_path() {
     let client = client_for(&mock);
     let q = "beta=true&next=http://evil.example/@x/../v1/models";
     let fwd = client.forward(&HeaderMap::new(), Some(q));
-    client.send(AnthropicRoute::Messages, Method::POST, body(), false, &fwd).await.expect("send");
+    client
+        .send(AnthropicRoute::Messages, Method::POST, body(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("send");
     let rec = mock.recorded().unwrap();
     assert_eq!(rec.path, "/v1/messages");
     assert_eq!(rec.query.as_deref(), Some(q));
@@ -123,7 +135,10 @@ async fn a_get_has_no_content_type_and_a_stream_accepts_sse() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
     let client = client_for(&mock);
     let fwd = client.forward(&HeaderMap::new(), None);
-    client.send(AnthropicRoute::Models, Method::GET, Bytes::new(), false, &fwd).await.expect("get");
+    client
+        .send(AnthropicRoute::Models, Method::GET, Bytes::new(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("get");
     let rec = mock.recorded().unwrap();
     assert_eq!(rec.method, "GET");
     assert_eq!(rec.path, "/v1/models");
@@ -131,7 +146,7 @@ async fn a_get_has_no_content_type_and_a_stream_accepts_sse() {
 
     let sse = MockOpenAi::spawn_sse(vec!["x".to_string()]).await;
     let client = client_for(&sse);
-    let resp = client.send(AnthropicRoute::Messages, Method::POST, body(), true, &fwd).await.expect("stream");
+    let resp = client.send(AnthropicRoute::Messages, Method::POST, body(), Read::Stream, &fwd).await.expect("stream");
     assert!(matches!(resp, UpstreamResponse::Stream { .. }));
     assert_eq!(sse.recorded().unwrap().header("accept"), Some("text/event-stream"));
 }
@@ -152,7 +167,10 @@ async fn the_response_head_keeps_only_the_d8_headers() {
     .await;
     let client = client_for(&mock);
     let fwd = client.forward(&HeaderMap::new(), None);
-    let resp = client.send(AnthropicRoute::Messages, Method::POST, body(), false, &fwd).await.expect("send");
+    let resp = client
+        .send(AnthropicRoute::Messages, Method::POST, body(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("send");
     let UpstreamResponse::Full { head, .. } = resp else { panic!("expected Full") };
     assert_eq!(head.request_id, Some(hv("req_1")));
     assert_eq!(head.retry_after, Some(hv("7")));
@@ -171,8 +189,8 @@ async fn a_redirect_is_a_502_and_the_second_host_sees_nothing() {
     let a = MockOpenAi::spawn_redirect(StatusCode::TEMPORARY_REDIRECT, format!("{}/v1/messages", b.base_url)).await;
     let client = client_for(&a);
     let fwd = client.forward(&HeaderMap::new(), None);
-    for stream in [false, true] {
-        let err = client.send(AnthropicRoute::Messages, Method::POST, body(), stream, &fwd).await.expect_err("a 3xx is an error");
+    for read in [Read::Full { max_bytes: usize::MAX }, Read::Stream] {
+        let err = client.send(AnthropicRoute::Messages, Method::POST, body(), read, &fwd).await.expect_err("a 3xx is an error");
         assert!(
             matches!(err, UpstreamError::Redirect { provider: Provider::Anthropic, status } if status == reqwest::StatusCode::TEMPORARY_REDIRECT),
             "{err:?}"
@@ -187,7 +205,10 @@ async fn a_slow_non_stream_head_survives_the_idle_timeout() {
     let mock = MockOpenAi::spawn_delayed_json(Duration::from_secs(2), StatusCode::OK, "{}").await;
     let client = client_with(mock.base_url.clone(), 3, Duration::from_secs(1));
     let fwd = client.forward(&HeaderMap::new(), None);
-    let resp = client.send(AnthropicRoute::Messages, Method::POST, body(), false, &fwd).await.expect("slow head is fine");
+    let resp = client
+        .send(AnthropicRoute::Messages, Method::POST, body(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("slow head is fine");
     assert!(matches!(resp, UpstreamResponse::Full { status, .. } if status == reqwest::StatusCode::OK));
 }
 
@@ -198,7 +219,7 @@ async fn a_stalled_stream_ends_after_the_idle_timeout_not_the_non_stream_timeout
     let (mock, cancelled) = MockOpenAi::spawn_abortable_stream().await;
     let client = client_with(mock.base_url.clone(), 30, Duration::from_secs(1));
     let fwd = client.forward(&HeaderMap::new(), None);
-    let resp = client.send(AnthropicRoute::Messages, Method::POST, body(), true, &fwd).await.expect("stream head");
+    let resp = client.send(AnthropicRoute::Messages, Method::POST, body(), Read::Stream, &fwd).await.expect("stream head");
     let UpstreamResponse::Stream { mut stream, .. } = resp else { panic!("expected Stream") };
     let first = stream.next().await.expect("one frame").expect("the first frame is Ok");
     assert_eq!(first, Bytes::from_static(b"data: hold\n\n"));
@@ -228,7 +249,10 @@ async fn a_non_2xx_is_a_full_response() {
     let mock = MockOpenAi::spawn_json(StatusCode::from_u16(529).unwrap(), text).await;
     let client = client_for(&mock);
     let fwd = client.forward(&HeaderMap::new(), None);
-    let resp = client.send(AnthropicRoute::Messages, Method::POST, body(), false, &fwd).await.expect("send");
+    let resp = client
+        .send(AnthropicRoute::Messages, Method::POST, body(), Read::Full { max_bytes: usize::MAX }, &fwd)
+        .await
+        .expect("send");
     let UpstreamResponse::Full { status, body, .. } = resp else { panic!("expected Full") };
     assert_eq!(status.as_u16(), 529);
     assert_eq!(body, text.as_bytes());

@@ -62,6 +62,11 @@ pub struct AppState {
     /// Max inbound request-body size in bytes; an over-limit body is rejected by [`bytes::EnvelopeBytes`]
     /// with a `413` rendered inside the OpenAI envelope (SMA-588).
     pub max_request_bytes: usize,
+    /// The cap on one non-stream CHAT upstream answer, with tool interception on or off
+    /// (SMA-759). Over it the gateway stops the read and answers 502 `upstream-response-too-large`.
+    /// It does not cap `/v1/responses` or `/v1/messages`: those use `max_held_bytes` of their
+    /// own table.
+    pub max_response_bytes: usize,
     /// The capability toggles this build was configured with (SMA-505), projected once via
     /// `Capabilities::from_config` in `main.rs` (mirrors `paigasus-iam`'s `AppState.capabilities`
     /// — one source of truth, read by both the `chat` streaming guard and the `service_info`
@@ -98,7 +103,8 @@ pub struct ResponsesSettings {
     pub max_request_bytes: usize,
     /// One SSE record larger than this is a failure.
     pub max_record_bytes: usize,
-    /// The queued bytes of one stream; also the cap on one non-stream body.
+    /// The queued bytes of one stream; also the cap on the non-stream upstream read of
+    /// `/v1/responses`, with tool interception on or off (SMA-759).
     pub max_held_bytes: usize,
 }
 
@@ -110,7 +116,8 @@ pub struct MessagesSettings {
     pub max_request_bytes: usize,
     /// One SSE record larger than this is a failure.
     pub max_record_bytes: usize,
-    /// The queued bytes of one stream; also the cap on one non-stream body.
+    /// The queued bytes of one stream; also the cap on the non-stream upstream read of
+    /// `/v1/messages`, `count_tokens` and `models`, with tool interception on or off (SMA-759).
     pub max_held_bytes: usize,
     /// The longest time that one tool call is held.
     pub max_hold: Duration,
@@ -383,6 +390,7 @@ mod tests {
             iam,
             openai: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,
+            max_response_bytes: 33_554_432,
             capabilities: crate::service_info::Capabilities { chat_stream: true },
             limits: None,
             dpop_enabled: false,
