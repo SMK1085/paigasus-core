@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01FJqcoMbDdARfkR618dVmBL",
+  "agent_id": "a488eaaf01c45826b",
+  "task_description": "Trial jest-dom 8 upgrade",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 81298,
+    "cache_read_tokens": 614189,
+    "output_tokens": 2999,
+    "api_call_count": 9
+  },
+  "started_at": "2026-11-29T14:35:44.536886+01:00",
+  "completed_at": "2026-11-29T21:20:28.080647+01:00"
+}

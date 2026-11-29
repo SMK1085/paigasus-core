@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_0185mFsbjv9FqScXBF8Gp58T",
+  "agent_id": "a77c291396d423d56",
+  "subagent_type": "Explore",
+  "task_description": "Check PSR allows gitlab 9",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 45402,
+    "cache_read_tokens": 114346,
+    "output_tokens": 2352,
+    "api_call_count": 4
+  },
+  "started_at": "2026-11-29T14:35:40.095876+01:00",
+  "completed_at": "2026-11-29T14:37:11.033284+01:00"
+}

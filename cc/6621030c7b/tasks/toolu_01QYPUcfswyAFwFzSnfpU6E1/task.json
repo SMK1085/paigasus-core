@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01QYPUcfswyAFwFzSnfpU6E1",
+  "agent_id": "a3d0faca01d24306a",
+  "subagent_type": "general-purpose",
+  "task_description": "Investigate generic-array downgrade",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 62592,
+    "cache_read_tokens": 559099,
+    "output_tokens": 4143,
+    "api_call_count": 8
+  },
+  "started_at": "2026-11-29T09:57:52.618209+01:00",
+  "completed_at": "2026-11-29T09:59:00.936746+01:00"
+}

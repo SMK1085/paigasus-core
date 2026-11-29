@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01TV4oQaVC6zUbicrwWJkBXV",
+  "agent_id": "a083b6740e893c600",
+  "task_description": "Trial testcontainers 0.28 upgrade",
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 81107,
+    "cache_read_tokens": 305515,
+    "output_tokens": 3023,
+    "api_call_count": 5
+  },
+  "started_at": "2026-11-29T14:35:44.736699+01:00",
+  "completed_at": "2026-11-29T21:20:28.268376+01:00"
+}

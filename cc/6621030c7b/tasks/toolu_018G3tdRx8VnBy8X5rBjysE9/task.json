@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_018G3tdRx8VnBy8X5rBjysE9",
+  "agent_id": "a7834eaea9345f2a6",
+  "subagent_type": "Explore",
+  "task_description": "Map testcontainers usage in repo",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 92025,
+    "cache_read_tokens": 470289,
+    "output_tokens": 20008,
+    "api_call_count": 8
+  },
+  "started_at": "2026-11-29T17:48:52.207841+01:00",
+  "completed_at": "2026-11-29T17:50:19.044495+01:00"
+}

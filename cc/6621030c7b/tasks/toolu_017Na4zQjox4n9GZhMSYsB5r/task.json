@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_017Na4zQjox4n9GZhMSYsB5r",
+  "agent_id": "a2969dcb08a6a0ceb",
+  "task_description": "Trial cargo-deny 0.22 upgrade",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 80123,
+    "cache_read_tokens": 377452,
+    "output_tokens": 2459,
+    "api_call_count": 6
+  },
+  "started_at": "2026-11-29T14:35:44.488999+01:00",
+  "completed_at": "2026-11-29T21:20:27.991091+01:00"
+}

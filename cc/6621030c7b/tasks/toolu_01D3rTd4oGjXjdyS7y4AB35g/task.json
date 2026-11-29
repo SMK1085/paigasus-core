@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01D3rTd4oGjXjdyS7y4AB35g",
+  "agent_id": "ac454ebe41ae82c43",
+  "task_description": "Trial TypeScript 7 upgrade",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 85153,
+    "cache_read_tokens": 553214,
+    "output_tokens": 3810,
+    "api_call_count": 8
+  },
+  "started_at": "2026-11-29T14:35:44.689922+01:00",
+  "completed_at": "2026-11-29T21:20:28.175682+01:00"
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_011vh29q4s1nP85uTZYgYsJf",
+  "agent_id": "a88554466e7fb6b14",
+  "subagent_type": "general-purpose",
+  "task_description": "Research testcontainers upstream status",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 91429,
+    "cache_read_tokens": 660656,
+    "output_tokens": 6681,
+    "api_call_count": 9
+  },
+  "started_at": "2026-11-29T17:48:52.178484+01:00",
+  "completed_at": "2026-11-29T17:50:04.728734+01:00"
+}
