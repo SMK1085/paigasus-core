@@ -257,11 +257,13 @@
 # id                    = "0190a100-0000-7000-8000-0000000000a1"
 # mode                  = "enforce"
 # on_policy_unavailable = "open"     # optional override of the global value
+# judge                 = false            # SMA-857: true opts this org in to the judge (file source only)
 
 # [tool_policy.detectors]            # SMA-855: the tool-call detectors; the table is optional
 # enabled        = true              # false builds no pipeline and runs no screen. A policy that reads
 #                                    # detector output then never fires on it: that is fail open
-# timeout_ms     = 500               # at least 1; an upper bound for the webhook and judge stages of one run.
+# timeout_ms     = 500               # at least 1; an upper bound for the built-in and webhook stages of one run.
+#                                    # The judge has its own judge.timeout_ms (SMA-857 D6).
 #                                    # With tool_policy.enabled: timeout_ms + 250 <= tool_interception.decide_timeout_secs * 1000
 # max_scan_bytes = 16777216          # at least 65536, no upper bound; the text that one run scans.
 #                                    # The default is responses.max_request_bytes, the largest request cap
@@ -281,6 +283,32 @@
 # max_in_flight        = 64                                           # 1 to 1024
 # retired              = false
 # # extra_ca_bundle_path = "/etc/paigasus/acme-ca.pem"                # ADDS to the trust store; roots only
+
+# SMA-857: the judge model. One judge per gateway. No table means no judge. With detectors.enabled = false no judge runs.
+# The table is checked even when the detectors are off. An unset or empty api_key_env variable is a boot failure.
+# With tool_policy.enabled: 2 x (detectors.timeout_ms + timeout_ms) + tool_history.deadline (0 without [tool_history]) + 250
+#   must not exceed tool_interception.decide_timeout_secs * 1000. An org opts in with judge = true (file source) or in IAM.
+# [tool_policy.detectors.judge]
+# base_url             = "https://router.huggingface.co/v1"           # OpenAI-compatible; https, or http for a loopback host
+# model                = "<set by the SMA-857 benchmark>"             # the model id, for example "name:provider"
+# api_key_env          = "JUDGE_API_KEY"                              # the variable that holds the key; not GATEWAY_*
+# timeout_ms           = 1250                                         # the budget of the whole judge stage of one decision
+# failure_severity     = "high"                                       # info | low | medium | high
+# min_severity         = "low"                                        # a call goes to the judge when the built-in severity is in [min, max]
+# max_severity         = "medium"
+# always_tools         = []                                           # exact, case-sensitive tool names, for example ["bash", "shell"]
+# billing              = "tenant"                                     # tenant | operator
+# max_message_bytes    = 16384                                        # 8192 to 1048576; the message text that the judge reads
+# max_output_tokens    = 512
+# temperature          = 0.0                                          # 0 to 2
+# # reasoning_effort   = "low"                                        # sent only when set
+# response_format      = true                                         # false sends no schema, for an endpoint that refuses it
+# max_concurrency      = 4                                            # per batch
+# max_in_flight        = 64                                           # 1 to 1024, per process
+# use_env_proxy        = false
+# cache_entries        = 10000                                        # 0 turns the cache off
+# cache_ttl_secs       = 600                                          # at least 1
+# # extra_ca_bundle_path = "/etc/ssl/judge-ca.pem"                    # ADDS to the trust store; roots only
 
 # --- SMA-755: the tool decision log (§ 5.12) ---
 # Records each tool-policy decision in a Redis stream, and a relay publishes it to NATS.

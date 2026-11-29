@@ -905,6 +905,9 @@ impl GatewayConfig {
         if let Some(tool_history) = &self.tool_history {
             tool_history.validate(&self.tool_interception)?;
         }
+        // SMA-857: the judge table is validated even when the detectors are off.
+        let history_ms = self.tool_history.as_ref().map_or(0, |h| u64::try_from(h.deadline().as_millis()).unwrap_or(u64::MAX));
+        self.tool_policy.detectors.validate_judge(self.tool_policy.enabled, &self.tool_interception, history_ms)?;
         self.decision_log.validate(&self.tool_policy)?;
         // SMA-775: the cross-table rule that `ToolPolicyConfig::validate` cannot see (it has no `iam`).
         // A blank or padded path is refused at all times (as a blank `tool_policy.nats.creds_file` is).
@@ -979,7 +982,8 @@ pub struct DetectorsConfig {
     /// `false` builds no pipeline and runs no screen. That is fail open for a policy that reads
     /// detector output, so it is a switch for an incident.
     pub enabled: bool,
-    /// An upper bound for the webhook and judge stages of one run.
+    /// An upper bound for the built-in and webhook stages of one run. The judge has its own
+    /// `judge.timeout_ms` (SMA-857 D6).
     pub timeout_ms: u64,
     /// The text that one run scans. `None` (the default) uses `GatewayConfig::default_detector_scan_bytes`:
     /// the largest request cap of any route, so a request at the default caps is scanned in full
@@ -988,6 +992,9 @@ pub struct DetectorsConfig {
     /// SMA-856: the webhook providers, one `[[tool_policy.detectors.webhook]]` table each.
     #[serde(default)]
     pub webhook: Vec<WebhookConfig>,
+    /// SMA-857: the judge model. `None` (no table) means no judge.
+    #[serde(default)]
+    pub judge: Option<JudgeConfig>,
 }
 
 impl Default for DetectorsConfig {
@@ -997,6 +1004,7 @@ impl Default for DetectorsConfig {
             timeout_ms: 500,
             max_scan_bytes: None,
             webhook: Vec::new(),
+            judge: None,
         }
     }
 }
@@ -1010,8 +1018,8 @@ pub enum WebhookOrgs {
     List(Vec<String>),
 }
 
-/// The severity of the finding that a failed provider gives (D16).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// The severity of the finding that a failed provider gives (D16). The variants are in rising order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureSeverityConfig {
     Info,
@@ -1153,6 +1161,260 @@ impl Serialize for WebhookConfig {
         st.serialize_field("retired", &self.retired)?;
         st.end()
     }
+}
+
+/// Who pays for the judge tokens (SMA-857 D10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeBilling {
+    Tenant,
+    Operator,
+}
+
+fn default_judge_timeout_ms() -> u64 {
+    1250
+}
+fn default_judge_min_severity() -> FailureSeverityConfig {
+    FailureSeverityConfig::Low
+}
+fn default_judge_max_severity() -> FailureSeverityConfig {
+    FailureSeverityConfig::Medium
+}
+fn default_judge_billing() -> JudgeBilling {
+    JudgeBilling::Tenant
+}
+fn default_judge_max_message_bytes() -> usize {
+    16_384
+}
+fn default_judge_max_output_tokens() -> u32 {
+    512
+}
+fn default_judge_max_concurrency() -> usize {
+    4
+}
+fn default_judge_max_in_flight() -> usize {
+    64
+}
+fn default_judge_response_format() -> bool {
+    true
+}
+fn default_judge_cache_entries() -> usize {
+    10_000
+}
+fn default_judge_cache_ttl_secs() -> u64 {
+    600
+}
+
+/// The smallest and the largest `judge.max_message_bytes`.
+const MIN_JUDGE_MESSAGE_BYTES: usize = 8192;
+const MAX_JUDGE_MESSAGE_BYTES: usize = 1_048_576;
+
+/// `[tool_policy.detectors.judge]` (SMA-857 § 6.1). `Serialize` and `Debug` are written by hand:
+/// they print the URL host, the model, the key env name, the limits and the count of always tools.
+/// They never print a key, the URL path or the CA path (A4). The key itself is not in this
+/// struct: `load_judge_key` reads it from the env var that `api_key_env` names.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JudgeConfig {
+    /// An OpenAI-compatible base URL. `https`, or `http` for a loopback host.
+    pub base_url: String,
+    pub model: String,
+    /// The env var that holds the API key. Not `GATEWAY_*`.
+    pub api_key_env: String,
+    #[serde(default = "default_judge_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_failure_severity")]
+    pub failure_severity: FailureSeverityConfig,
+    #[serde(default = "default_judge_min_severity")]
+    pub min_severity: FailureSeverityConfig,
+    #[serde(default = "default_judge_max_severity")]
+    pub max_severity: FailureSeverityConfig,
+    /// Exact, case-sensitive tool names that always go to the judge.
+    #[serde(default)]
+    pub always_tools: Vec<String>,
+    #[serde(default = "default_judge_billing")]
+    pub billing: JudgeBilling,
+    #[serde(default = "default_judge_max_message_bytes")]
+    pub max_message_bytes: usize,
+    #[serde(default = "default_judge_max_output_tokens")]
+    pub max_output_tokens: u32,
+    #[serde(default)]
+    pub temperature: f64,
+    /// Sent only when set.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// `false` sends no schema, for an endpoint that refuses it.
+    #[serde(default = "default_judge_response_format")]
+    pub response_format: bool,
+    #[serde(default = "default_judge_max_concurrency")]
+    pub max_concurrency: usize,
+    #[serde(default = "default_judge_max_in_flight")]
+    pub max_in_flight: usize,
+    #[serde(default)]
+    pub use_env_proxy: bool,
+    /// `0` turns the cache off.
+    #[serde(default = "default_judge_cache_entries")]
+    pub cache_entries: usize,
+    #[serde(default = "default_judge_cache_ttl_secs")]
+    pub cache_ttl_secs: u64,
+    /// This ADDS to the trust store, it does not replace it. Roots only. Read once at boot.
+    #[serde(default)]
+    pub extra_ca_bundle_path: Option<String>,
+}
+
+impl JudgeConfig {
+    fn host(&self) -> String {
+        reqwest::Url::parse(&self.base_url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// The parsed base URL.
+    ///
+    /// # Panics
+    /// Panics when the URL does not parse, which `validate` refuses.
+    #[must_use]
+    pub fn parsed_url(&self) -> reqwest::Url {
+        reqwest::Url::parse(&self.base_url).expect("validate accepted the URL")
+    }
+
+    /// The always tools as a set.
+    #[must_use]
+    pub fn always_tool_set(&self) -> BTreeSet<String> {
+        self.always_tools.iter().cloned().collect()
+    }
+
+    /// Every rule of the judge table except the time budget (that rule needs the other tables).
+    fn validate(&self) -> Result<(), String> {
+        const J: &str = "tool_policy.detectors.judge";
+        match reqwest::Url::parse(&self.base_url) {
+            Err(_) => return Err(format!("{J}.base_url must be an absolute URL")),
+            Ok(u) => {
+                let scheme_ok = u.scheme() == "https" || (u.scheme() == "http" && is_loopback_host(u.as_str()));
+                if !scheme_ok || u.host_str().is_none() {
+                    return Err(format!("{J}.base_url must use https (http is accepted only for a loopback host)"));
+                }
+                if !u.username().is_empty() || u.password().is_some() {
+                    return Err(format!("{J}.base_url must not hold user information"));
+                }
+                if u.query().is_some() || u.fragment().is_some() {
+                    return Err(format!("{J}.base_url must not hold a query or a fragment"));
+                }
+            }
+        }
+        if self.model.trim().is_empty() || self.model != self.model.trim() {
+            return Err(format!("{J}.model must not be empty and must have no leading or trailing whitespace"));
+        }
+        if !is_secret_env_name(&self.api_key_env) {
+            return Err(format!("{J}.api_key_env must match [A-Z][A-Z0-9_]{{0,127}} and must not start with GATEWAY_"));
+        }
+        if self.timeout_ms == 0 {
+            return Err(format!("{J}.timeout_ms must be at least 1"));
+        }
+        if self.min_severity > self.max_severity {
+            return Err(format!("{J}.min_severity must not be higher than {J}.max_severity"));
+        }
+        let mut seen = HashSet::new();
+        for t in &self.always_tools {
+            if !is_judge_tool_name(t) {
+                return Err(format!("{J}.always_tools holds {t:?}, which does not match [A-Za-z0-9_.-]{{1,128}}"));
+            }
+            if !seen.insert(t.as_str()) {
+                return Err(format!("{J}.always_tools holds {t:?} more than once"));
+            }
+        }
+        if !(MIN_JUDGE_MESSAGE_BYTES..=MAX_JUDGE_MESSAGE_BYTES).contains(&self.max_message_bytes) {
+            return Err(format!(
+                "{J}.max_message_bytes must be from {MIN_JUDGE_MESSAGE_BYTES} to {MAX_JUDGE_MESSAGE_BYTES}; got {}",
+                self.max_message_bytes
+            ));
+        }
+        if self.max_output_tokens == 0 {
+            return Err(format!("{J}.max_output_tokens must be at least 1"));
+        }
+        if !self.temperature.is_finite() || !(0.0..=2.0).contains(&self.temperature) {
+            return Err(format!("{J}.temperature must be from 0 to 2; got {}", self.temperature));
+        }
+        if self.reasoning_effort.as_deref().is_some_and(|r| r.trim().is_empty() || r != r.trim()) {
+            return Err(format!(
+                "{J}.reasoning_effort must not be empty and must have no leading or trailing whitespace (omit the key to send none)"
+            ));
+        }
+        if self.max_concurrency == 0 {
+            return Err(format!("{J}.max_concurrency must be at least 1"));
+        }
+        if self.max_in_flight == 0 || self.max_in_flight > 1024 {
+            return Err(format!("{J}.max_in_flight must be from 1 to 1024; got {}", self.max_in_flight));
+        }
+        if self.cache_ttl_secs == 0 {
+            return Err(format!("{J}.cache_ttl_secs must be at least 1"));
+        }
+        if let Some(path) = self.extra_ca_bundle_path.as_deref() {
+            if path.trim().is_empty() {
+                return Err(format!("{J}.extra_ca_bundle_path must not be empty (omit the key to use the default trust store)"));
+            }
+            if path != path.trim() {
+                return Err(format!("{J}.extra_ca_bundle_path has leading or trailing whitespace, which is never valid config"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `[A-Za-z0-9_.-]{1,128}`: the tool-name rule of the tool catalog.
+fn is_judge_tool_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+impl fmt::Debug for JudgeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JudgeConfig")
+            .field("host", &self.host())
+            .field("model", &self.model)
+            .field("api_key_env", &self.api_key_env)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("billing", &self.billing)
+            .field("always_tools", &self.always_tools.len())
+            .field("max_in_flight", &self.max_in_flight)
+            .field("cache_entries", &self.cache_entries)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Serialize for JudgeConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = serializer.serialize_struct("JudgeConfig", 8)?;
+        st.serialize_field("host", &self.host())?;
+        st.serialize_field("model", &self.model)?;
+        st.serialize_field("api_key_env", &self.api_key_env)?;
+        st.serialize_field("timeout_ms", &self.timeout_ms)?;
+        st.serialize_field("billing", &self.billing)?;
+        st.serialize_field("always_tools", &self.always_tools.len())?;
+        st.serialize_field("max_in_flight", &self.max_in_flight)?;
+        st.serialize_field("cache_entries", &self.cache_entries)?;
+        st.end()
+    }
+}
+
+/// SMA-857: reads the judge key from the env var that `judge.api_key_env` names. `None` with no
+/// judge table or with the detectors off (no read). An error names the key and the env var, and
+/// never holds the value.
+pub fn load_judge_key(config: &GatewayConfig, env: &dyn EnvReader) -> Result<Option<SecretString>, String> {
+    let d = &config.tool_policy.detectors;
+    let Some(judge) = d.judge.as_ref().filter(|_| d.enabled) else {
+        return Ok(None);
+    };
+    let at = "tool_policy.detectors.judge.api_key_env";
+    let var = judge.api_key_env.as_str();
+    let Some(value) = env.var(var) else {
+        return Err(format!("{at}: the environment variable {var} is not set (or is not valid UTF-8)"));
+    };
+    if value.trim().is_empty() {
+        return Err(format!("{at}: the environment variable {var} is empty"));
+    }
+    if value != value.trim() {
+        return Err(format!("{at}: the environment variable {var} has leading or trailing whitespace"));
+    }
+    Ok(Some(SecretString::from(value)))
 }
 
 /// The most providers (D18).
@@ -1497,6 +1759,10 @@ pub struct OrgToolPolicyConfig {
     /// is not IAM (with IAM, the org settings in IAM hold the opt-in list).
     #[serde(default)]
     pub webhooks: Vec<String>,
+    /// SMA-857 D5: `true` opts this org in to the judge. Used only when the policy source is not
+    /// IAM (with IAM, the org settings in IAM hold the opt-in).
+    #[serde(default)]
+    pub judge: bool,
 }
 
 impl From<TenantModeConfig> for TenantMode {
@@ -1571,6 +1837,9 @@ impl ToolPolicyConfig {
             if !seen.insert(id) {
                 return Err(format!("tool_policy.org[{i}].id {:?} names an org that an earlier [[tool_policy.org]] entry already lists", entry.id));
             }
+            if entry.judge && self.detectors.judge.is_none() {
+                return Err(format!("tool_policy.org[{i}].judge = true needs a [tool_policy.detectors.judge] table"));
+            }
             for name in &entry.webhooks {
                 let Some(provider) = self.detectors.webhook.iter().find(|w| &w.name == name) else {
                     return Err(format!(
@@ -1637,6 +1906,12 @@ impl ToolPolicyConfig {
         out
     }
 
+    /// SMA-857 D5: the orgs of the TOML that opted in to the judge. Meaningful only after `validate`.
+    #[must_use]
+    pub fn org_judge(&self) -> HashSet<Uuid> {
+        self.org.iter().filter(|e| e.judge).filter_map(|e| parse_org_uuid(&e.id)).collect()
+    }
+
     /// The runtime view of `[tool_policy.detectors]`. Meaningful only after `validate` returned `Ok`.
     #[must_use]
     pub fn detector_settings(&self, default_scan_bytes: usize) -> DetectorSettings {
@@ -1680,6 +1955,26 @@ impl ToolPolicyConfig {
 }
 
 impl DetectorsConfig {
+    /// SMA-857: the judge table rules, and the D6 time budget. `history_ms` is
+    /// `tool_history.deadline` in ms, or 0 without `[tool_history]`. The budget holds only when
+    /// `[tool_policy]` is enabled, as the D35 margin rule does.
+    pub fn validate_judge(&self, tool_policy_enabled: bool, ti: &ToolInterceptionConfig, history_ms: u64) -> Result<(), String> {
+        let Some(judge) = &self.judge else { return Ok(()) };
+        judge.validate()?;
+        let decide_ms = ti.decide_timeout_secs.saturating_mul(1000);
+        let need = 2u64
+            .saturating_mul(self.timeout_ms.saturating_add(judge.timeout_ms))
+            .saturating_add(history_ms)
+            .saturating_add(DETECTOR_MARGIN_MS);
+        if tool_policy_enabled && need > decide_ms {
+            return Err(format!(
+                "2 x (tool_policy.detectors.timeout_ms ({}) + tool_policy.detectors.judge.timeout_ms ({})) + tool_history.deadline ({history_ms} ms, 0 without [tool_history]) + {DETECTOR_MARGIN_MS} ms margin = {need} ms must not exceed tool_interception.decide_timeout_secs ({}) in milliseconds",
+                self.timeout_ms, judge.timeout_ms, ti.decide_timeout_secs
+            ));
+        }
+        Ok(())
+    }
+
     /// The rules of spec § 6.10. Each message names the key. The D35 margin rule holds only when
     /// `[tool_policy]` is enabled, so a disabled table never refuses a valid `[tool_interception]`.
     fn validate(&self, tool_policy_enabled: bool, ti: &ToolInterceptionConfig) -> Result<(), String> {
@@ -3206,6 +3501,208 @@ mod tests {
         let w = &list[0];
         assert_eq!((w.name.as_str(), w.timeout_ms, w.max_in_flight, w.retired), ("acme_dlp", 300, 64, false));
         assert_eq!(Severity::from(w.failure_severity), Severity::High);
+    }
+
+    // --- SMA-857 `[tool_policy.detectors.judge]` --------------------------------------------------
+
+    /// A valid enabled config with a judge table. `fields` replaces a key of the table or adds one.
+    /// `tail` is appended after the table (more tables).
+    fn judge_toml_with(fields: &str, tail: &str) -> String {
+        let mut keys = String::new();
+        for (k, v) in [("base_url", "\"https://router.huggingface.co/v1\""), ("model", "\"m:p\""), ("api_key_env", "\"JUDGE_API_KEY\"")] {
+            if !fields.lines().any(|l| l.trim_start().starts_with(&format!("{k} "))) {
+                keys.push_str(&format!("{k} = {v}\n"));
+            }
+        }
+        format!(
+            "{}\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"file\", dir = \"/etc/policies\" }}\n\n[tool_policy.detectors]\ntimeout_ms = 500\n\n[tool_policy.detectors.judge]\n{keys}{fields}\n\n{tail}\n",
+            valid_toml()
+        )
+    }
+
+    fn judge_toml(fields: &str) -> String {
+        judge_toml_with(fields, "")
+    }
+
+    const JUDGE_ORG_A: &str = "0190a100-0000-7000-8000-0000000000a1";
+
+    #[test]
+    fn each_judge_rule_fails_and_names_the_key() {
+        let cases: &[(&str, &str)] = &[
+            ("base_url = \"http://judge.example/v1\"", "judge.base_url"),
+            ("base_url = \"not a url\"", "judge.base_url"),
+            ("base_url = \"https://u:p@judge.example/v1\"", "judge.base_url"),
+            ("api_key_env = \"GATEWAY_JUDGE_KEY\"", "judge.api_key_env"),
+            ("api_key_env = \"lower\"", "judge.api_key_env"),
+            ("model = \"\"", "judge.model"),
+            ("timeout_ms = 0", "judge.timeout_ms"),
+            ("timeout_ms = 1876", "judge.timeout_ms"),
+            ("min_severity = \"high\"", "judge.min_severity"),
+            ("always_tools = [\"\"]", "judge.always_tools"),
+            ("always_tools = [\"bash\", \"bash\"]", "judge.always_tools"),
+            ("max_message_bytes = 8191", "judge.max_message_bytes"),
+            ("max_message_bytes = 1048577", "judge.max_message_bytes"),
+            ("max_output_tokens = 0", "judge.max_output_tokens"),
+            ("temperature = -0.1", "judge.temperature"),
+            ("temperature = 2.1", "judge.temperature"),
+            ("max_concurrency = 0", "judge.max_concurrency"),
+            ("max_in_flight = 0", "judge.max_in_flight"),
+            ("max_in_flight = 1025", "judge.max_in_flight"),
+            ("cache_ttl_secs = 0", "judge.cache_ttl_secs"),
+            ("extra_ca_bundle_path = \"\"", "judge.extra_ca_bundle_path"),
+            ("reasoning_effort = \"\"", "judge.reasoning_effort"),
+        ];
+        for (field, want) in cases {
+            let err = tp_load(&judge_toml(field)).and_then(|c| c.validate()).expect_err(field);
+            assert!(err.contains(want), "{field}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_budget_rule_counts_both_stages_twice_and_the_history() {
+        // No [tool_history]: 2 x (500 + J) + 250 <= 5000, so J = 1875 passes and J = 1876 fails.
+        for (j, ok) in [(1875, true), (1876, false)] {
+            let r = tp_load(&judge_toml(&format!("timeout_ms = {j}"))).and_then(|c| c.validate());
+            assert_eq!(r.is_ok(), ok, "J = {j}: {r:?}");
+        }
+        // [tool_history] deadline = "1s": 2 x (500 + J) + 1000 + 250 <= 5000, so J = 1375 passes and J = 1376 fails.
+        for (j, ok) in [(1375, true), (1376, false)] {
+            let r = tp_load(&judge_toml_with(&format!("timeout_ms = {j}"), "[tool_history]\ndeadline = \"1s\"")).and_then(|c| c.validate());
+            assert_eq!(r.is_ok(), ok, "J = {j} with history: {r:?}");
+            if let Err(e) = r {
+                for key in [
+                    "tool_policy.detectors.timeout_ms",
+                    "tool_policy.detectors.judge.timeout_ms",
+                    "tool_history.deadline",
+                    "tool_interception.decide_timeout_secs",
+                ] {
+                    assert!(e.contains(key), "{key} missing: {e}");
+                }
+            }
+        }
+        // The default timeout passes the rule.
+        assert!(tp_load(&judge_toml("")).and_then(|c| c.validate()).is_ok());
+    }
+
+    #[test]
+    fn the_defaults_are_the_spec_values() {
+        let cfg = tp_load(&judge_toml("")).expect("loads");
+        cfg.validate().expect("valid");
+        let j = cfg.tool_policy.detectors.judge.as_ref().expect("the table");
+        assert_eq!(
+            (j.base_url.as_str(), j.model.as_str(), j.api_key_env.as_str()),
+            ("https://router.huggingface.co/v1", "m:p", "JUDGE_API_KEY")
+        );
+        assert_eq!(j.timeout_ms, 1250);
+        assert_eq!(
+            (j.failure_severity, j.min_severity, j.max_severity),
+            (FailureSeverityConfig::High, FailureSeverityConfig::Low, FailureSeverityConfig::Medium)
+        );
+        assert!(j.always_tools.is_empty());
+        assert_eq!(j.billing, JudgeBilling::Tenant);
+        assert_eq!((j.max_message_bytes, j.max_output_tokens), (16_384, 512));
+        assert!(j.temperature.abs() < f64::EPSILON);
+        assert!(j.reasoning_effort.is_none());
+        assert!(j.response_format && !j.use_env_proxy);
+        assert_eq!((j.max_concurrency, j.max_in_flight, j.cache_entries, j.cache_ttl_secs), (4, 64, 10_000, 600));
+        assert!(j.extra_ca_bundle_path.is_none());
+        let none = tp_load(valid_toml()).expect("loads");
+        assert!(none.tool_policy.detectors.judge.is_none());
+    }
+
+    #[test]
+    fn http_is_accepted_only_for_a_loopback_judge() {
+        for url in ["http://127.0.0.1:9/v1", "http://localhost:9/v1", "http://[::1]:9/v1"] {
+            let r = tp_load(&judge_toml(&format!("base_url = \"{url}\""))).and_then(|c| c.validate());
+            assert!(r.is_ok(), "{url}: {r:?}");
+        }
+        let r = tp_load(&judge_toml("base_url = \"http://10.0.0.1/v1\"")).and_then(|c| c.validate());
+        assert!(r.expect_err("not loopback").contains("judge.base_url"));
+    }
+
+    #[test]
+    fn an_unknown_judge_key_fails() {
+        let err = tp_load(&judge_toml("typo = 1")).expect_err("deny_unknown_fields");
+        assert!(err.contains("typo"), "{err}");
+    }
+
+    #[test]
+    fn a_file_source_opt_in_needs_a_judge_table() {
+        let org = |judge: &str| format!("[[tool_policy.org]]\nid = \"{JUDGE_ORG_A}\"\nmode = \"enforce\"\n{judge}\n");
+        // No judge table: judge = true is an error that names the key.
+        let no_table = tp_load(&format!(
+            "{}\n[tool_interception]\nenabled = true\n\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"file\", dir = \"/etc/policies\" }}\n\n{}",
+            valid_toml(),
+            org("judge = true")
+        ))
+        .and_then(|c| c.validate());
+        assert!(no_table.expect_err("needs the table").contains("tool_policy.org[0].judge"));
+        // With the table.
+        let cfg = tp_load(&judge_toml_with("", &org("judge = true"))).expect("loads");
+        cfg.validate().expect("valid");
+        let want: HashSet<Uuid> = [parse_org_uuid(JUDGE_ORG_A).unwrap()].into_iter().collect();
+        assert_eq!(cfg.tool_policy.org_judge(), want);
+        // judge = false (and the default) opt out.
+        let off = tp_load(&judge_toml_with("", &org("judge = false"))).expect("loads");
+        off.validate().expect("valid");
+        assert!(off.tool_policy.org_judge().is_empty());
+        let dflt = tp_load(&judge_toml_with("", &org(""))).expect("loads");
+        assert!(dflt.tool_policy.org_judge().is_empty());
+    }
+
+    #[test]
+    fn the_judge_key_loader() {
+        let cfg = tp_load(&judge_toml("")).expect("loads");
+        let env = |v: Option<&str>| -> HashMap<String, String> { v.map(|v| ("JUDGE_API_KEY".to_string(), v.to_string())).into_iter().collect() };
+        let key = load_judge_key(&cfg, &env(Some("k"))).expect("ok").expect("a key");
+        assert_eq!(key.expose_secret(), "k");
+        let unset = load_judge_key(&cfg, &env(None)).expect_err("unset");
+        assert!(unset.contains("judge.api_key_env") && unset.contains("is not set"), "{unset}");
+        let empty = load_judge_key(&cfg, &env(Some(""))).expect_err("empty");
+        assert!(empty.contains("is empty"), "{empty}");
+        let padded = load_judge_key(&cfg, &env(Some(" secret-value-xyz "))).expect_err("padded");
+        assert!(!padded.contains("secret-value-xyz"), "{padded}");
+        // Detectors off: no read, no error, even with the variable unset.
+        let off = tp_load(&judge_toml("").replace("[tool_policy.detectors]\n", "[tool_policy.detectors]\nenabled = false\n")).expect("loads");
+        assert!(load_judge_key(&off, &env(None)).expect("ok").is_none());
+        // No table: None.
+        let none = tp_load(valid_toml()).expect("loads");
+        assert!(load_judge_key(&none, &env(None)).expect("ok").is_none());
+    }
+
+    #[test]
+    fn the_judge_dump_holds_no_key_no_path_and_no_ca_path() {
+        let cfg = tp_load(&judge_toml("base_url = \"https://judge.example/v1/canary-path-88\"\nextra_ca_bundle_path = \"/etc/canary-ca.pem\"")).expect("loads");
+        let json = serde_json::to_string(&cfg).expect("serialises");
+        let dbg = format!("{cfg:?}");
+        for text in [&json, &dbg] {
+            assert!(text.contains("judge.example") && text.contains("JUDGE_API_KEY"), "{text}");
+            assert!(!text.contains("canary-path-88") && !text.contains("canary-ca.pem"), "{text}");
+        }
+    }
+
+    #[test]
+    fn parsed_url_and_always_tool_set_read_the_validated_values() {
+        let cfg = tp_load(&judge_toml("always_tools = [\"shell\", \"bash\"]")).expect("loads");
+        cfg.validate().expect("valid");
+        let j = cfg.tool_policy.detectors.judge.as_ref().unwrap();
+        assert_eq!(j.parsed_url().host_str(), Some("router.huggingface.co"));
+        assert_eq!(j.always_tool_set().into_iter().collect::<Vec<_>>(), vec!["bash".to_string(), "shell".to_string()]);
+    }
+
+    #[test]
+    fn the_example_judge_block_parses() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("# [tool_policy.detectors.judge]").expect("the example holds the judge block");
+        let block: Vec<String> = example[start..]
+            .lines()
+            .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty() || l.trim() == "#")
+            .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+            .collect();
+        let cfg = tp_load(&format!("{}\n[tool_policy.detectors]\ntimeout_ms = 500\n\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let j = cfg.tool_policy.detectors.judge.as_ref().expect("the table");
+        assert_eq!((j.timeout_ms, j.billing), (1250, JudgeBilling::Tenant));
     }
 
     // --- SMA-750 `[upstream.anthropic]` and `[messages]` ----------------------------------------
