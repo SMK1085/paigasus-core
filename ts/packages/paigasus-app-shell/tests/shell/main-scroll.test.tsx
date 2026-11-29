@@ -246,6 +246,17 @@ describe('useMainScroll (SMA-862)', () => {
     expect(main.scrollTop).toBe(300);
   });
 
+  it('a reset with no scroll event replaces an older stored offset', () => {
+    const { main, go } = setup('/a');
+    go('/b');
+    scrollTo(main, 700);
+    go('/a');
+    go('/b'); // main is already at 0, so the reset fires no scroll event.
+    go('/a');
+    go('/b', { traversal: true });
+    expect(main.scrollTop).toBe(0);
+  });
+
   it('restores 0 on a traversal to a query with no stored offset', () => {
     const { main, go } = setup('/a?page=1');
     scrollTo(main, 300);

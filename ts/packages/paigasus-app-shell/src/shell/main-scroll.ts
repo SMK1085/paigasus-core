@@ -87,9 +87,14 @@ export function useMainScroll(main: RefObject<HTMLElement | null>, basePath: str
       const stored = offsets.current.get(pathname + window.location.search);
       element.scrollTop = stored?.top ?? 0;
       element.scrollLeft = stored?.left ?? 0;
-    } else if (hash === '' || !hashNamesElement(hashId(hash))) {
-      element.scrollTop = 0;
-      element.scrollLeft = 0;
+    } else {
+      if (hash === '' || !hashNamesElement(hashId(hash))) {
+        element.scrollTop = 0;
+        element.scrollLeft = 0;
+      }
+      // A reset from 0 to 0 fires no scroll event, so record the shown offset now. Otherwise Back
+      // restores an older offset of this URL instead of the last one the user saw.
+      offsets.current.set(pathname + window.location.search, { top: element.scrollTop, left: element.scrollLeft });
     }
     traversalTo.current = null;
     const active = document.activeElement;

@@ -18,7 +18,7 @@
 - `main` keeps `tabIndex={-1}`. No new tab stop (GATE 1 decision 2).
 - Do not write the literal of `SOURCE_PROBE` anywhere new (see the comment at `app-shell.tsx:17-28`).
 - Conventional commits with scope `ts`, for example `fix(ts): …`. End every commit with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- Commands: put `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"` first. Run from the worktree `ts/` directory.
+- Commands: put `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"` first. Run from the worktree root. The `pnpm -C ts …` commands select `ts/` themselves.
 - Do not install host software. Do not use `--no-verify`.
 
 ## Review Focus
@@ -98,7 +98,7 @@ Behaviour (the spec "The scroll reset" section and GATE 1 decision 1):
 
 **Files:**
 - Create: `ts/packages/paigasus-app-shell/tests/e2e/fixture/postcss.config.mjs` (copy of `ts/apps/iam-console/postcss.config.mjs`)
-- Create: `ts/packages/paigasus-app-shell/tests/e2e/fixture/app/scroll/scroll.css` — `@import 'tailwindcss'`, `@import '@paigasus/ui/styles.css'`, `@source` lines for `../../../../src` (this package) and `../../../../../paigasus-ui/src`. Check both relative paths.
+- Create: `ts/packages/paigasus-app-shell/tests/e2e/fixture/app/scroll/scroll.css` — `@import 'tailwindcss'`, `@import '@paigasus/ui/styles.css'`, `@source` lines for `../../../../../src` (this package) and `../../../../../../paigasus-ui/src`. Check both relative paths.
 - Create: `ts/packages/paigasus-app-shell/tests/e2e/fixture/app/scroll/layout.tsx` — imports `./scroll.css`, renders `AppShell` ONCE around `children`, with a short nav (`/iam/scroll/a`, `/iam/scroll/b`).
 - Create: `…/fixture/app/scroll/a/page.tsx` and `…/scroll/b/page.tsx` — each about 3000 px of content (for example 60 paragraphs) and a link to the other page with `ZoneLink`. Page A also has a link to `/iam/scroll/b#target`, and page B has an element `id="target"` at about 1500 px.
 - Create: `…/fixture/app/scroll-long-nav/layout.tsx` and `…/scroll-long-nav/page.tsx` — the same CSS import, `AppShell` with about 40 nav entries in the `iam` zone.
@@ -127,7 +127,7 @@ The CSS is imported only in the two new layouts, so the existing pages (E1–E6)
   - `S12 (axe)`: run axe on `/iam/scroll/a` with the repo tags (`tests/axe.ts` `TAGS`); no violations. If the package has no browser axe helper, use `@axe-core/playwright` only when it is already a dependency; otherwise inject `axe-core` with `page.addScriptTag({ path: require.resolve('axe-core') })` and call `axe.run` with `runOnly` set to the same tags.
 - [ ] **Step 3: Run the suite.** `moon run paigasus-app-shell-ts:test-e2e` → all rows pass, E1–E6 included.
 - [ ] **Step 4: Prove S7 and S9 bite.** Comment out the reset (step 3 of the effect) in `main-scroll.ts`, run S7 only (`pnpm -C ts/packages/paigasus-app-shell exec playwright test -g S7`) → FAIL. Restore the line. Do the same for the restore (step 1) with S9. Restore the file with an edit, not `git checkout`. Record both results in the commit body.
-- [ ] **Step 5: Check the Tailwind sentinel gate.** `node ci/tailwind-source/run.mjs` from the repo root (read `ci/tailwind-source/README.md` first for its arguments). It must still pass; it reads the iam-console build only.
+- [ ] **Step 5: Check the Tailwind sentinel gate.** `node ci/tailwind-source/run.mjs --app iam-console` from the repo root (a bare run exits 2; see `ci/tailwind-source/README.md`). It must still pass; it reads the iam-console build only.
 - [ ] **Step 6: Commit** `test(ts): prove the app shell scroll layout in a browser (SMA-862)`.
 
 ### Task 4: Full verification
