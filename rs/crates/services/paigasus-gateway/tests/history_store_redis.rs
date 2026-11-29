@@ -8,16 +8,19 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway::adapters::history::redis::{EvictionCheck, HISTORY_PREFIX, LINK_PREFIX, RedisSessionStore, decode_event, event_key, history_key};
+use paigasus_gateway::adapters::history::redis::{
+    EvictionCheck, HISTORY_PREFIX, LINK_PREFIX, RedisSessionStore, call_link_key, decision_link_key, decode_event, event_key, history_key, mark_key, session_key, tools_key, tools_mark_key,
+};
 use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::{SystemClock, UnavailableKind};
 use paigasus_gateway::domain::tool_history::{
-    AppendCall, AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, Scope, SessionStore, SettleReply,
-    SettleRequest, StoredEvent, WriteRequest,
+    AppendCall, AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, ResultEvent, Scope, SessionStore,
+    SettleItem, SettleReply, SettleRequest, StoredEvent, WriteRequest,
 };
 use paigasus_gateway_core::{Basis, DecidedCall, Decision, DecisionContext, Format, ToolTurn, TurnFacts, parse_body};
 use paigasus_kernel::tool_policy::history::{Fields, SetTool};
@@ -450,12 +453,16 @@ async fn an_append_completes_an_event_that_an_earlier_script_left_without_member
     assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "the event is complete");
 }
 
-/// Fix 1: a real script that stops after the `HSET` of the event and before its `ZADD` (a
-/// WRONGTYPE error on the session set). The retry completes the event, for a reserve and for an
-/// append. This test goes red when `w` is written before the members.
+/// Fix 1, with the key type guard. A WRONGTYPE session set used to stop a real script after the
+/// `HSET` of the event and before its `ZADD`. Now the guard stops the script before its first
+/// write: the reserve and the append fail, and no key changes (no `e:` key, no member, no link,
+/// no session). After the bad key is deleted, a retry writes the full event with `w`, for a reserve
+/// and for an append. The raw `e:` tests above cover the completion logic only. They do not cover the write order of
+/// the script. The unit test `the_completion_field_is_written_after_every_other_event_write` in
+/// `redis.rs` covers that order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_retry_after_a_script_that_stopped_before_the_members_completes_the_event() {
-    let Some(h) = harness("7.4-alpine", "history_store_redis a retry completes a stopped script").await else {
+async fn a_wrong_type_set_stops_the_script_with_no_write_and_a_retry_writes_the_event() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a wrong-type set writes nothing").await else {
         return;
     };
     const NOW: u64 = 1_700_000_000_000;
@@ -464,23 +471,24 @@ async fn a_retry_after_a_script_that_stopped_before_the_members_completes_the_ev
     let sets = completion_sets(&hs);
     let (rid, aid) = (Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2003), Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2004));
     assert_eq!(redis_cli(&h.node, &["SET", &sets[0], "not a sorted set"]).await, "OK");
-    assert!(store.reserve(&send_reserve(&hs, rid, NOW - 10)).await.is_err(), "the reserve script stops at the ZADD");
-    assert!(store.append(&send_append(&hs, aid, EventVerdict::Allow, NOW - 5)).await.is_err(), "the append script stops at the ZADD");
+    let before = snapshot(&h.node, hs.org).await;
+    assert_eq!(before.len(), 1, "only the bad key exists: {before:?}");
+    assert_type_error("the reserve", store.reserve(&send_reserve(&hs, rid, NOW - 20)).await, &sets[0], "string", "zset");
+    assert_type_error("the append", store.append(&send_append(&hs, aid, EventVerdict::Allow, NOW - 5)).await, &sets[0], "string", "zset");
+    assert_unchanged("the stopped scripts", &before, &snapshot(&h.node, hs.org).await);
     for id in [rid, aid] {
-        let ekey = event_key(hs.org, id);
-        assert_eq!(redis_cli(&h.node, &["EXISTS", &ekey]).await, "1", "the HSET ran before the error");
-        assert_eq!(redis_cli(&h.node, &["HEXISTS", &ekey, "w"]).await, "0", "no w before the members");
+        assert_eq!(redis_cli(&h.node, &["EXISTS", &event_key(hs.org, id)]).await, "0", "the guard ran before the HSET");
     }
     assert_eq!(redis_cli(&h.node, &["DEL", &sets[0]]).await, "1");
 
-    assert_eq!(store.reserve(&send_reserve(&hs, rid, NOW)).await.expect("the retry reserve").missing_bodies, 0);
+    assert_eq!(store.reserve(&send_reserve(&hs, rid, NOW - 10)).await.expect("the retry reserve").missing_bodies, 0);
     assert_eq!(store.append(&send_append(&hs, aid, EventVerdict::Allow, NOW)).await.expect("the retry append").missing_bodies, 0);
     let abody = redis_cli(&h.node, &["HGET", &event_key(hs.org, aid), "b"]).await;
     for key in &sets {
         let got = members_of(&h.node, key).await;
         let ids: Vec<Uuid> = got.iter().map(|(m, _)| member_id(m)).collect();
         assert_eq!(ids, vec![rid, aid], "{key}: one member per event");
-        assert_eq!(got[0], (send_body(rid, NOW - 10), (NOW - 10).to_string()), "{key}: the stored reserve body");
+        assert_eq!(got[0], (send_body(rid, NOW - 10), (NOW - 10).to_string()), "{key}: the reserve body of the retry");
         assert_eq!(got[1], (abody.clone(), NOW.to_string()), "{key}: the new append body");
     }
     for id in [rid, aid] {
@@ -513,6 +521,389 @@ async fn a_complete_event_keeps_the_a2_rule_after_a_trim() {
         assert_eq!(got.len(), 1, "{key}");
         assert_eq!((member_id(&got[0].0), got[0].1.clone()), (id, NOW.to_string()), "{key}");
     }
+}
+
+/// Every key of one org: its type, its content and its PTTL, as one JSON object. A hash and a set
+/// are sorted, so two snapshots of the same state are equal. ARGV[1] is the `SCAN` pattern.
+const SNAPSHOT_LUA: &str = "local out, cursor = {}, '0' repeat local r = redis.call('SCAN', cursor, 'MATCH', ARGV[1], 'COUNT', 1000) cursor = r[1] \
+for _, key in ipairs(r[2]) do local t = redis.call('TYPE', key)['ok'] local c = {} \
+if t == 'string' then c = {redis.call('GET', key)} \
+elseif t == 'hash' then local f = redis.call('HGETALL', key) for i = 1, #f, 2 do c[#c + 1] = f[i] .. '=' .. f[i + 1] end table.sort(c) \
+elseif t == 'set' then c = redis.call('SMEMBERS', key) table.sort(c) \
+elseif t == 'zset' then c = redis.call('ZRANGE', key, 0, -1, 'WITHSCORES') \
+else c = {'unknown type'} end \
+out[key] = {t, c, redis.call('PTTL', key)} end until cursor == '0' return cjson.encode(out)";
+
+/// Per key: (type, content, PTTL).
+type Snapshot = BTreeMap<String, (String, serde_json::Value, i64)>;
+
+async fn snapshot(node: &ContainerAsync<Redis>, org: Uuid) -> Snapshot {
+    let out = redis_cli(node, &["EVAL", SNAPSHOT_LUA, "0", &format!("*{org}*")]).await;
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("the snapshot is JSON ({e}): {out}"));
+    // cjson encodes an empty table as `{}`, so an empty snapshot is an object too.
+    let keys = v.as_object().unwrap_or_else(|| panic!("the snapshot is not an object: {out}"));
+    keys.iter()
+        .map(|(k, e)| {
+            let t = e[0].as_str().expect("a type").to_string();
+            (k.clone(), (t, e[1].clone(), e[2].as_i64().expect("an integer PTTL")))
+        })
+        .collect()
+}
+
+/// The type and the content of each key, with no PTTL.
+fn content(s: &Snapshot) -> BTreeMap<String, (String, serde_json::Value)> {
+    s.iter().map(|(k, (t, c, _))| (k.clone(), (t.clone(), c.clone()))).collect()
+}
+
+/// No key is added, removed or changed, and no TTL is set or refreshed (a PTTL only goes down).
+fn assert_unchanged(case: &str, before: &Snapshot, after: &Snapshot) {
+    assert_eq!(content(after), content(before), "{case}: a key changed");
+    for (key, (_, _, ttl)) in after {
+        let old = before[key].2;
+        let same = if old < 0 { *ttl == old } else { (0..=old).contains(ttl) };
+        assert!(same, "{case}: the TTL of {key} changed from {old} to {ttl}");
+    }
+}
+
+/// The call failed with the error of the key type guard. It is a server error, as every other
+/// Redis command error, and its detail names the key and the two types.
+fn assert_type_error<T: std::fmt::Debug>(case: &str, got: Result<T, HistoryStoreError>, key: &str, found: &str, want: &str) {
+    match got {
+        Err(HistoryStoreError::Unavailable {
+            kind: UnavailableKind::Server,
+            detail,
+        }) => {
+            assert!(detail.contains("PGSKEYTYPE"), "{case}: not the guard error: {detail}");
+            assert!(detail.contains(key), "{case}: the detail does not name {key}: {detail}");
+            assert!(detail.contains(&format!("is a {found}, not a {want}")), "{case}: the detail does not name the types: {detail}");
+        }
+        other => panic!("{case}: expected the key type error, got {other:?}"),
+    }
+}
+
+/// Writes `key` with the type `kind`.
+async fn plant(node: &ContainerAsync<Redis>, key: &str, kind: &str) {
+    let args: Vec<&str> = match kind {
+        "string" => vec!["SET", key, "planted"],
+        "hash" => vec!["HSET", key, "planted", "1"],
+        "set" => vec!["SADD", key, "planted"],
+        "zset" => vec!["ZADD", key, "1", "planted"],
+        _ => panic!("no such type {kind}"),
+    };
+    let out = redis_cli(node, &args).await;
+    assert!(out == "OK" || out == "1", "plant {key} as a {kind}: {out}");
+}
+
+/// One script call of a guard case.
+enum GuardOp {
+    Reserve(ReserveRequest),
+    Append(AppendRequest),
+    Write(WriteRequest),
+    Settle(SettleRequest),
+}
+
+async fn run_op(store: &dyn SessionStore, op: &GuardOp) -> Result<(), HistoryStoreError> {
+    match op {
+        GuardOp::Reserve(r) => store.reserve(r).await.map(|_| ()),
+        GuardOp::Append(r) => store.append(r).await.map(|_| ()),
+        GuardOp::Write(r) => store.write(r).await.map(|_| ()),
+        GuardOp::Settle(r) => store.settle(r).await.map(|_| ()),
+    }
+}
+
+/// One guard case: `seed` runs first (it must pass), then `key` gets the type `found`, and `op`
+/// must fail with the guard error and change no key. After the key is deleted, `op` must pass and
+/// write. So the case fails when the guard does not check this key kind.
+struct GuardCase {
+    name: &'static str,
+    org: Uuid,
+    seed: Option<GuardOp>,
+    key: String,
+    found: &'static str,
+    want: &'static str,
+    op: GuardOp,
+}
+
+const GUARD_NOW: u64 = 1_700_000_000_000;
+
+fn guard_histories(n: u128) -> Histories {
+    completion_histories(0x100 + n)
+}
+
+fn guard_id(n: u128, j: u128) -> Uuid {
+    Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0030_0000 + n * 16 + j)
+}
+
+/// A call of the tool `send` with an optional call id.
+fn guard_call(n: u128, j: u128, call_id: Option<&str>) -> CallEvent {
+    CallEvent {
+        call_id: call_id.map(str::to_string),
+        ..send_call(guard_id(n, j))
+    }
+}
+
+fn guard_reserve(n: u128, calls: Vec<CallEvent>) -> GuardOp {
+    GuardOp::Reserve(ReserveRequest {
+        histories: guard_histories(n),
+        turn: 1,
+        calls,
+        now_ms: GUARD_NOW,
+        read: None,
+    })
+}
+
+/// A reserve of two calls with the call ids `c-1` and `c-2`.
+fn guard_reserve_two(n: u128) -> GuardOp {
+    guard_reserve(n, vec![guard_call(n, 1, Some("c-1")), guard_call(n, 2, Some("c-2"))])
+}
+
+fn guard_append(n: u128, calls: &[(u128, EventVerdict, Option<&str>)]) -> GuardOp {
+    GuardOp::Append(AppendRequest {
+        histories: guard_histories(n),
+        turn: 1,
+        calls: calls
+            .iter()
+            .map(|(j, verdict, call_id)| AppendCall {
+                id: guard_id(n, *j),
+                tool: "send".into(),
+                verdict: *verdict,
+                call_id: call_id.map(str::to_string),
+                item_id: None,
+                fields: Fields::Unparsed,
+                key: None,
+            })
+            .collect(),
+        now_ms: GUARD_NOW,
+    })
+}
+
+/// Two results: of the call event 1 (id 3) and of the call event 2 (id 4).
+fn guard_write(n: u128) -> GuardOp {
+    let result = |id: u128, call: u128, call_id: &str| ResultEvent {
+        id: guard_id(n, id),
+        call_id: call_id.into(),
+        tool: "send".into(),
+        event_id: guard_id(n, call),
+    };
+    GuardOp::Write(WriteRequest {
+        histories: guard_histories(n),
+        turn: Some(2),
+        results: vec![result(3, 1, "c-1"), result(4, 2, "c-2")],
+        now_ms: GUARD_NOW + 1,
+    })
+}
+
+/// An allow settle of the events 1 and 2 with the given call ids.
+fn guard_settle(n: u128, call_ids: [Option<&str>; 2]) -> GuardOp {
+    let hs = guard_histories(n);
+    GuardOp::Settle(SettleRequest {
+        org: hs.org,
+        principal: hs.principal.clone(),
+        session: hs.session,
+        items: call_ids
+            .iter()
+            .enumerate()
+            .map(|(j, call_id)| SettleItem {
+                event_id: guard_id(n, j as u128 + 1),
+                verdict: EventVerdict::Allow,
+                tool: "send".into(),
+                call_id: call_id.map(str::to_string),
+                item_id: None,
+            })
+            .collect(),
+        now_ms: GUARD_NOW,
+    })
+}
+
+/// One case per key kind that a script writes. Each case puts the bad key where the script, with
+/// no guard, writes a key before the command that fails on it, or where no command fails at all.
+fn guard_cases() -> Vec<GuardCase> {
+    let case = |n: u128, name: &'static str, seed: Option<GuardOp>, key: &dyn Fn(&Histories) -> String, found: &'static str, want: &'static str, op: GuardOp| {
+        let hs = guard_histories(n);
+        GuardCase {
+            name,
+            org: hs.org,
+            seed,
+            key: key(&hs),
+            found,
+            want,
+            op,
+        }
+    };
+    let session = |hs: &Histories| hs.session.to_string();
+    let api_key = |hs: &Histories| hs.key.clone().expect("a key");
+    vec![
+        case(
+            1,
+            "reserve: the session h: set",
+            None,
+            &|hs| history_key(hs.org, Scope::Session, &session(hs), "send"),
+            "string",
+            "zset",
+            guard_reserve_two(1),
+        ),
+        case(
+            2,
+            "reserve: the session t: index",
+            None,
+            &|hs| tools_key(hs.org, Scope::Session, &session(hs)),
+            "string",
+            "set",
+            guard_reserve_two(2),
+        ),
+        case(
+            3,
+            "reserve: the principal x:t mark",
+            None,
+            &|hs| tools_mark_key(hs.org, Scope::Principal, &hs.principal),
+            "hash",
+            "string",
+            guard_reserve_two(3),
+        ),
+        case(
+            4,
+            "reserve: the key x: mark",
+            None,
+            &|hs| mark_key(hs.org, Scope::Key, &api_key(hs), "send"),
+            "set",
+            "string",
+            guard_reserve_two(4),
+        ),
+        case(
+            5,
+            "reserve: the e: key of the second event",
+            None,
+            &|hs| event_key(hs.org, guard_id(5, 2)),
+            "string",
+            "hash",
+            guard_reserve_two(5),
+        ),
+        case(
+            6,
+            "reserve: the c: link of the second event",
+            None,
+            &|hs| call_link_key(hs.org, &hs.principal, "c-2"),
+            "string",
+            "hash",
+            guard_reserve_two(6),
+        ),
+        case(7, "reserve: the s: session", None, &|hs| session_key(hs.org, hs.session), "zset", "hash", guard_reserve_two(7)),
+        case(
+            8,
+            "append: the principal h: set",
+            None,
+            &|hs| history_key(hs.org, Scope::Principal, &hs.principal, "send"),
+            "set",
+            "zset",
+            guard_append(8, &[(1, EventVerdict::Allow, None)]),
+        ),
+        case(
+            9,
+            "append: the c: link of a denied second call",
+            None,
+            &|hs| call_link_key(hs.org, &hs.principal, "c-2"),
+            "string",
+            "hash",
+            guard_append(9, &[(1, EventVerdict::Allow, Some("c-1")), (2, EventVerdict::Deny, Some("c-2"))]),
+        ),
+        case(
+            10,
+            "append: the e: key of the second call",
+            None,
+            &|hs| event_key(hs.org, guard_id(10, 2)),
+            "zset",
+            "hash",
+            guard_append(10, &[(1, EventVerdict::Allow, None), (2, EventVerdict::Allow, None)]),
+        ),
+        case(
+            11,
+            "write: the guard e: key of the second call",
+            Some(guard_reserve(11, vec![guard_call(11, 1, None)])),
+            &|hs| event_key(hs.org, guard_id(11, 2)),
+            "string",
+            "hash",
+            guard_write(11),
+        ),
+        case(
+            12,
+            "write: the e: key of the second result",
+            Some(guard_reserve(12, vec![guard_call(12, 1, None), guard_call(12, 2, None)])),
+            &|hs| event_key(hs.org, guard_id(12, 4)),
+            "string",
+            "hash",
+            guard_write(12),
+        ),
+        case(
+            13,
+            "settle: the e: key of the second item",
+            Some(guard_reserve(13, vec![guard_call(13, 1, None)])),
+            &|hs| event_key(hs.org, guard_id(13, 2)),
+            "string",
+            "hash",
+            guard_settle(13, [Some("c-1"), None]),
+        ),
+        case(
+            14,
+            "settle: the c: link of the second item",
+            Some(guard_reserve(14, vec![guard_call(14, 1, None), guard_call(14, 2, None)])),
+            &|hs| call_link_key(hs.org, &hs.principal, "c-2"),
+            "string",
+            "hash",
+            guard_settle(14, [Some("c-1"), Some("c-2")]),
+        ),
+    ]
+}
+
+/// The key type guard (SMA-867): before its first write, each script checks the type of every key
+/// that it can write. A key of the wrong type stops the script with an error, and no key changes.
+async fn the_key_type_guard_stops_each_script_before_its_first_write(tag: &str) {
+    let Some(h) = harness(tag, "history_store_redis the key type guard").await else {
+        return;
+    };
+    let store = h.store().await;
+    for case in guard_cases() {
+        let name = format!("{tag}: {}", case.name);
+        if let Some(seed) = &case.seed {
+            run_op(store.as_ref(), seed).await.unwrap_or_else(|e| panic!("{name}: the seed: {e:?}"));
+        }
+        plant(&h.node, &case.key, case.found).await;
+        let before = snapshot(&h.node, case.org).await;
+        assert!(before.contains_key(&case.key), "{name}: the snapshot holds the planted key");
+        assert_type_error(&name, run_op(store.as_ref(), &case.op).await, &case.key, case.found, case.want);
+        assert_unchanged(&name, &before, &snapshot(&h.node, case.org).await);
+        assert_eq!(redis_cli(&h.node, &["DEL", &case.key]).await, "1", "{name}");
+        let mut clean = content(&before);
+        clean.remove(&case.key);
+        run_op(store.as_ref(), &case.op).await.unwrap_or_else(|e| panic!("{name}: the call fails with no bad key: {e:?}"));
+        assert_ne!(content(&snapshot(&h.node, case.org).await), clean, "{name}: the call with no bad key writes");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_key_type_guard_stops_each_script_before_its_first_write_on_redis_6_2() {
+    the_key_type_guard_stops_each_script_before_its_first_write("6.2-alpine").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_key_type_guard_stops_each_script_before_its_first_write_on_redis_7_4() {
+    the_key_type_guard_stops_each_script_before_its_first_write("7.4-alpine").await;
+}
+
+/// A `d:` link is written with `SET ... EX`, which replaces a key of any type. So the guard does
+/// not check it: a reserve replaces a `d:` key of another type with the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reserve_replaces_a_decision_link_of_another_type() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a d: link of another type").await else {
+        return;
+    };
+    let store = h.store().await;
+    let hs = guard_histories(15);
+    let id = guard_id(15, 1);
+    let dkey = decision_link_key(hs.org, &hs.principal, id);
+    plant(&h.node, &dkey, "hash").await;
+    store.reserve(&send_reserve(&hs, id, GUARD_NOW)).await.expect("the reserve");
+    assert_eq!(redis_cli(&h.node, &["TYPE", &dkey]).await, "string");
+    assert_eq!(redis_cli(&h.node, &["GET", &dkey]).await, hs.session.to_string());
 }
 
 /// The `calls=` value of `cmdstat_zrangebyscore` in `INFO commandstats` (0 when absent).

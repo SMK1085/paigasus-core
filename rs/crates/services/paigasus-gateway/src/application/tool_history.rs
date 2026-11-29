@@ -236,6 +236,15 @@ fn count_error(op: &'static str, kind: &'static str) {
     counter!(names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL, "op" => op, "kind" => kind).increment(1);
 }
 
+/// `count_error` for a store error, with its `detail` in the log line. The detail never holds the
+/// store URL. For the key type guard of the Redis store, it names the bad key and its type.
+fn count_store_error(op: &'static str, e: &HistoryStoreError) {
+    let HistoryStoreError::Unavailable { detail, .. } = e;
+    let kind = error_label(e);
+    tracing::warn!(op, kind, detail = %detail, "tool history store call failed");
+    counter!(names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL, "op" => op, "kind" => kind).increment(1);
+}
+
 fn count_trimmed(reply: &AppendReply) {
     if reply.trimmed_retention > 0 {
         counter!(names::GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL, "reason" => "retention").increment(reply.trimmed_retention);
@@ -332,7 +341,7 @@ impl ToolHistory {
         match tokio::time::timeout(self.deadline, call).await {
             Ok(Ok(v)) => Some(v),
             Ok(Err(e)) => {
-                count_error(op, error_label(&e));
+                count_store_error(op, &e);
                 None
             }
             Err(_) => {
@@ -347,7 +356,7 @@ impl ToolHistory {
             Ok(Ok(v)) => Some(v),
             Ok(Err(e)) => {
                 budget.fail();
-                count_error(op, error_label(&e));
+                count_store_error(op, &e);
                 None
             }
             Err(_) => {
@@ -622,6 +631,20 @@ mod tests {
     const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000004";
     const KEY: &str = "key-1";
 
+    /// A store error logs its detail: the key type guard of the Redis store names the bad key there.
+    #[test]
+    fn a_store_error_logs_its_detail() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let text = "PGSKEYTYPE paigasus:gateway:history:v2:e:o:1 is a string, not a hash";
+        let e = HistoryStoreError::Unavailable {
+            kind: UnavailableKind::Server,
+            detail: text.into(),
+        };
+        count_store_error("reserve", &e);
+        let out = logs.text();
+        assert!(out.contains("tool history store call failed") && out.contains(text), "{out}");
+    }
+
     /// Distinct ids from a counter, so two ids minted at the same fixed time differ.
     struct CountingEntropy(AtomicU64);
 
@@ -678,7 +701,7 @@ mod tests {
                 Mode::Pass | Mode::FailSettle | Mode::FailReserve => Ok(()),
                 Mode::Fail => Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
-                    detail: "down".into(),
+                    detail: "store-down-marker".into(),
                 }),
                 Mode::Sleep(d) => {
                     tokio::time::sleep(d).await;
@@ -704,7 +727,7 @@ mod tests {
             if matches!(self.mode, Mode::FailReserve) {
                 return Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
-                    detail: "down".into(),
+                    detail: "store-down-marker".into(),
                 });
             }
             if let Some(r) = self.reserve_reply.lock().unwrap().pop_front() {
@@ -717,7 +740,7 @@ mod tests {
             if matches!(self.mode, Mode::FailSettle) {
                 return Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
-                    detail: "down".into(),
+                    detail: "store-down-marker".into(),
                 });
             }
             self.inner.settle(req).await
@@ -1311,6 +1334,25 @@ mod tests {
         let m = crate::application::tool_policy::testing::Snap::take(&snap);
         let e = |op: &str| m.counter(names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL, &[("op", op), ("kind", "io")]);
         assert_eq!((e("reserve"), e("settle"), e("append")), (1, 0, 1));
+    }
+
+    /// A failing store logs its detail on the latency path (reserve, through `timed`) and off it
+    /// (append, through `off_path`). Both call sites use `count_store_error`.
+    #[tokio::test]
+    async fn a_failing_store_logs_its_detail_on_both_call_paths() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let store = Fake::new(Mode::Fail);
+        let h = history(&store, Duration::from_secs(1));
+        let session = Arc::new(SessionContext::new(ORG_A, u(5), 1, Findings::new(), StoreBudget::new(Duration::from_secs(1))));
+        h.reserve(&ctx(), &session, &calls(&[("c-1", "a")]), &[u(1)], None).await;
+        let out = logs.text();
+        assert_eq!(out.matches("store-down-marker").count(), 1, "the reserve logs its detail: {out}");
+        let reported = reported_of(&[("c-1", "a")], &[(Decision::Allow, None)]);
+        h.settle(&ctx().with_session(session.clone()), &reported);
+        h.tasks().close();
+        h.tasks().wait().await;
+        let out = logs.text();
+        assert_eq!(out.matches("store-down-marker").count(), 2, "the append logs its detail too: {out}");
     }
 
     #[tokio::test]

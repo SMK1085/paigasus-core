@@ -142,6 +142,14 @@ The rest of this spec describes A′ (confirmed by Sven, 2026-11-29).
 - **An `e:` key with no `w` (an earlier script stopped after `e:` and before the members).** A
   reserve or an append completes it: it adds the member to each set of the tool that does not hold
   it, counts no missing copy, and then writes `w` last. An `e:` key with `w` follows the rules above.
+- **The key type guard (added after review).** Before its first write, each write script runs
+  `TYPE` once on each distinct key that it can write. A `d:` link is not checked: `SET ... EX`
+  replaces a key of any type. A key of the wrong type stops the script with
+  a `PGSKEYTYPE` error and no write, so it leaves no partial event. The `w` field stays for the other
+  causes. Examples are an ACL rule that denies a command that the script uses (for example
+  `-zpopmin`), and a denial on a key that the window read builds itself. Redis checks the declared
+  `KEYS` against the ACL key patterns before the script starts. The runbook requires full ACL access
+  to both prefixes and to every command that the scripts use.
 - **The trim, index and TTL step.** A tool counts as touched when any of its events took either path
   above. For each touched tool and history: the `t:` index, the retention trim, the cap trim, the
   marks and the `EXPIRE` of the `h:` and `t:` keys run as today (`redis.rs:255-314`).

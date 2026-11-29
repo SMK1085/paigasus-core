@@ -557,6 +557,47 @@ slot is missing.
 - The history can share the limits Redis of SMA-677. Split them when the hold read time grows
   (see "Sizing").
 - The history must NOT share the IAM Redis.
+- Give the Redis ACL user of the gateway full access to the two history prefixes as a whole:
+  `paigasus:gateway:history:v2:` and `paigasus:gateway:history:v1:`. Use one key pattern for each
+  prefix, for example `~paigasus:gateway:history:v2:* ~paigasus:gateway:history:v1:*`. Allow every
+  command that the history scripts use on these keys. Never write ACL rules for one key, one key
+  kind or one access type inside these prefixes (for example `%R~paigasus:gateway:history:v2:e:*`).
+  A script can get a denial after its first write. Two examples are an ACL rule that denies a
+  command that the script uses (for example `-zpopmin`), and a denial on a key that the window read
+  builds itself. The script then stops there. Redis does not roll back the earlier writes. The script can then leave an `e:` key with no member in its sets. The next write
+  of that event completes it, but until then a history condition does not see the event.
+
+### A history key of the wrong type
+
+Each history script checks the type of each key that it can write. It does this before its first
+write (SMA-867). When a key exists with the wrong type, the script writes nothing and returns an
+error. The error text starts with `PGSKEYTYPE`. It names the key, the type of the key and the
+expected type, for example `PGSKEYTYPE paigasus:gateway:history:v2:h:<org>:s:<digest>:<digest> is a
+string, not a zset`. A `d:` link is not checked, because its write replaces a key of any type.
+
+You see these signs:
+
+- The warning `tool history store call failed`, with `kind=server` and the error text in the field
+  `detail`.
+- An increase of `gateway_tool_history_store_errors_total{kind="server"}`. The label `op` is the
+  call: `reserve`, `write`, `settle` or `append`.
+- For a reserve error, the slots of the hold are missing with the reason `store` (see "Failure
+  rules"). The floor slots fail closed. The tenant `fail_mode` decides for the tenant part.
+- The error comes back on each call that writes the same key, until you remove the key.
+
+Do these steps:
+
+1. Read the key name from the field `detail`.
+2. Make sure that the key starts with `paigasus:gateway:history:v2:` or
+   `paigasus:gateway:history:v1:`. The gateway never writes a key of the wrong type there. Find the
+   other program or person that wrote it, and stop that writer.
+3. Run `TYPE <key>` to confirm the type. Then run `UNLINK <key>`.
+4. The next call writes the key again with the correct type. The bad key held no history data of
+   the gateway, so the removal loses no event.
+
+A `code=WRONGTYPE` error with no key name has another source. It comes from a key that the window
+read only reads: the `h:`, `x:` and `t:` keys of other tools. The check does not cover these keys.
+Run `TYPE` on these history keys and delete the bad one. No partial event results.
 
 ### The memory backend
 
@@ -700,6 +741,9 @@ The change is a cold switch (spec `2026-11-28-sma-867-history-member-body-design
 - The keys `h:`, `t:`, `x:` and `e:` move to the prefix `paigasus:gateway:history:v2:`. The new build
   never reads or writes the `v1:` form of these keys.
 - The keys `l:` and `s:` keep the prefix `paigasus:gateway:history:v1:`. Their format did not change.
+- The scripts check the key types before their first write (see "A history key of the wrong
+  type"). Check the ACL user of the gateway before you deploy: it must have full access to both
+  prefixes, with no rule for one key (see "Redis requirements").
 
 You accept these three costs when you deploy:
 
@@ -842,6 +886,12 @@ These limits apply after PR 2.
   that other session.
 - At shutdown the gateway waits at most 5 seconds for the settle and append tasks. A settle that is
   lost leaves its events `pending`. Pending events still count.
+- A history script can still stop after its first write for a cause that the type check does not
+  prevent. Two examples are an ACL rule that denies a command that the script uses (for example
+  `-zpopmin`), and a denial on a key that the window read builds itself. The script can then leave an `e:` key with no
+  member. The next reserve or append of that event
+  completes it. Until then, a history condition does not see the event. Give the ACL user full
+  access to both prefixes to remove the first cause (see "Redis requirements").
 
 ## 11. Webhook providers (SMA-856)
 

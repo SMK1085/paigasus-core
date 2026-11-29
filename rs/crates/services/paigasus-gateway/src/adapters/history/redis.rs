@@ -85,6 +85,14 @@
 //! a late reserve. An append writes its new body and score, as a rewrite does. An `e:` key with `w`
 //! keeps the rules above. The memory store has no partial write, so it has no such field.
 //!
+//! The key type guard (`key_type_lua`). Before its first write, each write script runs `TYPE` once
+//! on each distinct key that it can write. A key that exists with the wrong type stops the script
+//! with the `KEY_TYPE_ERROR` reply and no write, so a wrong-type key leaves no partial event. The
+//! `w` field stays for the causes that the guard does not prevent. Examples are an ACL rule that
+//! denies a command that the script uses (for example `-zpopmin`), and a denial on a key that the
+//! window read builds itself. Redis checks the declared `KEYS` against the ACL key patterns before
+//! the script starts, so a denial on a declared key stops the script with no write.
+//!
 //! Every key gets `EXPIRE KEY_TTL_SECS` on each write. A trim never deletes an `e:` body: another
 //! history can still hold the event, and the body expires by its TTL.
 //!
@@ -137,9 +145,37 @@ end
     };
 }
 
+/// The error code of the key type guard. The reply is `PGSKEYTYPE <key> is a <type>, not a <type>`.
+pub const KEY_TYPE_ERROR: &str = "PGSKEYTYPE";
+
+/// The key type guard, shared by `APPEND_SCRIPT` and `SETTLE_SCRIPT` (SMA-867). Redis does not roll
+/// back a script after a command error, and a command on a key of the wrong type is such an error.
+/// So each script checks the type of every key that it can write BEFORE its first write, and
+/// returns this error with no write at all. A missing key (`none`) is fine.
+macro_rules! key_type_lua {
+    () => {
+        r#"
+-- The error text when `key` exists with a type that is not `want`, else nil. `seen` holds the keys
+-- that this call already checked: a key goes to TYPE once.
+local function key_type_error(seen, key, want)
+  if seen[key] then
+    return nil
+  end
+  seen[key] = true
+  local got = redis.call('TYPE', key)['ok']
+  if got == 'none' or got == want then
+    return nil
+  end
+  return 'PGSKEYTYPE ' .. key .. ' is a ' .. got .. ', not a ' .. want
+end
+"#
+    };
+}
+
 /// Shared by `write`, `reserve` and `append`. Redis 6.2 commands only.
 const APPEND_SCRIPT: &str = concat!(
     call_link_lua!(),
+    key_type_lua!(),
     r#"
 -- ARGV: now_ms, retention_ms, cap, ttl_secs, window_from ('' = none), turn ('' = no touch),
 --       session, c-link mode ('keep'|'replace'), guard ('0'|'1'), H, T, N,
@@ -217,6 +253,49 @@ local function copy_fields(body, call_body)
     return body
   end
   return string.sub(body, 1, -2) .. string.sub(call_body, at, -2) .. '}'
+end
+
+-- The key type guard runs before the first write. It checks every key that this call can write:
+-- the s: hash (only with a turn), the t: sets, the x:t and x: strings, the h: sorted sets, and per
+-- event the e: hash, the guard e: hash and the c: hashes. A d: link needs no check: `SET ... EX`
+-- replaces a key of any type. The keys of the window read are only read.
+local function first_type_error()
+  local seen = {}
+  local err = nil
+  if turn ~= '' then
+    err = key_type_error(seen, KEYS[1], 'hash')
+  end
+  for i = 1, H do
+    err = err or key_type_error(seen, KEYS[1 + i], 'set') or key_type_error(seen, KEYS[1 + H + i], 'string')
+  end
+  for t = 1, T do
+    for i = 1, H do
+      err = err or key_type_error(seen, hkey(t, i), 'zset') or key_type_error(seen, xkey(t, i), 'string')
+    end
+  end
+  local kk, aa = 1 + 2 * H + 2 * T * H, A0 + 2 * T
+  for _ = 1, N do
+    if err then
+      return err
+    end
+    local nd, nc = tonumber(ARGV[aa + 5]), tonumber(ARGV[aa + 6])
+    aa = aa + 6
+    kk = kk + 1
+    err = key_type_error(seen, KEYS[kk], 'hash')
+    if guard == '1' then
+      kk = kk + 1
+      err = err or key_type_error(seen, KEYS[kk], 'hash')
+    end
+    for l = 1, nc do
+      err = err or key_type_error(seen, KEYS[kk + nd + l], 'hash')
+    end
+    kk = kk + nd + nc
+  end
+  return err
+end
+local type_error = first_type_error()
+if type_error then
+  return redis.error_reply(type_error)
 end
 
 local written, missing = 0, 0
@@ -559,10 +638,19 @@ return {links, refs, sessions}
 
 const SETTLE_SCRIPT: &str = concat!(
     call_link_lua!(),
+    key_type_lua!(),
     r#"
 -- ARGV: ttl_secs, session, N, then per item (4 values): event id, verdict, tool name, link count.
 -- KEYS: per item: e-key, then `link count` c: keys (the call id and the item id, F7).
 local ttl, session, N = tonumber(ARGV[1]), ARGV[2], tonumber(ARGV[3])
+-- The key type guard runs before the first write: every key of a settle is a hash.
+local seen = {}
+for i = 1, #KEYS do
+  local err = key_type_error(seen, KEYS[i], 'hash')
+  if err then
+    return redis.error_reply(err)
+  end
+end
 local k, a, missing = 0, 3, 0
 for j = 1, N do
   local id, verdict, tool, nlinks = ARGV[a + 1], ARGV[a + 2], ARGV[a + 3], tonumber(ARGV[a + 4])
@@ -602,7 +690,7 @@ pub fn history_key(org: Uuid, scope: Scope, scope_id: &str, tool: &str) -> Strin
     format!("{HISTORY_PREFIX}h:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
 }
 
-fn tools_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
+pub fn tools_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
     format!("{HISTORY_PREFIX}t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
 }
 
@@ -612,7 +700,7 @@ pub fn mark_key(org: Uuid, scope: Scope, scope_id: &str, tool: &str) -> String {
 }
 
 /// The every-tool mark of a history.
-fn tools_mark_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
+pub fn tools_mark_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
     format!("{HISTORY_PREFIX}x:t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
 }
 
@@ -690,12 +778,19 @@ fn unavailable_kind(err: &redis::RedisError) -> UnavailableKind {
 }
 
 /// The detail is the error kind and the server error code only. Never `err.to_string()`: that
-/// text can carry the Redis URL, a host or a password.
+/// text can carry the Redis URL, a host or a password. The one exception is the text of the key
+/// type guard (`KEY_TYPE_ERROR`): the scripts write it, and it holds only a key name and two
+/// types. A key name holds digests and ids, never a client string.
 fn unavailable(err: &redis::RedisError) -> HistoryStoreError {
-    let detail = match err.code() {
+    let mut detail = match err.code() {
         Some(code) => format!("redis error kind={:?} code={code}", err.kind()),
         None => format!("redis error kind={:?}", err.kind()),
     };
+    if err.code() == Some(KEY_TYPE_ERROR)
+        && let Some(text) = err.detail()
+    {
+        detail = format!("{detail}: {KEY_TYPE_ERROR} {text}");
+    }
     HistoryStoreError::Unavailable { kind: unavailable_kind(err), detail }
 }
 
@@ -1200,6 +1295,31 @@ mod tests {
         Ok(redis::Value::Map(vec![(bulk("maxmemory-policy"), bulk(policy))]))
     }
 
+    /// The write order of `APPEND_SCRIPT`: the `w` field goes after the last member, link, trim and
+    /// TTL write of the events. A script that stops before it leaves no `w`, and a retry completes
+    /// the event. The test reads the script text. The raw `e:` tests in `history_store_redis.rs`
+    /// cover the completion logic only, not this order.
+    #[test]
+    fn the_completion_field_is_written_after_every_other_event_write() {
+        let w = APPEND_SCRIPT.find("redis.call('HSET', ekey, 'w'").expect("the w write");
+        let guard = APPEND_SCRIPT.find("redis.call('HSET', g[1]").expect("the result guard write");
+        assert!(w < guard, "the result guard is written after w");
+        let head = &APPEND_SCRIPT[..guard];
+        for cmd in [
+            "redis.call('ZADD'",
+            "redis.call('ZREM'",
+            "redis.call('ZPOPMIN'",
+            "redis.call('ZREMRANGEBYSCORE'",
+            "redis.call('SET'",
+            "redis.call('SADD'",
+            "redis.call('EXPIRE'",
+            "redis.call('HSET', ekey, 'b'",
+        ] {
+            let last = head.rfind(cmd).unwrap_or_else(|| panic!("{cmd} is in the script"));
+            assert!(last < w, "the last {cmd} (byte {last}) must come before the w write (byte {w})");
+        }
+    }
+
     /// A script reply that leaves out a requested set is a decode error, never an empty set
     /// (spec P4).
     #[test]
@@ -1386,6 +1506,21 @@ mod tests {
         let err = redis::RedisError::from((redis::ErrorKind::Parse, "bad reply", url.to_string()));
         let HistoryStoreError::Unavailable { detail, .. } = unavailable(&err);
         assert!(!detail.contains("s3cret-pw") && !detail.contains("redis.internal.example"), "{detail}");
+    }
+
+    /// The key type guard error is a server error, as every other Redis command error, and its
+    /// detail names the key and the types. The text of another server error stays out.
+    #[test]
+    fn the_key_type_error_keeps_its_text_and_other_errors_do_not() {
+        let text = "paigasus:gateway:history:v2:e:o:1 is a string, not a hash";
+        let guard = redis::make_extension_error(KEY_TYPE_ERROR.to_string(), Some(text.to_string()));
+        let HistoryStoreError::Unavailable { kind, detail } = unavailable(&guard);
+        assert_eq!(kind, UnavailableKind::Server);
+        assert!(detail.ends_with(&format!("{KEY_TYPE_ERROR} {text}")), "{detail}");
+        let other = redis::make_extension_error("WRONGTYPE".to_string(), Some("secret text".to_string()));
+        let HistoryStoreError::Unavailable { kind, detail } = unavailable(&other);
+        assert_eq!(kind, UnavailableKind::Server);
+        assert!(!detail.contains("secret text"), "{detail}");
     }
 
     #[test]
