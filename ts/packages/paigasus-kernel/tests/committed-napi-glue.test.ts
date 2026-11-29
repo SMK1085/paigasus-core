@@ -113,20 +113,20 @@ describe('the gate helpers can fail', () => {
   });
 
   it('flags js names that the d.ts does not declare', () => {
-    const js = 'module.exports.sum = b.sum\nmodule.exports.prnOrg = b.prnOrg\n';
-    const dts = 'export declare function sum(a: number, b: number): number\nexport declare function prnRegion(s: string): string\n';
+    const js = 'module.exports.sum = b.sum\nmodule.exports.prnBuild = b.prnBuild\n';
+    const dts = 'export declare function sum(a: number, b: number): number\nexport declare function prnCanonicalize(s: string): string\n';
     expect(vacuityProblems(js, dts)).not.toEqual([]);
   });
 
   it('accepts a matching, non-trivial pair', () => {
-    const js = 'module.exports = b\nmodule.exports.sum = b.sum\nmodule.exports.prnOrg = b.prnOrg\n';
-    const dts = 'export declare function sum(a: number, b: number): number\nexport declare function prnOrg(s: string): string\n';
+    const js = 'module.exports = b\nmodule.exports.sum = b.sum\nmodule.exports.prnBuild = b.prnBuild\n';
+    const dts = 'export declare function sum(a: number, b: number): number\nexport declare function prnBuild(s: string): string\n';
     expect(vacuityProblems(js, dts)).toEqual([]);
   });
 
   it('accepts a d.ts that declares a type-only name which index.js does not export', () => {
-    const js = 'module.exports.sum = b.sum\nmodule.exports.prnOrg = b.prnOrg\n';
-    const dts = 'export interface Obj {\n  a: number\n}\nexport declare function sum(a: number, b: number): number\nexport declare function prnOrg(s: string): string\n';
+    const js = 'module.exports.sum = b.sum\nmodule.exports.prnBuild = b.prnBuild\n';
+    const dts = 'export interface Obj {\n  a: number\n}\nexport declare function sum(a: number, b: number): number\nexport declare function prnBuild(s: string): string\n';
     expect(vacuityProblems(js, dts)).toEqual([]);
   });
 
