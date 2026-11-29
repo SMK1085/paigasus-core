@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { prnCanonicalize, prnErrorKind } from '@paigasus/kernel';
+import { prnCanonicalize, prnParse } from '@paigasus/kernel';
 import { prnCanonicalCases } from './corpus';
 
 describe('kernel PRN canonical parity (wasm)', () => {
@@ -9,9 +9,12 @@ describe('kernel PRN canonical parity (wasm)', () => {
   });
 
   it.each(prnCanonicalCases)('prn($input)', ({ input, error_kind, canonical }) => {
-    expect(prnErrorKind(input)).toBe(error_kind);
     if (error_kind === '') {
+      expect(prnParse(input).ok).toBe(true);
       expect(prnCanonicalize(input)).toBe(canonical);
+    } else {
+      expect(prnParse(input)).toEqual({ ok: false, errorKind: error_kind });
+      expect(() => prnCanonicalize(input)).toThrow(error_kind);
     }
   });
 });
