@@ -4,7 +4,7 @@
 proto = "0.64.1"
 actionlint = "1.7.12"
 buf = "1.75.0"
-cargo-deny = "0.21.0"
+cargo-deny = "0.22.2"
 cargo-machete = "0.10.1"
 cargo-nextest = "0.9.152"
 cosign = "3.1.6"
