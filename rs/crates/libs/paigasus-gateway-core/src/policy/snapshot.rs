@@ -289,6 +289,16 @@ mod tests {
             assert!(Arc::ptr_eq(copy.messages.as_ref().expect("messages"), &text));
         }
         assert!(!s.with_judge(false).judge);
+
+        // A4: the snapshot `Debug` never prints the message text.
+        let canary = PolicySnapshot::new(PolicySet::Unavailable, TenantMode::Enforce, OnUnavailable::Closed).with_messages(Arc::new(MessageText::bounded(
+            &["canary-sys-41"],
+            &[vec!["canary-user-41"], vec!["canary-latest-41"]],
+            16384,
+        )));
+        for d in [format!("{canary:?}"), format!("{:?}", canary.with_tenant_unavailable())] {
+            assert!(d.contains("MessageText") && !d.contains("canary"), "{d}");
+        }
     }
 
     #[test]

@@ -140,6 +140,9 @@ fn message_text(texts: &[(TextRole, usize, &str)], max: usize) -> MessageText {
     for &(role, index, text) in texts {
         match role {
             TextRole::System | TextRole::Developer => system.push(text),
+            // An empty part has no text (§ 6.2). A user message of empty parts only is not a
+            // user text, so it is never the latest user message.
+            TextRole::User if text.is_empty() => {}
             TextRole::User => match users.last_mut() {
                 Some((i, parts)) if *i == index => parts.push(text),
                 _ => users.push((index, vec![text])),
@@ -761,6 +764,28 @@ mod tests {
             {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"r"}]}]});
         let t = judge_text(Format::AnthropicMessages, &an);
         assert_eq!((&*t.first_user, t.latest_user.as_deref()), ("a", None));
+    }
+
+    #[test]
+    fn an_empty_user_text_is_not_the_latest_user_message() {
+        // Controller ruling on Task 3: "" has no text.
+        let three = json!({"messages":[{"role":"user","content":"first"},{"role":"user","content":"https://real.example/ real"},
+            {"role":"user","content":""},{"role":"user","content":[{"type":"text","text":""}]}]});
+        let t = judge_text(Format::OpenAiChat, &three);
+        assert_eq!((&*t.first_user, t.latest_user.as_deref(), t.cut), ("first", Some("https://real.example/ real"), false));
+        let two = json!({"messages":[{"role":"user","content":"real"},{"role":"user","content":""}]});
+        let t = judge_text(Format::OpenAiChat, &two);
+        assert_eq!((&*t.first_user, t.latest_user.as_deref()), ("real", None), "the only user text is the first one");
+        // An empty part inside a message with text adds no empty line either.
+        let parts = json!({"messages":[{"role":"user","content":"a"},{"role":"user","content":[{"type":"text","text":""},{"type":"text","text":"b"}]}]});
+        assert_eq!(judge_text(Format::OpenAiChat, &parts).latest_user.as_deref(), Some("b"));
+        // The host pass does not change.
+        let turn = turn_of(Format::OpenAiChat, &three);
+        let bytes = three.to_string();
+        let plain = screen_request(Format::OpenAiChat, bytes.as_bytes(), &turn, MAX).expect("screen");
+        let kept = screen_request_with_text(Format::OpenAiChat, bytes.as_bytes(), &turn, MAX, Some(16384)).expect("screen");
+        assert!(has(&plain, "real.example") && has(&kept, "real.example"));
+        assert_eq!(plain.message_hosts.len(), kept.message_hosts.len());
     }
 
     #[test]
