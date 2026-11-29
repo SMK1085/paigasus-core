@@ -229,7 +229,7 @@ together.
   M5: a stub `#[napi(js_name = "prnService")] pub fn prn_service(s: String) -> String { s }` in the
   napi crate, then rebuild the `.node` through the kernel test task. Expected for M5: the runtime
   test fails. After M5, rebuild once more with the stub deleted and confirm PASS.
-- [ ] **Step 11: Grep.** `git grep -n -E '\bprn(ErrorKind|Service|Region|Org|ResourceType|ResourceId)\b'`.
+- [ ] **Step 11: Grep.** `git grep -n -P '\bprn(ErrorKind|Service|Region|Org|ResourceType|ResourceId)\b'`.
   Expected matches only in: `docs/superpowers/`, `tests/removed-accessors.test.ts`, the
   `actor.proto` comment and its three generated copies (PR 2 fixes them). Any other match is a
   defect.

@@ -19,7 +19,8 @@ use crate::Prn;
 /// empty fields.
 ///
 /// This function is the one PRN read path of the TS and JS bindings (through `prnParse` in
-/// `@paigasus/kernel`). The single-field PRN functions exist only in the Python binding (SMA-742).
+/// `@paigasus/kernel`). Of the bindings, only the Python binding keeps the single-field PRN
+/// functions (SMA-742).
 #[must_use]
 pub fn prn_parse_fields(s: &str) -> Vec<String> {
     match Prn::parse(s) {
