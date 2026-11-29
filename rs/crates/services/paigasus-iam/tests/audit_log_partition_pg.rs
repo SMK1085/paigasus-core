@@ -329,3 +329,69 @@ async fn historical_rows_seeded_before_m0008_survive_the_swap_and_route_to_their
         );
     }
 }
+
+/// m0017 (SMA-802 Part 1): an `allowed` row lands in its own monthly leaf, not in the LIST default.
+#[tokio::test]
+async fn m0017_routes_an_allowed_row_to_its_monthly_leaf() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let now = Utc::now();
+    let id = Uuid::from_u128(0xa110);
+    row(id, "allowed", now).insert(&db).await.expect("allowed insert routes");
+    assert_eq!(
+        physical_leaf(&db, id).await,
+        format!("audit_log_allowed_{:04}_{:02}", now.year(), now.month()),
+        "an allowed row must land in its month's allowed leaf"
+    );
+    // The next month is pre-created too, and a far-future row lands in the RANGE default.
+    let far_future = Utc.with_ymd_and_hms(2999, 1, 1, 0, 0, 0).unwrap();
+    let far = Uuid::from_u128(0xa111);
+    row(far, "allowed", far_future).insert(&db).await.expect("far-future allowed insert routes");
+    assert_eq!(physical_leaf(&db, far).await, "audit_log_allowed_default");
+    let next = if now.month() == 12 { (now.year() + 1, 1) } else { (now.year(), now.month() + 1) };
+    let stmt = Statement::from_string(
+        sea_orm::DatabaseBackend::Postgres,
+        format!("SELECT to_regclass('audit_log_allowed_{:04}_{:02}')::text AS t", next.0, next.1),
+    );
+    let t = db.query_one_raw(stmt).await.unwrap().unwrap().try_get::<Option<String>>("", "t").unwrap();
+    assert!(t.is_some(), "the next month's allowed leaf must exist");
+}
+
+/// m0017 must move `allowed` rows out of the LIST default BEFORE it attaches the partition
+/// (Postgres refuses to attach a LIST partition while the default holds a matching row).
+#[tokio::test]
+async fn m0017_moves_allowed_rows_out_of_the_default_before_it_attaches() {
+    let Some((_pg, db)) = support::start_raw_postgres().await else { return };
+    Migrator::up(&db, Some(16)).await.expect("m0001..m0016 must apply");
+    let now = Utc::now();
+    let id = Uuid::from_u128(0xa112);
+    row(id, "allowed", now).insert(&db).await.expect("allowed insert");
+    assert_eq!(physical_leaf(&db, id).await, "audit_log_other", "before m0017 an allowed row sits in the LIST default");
+
+    Migrator::up(&db, Some(1)).await.expect("m0017 must apply over an allowed row in the default");
+
+    assert_eq!(physical_leaf(&db, id).await, format!("audit_log_allowed_{:04}_{:02}", now.year(), now.month()));
+    let in_other = Statement::from_string(
+        sea_orm::DatabaseBackend::Postgres,
+        "SELECT count(*)::bigint AS n FROM audit_log_other WHERE outcome = 'allowed'".to_string(),
+    );
+    let n = db.query_one_raw(in_other).await.unwrap().unwrap().try_get::<i64>("", "n").unwrap();
+    assert_eq!(n, 0, "audit_log_other must hold no allowed row");
+    let total = audit_log::Entity::find().count(&db).await.unwrap();
+    assert_eq!(total, 1, "the row must survive exactly once");
+}
+
+/// m0017 `down` drops the partition but keeps the rows: they route to `audit_log_other`.
+#[tokio::test]
+async fn m0017_down_puts_allowed_rows_back_in_the_default() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let id = Uuid::from_u128(0xa113);
+    row(id, "allowed", Utc::now()).insert(&db).await.expect("allowed insert");
+    Migrator::down(&db, Some(1)).await.expect("m0017 down must succeed");
+    assert_eq!(physical_leaf(&db, id).await, "audit_log_other");
+    let stmt = Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT to_regclass('audit_log_allowed')::text AS t".to_string());
+    let t = db.query_one_raw(stmt).await.unwrap().unwrap().try_get::<Option<String>>("", "t").unwrap();
+    assert!(t.is_none(), "audit_log_allowed must be gone");
+    // And it can come back up again.
+    Migrator::up(&db, Some(1)).await.expect("m0017 re-applies");
+    assert!(physical_leaf(&db, id).await.starts_with("audit_log_allowed_"));
+}
