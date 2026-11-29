@@ -549,12 +549,85 @@ slot is missing.
 - Use a dedicated Redis instance or a dedicated logical database.
 - Set `maxmemory-policy noeviction`. Every history key has a TTL. Any other policy can evict a
   history key. An evicting policy can remove any key of the history, an event body too.
-- A window read skips a member whose event body is gone. The event then does not count for a
-  condition. The metric `gateway_tool_history_events_missing_total` counts it. An expiry race
-  causes a rare count. A steady rise means eviction. Set `noeviction`.
+- Since SMA-867, the sorted-set member holds the event body. A window read needs no `e:` key. The
+  metric `gateway_tool_history_events_missing_total` counts a write that finds no old member or no
+  event body (see "Metrics"). An expiry race causes a rare count. A cap trim also causes a count:
+  it can remove a reserved event from one set before its append. A steady rise with no rise of
+  `gateway_tool_history_events_trimmed_total{reason="cap"}` means eviction. Set `noeviction`.
 - The history can share the limits Redis of SMA-677. Split them when the hold read time grows
   (see "Sizing").
 - The history must NOT share the IAM Redis.
+- Give the Redis ACL user of the gateway full access to the two history prefixes as a whole:
+  `paigasus:gateway:history:v2:` and `paigasus:gateway:history:v1:`. Use one key pattern for each
+  prefix, for example `~paigasus:gateway:history:v2:* ~paigasus:gateway:history:v1:*`. Allow every
+  command that the history scripts use on these keys. Never write ACL rules for one key, one key
+  kind or one access type inside these prefixes (for example `%R~paigasus:gateway:history:v2:e:*`).
+  A script can get a denial after its first write. Two examples are an ACL rule that denies a
+  command that the script uses (for example `-zpopmin`), and a denial on a key that the window read
+  builds itself. The script then stops there. Redis does not roll back the earlier writes.
+  The effect depends on the event:
+  - A new event can get an `e:` key with no member in its sets and no `w` field. The next write
+    of that event completes it. Until then, a history condition does not see the event.
+  - A rewrite of an event that has `w` can stop between its `ZREM` of the old member and its
+    `ZADD` of the new member. A later append then counts the member as missing and does not
+    restore it. The history condition does not see the event in that set until the TTL of the
+    set ends.
+  - Both cases need an ACL configuration that this runbook does not support.
+
+### A history key of the wrong type
+
+Each history script checks the type of each key that it can write. It does this before its first
+write (SMA-867). When a key exists with the wrong type, the script writes nothing and returns an
+error. The error text starts with `PGSKEYTYPE`. It names the key, the type of the key and the
+expected type, for example `PGSKEYTYPE paigasus:gateway:history:v2:h:<org>:s:<digest>:<digest> is a
+string, not a zset`. A `d:` link is not checked, because its write replaces a key of any type.
+
+You see these signs:
+
+- The warning `tool history store call failed`, with `kind=server` and the error text in the field
+  `detail`.
+- An increase of `gateway_tool_history_store_errors_total{kind="server"}`. The label `op` is the
+  call: `reserve`, `write`, `settle` or `append`.
+- For a reserve error, the slots of the hold are missing with the reason `store` (see "Failure
+  rules"). The floor slots fail closed. The tenant `fail_mode` decides for the tenant part.
+- The error comes back on each call that writes the same key, until you remove the key.
+
+Do these steps:
+
+1. Read the key name from the field `detail`.
+2. Make sure that the key starts with `paigasus:gateway:history:v2:` or
+   `paigasus:gateway:history:v1:`. The gateway never writes a key of the wrong type there. Find the
+   other program or person that wrote it, and stop that writer.
+3. Run `TYPE <key>` to confirm the type. Then run `UNLINK <key>`.
+4. The next call writes the key again with the correct type. The bad key held no history data of
+   the gateway, so the removal loses no event.
+
+A `code=WRONGTYPE` error with no key name has another source. It comes from a key that the window
+read only reads: the `h:`, `x:` and `t:` keys of other tools. The check does not cover these keys.
+Run `TYPE` on these history keys and delete the bad one. No partial event results.
+
+A history mark (an `x:` key) that is not a number makes the window read fail closed. The error
+text starts with `PGSKEYMARK` and names the key, and the call counts as a store error. Do not
+delete the bad `x:` key. The key holds the boundary of an earlier truncation. If you delete it,
+a read can look complete although the trim removed events. Do not set it to the bare current
+time either. A trim can raise the mark between your choice of the time and your `SET`. A trim
+on a replica with a slow clock can also write a score that is lower than an earlier trim.
+
+Set the key to the current time plus the retention, in epoch milliseconds, with the TTL that the
+gateway gives to history keys. The retention is `RETENTION_MS` (90000000 ms). The TTL is
+`KEY_TTL_SECS` (`RETENTION_MS / 1000`, 90000 seconds). For example:
+
+    SET <key> <now-ms + 90000000> EX 90000
+
+No event inside the retention can have a later score. A concurrent trim cannot write a higher
+value, so the race does no harm. Both statements need one condition: the clocks of all gateway
+replicas, and the clock of the host where you run the `SET`, agree to much less than the
+retention. Keep all of these hosts on NTP. A clock that is more than the retention ahead of the
+others breaks the history windows, not only this repair.
+
+The cost: every history condition that reads this set reads it as truncated, so it fails closed,
+until the mark time is in the past. This is at most the retention, about 25 hours. A write that
+meets a bad mark does the same: it sets the mark to the time of the script plus the retention.
 
 ### The memory backend
 
@@ -572,32 +645,64 @@ With `backend = "redis"` the gateway checks Redis at boot.
 
 ### Sizing
 
-Memory is about: events per day x (event body of about 60 B + 3 sorted-set entries of about 60 B
-each) + the links. One history and tool pair holds at most 10,000 events. The retention is 25 hours.
-The gateway removes older events at each write.
+Since SMA-867, each sorted-set member is the body text of the event. One history and tool pair
+holds at most 10,000 events. The retention is 25 hours. The gateway removes older events at each
+write.
+
+The memory was measured with `history_memory_per_event` in `tests/perf.rs`. The test writes events
+of one tool with one `amount` field of type Long. It used Redis 7.4 in Docker.
+
+- A principal `h:` key with 1,000 events used 207,600 B. That is 207.6 B for each event. With 10
+  events it used 3,088 B, or 308.8 B for each event, because of the fixed cost of the key.
+- One `e:` key used 440 B.
+- A member was 113 B. The `h:` key had the `skiplist` encoding for both sizes.
+
+A member over `zset-max-listpack-value` (default 64 B) moves a sorted set from `listpack` to
+`skiplist`. The body of an event is always over 64 B, so every `h:` key is a `skiplist`. This costs
+most on small sets, for example the session sets.
+
+For one event, use about 440 B for its `e:` key and about 208 B for each `h:` set that holds it.
+Check these numbers for your field plans. A history with more fields has larger bodies. These
+estimates are derived from the measurement. They are not measured sums.
 
 Each hold reads its window of events from Redis. The cost of the read is linear in the number of
-events in the window. It measured about 1 to 2 microseconds of Redis and client time for each event.
-Redis runs one hold read at a time. So the holds of concurrent requests wait for each other. The
-gateway tests measure a history of 1,000 events. The time grows with the number of events and with
-the number of concurrent requests.
-
-The read has limits. A request reads at most 64 entries, and at most 20,000 events in total. An
-entry is one tool set of one scope. The every-tool set counts as one entry. An `any_catalog_tool`
-rule over more than 64 tools (the catalog tools and the tools that the rule names) reads the
-every-tool set, not one entry for each tool. Its result is the same, because the gateway still
-matches each event against the catalog. A read plan with more than 64 entries in total is still
-truncated after the 64th entry. This can occur with many rules, or with catalog rules of up to 64
-tools in more than one scope. The slots that read such an entry are missing, with the reason
-`truncated`, and they fail closed. A read that goes past 20,000 events is truncated. The slots that read it are then missing, with the reason
-`truncated`, and they fail closed. A history of 3 tools with 10,000 events each, read by an
-every-tool rule, measured about 240 ms for one hold read on a development host.
+events in the window. The SMA-867 read does not read an `e:` key for each event, so it costs less
+than before. Redis runs one hold read at a time. So the holds of concurrent requests wait for each
+other. The time grows with the number of events and with the number of concurrent requests.
 
 The design limit is a p99 of less than 15 ms for `gateway_tool_policy_overhead_seconds` (spec P15).
-This build does not meet it at 8 concurrent holds. With a history of 1,000 events and 8 holds in
-flight, the measured p99 was 17.5 to 19.0 ms in 5 of 5 runs. The host was a development Mac, with
-Redis in Docker Desktop. A change of the storage layout is expected to lower the Redis time. It is a
-follow-up.
+This build meets it. With a history of 1,000 events and 8 holds in flight, the measured p99 was
+5.55 to 5.95 ms in 5 of 5 runs (SMA-867). The p50 was about 4.0 ms. The host was a development Mac,
+with Redis in Docker Desktop. Before SMA-867, the p99 was 17.5 to 19.0 ms.
+
+The read has limits. A request reads at most 64 entries, and at most 20,000 events in total. An
+entry is one tool set of one scope. The every-tool set counts as one entry. When a read passes a
+limit, the gateway reads no event. Every set of that hold comes back truncated, so every history
+slot of the hold is missing, with the reason `truncated`. These slots fail closed. A history of 3
+tools with 10,000 events each, read by an every-tool rule, passes the 20,000 event limit.
+
+A read plan can need more than 64 entries. This occurs with many named tools, or with
+`any_catalog_tool` rules in more than one scope. The gateway then moves conditions to the `Every`
+set of a scope, in two steps. This is the fallback of spec SMA-867 § 6.5:
+
+1. For each scope in the order session, principal, key, while the total is above 64, the gateway
+   moves every `any_catalog_tool` condition of the scope to the `Every` set.
+2. If the total is still above 64, the gateway moves every condition of each scope in the same
+   order to its `Every` set. The total is then at most 64.
+
+The fallback does not change the result of a condition. Its cost is more reads. A fallen-back
+condition reads every tool of the history. It has these costs:
+
+- An `Every` read can pass 20,000 events for a busy principal or key. Every set of the hold is then
+  truncated, in all scopes.
+- The mark of an `Every` set is the largest mark of all indexed tools. A cap trim of any tool in
+  that scope makes every fallen-back condition of the scope truncated. A 257th tool does the same.
+- A fallback moves conditions to the `Every` set, which holds every tool. So its mark and the
+  20,000 event limit make these slots `Truncated` more often. This fails closed. It is a change in
+  availability, not in correctness.
+- The floor and the tenant conditions share one plan. A tenant rule can make floor slots fall back.
+- The gateway logs one warning for each tenant compile that falls back. A tenant compile is a new
+  policy version or a new floor. The warning has the fields `org` and `limit`.
 
 The 15 ms limit excludes the wait time of the late stages (the webhook providers and the judge).
 `gateway_tool_policy_detector_seconds{stage="webhook"}` measures the webhook time.
@@ -612,8 +717,11 @@ Section 2.3 of `RUNBOOK-observability.md` lists the history metrics.
 - `gateway_tool_history_store_errors_total`: store calls that failed.
 - `gateway_tool_history_ids_capped_total`: ids that a request sent past the cap of 128 in one list.
 - `gateway_tool_history_events_trimmed_total`: events that a write removed, by `retention` or `cap`.
-- `gateway_tool_history_events_missing_total`: events that a window read skipped, because the event
-  body was gone. It has no label. A steady rise means that Redis evicts keys.
+- `gateway_tool_history_events_missing_total`: history event copies that a write could not find. It
+  counts an append under a reserved id that finds no old member in a set. It also counts a settle
+  whose event has no `e:` key. It has no label. A cap trim between a reserve and its append also
+  counts. Before you diagnose eviction, look at `gateway_tool_history_events_trimmed_total{reason="cap"}`.
+  A steady rise with no cap trims means that Redis evicts keys.
 - `gateway_tool_history_slots_missing_total{part, reason}`: slots with no value in a decision.
   `part` is `floor` or `tenant`. `reason` is one of 8 values: `disabled` (no `[tool_history]`
   table), `store` (a reserve error, a deadline or a budget skip), `no_session` (the session lookup
@@ -654,6 +762,43 @@ Do these steps before you deploy PR 1, or PR 2, to a gateway older than PR 1.
 2. Look for a temporal block (a history condition) in each set.
 3. For each set that has one, tell the tenant about the change above. Or publish a condition-free
    version (see "Gateway rollback" for the definition) before the deploy.
+
+### Before you deploy SMA-867
+
+SMA-867 changes the layout of the history keys. The sorted-set member is now the body of the event.
+The change is a cold switch (spec `2026-11-28-sma-867-history-member-body-design.md` § 5).
+
+- The keys `h:`, `t:`, `x:` and `e:` move to the prefix `paigasus:gateway:history:v2:`. The new build
+  never reads or writes the `v1:` form of these keys.
+- The keys `l:` and `s:` keep the prefix `paigasus:gateway:history:v1:`. Their format did not change.
+- The scripts check the key types before their first write (see "A history key of the wrong
+  type"). Check the ACL user of the gateway before you deploy: it must have full access to both
+  prefixes, with no rule for one key (see "Redis requirements").
+
+You accept these three costs when you deploy:
+
+1. The history conditions see no event from before the deploy, for up to 24 hours (the longest
+   window). A rule such as "deny X after Y" can allow a call that it must deny in that time.
+2. During the rollout, old and new replicas do not see the events of each other. A call link
+   stays on `v1:`, so a result is never counted as forged. But when an old replica records a call
+   and its result reaches a new replica, the new replica writes no result event: it finds no
+   `v2:e:` key for the call (rule F5). A `formerly(x::response)` or result count can then see one
+   result too few. The same is true in the other direction.
+3. A rollback within 25 hours reads the old `v1:` events. Its history goes back in time to the
+   deploy, and the events of the new build are absent. After 25 hours, a rollback starts empty.
+
+Check the memory headroom before you deploy. The `v1:` keys stay until their TTL, next to the
+growing `v2:` keys. Add the `v2:` estimate for 25 hours (see "Sizing") to `used_memory`. The sum
+must stay under `maxmemory`. If it does not, every reserve fails with an OOM error.
+
+An optional cleanup removes the `v1:` keys after the rollout. It removes the data that a rollback
+within 25 hours reads. Do the cleanup only when you will not roll back.
+
+1. Run `SCAN` with `MATCH` on each of `paigasus:gateway:history:v1:h:*`,
+   `paigasus:gateway:history:v1:t:*`, `paigasus:gateway:history:v1:x:*` and
+   `paigasus:gateway:history:v1:e:*`.
+2. Run `UNLINK` on the keys in batches.
+3. Never match `l:` or `s:`. Those keys are in use.
 
 ### Gateway rollback
 
@@ -738,8 +883,7 @@ These limits apply after PR 2.
 - A lost settle keeps the call link of a blocked call. A forged result for that call then counts
   as linked, and it adds a result event. This can make a `formerly(x::response)` or a
   `count_within(...) >= N` permit allow a call. The risk is low, because the client never sees the
-  call id of a blocked call. A deny append that runs before a late reserve has the same effect. The
-  reserve then writes the call link of the blocked call, and nothing deletes it.
+  call id of a blocked call.
 - One mistyped call, or one call with unparsed arguments, makes every condition that depends on it
   missing for up to 24 hours, in the histories of that call. Only the session, the principal or
   the key of that client is affected.
@@ -757,7 +901,11 @@ These limits apply after PR 2.
     organization. That replica stores only the paths of the floor conditions.
   So a new field cap starts from zero. Do not rely on it for the first 24 hours.
 - The tool index never removes a tool. A history that reaches 256 tools makes every-tool rules
-  fail closed (the slot is missing) while that history is active.
+  fail closed (the slot is missing) while that history is active. An `any_catalog_tool` rule over
+  more than 64 tools reads the `Every` set, so the same 256-tool limit applies to it. Every
+  condition of a scope that fell back to its `Every` set reads that set too (see "Sizing"). Below the limits,
+  such a read is exact. A read of the `Every` set reaches the 20,000-event limit and the marks of
+  all tools sooner, so these slots are `Truncated` more often. A `Truncated` slot fails closed.
 - The hold read costs time in proportion to the events in the window (see "Sizing"). A truncated
   hold that passes through still makes no event.
 - Under a tenant `fail_mode = open`, a store error makes every tenant policy only observed for that
@@ -768,6 +916,17 @@ These limits apply after PR 2.
   that other session.
 - At shutdown the gateway waits at most 5 seconds for the settle and append tasks. A settle that is
   lost leaves its events `pending`. Pending events still count.
+- A history script can still stop after its first write for a cause that the type check does not
+  prevent. Two examples are an ACL rule that denies a command that the script uses (for example
+  `-zpopmin`), and a denial on a key that the window read builds itself. The effect depends on
+  the event:
+  - A new event can get an `e:` key with no member and no `w` field. The next reserve or append
+    of that event completes it. Until then, a history condition does not see the event.
+  - A rewrite of an event that has `w` can stop between its `ZREM` and its `ZADD`. A later
+    append counts the member as missing and does not restore it. The event stays lost from that
+    set until its TTL ends.
+  - Both cases need an ACL configuration that this runbook does not support. Give the ACL user
+    full access to both prefixes to remove the first cause (see "Redis requirements").
 
 ## 11. Webhook providers (SMA-856)
 

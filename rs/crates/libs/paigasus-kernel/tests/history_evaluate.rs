@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use paigasus_kernel::tool_policy::history::{
-    Catalog, CmpOp, Condition, Digest, Evaluation, Event, EventKind, Field, FieldPath, FieldTest, Fields, HistoryDigester, KeyId, Literal, Missing, MissingReason, Part, Predicate, RETENTION_MS,
-    Scalar, Scope, SetTool, Shape, Slots, ToolMatch, ToolSet, Window, WindowSet, evaluate,
+    Catalog, CmpOp, Condition, Digest, Evaluation, Event, EventKind, Field, FieldPath, FieldTest, Fields, HistoryDigester, KeyId, Literal, MAX_READ_SETS, Missing, MissingReason, Part, Predicate,
+    RETENTION_MS, ReadSets, Scalar, Scope, SetTool, Shape, Slots, ToolMatch, ToolSet, Window, WindowSet, evaluate, evaluate_with,
 };
 use uuid::Uuid;
 
@@ -665,4 +665,176 @@ fn an_unavailable_window_gives_its_reason_after_the_pre_checks() {
     // The hold alone does not give a value when the window is unavailable.
     let e = evaluate(&[formerly(tool("send"))], &w, &[req(1, 0, "send", amount(1))], 0, NOW, &known(&["send"]));
     assert_eq!(outcome(&e), Err(MissingReason::NoSession));
+}
+
+/// A Session or Principal condition with its own slot.
+fn slot_cond(slot: &str, scope: Scope, shape: Shape) -> Condition {
+    Condition::new(slot, Part::Tenant, scope, 600_000, shape)
+}
+
+fn any_catalog_at_least_one() -> Shape {
+    Shape::CountWithin {
+        predicate: Predicate::Tool(ToolMatch::AnyCatalogTool),
+        op: CmpOp::Ge,
+        threshold: 1,
+    }
+}
+
+/// § 7.1: 2 scopes, each with one `any_catalog_tool` condition over 40 tools and one named tool.
+fn two_scope_conditions() -> Vec<Condition> {
+    vec![
+        slot_cond("s_cat", Scope::Session, any_catalog_at_least_one()),
+        slot_cond("s_send", Scope::Session, Shape::Formerly { predicate: tool("send") }),
+        slot_cond("p_cat", Scope::Principal, any_catalog_at_least_one()),
+        slot_cond("p_x", Scope::Principal, Shape::Formerly { predicate: tool("x") }),
+    ]
+}
+
+#[test]
+fn the_read_fallback_moves_the_session_catalog_condition_first() {
+    let sets = ReadSets::of(&two_scope_conditions(), &catalog_of(40));
+    assert!(sets.fell_back());
+    assert_eq!(sets.sets(0), &BTreeSet::from([SetTool::Every]), "the Session catalog condition");
+    assert_eq!(sets.sets(1), &BTreeSet::from([SetTool::Tool("send".into())]), "a named tool keeps its set");
+    assert_eq!(sets.sets(2).len(), 40, "the Principal catalog condition keeps its 40 sets");
+    assert!(!sets.sets(2).contains(&SetTool::Every));
+    assert_eq!(sets.sets(3), &BTreeSet::from([SetTool::Tool("x".into())]));
+    assert_eq!(sets.total(), 1 + 1 + 40 + 1);
+}
+
+#[test]
+fn the_read_fallback_moves_whole_scopes_when_the_catalog_step_is_not_enough() {
+    let mut conditions: Vec<Condition> = (0..70)
+        .map(|i| slot_cond(&format!("n{i}"), Scope::Session, Shape::Formerly { predicate: tool(&format!("n{i}")) }))
+        .collect();
+    conditions.push(slot_cond("p", Scope::Principal, Shape::Formerly { predicate: tool("p") }));
+    let sets = ReadSets::of(&conditions, &catalog_of(40));
+    assert!(sets.fell_back());
+    for i in 0..70 {
+        assert_eq!(sets.sets(i), &BTreeSet::from([SetTool::Every]), "Session condition n{i}");
+    }
+    assert_eq!(sets.sets(70), &BTreeSet::from([SetTool::Tool("p".into())]), "the Principal condition keeps its set");
+    assert_eq!(sets.total(), 2);
+}
+
+#[test]
+fn a_plan_at_the_limit_does_not_fall_back() {
+    let conditions = [slot_cond("s_cat", Scope::Session, any_catalog_at_least_one())];
+    let sets = ReadSets::of(&conditions, &catalog_of(MAX_READ_SETS));
+    assert!(!sets.fell_back());
+    assert_eq!(sets.total(), 64);
+    assert_eq!(sets.sets(0).len(), 64);
+    assert!(!sets.sets(0).contains(&SetTool::Every));
+    // One more set passes the limit: the catalog step moves the condition to `Every`.
+    let mut over = conditions.to_vec();
+    over.push(slot_cond("s_x", Scope::Session, Shape::Formerly { predicate: tool("x") }));
+    let sets = ReadSets::of(&over, &catalog_of(MAX_READ_SETS));
+    assert!(sets.fell_back());
+    assert_eq!(sets.sets(0), &BTreeSet::from([SetTool::Every]));
+    assert_eq!(sets.total(), 2);
+}
+
+#[test]
+fn a_condition_that_requires_every_alone_is_not_a_fallback() {
+    // 65 catalog tools: `requires_every` gives `{Every}` at step 1, so no step moves a condition.
+    let sets = ReadSets::of(&[slot_cond("s_cat", Scope::Session, any_catalog_at_least_one())], &catalog_of(65));
+    assert!(!sets.fell_back());
+    assert_eq!(sets.sets(0), &BTreeSet::from([SetTool::Every]));
+    assert_eq!(sets.total(), 1);
+}
+
+#[test]
+fn the_read_fallback_moves_the_principal_scope_before_the_key_scope_in_step_one() {
+    // Principal and Key each hold one catalog condition over 40 tools: 80 sets. Step 1 moves the
+    // Principal condition (no Session one) and stops at 41.
+    let conditions = [
+        slot_cond("p_cat", Scope::Principal, any_catalog_at_least_one()),
+        slot_cond("k_cat", Scope::Key, any_catalog_at_least_one()),
+    ];
+    let sets = ReadSets::of(&conditions, &catalog_of(40));
+    assert!(sets.fell_back());
+    assert_eq!(sets.sets(0), &BTreeSet::from([SetTool::Every]), "Principal goes first");
+    assert_eq!(sets.sets(1).len(), 40, "Key keeps its 40 sets");
+    assert!(!sets.sets(1).contains(&SetTool::Every));
+    assert_eq!(sets.total(), 41);
+}
+
+#[test]
+fn the_read_fallback_moves_the_principal_scope_before_the_key_scope_in_step_two() {
+    // 40 named-tool conditions in each of Principal and Key: 80 sets, no catalog condition. Step 1
+    // moves nothing. Step 2 moves the Principal conditions and stops at 41.
+    let mut conditions = Vec::new();
+    for scope in [Scope::Principal, Scope::Key] {
+        for i in 0..40 {
+            conditions.push(slot_cond(&format!("{scope:?}{i}"), scope, Shape::Formerly { predicate: tool(&format!("n{i}")) }));
+        }
+    }
+    let sets = ReadSets::of(&conditions, &catalog_of(2));
+    assert!(sets.fell_back());
+    for i in 0..40 {
+        assert_eq!(sets.sets(i), &BTreeSet::from([SetTool::Every]), "Principal condition {i}");
+        assert_eq!(sets.sets(40 + i), &BTreeSet::from([SetTool::Tool(format!("n{i}"))]), "Key condition {i}");
+    }
+    assert_eq!(sets.total(), 41);
+}
+
+#[test]
+#[should_panic(expected = "the read sets of other conditions")]
+fn evaluate_with_panics_when_the_read_sets_are_of_other_conditions() {
+    let one = [slot_cond("a", Scope::Session, Shape::Formerly { predicate: tool("send") })];
+    let two = [one[0].clone(), slot_cond("b", Scope::Session, Shape::Formerly { predicate: tool("rm") })];
+    let catalog = catalog_of(2);
+    let _ = evaluate_with(&two, &ReadSets::of(&one, &catalog), &Window::new(vec![]), &[], 0, NOW, &catalog);
+}
+
+/// The window that the store gives for `sets`: each Session set holds its events (the `Every` set
+/// holds all of them), and each Principal set is empty.
+fn window_of(sets: &ReadSets, conditions: &[Condition], events: &[Event]) -> Window {
+    let mut pairs: BTreeSet<(Scope, SetTool)> = BTreeSet::new();
+    for (i, c) in conditions.iter().enumerate() {
+        pairs.extend(sets.sets(i).iter().map(|t| (c.scope, t.clone())));
+    }
+    let sets = pairs
+        .into_iter()
+        .map(|(scope, t)| {
+            let events = match (&t, scope) {
+                (_, Scope::Principal) => vec![],
+                (SetTool::Every, _) => events.to_vec(),
+                (SetTool::Tool(name), _) => events.iter().filter(|e| &e.tool == name).cloned().collect(),
+                _ => unreachable!(),
+            };
+            set(scope, t, events)
+        })
+        .collect();
+    Window::new(sets)
+}
+
+/// § 7.1: the evaluator reads the fallen-back sets and gives the result of the per-tool sets.
+#[test]
+fn a_fallen_back_condition_gives_the_same_result_as_its_tool_sets() {
+    let conditions = two_scope_conditions();
+    let catalog = catalog_of(40);
+    let events = vec![req(1, 1, "t3", Fields::Values(BTreeMap::new())), req(2, 2, "other", Fields::Values(BTreeMap::new()))];
+    let sets = ReadSets::of(&conditions, &catalog);
+    assert!(sets.fell_back());
+    // The window of the fallback plan: Session Every + Session send, Principal t0..t39 + Principal x.
+    let fallen = window_of(&sets, &conditions, &events);
+    // The per-tool window of the Session catalog condition alone (no fallback): Session t0..t39.
+    let alone_sets = ReadSets::of(&conditions[..1], &catalog);
+    assert!(!alone_sets.fell_back());
+    let per_tool = window_of(&alone_sets, &conditions[..1], &events);
+    let together = evaluate(&conditions, &fallen, &[], 0, NOW, &catalog);
+    let alone = evaluate(&conditions[..1], &per_tool, &[], 0, NOW, &catalog);
+    assert_eq!(together.missing, vec![]);
+    assert_eq!(alone.missing, vec![]);
+    assert_eq!(together.slots.get("s_cat"), alone.slots.get("s_cat"));
+    assert_eq!(together.slots.get("s_cat"), Some(true));
+    assert_eq!(together.slots.get("s_send"), Some(false));
+    assert_eq!(together.slots.get("p_cat"), Some(false));
+    assert_eq!(together.slots.get("p_x"), Some(false));
+    // Only `other` in the Every set: the catalog check still holds, so the slot is false.
+    let no_catalog_call = window_of(&sets, &conditions, &events[1..]);
+    assert_eq!(evaluate(&conditions, &no_catalog_call, &[], 0, NOW, &catalog).slots.get("s_cat"), Some(false));
+    // `evaluate_with` with the precomputed sets gives the result of `evaluate`.
+    assert_eq!(evaluate_with(&conditions, &sets, &fallen, &[], 0, NOW, &catalog), together);
 }

@@ -8,16 +8,19 @@
 //! interleaves with another. Every instant comes from the gateway's clock; no script calls `TIME`.
 //! Rust builds every key name and passes it in `KEYS`. The exceptions are the `s:` key of a
 //! session and the `e:` key of an event that a link names, which `LOOKUP_SCRIPT` builds from a
-//! prefix in `ARGV` and only reads, and the keys of the window read in `APPEND_SCRIPT`: the `e:`
-//! key of each member that it reads, and the `h:` and `x:` keys of each tool of an every-tool read
-//! (the `t:` index holds tool digests, so only the script knows them). All of these are only read.
+//! prefix in `ARGV` and only reads, and the keys of the window read in `APPEND_SCRIPT`: the `h:` and
+//! `x:` keys of each tool of an every-tool read (the `t:` index holds tool digests, so only the
+//! script knows them). The window read no longer reads an `e:` key. All of these are only read.
 //! That is allowed because Redis Cluster is not supported (N4).
 //!
-//! Layout. A client string in a key name is a digest (`link_digest`), never the raw string:
-//! - `h:<org>:<s|p|k>:<sha256(scope id)>:<sha256(tool)>`: a sorted set, score `ts_ms`, member the event id.
+//! Layout. Two prefixes (spec SMA-867 § 5): `HISTORY_PREFIX` (`v2:`) for the `h:`, `t:`, `x:`, `x:t:`
+//! and `e:` keys, and `LINK_PREFIX` (`v1:`) for the `l:` and `s:` keys, whose format did not change.
+//! A client string in a key name is a digest (`link_digest`), never the raw string:
+//! - `h:<org>:<s|p|k>:<sha256(scope id)>:<sha256(tool)>`: a sorted set, score `ts_ms`, member the body text of the event (invariant I1: at most one member per event, and it is the current `e:b`).
 //! - `t:<org>:<s|p|k>:<sha256(scope id)>`: the set of tool digests of a history.
-//! - `e:<org>:<event id>`: a hash, `b` = the JSON body, `v` = the verdict, and on a call event
-//!   `r` = the id of its result event once that exists (the result guard).
+//! - `e:<org>:<event id>`: a hash, `b` = the JSON body, `v` = the verdict, `w` = `1` once the
+//!   members of the event are written (the completion field), and on a call event `r` = the id of
+//!   its result event once that exists (the result guard).
 //! - `l:<org>:<sha256(principal)>:c:<sha256(call id)>`: a hash, `s`, `t`, `e`. No state field, so a
 //!   PR 1 replica can read it after a rollback.
 //! - `l:<org>:<sha256(principal)>:d:<decision id>`: a string, the session.
@@ -28,14 +31,28 @@
 //!   a write whose tool did not fit in the `t:` index (`MAX_INDEXED_TOOLS`). It keeps the larger
 //!   value.
 //!
+//! A mark that is not a number has lost its boundary. A write replaces it with the time of the
+//! script plus the retention (or the larger value of the trim). No event inside the retention can
+//! have a later score, so a replica with a slow clock cannot set the mark too low. The cost: every
+//! window read of that set reports truncated, so its history conditions fail closed, until the
+//! mark time is in the past. This is at most the retention, about 25 hours. A window read that
+//! meets such a mark fails closed (`PGSKEYMARK`).
+//!
+//! Pop order. At equal scores, a Redis sorted set orders by member text, so a cap trim pops the
+//! member with the lowest body text. The memory store pops the lowest event id. The two orders
+//! can differ at one score. The truncation mark keeps the result correct in both stores.
+//!
 //! The window read (spec P4) runs at the end of a reserve, after its writes, so the reply holds the
 //! pending events of the reserve. It reads at most `MAX_READ_SETS` sets and `MAX_READ_EVENTS`
-//! events: the set that passes a limit and every later set come back truncated, with no event. A
-//! member whose `e:` body is gone is skipped and counted (spec P10). The reply carries the body and
-//! the verdict of each event, not the member or the score: the adapter takes the id and the time
-//! from the body. The script checks the body id against the member, and the read fails closed on a
-//! body that names another id. The body time is trusted as the score, as the `v` and `f` fields of
-//! the `e:` hash are trusted: every write puts one `now_ms` into both.
+//! events. A count pass runs first. When any set passes a limit, every set comes back truncated,
+//! with no member and no mark.
+//! An `h:` member is the body text itself (spec § 6.1). The read never reads an `e:` key.
+//! The window read returns each `ZRANGEBYSCORE` reply as it is, one array per set. It returns no verdict.
+//! Rust (`window_reply`) decodes each member with `decode_body`.
+//! It fails the read closed when a member does not decode.
+//! It also fails the read closed on a time before the window.
+//! It also fails the read closed on two events with the same id in one set.
+//! The body time is trusted as the score, as the `v` and `f` fields of the `e:` hash are trusted: every write puts one `now_ms` into both.
 //!
 //! The body `b` (spec P3, `body.rs`) keeps `v: 1` and has these members: `id`, `ts`, `k`, `t`, and
 //! then the stored fields of the call: `f` (path to value) and `kid` (the hex key id), or `b: 1`
@@ -48,9 +65,44 @@
 //! - An allow settle writes the link, and replaces a link of another event (PR 1).
 //! - A deny settle deletes a link only when its `e` is this event and the stored verdict is `deny`.
 //! - An append writes the verdict of the call. Only an allowed call writes (and replaces) links. A
-//!   denied call deletes each link that still names its event (a late reserve wrote it). An
-//!   append under an id that a reserve wrote replaces the body, the verdict and the score of that
-//!   one member: one event (plan decision D-E).
+//!   denied call deletes each link that still names its event (a late reserve wrote it).
+//! - A reserve under an id whose `e:` key exists (a deny append ran first, or a retry) writes no
+//!   body and no member. It writes the `d:` link, and no `c:` link when the stored verdict is
+//!   `deny` (spec SMA-867 § 6.2).
+//!
+//! An append (or a write) under an id whose `e:` key exists rewrites the one member of each set:
+//! when `ZSCORE set old-body` finds the old member, `ZREM` it and `ZADD` the new body at the new
+//! score (plan decision D-E). A set without the old member gets no member and counts one in
+//! `missing_bodies` (A2, spec SMA-867 § 6.3). A second event of the same id in one call finds the
+//! first, so a set never holds two members of one id. A tool that only a rewrite touched still
+//! gets the index, trim and TTL step.
+//!
+//! The rewrite is limited to the sets of the tool in the request. An event id that comes with a
+//! different tool than its reserve breaks the second half of I1: the set of the old tool keeps the
+//! old member.
+//!
+//! The completion field `w`. Redis does not roll back a script after a command error. The script
+//! writes `e:` before the `h:` members, so a script that stops between them (an ACL error, for
+//! example) leaves an `e:` key with no member. Without a mark, a retry of the reserve then writes no
+//! member, and an append counts the sets missing and adds no member. The event is then absent from
+//! the history, and a count rule can fail open. So the script writes `w` LAST, with the result
+//! guards. A reserve or an append that finds an `e:` key with no `w` completes it: it adds the member
+//! to each set of the tool in the request that does not hold it, and counts no missing copy. A
+//! reserve adds the stored body at the time of that body, and keeps the body and the link rules of
+//! a late reserve. An append writes its new body and score, as a rewrite does. An `e:` key with `w`
+//! keeps the rules above. The memory store has no partial write, so it has no such field. The
+//! repair covers only an event with no `w`. A rewrite of an event that has `w` can stop between its
+//! `ZREM` and its `ZADD`. A later append then counts the member as missing and does not restore it,
+//! so the event is lost from that set until its TTL ends. Both cases need an ACL configuration that
+//! the runbook does not support.
+//!
+//! The key type guard (`key_type_lua`). Before its first write, each write script runs `TYPE` once
+//! on each distinct key that it can write. A key that exists with the wrong type stops the script
+//! with the `KEY_TYPE_ERROR` reply and no write, so a wrong-type key leaves no partial event. The
+//! `w` field stays for the causes that the guard does not prevent. Examples are an ACL rule that
+//! denies a command that the script uses (for example `-zpopmin`), and a denial on a key that the
+//! window read builds itself. Redis checks the declared `KEYS` against the ACL key patterns before
+//! the script starts, so a denial on a declared key stops the script with no write.
 //!
 //! Every key gets `EXPIRE KEY_TTL_SECS` on each write. A trim never deletes an `e:` body: another
 //! history can still hold the event, and the body expires by its TTL.
@@ -65,15 +117,20 @@ use paigasus_observability::names;
 use paigasus_redis::{BreakerMetrics, RedisHandle};
 use uuid::Uuid;
 
-use super::body::{decode_body, decode_error, encode_body, id_offset};
+use super::body::{decode_body, decode_error, encode_body};
 use crate::domain::limits::UnavailableKind;
 use crate::domain::tool_history::{
     AppendReply, AppendRequest, CallLink, EventKind, EventVerdict, Histories, HistoryStoreError, KEY_TTL_SECS, LookupReply, LookupRequest, MAX_EVENTS_PER_TOOL, MAX_INDEXED_TOOLS, MAX_READ_EVENTS,
-    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WriteRequest, check_window, link_digest,
+    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleReply, SettleRequest, StoredEvent, WindowEvent, WriteRequest, check_window,
+    link_digest,
 };
 
-/// Every key starts with this. `v1` lets a later format use new keys with no migration.
-pub const KEY_PREFIX: &str = "paigasus:gateway:history:v1:";
+/// The `h:`, `t:`, `x:`, `x:t:` and `e:` keys start with this. `v2` holds the event body in the
+/// sorted-set member; the `v1` sets (member = id) are not read and expire by their TTL (spec § 5).
+pub const HISTORY_PREFIX: &str = "paigasus:gateway:history:v2:";
+
+/// The `l:` and `s:` keys start with this. Their format did not change, so they stay on `v1`.
+pub const LINK_PREFIX: &str = "paigasus:gateway:history:v1:";
 
 /// The `role` label of the breaker series of this connection.
 pub const HISTORY_BREAKER_ROLE: &str = "tool_history";
@@ -99,19 +156,49 @@ end
     };
 }
 
+/// The error code of the key type guard. The reply is `PGSKEYTYPE <key> is a <type>, not a <type>`.
+pub const KEY_TYPE_ERROR: &str = "PGSKEYTYPE";
+/// The error code of a window read that meets a truncation mark that is not a number. The reply is
+/// `PGSKEYMARK <key> is not a number`. The read fails closed: the mark records a trim.
+pub const MARK_ERROR: &str = "PGSKEYMARK";
+
+/// The key type guard, shared by `APPEND_SCRIPT` and `SETTLE_SCRIPT` (SMA-867). Redis does not roll
+/// back a script after a command error, and a command on a key of the wrong type is such an error.
+/// So each script checks the type of every key that it can write BEFORE its first write, and
+/// returns this error with no write at all. A missing key (`none`) is fine.
+macro_rules! key_type_lua {
+    () => {
+        r#"
+-- The error text when `key` exists with a type that is not `want`, else nil. `seen` holds the keys
+-- that this call already checked: a key goes to TYPE once.
+local function key_type_error(seen, key, want)
+  if seen[key] then
+    return nil
+  end
+  seen[key] = true
+  local got = redis.call('TYPE', key)['ok']
+  if got == 'none' or got == want then
+    return nil
+  end
+  return 'PGSKEYTYPE ' .. key .. ' is a ' .. got .. ', not a ' .. want
+end
+"#
+    };
+}
+
 /// Shared by `write`, `reserve` and `append`. Redis 6.2 commands only.
 const APPEND_SCRIPT: &str = concat!(
     call_link_lua!(),
+    key_type_lua!(),
     r#"
 -- ARGV: now_ms, retention_ms, cap, ttl_secs, window_from ('' = none), turn ('' = no touch),
 --       session, c-link mode ('keep'|'replace'), guard ('0'|'1'), H, T, N,
---       max indexed tools, max read sets, max read events, the e: key prefix, the byte offset of
---       the id in a body (`id_offset` in body.rs),
+--       max indexed tools, max read sets, max read events,
 --       then per tool (2 values): tool digest, tool name,
 --       then per event (6 values): id, body, tool index (1..T), verdict, d-link count, c-link count,
 --       then R (the number of read sets; only read when window_from is set),
 --       then per read set (3 values): 't' (one tool), 'e' (every tool) or another value (a set
---       that the adapter does not know: truncated), the h: key prefix and the x: key prefix of
+--       kind that the adapter does not know: this truncates EVERY set, with no event), the h: key prefix and the x: key prefix of
 --       the history ('' unless 'e').
 -- KEYS: s-key, H t-keys, H x:t keys (the every-tool marks), T * H h-keys (tool t, history i at
 --       1 + 2H + (t - 1) * H + i), T * H x-keys (at 1 + 2H + T * H + (t - 1) * H + i),
@@ -126,7 +213,8 @@ const APPEND_SCRIPT: &str = concat!(
 -- A history key and a tool go once per distinct tool, not once per event: a reserve of 10,000
 -- events must stay small on the wire.
 local now = tonumber(ARGV[1])
-local cutoff = now - tonumber(ARGV[2])
+local retention = tonumber(ARGV[2])
+local cutoff = now - retention
 local cap = tonumber(ARGV[3])
 local ttl = tonumber(ARGV[4])
 local window_from = ARGV[5]
@@ -140,11 +228,12 @@ local N = tonumber(ARGV[12])
 local max_tools = tonumber(ARGV[13])
 local max_sets = tonumber(ARGV[14])
 local max_events = tonumber(ARGV[15])
-local eprefix = ARGV[16]
-local idat = tonumber(ARGV[17])
-local A0 = 17
+local A0 = 15
 
-local digests, names, members = {}, {}, {}
+-- members[t]: the bodies of the NEW events of tool t, for the batch ZADD. pending[id]: where a
+-- new event of this call sits in members, so a second event of the same id in this call finds it
+-- (I1 inside one batch). touched[t]: a new event or a rewrite of tool t (the trim and TTL step).
+local digests, names, members, pending, touched = {}, {}, {}, {}, {}
 for t = 1, T do
   digests[t] = ARGV[A0 + 2 * t - 1]
   names[t] = ARGV[A0 + 2 * t]
@@ -157,10 +246,23 @@ local function xkey(t, i)
   return KEYS[1 + 2 * H + T * H + (t - 1) * H + i]
 end
 
--- A truncation mark keeps the larger value, and gets the TTL of its set.
+-- A truncation mark keeps the larger value, and gets the TTL of its set. A stored value that is
+-- not a number (or is NaN) has lost its boundary: an earlier trim may have been higher than
+-- `value`, and the clock of this replica may be behind the clock of that trim. So the mark gets
+-- `now + retention` (ARGV[2], in ms), or `value` if that is larger. No event inside the retention
+-- can have a later score, so the mark cannot be too low. The cost: every window read of that set
+-- reports truncated, so its history conditions fail closed, until the mark time is in the past.
+-- This is at most the retention, about 25 hours. An error here would stop the script after the
+-- trim and before `w`, so the script goes on.
 local function raise_mark(key, value)
-  local old = redis.call('GET', key)
-  if not old or tonumber(old) < value then
+  local old = tonumber(redis.call('GET', key) or '')
+  if old ~= nil and old ~= old then
+    old = nil
+  end
+  local stored = redis.call('EXISTS', key) == 1
+  if stored and old == nil then
+    redis.call('SET', key, string.format('%.0f', math.max(now + retention, value)))
+  elseif not stored or old < value then
     redis.call('SET', key, string.format('%.0f', value))
   end
   redis.call('EXPIRE', key, ttl)
@@ -181,8 +283,54 @@ local function copy_fields(body, call_body)
   return string.sub(body, 1, -2) .. string.sub(call_body, at, -2) .. '}'
 end
 
-local written = 0
+-- The key type guard runs before the first write. It checks every key that this call can write:
+-- the s: hash (only with a turn), the t: sets, the x:t and x: strings, the h: sorted sets, and per
+-- event the e: hash, the guard e: hash and the c: hashes. A d: link needs no check: `SET ... EX`
+-- replaces a key of any type. The keys of the window read are only read.
+local function first_type_error()
+  local seen = {}
+  local err = nil
+  if turn ~= '' then
+    err = key_type_error(seen, KEYS[1], 'hash')
+  end
+  for i = 1, H do
+    err = err or key_type_error(seen, KEYS[1 + i], 'set') or key_type_error(seen, KEYS[1 + H + i], 'string')
+  end
+  for t = 1, T do
+    for i = 1, H do
+      err = err or key_type_error(seen, hkey(t, i), 'zset') or key_type_error(seen, xkey(t, i), 'string')
+    end
+  end
+  local kk, aa = 1 + 2 * H + 2 * T * H, A0 + 2 * T
+  for _ = 1, N do
+    if err then
+      return err
+    end
+    local nd, nc = tonumber(ARGV[aa + 5]), tonumber(ARGV[aa + 6])
+    aa = aa + 6
+    kk = kk + 1
+    err = key_type_error(seen, KEYS[kk], 'hash')
+    if guard == '1' then
+      kk = kk + 1
+      err = err or key_type_error(seen, KEYS[kk], 'hash')
+    end
+    for l = 1, nc do
+      err = err or key_type_error(seen, KEYS[kk + nd + l], 'hash')
+    end
+    kk = kk + nd + nc
+  end
+  return err
+end
+local type_error = first_type_error()
+if type_error then
+  return redis.error_reply(type_error)
+end
+
+local written, missing = 0, 0
 local seen_guard, guard_sets = {}, {}
+-- done[ekey]: this call wrote or completed the members of the event. completed: those e: keys, in
+-- order, for the `w` field that the script writes LAST.
+local done, completed = {}, {}
 local k, a = 1 + 2 * H + 2 * T * H, A0 + 2 * T
 for j = 1, N do
   local id, body, t, verdict = ARGV[a + 1], ARGV[a + 2], tonumber(ARGV[a + 3]), ARGV[a + 4]
@@ -217,13 +365,90 @@ for j = 1, N do
     if gkey then
       body = copy_fields(body, redis.call('HGET', gkey, 'b'))
     end
-    redis.call('HSET', ekey, 'b', body, 'v', verdict)
-    redis.call('EXPIRE', ekey, ttl)
-    table.insert(members[t], id)
+    -- The member is the body (spec SMA-867 § 6.2, invariant I1: a set holds at most one member of
+    -- an event, and it is the current e:b).
+    local exists = redis.call('EXISTS', ekey) == 1
+    -- An e: key with no `w` that this call did not write: an earlier script stopped after its
+    -- HSET and before its member writes. Complete it, and count no missing copy.
+    local partial = exists and not done[ekey] and redis.call('HEXISTS', ekey, 'w') == 0
+    local links = true
+    if partial and cmode == 'keep' then
+      -- A reserve: add the stored body to each set that does not hold it, at the time of that
+      -- body. The body and the verdict stay, and the link rules of a late reserve apply.
+      local old = redis.call('HGET', ekey, 'b')
+      links = redis.call('HGET', ekey, 'v') ~= 'deny'
+      if old then
+        local ts = string.match(old, '^{"v":%d+,"id":"[^"]*","ts":(%d+)') or ARGV[1]
+        for i = 1, H do
+          local key = hkey(t, i)
+          if not redis.call('ZSCORE', key, old) then
+            redis.call('ZADD', key, ts, old)
+          end
+        end
+        touched[t] = true
+      end
+      redis.call('EXPIRE', ekey, ttl)
+      done[ekey] = true
+      completed[#completed + 1] = ekey
+    elseif partial then
+      -- An append (or a write): rewrite each set that holds the old member, and add the new body
+      -- to each set that does not.
+      local old = redis.call('HGET', ekey, 'b')
+      for i = 1, H do
+        local key = hkey(t, i)
+        if old and redis.call('ZSCORE', key, old) then
+          redis.call('ZREM', key, old)
+        end
+        redis.call('ZADD', key, ARGV[1], body)
+      end
+      touched[t] = true
+      redis.call('HSET', ekey, 'b', body, 'v', verdict)
+      redis.call('EXPIRE', ekey, ttl)
+      written = written + 1
+      done[ekey] = true
+      completed[#completed + 1] = ekey
+    elseif exists and cmode == 'keep' then
+      -- A late reserve (a deny append ran first) or a retry: no body, no member, no touch. The d:
+      -- link as below. A stored deny writes no c: link.
+      links = redis.call('HGET', ekey, 'v') ~= 'deny'
+    else
+      if exists then
+        -- An append (or a write) under an existing id: rewrite each set under the ZSCORE gate. A
+        -- set without the old member is counted missing and gets no member (A2). A corrupt hash
+        -- with no b counts every set.
+        local old = redis.call('HGET', ekey, 'b')
+        local p = old and pending[id]
+        if p and p[1] == t then
+          -- The old member is a new event of this call that the batch ZADD did not write yet.
+          members[t][p[2]] = body
+        else
+          for i = 1, H do
+            local key = hkey(t, i)
+            if old and redis.call('ZSCORE', key, old) then
+              redis.call('ZREM', key, old)
+              redis.call('ZADD', key, ARGV[1], body)
+            else
+              missing = missing + 1
+            end
+          end
+        end
+      else
+        table.insert(members[t], body)
+        pending[id] = {t, #members[t]}
+      end
+      touched[t] = true
+      redis.call('HSET', ekey, 'b', body, 'v', verdict)
+      redis.call('EXPIRE', ekey, ttl)
+      written = written + 1
+      if not done[ekey] then
+        done[ekey] = true
+        completed[#completed + 1] = ekey
+      end
+    end
     for l = 1, nd do
       redis.call('SET', KEYS[dbase + l], session, 'EX', ttl)
     end
-    for l = 1, nc do
+    for l = 1, (links and nc or 0) do
       local lkey = KEYS[cbase + l]
       if verdict == 'deny' then
         -- A denied call was not forwarded: it deletes the links that still name it (a reserve
@@ -240,11 +465,10 @@ for j = 1, N do
       seen_guard[gkey] = true
       guard_sets[#guard_sets + 1] = {gkey, id}
     end
-    written = written + 1
   end
 end
 
--- Add the events of each tool to every history, in batches, then trim each list once. The counts
+-- Add the new events of each tool to every history, in batches, then trim each touched list once. The counts
 -- are of DISTINCT events (T7-a): an event cut from two histories counts once. No e: body is
 -- deleted: it expires by its TTL.
 local trimmed_retention, trimmed_cap = 0, 0
@@ -254,7 +478,7 @@ local tools_touched = false
 local cut = '(' .. string.format('%.0f', cutoff)   -- strictly older than the retention
 for t = 1, T do
   local m = members[t]
-  if #m > 0 then
+  if touched[t] then
     tools_touched = true
     for i = 1, H do
       local key = hkey(t, i)
@@ -313,7 +537,12 @@ if tools_touched then
   end
 end
 
--- The result guards go LAST, after the bodies, the links and the history writes.
+-- The completion fields and the result guards go LAST, after the bodies, the links and the
+-- history writes. A script that stops before this point leaves no `w` on a new event, and the next
+-- write of that event completes its members. A rewrite of an event that has `w` is not repaired.
+for _, ekey in ipairs(completed) do
+  redis.call('HSET', ekey, 'w', '1')
+end
 for _, g in ipairs(guard_sets) do
   redis.call('HSET', g[1], 'r', g[2])
   redis.call('EXPIRE', g[1], ttl)
@@ -332,69 +561,83 @@ if turn ~= '' then
   redis.call('EXPIRE', skey, ttl)
 end
 
--- The window read (spec P4), after every write. A set past a read limit and every later set come
--- back truncated with no event and no mark. An entry is {set index (1..R), truncated, mark ('' =
--- none), then 2 values per event: body, verdict}. The member and the score are not sent: every
--- write puts the member into the body `id` and the score into the body `ts`, so the adapter takes
--- both from the body. The script checks the body id (36 bytes at `idat`) against the member, and
--- counts a body that names another id as corrupt; the adapter fails the read on a corrupt body.
--- The adapter checks the index against the request order. A member whose e: body is gone is
--- skipped and counted.
-local window, missing, corrupt = {}, 0, 0
+-- The window read (spec P4, 6.4), after every write. A count pass runs first. When a set is past a
+-- read limit, EVERY set comes back truncated with no event and no mark, and no ZRANGEBYSCORE runs.
+-- An entry is {set index (1..R), truncated, mark ('' = none), {the ZRANGEBYSCORE reply of each h:
+-- key that the set read}}. A member IS the body: it holds the id and the time, and the script does
+-- no per-member work. The adapter decodes each member and checks the id and the time.
+local window = {}
 if window_from ~= '' then
   local R = tonumber(ARGV[a + 1])
-  local read_events, stopped = 0, false
+  local stopped, total, plan = R > max_sets, 0, {}
   for r = 1, R do
-    local kind, hprefix, xprefix = ARGV[a + 3 * r - 1], ARGV[a + 3 * r], ARGV[a + 3 * r + 1]
-    local k1, k2 = KEYS[k + 2 * r - 1], KEYS[k + 2 * r]
-    if r > max_sets or (kind ~= 't' and kind ~= 'e') then
+    if stopped then break end
+    local kind, hprefix = ARGV[a + 3 * r - 1], ARGV[a + 3 * r]
+    local k1 = KEYS[k + 2 * r - 1]
+    if kind ~= 't' and kind ~= 'e' then
       stopped = true
+      break
     end
-    local entry = {tostring(r), '1', ''}
-    if not stopped then
-      local hkeys, mark = {}, redis.call('GET', k2)
-      mark = mark and tonumber(mark) or nil
-      if kind == 't' then
-        hkeys[1] = k1
-      else
-        for _, d in ipairs(redis.call('SMEMBERS', k1)) do
-          hkeys[#hkeys + 1] = hprefix .. d
-          local m = redis.call('GET', xprefix .. d)
-          if m and (not mark or tonumber(m) > mark) then
-            mark = tonumber(m)
-          end
-        end
-      end
-      local count = 0
-      for _, h in ipairs(hkeys) do
-        count = count + redis.call('ZCOUNT', h, window_from, '+inf')
-      end
-      if read_events + count > max_events then
-        stopped = true
-      else
-        read_events = read_events + count
-        entry = {tostring(r), '0', mark and string.format('%.0f', mark) or ''}
-        for _, h in ipairs(hkeys) do
-          local m = redis.call('ZRANGEBYSCORE', h, window_from, '+inf')
-          for p = 1, #m do
-            local f = redis.call('HMGET', eprefix .. m[p], 'b', 'v')
-            if not (f[1] and f[2]) then
-              missing = missing + 1
-            elseif string.sub(f[1], idat + 1, idat + 36) ~= m[p] then
-              corrupt = corrupt + 1
-            else
-              entry[#entry + 1] = f[1]
-              entry[#entry + 1] = f[2]
-            end
-          end
-        end
+    local hkeys, digests = {}, {}
+    if kind == 't' then
+      hkeys[1] = k1
+    else
+      for _, d in ipairs(redis.call('SMEMBERS', k1)) do
+        digests[#digests + 1] = d
+        hkeys[#hkeys + 1] = hprefix .. d
       end
     end
-    window[r] = entry
+    for _, h in ipairs(hkeys) do
+      total = total + redis.call('ZCOUNT', h, window_from, '+inf')
+    end
+    if total > max_events then
+      stopped = true
+      break
+    end
+    plan[r] = {hkeys, digests}
+  end
+  for r = 1, R do
+    if stopped then
+      window[r] = {tostring(r), '1', '', {}}
+    else
+      local xprefix = ARGV[a + 3 * r + 1]
+      local k2 = KEYS[k + 2 * r]
+      -- A mark records an earlier truncation. One that is present and not a number must not read
+      -- as no mark: the read would look complete. It fails closed with PGSKEYMARK and the key.
+      -- This read runs after every write, so the error leaves no partial event.
+      local bad_mark = nil
+      local function read_mark(key)
+        local v = redis.call('GET', key)
+        if not v then
+          return nil
+        end
+        local n = tonumber(v)
+        if not n or n ~= n then
+          bad_mark = bad_mark or key
+          return nil
+        end
+        return n
+      end
+      local mark = read_mark(k2)
+      for _, d in ipairs(plan[r][2]) do
+        local m = read_mark(xprefix .. d)
+        if m and (not mark or m > mark) then
+          mark = m
+        end
+      end
+      if bad_mark then
+        return redis.error_reply('PGSKEYMARK ' .. bad_mark .. ' is not a number')
+      end
+      local replies = {}
+      for _, h in ipairs(plan[r][1]) do
+        replies[#replies + 1] = redis.call('ZRANGEBYSCORE', h, window_from, '+inf')
+      end
+      window[r] = {tostring(r), '0', mark and string.format('%.0f', mark) or '', replies}
+    end
   end
 end
 
-local out = {tostring(written), tostring(trimmed_retention), tostring(trimmed_cap), tostring(missing), tostring(corrupt)}
+local out = {tostring(written), tostring(trimmed_retention), tostring(trimmed_cap), tostring(missing)}
 for _, v in ipairs(flagged) do
   table.insert(out, v)
 end
@@ -404,8 +647,8 @@ return {out, window}
 
 /// Read only.
 const LOOKUP_SCRIPT: &str = r#"
--- ARGV: the number of c: keys (calls, then results), the number of d: keys, the s: key prefix,
---       the e: key prefix.
+-- ARGV: the number of c: keys (calls, then results), the number of d: keys, the s: key prefix (v1),
+--       the e: key prefix (v2).
 -- KEYS: the c: keys, then the d: keys.
 -- A link reply is {s, t, e, r}: `r` is '1' when the linked EVENT has its result guard.
 local nc, nd, prefix, eprefix = tonumber(ARGV[1]), tonumber(ARGV[2]), ARGV[3], ARGV[4]
@@ -441,18 +684,30 @@ return {links, refs, sessions}
 
 const SETTLE_SCRIPT: &str = concat!(
     call_link_lua!(),
+    key_type_lua!(),
     r#"
 -- ARGV: ttl_secs, session, N, then per item (4 values): event id, verdict, tool name, link count.
 -- KEYS: per item: e-key, then `link count` c: keys (the call id and the item id, F7).
 local ttl, session, N = tonumber(ARGV[1]), ARGV[2], tonumber(ARGV[3])
-local k, a = 0, 3
+-- The key type guard runs before the first write: every key of a settle is a hash.
+local seen = {}
+for i = 1, #KEYS do
+  local err = key_type_error(seen, KEYS[i], 'hash')
+  if err then
+    return redis.error_reply(err)
+  end
+end
+local k, a, missing = 0, 3, 0
 for j = 1, N do
   local id, verdict, tool, nlinks = ARGV[a + 1], ARGV[a + 2], ARGV[a + 3], tonumber(ARGV[a + 4])
   a = a + 4
   local ekey = KEYS[k + 1]
   local lbase = k + 1
   k = k + 1 + nlinks
-  if redis.call('EXISTS', ekey) == 1 then
+  if redis.call('EXISTS', ekey) == 0 then
+    -- One gone event counts once, however many `c:` links it has.
+    missing = missing + 1
+  else
     -- The first settle wins (T7-c).
     local stored = redis.call('HGET', ekey, 'v')
     if stored == 'pending' then
@@ -473,48 +728,48 @@ for j = 1, N do
     end
   end
 end
-return 0
+return missing
 "#
 );
 
 pub fn history_key(org: Uuid, scope: Scope, scope_id: &str, tool: &str) -> String {
-    format!("{KEY_PREFIX}h:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
+    format!("{HISTORY_PREFIX}h:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
 }
 
-fn tools_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
-    format!("{KEY_PREFIX}t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
+pub fn tools_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
+    format!("{HISTORY_PREFIX}t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
 }
 
 /// The truncation mark of `history_key(org, scope, scope_id, tool)`.
 pub fn mark_key(org: Uuid, scope: Scope, scope_id: &str, tool: &str) -> String {
-    format!("{KEY_PREFIX}x:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
+    format!("{HISTORY_PREFIX}x:{org}:{}:{}:{}", scope.as_str(), link_digest(scope_id), link_digest(tool))
 }
 
 /// The every-tool mark of a history.
-fn tools_mark_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
-    format!("{KEY_PREFIX}x:t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
+pub fn tools_mark_key(org: Uuid, scope: Scope, scope_id: &str) -> String {
+    format!("{HISTORY_PREFIX}x:t:{org}:{}:{}", scope.as_str(), link_digest(scope_id))
 }
 
 /// The key prefixes of the sets of one history: `h:` and `x:`. The script adds a tool digest.
 fn set_prefixes(org: Uuid, scope: Scope, scope_id: &str) -> (String, String) {
     let tail = format!("{org}:{}:{}:", scope.as_str(), link_digest(scope_id));
-    (format!("{KEY_PREFIX}h:{tail}"), format!("{KEY_PREFIX}x:{tail}"))
+    (format!("{HISTORY_PREFIX}h:{tail}"), format!("{HISTORY_PREFIX}x:{tail}"))
 }
 
 pub fn event_key(org: Uuid, id: Uuid) -> String {
-    format!("{KEY_PREFIX}e:{org}:{id}")
+    format!("{HISTORY_PREFIX}e:{org}:{id}")
 }
 
 pub fn call_link_key(org: Uuid, principal: &str, call_id: &str) -> String {
-    format!("{KEY_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(call_id))
+    format!("{LINK_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(call_id))
 }
 
 pub fn decision_link_key(org: Uuid, principal: &str, id: Uuid) -> String {
-    format!("{KEY_PREFIX}l:{org}:{}:d:{id}", link_digest(principal))
+    format!("{LINK_PREFIX}l:{org}:{}:d:{id}", link_digest(principal))
 }
 
 pub fn session_key(org: Uuid, session: Uuid) -> String {
-    format!("{KEY_PREFIX}s:{org}:{session}")
+    format!("{LINK_PREFIX}s:{org}:{session}")
 }
 
 /// Decode the fields of an `e:` hash (`b` = the JSON body, `v` = the verdict). Unknown fields of
@@ -569,12 +824,21 @@ fn unavailable_kind(err: &redis::RedisError) -> UnavailableKind {
 }
 
 /// The detail is the error kind and the server error code only. Never `err.to_string()`: that
-/// text can carry the Redis URL, a host or a password.
+/// text can carry the Redis URL, a host or a password. The one exception is the text of the key
+/// type guard (`KEY_TYPE_ERROR`) and of the bad mark error (`MARK_ERROR`): the scripts write them, and it holds only a key name and two
+/// types. A key name holds digests and ids, never a client string.
 fn unavailable(err: &redis::RedisError) -> HistoryStoreError {
-    let detail = match err.code() {
+    let mut detail = match err.code() {
         Some(code) => format!("redis error kind={:?} code={code}", err.kind()),
         None => format!("redis error kind={:?}", err.kind()),
     };
+    for guard in [KEY_TYPE_ERROR, MARK_ERROR] {
+        if err.code() == Some(guard)
+            && let Some(text) = err.detail()
+        {
+            detail = format!("{detail}: {guard} {text}");
+        }
+    }
     HistoryStoreError::Unavailable { kind: unavailable_kind(err), detail }
 }
 
@@ -749,9 +1013,7 @@ impl RedisSessionStore {
             .arg(batch.events.len())
             .arg(MAX_INDEXED_TOOLS)
             .arg(MAX_READ_SETS)
-            .arg(MAX_READ_EVENTS)
-            .arg(format!("{KEY_PREFIX}e:{}:", h.org))
-            .arg(id_offset());
+            .arg(MAX_READ_EVENTS);
         for tool in &tools {
             inv.arg(link_digest(tool)).arg(*tool);
         }
@@ -792,12 +1054,8 @@ impl RedisSessionStore {
             }
         }
         let mut con = self.handle.clone();
-        let (counts, window): (Vec<String>, Vec<Vec<String>>) = inv.invoke_async(&mut con).await.map_err(|err| unavailable(&err))?;
-        let (mut reply, corrupt) = append_reply(&counts, &scopes, &tools)?;
-        // A window body whose id is not its member: the read fails closed.
-        if corrupt > 0 {
-            return Err(decode_error(format!("{corrupt} window bodies name another id than their member")));
-        }
+        let (counts, window): (Vec<String>, Vec<WindowEntry>) = inv.invoke_async(&mut con).await.map_err(|err| unavailable(&err))?;
+        let mut reply = append_reply(&counts, &scopes, &tools)?;
         if let Some(read) = batch.read {
             reply.window = window_reply(read, &window)?;
         }
@@ -805,33 +1063,39 @@ impl RedisSessionStore {
     }
 }
 
-/// Map the window part of the script reply: per set, the 1-based index of the requested set that
-/// the script read, the truncated flag, the mark, then 2 values per event (body, verdict). The
-/// reply holds no member and no score: every write puts the member into the body `id` and the score
-/// into the body `ts` (the same `now_ms`), so the event takes both from its body. The events are
-/// sorted by (`ts_ms`, id). The reply must hold one entry per requested set, in order: the echoed
-/// index of each entry must be its position.
-///
+/// One window entry of the script reply: the set index, the truncated flag, the mark, and one
+/// `ZRANGEBYSCORE` reply per `h:` key that the set read.
+type WindowEntry = (String, String, String, Vec<Vec<String>>);
+
+/// Map the window part of the script reply, one entry per requested set, in order: the echoed
+/// index of each entry must be its position. A member IS the body: it holds the id and the time.
 /// The script read only members with a score of at least `from_ms`, so a body whose `ts` is before
-/// `from_ms` disagrees with its score: a decode error. The script itself checks the body id against
-/// the member (`run_append` fails the read on a corrupt count).
-fn window_reply(req: &ReadRequest, raw: &[Vec<String>]) -> Result<Vec<SetWindow>, HistoryStoreError> {
+/// `from_ms` disagrees with its score: a decode error. A member that does not decode, and a second
+/// member of one id in one set, are decode errors too. A truncated entry holds no member. The events
+/// are sorted by (`ts_ms`, id).
+fn window_reply(req: &ReadRequest, raw: &[WindowEntry]) -> Result<Vec<SetWindow>, HistoryStoreError> {
     let mut window = Vec::with_capacity(raw.len());
-    for (position, (entry, (scope, tool))) in raw.iter().zip(&req.sets).enumerate() {
-        let [index, truncated, mark, events @ ..] = entry.as_slice() else {
-            return Err(decode_error("a window entry has no set index, truncated flag or mark"));
-        };
+    for (position, ((index, truncated, mark, replies), (scope, tool))) in raw.iter().zip(&req.sets).enumerate() {
         if index.parse::<usize>().ok() != Some(position + 1) {
             return Err(decode_error("a window entry is not the set of its position in the request"));
         }
-        if events.len() % 2 != 0 {
-            return Err(decode_error("a window entry has an incomplete event"));
+        let truncated = match truncated.as_str() {
+            "0" => false,
+            "1" => true,
+            _ => return Err(decode_error("a window truncated flag is not 0 or 1")),
+        };
+        if truncated && replies.iter().any(|members| !members.is_empty()) {
+            return Err(decode_error("a truncated window entry holds a member"));
         }
-        let mut stored = Vec::with_capacity(events.len() / 2);
-        for e in events.chunks(2) {
-            let event = decode_event(&[("b".into(), e[0].clone()), ("v".into(), e[1].clone())])?;
+        let mut stored: Vec<WindowEvent> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for member in replies.iter().flatten() {
+            let event = WindowEvent::from(decode_body(member)?);
             if event.ts_ms < req.from_ms {
                 return Err(decode_error("a window body has a time before the window"));
+            }
+            if !seen.insert(event.id) {
+                return Err(decode_error("a window set holds two members of one id"));
             }
             stored.push(event);
         }
@@ -844,11 +1108,7 @@ fn window_reply(req: &ReadRequest, raw: &[Vec<String>]) -> Result<Vec<SetWindow>
                 "" => None,
                 m => Some(m.parse().map_err(|_| decode_error("a window mark is not an integer"))?),
             },
-            truncated: match truncated.as_str() {
-                "0" => false,
-                "1" => true,
-                _ => return Err(decode_error("a window truncated flag is not 0 or 1")),
-            },
+            truncated,
         });
     }
     // A short reply leaves a requested set out: a decode error, never an empty set.
@@ -859,12 +1119,11 @@ fn window_reply(req: &ReadRequest, raw: &[Vec<String>]) -> Result<Vec<SetWindow>
     Ok(window)
 }
 
-/// Map the script reply: five counts (the fourth is the missing bodies, the fifth the window bodies
-/// whose id is not their member, returned beside the reply), then (history index,
-/// tool index) pairs. The key names use the tool digest; the tool index maps back to the tool NAME
-/// of the request (F6).
-fn append_reply(reply: &[String], scopes: &[(Scope, String)], tools: &[&str]) -> Result<(AppendReply, u64), HistoryStoreError> {
-    let [written, retention, cap, missing, corrupt, flagged @ ..] = reply else {
+/// Map the script reply: four counts (written, retention, cap, missing bodies), then (history
+/// index, tool index) pairs. The key names use the tool digest; the tool index maps back to the
+/// tool NAME of the request (F6).
+fn append_reply(reply: &[String], scopes: &[(Scope, String)], tools: &[&str]) -> Result<AppendReply, HistoryStoreError> {
+    let [written, retention, cap, missing, flagged @ ..] = reply else {
         return Err(decode_error(format!("the append script returned {} values", reply.len())));
     };
     let count = |raw: &String| raw.parse::<u64>().map_err(|_| decode_error("the append script returned a count that is not an integer"));
@@ -881,15 +1140,14 @@ fn append_reply(reply: &[String], scopes: &[(Scope, String)], tools: &[&str]) ->
             truncated.push(flag);
         }
     }
-    let reply = AppendReply {
+    Ok(AppendReply {
         written: usize::try_from(count(written)?).map_err(|_| decode_error("the written count is too large"))?,
         trimmed_retention: count(retention)?,
         trimmed_cap: count(cap)?,
         truncated,
         window: Vec::new(),
         missing_bodies: count(missing)?,
-    };
-    Ok((reply, count(corrupt)?))
+    })
 }
 
 /// One `c:` link from `HMGET s t e r`. All of `s`, `t`, `e` absent is no link; some absent is a
@@ -943,7 +1201,10 @@ impl SessionStore for RedisSessionStore {
         for id in &req.refs {
             inv.key(decision_link_key(req.org, &req.principal, *id));
         }
-        inv.arg(nc).arg(req.refs.len()).arg(format!("{KEY_PREFIX}s:{}:", req.org)).arg(format!("{KEY_PREFIX}e:{}:", req.org));
+        inv.arg(nc)
+            .arg(req.refs.len())
+            .arg(format!("{LINK_PREFIX}s:{}:", req.org))
+            .arg(format!("{HISTORY_PREFIX}e:{}:", req.org));
         let mut con = self.handle.clone();
         let (links, refs, sessions): LookupRaw = inv.invoke_async(&mut con).await.map_err(|err| unavailable(&err))?;
         let links = links.iter().map(|f| decode_link(f)).collect::<Result<Vec<_>, _>>()?;
@@ -1013,9 +1274,9 @@ impl SessionStore for RedisSessionStore {
         .await
     }
 
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
         if req.items.is_empty() {
-            return Ok(());
+            return Ok(SettleReply::default());
         }
         let mut inv = self.settle.prepare_invoke();
         inv.arg(KEY_TTL_SECS).arg(req.session.to_string()).arg(req.items.len());
@@ -1028,7 +1289,10 @@ impl SessionStore for RedisSessionStore {
             inv.arg(item.event_id.to_string()).arg(item.verdict.as_str()).arg(&item.tool).arg(links.len());
         }
         let mut con = self.handle.clone();
-        inv.invoke_async::<i64>(&mut con).await.map(|_| ()).map_err(|err| unavailable(&err))
+        inv.invoke_async::<u64>(&mut con)
+            .await
+            .map(|missing_bodies| SettleReply { missing_bodies })
+            .map_err(|err| unavailable(&err))
     }
 
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
@@ -1079,6 +1343,31 @@ mod tests {
         Ok(redis::Value::Map(vec![(bulk("maxmemory-policy"), bulk(policy))]))
     }
 
+    /// The write order of `APPEND_SCRIPT`: the `w` field goes after the last member, link, trim and
+    /// TTL write of the events. A script that stops before it leaves no `w`, and a retry completes
+    /// the event. The test reads the script text. The raw `e:` tests in `history_store_redis.rs`
+    /// cover the completion logic only, not this order.
+    #[test]
+    fn the_completion_field_is_written_after_every_other_event_write() {
+        let w = APPEND_SCRIPT.find("redis.call('HSET', ekey, 'w'").expect("the w write");
+        let guard = APPEND_SCRIPT.find("redis.call('HSET', g[1]").expect("the result guard write");
+        assert!(w < guard, "the result guard is written after w");
+        let head = &APPEND_SCRIPT[..guard];
+        for cmd in [
+            "redis.call('ZADD'",
+            "redis.call('ZREM'",
+            "redis.call('ZPOPMIN'",
+            "redis.call('ZREMRANGEBYSCORE'",
+            "redis.call('SET'",
+            "redis.call('SADD'",
+            "redis.call('EXPIRE'",
+            "redis.call('HSET', ekey, 'b'",
+        ] {
+            let last = head.rfind(cmd).unwrap_or_else(|| panic!("{cmd} is in the script"));
+            assert!(last < w, "the last {cmd} (byte {last}) must come before the w write (byte {w})");
+        }
+    }
+
     /// A script reply that leaves out a requested set is a decode error, never an empty set
     /// (spec P4).
     #[test]
@@ -1087,16 +1376,18 @@ mod tests {
             from_ms: 0,
             sets: vec![(Scope::Session, SetTool::Tool("a".into())), (Scope::Session, SetTool::Every)],
         };
-        let entry = |i: usize| vec![i.to_string(), "0".to_string(), String::new()];
+        let entry = |i: usize| (i.to_string(), "0".to_string(), String::new(), Vec::<Vec<String>>::new());
         assert_eq!(window_reply(&req, &[entry(1), entry(2)]).expect("a full reply").len(), 2);
         let short = window_reply(&req, &[entry(1)]).unwrap_err();
         assert!(matches!(short, HistoryStoreError::Unavailable { kind: UnavailableKind::Decode, .. }), "{short:?}");
         assert!(window_reply(&req, &[entry(1), entry(2), entry(3)]).is_err(), "a long reply");
         assert!(window_reply(&req, &[entry(2), entry(1)]).is_err(), "entries out of the request order");
         assert!(window_reply(&req, &[entry(1), entry(1)]).is_err(), "one set twice");
-        assert!(window_reply(&req, &[entry(1), vec!["2".into(), "0".into()]]).is_err(), "an entry with no mark");
-        assert!(window_reply(&req, &[entry(1), vec!["2".into(), "0".into(), String::new(), "x".into()]]).is_err(), "an incomplete event");
-        assert!(window_reply(&req, &[entry(1), vec!["2".into(), "2".into(), String::new()]]).is_err(), "a bad flag");
+        let flag = |f: &str, replies: Vec<Vec<String>>| ("2".to_string(), f.to_string(), String::new(), replies);
+        assert!(window_reply(&req, &[entry(1), flag("2", vec![])]).is_err(), "a bad flag");
+        let member = encode_body(Uuid::from_u128(1), 5, EventKind::Call, "a", Some((&Fields::Unparsed, None)));
+        assert!(window_reply(&req, &[entry(1), flag("1", vec![vec![member]])]).is_err(), "a truncated entry with a member");
+        assert!(window_reply(&req, &[entry(1), flag("1", vec![vec![]])]).is_ok(), "a truncated entry with no member");
     }
 
     /// A one-set read from `from_ms` of the tool `send`.
@@ -1107,56 +1398,51 @@ mod tests {
         }
     }
 
-    /// One window entry of set 1: two values per event, the body and the verdict.
-    fn send_entry(events: &[(String, &str)]) -> Vec<String> {
-        let mut entry = vec!["1".to_string(), "0".to_string(), String::new()];
-        for (body, verdict) in events {
-            entry.push(body.clone());
-            entry.push((*verdict).to_string());
-        }
-        entry
+    /// One window entry of set 1: the bodies in one `ZRANGEBYSCORE` reply.
+    fn send_entry(bodies: &[String]) -> WindowEntry {
+        ("1".to_string(), "0".to_string(), String::new(), vec![bodies.to_vec()])
     }
 
     fn call_body(id: u128, ts_ms: u64) -> String {
         encode_body(Uuid::from_u128(id), ts_ms, EventKind::Call, "send", Some((&Fields::Unparsed, None)))
     }
 
-    /// The reply holds no member and no score. Every write puts the same `now_ms` into
-    /// the score and into the body `ts`, and the member is the body `id`, so the event takes both
-    /// from its body. The events are sorted by (`ts_ms`, id).
+    /// The member is the body, and the reply holds no score and no verdict. The event takes its id
+    /// and time from its body. The events are sorted by (`ts_ms`, id).
     #[test]
     fn a_window_event_takes_its_id_and_time_from_its_body() {
-        let entry = send_entry(&[(call_body(2, 20), "allow"), (call_body(1, 20), "pending"), (call_body(3, 10), "deny")]);
+        let entry = send_entry(&[call_body(2, 20), call_body(1, 20), call_body(3, 10)]);
         let window = window_reply(&send_read(10), &[entry]).expect("decodes");
-        let got: Vec<(Uuid, u64, EventVerdict)> = window[0].events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect();
-        assert_eq!(
-            got,
-            vec![
-                (Uuid::from_u128(3), 10, EventVerdict::Deny),
-                (Uuid::from_u128(1), 20, EventVerdict::Pending),
-                (Uuid::from_u128(2), 20, EventVerdict::Allow),
-            ]
-        );
+        let got: Vec<(Uuid, u64)> = window[0].events.iter().map(|e| (e.id, e.ts_ms)).collect();
+        assert_eq!(got, vec![(Uuid::from_u128(3), 10), (Uuid::from_u128(1), 20), (Uuid::from_u128(2), 20)]);
     }
 
     /// The script reads members with a score of at least `from_ms`. A body whose `ts` is before it
     /// disagrees with its score: the reply is corrupt, and the read fails closed (a decode error).
     #[test]
     fn a_window_body_from_before_the_window_is_a_decode_error() {
-        let entry = send_entry(&[(call_body(1, 10), "allow"), (call_body(2, 9), "allow")]);
+        let entry = send_entry(&[call_body(1, 10), call_body(2, 9)]);
         let err = window_reply(&send_read(10), &[entry]).unwrap_err();
         assert!(matches!(err, HistoryStoreError::Unavailable { kind: UnavailableKind::Decode, .. }), "{err:?}");
     }
 
-    /// The fifth count of the script reply is the window bodies whose id is not their member.
-    /// `run_append` fails the read when it is above zero; the flag pairs follow it.
+    /// Two members of one id in one set (a body that was rewritten) fail the read closed.
     #[test]
-    fn the_append_reply_returns_the_corrupt_body_count() {
+    fn a_window_reply_with_two_members_of_one_id_is_a_decode_error() {
+        let entry = send_entry(&[call_body(1, 20), call_body(1, 21)]);
+        let err = window_reply(&send_read(10), &[entry]).unwrap_err();
+        assert!(matches!(err, HistoryStoreError::Unavailable { kind: UnavailableKind::Decode, .. }), "{err:?}");
+    }
+
+    /// The four counts of the script reply are written, retention, cap and missing; the flag pairs
+    /// follow them.
+    #[test]
+    fn the_append_reply_returns_the_missing_count() {
         let scopes = [(Scope::Session, "s".to_string())];
-        let reply: Vec<String> = ["1", "0", "0", "2", "3", "1", "1"].map(String::from).to_vec();
-        let (mapped, corrupt) = append_reply(&reply, &scopes, &["send"]).expect("decodes");
-        assert_eq!((mapped.missing_bodies, corrupt, mapped.truncated), (2, 3, vec![(Scope::Session, "send".to_string())]));
-        assert!(append_reply(&reply[..4], &scopes, &["send"]).is_err(), "a reply with four counts");
+        let reply: Vec<String> = ["1", "0", "0", "2", "1", "1"].map(String::from).to_vec();
+        let mapped = append_reply(&reply, &scopes, &["send"]).expect("decodes");
+        assert_eq!((mapped.missing_bodies, mapped.truncated), (2, vec![(Scope::Session, "send".to_string())]));
+        assert!(append_reply(&reply[..3], &scopes, &["send"]).is_err(), "a reply with three counts");
     }
 
     #[test]
@@ -1164,10 +1450,10 @@ mod tests {
         let org = Uuid::from_u128(1);
         let h = history_key(org, Scope::Key, "k1", "send");
         let x = mark_key(org, Scope::Key, "k1", "send");
-        assert_eq!(x.strip_prefix(&format!("{KEY_PREFIX}x:")), h.strip_prefix(&format!("{KEY_PREFIX}h:")));
+        assert_eq!(x.strip_prefix(&format!("{HISTORY_PREFIX}x:")), h.strip_prefix(&format!("{HISTORY_PREFIX}h:")));
         let (hp, xp) = set_prefixes(org, Scope::Key, "k1");
         assert_eq!((format!("{hp}{}", link_digest("send")), format!("{xp}{}", link_digest("send"))), (h, x));
-        assert_eq!(tools_mark_key(org, Scope::Key, "k1"), format!("{KEY_PREFIX}x:t:{org}:k:{}", link_digest("k1")));
+        assert_eq!(tools_mark_key(org, Scope::Key, "k1"), format!("{HISTORY_PREFIX}x:t:{org}:k:{}", link_digest("k1")));
     }
 
     #[test]
@@ -1207,17 +1493,17 @@ mod tests {
             decision_link_key(org, principal, Uuid::from_u128(2)),
         ];
         for key in &keys {
-            let rest = key.strip_prefix(KEY_PREFIX).expect("the prefix");
+            let rest = key.strip_prefix(HISTORY_PREFIX).or_else(|| key.strip_prefix(LINK_PREFIX)).expect("the prefix");
             for raw in [client, principal, "*", "?", "["] {
                 assert!(!rest.contains(raw), "{key} holds {raw:?}");
             }
         }
         assert_eq!(
             call_link_key(org, principal, client),
-            format!("{KEY_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(client))
+            format!("{LINK_PREFIX}l:{org}:{}:c:{}", link_digest(principal), link_digest(client))
         );
-        assert_eq!(session_key(org, Uuid::from_u128(3)), format!("{KEY_PREFIX}s:{org}:{}", Uuid::from_u128(3)));
-        assert_eq!(event_key(org, Uuid::from_u128(3)), format!("{KEY_PREFIX}e:{org}:{}", Uuid::from_u128(3)));
+        assert_eq!(session_key(org, Uuid::from_u128(3)), format!("{LINK_PREFIX}s:{org}:{}", Uuid::from_u128(3)));
+        assert_eq!(event_key(org, Uuid::from_u128(3)), format!("{HISTORY_PREFIX}e:{org}:{}", Uuid::from_u128(3)));
     }
 
     fn fields(body: &str, verdict: &str) -> Vec<(String, String)> {
@@ -1268,6 +1554,21 @@ mod tests {
         let err = redis::RedisError::from((redis::ErrorKind::Parse, "bad reply", url.to_string()));
         let HistoryStoreError::Unavailable { detail, .. } = unavailable(&err);
         assert!(!detail.contains("s3cret-pw") && !detail.contains("redis.internal.example"), "{detail}");
+    }
+
+    /// The key type guard error is a server error, as every other Redis command error, and its
+    /// detail names the key and the types. The text of another server error stays out.
+    #[test]
+    fn the_key_type_error_keeps_its_text_and_other_errors_do_not() {
+        let text = "paigasus:gateway:history:v2:e:o:1 is a string, not a hash";
+        let guard = redis::make_extension_error(KEY_TYPE_ERROR.to_string(), Some(text.to_string()));
+        let HistoryStoreError::Unavailable { kind, detail } = unavailable(&guard);
+        assert_eq!(kind, UnavailableKind::Server);
+        assert!(detail.ends_with(&format!("{KEY_TYPE_ERROR} {text}")), "{detail}");
+        let other = redis::make_extension_error("WRONGTYPE".to_string(), Some("secret text".to_string()));
+        let HistoryStoreError::Unavailable { kind, detail } = unavailable(&other);
+        assert_eq!(kind, UnavailableKind::Server);
+        assert!(!detail.contains("secret text"), "{detail}");
     }
 
     #[test]

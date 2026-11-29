@@ -332,6 +332,36 @@ pub async fn settle_sets_the_verdict_and_writes_the_call_link(h: &impl Harness) 
     assert_eq!(reply.calls, vec![Some(link(&ctx, "send", c.id, false))]);
 }
 
+/// § 6.3: a settle of an event whose `e:` key is gone (an expiry race, an eviction) counts it once.
+pub async fn a_settle_of_an_event_whose_body_is_gone_counts_it_missing(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let (gone, stays) = (call("a"), call("a"));
+    store.reserve(&ctx.reserve(vec![gone.clone(), stays.clone()], NOW, None)).await.unwrap();
+    h.drop_body(ctx.org, gone.id).await;
+    let items = vec![item(gone.id, EventVerdict::Allow, "a", None), item(stays.id, EventVerdict::Allow, "a", None)];
+    assert_eq!(store.settle(&ctx.settle(items, NOW)).await.unwrap().missing_bodies, 1);
+}
+
+/// Review Focus 3: two `c:` links of one gone event count one missing event.
+pub async fn a_settle_counts_a_gone_event_once_not_once_per_link(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let c = CallEvent {
+        call_id: Some("call-1".into()),
+        item_id: Some("item-1".into()),
+        ..call("shell")
+    };
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    h.drop_body(ctx.org, c.id).await;
+    let mut it = item(c.id, EventVerdict::Allow, "shell", Some("call-1"));
+    it.item_id = Some("item-1".into());
+    let reply = store.settle(&ctx.settle(vec![it], NOW)).await.unwrap();
+    assert_eq!(reply.missing_bodies, 1, "one event, two links: one count");
+    let found = store.lookup(&ctx.lookup(&["call-1", "item-1"], &[], &[])).await.unwrap();
+    // The settle of a gone event changes no link: both stay as the reserve wrote them.
+    let pending = Some(link(&ctx, "shell", c.id, false));
+    assert_eq!(found.calls, vec![pending.clone(), pending]);
+}
+
 pub async fn settle_twice_is_idempotent(h: &impl Harness) {
     let (ctx, store) = (Ctx::new(true), h.store().await);
     let c = call("send");
@@ -1002,6 +1032,172 @@ pub async fn a_result_copies_the_exact_fields_of_an_adversarial_call(h: &impl Ha
     assert_eq!((of(r2.id).tool.as_str(), &of(r2.id).fields, of(r2.id).key), (tool, &Fields::Unparsed, unparsed_key));
 }
 
+/// A1: an append under a reserved id rewrites the one member of each set: the new body at the new
+/// score. Every key keeps a TTL. A rewrite-only tool still runs the retention trim (the touched rule).
+pub async fn an_append_under_a_reserved_id_rewrites_its_one_member(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let old = call("send");
+    store.reserve(&ctx.reserve(vec![old.clone()], NOW - RETENTION_MS, None)).await.unwrap();
+    let c = call_as("send", "call-1");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let (fields, key) = sample_fields();
+    let late = AppendCall {
+        fields: fields.clone(),
+        key,
+        ..append_call(c.id, "send", EventVerdict::Allow, Some("call-1"), None)
+    };
+    let reply = store.append(&append_req(&ctx, vec![late], NOW + 1)).await.unwrap();
+    assert_eq!((reply.trimmed_retention, reply.missing_bodies), (1, 0), "the touched tool is trimmed");
+    for (scope, id) in [
+        (Scope::Session, ctx.session.to_string()),
+        (Scope::Principal, ctx.principal.clone()),
+        (Scope::Key, ctx.key.clone().unwrap()),
+    ] {
+        let events = h.events(ctx.org, scope, &id, "send").await;
+        assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(c.id, NOW + 1)], "{scope:?}");
+        assert_eq!((&events[0].fields, events[0].key), (&fields, key), "{scope:?}");
+    }
+    assert!(h.ttls_ms(ctx.org, NOW + 1).await.iter().all(Option::is_some), "every key has a TTL");
+}
+
+/// A2: a cap trim removed the principal copy. The append rewrites the session copy and adds no
+/// principal member. The missing count is 1.
+pub async fn an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let c = call("send");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW - 100, None)).await.unwrap();
+    let other = ctx.other_session();
+    fill(&store, &other, &calls("send", MAX_EVENTS_PER_TOOL), NOW - 50).await;
+    let late = append_call(c.id, "send", EventVerdict::Deny, None, None);
+    let reply = store.append(&append_req(&ctx, vec![late], NOW)).await.unwrap();
+    assert_eq!(reply.missing_bodies, 1);
+    assert!(principal_events(h, &ctx, "send").await.iter().all(|e| e.id != c.id), "A2: no member comes back");
+    let session = h.events(ctx.org, Scope::Session, &ctx.session.to_string(), "send").await;
+    assert_eq!(session.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(), vec![(c.id, NOW, EventVerdict::Deny)]);
+}
+
+/// § 6.2: a deny append, then a late reserve of the same id: one member, the verdict `deny`, no `c:` link.
+pub async fn a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let id = fresh_id();
+    store
+        .append(&append_req(&ctx, vec![append_call(id, "send", EventVerdict::Deny, Some("call-1"), None)], NOW))
+        .await
+        .unwrap();
+    let late = CallEvent { id, ..call_as("send", "call-1") };
+    store.reserve(&ctx.reserve(vec![late], NOW + 1, None)).await.unwrap();
+    let events = principal_events(h, &ctx, "send").await;
+    assert_eq!(events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(), vec![(id, NOW, EventVerdict::Deny)]);
+    let reply = store.lookup(&ctx.lookup(&["call-1"], &[], &[id])).await.unwrap();
+    assert_eq!((reply.calls, reply.refs), (vec![None], vec![Some(ctx.session)]), "no c: link, the d: link is written");
+}
+
+/// Review Focus 2: a late reserve after an allow append keeps the verdict and the link.
+pub async fn a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let id = fresh_id();
+    store
+        .append(&append_req(&ctx, vec![append_call(id, "send", EventVerdict::Allow, Some("call-1"), None)], NOW))
+        .await
+        .unwrap();
+    let late = CallEvent { id, ..call_as("send", "call-1") };
+    store.reserve(&ctx.reserve(vec![late], NOW + 1, None)).await.unwrap();
+    let events = principal_events(h, &ctx, "send").await;
+    assert_eq!(events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(), vec![(id, NOW, EventVerdict::Allow)]);
+    let reply = store.lookup(&ctx.lookup(&["call-1"], &[], &[id])).await.unwrap();
+    assert_eq!((reply.calls, reply.refs), (vec![Some(link(&ctx, "send", id, false))], vec![Some(ctx.session)]));
+}
+
+/// Review Focus 1: the gate finds the exact member text of an adversarial tool name.
+pub async fn a_rewrite_finds_the_member_of_an_adversarial_tool_name(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let tool = r#"x","f":{"amount":1}"#;
+    let (fields, key) = sample_fields();
+    let c = CallEvent {
+        fields: fields.clone(),
+        key,
+        ..call(tool)
+    };
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let late = AppendCall {
+        fields: fields.clone(),
+        key,
+        ..append_call(c.id, tool, EventVerdict::Allow, None, None)
+    };
+    let reply = store.append(&append_req(&ctx, vec![late], NOW + 1)).await.unwrap();
+    assert_eq!(reply.missing_bodies, 0, "the gate finds the old member");
+    let events = principal_events(h, &ctx, tool).await;
+    assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(c.id, NOW + 1)]);
+    assert_eq!((events[0].tool.as_str(), &events[0].fields, events[0].key), (tool, &fields, key));
+}
+
+/// I1 inside ONE batch: a repeated id leaves one member in each set. In an append the second
+/// write finds the first and rewrites it, also when the first is new in the same batch. In a
+/// reserve the second write is a late reserve and changes nothing.
+pub async fn a_repeated_id_in_one_batch_leaves_one_member(h: &impl Harness) {
+    let (fields, key) = sample_fields();
+    let second = |id| AppendCall {
+        fields: fields.clone(),
+        key,
+        ..append_call(id, "send", EventVerdict::Allow, None, None)
+    };
+    let scopes = |ctx: &Ctx| {
+        [
+            (Scope::Session, ctx.session.to_string()),
+            (Scope::Principal, ctx.principal.clone()),
+            (Scope::Key, ctx.key.clone().unwrap()),
+        ]
+    };
+
+    // An append batch whose first event is new.
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let id = fresh_id();
+    let reply = store
+        .append(&append_req(&ctx, vec![append_call(id, "send", EventVerdict::Allow, None, None), second(id)], NOW))
+        .await
+        .unwrap();
+    assert_eq!(reply.missing_bodies, 0, "new in the batch");
+    for (scope, scope_id) in scopes(&ctx) {
+        let events = h.events(ctx.org, scope, &scope_id, "send").await;
+        assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(id, NOW)], "new in the batch {scope:?}");
+        assert_eq!((&events[0].fields, events[0].key), (&fields, key), "the second body wins {scope:?}");
+    }
+
+    // An append batch under a reserved id.
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let c = call("send");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let reply = store
+        .append(&append_req(&ctx, vec![append_call(c.id, "send", EventVerdict::Allow, None, None), second(c.id)], NOW + 1))
+        .await
+        .unwrap();
+    assert_eq!(reply.missing_bodies, 0, "reserved");
+    for (scope, scope_id) in scopes(&ctx) {
+        let events = h.events(ctx.org, scope, &scope_id, "send").await;
+        assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(c.id, NOW + 1)], "reserved {scope:?}");
+        assert_eq!((&events[0].fields, events[0].key), (&fields, key), "the second body wins {scope:?}");
+    }
+
+    // A reserve batch: the first body stays.
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let c = call("send");
+    let again = CallEvent {
+        fields: fields.clone(),
+        key,
+        ..c.clone()
+    };
+    store.reserve(&ctx.reserve(vec![c.clone(), again], NOW, None)).await.unwrap();
+    for (scope, scope_id) in scopes(&ctx) {
+        let events = h.events(ctx.org, scope, &scope_id, "send").await;
+        assert_eq!(
+            events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(),
+            vec![(c.id, NOW, EventVerdict::Pending)],
+            "reserve {scope:?}"
+        );
+        assert_eq!((&events[0].fields, events[0].key), (&no_fields(), None), "the first body stays {scope:?}");
+    }
+}
+
 fn tool(name: &str) -> SetTool {
     SetTool::Tool(name.into())
 }
@@ -1031,7 +1227,7 @@ pub async fn the_window_returns_the_events_of_each_requested_set_in_order(h: &im
     assert_eq!(ids_of(&reply.window[0]), sorted_ids(b.iter().map(|c| (NOW - 20, c.id)).collect()));
     assert_eq!(ids_of(&reply.window[1]), vec![new_a.id], "the event before the window start is not read");
     let a = &reply.window[1].events[0];
-    assert_eq!((a.ts_ms, a.kind, a.tool.as_str(), a.verdict), (NOW - 10, EventKind::Call, "a", EventVerdict::Pending));
+    assert_eq!((a.ts_ms, a.kind, a.tool.as_str()), (NOW - 10, EventKind::Call, "a"));
     assert!(reply.window[2].events.is_empty());
     for w in &reply.window {
         assert_eq!((w.mark_ms, w.truncated), (None, false), "{:?}", w.tool);
@@ -1050,7 +1246,7 @@ pub async fn the_window_includes_future_events_and_the_pending_events_of_this_ho
         .unwrap();
     let w = &reply.window[0];
     assert_eq!(ids_of(w), vec![hold.id, future.id]);
-    assert_eq!((w.events[0].ts_ms, w.events[0].verdict), (NOW, EventVerdict::Pending));
+    assert_eq!(w.events[0].ts_ms, NOW);
     assert_eq!(w.events[1].ts_ms, NOW + 50);
 }
 
@@ -1098,7 +1294,7 @@ pub async fn the_mark_keeps_the_larger_value(h: &impl Harness) {
     assert_eq!(reply.window[0].mark_ms, Some(NOW - 100));
 }
 
-pub async fn a_read_over_64_sets_returns_the_rest_as_truncated(h: &impl Harness) {
+pub async fn a_read_over_64_sets_truncates_every_set(h: &impl Harness) {
     let (ctx, store) = (Ctx::new(false), h.store().await);
     let names: Vec<String> = (0..MAX_READ_SETS + 2).map(|i| format!("t{i}")).collect();
     let first = call(&names[0]);
@@ -1107,14 +1303,13 @@ pub async fn a_read_over_64_sets_returns_the_rest_as_truncated(h: &impl Harness)
     let sets: Vec<(Scope, SetTool)> = names.iter().map(|n| (Scope::Session, tool(n))).collect();
     let reply = store.reserve(&ctx.reserve_reading(vec![call("z")], NOW, NOW - 100, sets)).await.unwrap();
     assert_eq!(reply.window.len(), MAX_READ_SETS + 2);
-    let truncated: Vec<bool> = reply.window.iter().map(|w| w.truncated).collect();
-    assert!(truncated[..MAX_READ_SETS].iter().all(|t| !t), "the first 64 sets are read");
-    assert!(truncated[MAX_READ_SETS..].iter().all(|t| *t), "the rest is truncated");
-    assert_eq!(ids_of(&reply.window[0]), vec![first.id]);
-    assert!(reply.window[MAX_READ_SETS + 1].events.is_empty(), "a truncated set returns no event");
+    assert!(
+        reply.window.iter().all(|w| w.truncated && w.events.is_empty() && w.mark_ms.is_none()),
+        "one set past the limit truncates every set (SMA-867 6.4)"
+    );
 }
 
-pub async fn a_read_over_20_000_events_returns_the_rest_as_truncated(h: &impl Harness) {
+pub async fn a_read_over_20_000_events_truncates_every_set(h: &impl Harness) {
     let (ctx, store) = (Ctx::new(false), h.store().await);
     fill(&store, &ctx, &calls("a", MAX_EVENTS_PER_TOOL), NOW - 10).await;
     fill(&store, &ctx, &calls("b", MAX_EVENTS_PER_TOOL), NOW - 10).await;
@@ -1122,13 +1317,24 @@ pub async fn a_read_over_20_000_events_returns_the_rest_as_truncated(h: &impl Ha
     store.reserve(&ctx.reserve(vec![small.clone()], NOW - 10, None)).await.unwrap();
     const { assert!(2 * MAX_EVENTS_PER_TOOL + 1 > MAX_READ_EVENTS) };
     // The every-tool set holds 20,002 events in the window (a, b, c and the hold): over the limit.
-    // The small set before it is read; the set after it is truncated too.
+    // The small set before it is truncated too (Q1), and so is the set after it.
     let sets = vec![(Scope::Session, tool("c")), (Scope::Principal, SetTool::Every), (Scope::Session, tool("d"))];
     let reply = store.reserve(&ctx.reserve_reading(vec![call("e")], NOW, NOW - 100, sets)).await.unwrap();
     let truncated: Vec<bool> = reply.window.iter().map(|w| w.truncated).collect();
-    assert_eq!(truncated, [false, true, true]);
-    assert_eq!(ids_of(&reply.window[0]), vec![small.id]);
-    assert!(reply.window[1].events.is_empty() && reply.window[2].events.is_empty());
+    assert_eq!(truncated, [true, true, true]);
+    assert!(reply.window[0].events.is_empty(), "the small first set is truncated too");
+    assert!(reply.window.iter().all(|w| w.events.is_empty() && w.mark_ms.is_none()));
+}
+
+/// Review Focus 4: an early stop does not skip the writes of the same reserve.
+pub async fn an_early_stop_still_writes_the_events_of_the_hold(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let sets: Vec<(Scope, SetTool)> = (0..=MAX_READ_SETS).map(|i| (Scope::Session, tool(&format!("t{i}")))).collect();
+    let hold = call("t0");
+    let reply = store.reserve(&ctx.reserve_reading(vec![hold.clone()], NOW, NOW - 100, sets)).await.unwrap();
+    assert!(reply.window.iter().all(|w| w.truncated));
+    assert_eq!(reply.written, 1);
+    assert_eq!(principal_events(h, &ctx, "t0").await.iter().map(|e| e.id).collect::<Vec<_>>(), vec![hold.id]);
 }
 
 pub async fn a_tool_past_256_in_the_index_marks_every_tool(h: &impl Harness) {
@@ -1146,18 +1352,30 @@ pub async fn a_tool_past_256_in_the_index_marks_every_tool(h: &impl Harness) {
     assert_eq!(reply.window[1].mark_ms, None);
 }
 
-pub async fn a_missing_body_is_skipped_and_counted(h: &impl Harness) {
-    let (ctx, store) = (Ctx::new(false), h.store().await);
-    let (gone, stays) = (call("a"), call("a"));
-    store.reserve(&ctx.reserve(vec![gone.clone(), stays.clone()], NOW - 10, None)).await.unwrap();
-    h.drop_body(ctx.org, gone.id).await;
-    let reply = store.reserve(&ctx.reserve_reading(vec![call("b")], NOW, NOW - 100, vec![(Scope::Session, tool("a"))])).await.unwrap();
-    assert_eq!(ids_of(&reply.window[0]), vec![stays.id]);
-    assert!(!reply.window[0].truncated, "a missing body is not a truncation");
-    assert_eq!(reply.missing_bodies, 1);
+/// Every case, in table order. The Redis binary calls this once per image.
+/// § 6.1: the member is the body, so the window read needs no `e:` key. A read after the `e:`
+/// body is gone still returns the complete event from the reply.
+pub async fn a_window_read_returns_an_event_whose_body_is_gone(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let (fields, key) = sample_fields();
+    let c = CallEvent {
+        fields: fields.clone(),
+        key,
+        ..call("send")
+    };
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW - 10, None)).await.unwrap();
+    h.drop_body(ctx.org, c.id).await;
+    let reply = store.reserve(&ctx.reserve_reading(Vec::new(), NOW, NOW - 100, vec![(Scope::Session, tool("send"))])).await.unwrap();
+    assert_eq!(reply.missing_bodies, 0);
+    assert_eq!(reply.window.len(), 1);
+    let w = &reply.window[0];
+    assert!(!w.truncated, "the set is not truncated");
+    assert_eq!(w.events.len(), 1, "the window holds the event");
+    let e = &w.events[0];
+    assert_eq!((e.id, e.ts_ms, e.kind, e.tool.as_str()), (c.id, NOW - 10, EventKind::Call, "send"));
+    assert_eq!((&e.fields, e.key), (&fields, key), "the fields and the key id come from the member");
 }
 
-/// Every case, in table order. The Redis binary calls this once per image.
 pub async fn run_all(h: &impl Harness) {
     a_reserve_appends_one_pending_event_per_history(h).await;
     a_caller_without_a_key_writes_the_principal_history_once(h).await;
@@ -1167,6 +1385,8 @@ pub async fn run_all(h: &impl Harness) {
     the_truncated_flag_needs_a_lost_event_inside_the_window(h).await;
     settle_sets_the_verdict_and_writes_the_call_link(h).await;
     settle_twice_is_idempotent(h).await;
+    a_settle_of_an_event_whose_body_is_gone_counts_it_missing(h).await;
+    a_settle_counts_a_gone_event_once_not_once_per_link(h).await;
     a_deny_settle_writes_no_call_link(h).await;
     a_lost_settle_leaves_the_event_pending_and_no_call_link(h).await;
     a_settle_for_an_unknown_event_writes_nothing(h).await;
@@ -1205,13 +1425,20 @@ pub async fn run_all(h: &impl Harness) {
     an_append_under_a_reserved_id_keeps_one_event(h).await;
     a_denied_append_under_a_reserved_id_deletes_its_own_link(h).await;
     a_result_copies_the_exact_fields_of_an_adversarial_call(h).await;
+    an_append_under_a_reserved_id_rewrites_its_one_member(h).await;
+    an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member(h).await;
+    a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link(h).await;
+    a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link(h).await;
+    a_rewrite_finds_the_member_of_an_adversarial_tool_name(h).await;
+    a_repeated_id_in_one_batch_leaves_one_member(h).await;
     the_window_returns_the_events_of_each_requested_set_in_order(h).await;
     the_window_includes_future_events_and_the_pending_events_of_this_hold(h).await;
     an_every_tool_read_returns_the_events_of_every_indexed_tool(h).await;
     a_cap_trim_writes_a_mark_that_a_later_read_of_that_set_returns(h).await;
     the_mark_keeps_the_larger_value(h).await;
-    a_read_over_64_sets_returns_the_rest_as_truncated(h).await;
-    a_read_over_20_000_events_returns_the_rest_as_truncated(h).await;
+    a_read_over_64_sets_truncates_every_set(h).await;
+    a_read_over_20_000_events_truncates_every_set(h).await;
+    an_early_stop_still_writes_the_events_of_the_hold(h).await;
     a_tool_past_256_in_the_index_marks_every_tool(h).await;
-    a_missing_body_is_skipped_and_counted(h).await;
+    a_window_read_returns_an_event_whose_body_is_gone(h).await;
 }

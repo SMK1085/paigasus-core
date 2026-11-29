@@ -96,8 +96,9 @@ pub const GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL: &str = "gateway_tool_history_id
 /// History events that a write removed (SMA-753 D11). `reason` = `retention` (older than the retention) |
 /// `cap` (past 10,000 events for one tool). Primed at 0 for both values.
 pub const GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL: &str = "gateway_tool_history_events_trimmed_total";
-/// History members that the window read skipped because their event body was gone (SMA-753 spec
-/// P10): an expiry race or an eviction. No label. Primed at 0.
+/// History event copies that a write could not find (SMA-867 § 6.3): an append under a reserved id
+/// with no old member in a set, or a settle of an event with no body. An expiry race or an
+/// eviction. No label. Primed at 0.
 pub const GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL: &str = "gateway_tool_history_events_missing_total";
 /// History slots with no value in a decision (SMA-753 spec P7), once per call and slot. Labels
 /// `part` (`floor`, `tenant`) and `reason` (`disabled`, `store`, `no_session`, `truncated`,

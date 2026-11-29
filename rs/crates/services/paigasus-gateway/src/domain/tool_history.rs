@@ -209,18 +209,31 @@ pub struct ReadRequest {
     pub sets: Vec<(Scope, SetTool)>,
 }
 
+/// An event of the window reply: the body of a sorted-set member, with no verdict (spec 6.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowEvent {
+    pub id: Uuid,
+    pub ts_ms: u64,
+    pub kind: EventKind,
+    pub tool: String,
+    pub fields: Fields,
+    pub key: Option<KeyId>,
+}
+
 /// One entry of the window reply, for one requested set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetWindow {
     pub scope: Scope,
     pub tool: SetTool,
     /// Sorted by (`ts_ms`, id), from `from_ms` on. Future events and the pending events of this
-    /// reserve are included. A member whose body is gone is left out (`missing_bodies`).
-    pub events: Vec<StoredEvent>,
+    /// reserve are included. The member is the body, so the read needs no `e:` key. A set that
+    /// passed a read limit has no event here, and every set of the read is then truncated.
+    pub events: Vec<WindowEvent>,
     /// The truncation mark of the set: the largest score that a cap trim removed. For `Every`, the
     /// largest of the index mark and the marks of the sets that it read.
     pub mark_ms: Option<u64>,
-    /// The read stopped at a read limit before this set: it holds no event, and no mark.
+    /// The read stopped at a read limit: every set of the hold is truncated (SMA-867 § 6.4).
+    /// A truncated set holds no event, and no mark.
     pub truncated: bool,
 }
 
@@ -256,6 +269,13 @@ pub struct AppendRequest {
     pub now_ms: u64,
 }
 
+/// The reply of a settle: the items whose `e:` key was gone (an expiry race, an eviction). One
+/// event counts once, however many `c:` links it has (spec § 6.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettleReply {
+    pub missing_bodies: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppendReply {
     pub written: usize,
@@ -267,8 +287,9 @@ pub struct AppendReply {
     pub truncated: Vec<(Scope, String)>,
     /// One entry per set of `ReserveRequest::read`, in its order. Empty for any other call.
     pub window: Vec<SetWindow>,
-    /// The members that the window read skipped because their body was gone (spec P10). A member
-    /// counts once for each set that read it.
+    /// The sets where an append under a reserved id found no old member of the event (spec SMA-867
+    /// § 6.3). One set counts once. An expiry race or an eviction causes it. A settle reports its
+    /// own count in `SettleReply::missing_bodies`.
     pub missing_bodies: u64,
 }
 
@@ -325,12 +346,13 @@ pub trait SessionStore: Send + Sync {
     /// Inside the decide future: one pending call event per call in every history, its `d:` link,
     /// and its `c:` links. A `c:` link that names another event is kept (spec P8). Then, in the same
     /// atomic step, it reads the sets of `read` into `AppendReply::window` (spec P4): at most
-    /// `MAX_READ_SETS` sets and `MAX_READ_EVENTS` events; the set that passes a limit and every
-    /// later set come back `truncated`. A limit is not a store error.
+    /// `MAX_READ_SETS` sets and `MAX_READ_EVENTS` events; when any set passes a limit, every
+    /// set comes back `truncated` (SMA-867 § 6.4). A limit is not a store error.
     async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError>;
     /// At the report site: set each verdict. An allowed event writes its `c:` links; a denied event
-    /// deletes each `c:` link that still names it. Idempotent.
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError>;
+    /// deletes each `c:` link that still names it. Idempotent. The reply counts the items whose
+    /// event is gone.
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError>;
     /// At the report site, for a call with no reserved event: an event with the verdict of the call.
     /// Only an allowed call writes its `c:` links.
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError>;
