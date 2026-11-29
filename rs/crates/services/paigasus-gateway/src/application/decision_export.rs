@@ -37,7 +37,7 @@ pub const USAGE: &str = "usage: paigasus-gateway decisions export --org <uuid> -
 [--out <file>] [--report <file>] [--policy-schema <file>] [--nats-url-file <file>] [--creds <file>] [--ca <file>]\n\
 The NATS URL comes from --nats-url-file or from PAIGASUS_NATS_URL. It is never an argument.\n\
 --ca is a PEM bundle that REPLACES the system trust store. Without it the system roots are used.\n\
---policy-schema writes a relaxed copy for dogwood replay to <--out>.replay.cedarschema";
+--policy-schema writes a relaxed copy for dogwood replay to <--out>.replay.cedarschema\n       paigasus-gateway decisions relax-schema --policy-schema <file> --out <file>";
 
 /// The exit codes of the command (§ 5.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +189,42 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
         creds,
         ca,
     })
+}
+
+/// The arguments of `decisions relax-schema`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelaxArgs {
+    pub policy_schema: PathBuf,
+    pub out: PathBuf,
+}
+
+/// Read the arguments after `decisions relax-schema`. The command takes no other flag.
+///
+/// # Errors
+///
+/// A text for the operator when an argument is unknown, missing or bad. The exit code is 1. The text never
+/// holds an argument value.
+pub fn parse_relax_args<I: IntoIterator<Item = String>>(args: I) -> Result<RelaxArgs, String> {
+    let (mut policy_schema, mut out) = (None, None);
+    let mut it = args.into_iter();
+    while let Some(flag) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("missing value for {flag}"));
+        match flag.as_str() {
+            "--policy-schema" => policy_schema = Some(PathBuf::from(value()?)),
+            "--out" => out = Some(PathBuf::from(value()?)),
+            other if other.starts_with("--") => {
+                let name = other.split_once('=').map_or(other, |(name, _)| name);
+                return Err(format!("unknown argument {name}"));
+            }
+            _ => return Err("unexpected positional argument (the value is not shown)".to_owned()),
+        }
+    }
+    let policy_schema = policy_schema.ok_or("--policy-schema is required")?;
+    let out = out.ok_or("--out is required")?;
+    if same_destination(&policy_schema, "--policy-schema", &out, "--out")? {
+        return Err("--policy-schema and --out must be different files".to_owned());
+    }
+    Ok(RelaxArgs { policy_schema, out })
 }
 
 /// The real destination of an output path: the canonical parent directory plus the file name. An empty
@@ -1125,5 +1161,43 @@ ALLOW a call that the gateway blocked.\n";
         }
         assert!(parse_args(base(&["--since", "2026-01-01T00:00:00Z"])).is_err(), "--until is required");
         assert!(parse_args(vec!["--since".to_owned()]).unwrap_err().contains("missing value"));
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn relax_schema_needs_both_flags() {
+        assert_eq!(parse_relax_args(strs(&["--policy-schema", "s.json"])).unwrap_err(), "--out is required");
+        assert_eq!(parse_relax_args(strs(&["--out", "o.cedarschema"])).unwrap_err(), "--policy-schema is required");
+    }
+
+    #[test]
+    fn relax_schema_out_must_not_be_the_input() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let input = dir.path().join("s.json");
+        std::fs::write(&input, "x").unwrap();
+        let p = input.to_str().unwrap();
+        let err = parse_relax_args(strs(&["--policy-schema", p, "--out", p])).unwrap_err();
+        assert_eq!(err, "--policy-schema and --out must be different files");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.json");
+            std::fs::hard_link(&input, &link).unwrap();
+            let err = parse_relax_args(strs(&["--policy-schema", p, "--out", link.to_str().unwrap()])).unwrap_err();
+            assert_eq!(err, "--policy-schema and --out must be different files");
+        }
+        let ok = parse_relax_args(strs(&["--policy-schema", p, "--out", dir.path().join("o").to_str().unwrap()])).unwrap();
+        assert_eq!(ok.policy_schema, input);
+    }
+
+    #[test]
+    fn relax_schema_never_echoes_a_value() {
+        let err = parse_relax_args(strs(&["--x=secret"])).unwrap_err();
+        assert_eq!(err, "unknown argument --x");
+        assert!(!err.contains("secret"));
+        let err = parse_relax_args(strs(&["secret"])).unwrap_err();
+        assert!(err.contains("positional") && !err.contains("secret"), "{err}");
     }
 }

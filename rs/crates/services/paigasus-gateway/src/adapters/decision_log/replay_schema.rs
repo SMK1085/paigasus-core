@@ -6,6 +6,10 @@
 use std::io::Read;
 use std::path::Path;
 
+use paigasus_gateway_core::decision_log::replay_schema::relax;
+
+use crate::application::decision_export::{Exit, USAGE, parse_relax_args};
+
 /// The largest policy schema file that the command reads: 16 MiB.
 pub const MAX_POLICY_SCHEMA_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -24,6 +28,35 @@ pub fn read_policy_schema(path: &Path) -> Result<String, String> {
         return Err(format!("--policy-schema {shown} is larger than 16 MiB"));
     }
     String::from_utf8(bytes).map_err(|_| format!("--policy-schema {shown} is not UTF-8"))
+}
+
+/// `decisions relax-schema`: read the policy schema, write the relaxed copy. It reads no stream and needs no
+/// runtime. The exit codes are 0 done, 1 bad arguments or a schema error, 2 the write failed.
+#[must_use]
+pub fn run_relax_schema(args: Vec<String>) -> Exit {
+    let parsed = match parse_relax_args(args) {
+        Ok(parsed) => parsed,
+        Err(text) => {
+            eprintln!("error: {text}\n{USAGE}");
+            return Exit::BadArgs;
+        }
+    };
+    let relaxed = match read_policy_schema(&parsed.policy_schema).and_then(|text| relax(&text).map_err(|e| e.to_string())) {
+        Ok(relaxed) => relaxed,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return Exit::BadArgs;
+        }
+    };
+    if let Err(e) = std::fs::write(&parsed.out, relaxed) {
+        eprintln!("error: the relaxed schema could not be written: {e}");
+        return Exit::Nats;
+    }
+    eprintln!(
+        "wrote {}: a relaxed copy of the schema for dogwood replay only. Do not deploy or validate against it.",
+        parsed.out.display()
+    );
+    Exit::Done
 }
 
 #[cfg(test)]

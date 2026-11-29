@@ -54,3 +54,62 @@ fn a_good_policy_schema_and_no_nats_write_no_file() {
     assert!(!dir.path().join("t.log").exists());
     assert!(!dir.path().join("t.log.replay.cedarschema").exists());
 }
+
+fn relax(schema: &Path, out: &Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_paigasus-gateway"))
+        .args(["decisions", "relax-schema", "--policy-schema"])
+        .arg(schema)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .expect("run the paigasus-gateway binary")
+}
+
+#[test]
+fn relax_schema_writes_the_relaxed_copy() {
+    let dir = TempDir::new().unwrap();
+    let schema = dir.path().join("s.cedarschema");
+    std::fs::write(&schema, GOOD_SCHEMA).unwrap();
+    let out = dir.path().join("r.cedarschema");
+    let output = relax(&schema, &out);
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.contains("Do not deploy or validate against it"), "{stderr}");
+    let expected = paigasus_gateway_core::decision_log::replay_schema::relax(GOOD_SCHEMA).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), expected);
+}
+
+#[test]
+fn relax_schema_with_a_bad_input_is_exit_1_and_writes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let schema = dir.path().join("s.cedarschema");
+    std::fs::write(&schema, "namespace {").unwrap();
+    let out = dir.path().join("r.cedarschema");
+    let output = relax(&schema, &out);
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("not a valid Cedar schema"), "{stderr}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn relax_schema_with_out_equal_to_the_input_is_exit_1_and_keeps_the_input() {
+    let dir = TempDir::new().unwrap();
+    let schema = dir.path().join("s.cedarschema");
+    std::fs::write(&schema, GOOD_SCHEMA).unwrap();
+    let output = relax(&schema, &schema);
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(std::fs::read_to_string(&schema).unwrap(), GOOD_SCHEMA);
+}
+
+#[test]
+fn relax_schema_with_an_unwritable_out_is_exit_2() {
+    let dir = TempDir::new().unwrap();
+    let schema = dir.path().join("s.cedarschema");
+    std::fs::write(&schema, GOOD_SCHEMA).unwrap();
+    let output = relax(&schema, dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("could not be written"), "{stderr}");
+}
