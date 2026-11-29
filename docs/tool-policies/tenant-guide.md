@@ -438,8 +438,9 @@ model endpoint of the operator.
 
 **Which calls go to the judge.** The gateway, not the judge, selects the calls. A call goes to
 the judge when the highest severity of its earlier findings is in a band (by default `low` to
-`medium`), or when the operator listed its tool in `always_tools`. A call with a `high` finding
-already has a reason to block, so it does not go to the judge. A call with no finding goes to the
+`medium`), or when the operator listed its tool in `always_tools`. With the default
+`max_severity` (`medium`), a call with a `high` finding already has a reason to block, so it does
+not go to the judge. A call with no finding goes to the
 judge only through `always_tools`. The band does not see the history findings
 (`mixed_sessions`, `forged_history`, `history_truncated`).
 
@@ -470,6 +471,7 @@ the failure:
 | `refused` | The model refused to answer. |
 | `no_text` | The request had no screen, so the judge had no message text. |
 | `not_configured` | You opted in, but the gateway has no judge. Always `high`. |
+| `too_large` | The call arguments were larger than the bound that the operator set (`max_argument_bytes`, by default 65536 bytes). The gateway did not send the call to the model. |
 | `panic` | The judge stage failed with a defect. |
 
 Under `detectors-block-high`, a failure at `high` blocks the call. So a judge outage blocks every

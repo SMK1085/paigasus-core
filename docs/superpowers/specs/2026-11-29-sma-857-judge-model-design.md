@@ -91,6 +91,15 @@ the code before they were folded in.
   history order of R1.
 - R3. "Change the default `failure_severity` to `medium`." Sven kept `high` (S3).
 
+### Final-wave notes (after the final review)
+
+- N1. Docs only: § 5 and § 7.2 said "the `panicked` finding". The finding version is `panic`
+  (plan rule PD2 and the code). The metric outcome stays `panicked`.
+- N2. Ruling FR1 adds `judge.max_argument_bytes` (default 65536, 1024 to 1048576) and the
+  failure member `too_large`, the 15th metric outcome. An oversize call sends no request and is
+  not cut, so prompt `p1` does not change. This section does not rewrite D7 and D18; the code,
+  the runbooks and the CHANGELOG hold the full set.
+
 ## 1. Intent
 
 The built-in detectors and the webhooks find suspicious tool calls by pattern. A pattern cannot
@@ -451,7 +460,7 @@ Sven chose a.
   Each gives `detector_error` for that call, at the judge's `failure_severity` (default `high`, as
   SMA-855 D16; Sven kept it, S3), with the version set to the member name. `not_configured` uses
   `high`, because no judge table gives a failure severity. A panic gives the pipeline's
-  `panicked` finding. A failure is not cached. `check_late` keeps a judge `detector_error` with
+  `detector_error` finding with version `panic` (the metric outcome is `panicked`). A failure is not cached. `check_late` keeps a judge `detector_error` with
   one of these versions, as SMA-856 P7 does for webhooks, and keeps a `judge_block` only with
   severity `high` and version `p1`. A judge failure logs one warn, with the member name and no
   text, rate-limited to one per member per 60 s per process.
@@ -861,7 +870,8 @@ So a tenant can see that no judge is configured only through the decision log, w
   nothing.
 - The time budget: slow webhooks do not shorten the judge's budget; a judge over its budget
   gives `detector_error` version `deadline`; the hold deadline still cuts both.
-- A panicking judge gives the `panicked` finding (the guard).
+- A panicking judge gives the `detector_error` finding with version `panic`, and the metric
+  outcome `panicked` (the guard).
 - The label pin: a judge finding counts under the label `judge`, and the name is exactly
   `judge` (D13). The failure triples exist at every severity.
 - An allow verdict leaves the earlier findings as they are (A1).

@@ -39,11 +39,14 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   "tenant"`), also in mode `log_only`. No default model ships: no tested chat model passed the
   benchmark rule (`docs/evals/2026-11-29-sma-857-judge-bench.md`). See
   `docs/ops/RUNBOOK-tool-policies.md` section 12 (SMA-857).
+- `judge.max_argument_bytes` (default 65536, 1024 to 1048576) bounds the call arguments that go
+  to the judge. The gateway does not cut the arguments. A call with larger arguments sends no
+  request and gets `detector_error` version `too_large` at the `failure_severity` (SMA-857).
 - The judge opt-in. A tenant opts in with the new IAM setting `judge` (gRPC
   `PutToolPolicySettingsRequest.judge`, REST `judge`). With the file policy source, an
   `[[tool_policy.org]]` entry sets `judge = true`. The flag is part of the version token of the
   policy cache (SMA-857).
-- New metrics: `gateway_tool_policy_judge_calls_total{outcome}` (14 fixed outcomes) and
+- New metrics: `gateway_tool_policy_judge_calls_total{outcome}` (15 fixed outcomes) and
   `gateway_tool_policy_judge_tokens_total{billing}`. `gateway_tokens_charged_total` gets the new
   `source="judge"`. `gateway_tool_policy_detector_seconds{stage="judge"}` measures the judge
   stage. With a judge, `gateway_tool_policy_findings_total` primes four more judge triples
@@ -53,7 +56,9 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - The holds that queue behind a decision are now decided together in one batch, in completion
   order. A hold waits for at most one decision before its own decision starts. A hold that a
   timeout ruled on during the batch is skipped (SMA-857).
-- Rollout note: roll out the new IAM before a tenant opts in to the judge. A rollback of
+- Rollout note: roll out the new IAM and the new gateway to every gateway pod before a tenant
+  opts in to the judge. An old gateway reads no `judge` field, so it ignores the opt-in and gives
+  no `not_configured` finding. A rollback of
   migration m0017 drops every judge opt-in, and no finding shows it (SMA-857).
 
 ### Changed
@@ -65,7 +70,6 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - **Breaking for a webhook configuration:** `judge_block` is now a reserved finding kind. A
   webhook provider that returns `judge_block` now gets a `check` failure for that call, and a
   webhook that declares `judge_block` in `kinds` fails at boot (SMA-857 D13).
-
 - The OpenAI upstream client no longer follows redirects. An upstream 3xx answer now gives a 502
   `UpstreamUnavailable` (SMA-750).
 - `gateway_tool_policy_overhead_seconds` no longer includes the wait time of the late stages (the

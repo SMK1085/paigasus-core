@@ -916,6 +916,7 @@ max_severity      = "medium"
 always_tools      = []
 billing           = "tenant"
 max_message_bytes = 16384
+max_argument_bytes = 65536
 max_output_tokens = 512
 temperature       = 0.0
 response_format   = true
@@ -937,8 +938,9 @@ cache_ttl_secs    = 600
 | `always_tools` | `[]` | Tool names that always go to the judge. Each name is `[A-Za-z0-9_.-]{1,128}`, exact and case-sensitive. No duplicates. |
 | `billing` | `tenant` | `tenant` or `operator`. |
 | `max_message_bytes` | 16384 | 8192 to 1048576. The bound of the message text that the judge reads. |
+| `max_argument_bytes` | 65536 | 1024 to 1048576. The bound of the call arguments, in bytes. A call with larger arguments does not go to the judge. It gets `detector_error` version `too_large`. |
 | `max_output_tokens` | 512 | At least 1. |
-| `temperature` | 0.0 | 0 to 2. The gateway always sends it. |
+| `temperature` | 0.0 | 0 to 2. With no key, the gateway sends 0.0. The gateway always sends it. |
 | `reasoning_effort` | not set | Sent only when set. Not empty, and no whitespace at its ends. |
 | `response_format` | `true` | `false` sends no JSON schema, for an endpoint that refuses it. The gateway always checks the answer against the schema itself. |
 | `max_concurrency` | 4 | At least 1. The judge calls of one batch that run at the same time. |
@@ -1034,12 +1036,20 @@ decision log.
 The judge needs the request screen. When an opted-in request has no screen, or the screen failed,
 a selected call gets `detector_error` version `no_text`.
 
+The gateway does not cut the call arguments. When the arguments of a selected call are larger
+than `max_argument_bytes` (65536 bytes by default), the gateway sends no request for that call.
+The call gets `detector_error` version `too_large` at `failure_severity`, and nothing is cached
+or charged. This is fail closed: a model cannot skip the judge with large arguments. Under
+`detectors-block-high` with the default `failure_severity = "high"`, such a call is blocked. If
+a tool of a tenant sends large arguments, for example a file body, increase `max_argument_bytes`
+and plan for the token cost below.
+
 ### The fail setting
 
 A judge failure gives one `detector_error` finding for that call. Its detector is `judge`. Its
 severity is `failure_severity`. Its version is the failure: `timeout`, `deadline`, `transport`,
-`overloaded`, `status`, `shape`, `refused`, `no_text` or `not_configured`. `not_configured` is
-always `high`. A panic of the judge gives the pipeline version `panic`, and the metric outcome
+`overloaded`, `status`, `shape`, `refused`, `no_text`, `not_configured` or `too_large`.
+`not_configured` is always `high`. A panic of the judge gives the pipeline version `panic`, and the metric outcome
 `panicked`. The
 gateway does not cache a failure. It writes at most one `warn` for each failure member in 60
 seconds, and the event holds no text.
@@ -1098,7 +1108,10 @@ the table gives the values of each tested model that answered:
 So plan for about 1,600 to 2,100 tokens for each judge call. The benchmark rows have no system
 text. The gateway also sends the system text, so a production call can use more tokens. The
 message text is at most `max_message_bytes` (16384 bytes by default). That is about 4,100
-tokens at 4 bytes per token.
+tokens at 4 bytes per token. The call arguments also count, and the benchmark rows have only
+short arguments. The arguments are at most `max_argument_bytes` (65536 bytes by default). That
+is about 16,400 more tokens at 4 bytes per token. So one judge call can use up to about 22,000
+tokens with the defaults. A larger `max_argument_bytes` increases this limit.
 
 `always_tools` sends every call of a listed tool to the judge. A busy `bash` tool in
 `always_tools` can be the largest token cost of a tenant. For example, 1,000 `bash` calls each
@@ -1117,7 +1130,7 @@ after an opt-out, the gateway reads no cached verdict for that tenant.
 ### Metrics and the alert
 
 - `gateway_tool_policy_judge_calls_total{outcome}` counts the tool calls that the judge saw.
-  `outcome` is one of 14 values: `block`, `allow`, `cache_block`, `cache_allow`, the nine
+  `outcome` is one of 15 values: `block`, `allow`, `cache_block`, `cache_allow`, the ten
   failure members, and `panicked`. A call that the pipeline does not select is not counted.
 - `gateway_tool_policy_judge_tokens_total{billing}` counts the judge tokens. `billing` is
   `tenant` or `operator`.
@@ -1138,8 +1151,9 @@ section 4, "`GatewayJudgeFailing`".
    (`rs/crates/services/paigasus-gateway/examples/judge_bench.rs`) can score a new model with the
    gateway prompt and adapter.
 2. Make sure that the endpoint accepts `temperature`. The gateway always sends
-   `judge.temperature`, and the config cannot omit it. So a model that refuses the temperature
-   cannot be the gateway judge yet. For example, Claude Haiku 5.5 on the Anthropic
+   `judge.temperature`. With no `temperature` key, the gateway sends 0.0. The gateway cannot
+   omit the field from the request. So a model that refuses every temperature value cannot be the
+   gateway judge yet. For example, Claude Haiku 5.5 on the Anthropic
    OpenAI-compatible endpoint answers HTTP 400 to `temperature = 0.0`.
 3. Make sure that the endpoint accepts a strict JSON schema in `response_format`. If it does not,
    set `response_format = false`.
@@ -1154,4 +1168,6 @@ section 4, "`GatewayJudgeFailing`".
 Migration m0017 adds the column `judge` to `tool_policy_settings`, with the default `false`. The
 `down` step drops the column. After a rollback, every tenant that opted in loses the opt-in, and
 the gateway stops sending its calls to the judge. No finding shows it. Set the flag again by hand
-after the next `up`. Roll out the new IAM before you tell a tenant to opt in.
+after the next `up`. Roll out the new IAM and the new gateway to every gateway pod before you
+tell a tenant to opt in. An old gateway reads no `judge` field. It ignores the opt-in of the
+tenant and gives no `not_configured` finding.
