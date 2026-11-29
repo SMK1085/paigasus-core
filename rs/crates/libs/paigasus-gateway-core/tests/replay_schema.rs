@@ -245,6 +245,19 @@ fn a_raw_schema_with_a_namespace_named_set_is_a_schema() {
 }
 
 #[test]
+fn a_wrapper_whose_inner_schema_looks_like_a_namespace_is_a_wrapper() {
+    let inner = r#"{"actions":{"entityTypes":{},"actions":{"a":{}}}}"#;
+    let body = format!("{{\"cedar_schema\":{inner}}}");
+    assert!(relax(&body).is_ok());
+    assert_eq!(gateway_actions(&body).unwrap(), gateway_actions(inner).unwrap());
+}
+
+#[test]
+fn a_wrapper_with_an_empty_schema_relaxes_like_an_empty_schema() {
+    assert_eq!(relax(r#"{"cedar_schema":{}}"#).unwrap(), relax("{}").unwrap());
+}
+
+#[test]
 fn a_body_with_a_null_schema_is_a_parse_error() {
     match relax(r#"{"set": {"cedar_schema": null}}"#) {
         Err(RelaxError::Parse(m)) => assert!(m.contains("cedar_schema is null"), "{m}"),

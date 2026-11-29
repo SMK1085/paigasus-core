@@ -126,7 +126,7 @@ Expected: FAIL to compile, "cannot find function `relax`".
 - [ ] **Step 4: Implement `replay_schema.rs`**
 
 - `const INPUT: &str = RESERVED_CONTEXT_NAMES[0]; const INPUT_TEXT: &str = RESERVED_CONTEXT_NAMES[1];`
-- `fn parse(schema: &str) -> Result<SchemaFragment, RelaxError>`: strip one leading `\u{feff}`. If the first non-whitespace char is `{`: `serde_json::from_str::<Value>`; take `cedar_schema`, else `set.cedar_schema` when `set` is an object with that key, else the whole object; a `null` value gives `Parse("the compiled-tool-policies body has no schema (cedar_schema is null: no compiled version)")`; then `SchemaFragment::from_json_value`. Otherwise `SchemaFragment::from_cedarschema_str`, warnings ignored.
+- `fn parse(schema: &str) -> Result<SchemaFragment, RelaxError>`: strip one leading `\u{feff}`. If the first non-whitespace char is `{`: `serde_json::from_str::<Value>`; first try `SchemaFragment::from_json_value` on the whole object (a raw schema), then take `set.cedar_schema`, else a top-level `cedar_schema`, else the whole object (which gives the own parse error of Cedar); a `null` value gives `Parse("the compiled-tool-policies body has no schema (cedar_schema is null: no compiled version)")`; then `SchemaFragment::from_json_value`. Otherwise `SchemaFragment::from_cedarschema_str`, warnings ignored.
 - `fn is_hoisted_name(name: &str) -> bool`: the Global Constraints rule. A comment names `dogwood-language/src/api.rs:2321-2333` (Dogwood 1.2.0, rev `8ffd2106`).
 - `relax`: steps 1-4 of spec 5.1 on `to_json_value()`. An inline record is `"type": "Record"`; any other `type` value (`"EntityOrCommon"`, a type name) is not. Validate with `TryInto::<cedar_policy::Schema>::try_into(fragment.clone())`, then `to_cedarschema()`. Both failures are `Print`.
 - `Display` texts, exact (`<a>` is `escape(action)`; `<m>` is Cedar's message):
@@ -285,7 +285,7 @@ WARNING: Dogwood 1.2 checks each replayed call against its action schema. The tr
   arguments, so with your real schema every call to a tool with a required argument replays as DENY.
   Replay against <path>. It is your schema with every context.input attribute and context.input_text
   optional and the temporal slot attributes removed. Do not deploy or validate against that file.
-  A forbid that reads context.input or context.input_text never applies on replay, so replay can
+  A forbid that reads context.input or context.input_text with no `has` check fails on replay, and Cedar skips it. So replay can
   ALLOW a call that the gateway blocked.
 ```
 Then, only when `undeclared > 0` and `replay_schema` is set:
@@ -490,7 +490,7 @@ Replace lines 2013-2023. Keep the heading. The new text, in STE, holds:
 - How to get the input: the `set.cedar_schema` field of `GET /v1/organizations/{id}/compiled-tool-policies`, or the whole response body. A body with `"cedar_schema": null` has no compiled version.
 - The two commands, as code blocks: `paigasus-gateway decisions export ... --out acme.log --policy-schema schema.json` (it writes `acme.log.replay.cedarschema`), and `paigasus-gateway decisions relax-schema --policy-schema schema.json --out acme.replay.cedarschema` (no NATS read).
 - The rule: "Validate against your real schema. Use the relaxed copy only for `dogwood replay`."
-- The residuals: a line whose action the schema does not declare replays as `DENY` (the summary counts them); a `forbid` that reads `context.input` or `context.input_text` never applies on replay, so replay can `ALLOW` a call that the gateway blocked; a revision 1 schema has no `max_severity`, so every call replays as `DENY`; the replay omits the floor policy set.
+- The residuals: a line whose action the schema does not declare replays as `DENY` (the summary counts them); a `forbid` that reads `context.input` or `context.input_text` with no `has` check fails on replay and Cedar skips it, so replay can `ALLOW` a call that the gateway blocked; a revision 1 schema has no `max_severity`, so every call replays as `DENY`; the replay omits the floor policy set.
 - The manual step stays as the fallback: make every `context.input` attribute and `context.input_text` optional, and remove every top-level context attribute whose name ends in `__temporal_<digits>`, and `providers`.
 - Remove the sentence "SMA-815 plans a generator ... make the copy by hand." Point to the two fixtures `decision-trace.strict.cedarschema` and `decision-trace.cedarschema` as the example.
 

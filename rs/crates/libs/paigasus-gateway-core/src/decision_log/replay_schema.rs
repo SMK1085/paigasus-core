@@ -43,24 +43,17 @@ pub enum RelaxError {
     Print(String),
 }
 
-/// True when `body` is a raw Cedar JSON schema: every top-level value (a namespace) is an object
-/// whose keys are all schema keys. A namespace may be named `cedar_schema` or `set`, so this check
-/// runs before the body-shaped lookups.
-fn is_raw_json_schema(body: &Value) -> bool {
-    const KEYS: [&str; 4] = ["entityTypes", "actions", "commonTypes", "annotations"];
-    body.as_object()
-        .is_some_and(|map| map.values().all(|ns| ns.as_object().is_some_and(|o| o.keys().all(|k| KEYS.contains(&k.as_str())))))
-}
-
 /// Reads a schema in Cedar text form, in JSON form, or inside the body of
 /// `GET .../compiled-tool-policies`.
 fn parse(schema: &str) -> Result<SchemaFragment, RelaxError> {
     let text = schema.strip_prefix('\u{feff}').unwrap_or(schema);
     if text.trim_start().starts_with('{') {
         let body: Value = serde_json::from_str(text).map_err(|e| RelaxError::Parse(e.to_string()))?;
-        let chosen = if is_raw_json_schema(&body) {
-            &body
-        } else if let Some(v) = body.get("set").and_then(|s| s.get("cedar_schema")) {
+        // A raw schema: Cedar accepts the whole object. A namespace may be named `cedar_schema` or `set`.
+        if let Ok(raw) = SchemaFragment::from_json_value(body.clone()) {
+            return Ok(raw);
+        }
+        let chosen = if let Some(v) = body.get("set").and_then(|s| s.get("cedar_schema")) {
             v
         } else if let Some(v) = body.get("cedar_schema") {
             v

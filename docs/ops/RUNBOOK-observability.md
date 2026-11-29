@@ -2054,6 +2054,12 @@ fixtures `rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace.strict
 `rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace.cedarschema` show the strict and the
 relaxed form.
 
+When `relax` refuses the schema, first look at `context` and `context.input` of the action. If the
+context is a common-type name, copy that record type inline into the action. If `context.input` is a
+common-type name, copy that record type inline into the action also. If `context.input` is not a
+record type at all (for example `String`), replace it with an empty record `{}` in the copy. A policy
+that reads `context.input` then gets an evaluation error on replay. Cedar skips that policy.
+
 ### `TargetDown` — a scrape target is unreachable (critical)
 
 **Meaning.** `up == 0` for 2 minutes — Prometheus could not scrape `/metrics` on the named

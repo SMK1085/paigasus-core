@@ -228,16 +228,23 @@ pub async fn run(args: Vec<String>) -> Exit {
         result.summary.undeclared = count_undeclared(&result.actions, declared);
     }
     let summary = result.summary.to_string();
+    // A hard link or a symlink made after `parse_args` must not let the trace replace another input or output.
+    if let Some(out) = &args.out
+        && let Some(flag) = out_alias(out, args.policy_schema.as_deref(), args.report.as_deref())
+    {
+        eprintln!("error: --out must not be the same file as {flag}");
+        return Exit::BadArgs;
+    }
     if let Err(e) = write_all(&args, &result.lines) {
         eprintln!("error: the trace could not be written: {e}");
         return Exit::Nats;
     }
     if let (Some((text, _)), Some(path)) = (&relaxed, &relaxed_file) {
-        let others: Vec<&Path> = args.out.iter().chain(args.report.iter()).map(PathBuf::as_path).collect();
+        let others: Vec<&Path> = args.out.iter().chain(args.report.iter()).chain(args.policy_schema.iter()).map(PathBuf::as_path).collect();
         match write_guarded(path, &others, text) {
             Ok(()) => {}
             Err(WriteError::Alias) => {
-                eprintln!("error: the relaxed schema file must not be the same file as --out or --report");
+                eprintln!("error: the relaxed schema file must not be the same file as --out, --report or --policy-schema");
                 return Exit::BadArgs;
             }
             Err(WriteError::Io(e)) => {
@@ -248,7 +255,7 @@ pub async fn run(args: Vec<String>) -> Exit {
     }
     eprint!("{summary}");
     if let Some(path) = &args.report {
-        let others: Vec<&Path> = args.out.iter().map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
+        let others: Vec<&Path> = args.out.iter().chain(args.policy_schema.iter()).map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
         match write_guarded(path, &others, &summary) {
             Ok(()) => {}
             Err(WriteError::Alias) => {
@@ -274,6 +281,14 @@ fn report_alias_text(has_relaxed_file: bool) -> &'static str {
     }
 }
 
+/// The flag whose file is the same existing file as `--out`, if any.
+fn out_alias(out: &Path, policy_schema: Option<&Path>, report: Option<&Path>) -> Option<&'static str> {
+    [("--policy-schema", policy_schema), ("--report", report)]
+        .into_iter()
+        .find(|(_, other)| other.is_some_and(|other| same_existing_file(out, other)))
+        .map(|(flag, _)| flag)
+}
+
 enum WriteError {
     /// The path is the same file as one of the other outputs.
     Alias,
@@ -293,6 +308,26 @@ fn write_guarded(path: &Path, others: &[&Path], text: &str) -> Result<(), WriteE
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hard_link_relaxed_file_to_the_policy_schema_is_refused_and_the_schema_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (schema, relaxed) = (dir.path().join("policy.cedarschema"), dir.path().join("trace.dw.replay.cedarschema"));
+        std::fs::write(&schema, "schema").unwrap();
+        std::fs::hard_link(&schema, &relaxed).unwrap();
+        assert!(matches!(write_guarded(&relaxed, &[&schema], "relaxed"), Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&schema).unwrap(), "schema");
+    }
+
+    #[test]
+    fn a_hard_link_out_to_the_policy_schema_is_found_before_the_trace_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (schema, out) = (dir.path().join("policy.cedarschema"), dir.path().join("trace.dw"));
+        std::fs::write(&schema, "schema").unwrap();
+        std::fs::hard_link(&schema, &out).unwrap();
+        assert_eq!(out_alias(&out, Some(&schema), None), Some("--policy-schema"));
+        assert_eq!(std::fs::read_to_string(&schema).unwrap(), "schema");
+    }
 
     #[test]
     fn a_hard_link_report_is_refused_and_the_trace_stays() {
