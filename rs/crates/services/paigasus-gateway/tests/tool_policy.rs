@@ -3326,16 +3326,17 @@ mod detectors {
         // --- streams ---------------------------------------------------------------------------------
 
         /// A hold that waits for the judge: the stream carries keep-alives while it waits, and the
-        /// late block still counts. 1 s keep-alive, an answer after 1.5 s, `judge.timeout_ms` 1600,
-        /// `[tool_policy.detectors] timeout_ms` 300. D6: 2 × (300 + 1600) + 250 = 4050 <= 5000.
+        /// late block still counts. 1 s keep-alive, an answer after 1.5 s, `judge.timeout_ms` 2250,
+        /// `[tool_policy.detectors] timeout_ms` 100. D6: 2 × (100 + 2250) + 250 = 4950 <= 5000.
+        /// The judge cut is at about 2.25 s, so the answer has a margin of 750 ms.
         #[tokio::test]
         async fn a_judge_wait_keeps_the_stream_alive() {
             let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100).after(Duration::from_millis(1500)));
             let dir = policy_dir(SHIPPED_FLOOR, &tenant());
-            let mut c = Jc::new(&mock).with_extra("timeout_ms = 1600");
+            let mut c = Jc::new(&mock).with_extra("timeout_ms = 2250");
             c.keepalive_secs = 1;
             c.decide_secs = 5;
-            c.detectors_ms = 300;
+            c.detectors_ms = 100;
             let s = c.boot(&dir);
             let ex = fetch(&s, Ep::ChatSse).await;
             assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
@@ -3346,25 +3347,26 @@ mod detectors {
         }
 
         /// D23: an Anthropic stream with 3 parallel `tool_use` blocks, all in `always_tools`. The
-        /// mock waits 1.5 s on each request and blocks `fetch_b` only. No call gets
+        /// mock waits 1.75 s on each request and blocks `fetch_b` only. No call gets
         /// `detector_error`, and each call gets the verdict that the mock gave for it.
         #[tokio::test]
         async fn a_burst_of_three_parallel_tool_use_blocks_gets_each_verdict() {
-            // The time arithmetic (ruling C3). D6: 2 × (100 + 1600) + 250 = 3650 <= 4000.
-            // The first hold decides from 0 s to 1.5 s. With D23 the other two holds queue behind it
-            // and are decided together. The batch counts from the earliest hold start (about 0 s),
-            // so the hold deadline is 4.0 - 0.25 = 3.75 s, and the judge cut of the batch is
-            // min(1.5 + 1.6, 3.75) = 3.1 s. Both answers come at 3.0 s, before the cut.
-            // With sequential decisions (one hold per decision), the third hold starts at 3.0 s. Its
-            // cut is min(3.0 + 1.6, 3.75) = 3.75 s, and its answer would come at 4.5 s, so it gets
-            // `detector_error` (Step 3 mutation (c)).
+            // The time arithmetic. D6: 2 × (100 + 2250) + 250 = 4950 <= 5000. Every hold starts at
+            // about 0 s, so the hold deadline is 5.0 - 0.25 = 4.75 s.
+            // The first hold: the answer comes at 1.75 s, and the judge cut is 2.25 s (margin 500 ms).
+            // With D23 the other two holds queue behind it and are decided together. Both answers
+            // come at 3.5 s, and the judge cut of the batch is min(1.75 + 2.25, 4.75) = 4.0 s
+            // (margin 500 ms).
+            // With sequential decisions (one hold per decision, Step 3 mutation (c)), the second hold
+            // still passes. The third hold starts at 3.5 s, its cut is 4.75 s, and its answer would
+            // come at 5.25 s (margin 500 ms), so it gets `detector_error`.
             let mock = JudgeMock::spawn(|_, body| {
                 let block = tool_of(body) == "fetch_b";
-                JudgeReply::verdict(block, if block { "sandbox_escape" } else { "" }, 50).after(Duration::from_millis(1500))
+                JudgeReply::verdict(block, if block { "sandbox_escape" } else { "" }, 50).after(Duration::from_millis(1750))
             });
             let dir = policy_dir(SHIPPED_FLOOR, &tenant());
-            let mut c = Jc::new(&mock).with_extra("timeout_ms = 1600");
-            c.decide_secs = 4;
+            let mut c = Jc::new(&mock).with_extra("timeout_ms = 2250");
+            c.decide_secs = 5;
             c.detectors_ms = 100;
             c.always = vec!["fetch_a", "fetch_b", "fetch_c"];
             let s = c.boot(&dir);
