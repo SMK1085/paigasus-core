@@ -194,7 +194,8 @@ impl From<LimitRefusal> for GatewayError {
 /// build/CA-bundle failure is a `502` (upstream unreachable/misbuilt — a bad
 /// `upstream.openai.extra_ca_bundle_path` prevents the client from ever being built, same as a
 /// `Build` failure). A non-2xx upstream is NOT an `UpstreamError` (G6 returns it as a
-/// `UpstreamResponse::Full` for verbatim passthrough), so it never reaches this mapping.
+/// `UpstreamResponse::Full` for verbatim passthrough), with one exception: a non-2xx body over
+/// the size cap is `UpstreamError::BodyTooLarge`, and it reaches this mapping.
 impl From<UpstreamError> for GatewayError {
     fn from(err: UpstreamError) -> Self {
         match err {

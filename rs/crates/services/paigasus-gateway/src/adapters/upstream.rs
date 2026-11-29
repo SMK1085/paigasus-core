@@ -67,6 +67,14 @@ impl ResponseHead {
         }
     }
 
+    /// Insert only `request-id`, when present. A gateway answer that is not an upstream relay uses
+    /// this: the other D8 headers describe the upstream answer, not the gateway answer.
+    pub fn apply_request_id(&self, headers: &mut HeaderMap) {
+        if let Some(v) = &self.request_id {
+            headers.insert("request-id", v.clone());
+        }
+    }
+
     /// Insert `request-id`, `retry-after` and `x-should-retry` when present. Never `content-type`.
     pub fn apply(&self, headers: &mut HeaderMap) {
         if let Some(v) = &self.request_id {
@@ -135,7 +143,8 @@ impl std::fmt::Debug for UpstreamResponse {
 }
 
 /// Errors from an egress client: reqwest build/send/connect/read failures, a refused redirect and
-/// a CA-bundle fault. A non-2xx upstream is NOT an error.
+/// a CA-bundle fault. A non-2xx upstream is NOT an error, except `BodyTooLarge`, which can carry a
+/// non-2xx status.
 #[derive(Debug, thiserror::Error)]
 pub enum UpstreamError {
     /// The `reqwest::Client` could not be built (TLS backend init, invalid builder config). An

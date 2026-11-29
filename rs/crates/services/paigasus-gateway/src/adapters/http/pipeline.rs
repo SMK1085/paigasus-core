@@ -368,7 +368,11 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 _ => GatewayError::UpstreamResponseTooLarge,
             };
             let mut resp = err.into_response();
-            head.apply(resp.headers_mut());
+            // Only the upstream `request-id` is copied: `retry-after` and `x-should-retry` of the
+            // upstream do not describe this gateway answer. The 502 is not retryable, also when
+            // the interception error (which sends no `x-should-retry` itself) is the answer.
+            head.apply_request_id(resp.headers_mut());
+            resp.headers_mut().insert("x-should-retry", HeaderValue::from_static("false"));
             add_request_report(&mut resp, &request_entries);
             let status = resp.status();
             (resp, status)

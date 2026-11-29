@@ -152,11 +152,12 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
                 endpoint,
                 status = status.as_u16(),
                 limit,
-                config_key = "messages.max_held_bytes",
+                config_key = super::messages::MESSAGES.cap_key,
                 "the upstream answer passed the body cap"
             );
             let mut resp = GatewayError::UpstreamResponseTooLarge.into_response();
-            head.apply(resp.headers_mut());
+            // Only the upstream `request-id` is copied, not `retry-after` or `x-should-retry`.
+            head.apply_request_id(resp.headers_mut());
             let status = resp.status();
             (resp, status)
         }

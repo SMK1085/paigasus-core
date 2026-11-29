@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,14 +15,17 @@ use axum::http::{Request, StatusCode, header};
 use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
+use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
 use paigasus_gateway::application::limits::Limits;
-use paigasus_gateway::config::AnthropicConfig;
+use paigasus_gateway::application::tool_policy::{CacheSettings, PolicyCache, RequestToolPolicy};
+use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
 use paigasus_gateway::service_info::Capabilities;
-use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnFailure};
+use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnFailure, OnUnavailable, TenantMode};
 use paigasus_logging::test_support::capture_logs_at;
 use secrecy::SecretString;
 use support::MockOpenAi;
-use support::limits::{CALLER_KEY, NON_STREAM_BODY, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, app_with, limits, openai, rules, sample, send};
+use support::limits::{CALLER_KEY, NON_STREAM_BODY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, app_with, limits, openai, rules, sample, send};
+use tempfile::TempDir;
 use tower::ServiceExt;
 
 const MIB: usize = 1 << 20;
@@ -77,6 +81,11 @@ fn anthropic(base_url: &str) -> AnthropicClient {
 
 /// The router over one mock, with the three caps of this file and every route on.
 fn app(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolInterception>>) -> Router {
+    app_with_policy(base_url, limits, ti, None)
+}
+
+/// [`app`] with an optional request-side tool policy.
+fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolInterception>>, tool_policy: Option<Arc<RequestToolPolicy>>) -> Router {
     router(AppState {
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
@@ -86,7 +95,7 @@ fn app(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolIntercept
         limits,
         dpop_enabled: false,
         tool_interception: ti,
-        tool_policy: None,
+        tool_policy,
         responses: Some(Arc::new(ResponsesSettings {
             max_request_bytes: MIB,
             max_record_bytes: MIB,
@@ -191,6 +200,7 @@ async fn the_answer_follows_the_interception_mode() {
     let sent = chat(&app(&ok.base_url, None, ti_with(OnFailure::Block))).await;
     assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
     assert_eq!(code(&sent), "tool-interception-malformed-response");
+    assert_eq!(sent.header("x-should-retry"), "false", "a cap hit is not retryable, also with the interception error");
     assert_eq!(malformed(), before + 1.0, "block counts on_failure");
 
     assert_too_large(&chat(&app(&ok.base_url, None, ti_with(OnFailure::Allow))).await);
@@ -199,6 +209,83 @@ async fn the_answer_follows_the_interception_mode() {
     let error = chunked(StatusCode::INTERNAL_SERVER_ERROR, 1_500).await;
     assert_too_large(&chat(&app(&error.base_url, None, ti_with(OnFailure::Block))).await);
     assert_eq!(malformed(), before + 2.0, "a non-2xx counts no on_failure");
+    assert_too_large(&chat(&app(&error.base_url, None, ti_with(OnFailure::Allow))).await);
+    assert_eq!(malformed(), before + 2.0, "a non-2xx counts no on_failure with allow");
+}
+
+/// A policy directory: a tenant set that permits every principal for `ORG_A` and forbids `blocked_rm`.
+fn policy_dir() -> TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("floor.cedar"),
+        "// SPDX-License-Identifier: Apache-2.0\n@id(\"floor-rm\") forbid(principal, action == Pgs::Gateway::Action::\"floor_rm\", resource);\n",
+    )
+    .expect("floor");
+    let t = dir.path().join("tenants").join(ORG_A);
+    std::fs::create_dir_all(&t).expect("tenant dir");
+    std::fs::write(
+        t.join("policies.cedar"),
+        r#"@id("p") permit(principal is Pgs::Iam::Principal, action, resource); @id("t") forbid(principal, action == Pgs::Gateway::Action::"blocked_rm", resource);"#,
+    )
+    .expect("tenant");
+    dir
+}
+
+/// The enforced request side over the file source in `dir`.
+fn tool_policy(dir: &TempDir) -> Option<Arc<RequestToolPolicy>> {
+    let settings = ToolPolicySettings {
+        enabled: true,
+        default_mode: TenantMode::Enforce,
+        on_policy_unavailable: OnUnavailable::Closed,
+        refresh: Duration::from_secs(30),
+        max_stale: Duration::from_secs(300),
+        idle_evict: Duration::from_secs(3600),
+        load_timeout: Duration::from_secs(60),
+        orgs: HashMap::new(),
+        settings_from_source: false,
+    };
+    let cache = PolicyCache::new(
+        Arc::new(FilePolicySource::new(dir.path())),
+        CacheSettings::from_settings(&settings),
+        Arc::new(paigasus_gateway::adapters::history::HmacHistoryDigester::keyless()),
+    );
+    Some(Arc::new(RequestToolPolicy::new(
+        cache,
+        settings,
+        Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()),
+    )))
+}
+
+/// A cap-hit 502 keeps the `paigasus-tool-decisions` report of the request side.
+#[tokio::test]
+async fn a_cap_hit_keeps_the_request_report() {
+    let dir = policy_dir();
+    let mock = chunked(StatusCode::OK, 3_500).await;
+    let app = app_with_policy(&mock.base_url, None, ti_with(OnFailure::Allow), tool_policy(&dir));
+    let body = r#"{"model":"claude-x","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read_file","description":"d","input_schema":{"type":"object"}},{"name":"blocked_rm","description":"d","input_schema":{"type":"object"}}]}"#;
+    let sent = read(&app, anthropic_post("/v1/messages", body)).await;
+    assert_too_large(&sent);
+    let entries: Vec<serde_json::Value> = serde_json::from_str(sent.header("paigasus-tool-decisions")).expect("an ASCII JSON header");
+    assert!(entries.iter().any(|e| e["side"] == "request" && e["tool"] == "blocked_rm"), "{entries:?}");
+}
+
+/// The 502 copies only the upstream `request-id`. The upstream `retry-after` and `x-should-retry`
+/// do not describe the gateway answer.
+#[tokio::test]
+async fn a_cap_hit_copies_only_the_request_id() {
+    let headers = vec![
+        ("request-id".to_owned(), "req_up_hdr".to_owned()),
+        ("x-should-retry".to_owned(), "true".to_owned()),
+        ("retry-after".to_owned(), "30".to_owned()),
+    ];
+    let mock = MockOpenAi::spawn_json_with_headers(StatusCode::OK, "application/json", headers, padded(3_500)).await;
+    let app = app(&mock.base_url, None, None);
+    let count = read(&app, anthropic_post("/v1/messages/count_tokens", COUNT_BODY)).await;
+    for sent in [messages(&app).await, count] {
+        assert_too_large(&sent);
+        assert_eq!(sent.header("request-id"), "req_up_hdr");
+        assert!(sent.headers.get("retry-after").is_none(), "{:?}", sent.headers);
+    }
 }
 
 /// Review Focus 4: a messages cap hit (the `Content-Length` pre-check) is in the Anthropic shape,
