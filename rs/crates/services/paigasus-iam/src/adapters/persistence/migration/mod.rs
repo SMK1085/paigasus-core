@@ -18,6 +18,7 @@ mod m0013_create_tool_policies;
 mod m0014_create_tool_policy_settings;
 pub mod m0015_tool_policy_held_versions;
 mod m0016_tool_policy_webhooks;
+mod m0017_tool_policy_judge;
 
 pub struct Migrator;
 
@@ -41,6 +42,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0014_create_tool_policy_settings::Migration),
             Box::new(m0015_tool_policy_held_versions::Migration),
             Box::new(m0016_tool_policy_webhooks::Migration),
+            Box::new(m0017_tool_policy_judge::Migration),
         ]
     }
 }

@@ -934,6 +934,36 @@ fn opt_in(names: &[&str]) -> Option<WebhookOptIn> {
     })
 }
 
+/// SMA-857: an absent `judge` keeps the flag, a present one sets it.
+#[tokio::test]
+async fn the_judge_opt_in_absent_keeps_present_sets() {
+    let Some(env) = setup(true, true, &tenant_accepted()).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let get = GetToolPolicySettingsRequest { org_prn: org.clone() };
+    let absent = c.get_tool_policy_settings(authed(get.clone(), &env.admin)).await.unwrap().into_inner();
+    assert!(!absent.settings.expect("settings").judge, "no row reads false");
+
+    let mut req = put_settings(&org, ToolPolicyMode::LogOnly, ToolPolicyFailMode::Closed);
+    req.judge = Some(true);
+    let put = c.put_tool_policy_settings(authed(req, &env.admin)).await.unwrap().into_inner();
+    assert!(put.settings.expect("settings").judge);
+    let keep = c
+        .put_tool_policy_settings(authed(put_settings(&org, ToolPolicyMode::LogOnly, ToolPolicyFailMode::Open), &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(keep.settings.expect("settings").judge, "an absent field keeps the flag");
+    let read = c.get_tool_policy_settings(authed(get, &env.admin)).await.unwrap().into_inner();
+    assert!(read.settings.expect("settings").judge);
+    let compiled = c.get_compiled_tool_policies(authed(get_compiled(&org, None), &env.admin)).await.unwrap().into_inner();
+    assert!(compiled.settings.expect("settings").judge);
+    let mut off = put_settings(&org, ToolPolicyMode::LogOnly, ToolPolicyFailMode::Open);
+    off.judge = Some(false);
+    let cleared = c.put_tool_policy_settings(authed(off, &env.admin)).await.unwrap().into_inner();
+    assert!(!cleared.settings.expect("settings").judge);
+}
+
 /// SMA-856: an absent field keeps the list, a present one replaces it, an empty one clears it.
 #[tokio::test]
 async fn the_webhook_opt_in_absent_keeps_present_replaces_empty_clears() {
