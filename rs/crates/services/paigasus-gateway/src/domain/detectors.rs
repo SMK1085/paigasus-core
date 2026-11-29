@@ -492,6 +492,39 @@ impl PipelineOutput {
     pub fn stage_of(&self, i: usize, j: usize) -> Stage {
         self.stages.get(i).and_then(|s| s.get(j)).copied().unwrap_or(Stage::BuiltIn)
     }
+
+    /// Split the output of one run over the calls of many holds back into one output per hold
+    /// (SMA-857 D23). `counts` holds the call count of each hold, in hold order. The first part
+    /// keeps `late_elapsed`, because the decider takes it out of the overhead once. The other
+    /// parts get zero. A `stages` vector that is shorter than `findings` (a built-in stage leaves
+    /// it empty) gives shorter parts, which [`Self::stage_of`] reads as built-in.
+    ///
+    /// # Panics
+    ///
+    /// When the counts do not sum to the subject count. That is a bug of the caller, not input.
+    #[must_use]
+    pub fn split(self, counts: &[usize]) -> Vec<PipelineOutput> {
+        let total: usize = counts.iter().sum();
+        assert!(
+            total == self.findings.len() && total == self.hosts.len(),
+            "the counts cover every subject: {total} against {} findings and {} hosts",
+            self.findings.len(),
+            self.hosts.len()
+        );
+        let mut findings = self.findings.into_iter();
+        let mut hosts = self.hosts.into_iter();
+        let mut stages = self.stages.into_iter();
+        counts
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| PipelineOutput {
+                findings: findings.by_ref().take(n).collect(),
+                hosts: hosts.by_ref().take(n).collect(),
+                stages: stages.by_ref().take(n).collect(),
+                late_elapsed: if i == 0 { self.late_elapsed } else { std::time::Duration::ZERO },
+            })
+            .collect()
+    }
 }
 
 impl fmt::Debug for PipelineOutput {
@@ -549,6 +582,44 @@ mod tests {
         let text = format!("{out:?}");
         assert_eq!(text, "PipelineOutput { subjects: 1, findings: 1, hosts: 1 }");
         assert!(!text.contains(CANARY));
+    }
+
+    /// SMA-857 D23: the output of one batch run goes back to its holds by their call counts.
+    #[test]
+    fn split_cuts_each_vector_by_the_counts_and_the_first_part_keeps_the_late_time() {
+        let f = |kind: &str| Finding::new("d", kind, Severity::Low, "v1");
+        let mut host = HostSet::new();
+        host.insert("h.example");
+        let out = PipelineOutput {
+            findings: vec![vec![f("a")], vec![], vec![f("c"), f("c2")]],
+            hosts: vec![None, Some(host), None],
+            stages: vec![vec![Stage::BuiltIn], vec![], vec![Stage::Webhook, Stage::Judge]],
+            late_elapsed: std::time::Duration::from_millis(7),
+        };
+        let parts = out.split(&[1, 0, 2]);
+        assert_eq!(parts.len(), 3);
+        let kinds = |p: &PipelineOutput| p.findings.iter().map(|v| v.iter().map(|x| x.kind.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(kinds(&parts[0]), [vec!["a".to_owned()]]);
+        assert!(parts[1].findings.is_empty() && parts[1].hosts.is_empty() && parts[1].stages.is_empty());
+        assert_eq!(kinds(&parts[2]), [Vec::<String>::new(), vec!["c".to_owned(), "c2".to_owned()]]);
+        assert_eq!(parts[2].hosts.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(parts[2].stages, [vec![], vec![Stage::Webhook, Stage::Judge]]);
+        assert_eq!(parts[2].stage_of(1, 1), Stage::Judge);
+        assert_eq!(
+            parts.iter().map(|p| p.late_elapsed).collect::<Vec<_>>(),
+            [std::time::Duration::from_millis(7), std::time::Duration::ZERO, std::time::Duration::ZERO]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the counts cover every subject")]
+    fn split_panics_when_the_counts_do_not_sum_to_the_length() {
+        let out = PipelineOutput {
+            findings: vec![vec![], vec![]],
+            hosts: vec![None, None],
+            ..PipelineOutput::default()
+        };
+        let _ = out.split(&[1]);
     }
 
     #[test]

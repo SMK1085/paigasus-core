@@ -484,6 +484,45 @@ impl ToolCallDecider for CedarDecider {
             Ok(decided)
         })
     }
+
+    /// The holds that queued behind one decision, decided together (SMA-857 D23). One hold is
+    /// [`Self::decide_by`]. For more: the reserve and the slots of each hold, one hold at a time
+    /// in completion order (R1), then one pipeline run over the calls of the batch (two runs,
+    /// polled together, when the batch mixes holds whose tenant part is unavailable: PD5), then
+    /// one decision per hold. `hold_start` is the completion of the first, earliest hold, so the
+    /// cut is the earliest deadline of the batch. Nothing is spawned.
+    fn decide_holds(&self, ctx: Arc<DecisionContext>, turn: Arc<ToolTurn>, holds: Vec<Vec<ToolCall>>, hold_start: Instant) -> DecideFuture {
+        if holds.len() == 1 {
+            let calls = holds.into_iter().next().expect("one hold");
+            return self.decide_by(ctx, turn, calls, hold_start);
+        }
+        // The ids of every hold come first, as in `decide_by` (SMA-753 spec D1).
+        let ids: Vec<Vec<Uuid>> = holds.iter().map(|calls| calls.iter().map(|_| self.recorder.mint_decision_id()).collect()).collect();
+        let hold = Hold {
+            recorder: Arc::clone(&self.recorder),
+            history: self.history.clone(),
+            labels: Arc::clone(&self.labels),
+            detectors: self.detectors.clone().filter(|_| available(&ctx).is_some()),
+            hold_start,
+        };
+        Box::pin(async move {
+            // Spec P9: the intent of every hold is recorded at the first poll and forgotten on the
+            // one exit of the future, as in `decide_by`.
+            let session = ctx.session.clone();
+            if let Some(s) = &session {
+                for (calls, ids) in holds.iter().zip(&ids) {
+                    s.record_intent(calls.iter().map(CallFacts::of).zip(ids.iter().copied()).collect());
+                }
+            }
+            let decided = hold.run_batch(&ctx, &turn, &holds, &ids).await;
+            if let Some(s) = &session {
+                for ids in &ids {
+                    s.forget_intent(ids);
+                }
+            }
+            Ok(decided)
+        })
+    }
 }
 
 /// What the future of one hold needs from the decider.
@@ -495,10 +534,18 @@ struct Hold {
     hold_start: Instant,
 }
 
+/// What the reserve of one hold gives its decision: the request-level and reserve findings, and
+/// the history slots of its calls.
+struct Prepared {
+    extra: Findings,
+    slots: HoldSlots,
+}
+
 impl Hold {
-    /// The reserve, the slots, the pipeline and the decision of one hold. It always gives one
-    /// decision per call: a store error changes only the slots (spec P7).
-    async fn run(self, ctx: &DecisionContext, turn: &ToolTurn, calls: &[ToolCall], ids: &[Uuid]) -> Vec<DecidedCall> {
+    /// The reserve and the slots of one hold (SMA-753). A store error changes only the slots
+    /// (spec P7). The reserve time goes into the overhead sample here; the caller's timer starts
+    /// after this returns, so nothing counts twice.
+    async fn prepare(&self, ctx: &DecisionContext, calls: &[ToolCall], ids: &[Uuid]) -> Prepared {
         let mut extra = Findings::new();
         if let Some(session) = ctx.session.as_deref() {
             merge_findings(&mut extra, &session.findings);
@@ -520,10 +567,17 @@ impl Hold {
                 StoreOutcome::Read(reserved)
             }
         };
-        // The overhead timer starts before the slots and the pipeline run (§ 6.9).
-        let started = tokio::time::Instant::now();
         // Spec P1: the slots of every call are computed once, before any decision.
         let slots = hold_slots(history_policy, &store, calls.len());
+        Prepared { extra, slots }
+    }
+
+    /// The reserve, the slots, the pipeline and the decision of one hold. It always gives one
+    /// decision per call.
+    async fn run(self, ctx: &DecisionContext, turn: &ToolTurn, calls: &[ToolCall], ids: &[Uuid]) -> Vec<DecidedCall> {
+        let Prepared { extra, slots } = self.prepare(ctx, calls, ids).await;
+        // The overhead timer starts before the pipeline run (§ 6.9).
+        let started = tokio::time::Instant::now();
         let found = match (&self.detectors, available(ctx)) {
             (Some(detectors), Some(snapshot)) => Some(
                 detectors
@@ -540,6 +594,65 @@ impl Hold {
             labels: Arc::clone(&self.labels),
         };
         decide_now(&self.recorder, ctx, turn, calls, found, hold, started)
+    }
+
+    /// [`Self::run`] for the holds of a batch (SMA-857 D23). The decisions of all holds, joined in
+    /// hold order.
+    async fn run_batch(self, ctx: &DecisionContext, turn: &ToolTurn, holds: &[Vec<ToolCall>], ids: &[Vec<Uuid>]) -> Vec<DecidedCall> {
+        // R1: one reserve per hold, in completion order, so a later hold's window counts the
+        // pending events of the earlier ones (C21).
+        let mut prepared = Vec::with_capacity(holds.len());
+        for (calls, ids) in holds.iter().zip(ids) {
+            prepared.push(self.prepare(ctx, calls, ids).await);
+        }
+        // The overhead timer of the first hold starts before the pipeline run (§ 6.9).
+        let started = tokio::time::Instant::now();
+        let mut found: Vec<Option<PipelineOutput>> = (0..holds.len()).map(|_| None).collect();
+        if let (Some(detectors), Some(snapshot)) = (&self.detectors, available(ctx)) {
+            // PD5: one `Caller` cannot carry both opt-ins, so the calls are grouped by whether the
+            // tenant part of their hold is unavailable. Each group is one run; both end by one cut.
+            let members = |unavailable: bool| -> Vec<usize> { (0..holds.len()).filter(|&i| prepared[i].slots.tenant_unavailable == unavailable).collect() };
+            let groups = [(members(false), false), (members(true), true)];
+            let batch_of = |(members, unavailable): &(Vec<usize>, bool)| -> Option<DetectBatch> {
+                let calls: Vec<ToolCall> = members.iter().flat_map(|&i| holds[i].iter().cloned()).collect();
+                (!members.is_empty()).then(|| call_batch(snapshot, ctx, turn, &calls, *unavailable))
+            };
+            let cut = detectors.deadline(self.hold_start);
+            let run = |batch: Option<DetectBatch>| async move {
+                match batch {
+                    Some(b) => Some(detectors.pipeline.run(b, cut).await),
+                    None => None,
+                }
+            };
+            // Two runs polled together inside this future: nothing is spawned (A8).
+            let (open, closed) = futures::join!(run(batch_of(&groups[0])), run(batch_of(&groups[1])));
+            // The two runs overlap, so the late time of the batch is the longer one. The first
+            // hold's timer holds it; every other hold has a fresh timer and gets zero.
+            let late = [&open, &closed].iter().filter_map(|o| o.as_ref().map(|o| o.late_elapsed)).max().unwrap_or_default();
+            for ((members, _), out) in groups.iter().zip([open, closed]) {
+                let Some(out) = out else { continue };
+                let counts: Vec<usize> = members.iter().map(|&i| holds[i].len()).collect();
+                for (&i, mut part) in members.iter().zip(out.split(&counts)) {
+                    part.late_elapsed = Duration::ZERO;
+                    found[i] = Some(part);
+                }
+            }
+            if let Some(first) = found.first_mut().and_then(Option::as_mut) {
+                first.late_elapsed = late;
+            }
+        }
+        let mut decided = Vec::with_capacity(holds.iter().map(Vec::len).sum());
+        for (i, (((calls, ids), Prepared { extra, slots }), found)) in holds.iter().zip(ids).zip(prepared).zip(found).enumerate() {
+            let facts = HoldFacts {
+                extra,
+                ids: ids.clone(),
+                slots,
+                labels: Arc::clone(&self.labels),
+            };
+            let timer = if i == 0 { started } else { tokio::time::Instant::now() };
+            decided.extend(decide_now(&self.recorder, ctx, turn, calls, found, facts, timer));
+        }
+        decided
     }
 }
 
@@ -992,6 +1105,159 @@ mod tests {
         let fresh = ctx.clone().with_session(session(Findings::new()));
         hold_of(&ok, &fresh, &turn, &[SEND_100]).await;
         assert_eq!(hook.batches().len(), 1);
+    }
+
+    // ---- SMA-857 D23: the queued holds of a stream, decided together ----------------------------
+
+    const SEND_3000: (&str, &str) = ("send", r#"{"amount":3000}"#);
+
+    /// The calls of `items`, one hold per call. The call ids differ (`c0`, `c1`, ...).
+    fn one_call_holds(items: &[(&str, &str)]) -> Vec<Vec<ToolCall>> {
+        calls_with(items).into_iter().map(|c| vec![c]).collect()
+    }
+
+    /// R1: the reserve runs once per hold, in order, so the second hold's window counts the pending
+    /// event of the first: 3000 + 3000 is over the cap of 5000. The pipeline runs once.
+    #[tokio::test]
+    async fn a_batch_reserves_each_hold_in_order_and_runs_the_pipeline_once() {
+        let store = Arc::new(MemorySessionStore::new());
+        let hook = recording("hook_a");
+        let decider = with_store(store.clone()).with_detectors(
+            pipeline_with(Arc::new(BuiltInDetector::new(1 << 24)), vec![hook.clone() as Arc<dyn Detector>]),
+            DECIDE_TIMEOUT,
+            detector_settings(),
+        );
+        let (ctx, turn) = history_ctx((testing::FLOOR, Vec::new()), (CAP_TENANT, vec![under()]), TenantMode::Enforce, OnUnavailable::Closed).await;
+        let s = session(Findings::new());
+        let ctx = opted(ctx, &["hook_a"]).with_session(Arc::clone(&s));
+        let holds = one_call_holds(&[SEND_3000, SEND_3000]);
+        let facts: Vec<CallFacts> = holds.iter().map(|h| CallFacts::of(&h[0])).collect();
+        let out = decider.decide_holds(Arc::new(ctx.clone()), Arc::new(turn.clone()), holds, Instant::now()).await.expect("decide");
+        assert_eq!(out.iter().map(|d| d.decision).collect::<Vec<_>>(), [Decision::Allow, BLOCK_POLICY], "the second reserve sees the first");
+        let events = store.events(ORG_A, Scope::Session, &s.session_id.to_string(), "send");
+        assert_eq!(events.len(), 2, "one reserve per hold: {events:?}");
+        for d in &out {
+            assert!(events.iter().any(|e| Some(e.id) == d.decision_id && e.verdict == EventVerdict::Pending), "{events:?}");
+        }
+        let batches = hook.batches();
+        assert_eq!(batches.len(), 1, "one pipeline run for the batch");
+        assert_eq!(batches[0].subjects.len(), 2);
+        assert!(facts.iter().all(|f| s.claim_intent(f).is_none()), "every intent is forgotten");
+        // Control: the same hold alone, in another session (another id), is under the cap.
+        let other = Arc::new(SessionContext::new(
+            ORG_A,
+            uuid::Uuid::from_u128(0x0190a1f0_0000_7000_8000_000000000098),
+            1,
+            Findings::new(),
+            StoreBudget::new(Duration::from_secs(1)),
+        ));
+        let fresh = ctx.with_session(other);
+        assert_eq!(hold_of(&decider, &fresh, &turn, &[SEND_3000]).await, [Decision::Allow]);
+    }
+
+    /// A detector setup whose pipeline timeout (20 s) is far above the hold margin, so only the
+    /// hold deadline can cut: `hook_slow` waits 10 s.
+    fn long_pipeline(decide_timeout: Duration, webhooks: Vec<Arc<dyn Detector>>) -> (Arc<DetectorPipeline>, DetectorSettings) {
+        let settings = DetectorSettings {
+            timeout: Duration::from_secs(20),
+            ..detector_settings()
+        };
+        assert!(decide_timeout < settings.timeout, "the hold deadline cuts first");
+        (Arc::new(DetectorPipeline::new(Arc::new(BuiltInDetector::new(1 << 24)), webhooks, None, settings.timeout)), settings)
+    }
+
+    /// D23: the batch cut is `hold_start + decide_timeout - margin`, from the hold start of the
+    /// batch (the earliest hold), never later.
+    #[tokio::test(start_paused = true)]
+    async fn the_batch_cut_is_the_earliest_holds_deadline() {
+        let decide_timeout = Duration::from_secs(2);
+        let margin = Duration::from_millis(DETECTOR_MARGIN_MS);
+        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("hook_slow", Duration::from_secs(10)));
+        let (pipeline, settings) = long_pipeline(decide_timeout, vec![slow]);
+        let decider = CedarDecider::new(Arc::new(DecisionRecorder::tracing())).with_detectors(pipeline, decide_timeout, settings);
+        let (ctx, turn) = request_side(testing::PERMIT_ALL, TenantMode::Enforce).await;
+        let ctx = opted(ctx, &["hook_slow"]);
+        let t0 = tokio::time::Instant::now();
+        let waited = Duration::from_millis(500);
+        let out = decider
+            .decide_holds(Arc::new(ctx), Arc::new(turn), one_call_holds(&[("ok", "{}"), ("ok", "{}")]), (t0 - waited).into_std())
+            .await
+            .expect("decide");
+        let took = t0.elapsed();
+        let cut = decide_timeout - margin - waited;
+        assert!(took >= cut && took < cut + Duration::from_millis(5), "the batch ends at the cut {cut:?}: {took:?}");
+        assert_eq!(out.len(), 2);
+        assert!(
+            out.iter().all(|d| kinds(d).contains(&("detector_error".to_owned(), "hook_slow".to_owned()))),
+            "{:?}",
+            out.iter().map(kinds).collect::<Vec<_>>()
+        );
+    }
+
+    /// The memory store; every reserve after the first fails.
+    struct FailAfterFirst(MemorySessionStore, AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl SessionStore for FailAfterFirst {
+        async fn lookup(&self, req: &LookupRequest) -> Result<LookupReply, HistoryStoreError> {
+            self.0.lookup(req).await
+        }
+        async fn write(&self, req: &WriteRequest) -> Result<AppendReply, HistoryStoreError> {
+            self.0.write(req).await
+        }
+        async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError> {
+            if self.1.fetch_add(1, Ordering::SeqCst) == 0 { self.0.reserve(req).await } else { Err(down()) }
+        }
+        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+            self.0.settle(req).await
+        }
+        async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
+            self.0.append(req).await
+        }
+    }
+
+    /// PD5: the first hold's tenant part is available, the second hold's is not (its reserve
+    /// fails). The opted-in webhook sees one batch with the first hold's call only, cut at the hold
+    /// deadline; the second group sends nothing and ends by the same cut.
+    #[tokio::test(start_paused = true)]
+    async fn a_mixed_tenant_part_batch_runs_two_groups_together() {
+        let decide_timeout = Duration::from_secs(2);
+        let margin = Duration::from_millis(DETECTOR_MARGIN_MS);
+        let hook = recording("hook_a");
+        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("hook_slow", Duration::from_secs(10)));
+        let (pipeline, settings) = long_pipeline(decide_timeout, vec![hook.clone() as Arc<dyn Detector>, slow]);
+        let decider = with_store(Arc::new(FailAfterFirst(MemorySessionStore::new(), AtomicUsize::new(0)))).with_detectors(pipeline, decide_timeout, settings);
+        let (ctx, turn) = cap_ctx(OnUnavailable::Open).await;
+        let ctx = opted(ctx, &["hook_a", "hook_slow"]).with_session(session(Findings::new()));
+        let t0 = tokio::time::Instant::now();
+        let out = decider
+            .decide_holds(Arc::new(ctx), Arc::new(turn), one_call_holds(&[SEND_100, SEND_100]), t0.into_std())
+            .await
+            .expect("decide");
+        let cut = t0 + decide_timeout - margin;
+        assert_eq!(out.iter().map(|d| d.decision).collect::<Vec<_>>(), [Decision::Allow, OBSERVE_UNAVAILABLE]);
+        let batches = hook.batches();
+        assert_eq!(batches.len(), 1, "only the available group sends the webhook");
+        assert_eq!(batches[0].subjects.len(), 1, "the first hold's call only");
+        assert_eq!(batches[0].deadline, cut, "the cut of the batch");
+        assert!(tokio::time::Instant::now() <= cut + Duration::from_millis(5), "both groups end by the cut");
+        assert!(kinds(&out[0]).contains(&("detector_error".to_owned(), "hook_slow".to_owned())), "{:?}", kinds(&out[0]));
+        assert!(!kinds(&out[1]).iter().any(|(_, d)| d == "hook_slow" || d == "hook_a"), "{:?}", kinds(&out[1]));
+    }
+
+    /// D23: every call of a batch gets its own decision id and its own detail, in hold order.
+    #[tokio::test]
+    async fn each_hold_of_a_batch_gets_its_own_ids_and_records() {
+        let (ctx, turn) = request_side(testing::PERMIT_ALL, TenantMode::Enforce).await;
+        let decider = detecting(Vec::new());
+        let items = [("x", "{}"), ("y", "{}"), ("rm", "{}")];
+        let all = calls_with(&items);
+        let holds = vec![all[..2].to_vec(), all[2..].to_vec()];
+        let out = decider.decide_holds(Arc::new(ctx), Arc::new(turn), holds, Instant::now()).await.expect("decide");
+        assert_eq!(out.iter().map(|d| d.decision).collect::<Vec<_>>(), [Decision::Allow, Decision::Allow, BLOCK_POLICY]);
+        let ids: std::collections::HashSet<_> = out.iter().map(|d| d.decision_id.expect("an id")).collect();
+        assert_eq!(ids.len(), 3, "three distinct ids");
+        assert!(out.iter().all(|d| d.detail.as_ref().is_some_and(|x| x.basis == RecordBasis::Policy)));
     }
 
     #[test]

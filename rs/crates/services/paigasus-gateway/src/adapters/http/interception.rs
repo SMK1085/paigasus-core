@@ -205,8 +205,9 @@ struct Relay {
     out: VecDeque<Bytes>,
     /// Completed holds waiting for the decider, in completion order (P-5).
     decide_queue: VecDeque<(HoldKey, Vec<ToolCall>)>,
-    /// The one decision in flight (P-5).
-    pending: Option<(HoldKey, DecideFuture)>,
+    /// The one decision in flight (P-5): the holds of its batch, in completion order, with the
+    /// call count of each (SMA-857 D23).
+    pending: Option<(Vec<(HoldKey, usize)>, DecideFuture)>,
     sleep: Pin<Box<tokio::time::Sleep>>,
 }
 
@@ -241,25 +242,64 @@ impl Relay {
         }
         // Intended: the settle starts when the batch is applied, before its bytes reach the client. The event counts either way.
         self.ti.settle(&self.ctx, &reported);
-        // A hold that is no longer deciding (a timeout ruled on it) needs no answer. Drop
-        // its future so the next hold is not stuck behind it.
-        if let Some((hold, _)) = &self.pending
-            && !self.icpt.is_deciding(*hold)
+        // A hold that is no longer deciding (a timeout ruled on it) needs no answer. Drop the
+        // batch future when no hold of it still decides, so the next hold is not stuck behind it
+        // (SMA-857 D23). While one hold of the batch still decides, the future stays.
+        if let Some((batch, _)) = &self.pending
+            && !batch.iter().any(|(hold, _)| self.icpt.is_deciding(*hold))
         {
             self.pending = None;
         }
     }
 
-    /// Start the next decision if none is in flight. Holds ruled on while they queued are skipped.
+    /// Start the next decision if none is in flight. It takes every queued hold that still
+    /// decides, in completion order (SMA-857 D23). Holds ruled on while they queued are skipped.
+    /// One hold is decided with `decide_by`, as before; more go to one `decide_holds` call.
     fn start_next_decision(&mut self) {
-        while self.pending.is_none() {
-            let Some((hold, calls)) = self.decide_queue.pop_front() else { return };
+        if self.pending.is_some() {
+            return;
+        }
+        let mut batch = Vec::new();
+        let mut holds = Vec::new();
+        while let Some((hold, calls)) = self.decide_queue.pop_front() {
             if self.icpt.is_deciding(hold) {
-                // The deadline of the hold counts from its completion, not from now: it can have
-                // waited behind an earlier hold (D35, P-10).
-                let hold_start = self.icpt.deciding_since(hold).unwrap_or_else(Instant::now);
-                let fut = self.ti.decider.decide_by(Arc::clone(&self.ctx), Arc::clone(&self.turn), calls, hold_start);
-                self.pending = Some((hold, fut));
+                batch.push((hold, calls.len()));
+                holds.push(calls);
+            }
+        }
+        let Some(&(first, _)) = batch.first() else { return };
+        // The deadline counts from the completion of the first hold, the earliest one, not from
+        // now: the holds can have waited behind an earlier decision (D35, P-10). So no hold of the
+        // batch gets more time than its own deadline gives.
+        let hold_start = self.icpt.deciding_since(first).unwrap_or_else(Instant::now);
+        let (ctx, turn) = (Arc::clone(&self.ctx), Arc::clone(&self.turn));
+        let fut = if holds.len() == 1 {
+            let calls = holds.pop().expect("one hold");
+            self.ti.decider.decide_by(ctx, turn, calls, hold_start)
+        } else {
+            self.ti.decider.decide_holds(ctx, turn, holds, hold_start)
+        };
+        self.pending = Some((batch, fut));
+    }
+
+    /// Give the result of a batch to its holds, in completion order (SMA-857 D23). An `Ok` is
+    /// split by the call counts; a result of the wrong length is a `wrong_length` error for every
+    /// hold. An `Err` goes to every hold. A hold that a timeout ruled on in the meantime is skipped,
+    /// so it never gets a second report.
+    fn finish_batch(&mut self, batch: Vec<(HoldKey, usize)>, result: Result<Vec<DecidedCall>, DeciderError>) {
+        let total: usize = batch.iter().map(|(_, n)| n).sum();
+        let parts: Vec<Result<Vec<DecidedCall>, DeciderError>> = match result {
+            Ok(v) if v.len() == total => {
+                let mut v = v.into_iter();
+                batch.iter().map(|(_, n)| Ok(v.by_ref().take(*n).collect())).collect()
+            }
+            Ok(_) => vec![Err(DeciderError { reason: "wrong_length" }); batch.len()],
+            Err(e) => vec![Err(e); batch.len()],
+        };
+        for ((hold, _), part) in batch.into_iter().zip(parts) {
+            if self.icpt.is_deciding(hold) {
+                let acts = self.icpt.decided(hold, part, Instant::now());
+                self.apply(acts);
             }
         }
     }
@@ -308,7 +348,8 @@ impl Relay {
 /// 2. On the first upstream `Err`: `finish_scan`, then [`Interceptor::abort`], which emits the
 ///    terminal frame. The relay does not emit it a second time.
 /// 3. On the upstream end: `finish_scan`, then [`Interceptor::finish`].
-/// 4. Decisions run one at a time (P-5).
+/// 4. Decisions run one at a time (P-5). The holds that queue behind a decision are decided
+///    together in the next one (SMA-857 D23).
 /// 5. Nothing is spawned.
 ///
 /// `prelude` holds the request-side `: paigasus-decision` comments of the tool policy (SMA-752
@@ -377,8 +418,10 @@ fn relay(
             st.start_next_decision();
             let acts = match st.next_event().await {
                 Event::Decided(r) => {
-                    let (hold, _) = st.pending.take().expect("the resolved decision was pending");
-                    st.icpt.decided(hold, r, Instant::now())
+                    let (batch, _) = st.pending.take().expect("the resolved decision was pending");
+                    // Each hold's actions are applied in order inside; nothing is left to apply.
+                    st.finish_batch(batch, r);
+                    Vec::new()
                 }
                 Event::Wake => st.icpt.tick(Instant::now()),
                 Event::Upstream(Some(Ok(chunk))) => {
@@ -475,6 +518,12 @@ mod tests {
 
     /// One complete `tool_use` block per name, with `gap` before the second one starts.
     fn tool_blocks(names: &[&str], gap: Duration) -> UpstreamByteStream {
+        timed_blocks(names, &[Duration::ZERO, gap])
+    }
+
+    /// One complete `tool_use` block per name. `gaps[i]` is the wait before block `i` starts; a
+    /// block with no entry starts at once.
+    fn timed_blocks(names: &[&str], gaps: &[Duration]) -> UpstreamByteStream {
         let ev = |name: &str, data: String| Ok(Bytes::from(format!("event: {name}\ndata: {data}\n\n")));
         let block = |i: u32, name: &str| {
             vec![
@@ -493,10 +542,11 @@ mod tests {
             "message_start",
             r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null}}"#.to_owned(),
         )];
-        let mut second_starts = usize::MAX;
+        // The chunk index where each block starts, and the wait before it.
+        let mut waits = std::collections::HashMap::new();
         for (i, name) in names.iter().enumerate() {
-            if i == 1 {
-                second_starts = chunks.len();
+            if let Some(gap) = gaps.get(i).filter(|g| !g.is_zero()) {
+                waits.insert(chunks.len(), *gap);
             }
             chunks.extend(block(u32::try_from(i).expect("small"), name));
         }
@@ -506,11 +556,14 @@ mod tests {
         ));
         chunks.push(ev("message_stop", r#"{"type":"message_stop"}"#.to_owned()));
         futures::stream::iter(chunks.into_iter().enumerate())
-            .then(move |(i, c)| async move {
-                if i == second_starts {
-                    tokio::time::sleep(gap).await;
+            .then(move |(i, c)| {
+                let wait = waits.get(&i).copied();
+                async move {
+                    if let Some(wait) = wait {
+                        tokio::time::sleep(wait).await;
+                    }
+                    c
                 }
-                c
             })
             .boxed()
     }
@@ -702,6 +755,233 @@ mod tests {
             "{:?}",
             called.saturating_duration_since(hold_start)
         );
+    }
+
+    // ---- the queued holds of a stream are decided together (SMA-857 D23) -----------------------
+
+    /// One decider call: `None` sizes for a `decide_by`, the hold sizes for a `decide_holds`, the
+    /// call names in order, and the instant of the call.
+    type Seen = (Option<Vec<usize>>, Vec<String>, Instant);
+
+    /// A decider for the batch tests. A `decide_by` of a call named `slow_*` waits `slow`; one of a
+    /// call named `hang_*` never answers. A `decide_holds` waits `batch`, never answers when a call
+    /// is named `hang_*`, blocks the holds whose first call is in `block`, and, with `short`, gives
+    /// one decision too few. Every call is recorded.
+    #[derive(Default)]
+    struct Batching {
+        slow: Duration,
+        batch: Duration,
+        block: Vec<&'static str>,
+        short: bool,
+        seen: Arc<std::sync::Mutex<Vec<Seen>>>,
+    }
+
+    impl Batching {
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().expect("lock").clone()
+        }
+    }
+
+    fn call_names(calls: &[ToolCall]) -> Vec<String> {
+        calls.iter().map(|c| c.name.clone()).collect()
+    }
+
+    impl ToolCallDecider for Batching {
+        fn decide(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, _calls: Vec<ToolCall>) -> DecideFuture {
+            unreachable!("the relay calls decide_by or decide_holds")
+        }
+
+        fn decide_by(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, calls: Vec<ToolCall>, _hold_start: Instant) -> DecideFuture {
+            self.seen.lock().expect("lock").push((None, call_names(&calls), Instant::now()));
+            if calls.iter().any(|c| c.name.starts_with("hang_")) {
+                return Box::pin(std::future::pending());
+            }
+            let wait = if calls.iter().any(|c| c.name.starts_with("slow_")) { self.slow } else { Duration::ZERO };
+            Box::pin(async move {
+                tokio::time::sleep(wait).await;
+                Ok(vec![DecidedCall::from(Decision::Allow); calls.len()])
+            })
+        }
+
+        fn decide_holds(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, holds: Vec<Vec<ToolCall>>, _hold_start: Instant) -> DecideFuture {
+            let names: Vec<String> = holds.iter().flat_map(|h| call_names(h)).collect();
+            self.seen.lock().expect("lock").push((Some(holds.iter().map(Vec::len).collect()), names.clone(), Instant::now()));
+            if names.iter().any(|n| n.starts_with("hang_")) {
+                return Box::pin(std::future::pending());
+            }
+            let mut out: Vec<DecidedCall> = holds
+                .iter()
+                .flat_map(|h| {
+                    let blocked = h.first().is_some_and(|c| self.block.contains(&c.name.as_str()));
+                    let d = if blocked { Decision::Block { code: BlockCode::Policy } } else { Decision::Allow };
+                    vec![DecidedCall::from(d); h.len()]
+                })
+                .collect();
+            if self.short {
+                out.pop();
+            }
+            let wait = self.batch;
+            Box::pin(async move {
+                tokio::time::sleep(wait).await;
+                Ok(out)
+            })
+        }
+    }
+
+    /// The report entries of the call `name` in the client bytes.
+    fn entries_of<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+        let key = format!(r#""name":"{name}","name_sha256_8""#);
+        text.match_indices(&key)
+            .map(|(at, _)| {
+                let start = text[..at].rfind('{').expect("an entry opens");
+                let end = at + text[at..].find('}').expect("an entry closes");
+                &text[start..=end]
+            })
+            .collect()
+    }
+
+    /// Where the call `name` is forwarded in the client bytes, `None` when it is not forwarded.
+    fn forwarded_at(text: &str, name: &str) -> Option<usize> {
+        text.find(&format!(r#""name":"{name}","input":{{}}"#))
+    }
+
+    /// D23: the first hold is decided alone; the three holds that complete while it waits go to
+    /// ONE `decide_holds` call, in completion order. Every call is allowed and goes out in
+    /// stream order.
+    #[tokio::test]
+    async fn three_holds_queued_behind_a_slow_decision_are_decided_in_one_call() {
+        let decider = Arc::new(Batching {
+            slow: Duration::from_millis(300),
+            batch: Duration::from_millis(300),
+            ..Batching::default()
+        });
+        let text = run(decider.clone(), Limits::defaults(), tool_blocks(&["slow_a", "b", "c", "d"], Duration::ZERO)).await;
+        let seen: Vec<(Option<Vec<usize>>, Vec<String>)> = decider.seen().into_iter().map(|(s, n, _)| (s, n)).collect();
+        assert_eq!(seen, [(None, vec!["slow_a".to_owned()]), (Some(vec![1, 1, 1]), vec!["b".to_owned(), "c".to_owned(), "d".to_owned()])]);
+        let at: Vec<Option<usize>> = ["slow_a", "b", "c", "d"].iter().map(|n| forwarded_at(&text, n)).collect();
+        assert!(at.iter().all(Option::is_some), "every call is forwarded: {text}");
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "in stream order: {at:?}");
+        for n in ["slow_a", "b", "c", "d"] {
+            let e = entries_of(&text, n);
+            assert_eq!(e.len(), 1, "{n}: {text}");
+            assert!(e[0].contains(r#""decision":"allow""#) && e[0].contains(r#""basis":"decider""#), "{}", e[0]);
+        }
+    }
+
+    /// D23: the batch result is split by the call counts, so each hold gets its own decisions.
+    /// The second case blocks the FIRST hold of the batch, so a reversed split cannot pass.
+    #[tokio::test]
+    async fn the_results_go_to_the_right_holds() {
+        for (block, blocked) in [("c", "c"), ("b", "b")] {
+            let decider = Arc::new(Batching {
+                slow: Duration::from_millis(300),
+                block: vec![block],
+                ..Batching::default()
+            });
+            let text = run(decider.clone(), Limits::defaults(), tool_blocks(&["slow_a", "b", "c", "d"], Duration::ZERO)).await;
+            assert_eq!(decider.seen().len(), 2, "one decide_by, one decide_holds");
+            for n in ["slow_a", "b", "c", "d"] {
+                let e = entries_of(&text, n);
+                assert_eq!(e.len(), 1, "{n} is reported once: {text}");
+                if n == blocked {
+                    assert!(e[0].contains(r#""decision":"block""#), "{n}: {}", e[0]);
+                    assert!(forwarded_at(&text, n).is_none(), "{n} is not forwarded: {text}");
+                } else {
+                    assert!(e[0].contains(r#""decision":"allow""#), "{n}: {}", e[0]);
+                    assert!(forwarded_at(&text, n).is_some(), "{n} is forwarded: {text}");
+                }
+            }
+        }
+    }
+
+    /// Review Focus 1. a and b complete at t = 0, c at 700 ms. `decide_by(a)` takes 800 ms. The
+    /// batch [b, c] starts at 800 ms and takes 400 ms, to 1200 ms. b's own deadline (1000 ms) rules
+    /// on b first: b gets exactly one report, `on_failure`, and the batch answer for b is dropped.
+    /// c (deadline 1700 ms) gets the batch result. Margins of 200 ms or more, for a loaded runner.
+    #[tokio::test]
+    async fn a_hold_ruled_on_during_its_batch_is_skipped_and_the_others_get_their_results() {
+        let limits = Limits {
+            decide_timeout: Duration::from_secs(1),
+            on_failure: OnFailure::Allow,
+            ..Limits::defaults()
+        };
+        let decider = Arc::new(Batching {
+            slow: Duration::from_millis(800),
+            batch: Duration::from_millis(400),
+            ..Batching::default()
+        });
+        let upstream = timed_blocks(&["slow_a", "b", "c"], &[Duration::ZERO, Duration::ZERO, Duration::from_millis(700)]);
+        let text = tokio::time::timeout(Duration::from_secs(5), run(decider.clone(), limits, upstream)).await.expect("the stream ends");
+        let seen = decider.seen();
+        assert_eq!(seen.iter().map(|(s, _, _)| s.clone()).collect::<Vec<_>>(), [None, Some(vec![1, 1])], "{seen:?}");
+        let b = entries_of(&text, "b");
+        assert_eq!(b.len(), 1, "b has exactly one report: {text}");
+        assert!(b[0].contains(r#""basis":"on_failure""#), "the timeout ruled on b: {}", b[0]);
+        let c = entries_of(&text, "c");
+        assert_eq!(c.len(), 1, "c has exactly one report: {text}");
+        assert!(c[0].contains(r#""decision":"allow""#) && c[0].contains(r#""basis":"decider""#), "c has the batch result: {}", c[0]);
+        let at: Vec<Option<usize>> = ["slow_a", "b", "c"].iter().map(|n| forwarded_at(&text, n)).collect();
+        assert!(at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1]), "released in stream order: {at:?}");
+    }
+
+    /// D23: a batch future is dropped only when no hold of it still decides. w (decided alone)
+    /// takes 700 ms; x completes at 0 and y at 600 ms, so the batch [x, y] starts at 700 ms and
+    /// never answers. x times out at 1000 ms: the future stays, because y still decides. z
+    /// completes at 1100 ms and waits. y times out at 1600 ms: then z is decided. A relay that
+    /// dropped the future at x's timeout would decide z at about 1100 ms.
+    #[tokio::test]
+    async fn the_batch_future_is_dropped_only_when_no_hold_of_it_is_deciding() {
+        let limits = Limits {
+            decide_timeout: Duration::from_secs(1),
+            ..Limits::defaults()
+        };
+        let decider = Arc::new(Batching {
+            slow: Duration::from_millis(700),
+            ..Batching::default()
+        });
+        let start = Instant::now();
+        let upstream = timed_blocks(
+            &["slow_w", "hang_x", "hang_y", "z"],
+            &[Duration::ZERO, Duration::ZERO, Duration::from_millis(600), Duration::from_millis(500)],
+        );
+        let text = tokio::time::timeout(Duration::from_secs(6), run(decider.clone(), limits, upstream)).await.expect("the stream ends");
+        let seen = decider.seen();
+        assert_eq!(
+            seen.iter().map(|(s, n, _)| (s.clone(), n.clone())).collect::<Vec<_>>()[1],
+            (Some(vec![1, 1]), vec!["hang_x".to_owned(), "hang_y".to_owned()])
+        );
+        let (sizes, names, at) = seen.last().expect("z was decided").clone();
+        assert_eq!((sizes, names), (None, vec!["z".to_owned()]));
+        let waited = at.saturating_duration_since(start);
+        assert!(waited >= Duration::from_millis(1450), "z waited for y's timeout: {waited:?}");
+        let z = entries_of(&text, "z");
+        assert_eq!(z.len(), 1, "{text}");
+        assert!(z[0].contains(r#""decision":"allow""#) && z[0].contains(r#""basis":"decider""#), "{}", z[0]);
+        for n in ["hang_x", "hang_y"] {
+            let e = entries_of(&text, n);
+            assert_eq!(e.len(), 1, "{n}: {text}");
+            assert!(e[0].contains(&format!(r#""code":"{}""#, BlockCode::DeciderError.as_kebab())), "{n}: {}", e[0]);
+        }
+    }
+
+    /// D23: a batch result of the wrong length is a decider error for every hold of the batch,
+    /// not a short last hold.
+    #[tokio::test]
+    async fn a_wrong_length_batch_result_errs_every_hold() {
+        let decider = Arc::new(Batching {
+            slow: Duration::from_millis(300),
+            short: true,
+            ..Batching::default()
+        });
+        let text = run(decider.clone(), Limits::defaults(), tool_blocks(&["slow_a", "b", "c"], Duration::ZERO)).await;
+        assert_eq!(decider.seen().len(), 2, "one decide_by, one decide_holds");
+        assert!(forwarded_at(&text, "slow_a").is_some(), "{text}");
+        for n in ["b", "c"] {
+            let e = entries_of(&text, n);
+            assert_eq!(e.len(), 1, "{n}: {text}");
+            assert!(e[0].contains(&format!(r#""code":"{}""#, BlockCode::DeciderError.as_kebab())), "{n}: {}", e[0]);
+            assert!(forwarded_at(&text, n).is_none(), "{n}: {text}");
+        }
     }
 
     /// Counts the decide calls of the Cedar decider.
