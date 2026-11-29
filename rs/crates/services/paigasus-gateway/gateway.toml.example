@@ -18,8 +18,10 @@
 # stream_idle_timeout_secs = 300      # max gap between streamed chunks — default shown
 # max_request_bytes        = 1048576  # reject larger request bodies before parsing (1 MiB) —
 #                                      # default shown
-# max_response_bytes = 33554432   # env GATEWAY_MAX_RESPONSE_BYTES; one non-stream chat answer; over it is a 502 "upstream-response-too-large"
-#                                 # It caps chat only. Responses and messages use their own max_held_bytes.
+# max_response_bytes       = 33554432 # env GATEWAY_MAX_RESPONSE_BYTES — default shown
+#                                      # It caps one non-stream chat answer from the upstream.
+#                                      # A larger answer gives a 502 "upstream-response-too-large".
+#                                      # Responses and messages use their own max_held_bytes.
 
 # Serve streamed (SSE) chat completions (default true). When false, a request carrying
 # `stream: true` is rejected with 400 and `param: "stream"`, and the gateway.chat.stream

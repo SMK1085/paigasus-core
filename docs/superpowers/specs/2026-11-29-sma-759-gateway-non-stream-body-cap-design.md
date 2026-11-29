@@ -146,7 +146,10 @@ New `GatewayError::UpstreamResponseTooLarge`: 502, type `api_error`, code
   refused the body. This changes today's behaviour for a 2xx over the cap (§ 7).
 - With interception on and a 2xx, the gateway records `Metric::OnFailure("malformed")` in both
   `block` and `allow`, as a `parse_body` failure does today.
-- The answer keeps the upstream `request-id` from `head` (`head.apply`).
+- The answer keeps only the upstream `request-id` from `head` (`head.apply_request_id`). It does
+  not copy `retry-after` or `x-should-retry`. The cap-hit arm sets `x-should-retry: false` on every
+  answer, also on the `tool-interception-malformed-response` answer, which sends no such header
+  itself.
 - The request report header (`paigasus-tool-decisions`) is added, as on the other error arms.
 - No retry. Both envelopes send `x-should-retry: false`. Reason: an SDK retries a 5xx two times
   when this header is not `false`. Each retry makes the upstream generate a full answer again,
