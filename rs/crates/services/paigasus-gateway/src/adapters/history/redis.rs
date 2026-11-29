@@ -18,8 +18,9 @@
 //! A client string in a key name is a digest (`link_digest`), never the raw string:
 //! - `h:<org>:<s|p|k>:<sha256(scope id)>:<sha256(tool)>`: a sorted set, score `ts_ms`, member the body text of the event (invariant I1: at most one member per event, and it is the current `e:b`).
 //! - `t:<org>:<s|p|k>:<sha256(scope id)>`: the set of tool digests of a history.
-//! - `e:<org>:<event id>`: a hash, `b` = the JSON body, `v` = the verdict, and on a call event
-//!   `r` = the id of its result event once that exists (the result guard).
+//! - `e:<org>:<event id>`: a hash, `b` = the JSON body, `v` = the verdict, `w` = `1` once the
+//!   members of the event are written (the completion field), and on a call event `r` = the id of
+//!   its result event once that exists (the result guard).
 //! - `l:<org>:<sha256(principal)>:c:<sha256(call id)>`: a hash, `s`, `t`, `e`. No state field, so a
 //!   PR 1 replica can read it after a rollback.
 //! - `l:<org>:<sha256(principal)>:d:<decision id>`: a string, the session.
@@ -72,6 +73,17 @@
 //! The rewrite is limited to the sets of the tool in the request. An event id that comes with a
 //! different tool than its reserve breaks the second half of I1: the set of the old tool keeps the
 //! old member.
+//!
+//! The completion field `w`. Redis does not roll back a script after a command error. The script
+//! writes `e:` before the `h:` members, so a script that stops between them (an ACL error, for
+//! example) leaves an `e:` key with no member. Without a mark, a retry of the reserve then writes no
+//! member, and an append counts the sets missing and adds no member. The event is then absent from
+//! the history, and a count rule can fail open. So the script writes `w` LAST, with the result
+//! guards. A reserve or an append that finds an `e:` key with no `w` completes it: it adds the member
+//! to each set of the tool in the request that does not hold it, and counts no missing copy. A
+//! reserve adds the stored body at the time of that body, and keeps the body and the link rules of
+//! a late reserve. An append writes its new body and score, as a rewrite does. An `e:` key with `w`
+//! keeps the rules above. The memory store has no partial write, so it has no such field.
 //!
 //! Every key gets `EXPIRE KEY_TTL_SECS` on each write. A trim never deletes an `e:` body: another
 //! history can still hold the event, and the body expires by its TTL.
@@ -209,6 +221,9 @@ end
 
 local written, missing = 0, 0
 local seen_guard, guard_sets = {}, {}
+-- done[ekey]: this call wrote or completed the members of the event. completed: those e: keys, in
+-- order, for the `w` field that the script writes LAST.
+local done, completed = {}, {}
 local k, a = 1 + 2 * H + 2 * T * H, A0 + 2 * T
 for j = 1, N do
   local id, body, t, verdict = ARGV[a + 1], ARGV[a + 2], tonumber(ARGV[a + 3]), ARGV[a + 4]
@@ -246,8 +261,46 @@ for j = 1, N do
     -- The member is the body (spec SMA-867 § 6.2, invariant I1: a set holds at most one member of
     -- an event, and it is the current e:b).
     local exists = redis.call('EXISTS', ekey) == 1
+    -- An e: key with no `w` that this call did not write: an earlier script stopped after its
+    -- HSET and before its member writes. Complete it, and count no missing copy.
+    local partial = exists and not done[ekey] and redis.call('HEXISTS', ekey, 'w') == 0
     local links = true
-    if exists and cmode == 'keep' then
+    if partial and cmode == 'keep' then
+      -- A reserve: add the stored body to each set that does not hold it, at the time of that
+      -- body. The body and the verdict stay, and the link rules of a late reserve apply.
+      local old = redis.call('HGET', ekey, 'b')
+      links = redis.call('HGET', ekey, 'v') ~= 'deny'
+      if old then
+        local ts = string.match(old, '^{"v":%d+,"id":"[^"]*","ts":(%d+)') or ARGV[1]
+        for i = 1, H do
+          local key = hkey(t, i)
+          if not redis.call('ZSCORE', key, old) then
+            redis.call('ZADD', key, ts, old)
+          end
+        end
+        touched[t] = true
+      end
+      redis.call('EXPIRE', ekey, ttl)
+      done[ekey] = true
+      completed[#completed + 1] = ekey
+    elseif partial then
+      -- An append (or a write): rewrite each set that holds the old member, and add the new body
+      -- to each set that does not.
+      local old = redis.call('HGET', ekey, 'b')
+      for i = 1, H do
+        local key = hkey(t, i)
+        if old and redis.call('ZSCORE', key, old) then
+          redis.call('ZREM', key, old)
+        end
+        redis.call('ZADD', key, ARGV[1], body)
+      end
+      touched[t] = true
+      redis.call('HSET', ekey, 'b', body, 'v', verdict)
+      redis.call('EXPIRE', ekey, ttl)
+      written = written + 1
+      done[ekey] = true
+      completed[#completed + 1] = ekey
+    elseif exists and cmode == 'keep' then
       -- A late reserve (a deny append ran first) or a retry: no body, no member, no touch. The d:
       -- link as below. A stored deny writes no c: link.
       links = redis.call('HGET', ekey, 'v') ~= 'deny'
@@ -280,6 +333,10 @@ for j = 1, N do
       redis.call('HSET', ekey, 'b', body, 'v', verdict)
       redis.call('EXPIRE', ekey, ttl)
       written = written + 1
+      if not done[ekey] then
+        done[ekey] = true
+        completed[#completed + 1] = ekey
+      end
     end
     for l = 1, nd do
       redis.call('SET', KEYS[dbase + l], session, 'EX', ttl)
@@ -373,7 +430,12 @@ if tools_touched then
   end
 end
 
--- The result guards go LAST, after the bodies, the links and the history writes.
+-- The completion fields and the result guards go LAST, after the bodies, the links and the
+-- history writes. A script that stops before this point leaves no `w`, and the next write of the
+-- event completes its members.
+for _, ekey in ipairs(completed) do
+  redis.call('HSET', ekey, 'w', '1')
+end
 for _, g in ipairs(guard_sets) do
   redis.call('HSET', g[1], 'r', g[2])
   redis.call('EXPIRE', g[1], ttl)

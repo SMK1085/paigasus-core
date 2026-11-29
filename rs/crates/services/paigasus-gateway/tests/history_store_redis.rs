@@ -16,8 +16,8 @@ use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::{SystemClock, UnavailableKind};
 use paigasus_gateway::domain::tool_history::{
-    AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, Scope, SessionStore, SettleReply, SettleRequest,
-    StoredEvent, WriteRequest,
+    AppendCall, AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, Scope, SessionStore, SettleReply,
+    SettleRequest, StoredEvent, WriteRequest,
 };
 use paigasus_gateway_core::{Basis, DecidedCall, Decision, DecisionContext, Format, ToolTurn, TurnFacts, parse_body};
 use paigasus_kernel::tool_policy::history::{Fields, SetTool};
@@ -263,6 +263,7 @@ contract_cases!(
     a_read_over_20_000_events_truncates_every_set,
     an_early_stop_still_writes_the_events_of_the_hold,
     a_tool_past_256_in_the_index_marks_every_tool,
+    a_window_read_returns_an_event_whose_body_is_gone,
 );
 
 /// A3: a member that does not decode, a member whose time is before the window, or two members of
@@ -324,6 +325,193 @@ async fn a_member_that_does_not_decode_or_repeats_an_id_fails_the_window_read_on
         assert!(decode(store.reserve(&reserve(Vec::new(), Some(read()))).await), "{case}");
         assert_eq!(redis_cli(&h.node, &["ZREM", &set_key, &member]).await, "1", "{case}: the raw member is removed");
         assert_eq!(clean().await.len(), 2, "{case}: the read is clean again");
+    }
+}
+
+/// The histories of one completion case: three sets (session, principal, key) of the tool `send`.
+fn completion_histories(n: u128) -> Histories {
+    Histories {
+        org: Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_0000 + n),
+        principal: format!("prn:pgs:iam:::principal/t20-{n}"),
+        key: Some(format!("key-t20-{n}")),
+        session: Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_1000 + n),
+    }
+}
+
+/// The `h:` keys of the tool `send` in the three histories.
+fn completion_sets(hs: &Histories) -> Vec<String> {
+    vec![
+        history_key(hs.org, Scope::Session, &hs.session.to_string(), "send"),
+        history_key(hs.org, Scope::Principal, &hs.principal, "send"),
+        history_key(hs.org, Scope::Key, hs.key.as_deref().expect("a key"), "send"),
+    ]
+}
+
+/// Every member of a set with its score, in order.
+async fn members_of(node: &ContainerAsync<Redis>, key: &str) -> Vec<(String, String)> {
+    let out = redis_cli(node, &["ZRANGE", key, "0", "-1", "WITHSCORES"]).await;
+    let lines: Vec<&str> = if out.is_empty() { Vec::new() } else { out.lines().collect() };
+    lines.chunks(2).map(|p| (p[0].to_string(), p[1].to_string())).collect()
+}
+
+/// An unparsed call body of the tool `send`, in the form of `encode_body`.
+fn send_body(id: Uuid, ts_ms: u64) -> String {
+    format!(r#"{{"v":1,"id":"{id}","ts":{ts_ms},"k":"request","t":"send","b":1}}"#)
+}
+
+fn send_call(id: Uuid) -> CallEvent {
+    CallEvent {
+        id,
+        tool: "send".into(),
+        call_id: None,
+        item_id: None,
+        fields: Fields::Unparsed,
+        key: None,
+    }
+}
+
+fn send_append(hs: &Histories, id: Uuid, verdict: EventVerdict, now_ms: u64) -> AppendRequest {
+    AppendRequest {
+        histories: hs.clone(),
+        turn: 1,
+        calls: vec![AppendCall {
+            id,
+            tool: "send".into(),
+            verdict,
+            call_id: None,
+            item_id: None,
+            fields: Fields::Unparsed,
+            key: None,
+        }],
+        now_ms,
+    }
+}
+
+fn send_reserve(hs: &Histories, id: Uuid, now_ms: u64) -> ReserveRequest {
+    ReserveRequest {
+        histories: hs.clone(),
+        turn: 1,
+        calls: vec![send_call(id)],
+        now_ms,
+        read: None,
+    }
+}
+
+/// Writes an `e:` hash with `b` and `v` and no `w`, and no member: the state that a script leaves
+/// when it stops after the `HSET` of the event and before its `ZADD`.
+async fn put_partial_event(node: &ContainerAsync<Redis>, org: Uuid, id: Uuid, body: &str) {
+    assert_eq!(redis_cli(node, &["HSET", &event_key(org, id), "b", body, "v", "pending"]).await, "2");
+}
+
+/// Fix 1 (a): a reserve of an event that an earlier script left without members adds the stored
+/// body to each set, at the time of that body, counts no missing copy, and writes `w`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reserve_completes_an_event_that_an_earlier_script_left_without_members() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a reserve completes a partial event").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(1);
+    let id = Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2001);
+    let stored = send_body(id, NOW - 10);
+    put_partial_event(&h.node, hs.org, id, &stored).await;
+    let reply = store.reserve(&send_reserve(&hs, id, NOW)).await.expect("the retry reserve");
+    assert_eq!(reply.missing_bodies, 0, "a completion counts no missing copy");
+    for key in completion_sets(&hs) {
+        assert_eq!(members_of(&h.node, &key).await, vec![(stored.clone(), (NOW - 10).to_string())], "{key}");
+    }
+    let ekey = event_key(hs.org, id);
+    assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "b"]).await, stored, "the body stays");
+    assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "the event is complete");
+}
+
+/// Fix 1 (b): an append under the id of such an event writes one member per set with the new body
+/// and the new score, and counts no missing copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_completes_an_event_that_an_earlier_script_left_without_members() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis an append completes a partial event").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(2);
+    let id = Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2002);
+    put_partial_event(&h.node, hs.org, id, &send_body(id, NOW - 10)).await;
+    let reply = store.append(&send_append(&hs, id, EventVerdict::Allow, NOW)).await.expect("the append");
+    assert_eq!(reply.missing_bodies, 0, "a completion counts no missing copy");
+    let ekey = event_key(hs.org, id);
+    let body = redis_cli(&h.node, &["HGET", &ekey, "b"]).await;
+    assert_eq!(member_id(&body), id);
+    assert!(body.contains(&format!(r#""ts":{NOW}"#)), "the body has the new time: {body}");
+    for key in completion_sets(&hs) {
+        assert_eq!(members_of(&h.node, &key).await, vec![(body.clone(), NOW.to_string())], "{key}");
+    }
+    assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "the event is complete");
+}
+
+/// Fix 1: a real script that stops after the `HSET` of the event and before its `ZADD` (a
+/// WRONGTYPE error on the session set). The retry completes the event, for a reserve and for an
+/// append. This test goes red when `w` is written before the members.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retry_after_a_script_that_stopped_before_the_members_completes_the_event() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a retry completes a stopped script").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(3);
+    let sets = completion_sets(&hs);
+    let (rid, aid) = (Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2003), Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2004));
+    assert_eq!(redis_cli(&h.node, &["SET", &sets[0], "not a sorted set"]).await, "OK");
+    assert!(store.reserve(&send_reserve(&hs, rid, NOW - 10)).await.is_err(), "the reserve script stops at the ZADD");
+    assert!(store.append(&send_append(&hs, aid, EventVerdict::Allow, NOW - 5)).await.is_err(), "the append script stops at the ZADD");
+    for id in [rid, aid] {
+        let ekey = event_key(hs.org, id);
+        assert_eq!(redis_cli(&h.node, &["EXISTS", &ekey]).await, "1", "the HSET ran before the error");
+        assert_eq!(redis_cli(&h.node, &["HEXISTS", &ekey, "w"]).await, "0", "no w before the members");
+    }
+    assert_eq!(redis_cli(&h.node, &["DEL", &sets[0]]).await, "1");
+
+    assert_eq!(store.reserve(&send_reserve(&hs, rid, NOW)).await.expect("the retry reserve").missing_bodies, 0);
+    assert_eq!(store.append(&send_append(&hs, aid, EventVerdict::Allow, NOW)).await.expect("the retry append").missing_bodies, 0);
+    let abody = redis_cli(&h.node, &["HGET", &event_key(hs.org, aid), "b"]).await;
+    for key in &sets {
+        let got = members_of(&h.node, key).await;
+        let ids: Vec<Uuid> = got.iter().map(|(m, _)| member_id(m)).collect();
+        assert_eq!(ids, vec![rid, aid], "{key}: one member per event");
+        assert_eq!(got[0], (send_body(rid, NOW - 10), (NOW - 10).to_string()), "{key}: the stored reserve body");
+        assert_eq!(got[1], (abody.clone(), NOW.to_string()), "{key}: the new append body");
+    }
+    for id in [rid, aid] {
+        assert_eq!(redis_cli(&h.node, &["HGET", &event_key(hs.org, id), "w"]).await, "1");
+    }
+}
+
+/// Fix 1 (c): a complete reserve writes `w`, so the A2 rule still holds: an append after a trim
+/// of one copy counts it missing and adds no member there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_complete_event_keeps_the_a2_rule_after_a_trim() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis a complete event keeps A2").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let hs = completion_histories(4);
+    let sets = completion_sets(&hs);
+    let id = Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0020_2005);
+    store.reserve(&send_reserve(&hs, id, NOW - 10)).await.expect("the reserve");
+    let ekey = event_key(hs.org, id);
+    assert_eq!(redis_cli(&h.node, &["HGET", &ekey, "w"]).await, "1", "a complete reserve writes w");
+    let body = redis_cli(&h.node, &["HGET", &ekey, "b"]).await;
+    assert_eq!(redis_cli(&h.node, &["ZREM", &sets[1], &body]).await, "1", "a trim of the principal copy");
+    let reply = store.append(&send_append(&hs, id, EventVerdict::Deny, NOW)).await.expect("the append");
+    assert_eq!(reply.missing_bodies, 1, "A2: the trimmed copy counts");
+    assert!(members_of(&h.node, &sets[1]).await.is_empty(), "A2: no member comes back");
+    for key in [&sets[0], &sets[2]] {
+        let got = members_of(&h.node, key).await;
+        assert_eq!(got.len(), 1, "{key}");
+        assert_eq!((member_id(&got[0].0), got[0].1.clone()), (id, NOW.to_string()), "{key}");
     }
 }
 

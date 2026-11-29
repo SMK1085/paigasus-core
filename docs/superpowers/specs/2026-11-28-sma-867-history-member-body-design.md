@@ -118,7 +118,8 @@ The rest of this spec describes A′ (confirmed by Sven, 2026-11-29).
 - `v2:h:<org>:<s|p|k>:<sha256(scope id)>:<sha256(tool)>`: a sorted set, score `ts_ms`, member the
   body text. Invariant I1: a set holds at most one member of an event, and that member is the
   current `e:b` of the event. A trim can remove it, so the set can also hold none.
-- `v2:e:<org>:<event id>`: a hash, `b`, `v`, `r` as today. No new field.
+- `v2:e:<org>:<event id>`: a hash, `b`, `v`, `r` as today, and the completion field `w` = `1`,
+  which the script writes last, after the members of the event (§ 6.2).
 - `v2:t:` and `v2:x:`, `v2:x:t:`: as today, under the new prefix.
 - `v1:l:` and `v1:s:`: unchanged.
 
@@ -138,6 +139,9 @@ The rest of this spec describes A′ (confirmed by Sven, 2026-11-29).
   and count a missing copy (§ 6.3); never add it (A2). Then `HSET b, v`. The event leaves the batch
   `ZADD` loop. A set of the request that the reserve did not write is skipped and counted the same
   way. This does not occur in practice: the append names the same tool and histories as the reserve.
+- **An `e:` key with no `w` (an earlier script stopped after `e:` and before the members).** A
+  reserve or an append completes it: it adds the member to each set of the tool that does not hold
+  it, counts no missing copy, and then writes `w` last. An `e:` key with `w` follows the rules above.
 - **The trim, index and TTL step.** A tool counts as touched when any of its events took either path
   above. For each touched tool and history: the `t:` index, the retention trim, the cap trim, the
   marks and the `EXPIRE` of the `h:` and `t:` keys run as today (`redis.rs:255-314`).

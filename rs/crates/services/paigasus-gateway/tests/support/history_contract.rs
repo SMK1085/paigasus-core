@@ -1353,6 +1353,29 @@ pub async fn a_tool_past_256_in_the_index_marks_every_tool(h: &impl Harness) {
 }
 
 /// Every case, in table order. The Redis binary calls this once per image.
+/// § 6.1: the member is the body, so the window read needs no `e:` key. A read after the `e:`
+/// body is gone still returns the complete event from the reply.
+pub async fn a_window_read_returns_an_event_whose_body_is_gone(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let (fields, key) = sample_fields();
+    let c = CallEvent {
+        fields: fields.clone(),
+        key,
+        ..call("send")
+    };
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW - 10, None)).await.unwrap();
+    h.drop_body(ctx.org, c.id).await;
+    let reply = store.reserve(&ctx.reserve_reading(Vec::new(), NOW, NOW - 100, vec![(Scope::Session, tool("send"))])).await.unwrap();
+    assert_eq!(reply.missing_bodies, 0);
+    assert_eq!(reply.window.len(), 1);
+    let w = &reply.window[0];
+    assert!(!w.truncated, "the set is not truncated");
+    assert_eq!(w.events.len(), 1, "the window holds the event");
+    let e = &w.events[0];
+    assert_eq!((e.id, e.ts_ms, e.kind, e.tool.as_str()), (c.id, NOW - 10, EventKind::Call, "send"));
+    assert_eq!((&e.fields, e.key), (&fields, key), "the fields and the key id come from the member");
+}
+
 pub async fn run_all(h: &impl Harness) {
     a_reserve_appends_one_pending_event_per_history(h).await;
     a_caller_without_a_key_writes_the_principal_history_once(h).await;
@@ -1417,4 +1440,5 @@ pub async fn run_all(h: &impl Harness) {
     a_read_over_20_000_events_truncates_every_set(h).await;
     an_early_stop_still_writes_the_events_of_the_hold(h).await;
     a_tool_past_256_in_the_index_marks_every_tool(h).await;
+    a_window_read_returns_an_event_whose_body_is_gone(h).await;
 }

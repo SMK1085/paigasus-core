@@ -360,6 +360,11 @@ async fn a_tool_past_256_in_the_index_marks_every_tool() {
 }
 
 #[tokio::test]
+async fn a_window_read_returns_an_event_whose_body_is_gone() {
+    contract::a_window_read_returns_an_event_whose_body_is_gone(&harness()).await;
+}
+
+#[tokio::test]
 async fn run_all_passes_on_one_shared_store() {
     contract::run_all(&harness()).await;
 }
