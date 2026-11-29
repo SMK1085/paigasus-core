@@ -267,6 +267,13 @@ pub struct AppendRequest {
     pub now_ms: u64,
 }
 
+/// The reply of a settle: the items whose `e:` key was gone (an expiry race, an eviction). One
+/// event counts once, however many `c:` links it has (spec § 6.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettleReply {
+    pub missing_bodies: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppendReply {
     pub written: usize,
@@ -340,8 +347,9 @@ pub trait SessionStore: Send + Sync {
     /// later set come back `truncated`. A limit is not a store error.
     async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError>;
     /// At the report site: set each verdict. An allowed event writes its `c:` links; a denied event
-    /// deletes each `c:` link that still names it. Idempotent.
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError>;
+    /// deletes each `c:` link that still names it. Idempotent. The reply counts the items whose
+    /// event is gone.
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError>;
     /// At the report site, for a call with no reserved event: an event with the verdict of the call.
     /// Only an allowed call writes its `c:` links.
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError>;

@@ -1984,7 +1984,7 @@ mod tests {
         async fn reserve(&self, req: &ReserveRequest) -> Result<crate::domain::tool_history::AppendReply, crate::domain::tool_history::HistoryStoreError> {
             self.0.reserve(req).await
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), crate::domain::tool_history::HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<crate::domain::tool_history::SettleReply, crate::domain::tool_history::HistoryStoreError> {
             self.0.settle(req).await
         }
         async fn append(&self, req: &crate::domain::tool_history::AppendRequest) -> Result<crate::domain::tool_history::AppendReply, crate::domain::tool_history::HistoryStoreError> {

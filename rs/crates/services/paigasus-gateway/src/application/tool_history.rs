@@ -245,6 +245,13 @@ fn count_trimmed(reply: &AppendReply) {
     }
 }
 
+/// An event whose body was gone at a write (spec § 6.3): the reserve, the append and the settle count it.
+fn count_missing(n: u64) {
+    if n > 0 {
+        counter!(names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL).increment(n);
+    }
+}
+
 fn error_label(e: &HistoryStoreError) -> &'static str {
     match e {
         HistoryStoreError::Unavailable { kind, .. } => kind.as_label(),
@@ -510,9 +517,7 @@ impl ToolHistory {
         // Only a reserve that returned wrote its events. The report site appends the others.
         session.mark_reserved(ids);
         count_trimmed(&reply);
-        if reply.missing_bodies > 0 {
-            counter!(names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL).increment(reply.missing_bodies);
-        }
+        count_missing(reply.missing_bodies);
         if !reply.truncated.is_empty() {
             outcome.findings.add(HISTORY_TRUNCATED, Severity::Low);
         }
@@ -558,7 +563,9 @@ impl ToolHistory {
                 now_ms,
             };
             // An error is counted. It does not stop the append: the two are independent (spec D8).
-            self.off_path("settle", self.store.settle(&req)).await;
+            if let Some(reply) = self.off_path("settle", self.store.settle(&req)).await {
+                count_missing(reply.missing_bodies);
+            }
         }
         if !plan.append.is_empty() {
             let req = AppendRequest {
@@ -574,6 +581,7 @@ impl ToolHistory {
             };
             if let Some(reply) = self.off_path("append", self.store.append(&req)).await {
                 count_trimmed(&reply);
+                count_missing(reply.missing_bodies);
             }
         }
     }
@@ -643,6 +651,7 @@ mod tests {
         mode: Mode,
         calls: AtomicUsize,
         reserve_reply: Mutex<VecDeque<AppendReply>>,
+        append_reply: Mutex<VecDeque<AppendReply>>,
         /// The `read` of each reserve, in call order.
         reads: Mutex<Vec<Option<ReadRequest>>>,
     }
@@ -654,6 +663,7 @@ mod tests {
                 mode,
                 calls: AtomicUsize::new(0),
                 reserve_reply: Mutex::new(VecDeque::new()),
+                append_reply: Mutex::new(VecDeque::new()),
                 reads: Mutex::new(Vec::new()),
             })
         }
@@ -702,7 +712,7 @@ mod tests {
             }
             self.inner.reserve(req).await
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<crate::domain::tool_history::SettleReply, HistoryStoreError> {
             self.gate().await?;
             if matches!(self.mode, Mode::FailSettle) {
                 return Err(HistoryStoreError::Unavailable {
@@ -714,6 +724,9 @@ mod tests {
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
             self.gate().await?;
+            if let Some(r) = self.append_reply.lock().unwrap().pop_front() {
+                return Ok(r);
+            }
             self.inner.append(req).await
         }
     }
@@ -1783,6 +1796,28 @@ mod tests {
         });
         let session = link(&h, &turn(&[], &[])).await.expect("a session").session;
         h.reserve(&ctx(), &session, &calls(&[("c-1", "a")]), &[u(1)], None).await;
+        assert_eq!(counter(&snap, names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL, &[]), Some(3));
+    }
+
+    #[tokio::test]
+    async fn the_missing_counter_counts_the_settle_and_append_replies() {
+        let (rec, snap) = metrics();
+        let _local = metrics::set_default_local_recorder(&rec);
+        prime_tool_history_metrics();
+        let (store, h) = setup();
+        store.append_reply.lock().unwrap().push_back(AppendReply {
+            missing_bodies: 2,
+            ..AppendReply::empty()
+        });
+        let session = link(&h, &turn(&[], &[])).await.expect("a session").session;
+        let items = [("c-1", "a"), ("c-2", "a")];
+        h.reserve(&ctx(), &session, &calls(&items[..1]), &[u(1)], None).await;
+        assert!(store.inner.drop_body(session.org, u(1)));
+        // u(1) is reserved: a settle. u(2) is not: an append.
+        let reported = reported_of(&items, &[(Decision::Allow, Some(u(1))), (Decision::Allow, Some(u(2)))]);
+        h.settle(&ctx().with_session(session.clone()), &reported);
+        h.tasks().close();
+        h.tasks().wait().await;
         assert_eq!(counter(&snap, names::GATEWAY_TOOL_HISTORY_EVENTS_MISSING_TOTAL, &[]), Some(3));
     }
 }

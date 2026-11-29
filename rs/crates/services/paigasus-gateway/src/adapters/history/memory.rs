@@ -33,7 +33,7 @@ use uuid::Uuid;
 use super::body::decode_body;
 use crate::domain::tool_history::{
     AppendReply, AppendRequest, CallLink, EventKind, EventVerdict, Histories, HistoryStoreError, KEY_TTL_SECS, LookupReply, LookupRequest, MAX_EVENTS_PER_TOOL, MAX_INDEXED_TOOLS, MAX_READ_EVENTS,
-    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WindowEvent, WriteRequest, link_digest,
+    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleReply, SettleRequest, StoredEvent, WindowEvent, WriteRequest, link_digest,
 };
 
 const TTL_MS: u64 = KEY_TTL_SECS * 1000;
@@ -621,12 +621,14 @@ impl SessionStore for MemorySessionStore {
         Ok(reply)
     }
 
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
         let mut st = self.lock();
         st.advance(req.now_ms);
+        let mut missing_bodies = 0;
         for item in &req.items {
             let clock = st.clock_ms;
             let Some(body) = st.bodies.get_mut(&(req.org, item.event_id)).filter(|b| b.alive(clock)) else {
+                missing_bodies += 1;
                 continue;
             };
             if body.value.verdict == EventVerdict::Pending {
@@ -656,7 +658,7 @@ impl SessionStore for MemorySessionStore {
                 st.put_call_link(req.org, &req.principal, id, link.clone(), req.now_ms);
             }
         }
-        Ok(())
+        Ok(SettleReply { missing_bodies })
     }
 
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {

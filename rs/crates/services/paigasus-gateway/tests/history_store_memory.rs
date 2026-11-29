@@ -80,6 +80,16 @@ async fn settle_sets_the_verdict_and_writes_the_call_link() {
 }
 
 #[tokio::test]
+async fn a_settle_of_an_event_whose_body_is_gone_counts_it_missing() {
+    contract::a_settle_of_an_event_whose_body_is_gone_counts_it_missing(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_settle_counts_a_gone_event_once_not_once_per_link() {
+    contract::a_settle_counts_a_gone_event_once_not_once_per_link(&harness()).await;
+}
+
+#[tokio::test]
 async fn settle_twice_is_idempotent() {
     contract::settle_twice_is_idempotent(&harness()).await;
 }

@@ -16,8 +16,8 @@ use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::{SystemClock, UnavailableKind};
 use paigasus_gateway::domain::tool_history::{
-    AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, Scope, SessionStore, SettleRequest, StoredEvent,
-    WriteRequest,
+    AppendReply, AppendRequest, CallEvent, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReadRequest, ReserveRequest, Scope, SessionStore, SettleReply, SettleRequest,
+    StoredEvent, WriteRequest,
 };
 use paigasus_gateway_core::{Basis, DecidedCall, Decision, DecisionContext, Format, ToolTurn, TurnFacts, parse_body};
 use paigasus_kernel::tool_policy::history::{Fields, SetTool};
@@ -208,6 +208,8 @@ contract_cases!(
     the_truncated_flag_needs_a_lost_event_inside_the_window,
     settle_sets_the_verdict_and_writes_the_call_link,
     settle_twice_is_idempotent,
+    a_settle_of_an_event_whose_body_is_gone_counts_it_missing,
+    a_settle_counts_a_gone_event_once_not_once_per_link,
     a_deny_settle_writes_no_call_link,
     a_lost_settle_leaves_the_event_pending_and_no_call_link,
     a_settle_for_an_unknown_event_writes_nothing,
@@ -390,7 +392,7 @@ impl SessionStore for FailReserve {
             detail: "down".into(),
         })
     }
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
         self.0.settle(req).await
     }
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {

@@ -332,6 +332,36 @@ pub async fn settle_sets_the_verdict_and_writes_the_call_link(h: &impl Harness) 
     assert_eq!(reply.calls, vec![Some(link(&ctx, "send", c.id, false))]);
 }
 
+/// § 6.3: a settle of an event whose `e:` key is gone (an expiry race, an eviction) counts it once.
+pub async fn a_settle_of_an_event_whose_body_is_gone_counts_it_missing(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let (gone, stays) = (call("a"), call("a"));
+    store.reserve(&ctx.reserve(vec![gone.clone(), stays.clone()], NOW, None)).await.unwrap();
+    h.drop_body(ctx.org, gone.id).await;
+    let items = vec![item(gone.id, EventVerdict::Allow, "a", None), item(stays.id, EventVerdict::Allow, "a", None)];
+    assert_eq!(store.settle(&ctx.settle(items, NOW)).await.unwrap().missing_bodies, 1);
+}
+
+/// Review Focus 3: two `c:` links of one gone event count one missing event.
+pub async fn a_settle_counts_a_gone_event_once_not_once_per_link(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let c = CallEvent {
+        call_id: Some("call-1".into()),
+        item_id: Some("item-1".into()),
+        ..call("shell")
+    };
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    h.drop_body(ctx.org, c.id).await;
+    let mut it = item(c.id, EventVerdict::Allow, "shell", Some("call-1"));
+    it.item_id = Some("item-1".into());
+    let reply = store.settle(&ctx.settle(vec![it], NOW)).await.unwrap();
+    assert_eq!(reply.missing_bodies, 1, "one event, two links: one count");
+    let found = store.lookup(&ctx.lookup(&["call-1", "item-1"], &[], &[])).await.unwrap();
+    // The settle of a gone event changes no link: both stay as the reserve wrote them.
+    let pending = Some(link(&ctx, "shell", c.id, false));
+    assert_eq!(found.calls, vec![pending.clone(), pending]);
+}
+
 pub async fn settle_twice_is_idempotent(h: &impl Harness) {
     let (ctx, store) = (Ctx::new(true), h.store().await);
     let c = call("send");
@@ -1322,6 +1352,8 @@ pub async fn run_all(h: &impl Harness) {
     the_truncated_flag_needs_a_lost_event_inside_the_window(h).await;
     settle_sets_the_verdict_and_writes_the_call_link(h).await;
     settle_twice_is_idempotent(h).await;
+    a_settle_of_an_event_whose_body_is_gone_counts_it_missing(h).await;
+    a_settle_counts_a_gone_event_once_not_once_per_link(h).await;
     a_deny_settle_writes_no_call_link(h).await;
     a_lost_settle_leaves_the_event_pending_and_no_call_link(h).await;
     a_settle_for_an_unknown_event_writes_nothing(h).await;

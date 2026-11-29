@@ -77,7 +77,8 @@ use super::body::{decode_body, decode_error, encode_body};
 use crate::domain::limits::UnavailableKind;
 use crate::domain::tool_history::{
     AppendReply, AppendRequest, CallLink, EventKind, EventVerdict, Histories, HistoryStoreError, KEY_TTL_SECS, LookupReply, LookupRequest, MAX_EVENTS_PER_TOOL, MAX_INDEXED_TOOLS, MAX_READ_EVENTS,
-    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleRequest, StoredEvent, WindowEvent, WriteRequest, check_window, link_digest,
+    MAX_READ_SETS, RETENTION_MS, ReadRequest, ReserveRequest, Scope, SessionState, SessionStore, SetWindow, SettleReply, SettleRequest, StoredEvent, WindowEvent, WriteRequest, check_window,
+    link_digest,
 };
 
 /// The `h:`, `t:`, `x:`, `x:t:` and `e:` keys start with this. `v2` holds the event body in the
@@ -478,14 +479,17 @@ const SETTLE_SCRIPT: &str = concat!(
 -- ARGV: ttl_secs, session, N, then per item (4 values): event id, verdict, tool name, link count.
 -- KEYS: per item: e-key, then `link count` c: keys (the call id and the item id, F7).
 local ttl, session, N = tonumber(ARGV[1]), ARGV[2], tonumber(ARGV[3])
-local k, a = 0, 3
+local k, a, missing = 0, 3, 0
 for j = 1, N do
   local id, verdict, tool, nlinks = ARGV[a + 1], ARGV[a + 2], ARGV[a + 3], tonumber(ARGV[a + 4])
   a = a + 4
   local ekey = KEYS[k + 1]
   local lbase = k + 1
   k = k + 1 + nlinks
-  if redis.call('EXISTS', ekey) == 1 then
+  if redis.call('EXISTS', ekey) == 0 then
+    -- One gone event counts once, however many `c:` links it has.
+    missing = missing + 1
+  else
     -- The first settle wins (T7-c).
     local stored = redis.call('HGET', ekey, 'v')
     if stored == 'pending' then
@@ -506,7 +510,7 @@ for j = 1, N do
     end
   end
 end
-return 0
+return missing
 "#
 );
 
@@ -1043,9 +1047,9 @@ impl SessionStore for RedisSessionStore {
         .await
     }
 
-    async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
         if req.items.is_empty() {
-            return Ok(());
+            return Ok(SettleReply::default());
         }
         let mut inv = self.settle.prepare_invoke();
         inv.arg(KEY_TTL_SECS).arg(req.session.to_string()).arg(req.items.len());
@@ -1058,7 +1062,10 @@ impl SessionStore for RedisSessionStore {
             inv.arg(item.event_id.to_string()).arg(item.verdict.as_str()).arg(&item.tool).arg(links.len());
         }
         let mut con = self.handle.clone();
-        inv.invoke_async::<i64>(&mut con).await.map(|_| ()).map_err(|err| unavailable(&err))
+        inv.invoke_async::<u64>(&mut con)
+            .await
+            .map(|missing_bodies| SettleReply { missing_bodies })
+            .map_err(|err| unavailable(&err))
     }
 
     async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {

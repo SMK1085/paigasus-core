@@ -739,7 +739,7 @@ mod history_rig {
     use paigasus_gateway::application::tool_history::ToolHistory;
     use paigasus_gateway::domain::limits::{Clock, SystemClock};
     use paigasus_gateway::domain::tool_history::{
-        AppendCall, AppendReply, AppendRequest, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReserveRequest, SessionStore, SettleRequest, WriteRequest,
+        AppendCall, AppendReply, AppendRequest, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReserveRequest, SessionStore, SettleReply, SettleRequest, WriteRequest,
     };
     use paigasus_gateway::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies};
     use paigasus_kernel::tool_policy::history::{Field, FieldPath, Fields};
@@ -815,7 +815,7 @@ mod history_rig {
             }
             reply
         }
-        async fn settle(&self, req: &SettleRequest) -> Result<(), HistoryStoreError> {
+        async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
             self.inner.settle(req).await
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
