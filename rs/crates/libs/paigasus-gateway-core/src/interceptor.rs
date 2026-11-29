@@ -45,7 +45,7 @@ pub enum Metric {
     HoldSeconds(f64),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Action {
     /// Bytes for the client, in order.
     Emit(Bytes),
@@ -60,6 +60,19 @@ pub enum Action {
     /// One final report entry with what the report site knows about it (SMA-755). It follows
     /// the `: paigasus-decision` comment of the same entry, in the same order.
     Reported(Box<ReportedCall>),
+}
+
+/// Bytes and tool calls carry raw content, so the Debug output prints a length for them (SMA-760).
+impl std::fmt::Debug for Action {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Emit(b) => f.debug_struct("Emit").field("len", &b.len()).finish(),
+            Self::Decide { hold, calls } => f.debug_struct("Decide").field("hold", hold).field("calls", calls).finish(),
+            Self::Wake(t) => f.debug_tuple("Wake").field(t).finish(),
+            Self::Count(m) => f.debug_tuple("Count").field(m).finish(),
+            Self::Reported(r) => f.debug_tuple("Reported").field(r).finish(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -663,6 +676,37 @@ mod tests {
     }
 
     #[test]
+    fn debug_hides_emitted_bytes() {
+        let b = Bytes::from_static(b"data: CANARY-ARGS-7f3a\n\n");
+        let shown = format!("{:?}", Action::Emit(b.clone()));
+        assert_eq!(shown, format!("Emit {{ len: {} }}", b.len()));
+        assert_eq!(shown, "Emit { len: 24 }");
+        assert!(!format!("{:#?}", Action::Emit(b)).contains("CANARY"));
+    }
+
+    #[test]
+    fn debug_of_decide_hides_arguments() {
+        use crate::types::ToolCallKind;
+        let a = Action::Decide {
+            hold: HoldKey::Choice(0),
+            calls: vec![ToolCall {
+                choice: 0,
+                position: 0,
+                id: Some("call_1".to_owned()),
+                name: "f".to_owned(),
+                namespace: None,
+                kind: ToolCallKind::Function,
+                arguments: "{\"k\":\"CANARY-ARGS-7f3a\"}".to_owned(),
+            }],
+        };
+        for shown in [format!("{a:?}"), format!("{a:#?}")] {
+            assert!(!shown.contains("CANARY"), "{shown}");
+            assert!(shown.contains("arguments_len:"), "{shown}");
+            assert!(shown.contains("hold:") && shown.contains("calls:"), "{shown}");
+        }
+    }
+
+    #[test]
     fn a_namespaced_call_reports_the_qualified_name() {
         use crate::types::ToolCallKind;
         let c = ToolCall {
@@ -888,9 +932,9 @@ mod tests {
         acts.extend(i.push(b"data: [DONE]\n\n", t0));
         acts.extend(i.push(args(0, 0, &"x".repeat(5000)).as_bytes(), t0));
         assert!(i.is_deciding(HoldKey::Choice(0)), "the hold is still the decider's");
-        assert!(acts.contains(&Action::Count(Metric::RecordDropped("after_done"))), "{acts:?}");
-        assert!(!acts.contains(&Action::Count(Metric::RecordDropped("oversized"))), "{acts:?}");
-        assert!(!acts.contains(&Action::Count(Metric::OnFailure("malformed"))), "{acts:?}");
+        assert!(acts.contains(&Action::Count(Metric::RecordDropped("after_done"))), "{}", emitted(&acts));
+        assert!(!acts.contains(&Action::Count(Metric::RecordDropped("oversized"))), "{}", emitted(&acts));
+        assert!(!acts.contains(&Action::Count(Metric::OnFailure("malformed"))), "{}", emitted(&acts));
         let out = emitted(&acts) + &emitted(&i.decided(HoldKey::Choice(0), Ok(plain(vec![Decision::Block { code: BlockCode::Policy }])), t0));
         assert!(!out.contains("(malformed)") && !out.contains("pass-through"), "{out}");
         assert!(out.contains("(policy)") && !out.contains("X1"), "{out}");
@@ -1112,9 +1156,9 @@ mod tests {
         let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
         let now = t0 + Duration::from_secs(10);
         let acts = i.tick(now);
-        assert!(!acts.iter().any(|a| matches!(a, Action::Emit(_))), "{acts:?}");
+        assert!(!acts.iter().any(|a| matches!(a, Action::Emit(_))), "{}", emitted(&acts));
         let wakes: Vec<Instant> = acts.iter().filter_map(|a| if let Action::Wake(w) = a { Some(*w) } else { None }).collect();
-        assert_eq!(wakes.len(), 1, "{acts:?}");
+        assert_eq!(wakes.len(), 1, "{}", emitted(&acts));
         assert!(wakes[0] > now);
     }
 
@@ -1258,12 +1302,12 @@ mod tests {
         let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
         i.push(call(0, 0, "read", "\"X1\"").as_bytes(), t0);
         let acts = i.push(b"data: {\"a\":1,\"a\":2}\n\n", t0);
-        assert!(acts.contains(&Action::Count(Metric::OnFailure("malformed"))), "the choice is blocked: {acts:?}");
+        assert!(acts.contains(&Action::Count(Metric::OnFailure("malformed"))), "the choice is blocked: {}", emitted(&acts));
         assert_eq!(i.abort(), vec![Action::Emit(Bytes::from_static(TERMINAL))]);
         let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
         i.push(call(0, 0, "read", "\"X1\"").as_bytes(), t0);
         let acts = i.push(b"data: [DONE]\n\n", t0);
-        assert!(acts.contains(&Action::Count(Metric::OnFailure("truncated"))), "{acts:?}");
+        assert!(acts.contains(&Action::Count(Metric::OnFailure("truncated"))), "{}", emitted(&acts));
         assert_eq!(i.abort(), vec![Action::Emit(Bytes::from_static(TERMINAL))]);
     }
 
@@ -1554,7 +1598,7 @@ mod tests {
         let mut i = Interceptor::new(Format::AnthropicMessages, limits(), Bytes::from_static(TERMINAL), t0);
         i.push(tool_start(0, "read").as_bytes(), t0);
         let acts = i.push(ANTHROPIC_ERROR.as_bytes(), t0);
-        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(ANTHROPIC_ERROR.as_bytes()))), "{acts:?}");
+        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(ANTHROPIC_ERROR.as_bytes()))), "{}", emitted(&acts));
         let out = emitted(&acts);
         assert!(!out.contains("terminal"), "the configured terminal frame is not emitted: {out}");
         assert_eq!(out.matches("event: error").count(), 1, "{out}");
@@ -1579,7 +1623,7 @@ mod tests {
         let mut i = Interceptor::new(Format::AnthropicMessages, limits(), Bytes::from_static(TERMINAL), t0);
         i.push(tool_start(0, "read").as_bytes(), t0);
         let acts = i.abort();
-        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(TERMINAL))), "{acts:?}");
+        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(TERMINAL))), "{}", emitted(&acts));
     }
 
     #[test]
@@ -1588,7 +1632,7 @@ mod tests {
         let mut i = Interceptor::new(Format::OpenAiChat, limits(), Bytes::from_static(TERMINAL), t0);
         i.push(call(0, 0, "read", "{").as_bytes(), t0);
         let acts = i.push(data(json!({"error":{"message":"boom"}})).as_bytes(), t0);
-        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(TERMINAL))), "{acts:?}");
+        assert_eq!(acts.last(), Some(&Action::Emit(Bytes::from_static(TERMINAL))), "{}", emitted(&acts));
         assert!(!emitted(&acts).contains("boom"));
     }
 }
