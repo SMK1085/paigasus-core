@@ -14,7 +14,7 @@
 //! That is allowed because Redis Cluster is not supported (N4).
 //!
 //! Layout. A client string in a key name is a digest (`link_digest`), never the raw string:
-//! - `h:<org>:<s|p|k>:<sha256(scope id)>:<sha256(tool)>`: a sorted set, score `ts_ms`, member the event id.
+//! - `h:<org>:<s|p|k>:<sha256(scope id)>:<sha256(tool)>`: a sorted set, score `ts_ms`, member the body text of the event (invariant I1: at most one member per event, and it is the current `e:b`).
 //! - `t:<org>:<s|p|k>:<sha256(scope id)>`: the set of tool digests of a history.
 //! - `e:<org>:<event id>`: a hash, `b` = the JSON body, `v` = the verdict, and on a call event
 //!   `r` = the id of its result event once that exists (the result guard).
@@ -48,9 +48,17 @@
 //! - An allow settle writes the link, and replaces a link of another event (PR 1).
 //! - A deny settle deletes a link only when its `e` is this event and the stored verdict is `deny`.
 //! - An append writes the verdict of the call. Only an allowed call writes (and replaces) links. A
-//!   denied call deletes each link that still names its event (a late reserve wrote it). An
-//!   append under an id that a reserve wrote replaces the body, the verdict and the score of that
-//!   one member: one event (plan decision D-E).
+//!   denied call deletes each link that still names its event (a late reserve wrote it).
+//! - A reserve under an id whose `e:` key exists (a deny append ran first, or a retry) writes no
+//!   body and no member. It writes the `d:` link, and no `c:` link when the stored verdict is
+//!   `deny` (spec SMA-867 § 6.2).
+//!
+//! An append (or a write) under an id whose `e:` key exists rewrites the one member of each set:
+//! when `ZSCORE set old-body` finds the old member, `ZREM` it and `ZADD` the new body at the new
+//! score (plan decision D-E). A set without the old member gets no member and counts one in
+//! `missing_bodies` (A2, spec SMA-867 § 6.3). A second event of the same id in one call finds the
+//! first, so a set never holds two members of one id. A tool that only a rewrite touched still
+//! gets the index, trim and TTL step.
 //!
 //! Every key gets `EXPIRE KEY_TTL_SECS` on each write. A trim never deletes an `e:` body: another
 //! history can still hold the event, and the body expires by its TTL.
@@ -145,12 +153,14 @@ local max_sets = tonumber(ARGV[14])
 local max_events = tonumber(ARGV[15])
 local A0 = 15
 
-local digests, names, members, olds = {}, {}, {}, {}
+-- members[t]: the bodies of the NEW events of tool t, for the batch ZADD. pending[id]: where a
+-- new event of this call sits in members, so a second event of the same id in this call finds it
+-- (I1 inside one batch). touched[t]: a new event or a rewrite of tool t (the trim and TTL step).
+local digests, names, members, pending, touched = {}, {}, {}, {}, {}
 for t = 1, T do
   digests[t] = ARGV[A0 + 2 * t - 1]
   names[t] = ARGV[A0 + 2 * t]
   members[t] = {}
-  olds[t] = {}
 end
 local function hkey(t, i)
   return KEYS[1 + 2 * H + (t - 1) * H + i]
@@ -183,7 +193,7 @@ local function copy_fields(body, call_body)
   return string.sub(body, 1, -2) .. string.sub(call_body, at, -2) .. '}'
 end
 
-local written = 0
+local written, missing = 0, 0
 local seen_guard, guard_sets = {}, {}
 local k, a = 1 + 2 * H + 2 * T * H, A0 + 2 * T
 for j = 1, N do
@@ -219,19 +229,48 @@ for j = 1, N do
     if gkey then
       body = copy_fields(body, redis.call('HGET', gkey, 'b'))
     end
-    -- The member is the body. A write over an event that has a body already removes the old
-    -- member from each history of its tool first, so a set never holds two members of one id.
-    local old = redis.call('HGET', ekey, 'b')
-    if old then
-      table.insert(olds[t], old)
+    -- The member is the body (spec SMA-867 § 6.2, invariant I1: a set holds at most one member of
+    -- an event, and it is the current e:b).
+    local exists = redis.call('EXISTS', ekey) == 1
+    local links = true
+    if exists and cmode == 'keep' then
+      -- A late reserve (a deny append ran first) or a retry: no body, no member, no touch. The d:
+      -- link as below. A stored deny writes no c: link.
+      links = redis.call('HGET', ekey, 'v') ~= 'deny'
+    else
+      if exists then
+        -- An append (or a write) under an existing id: rewrite each set under the ZSCORE gate. A
+        -- set without the old member is counted missing and gets no member (A2). A corrupt hash
+        -- with no b counts every set.
+        local old = redis.call('HGET', ekey, 'b')
+        local p = old and pending[id]
+        if p and p[1] == t then
+          -- The old member is a new event of this call that the batch ZADD did not write yet.
+          members[t][p[2]] = body
+        else
+          for i = 1, H do
+            local key = hkey(t, i)
+            if old and redis.call('ZSCORE', key, old) then
+              redis.call('ZREM', key, old)
+              redis.call('ZADD', key, ARGV[1], body)
+            else
+              missing = missing + 1
+            end
+          end
+        end
+      else
+        table.insert(members[t], body)
+        pending[id] = {t, #members[t]}
+      end
+      touched[t] = true
+      redis.call('HSET', ekey, 'b', body, 'v', verdict)
+      redis.call('EXPIRE', ekey, ttl)
+      written = written + 1
     end
-    redis.call('HSET', ekey, 'b', body, 'v', verdict)
-    redis.call('EXPIRE', ekey, ttl)
-    table.insert(members[t], body)
     for l = 1, nd do
       redis.call('SET', KEYS[dbase + l], session, 'EX', ttl)
     end
-    for l = 1, nc do
+    for l = 1, (links and nc or 0) do
       local lkey = KEYS[cbase + l]
       if verdict == 'deny' then
         -- A denied call was not forwarded: it deletes the links that still name it (a reserve
@@ -248,11 +287,10 @@ for j = 1, N do
       seen_guard[gkey] = true
       guard_sets[#guard_sets + 1] = {gkey, id}
     end
-    written = written + 1
   end
 end
 
--- Add the events of each tool to every history, in batches, then trim each list once. The counts
+-- Add the new events of each tool to every history, in batches, then trim each touched list once. The counts
 -- are of DISTINCT events (T7-a): an event cut from two histories counts once. No e: body is
 -- deleted: it expires by its TTL.
 local trimmed_retention, trimmed_cap = 0, 0
@@ -262,13 +300,10 @@ local tools_touched = false
 local cut = '(' .. string.format('%.0f', cutoff)   -- strictly older than the retention
 for t = 1, T do
   local m = members[t]
-  if #m > 0 then
+  if touched[t] then
     tools_touched = true
     for i = 1, H do
       local key = hkey(t, i)
-      for from = 1, #olds[t], 1000 do
-        redis.call('ZREM', key, unpack(olds[t], from, math.min(from + 999, #olds[t])))
-      end
       for from = 1, #m, 1000 do
         local batch = {}
         for x = from, math.min(from + 999, #m) do
@@ -348,7 +383,7 @@ end
 -- none), {the ZRANGEBYSCORE reply of each h: key that the set read}}. A member IS the body: it holds
 -- the id and the time, and the script does no per-member work. The adapter decodes each member and
 -- checks the id and the time.
-local window, missing = {}, 0
+local window = {}
 if window_from ~= '' then
   local R = tonumber(ARGV[a + 1])
   local read_events, stopped = 0, false

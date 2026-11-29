@@ -134,7 +134,8 @@ impl Harness for RedisHarness {
         args.extend(hkeys.iter().copied());
         args.push(ekey.as_str());
         args.push(body);
-        redis_cli(&self.node, &args).await;
+        let rewritten: u64 = redis_cli(&self.node, &args).await.parse().expect("the script returns a count");
+        assert!(rewritten >= 1, "PUT_BODY_LUA rewrote no member of the event");
         // `HSET` answers 0 when it replaces a field: the event exists.
         assert_eq!(redis_cli(&self.node, &["HSET", &ekey, "b", body]).await, "0", "the event exists");
     }
@@ -245,6 +246,12 @@ contract_cases!(
     an_append_under_a_reserved_id_keeps_one_event,
     a_denied_append_under_a_reserved_id_deletes_its_own_link,
     a_result_copies_the_exact_fields_of_an_adversarial_call,
+    an_append_under_a_reserved_id_rewrites_its_one_member,
+    an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member,
+    a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link,
+    a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link,
+    a_rewrite_finds_the_member_of_an_adversarial_tool_name,
+    a_repeated_id_in_one_batch_leaves_one_member,
     the_window_returns_the_events_of_each_requested_set_in_order,
     the_window_includes_future_events_and_the_pending_events_of_this_hold,
     an_every_tool_read_returns_the_events_of_every_indexed_tool,

@@ -1002,6 +1002,172 @@ pub async fn a_result_copies_the_exact_fields_of_an_adversarial_call(h: &impl Ha
     assert_eq!((of(r2.id).tool.as_str(), &of(r2.id).fields, of(r2.id).key), (tool, &Fields::Unparsed, unparsed_key));
 }
 
+/// A1: an append under a reserved id rewrites the one member of each set: the new body at the new
+/// score. Every key keeps a TTL. A rewrite-only tool still runs the retention trim (the touched rule).
+pub async fn an_append_under_a_reserved_id_rewrites_its_one_member(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let old = call("send");
+    store.reserve(&ctx.reserve(vec![old.clone()], NOW - RETENTION_MS, None)).await.unwrap();
+    let c = call_as("send", "call-1");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let (fields, key) = sample_fields();
+    let late = AppendCall {
+        fields: fields.clone(),
+        key,
+        ..append_call(c.id, "send", EventVerdict::Allow, Some("call-1"), None)
+    };
+    let reply = store.append(&append_req(&ctx, vec![late], NOW + 1)).await.unwrap();
+    assert_eq!((reply.trimmed_retention, reply.missing_bodies), (1, 0), "the touched tool is trimmed");
+    for (scope, id) in [
+        (Scope::Session, ctx.session.to_string()),
+        (Scope::Principal, ctx.principal.clone()),
+        (Scope::Key, ctx.key.clone().unwrap()),
+    ] {
+        let events = h.events(ctx.org, scope, &id, "send").await;
+        assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(c.id, NOW + 1)], "{scope:?}");
+        assert_eq!((&events[0].fields, events[0].key), (&fields, key), "{scope:?}");
+    }
+    assert!(h.ttls_ms(ctx.org, NOW + 1).await.iter().all(Option::is_some), "every key has a TTL");
+}
+
+/// A2: a cap trim removed the principal copy. The append rewrites the session copy and adds no
+/// principal member. The missing count is 1.
+pub async fn an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let c = call("send");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW - 100, None)).await.unwrap();
+    let other = ctx.other_session();
+    fill(&store, &other, &calls("send", MAX_EVENTS_PER_TOOL), NOW - 50).await;
+    let late = append_call(c.id, "send", EventVerdict::Deny, None, None);
+    let reply = store.append(&append_req(&ctx, vec![late], NOW)).await.unwrap();
+    assert_eq!(reply.missing_bodies, 1);
+    assert!(principal_events(h, &ctx, "send").await.iter().all(|e| e.id != c.id), "A2: no member comes back");
+    let session = h.events(ctx.org, Scope::Session, &ctx.session.to_string(), "send").await;
+    assert_eq!(session.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(), vec![(c.id, NOW, EventVerdict::Deny)]);
+}
+
+/// § 6.2: a deny append, then a late reserve of the same id: one member, the verdict `deny`, no `c:` link.
+pub async fn a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let id = fresh_id();
+    store
+        .append(&append_req(&ctx, vec![append_call(id, "send", EventVerdict::Deny, Some("call-1"), None)], NOW))
+        .await
+        .unwrap();
+    let late = CallEvent { id, ..call_as("send", "call-1") };
+    store.reserve(&ctx.reserve(vec![late], NOW + 1, None)).await.unwrap();
+    let events = principal_events(h, &ctx, "send").await;
+    assert_eq!(events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(), vec![(id, NOW, EventVerdict::Deny)]);
+    let reply = store.lookup(&ctx.lookup(&["call-1"], &[], &[id])).await.unwrap();
+    assert_eq!((reply.calls, reply.refs), (vec![None], vec![Some(ctx.session)]), "no c: link, the d: link is written");
+}
+
+/// Review Focus 2: a late reserve after an allow append keeps the verdict and the link.
+pub async fn a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let id = fresh_id();
+    store
+        .append(&append_req(&ctx, vec![append_call(id, "send", EventVerdict::Allow, Some("call-1"), None)], NOW))
+        .await
+        .unwrap();
+    let late = CallEvent { id, ..call_as("send", "call-1") };
+    store.reserve(&ctx.reserve(vec![late], NOW + 1, None)).await.unwrap();
+    let events = principal_events(h, &ctx, "send").await;
+    assert_eq!(events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(), vec![(id, NOW, EventVerdict::Allow)]);
+    let reply = store.lookup(&ctx.lookup(&["call-1"], &[], &[id])).await.unwrap();
+    assert_eq!((reply.calls, reply.refs), (vec![Some(link(&ctx, "send", id, false))], vec![Some(ctx.session)]));
+}
+
+/// Review Focus 1: the gate finds the exact member text of an adversarial tool name.
+pub async fn a_rewrite_finds_the_member_of_an_adversarial_tool_name(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let tool = r#"x","f":{"amount":1}"#;
+    let (fields, key) = sample_fields();
+    let c = CallEvent {
+        fields: fields.clone(),
+        key,
+        ..call(tool)
+    };
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let late = AppendCall {
+        fields: fields.clone(),
+        key,
+        ..append_call(c.id, tool, EventVerdict::Allow, None, None)
+    };
+    let reply = store.append(&append_req(&ctx, vec![late], NOW + 1)).await.unwrap();
+    assert_eq!(reply.missing_bodies, 0, "the gate finds the old member");
+    let events = principal_events(h, &ctx, tool).await;
+    assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(c.id, NOW + 1)]);
+    assert_eq!((events[0].tool.as_str(), &events[0].fields, events[0].key), (tool, &fields, key));
+}
+
+/// I1 inside ONE batch: a repeated id leaves one member in each set. In an append the second
+/// write finds the first and rewrites it, also when the first is new in the same batch. In a
+/// reserve the second write is a late reserve and changes nothing.
+pub async fn a_repeated_id_in_one_batch_leaves_one_member(h: &impl Harness) {
+    let (fields, key) = sample_fields();
+    let second = |id| AppendCall {
+        fields: fields.clone(),
+        key,
+        ..append_call(id, "send", EventVerdict::Allow, None, None)
+    };
+    let scopes = |ctx: &Ctx| {
+        [
+            (Scope::Session, ctx.session.to_string()),
+            (Scope::Principal, ctx.principal.clone()),
+            (Scope::Key, ctx.key.clone().unwrap()),
+        ]
+    };
+
+    // An append batch whose first event is new.
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let id = fresh_id();
+    let reply = store
+        .append(&append_req(&ctx, vec![append_call(id, "send", EventVerdict::Allow, None, None), second(id)], NOW))
+        .await
+        .unwrap();
+    assert_eq!(reply.missing_bodies, 0, "new in the batch");
+    for (scope, scope_id) in scopes(&ctx) {
+        let events = h.events(ctx.org, scope, &scope_id, "send").await;
+        assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(id, NOW)], "new in the batch {scope:?}");
+        assert_eq!((&events[0].fields, events[0].key), (&fields, key), "the second body wins {scope:?}");
+    }
+
+    // An append batch under a reserved id.
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let c = call("send");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let reply = store
+        .append(&append_req(&ctx, vec![append_call(c.id, "send", EventVerdict::Allow, None, None), second(c.id)], NOW + 1))
+        .await
+        .unwrap();
+    assert_eq!(reply.missing_bodies, 0, "reserved");
+    for (scope, scope_id) in scopes(&ctx) {
+        let events = h.events(ctx.org, scope, &scope_id, "send").await;
+        assert_eq!(events.iter().map(|e| (e.id, e.ts_ms)).collect::<Vec<_>>(), vec![(c.id, NOW + 1)], "reserved {scope:?}");
+        assert_eq!((&events[0].fields, events[0].key), (&fields, key), "the second body wins {scope:?}");
+    }
+
+    // A reserve batch: the first body stays.
+    let (ctx, store) = (Ctx::new(true), h.store().await);
+    let c = call("send");
+    let again = CallEvent {
+        fields: fields.clone(),
+        key,
+        ..c.clone()
+    };
+    store.reserve(&ctx.reserve(vec![c.clone(), again], NOW, None)).await.unwrap();
+    for (scope, scope_id) in scopes(&ctx) {
+        let events = h.events(ctx.org, scope, &scope_id, "send").await;
+        assert_eq!(
+            events.iter().map(|e| (e.id, e.ts_ms, e.verdict)).collect::<Vec<_>>(),
+            vec![(c.id, NOW, EventVerdict::Pending)],
+            "reserve {scope:?}"
+        );
+        assert_eq!((&events[0].fields, events[0].key), (&no_fields(), None), "the first body stays {scope:?}");
+    }
+}
+
 fn tool(name: &str) -> SetTool {
     SetTool::Tool(name.into())
 }
@@ -1194,6 +1360,12 @@ pub async fn run_all(h: &impl Harness) {
     an_append_under_a_reserved_id_keeps_one_event(h).await;
     a_denied_append_under_a_reserved_id_deletes_its_own_link(h).await;
     a_result_copies_the_exact_fields_of_an_adversarial_call(h).await;
+    an_append_under_a_reserved_id_rewrites_its_one_member(h).await;
+    an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member(h).await;
+    a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link(h).await;
+    a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link(h).await;
+    a_rewrite_finds_the_member_of_an_adversarial_tool_name(h).await;
+    a_repeated_id_in_one_batch_leaves_one_member(h).await;
     the_window_returns_the_events_of_each_requested_set_in_order(h).await;
     the_window_includes_future_events_and_the_pending_events_of_this_hold(h).await;
     an_every_tool_read_returns_the_events_of_every_indexed_tool(h).await;

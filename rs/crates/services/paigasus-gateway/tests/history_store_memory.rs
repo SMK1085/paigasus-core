@@ -275,6 +275,36 @@ async fn a_result_copies_the_exact_fields_of_an_adversarial_call() {
 }
 
 #[tokio::test]
+async fn an_append_under_a_reserved_id_rewrites_its_one_member() {
+    contract::an_append_under_a_reserved_id_rewrites_its_one_member(&harness()).await;
+}
+
+#[tokio::test]
+async fn an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member() {
+    contract::an_append_under_a_reserved_id_after_a_cap_trim_adds_no_member(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link() {
+    contract::a_late_reserve_after_a_deny_append_keeps_one_member_and_writes_no_call_link(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link() {
+    contract::a_late_reserve_after_an_allow_append_keeps_its_verdict_and_link(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_rewrite_finds_the_member_of_an_adversarial_tool_name() {
+    contract::a_rewrite_finds_the_member_of_an_adversarial_tool_name(&harness()).await;
+}
+
+#[tokio::test]
+async fn a_repeated_id_in_one_batch_leaves_one_member() {
+    contract::a_repeated_id_in_one_batch_leaves_one_member(&harness()).await;
+}
+
+#[tokio::test]
 async fn the_window_returns_the_events_of_each_requested_set_in_order() {
     contract::the_window_returns_the_events_of_each_requested_set_in_order(&harness()).await;
 }

@@ -108,6 +108,15 @@ struct NewEvent {
     key: Option<KeyId>,
 }
 
+/// How `add_events` treats an event whose body is live.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteMode {
+    /// The reserve: a live body stays, and the event writes nothing.
+    Reserve,
+    /// The append and the result write: a live body and its entries are replaced.
+    Replace,
+}
+
 fn hkey(org: Uuid, scope: Scope, scope_id: String) -> HistoryKey {
     HistoryKey { org, scope: scope.as_str(), scope_id }
 }
@@ -165,16 +174,24 @@ impl State {
         }
     }
 
-    /// Put `events` into every history, then trim each touched list.
-    fn add_events(&mut self, h: &Histories, events: &[NewEvent], now_ms: u64, window_from_ms: Option<u64>) -> AppendReply {
-        let mut reply = AppendReply {
-            written: events.len(),
-            ..AppendReply::empty()
-        };
+    /// Put `events` into every history, then trim each touched list (spec SMA-867 § 6.2). A new event
+    /// (no live body) gets a body and an entry in each history. An event with a live body: with
+    /// `Reserve` (a late reserve or a retry) nothing changes; with `Replace` its body and the entry
+    /// of each history are replaced, at `now_ms`. A history with no live entry of the id gets no
+    /// entry and counts one in `missing_bodies` (A2). Events run in order, so a second event of an
+    /// id in one call finds the first.
+    fn add_events(&mut self, h: &Histories, events: &[NewEvent], now_ms: u64, window_from_ms: Option<u64>, mode: WriteMode) -> AppendReply {
+        let mut reply = AppendReply::empty();
+        // The events that this call writes, and if each one rewrites a live body.
+        let mut writes: Vec<(&NewEvent, bool)> = Vec::new();
         for e in events {
             // A rewrite of a live body keeps its result guard (as `HSET` keeps the `r` field).
             let clock = self.clock_ms;
             let live = self.bodies.get(&(h.org, e.id)).filter(|b| b.alive(clock));
+            if live.is_some() && mode == WriteMode::Reserve {
+                continue;
+            }
+            writes.push((e, live.is_some()));
             let result_written = live.is_some_and(|b| b.value.result_written);
             // A write with an older `now_ms` never shortens a live expiry.
             let live_exp = live.map_or(0, |b| b.exp_ms);
@@ -192,10 +209,14 @@ impl State {
             fresh.exp_ms = fresh.exp_ms.max(live_exp);
             self.bodies.insert((h.org, e.id), fresh);
         }
+        reply.written = writes.len();
+        if writes.is_empty() {
+            return reply;
+        }
         let cutoff = now_ms.saturating_sub(RETENTION_MS);
         let mut by_retention: HashSet<Uuid> = HashSet::new();
         let mut by_cap: HashSet<Uuid> = HashSet::new();
-        let tools: BTreeSet<&str> = events.iter().map(|e| e.tool.as_str()).collect();
+        let tools: BTreeSet<&str> = writes.iter().map(|(e, _)| e.tool.as_str()).collect();
         for (scope, scope_id) in h.scopes() {
             let key = hkey(h.org, scope, scope_id);
             // An expired index counts as absent: drop it, so its old tools do not come back.
@@ -205,7 +226,7 @@ impl State {
             let index = self.index.entry(key.clone()).or_insert_with(|| Exp::new(BTreeSet::new(), now_ms));
             index.exp_ms = index.exp_ms.max(now_ms.saturating_add(TTL_MS));
             let mut index_full = false;
-            for e in events {
+            for &(e, rewrite) in &writes {
                 if index.value.contains(&e.tool) || index.value.len() < MAX_INDEXED_TOOLS {
                     index.value.insert(e.tool.clone());
                 } else {
@@ -220,11 +241,22 @@ impl State {
                     // the Redis list would have trimmed it.
                     by_retention.extend(dead.value.iter().filter(|m| m.ts_ms < cutoff).map(|m| m.id));
                 }
-                let list = self.lists.entry(lkey).or_insert_with(|| Exp::new(Vec::new(), now_ms));
+                // A rewrite replaces the live entry of its id and moves it to `now_ms` (plan decision
+                // D-E). With no live entry it adds none (A2), and an absent list is not created.
+                let list = if rewrite {
+                    match self.lists.get_mut(&lkey).filter(|l| l.value.iter().any(|m| m.id == e.id)) {
+                        Some(list) => list,
+                        None => {
+                            reply.missing_bodies += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    self.lists.entry(lkey).or_insert_with(|| Exp::new(Vec::new(), now_ms))
+                };
                 list.exp_ms = list.exp_ms.max(now_ms.saturating_add(TTL_MS));
-                // A replay moves the list entry of its id, as `ZADD` moves the score of a member
-                // (plan decision D-E). The id in the list decides, not the body: an evicted body
-                // leaves its member in the list.
+                // The id in the list decides, not the body: an evicted body leaves its entry in the
+                // list, and a new event of that id replaces it.
                 list.value.retain(|m| m.id != e.id);
                 let entry = WindowEvent {
                     id: e.id,
@@ -526,7 +558,11 @@ impl SessionStore for MemorySessionStore {
                 key: call.value.key,
             });
         }
-        let reply = if events.is_empty() { AppendReply::empty() } else { st.add_events(h, &events, req.now_ms, None) };
+        let reply = if events.is_empty() {
+            AppendReply::empty()
+        } else {
+            st.add_events(h, &events, req.now_ms, None, WriteMode::Replace)
+        };
         if let Some(turn) = req.turn {
             st.touch_session(h.org, h.session, turn, req.now_ms);
         }
@@ -549,7 +585,15 @@ impl SessionStore for MemorySessionStore {
                 key: c.key,
             })
             .collect();
-        let mut reply = st.add_events(h, &events, req.now_ms, req.read.as_ref().map(|r| r.from_ms));
+        // A late reserve after a deny append writes no `c:` link (spec SMA-867 § 6.2).
+        let clock = st.clock_ms;
+        let denied: HashSet<Uuid> = req
+            .calls
+            .iter()
+            .filter(|c| st.bodies.get(&(h.org, c.id)).is_some_and(|b| b.alive(clock) && b.value.verdict == EventVerdict::Deny))
+            .map(|c| c.id)
+            .collect();
+        let mut reply = st.add_events(h, &events, req.now_ms, req.read.as_ref().map(|r| r.from_ms), WriteMode::Reserve);
         let clock = st.clock_ms;
         for c in &req.calls {
             let key = (h.org, h.principal.clone(), c.id);
@@ -563,6 +607,9 @@ impl SessionStore for MemorySessionStore {
                 event_id: c.id,
                 result_written: false,
             };
+            if denied.contains(&c.id) {
+                continue;
+            }
             for id in c.call_id.iter().chain(c.item_id.iter()) {
                 st.keep_or_put_call_link(h.org, &h.principal, id, call_link.clone(), req.now_ms);
             }
@@ -628,7 +675,7 @@ impl SessionStore for MemorySessionStore {
                 key: c.key,
             })
             .collect();
-        let reply = st.add_events(h, &events, req.now_ms, None);
+        let reply = st.add_events(h, &events, req.now_ms, None, WriteMode::Replace);
         // Only an allowed call is linked: a denied call was not forwarded (spec P9). A denied call
         // deletes each link that still names its event: a reserve that returned too late for the
         // report site wrote them (spec P8).

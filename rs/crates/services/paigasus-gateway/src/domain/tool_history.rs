@@ -278,8 +278,8 @@ pub struct AppendReply {
     pub truncated: Vec<(Scope, String)>,
     /// One entry per set of `ReserveRequest::read`, in its order. Empty for any other call.
     pub window: Vec<SetWindow>,
-    /// The members that the window read skipped because their body was gone (spec P10). A member
-    /// counts once for each set that read it.
+    /// The sets where an append under a reserved id found no old member of the event (spec SMA-867
+    /// § 6.3). A settle reports its own count.
     pub missing_bodies: u64,
 }
 
