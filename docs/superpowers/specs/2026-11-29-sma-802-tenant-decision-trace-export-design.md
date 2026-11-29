@@ -166,9 +166,9 @@ to copy all three. So the API goes in the gateway.
 - Rollback check: the plan must verify, as for SMA-852, what an IAM binary at revision 9 does with
   a stored revision-10 `org_admin` template that names `ExportToolDecisions`. Record the result in
   the PR. If an old binary cannot load it, the PR says that IAM cannot roll back past this release.
-- Add the action to the iam-console list `ALL_ACTIONS` in
-  `ts/apps/iam-console/tests/e2e/support/world.ts`, so that `tests/unit/world-actions.test.ts`
-  stays green.
+- No TS action list changes. `world-actions.test.ts` checks that the iam-console `ALL_ACTIONS`
+  equals the console-core `IAM_ACTIONS`, which lists only `mayI` actions, and the page uses no
+  `mayI` (D23). (Corrected at plan time.)
 
 ### 5.2 IAM: the `allowed` audit outcome (two-step rollout)
 
@@ -231,7 +231,9 @@ to copy all three. So the API goes in the gateway.
 - The trust boundary changes: with these creds in the gateway process, the org isolation of the
   export depends on gateway code (the subject filter and the `WrongOrg` check), not on NATS
   permissions. `permissions.md` says so in plain words.
-- Consumer budget. Each export makes one ordered consumer. The bound is
+- Consumer budget. Each export makes one plain ephemeral pull consumer (`AckPolicy::None`). It is
+  not an ordered consumer, because async-nats 0.52 fixes the ordered consumer's
+  `inactive_threshold` at 30 s (corrected at plan time). The bound is
   `replicas × max_concurrent + CLI exports + consumers left by an abort ≤ js-consumer`. The export
   deletes its consumer on every exit path, also on a timeout and on a client disconnect (a drop
   guard), and sets a short `inactive_threshold` (builder's call, about 5 s) as the second control.
@@ -273,8 +275,8 @@ to copy all three. So the API goes in the gateway.
   the export with a larger max lag.
 - The route sends the `Count` items as `summary` and the `Warning` items as `warnings`, each item's
   lines joined with a space.
-- Two new console-only warnings (5.7 step 3): the range starts before the stream retention, and
-  the range ends less than 10 minutes ago.
+- One new console-only warning (5.7 step 2): the range ends less than 10 minutes ago. A range that
+  starts before the stream retention is refused with 400 (D10), so it has no warning.
 - Extend the golden test `the_summary_has_every_warning` to a fixture that has every conditional
   line: unmapped, `read_stopped_at`, `severity_inferred`, gaps and Unregistered.
 
@@ -385,7 +387,8 @@ BFF route `POST /gateway/api/decision-trace` (`app/api/decision-trace/route.ts`,
 
 Page `orgs/[org]/decision-trace` (`[org]` is the org UUID):
 
-- A server component page and one client form. A nav entry next to the playground.
+- A server component page and one client form. A "Decision trace" link next to the playground
+  link on the org page (the playground has a `ZoneLink` there, not a nav entry).
 - No `mayI` check. A plain `IsAuthorized` deny writes an audit row on every page render (F8), so a
   cosmetic check adds noise to the audit log. Every user who can open the org page sees the form.
   A 403 shows "You do not have permission to export the decision trace of this org."
@@ -465,7 +468,7 @@ Page `orgs/[org]/decision-trace` (`[org]` is the org UUID):
 | D11 | The filters use shared public parse code; `principal` is canonicalized; a bad value gives 400. | my call (challenge) |
 | D12 | The page shows no limit numbers up front; the gateway messages name the limits. | my call (builder check) |
 | D13 | The file name uses the org UUID and the extension `.trace`. | my call (challenge) |
-| D14 | A peak budget of 256 MB per export; `max_events` comes from a measured maximum. | my call (challenge) |
+| D14 | A peak budget of 256 MB per export. The export reader has a raw-byte cap `MAX_READ_BYTES`, derived in a test from the maximum message size (64 KiB) and the measured line-to-event ratio. `max_events` (default 100 000) stays a count cap, bounded by `MAX_READ_BYTES / MIN_EVENT_BYTES`. A count cap alone at the 64 KiB maximum would allow only about 2 000 events. | my call (challenge, corrected at plan time) |
 | D15 | Each export that reaches IAM makes one IAM audit row. | Sven |
 | D16 | Through a self-only `AuthorizeAudited` RPC that decides and audits in one call (P). | Sven |
 | D17 | `AuthorizeAudited` fails closed when the audit write fails. | my call |
