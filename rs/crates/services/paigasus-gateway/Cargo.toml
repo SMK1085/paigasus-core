@@ -15,6 +15,13 @@ path = "src/lib.rs"
 name = "paigasus-gateway"
 path = "src/main.rs"
 
+# SMA-857 D19: the judge benchmark. `test = true`, so `cargo nextest run` and `cargo test` run its
+# unit tests too (an example's tests do not run by default).
+[[example]]
+name = "judge_bench"
+path = "examples/judge_bench.rs"
+test = true
+
 [dependencies]
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 # paigasus-observability — the shared `/metrics` + request-metrics-layer + metric-name-registry

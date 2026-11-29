@@ -170,8 +170,12 @@ impl OpenAiJudge {
         })
     }
 
-    /// The request body (D8, D12): the model, the two messages and the settings.
-    fn request_body(&self, input: &JudgeInput) -> Vec<u8> {
+    /// The exact request body that [`JudgeModel::judge`] sends for `input` (D8, D12): the model,
+    /// the two messages and the settings. Public for the benchmark's `response_format` probe, so
+    /// that the probe sends the same bytes and cannot drift from the adapter. The body holds the
+    /// message text and the arguments: never log it (A4).
+    #[must_use]
+    pub fn request_body(&self, input: &JudgeInput) -> Vec<u8> {
         let s = &self.settings;
         let mut b = Map::new();
         b.insert("model".to_owned(), json!(self.model));
