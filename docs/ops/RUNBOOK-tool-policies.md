@@ -620,7 +620,10 @@ gateway gives to history keys. The retention is `RETENTION_MS` (90000000 ms). Th
     SET <key> <now-ms + 90000000> EX 90000
 
 No event inside the retention can have a later score. A concurrent trim cannot write a higher
-value, so the race does no harm.
+value, so the race does no harm. Both statements need one condition: the clocks of all gateway
+replicas, and the clock of the host where you run the `SET`, agree to much less than the
+retention. Keep all of these hosts on NTP. A clock that is more than the retention ahead of the
+others breaks the history windows, not only this repair.
 
 The cost: every history condition that reads this set reads it as truncated, so it fails closed,
 until the mark time is in the past. This is at most the retention, about 25 hours. A write that
