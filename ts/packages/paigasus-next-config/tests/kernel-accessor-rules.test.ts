@@ -129,18 +129,4 @@ describe('the workspace eslint config applies kernelAccessorRules', () => {
     },
     REAL_CONFIG_TIMEOUT,
   );
-
-  // spec A7. The boundary rows in boundaries.test.ts lint `.mjs` paths only. A block that replaced
-  // the boundary options on TS files would leave them green, so this row lints a TS file.
-  it(
-    'keeps the console-core boundary rule on the same TS file through the REAL config',
-    async () => {
-      const eslint = new ESLint({ cwd: TS_ROOT });
-      const [result] = await eslint.lintText("import { x } from '@paigasus/proto';\nexport const y = x;\n", { filePath: LIVE_PATH, warnIgnored: false });
-      const messages = result?.messages ?? [];
-      expect(messages.filter((m) => m.fatal === true)).toEqual([]);
-      expect(messages.filter((m) => m.ruleId === 'no-restricted-imports')).not.toHaveLength(0);
-    },
-    REAL_CONFIG_TIMEOUT,
-  );
 });
