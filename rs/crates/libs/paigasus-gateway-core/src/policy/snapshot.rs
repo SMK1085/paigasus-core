@@ -12,6 +12,7 @@ use paigasus_kernel::detect::HostSet;
 use paigasus_kernel::tool_policy::{Facts, ToolPolicies};
 
 use super::history::HistoryPolicy;
+use crate::message_text::MessageText;
 
 /// The tenant mode (§ 6.4). It applies only to a deny that tenant policies decided: a floor deny
 /// is always enforced (D33).
@@ -109,6 +110,11 @@ pub struct PolicySnapshot {
     /// The webhook providers that the org opted in to (SMA-856 D8). Empty when the tenant mode is
     /// off or the tenant part is not evaluated.
     pub webhooks: Arc<[String]>,
+    /// Whether the org opted in to the judge model (SMA-857 § 6.6). `false` by default.
+    pub judge: bool,
+    /// The bounded message text of the request screen for the judge model (SMA-857 § 6.2).
+    /// `None` when the org did not opt in or no screen ran. `Debug` prints its lengths only.
+    pub messages: Option<Arc<MessageText>>,
     /// The decider time of this request, summed over every decide call. The gateway records one
     /// overhead sample per request from [`PolicySnapshot::overhead`] (preflight F14).
     decide_elapsed: Nanos,
@@ -149,6 +155,8 @@ impl PolicySnapshot {
             seen_hosts: None,
             history: None,
             webhooks: Arc::from(Vec::<String>::new()),
+            judge: false,
+            messages: None,
             decide_elapsed: Nanos::default(),
             later_request_elapsed: Nanos::default(),
         }
@@ -205,6 +213,20 @@ impl PolicySnapshot {
         self
     }
 
+    /// Set the judge opt-in of the org (SMA-857 § 6.6).
+    #[must_use]
+    pub fn with_judge(mut self, on: bool) -> Self {
+        self.judge = on;
+        self
+    }
+
+    /// Set the bounded message text of the request screen (SMA-857 § 6.2).
+    #[must_use]
+    pub fn with_messages(mut self, text: Arc<MessageText>) -> Self {
+        self.messages = Some(text);
+        self
+    }
+
     /// A copy of the snapshot whose tenant part is unavailable (SMA-753 spec P7): an available set
     /// gets `policies = floor_only` and `TenantPart::Unavailable`; an unavailable set stays.
     ///
@@ -254,6 +276,19 @@ mod tests {
         assert!(Arc::ptr_eq(s.history.as_ref().expect("history"), &history));
         assert_eq!((s.mode, s.on_unavailable, s.request_elapsed), (TenantMode::LogOnly, OnUnavailable::Closed, Duration::from_millis(3)));
         assert!(matches!(s.set, PolicySet::Unavailable));
+    }
+
+    #[test]
+    fn with_judge_and_messages_survive_a_clone_and_tenant_unavailable() {
+        let s = PolicySnapshot::new(PolicySet::Unavailable, TenantMode::Enforce, OnUnavailable::Closed);
+        assert!(!s.judge && s.messages.is_none(), "a new snapshot has no judge and no text");
+        let text = Arc::new(MessageText::bounded(&["sys"], &[vec!["user"]], 16384));
+        let s = s.with_judge(true).with_messages(Arc::clone(&text));
+        for copy in [s.clone(), s.with_tenant_unavailable()] {
+            assert!(copy.judge);
+            assert!(Arc::ptr_eq(copy.messages.as_ref().expect("messages"), &text));
+        }
+        assert!(!s.with_judge(false).judge);
     }
 
     #[test]

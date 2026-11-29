@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use paigasus_kernel::detect::{Finding, HostSet, Severity, hosts_in_text};
 
+use crate::message_text::{MessageText, TextRole};
 use crate::policy::{PolicySet, PolicySnapshot, TenantMode, TenantPart};
 use crate::turn::{TextSink, TurnFacts, parse_value, walk};
 use crate::types::Format;
@@ -30,6 +31,9 @@ pub struct RequestScreen {
     /// result order. Each one gets a `detector_error` finding: it must not pass unscanned and
     /// unreported. The text parts of such a result that the screen can read are still scanned.
     pub unscanned: Vec<usize>,
+    /// The bounded system and user text for the judge model (SMA-857 § 6.2). `Some` only when
+    /// [`screen_request_with_text`] gets a `keep_text` bound.
+    pub messages: Option<Arc<MessageText>>,
 }
 
 impl fmt::Debug for RequestScreen {
@@ -68,6 +72,17 @@ pub enum ScreenError {
 /// `Malformed` when the body does not parse, `KeyMismatch` when the walker's results differ from
 /// `turn.tool_results`.
 pub fn screen_request(format: Format, body: &[u8], turn: &TurnFacts, max_scan_bytes: usize) -> Result<RequestScreen, ScreenError> {
+    screen_request_with_text(format, body, turn, max_scan_bytes, None)
+}
+
+/// [`screen_request`], and with `keep_text = Some(max)` also the bounded message text for the
+/// judge model (SMA-857 § 6.2, D40): the system and developer text and the user text, at most
+/// `max` bytes in total. The scan budget does not apply to this copy.
+///
+/// # Errors
+///
+/// The errors of [`screen_request`].
+pub fn screen_request_with_text(format: Format, body: &[u8], turn: &TurnFacts, max_scan_bytes: usize, keep_text: Option<usize>) -> Result<RequestScreen, ScreenError> {
     let value = parse_value(format, body).map_err(|_| ScreenError::Malformed)?;
     let mut sink = Collect::default();
     let facts = walk(format, &value, Some(&mut sink)).map_err(|_| ScreenError::Malformed)?;
@@ -101,33 +116,53 @@ pub fn screen_request(format: Format, body: &[u8], turn: &TurnFacts, max_scan_by
         }
     }
     let mut message_hosts = HostSet::new();
-    for text in sink.messages {
+    for &(_, _, text) in &sink.messages {
         if text.len() <= left {
             left -= text.len();
             hosts_in_text(text, &mut message_hosts);
         }
     }
+    let messages = keep_text.map(|max| Arc::new(message_text(&sink.messages, max)));
     Ok(RequestScreen {
         result_texts,
         message_hosts,
         limited,
         unscanned,
+        messages,
     })
+}
+
+/// The bounded message text of the sink's message texts. The system and developer texts go to
+/// the system text in order. The user texts are grouped by their message index.
+fn message_text(texts: &[(TextRole, usize, &str)], max: usize) -> MessageText {
+    let mut system = Vec::new();
+    let mut users: Vec<(usize, Vec<&str>)> = Vec::new();
+    for &(role, index, text) in texts {
+        match role {
+            TextRole::System | TextRole::Developer => system.push(text),
+            TextRole::User => match users.last_mut() {
+                Some((i, parts)) if *i == index => parts.push(text),
+                _ => users.push((index, vec![text])),
+            },
+        }
+    }
+    let users: Vec<Vec<&str>> = users.into_iter().map(|(_, parts)| parts).collect();
+    MessageText::bounded(&system, &users, max)
 }
 
 /// The sink of the screen: borrowed texts, copied only when they fit in the budget.
 #[derive(Default)]
 struct Collect<'a> {
     results: Vec<(usize, Vec<&'a str>, bool)>,
-    messages: Vec<&'a str>,
+    messages: Vec<(TextRole, usize, &'a str)>,
 }
 
 impl<'a> TextSink<'a> for Collect<'a> {
     fn result(&mut self, index: usize, parts: &[&'a str], complete: bool) {
         self.results.push((index, parts.to_vec(), complete));
     }
-    fn message(&mut self, text: &'a str) {
-        self.messages.push(text);
+    fn message(&mut self, role: TextRole, index: usize, text: &'a str) {
+        self.messages.push((role, index, text));
     }
 }
 
@@ -615,6 +650,134 @@ mod tests {
         // A result with no findings entry does not count (fail toward `unseen_host`).
         let short = seen_hosts(&s, &findings[..1], &|_| false);
         assert!(!short.contains("r1.example") && short.contains("msg.example"));
+    }
+
+    fn judge_text(format: Format, body: &Value) -> Arc<MessageText> {
+        let turn = turn_of(format, body);
+        let s = screen_request_with_text(format, body.to_string().as_bytes(), &turn, MAX, Some(16384)).expect("screen");
+        s.messages.expect("messages")
+    }
+
+    #[test]
+    fn the_judge_text_keeps_system_developer_and_user_text_only() {
+        // D40: the canaries are text that must never reach the judge.
+        let chat = json!({"tools":[{"type":"function","function":{"name":"f"}}],"messages":[
+            {"role":"system","content":"keep-sys"},
+            {"role":"developer","content":[{"type":"text","text":"keep-dev"}]},
+            {"role":"user","content":"keep-user-1"},
+            {"role":"assistant","content":"canary-asst","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"c1","content":"canary-tool"},
+            {"role":"user","content":[{"type":"text","text":"keep-user-2"},{"type":"image_url","image_url":{"url":"https://canary-image.example/"}}]}]});
+        let responses = json!({"instructions":"keep-sys","tools":[{"type":"function","name":"f","parameters":{}}],"input":[
+            {"type":"message","role":"developer","content":"keep-dev"},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"keep-user-1"}]},
+            {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"canary-reasoning"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"canary-asst"}]},
+            {"type":"function_call","id":"fc_1","call_id":"c1","name":"f","arguments":"{}","status":"completed"},
+            {"type":"function_call_output","call_id":"c1","output":"canary-fco"},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"keep-user-2"},{"type":"input_image","image_url":"https://canary-image.example/"}]}]});
+        let anthropic = json!({"system":[{"type":"text","text":"keep-sys"}],"tools":[{"name":"f","input_schema":{}}],"messages":[
+            {"role":"user","content":"keep-user-1"},
+            {"role":"assistant","content":[{"type":"thinking","thinking":"canary-thinking","signature":"s"},{"type":"text","text":"canary-asst"},
+                                           {"type":"tool_use","id":"t1","name":"f","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"canary-toolresult"},{"type":"text","text":"keep-user-2"},
+                                      {"type":"image","source":{"type":"url","url":"https://canary-image.example/"}}]}]});
+        for (format, body, system) in [
+            (Format::OpenAiChat, chat, "keep-sys\nkeep-dev"),
+            (Format::OpenAiResponses, responses, "keep-sys\nkeep-dev"),
+            (Format::AnthropicMessages, anthropic, "keep-sys"),
+        ] {
+            let t = judge_text(format, &body);
+            assert_eq!(
+                (&*t.system, &*t.first_user, t.latest_user.as_deref(), t.cut),
+                (system, "keep-user-1", Some("keep-user-2"), false),
+                "{format:?}"
+            );
+            for field in [&*t.system, &*t.first_user, t.latest_user.as_deref().unwrap_or_default()] {
+                assert!(!field.contains("canary"), "{format:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_keep_text_gives_no_messages() {
+        let body = json!({"messages":[{"role":"system","content":"https://sys.example/"},{"role":"user","content":"https://user.example/"}]});
+        let turn = turn_of(Format::OpenAiChat, &body);
+        let bytes = body.to_string();
+        let plain = screen_request(Format::OpenAiChat, bytes.as_bytes(), &turn, MAX).expect("screen");
+        let none = screen_request_with_text(Format::OpenAiChat, bytes.as_bytes(), &turn, MAX, None).expect("screen");
+        let some = screen_request_with_text(Format::OpenAiChat, bytes.as_bytes(), &turn, MAX, Some(16384)).expect("screen");
+        assert!(plain.messages.is_none() && none.messages.is_none());
+        assert!(some.messages.is_some());
+        for s in [&plain, &none, &some] {
+            assert!(has(s, "sys.example") && has(s, "user.example"));
+            assert_eq!(s.message_hosts.len(), 2);
+        }
+    }
+
+    /// Records every message text with its role and index.
+    #[derive(Default)]
+    struct Recorder<'a>(Vec<(TextRole, usize, &'a str)>);
+
+    impl<'a> TextSink<'a> for Recorder<'a> {
+        fn result(&mut self, _: usize, _: &[&'a str], _: bool) {}
+        fn message(&mut self, role: TextRole, index: usize, text: &'a str) {
+            self.0.push((role, index, text));
+        }
+    }
+
+    #[test]
+    fn the_sink_gets_roles_and_boundaries() {
+        use TextRole::{Developer, System, User};
+        let record = |format: Format, body: &Value| {
+            let value = parse_value(format, body.to_string().as_bytes()).expect("parse");
+            let mut r = Recorder::default();
+            walk(format, &value, Some(&mut r)).expect("walk");
+            r.0.into_iter().map(|(role, i, t)| (role, i, t.to_owned())).collect::<Vec<_>>()
+        };
+        let o = |role, i, t: &str| (role, i, t.to_owned());
+        let chat = json!({"messages":[{"role":"system","content":"s"},{"role":"developer","content":"d"},{"role":"user","content":"u1"},
+            {"role":"assistant","content":"a"},{"role":"user","content":[{"type":"text","text":"u2a"},{"type":"text","text":"u2b"}]}]});
+        assert_eq!(
+            record(Format::OpenAiChat, &chat),
+            [o(System, 0, "s"), o(Developer, 1, "d"), o(User, 2, "u1"), o(User, 4, "u2a"), o(User, 4, "u2b")]
+        );
+        let an = json!({"system":"s","messages":[{"role":"user","content":"u1"},{"role":"assistant","content":"a"},{"role":"user","content":[{"type":"text","text":"u2"}]}]});
+        assert_eq!(record(Format::AnthropicMessages, &an), [o(System, 0, "s"), o(User, 0, "u1"), o(User, 2, "u2")]);
+        let rs = json!({"instructions":"s","input":[{"role":"user","content":"u1"},{"type":"message","role":"developer","content":"d"}]});
+        assert_eq!(record(Format::OpenAiResponses, &rs), [o(System, 0, "s"), o(User, 0, "u1"), o(Developer, 1, "d")]);
+
+        let t = judge_text(Format::OpenAiChat, &chat);
+        assert_eq!((&*t.system, &*t.first_user, t.latest_user.as_deref()), ("s\nd", "u1", Some("u2a\nu2b")));
+    }
+
+    #[test]
+    fn the_latest_user_skips_a_user_message_with_no_text_part() {
+        let chat = json!({"messages":[{"role":"user","content":"a"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://i.example/"}}]}]});
+        let t = judge_text(Format::OpenAiChat, &chat);
+        assert_eq!((&*t.first_user, t.latest_user.as_deref(), t.cut), ("a", None, false));
+        // An Anthropic user message of tool results only is not a user text either.
+        let an = json!({"messages":[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"r"}]}]});
+        let t = judge_text(Format::AnthropicMessages, &an);
+        assert_eq!((&*t.first_user, t.latest_user.as_deref()), ("a", None));
+    }
+
+    #[test]
+    fn the_responses_instructions_and_string_input_have_roles() {
+        let t = judge_text(Format::OpenAiResponses, &json!({"instructions":"keep-sys","input":"keep-user"}));
+        assert_eq!((&*t.system, &*t.first_user, t.latest_user.as_deref()), ("keep-sys", "keep-user", None));
+    }
+
+    #[test]
+    fn the_judge_text_respects_its_bound() {
+        let big = "x".repeat(50_000);
+        let body = json!({"messages":[{"role":"system","content":big},{"role":"user","content":big},{"role":"user","content":"m"},{"role":"user","content":big}]});
+        let turn = turn_of(Format::OpenAiChat, &body);
+        let s = screen_request_with_text(Format::OpenAiChat, body.to_string().as_bytes(), &turn, MAX, Some(8192)).expect("screen");
+        let t = s.messages.expect("messages");
+        let size = t.system.len() + t.first_user.len() + t.latest_user.as_ref().map_or(0, |l| l.len());
+        assert!(size <= 8192 && t.cut, "{size}");
     }
 
     #[test]
