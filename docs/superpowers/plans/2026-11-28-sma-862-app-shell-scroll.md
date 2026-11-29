@@ -127,7 +127,7 @@ The CSS is imported only in the two new layouts, so the existing pages (E1–E6)
   - `S12 (axe)`: run axe on `/iam/scroll/a` with the repo tags (`tests/axe.ts` `TAGS`); no violations. If the package has no browser axe helper, use `@axe-core/playwright` only when it is already a dependency; otherwise inject `axe-core` with `page.addScriptTag({ path: require.resolve('axe-core') })` and call `axe.run` with `runOnly` set to the same tags.
 - [ ] **Step 3: Run the suite.** `moon run paigasus-app-shell-ts:test-e2e` → all rows pass, E1–E6 included.
 - [ ] **Step 4: Prove S7 and S9 bite.** Comment out the reset (step 3 of the effect) in `main-scroll.ts`, run S7 only (`pnpm -C ts/packages/paigasus-app-shell exec playwright test -g S7`) → FAIL. Restore the line. Do the same for the restore (step 1) with S9. Restore the file with an edit, not `git checkout`. Record both results in the commit body.
-- [ ] **Step 5: Check the Tailwind sentinel gate.** `node ci/tailwind-source/run.mjs --app ts/apps/iam-console` from the repo root (a bare run exits 2; see `ci/tailwind-source/README.md`). It must still pass; it reads the iam-console build only.
+- [ ] **Step 5: Check the Tailwind sentinel gate.** `moon run iam-console-ts:test`. The task builds iam-console first (`deps: ~:build`), then runs `node ci/tailwind-source/run.mjs --app ts/apps/iam-console`. A direct run of the guard on a clean checkout fails, because no `.next` exists, and a bare run exits 2 (see `ci/tailwind-source/README.md`). It must still pass; it reads the iam-console build only.
 - [ ] **Step 6: Commit** `test(ts): prove the app shell scroll layout in a browser (SMA-862)`.
 
 ### Task 4: Full verification
