@@ -122,3 +122,12 @@ pub(crate) fn terminal_sse_error_stream(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Relay);
+}

@@ -296,6 +296,7 @@ mod tests {
     use super::*;
     use crate::adapters::iam::{CallerCredential, DpopContext};
     use crate::config::OpenAiConfig;
+    use crate::debug_guard::assert_no_debug;
     use axum::body::Body;
     use axum::http::Request;
     use paigasus_proto::paigasus::iam::v1::IntrospectApiKeyResponse;
@@ -303,6 +304,9 @@ mod tests {
     use std::time::Duration;
     use tonic::Status;
     use tower::ServiceExt; // for `oneshot`
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(AppState);
 
     /// A never-invoked `Iam` for the routes that must NOT touch IAM (`/healthz`, and the unauth
     /// `/v1/chat/completions` row that 401s before any IAM call). Its methods panic, so a test

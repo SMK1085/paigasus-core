@@ -12,12 +12,25 @@
 
 use bytes::Bytes;
 
+use crate::report::sanitize_name;
+
 /// One dispatched SSE record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub event: Option<String>,
     /// The joined `data` lines, without the final `\n`. Never empty (P-2).
     pub data: Vec<u8>,
+}
+
+/// `data` is raw upstream content, so only its length is printed (SMA-760).
+impl std::fmt::Debug for Record {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { event, data } = self;
+        f.debug_struct("Record")
+            .field("event", &event.as_deref().map(sanitize_name))
+            .field("data_len", &data.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +247,10 @@ pub(crate) fn comment(text: &str) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(SseSplitter, BomState);
 
     fn records(items: Vec<SseItem>) -> Vec<(Option<String>, String)> {
         items
@@ -332,5 +349,19 @@ mod tests {
         assert_eq!(&comment("x")[..], b": x\n\n");
         assert_eq!(&comment("a\r\nb")[..], b": a  b\n\n");
         assert_eq!(KEEP_ALIVE, b": keep-alive\n\n");
+    }
+
+    #[test]
+    fn debug_hides_record_data() {
+        let data = b"{\"a\":\"CANARY-ARGS-7f3a\"}".to_vec();
+        let len = data.len();
+        let r = Record {
+            event: Some("message\n".to_owned()),
+            data,
+        };
+        assert_eq!(format!("{r:?}"), format!("Record {{ event: Some(\"message_\"), data_len: {len}, .. }}"));
+        assert_eq!(len, 24);
+        let item = SseItem::Record(r);
+        assert!(!format!("{item:#?}").contains("CANARY"));
     }
 }

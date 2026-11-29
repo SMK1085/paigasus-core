@@ -174,6 +174,10 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Collect<'static>);
     use crate::policy::{OnUnavailable, SHIPPED_FLOOR, SeenHosts};
     use crate::turn::{ToolTurn, parse_request};
 

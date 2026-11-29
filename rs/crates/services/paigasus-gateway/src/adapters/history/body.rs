@@ -170,6 +170,10 @@ fn decode_field(value: &Value) -> Result<Field, HistoryStoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Body);
 
     fn path(text: &str) -> FieldPath {
         FieldPath::new(text.split('.').map(str::to_owned).collect()).expect("a path")

@@ -899,7 +899,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::debug_guard::assert_no_debug;
     use crate::protocol::MAX_IDENTIFIER_BYTES;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Assembly);
     use crate::report::ReportDecision;
     use crate::responses::classify::{Event, STREAM_EVENT_TYPES, classify};
 

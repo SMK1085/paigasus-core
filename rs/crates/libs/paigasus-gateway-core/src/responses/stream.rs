@@ -255,6 +255,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(ResponsesStream);
     use crate::decider::DecidedCall;
     use crate::interceptor::{Action, Interceptor, Metric};
     use crate::limits::Limits;

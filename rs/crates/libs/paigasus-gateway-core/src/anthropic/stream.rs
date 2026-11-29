@@ -450,6 +450,10 @@ impl Protocol for AnthropicStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(AnthropicStream);
     use crate::protocol::{Protocol, Step, Verdict, Verdicts, per_call};
     use crate::report::ReportDecision;
     use crate::sse::Record;
