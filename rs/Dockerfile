@@ -64,8 +64,10 @@ ARG CHISEL_SHA384_arm64=216f10d4cc461411558fa4ac03fc24e104589126f87657457877389a
 # `Fetching pool/...` lines from the build log, and the script reads them from /tmp/cut.log.
 # SMA-875. Each network call in this RUN has a hard time limit. It also has a retry where the
 # tool has one. A call that stalls must fail fast, not hold the build. `apt-get` retries 3 times
-# and gives up on a silent socket after 20 s. `curl` has a connect limit and a total limit, and
-# it retries on every error. `timeout 180` is the outer limit for both `apt-get` calls and for
+# and gives up on a silent socket after 20 s. `curl` caps one try with `--max-time 120`. Its
+# `--retry-max-time 150` only stops new retries from starting, so one `curl` call can run up to
+# about 270 s (150 + 120). It retries on every error. `timeout 180` is the outer limit for both
+# `apt-get` calls and for
 # `chisel cut`. `chisel cut` has no retry option. So `build_rs_with_retry` in ci/images/run.sh
 # retries the whole build when a `rootfs` step fails.
 RUN set -eux; \
@@ -95,8 +97,8 @@ RUN chisel-dpkg-status.sh /rootfs /tmp/cut.log
 # SMA-665 T2 (spec D10): the self-test of docker/chisel-dpkg-status.sh.
 # `ci/images/run.sh chisel-self-test` builds it with `--target chisel-dpkg-status-test`, and
 # BuildKit then skips the Rust builder. A normal build never builds it. This stage MUST stay
-# above the final FROM scratch: a build with no --target builds the LAST stage,
-# and assert_pins in ci/images/run.sh reads the last FROM as the final stage.
+# above the final FROM scratch: a build with no --target builds the LAST stage, and assert_pins
+# in ci/images/run.sh reads the last FROM as the final stage.
 FROM rootfs AS chisel-dpkg-status-test
 COPY docker/fixtures/ /fixtures/
 COPY --chmod=0755 docker/chisel-dpkg-status-test.sh /usr/local/bin/chisel-dpkg-status-test.sh

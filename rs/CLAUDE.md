@@ -423,8 +423,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   (SMA-665 D6).
 - The generator self-test is the `chisel-dpkg-status-test` stage of `rs/Dockerfile`.
   `ci/images/run.sh chisel-self-test` builds it with `--target`, through `build_rs_with_retry`.
-  That helper retries a failed `rootfs` stage up to three times (SMA-875), as do `build` and
-  `build-oci`. Keep it ABOVE the final `FROM scratch`: a build with no `--target` builds the last
-  stage, and `assert_pins` reads the last `FROM` as the final stage. Its fixtures are in
-  `rs/docker/fixtures/`, because the build context is `rs/`. The generator runs under dash: no
-  pipe, no bash syntax.
+  That helper makes up to three attempts (two retries) when a `rootfs` step fails (SMA-875), as do
+  `build` and `build-oci`. Keep it ABOVE the final `FROM scratch`: a build with no `--target` builds
+  the last stage, and `assert_pins` reads the last `FROM` as the final stage. Its fixtures are in
+  `rs/docker/fixtures/`, because the build context is `rs/`. The generator runs under dash: no pipe,
+  no bash syntax.

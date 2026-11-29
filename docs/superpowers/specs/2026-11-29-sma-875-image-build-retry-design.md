@@ -186,9 +186,14 @@ Exit 1 on any FAIL, 2 on a loader error.
   later, plus 90 s: a wrong Chisel checksum (Dockerfile:76), an unknown architecture
   (Dockerfile:67-71), a failed COPY of the generator, or a failed `chisel-dpkg-status.sh` RUN
   (Dockerfile:84-85). The stage is short, so the cost is a few minutes.
-- A `ubuntu` base-layer pull failure shows as a failed `[rootfs 1/N] FROM …` step, so it is
+- A failed `ubuntu` base-layer pull inside the `[rootfs 1/N] FROM …` step is retried. A failed
+  metadata lookup shows as `[internal] load metadata for docker.io/library/ubuntu:24.04` and is not
   retried. A `rust` base-layer pull failure, and the builder-stage network calls in the non-goals,
   are not retried.
+- The time budget assumes one call runs to 180 s. The worst `curl` call is about 270 s
+  (`--retry-max-time 150` plus `--max-time 120`). Slow calls under each limit add up, so one attempt
+  can take longer than about 4 min. A job that runs too long goes red at its fixed timeout, never
+  green.
 - If BuildKit changes the format of its error summary, the loop stops retrying, and the step shows
   red as today. A successful build with no `rootfs` vertex line prints a `::warning::`. Row 6 pins
   the classifier to stored real logs, not to the live format.
