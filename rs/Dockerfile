@@ -62,12 +62,12 @@ ARG CHISEL_SHA384_arm64=216f10d4cc461411558fa4ac03fc24e104589126f87657457877389a
 # and never reach the final image. The cut writes its output to a file, not into a pipe (dash has
 # no pipefail), and then prints it: extract_chisel_manifest in ci/images/run.sh reads the
 # `Fetching pool/...` lines from the build log, and the script reads them from /tmp/cut.log.
-# SMA-875. Each network call in this RUN has a retry and a hard time limit. A call that stalls
-# must fail fast, not hold the build. `apt-get` retries 3 times and gives up on a silent socket
-# after 20 s. `curl` has a connect limit and a total limit, and it retries on every error.
-# `timeout 180` is the outer limit for both `apt-get` calls and for `chisel cut`. `chisel cut`
-# has no retry option. So `build_rs_with_retry` in ci/images/run.sh retries the whole build when
-# a `rootfs` step fails.
+# SMA-875. Each network call in this RUN has a hard time limit. It also has a retry where the
+# tool has one. A call that stalls must fail fast, not hold the build. `apt-get` retries 3 times
+# and gives up on a silent socket after 20 s. `curl` has a connect limit and a total limit, and
+# it retries on every error. `timeout 180` is the outer limit for both `apt-get` calls and for
+# `chisel cut`. `chisel cut` has no retry option. So `build_rs_with_retry` in ci/images/run.sh
+# retries the whole build when a `rootfs` step fails.
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
@@ -78,7 +78,8 @@ RUN set -eux; \
     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update; \
     timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
       install -y --no-install-recommends ca-certificates curl jq zstd; \
-    curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 150 -o /tmp/chisel.tar.gz \
+    curl -sSLf --connect-timeout 15 --max-time 120 --retry 5 --retry-all-errors \
+      --retry-max-time 150 -o /tmp/chisel.tar.gz \
       "https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_${arch}.tar.gz"; \
     echo "${sha}  /tmp/chisel.tar.gz" | sha384sum -c -; \
     tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin; \
@@ -92,9 +93,10 @@ COPY --chmod=0755 docker/chisel-dpkg-status.sh /usr/local/bin/chisel-dpkg-status
 RUN chisel-dpkg-status.sh /rootfs /tmp/cut.log
 
 # SMA-665 T2 (spec D10): the self-test of docker/chisel-dpkg-status.sh.
-# `ci/images/run.sh chisel-self-test` builds it with `--target chisel-dpkg-status-test`, and BuildKit then skips the Rust builder. A normal build
-# never builds it. This stage MUST stay above the final FROM scratch: a build with no --target
-# builds the LAST stage, and assert_pins in ci/images/run.sh reads the last FROM as the final stage.
+# `ci/images/run.sh chisel-self-test` builds it with `--target chisel-dpkg-status-test`, and
+# BuildKit then skips the Rust builder. A normal build never builds it. This stage MUST stay
+# above the final FROM scratch: a build with no --target builds the LAST stage,
+# and assert_pins in ci/images/run.sh reads the last FROM as the final stage.
 FROM rootfs AS chisel-dpkg-status-test
 COPY docker/fixtures/ /fixtures/
 COPY --chmod=0755 docker/chisel-dpkg-status-test.sh /usr/local/bin/chisel-dpkg-status-test.sh
