@@ -9,7 +9,7 @@
 // refactor to `Partial<Record<…>>`, which the test notices; the test alone runs later.
 //
 // The `Exclude` is load-bearing: UNSPECIFIED is the zero sentinel, the test skips it, and
-// demanding an entry for it would make the table 102 keys rather than 101.
+// demanding an entry for it would make the table 103 keys rather than 102.
 import { ErrorReason } from '@paigasus/proto';
 
 import type { Presentation } from './types';
@@ -75,6 +75,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.IAM_UNAVAILABLE]: 'from-transport',
   // ---- overrides (spec § 9.4) ----
   [ErrorReason.UPSTREAM_UNAVAILABLE]: 'degraded',
+  [ErrorReason.UPSTREAM_RESPONSE_TOO_LARGE]: 'from-transport',
   [ErrorReason.UPSTREAM_TIMEOUT]: 'degraded',
   [ErrorReason.UPSTREAM_ERROR]: 'degraded',
   [ErrorReason.STREAMING_DISABLED]: 'from-transport',

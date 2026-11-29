@@ -731,6 +731,11 @@ class ErrorReason(betterproto2.Enum):
     "tool-result-unreplaceable" — the tool policy blocked a Responses computer_call_output, and that item has no field that can carry the notice, so the gateway refused the request (400, OpenAI type "invalid_request_error", param "input"). It is the only code of this banner that is an HTTP error (SMA-776).
     """
 
+    UPSTREAM_RESPONSE_TOO_LARGE = 319
+    """
+    "upstream-response-too-large" — a non-stream upstream answer passed the cap of its route (max_response_bytes, responses.max_held_bytes or messages.max_held_bytes), so the gateway stopped the read (502, OpenAI type "api_error", not retryable, SMA-759).
+    """
+
     INTERNAL = 900
     """
     ---- Shared (900-999) ----------------------------------------------------
@@ -967,6 +972,7 @@ class ErrorReason(betterproto2.Enum):
             316: "ERROR_REASON_TOOL_RESULT_BLOCKED",
             317: "ERROR_REASON_TOOL_POLICY_UNAVAILABLE",
             318: "ERROR_REASON_TOOL_RESULT_UNREPLACEABLE",
+            319: "ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -1075,6 +1081,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TOOL_RESULT_BLOCKED": 316,
             "ERROR_REASON_TOOL_POLICY_UNAVAILABLE": 317,
             "ERROR_REASON_TOOL_RESULT_UNREPLACEABLE": 318,
+            "ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE": 319,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,
