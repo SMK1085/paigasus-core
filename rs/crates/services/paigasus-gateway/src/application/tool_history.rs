@@ -1608,7 +1608,7 @@ mod tests {
     /// (SMA-867 6.4), and the condition of each is missing (`Truncated`).
     #[tokio::test]
     async fn a_set_past_the_read_set_limit_truncates_every_set_and_its_slot_is_missing() {
-        use paigasus_kernel::tool_policy::history::{Missing, MissingReason};
+        use paigasus_kernel::tool_policy::history::MissingReason;
 
         use crate::domain::tool_history::MAX_READ_SETS;
 
@@ -1627,10 +1627,17 @@ mod tests {
             other => panic!("a named set, not {other:?}"),
         };
         let e = evaluate(policy.conditions(), &window, &out.hold, 0, out.now_ms, policy.catalog());
-        let mut slots: Vec<String> = (0..=MAX_READ_SETS).map(slot_of).collect();
-        slots.sort();
-        let want_missing: Vec<Missing> = slots.into_iter().map(|slot| Missing::new(slot, Part::Tenant, MissingReason::Truncated)).collect();
-        assert_eq!(e.missing, want_missing);
+        // The plan orders the sets by name and the conditions keep their own order: compare as sets.
+        let mut got: Vec<String> = e
+            .missing
+            .iter()
+            .inspect(|m| assert_eq!((m.part, m.reason), (Part::Tenant, MissingReason::Truncated)))
+            .map(|m| m.slot.clone())
+            .collect();
+        let mut want: Vec<String> = (0..=MAX_READ_SETS).map(slot_of).collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want, "every set is truncated, so every slot is missing");
         assert_eq!(e.slots.get(&slot_of(0)), None, "a truncated set has no slot value");
     }
 
