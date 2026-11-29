@@ -719,3 +719,16 @@ async fn one_dpop_request_end_to_end() {
     );
     assert_eq!(mock.recorded().unwrap().body, Bytes::from(NON_STREAM_BODY), "the request reached the upstream");
 }
+
+/// SMA-759: the chunked mock sends `count` chunks with no `content-length` and counts the body
+/// bytes it yielded.
+#[tokio::test]
+async fn the_chunked_mock_sends_count_chunks_without_a_length() {
+    let mock = MockOpenAi::spawn_chunked(StatusCode::OK, Bytes::from(vec![b'x'; 100]), Some(3)).await;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let resp = reqwest::Client::new().get(&mock.base_url).send().await.unwrap();
+    assert!(resp.headers().get(reqwest::header::CONTENT_LENGTH).is_none(), "no content-length");
+    let body = resp.bytes().await.unwrap();
+    assert_eq!(body.len(), 300);
+    assert_eq!(mock.bytes_written(), 300);
+}
