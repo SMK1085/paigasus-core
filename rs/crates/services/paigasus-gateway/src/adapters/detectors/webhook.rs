@@ -430,6 +430,7 @@ mod tests {
             principal: Arc::from("prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000004"),
             session: Some(Uuid::parse_str("9a2e0000-0000-4000-8000-000000000002").unwrap()),
             opt_in: Arc::from(Vec::<String>::new()),
+            judge: false,
         };
         let subjects = inputs
             .into_iter()

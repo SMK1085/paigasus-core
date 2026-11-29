@@ -3295,6 +3295,7 @@ mod tests {
             ("kinds = []", "webhook[acme_dlp].kinds"),
             ("kinds = [\"secret_in_args\"]", "webhook[acme_dlp].kinds"),
             ("kinds = [\"other\"]", "webhook[acme_dlp].kinds"),
+            ("kinds = [\"judge_block\"]", "webhook[acme_dlp].kinds"),
             ("kinds = [\"a\", \"a\"]", "webhook[acme_dlp].kinds"),
             ("kinds = [\"Bad\"]", "webhook[acme_dlp].kinds"),
             ("max_request_bytes = 0", "webhook[acme_dlp].max_request_bytes"),

@@ -61,11 +61,12 @@ struct Detectors {
 }
 
 impl Detectors {
-    /// `min(hold_start + decide_timeout - margin, now + timeout)` (D35). The hold part is
-    /// absolute, so a hold that waited in the queue behind another one gets a shorter run.
+    /// `min(hold_start + decide_timeout - margin, now + timeout + judge budget)` (D35, SMA-857 D6,
+    /// PD6). The judge budget is zero with no judge. The hold part is absolute, so a hold that
+    /// waited in the queue behind another one gets a shorter run.
     fn deadline(&self, hold_start: Instant) -> tokio::time::Instant {
         let by_hold = tokio::time::Instant::from_std(hold_start + self.decide_timeout.saturating_sub(self.settings.margin));
-        by_hold.min(tokio::time::Instant::now() + self.settings.timeout)
+        by_hold.min(tokio::time::Instant::now() + self.settings.timeout + self.pipeline.judge_budget())
     }
 }
 
@@ -125,8 +126,8 @@ impl CedarDecider {
 }
 
 /// The finding kinds that `gateway_tool_policy_findings_total` labels (SMA-755 § 5.9, SMA-753,
-/// SMA-855 § 6.11.3).
-pub const FINDING_KINDS: [&str; 12] = [
+/// SMA-855 § 6.11.3, SMA-857 D13). The config refuses each of them as a webhook kind.
+pub const FINDING_KINDS: [&str; 13] = [
     "name_collision",
     "unparsed_arguments",
     "mixed_sessions",
@@ -138,6 +139,7 @@ pub const FINDING_KINDS: [&str; 12] = [
     "secret_in_args",
     "injection_markers",
     "detector_error",
+    "judge_block",
     "other",
 ];
 
@@ -177,6 +179,16 @@ pub const FINDING_TRIPLES: [(&str, &str, &str); 16] = [
     ("detector_error", "judge", "high"),
 ];
 
+/// The triples of the judge (SMA-857 D13, PD3): the block finding, and `detector_error` at the
+/// three severities that [`FINDING_TRIPLES`] lacks (the failure severity is a config value). They
+/// are label values and primed on the response side only when a judge is configured.
+pub const JUDGE_TRIPLES: [(&str, &str, &str); 4] = [
+    ("judge_block", "judge", "high"),
+    ("detector_error", "judge", "info"),
+    ("detector_error", "judge", "low"),
+    ("detector_error", "judge", "medium"),
+];
+
 /// The severity labels, for the `other` triples.
 const SEVERITY_LABELS: [&str; 4] = ["info", "low", "medium", "high"];
 
@@ -193,6 +205,8 @@ pub fn finding_label(kind: &str) -> &'static str {
 pub struct FindingLabels {
     /// The declared kinds of all webhooks, sorted and unique.
     webhook_kinds: Vec<String>,
+    /// Whether a judge is configured: the [`JUDGE_TRIPLES`] are then label values (SMA-857 D13).
+    judge: bool,
 }
 
 impl FindingLabels {
@@ -209,7 +223,15 @@ impl FindingLabels {
         let set: std::collections::BTreeSet<&str> = kinds.into_iter().collect();
         Self {
             webhook_kinds: set.into_iter().map(str::to_owned).collect(),
+            judge: false,
         }
+    }
+
+    /// The same labels with the judge triples (SMA-857 D13, PD3): for a gateway with a judge.
+    #[must_use]
+    pub fn with_judge(mut self) -> Self {
+        self.judge = true;
+        self
     }
 
     /// The labels with no webhook kind, shared by the code that has no config (the tool history).
@@ -243,16 +265,19 @@ impl FindingLabels {
             Some(Stage::Judge) => "judge",
             None | Some(Stage::BuiltIn) => DETECTOR_LABELS.iter().find(|d| **d == f.detector).copied().unwrap_or("other"),
         };
+        let judge: &[(&str, &str, &str)] = if self.judge { &JUDGE_TRIPLES } else { &[] };
         FINDING_TRIPLES
             .iter()
+            .chain(judge)
             .find(|(k, d, s)| *k == f.kind && *d == detector && *s == severity)
             .map_or(("other", "other", severity), |(k, d, s)| (*k, *d, *s))
     }
 
     /// The triples to prime at zero on `side`: the table, the four `other` triples, and on the
     /// response side, when a webhook kind exists, the webhook triples (four severities per declared
-    /// kind, and `detector_error` with the three severities that the table lacks). Request side: 20.
-    /// Response side: 20, or 20 + 4 x kinds + 3 with webhook kinds.
+    /// kind, and `detector_error` with the three severities that the table lacks) and, with a
+    /// judge, the four [`JUDGE_TRIPLES`] (PD3). Request side: 20. Response side: 20, plus
+    /// 4 x kinds + 3 with webhook kinds, plus 4 with a judge.
     #[must_use]
     pub fn triples(&self, side: &'static str) -> Vec<(&str, &'static str, &'static str)> {
         let mut out: Vec<(&str, &'static str, &'static str)> = FINDING_TRIPLES.to_vec();
@@ -263,6 +288,9 @@ impl FindingLabels {
                 out.extend(SEVERITY_LABELS.map(|s| (kind.as_str(), "webhook", s)));
             }
             out.extend(SEVERITY_LABELS.iter().filter(|s| **s != "high").map(|s| ("detector_error", "webhook", *s)));
+        }
+        if side == "response" && self.judge {
+            out.extend(JUDGE_TRIPLES);
         }
         out
     }
@@ -329,7 +357,8 @@ fn take_stage(pending: &mut Vec<Staged>, f: &FindingRecord) -> Option<Stage> {
 
 /// The detector batch of the calls of one hold: one call subject per call, in call order (§ 6.9).
 /// The seen hosts are those of the request screen, `None` when no screen ran, so `unseen_host` does
-/// not run then (S1).
+/// not run then (S1). The batch carries the judge opt-in, the message text and the charger; the
+/// pipeline gives the text and the charger to the judge batch only (SMA-857 § 6.2, D10).
 fn call_batch(snapshot: &PolicySnapshot, ctx: &DecisionContext, turn: &ToolTurn, calls: &[ToolCall], tenant_unavailable: bool) -> DetectBatch {
     let org = match &snapshot.set {
         PolicySet::Available { facts, .. } => Some(facts.org),
@@ -345,15 +374,20 @@ fn call_batch(snapshot: &PolicySnapshot, ctx: &DecisionContext, turn: &ToolTurn,
         })
         .collect();
     let seen = snapshot.seen_hosts.as_ref().map(|s| Arc::clone(&s.0));
-    // SMA-753 P7, SMA-856 P6: when the tenant part is unavailable for this hold, the hold sends no
-    // webhook, so the opt-in list is empty.
+    // SMA-753 P7, SMA-856 P6, SMA-857 D5: when the tenant part is unavailable for this hold, the
+    // hold sends no webhook and no judge call, so the opt-in list is empty and the judge is off.
     let opt_in = if tenant_unavailable { Arc::from(Vec::<String>::new()) } else { Arc::clone(&snapshot.webhooks) };
     let caller = Caller {
         principal: Arc::from(ctx.principal.as_str()),
         session: ctx.session.as_ref().map(|s| s.session_id),
         opt_in,
+        judge: !tenant_unavailable && snapshot.judge,
     };
-    DetectBatch::for_calls(org, ctx.request_id.clone(), subjects, seen, caller)
+    DetectBatch {
+        messages: snapshot.messages.clone(),
+        charger: ctx.charger.clone(),
+        ..DetectBatch::for_calls(org, ctx.request_id.clone(), subjects, seen, caller)
+    }
 }
 
 /// The snapshot of `ctx` when its policy set is available: the only case in which the pipeline
@@ -1316,7 +1350,7 @@ mod tests {
         );
         // No severity (an old event) counts as high. A host-like detector name never reaches a label.
         assert_eq!(FindingLabels::built_in().labels(&rec("custom_x", None, "evil.example.com"), None), ("other", "other", "high"));
-        for t in FINDING_TRIPLES {
+        for t in FINDING_TRIPLES.iter().chain(&JUDGE_TRIPLES) {
             assert!(FINDING_KINDS.contains(&t.0) && DETECTOR_LABELS.contains(&t.1), "{t:?}");
         }
         assert_eq!(FINDING_TRIPLES.len(), 16);
@@ -1328,8 +1362,119 @@ mod tests {
         for k in FINDING_KINDS {
             assert_eq!(finding_label(k), k);
         }
-        assert_eq!(FINDING_KINDS.len(), 12);
+        assert_eq!(FINDING_KINDS.len(), 13);
+        assert_eq!(FINDING_KINDS[11..], ["judge_block", "other"], "judge_block before other");
         assert_eq!(DETECTOR_LABELS.len(), 10);
+    }
+
+    // ---- SMA-857 Task 10: the judge labels, the call batch and the deadline -------------------------
+
+    /// D13, ruling C6: a judge finding counts under the detector label `judge`, whatever detector
+    /// name it gives, and `judge_block` has its own triple when the judge is configured.
+    #[test]
+    fn a_judge_finding_counts_under_the_label_judge() {
+        let rec = |kind: &str, sev: Severity, detector: &str| FindingRecord::new(kind, Some(sev), detector, "p1");
+        let l = FindingLabels::built_in().with_judge();
+        assert_eq!(l.labels(&rec("judge_block", Severity::High, "judge"), Some(Stage::Judge)), ("judge_block", "judge", "high"));
+        assert_eq!(l.labels(&rec("judge_block", Severity::High, "kernel"), Some(Stage::Judge)), ("judge_block", "judge", "high"));
+        for (sev, label) in [(Severity::Info, "info"), (Severity::Low, "low"), (Severity::Medium, "medium"), (Severity::High, "high")] {
+            assert_eq!(l.labels(&rec("detector_error", sev, "kernel"), Some(Stage::Judge)), ("detector_error", "judge", label));
+        }
+        // A judge kind at another severity is outside the table.
+        assert_eq!(l.labels(&rec("judge_block", Severity::Medium, "judge"), Some(Stage::Judge)), ("other", "other", "medium"));
+        // With no judge configured, the judge triples are not label values.
+        assert_eq!(
+            FindingLabels::built_in().labels(&rec("judge_block", Severity::High, "judge"), Some(Stage::Judge)),
+            ("other", "other", "high")
+        );
+        assert_eq!(crate::domain::judge::DETECTOR_JUDGE, "judge");
+        assert_eq!(finding_label("judge_block"), "judge_block");
+    }
+
+    /// D13, PD3: the four judge triples are primed on the response side only, and only with a judge.
+    #[test]
+    fn the_failure_triples_exist_at_every_severity() {
+        let l = FindingLabels::built_in().with_judge();
+        let response = l.triples("response");
+        for t in JUDGE_TRIPLES {
+            assert!(response.contains(&t), "{t:?}");
+        }
+        for sev in ["info", "low", "medium", "high"] {
+            assert!(response.contains(&("detector_error", "judge", sev)), "{sev}");
+        }
+        let request = l.triples("request");
+        assert_eq!(request.len(), 20, "PD3: the request side keeps its 20 triples");
+        assert!(!request.contains(&JUDGE_TRIPLES[0]), "no judge_block on the request side");
+        assert_eq!(response.len(), 24);
+        assert_eq!(FindingLabels::built_in().triples("response").len(), 20);
+        assert_eq!(FindingLabels::with_webhook_kinds(["pii_email"]).with_judge().triples("response").len(), 20 + 4 + 3 + 4);
+    }
+
+    /// D5, § 6.2, D10: the call batch carries the judge opt-in, the message text and the charger.
+    /// An unavailable tenant part turns the opt-in off.
+    #[tokio::test]
+    async fn the_call_batch_carries_the_judge_flag_the_text_and_the_charger() {
+        use paigasus_gateway_core::{MessageText, TokenCharger};
+        let (ctx, turn) = ctx_under(testing::PERMIT_ALL).await;
+        let text = Arc::new(MessageText {
+            system: Arc::from("s"),
+            first_user: Arc::from("u"),
+            latest_user: None,
+            cut: false,
+        });
+        let snapshot = PolicySnapshot::clone(ctx.policy.as_ref().expect("a snapshot")).with_judge(true).with_messages(Arc::clone(&text));
+        let charger: Arc<dyn TokenCharger> = testing::ProbeCharger::new();
+        let ctx = ctx.with_charger(Arc::clone(&charger));
+        let calls = calls(&["a"]);
+        let b = call_batch(&snapshot, &ctx, &turn, &calls, false);
+        assert!(b.caller.judge);
+        assert!(Arc::ptr_eq(b.messages.as_ref().expect("the text"), &text));
+        assert!(b.charger.as_ref().is_some_and(|c| std::ptr::addr_eq(Arc::as_ptr(c), Arc::as_ptr(&charger))));
+        assert!(!call_batch(&snapshot, &ctx, &turn, &calls, true).caller.judge, "tenant_unavailable: no judge (D5)");
+        let off = PolicySnapshot::clone(&snapshot).with_judge(false);
+        assert!(!call_batch(&off, &ctx, &turn, &calls, false).caller.judge, "no opt-in: no judge");
+    }
+
+    /// PD6: the deadline is `min(hold + decide_timeout - margin, now + timeout + judge budget)`.
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_adds_the_judge_budget() {
+        use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
+        let judge = JudgeStage {
+            detector: Arc::new(SlowDetector("judge", Duration::from_secs(1))),
+            timeout: Duration::from_millis(1250),
+            select: JudgeSelect::default(),
+        };
+        let with_judge = Arc::new(DetectorPipeline::new(
+            Arc::new(BuiltInDetector::new(1 << 24)),
+            Vec::<Arc<dyn Detector>>::new(),
+            Some(judge),
+            PIPELINE_TIMEOUT,
+        ));
+        assert_eq!(with_judge.judge_budget(), Duration::from_millis(1250));
+        let settings = DetectorSettings {
+            timeout: Duration::from_millis(500),
+            margin: Duration::from_millis(250),
+            ..detector_settings()
+        };
+        let d = Detectors {
+            pipeline: with_judge,
+            decide_timeout: Duration::from_secs(5),
+            settings,
+        };
+        let now = tokio::time::Instant::now();
+        let hold = Instant::now();
+        let want = |hold: Instant| tokio::time::Instant::from_std(hold + Duration::from_millis(4750)).min(now + Duration::from_millis(1750));
+        assert_eq!(d.deadline(hold), want(hold));
+        assert_eq!(d.deadline(hold), now + Duration::from_millis(1750), "a new hold: the budget cuts");
+        let old = hold - Duration::from_secs(4);
+        assert_eq!(d.deadline(old), tokio::time::Instant::from_std(old + Duration::from_millis(4750)), "an old hold: the hold cuts");
+        let plain = Detectors {
+            pipeline: pipeline_with(Arc::new(BuiltInDetector::new(1 << 24)), Vec::new()),
+            decide_timeout: Duration::from_secs(5),
+            settings,
+        };
+        assert_eq!(plain.pipeline.judge_budget(), Duration::ZERO);
+        assert_eq!(plain.deadline(hold), now + Duration::from_millis(500), "no judge: no judge budget");
     }
 
     #[test]
@@ -1983,20 +2128,16 @@ mod tests {
         (during, has_intent(&s, &facts))
     }
 
-    /// A pipeline whose judge sleeps `sleep`. The judge needs no opt-in, so any context waits for it.
-    fn judge_pipeline(sleep: Duration) -> Arc<DetectorPipeline> {
-        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("judge", sleep));
-        Arc::new(DetectorPipeline::new(
-            Arc::new(BuiltInDetector::new(1 << 24)),
-            Vec::<Arc<dyn Detector>>::new(),
-            Some(slow),
-            PIPELINE_TIMEOUT,
-        ))
+    /// A pipeline whose webhook `hook_slow` sleeps `sleep`. A context waits for it only with the
+    /// opt-in `opted(ctx, &["hook_slow"])` (PD4).
+    fn hook_pipeline(sleep: Duration) -> Arc<DetectorPipeline> {
+        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("hook_slow", sleep));
+        Arc::new(DetectorPipeline::new(Arc::new(BuiltInDetector::new(1 << 24)), vec![slow], None, PIPELINE_TIMEOUT))
     }
 
-    /// `decider` with a pipeline whose judge sleeps 1 s: the pipeline timeout (500 ms) ends it.
+    /// `decider` with a pipeline whose webhook sleeps 1 s: the pipeline timeout (500 ms) ends it.
     fn slow_pipeline(decider: CedarDecider) -> CedarDecider {
-        decider.with_detectors(judge_pipeline(Duration::from_secs(1)), DECIDE_TIMEOUT, detector_settings())
+        decider.with_detectors(hook_pipeline(Duration::from_secs(1)), DECIDE_TIMEOUT, detector_settings())
     }
 
     /// The memory store, and whether a reserve asked for a window read.
@@ -2033,10 +2174,15 @@ mod tests {
         let plain = || CedarDecider::new(Arc::new(DecisionRecorder::tracing()));
         let slow_reserve = || with_store(Arc::new(SlowReserve(MemorySessionStore::new(), Duration::from_secs(5))));
         let paths: Vec<(&str, CedarDecider, DecisionContext)> = vec![
-            // These three wait in the detector pipeline, and its timeout ends the wait.
-            ("no history (disabled)", slow_pipeline(plain()), ctx.clone()),
-            ("a reserve error", slow_pipeline(with_store(Arc::new(Down))), ctx.clone()),
-            ("a read window", slow_pipeline(with_store(Arc::new(ReadSpy(MemorySessionStore::new(), Arc::clone(&read))))), conditioned),
+            // These three wait in the detector pipeline (the org opted in to the slow webhook), and
+            // its timeout ends the wait.
+            ("no history (disabled)", slow_pipeline(plain()), opted(ctx.clone(), &["hook_slow"])),
+            ("a reserve error", slow_pipeline(with_store(Arc::new(Down))), opted(ctx.clone(), &["hook_slow"])),
+            (
+                "a read window",
+                slow_pipeline(with_store(Arc::new(ReadSpy(MemorySessionStore::new(), Arc::clone(&read))))),
+                opted(conditioned, &["hook_slow"]),
+            ),
             // The reserve waits past the store budget of 1 s: the deadline ends it.
             ("a reserve deadline", slow_reserve(), ctx.clone()),
             // No snapshot: the fallback blocks every call after the reserve deadline.

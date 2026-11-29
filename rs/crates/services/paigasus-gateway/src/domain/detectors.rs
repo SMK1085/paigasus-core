@@ -48,8 +48,9 @@ impl OrgScope {
     }
 }
 
-/// Who sent the request: the principal, the session and the webhook opt-in list of the org
-/// (SMA-856). `Debug` prints presence and a count only (A4).
+/// Who sent the request: the principal, the session, the webhook opt-in list of the org (SMA-856)
+/// and the judge opt-in of the org (SMA-857 D5). `Debug` prints presence, a count and the flag only
+/// (A4).
 #[derive(Clone)]
 pub struct Caller {
     /// The principal (a PRN). Empty when it is unknown.
@@ -58,6 +59,9 @@ pub struct Caller {
     pub session: Option<Uuid>,
     /// The names of the webhook providers that the org opted in to.
     pub opt_in: Arc<[String]>,
+    /// Whether the org opted in to the judge (SMA-857 D5). `false` when the tenant part of the
+    /// hold is unavailable.
+    pub judge: bool,
 }
 
 impl Caller {
@@ -68,6 +72,7 @@ impl Caller {
             principal: Arc::from(""),
             session: None,
             opt_in: Arc::from(Vec::<String>::new()),
+            judge: false,
         }
     }
 }
@@ -76,10 +81,11 @@ impl fmt::Debug for Caller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Caller {{ principal: {}, session: {}, opt_in: {} }}",
+            "Caller {{ principal: {}, session: {}, opt_in: {}, judge: {} }}",
             !self.principal.is_empty(),
             self.session.is_some(),
-            self.opt_in.len()
+            self.opt_in.len(),
+            self.judge
         )
     }
 }
@@ -654,14 +660,15 @@ mod tests {
 
     #[test]
     fn the_caller_debug_prints_presence_and_a_count() {
-        assert_eq!(format!("{:?}", Caller::none()), "Caller { principal: false, session: false, opt_in: 0 }");
+        assert_eq!(format!("{:?}", Caller::none()), "Caller { principal: false, session: false, opt_in: 0, judge: false }");
         let caller = Caller {
             principal: Arc::from(CANARY),
             session: Some(Uuid::nil()),
             opt_in: Arc::from(vec![CANARY.to_owned(), "b".to_owned()]),
+            judge: true,
         };
         let text = format!("{caller:?}");
-        assert_eq!(text, "Caller { principal: true, session: true, opt_in: 2 }");
+        assert_eq!(text, "Caller { principal: true, session: true, opt_in: 2, judge: true }");
         assert!(!text.contains(CANARY));
     }
 
@@ -671,9 +678,10 @@ mod tests {
             principal: Arc::from("prn:x"),
             session: None,
             opt_in: Arc::from(vec!["a".to_owned()]),
+            judge: true,
         };
         let b = DetectBatch::for_calls(None, None, Vec::new(), None, caller);
-        assert_eq!((b.side, b.caller.opt_in.len(), b.webhook_bodies.is_none()), (Side::Response, 1, true));
+        assert_eq!((b.side, b.caller.opt_in.len(), b.caller.judge, b.webhook_bodies.is_none()), (Side::Response, 1, true, true));
     }
 
     #[test]
