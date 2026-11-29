@@ -186,7 +186,7 @@ Run: `/bin/bash ci/images/build-retry-selftest.sh; echo rc=$?`
 Expected: every row PASS including P1–P6 and their `-mut` rows; rc=0.
 Run: `bash ci/images/run.sh chisel-self-test; echo rc=$?`
 Expected: rc=0 and the dpkg-status test output.
-Run (end-to-end retry with real Docker; the subcommand takes no extra flags, so call the helper directly): `bash -c 'set -euo pipefail; source <(sed -n "/^RS_BUILD_ATTEMPTS=/p;/^RS_BUILD_PAUSES=/p" ci/images/run.sh); source <(awk "/^rootfs_step_failed\\(\\) \\{/,/^}/;/^build_rs_with_retry\\(\\) \\{/,/^}/" ci/images/run.sh); build_rs_with_retry "$TMPDIR/live.log" --no-cache-filter=rootfs --add-host archive.ubuntu.com:0.0.0.0 --add-host security.ubuntu.com:0.0.0.0 --add-host ports.ubuntu.com:0.0.0.0 --target chisel-dpkg-status-test -f rs/Dockerfile rs/'; echo rc=$?`
+Run (end-to-end retry with real Docker; the subcommand takes no extra flags, so call the helper directly): `bash -c 'set -euo pipefail; source <(sed -n "/^RS_BUILD_ATTEMPTS=/p;/^RS_BUILD_PAUSES=/p" ci/images/run.sh); source <(awk "/^rootfs_step_failed\\(\\) \\{/,/^}/;/^build_rs_with_retry\\(\\) \\{/,/^}/" ci/images/run.sh); live_log="$(mktemp "${TMPDIR:-/tmp}/paigasus-live.XXXXXX")"; build_rs_with_retry "$live_log" --no-cache-filter=rootfs --add-host archive.ubuntu.com:0.0.0.0 --add-host security.ubuntu.com:0.0.0.0 --add-host ports.ubuntu.com:0.0.0.0 --target chisel-dpkg-status-test -f rs/Dockerfile rs/'; echo rc=$?`
 Expected: two `::warning::… attempt 1 of 3 …` / `attempt 2 of 3` lines, 30 s and 60 s pauses, then a non-zero rc equal to the buildx exit status. Record the output for the PR body.
 
 - [ ] **Step 4: Commit**
