@@ -29,8 +29,28 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - Rollout note: add a provider to every gateway pod before a tenant opts in. Roll out the new IAM
   before the new gateway. An older IAM ignores the `webhooks` setting and gives every tenant an
   empty list. Then no provider runs, and no finding shows it (SMA-856).
+- The key `max_response_bytes` (default 33554432, env `GATEWAY_MAX_RESPONSE_BYTES`, minimum 1). It
+  caps the non-stream upstream read of chat. Responses and messages use their own `max_held_bytes`.
+- The error code `upstream-response-too-large`: a 502 of type `api_error`. It is not retryable, and
+  the answer has `x-should-retry: false` (SMA-759).
 
 ### Changed
+
+- The gateway now caps the non-stream upstream body. A body over the cap gives a 502
+  `upstream-response-too-large`. Three deployments change with no config change (SMA-759):
+  1. Chat with interception off: an answer over 32 MiB changes from 200 to 502.
+  2. Responses and messages with interception off: an answer over `max_held_bytes` changes from
+     200 to 502.
+  3. Interception on with `on_failure = "allow"`: a 2xx over the cap changes from a forwarded 200
+     to a 502.
+  With interception on and `on_failure = "block"`, a 2xx over the cap is a 502
+  `tool-interception-malformed-response`.
+- The gateway charges a 2xx body over the cap an estimate of the completion tokens. It computes the
+  estimate from the bytes read, about bytes / 4. It charges the cap when the `Content-Length` check
+  refused the body. A non-2xx body over the cap is not charged (SMA-759).
+- Rollback: raise the key of the route. For chat, raise `max_response_bytes`. It has no effect on
+  streams. For responses and messages, raise `max_held_bytes`. It also raises the stream hold limit
+  (SMA-759).
 
 - The OpenAI upstream client no longer follows redirects. An upstream 3xx answer now gives a 502
   `UpstreamUnavailable` (SMA-750).

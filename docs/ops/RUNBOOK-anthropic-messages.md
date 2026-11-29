@@ -35,7 +35,7 @@ terminal error event.
 | `enabled` | `false` | Turns on the three routes. It needs `[upstream.anthropic]`. Without it, the boot fails. |
 | `max_request_bytes` | `33554432` | The largest request body. A larger body gets a 413. |
 | `max_record_bytes` | `8388608` | The largest single SSE record. |
-| `max_held_bytes` | `33554432` | The largest total of held bytes of one stream. |
+| `max_held_bytes` | `33554432` | The largest total of held bytes of one stream. It also caps the non-stream upstream read, with interception on or off. A larger body gets a 502 `upstream-response-too-large`. |
 | `max_hold_secs` | `600` | The longest hold of one tool call. The maximum is `86400`. |
 
 `[upstream.openai]` stays required. `/readyz` checks IAM only. It does not check either upstream.

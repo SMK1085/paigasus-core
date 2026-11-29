@@ -36,8 +36,10 @@ pub struct GatewayConfig {
     pub first_byte_timeout_secs: u64,
     pub stream_idle_timeout_secs: u64,
     pub max_request_bytes: usize,
-    /// The cap on one non-stream chat upstream answer, with tool interception on or off
+    /// The cap on one non-stream CHAT upstream answer, with tool interception on or off
     /// (SMA-759). Over it the gateway stops the read and answers 502 `upstream-response-too-large`.
+    /// It does not cap `/v1/responses` or `/v1/messages`: those use `max_held_bytes` of their
+    /// own table.
     pub max_response_bytes: usize,
     pub iam: IamClientConfig,
     pub upstream: UpstreamConfig,
@@ -199,7 +201,9 @@ pub struct MessagesConfig {
     pub max_request_bytes: usize,
     /// One SSE record larger than this is a failure, never skipped.
     pub max_record_bytes: usize,
-    /// The queued bytes of one stream. Also the cap on one non-stream body.
+    /// The queued bytes of one stream. Also the cap on the non-stream upstream read of
+    /// `/v1/messages`, `count_tokens` and `models`, with tool interception on or off (SMA-759).
+    /// Over it the gateway answers 502 `upstream-response-too-large`.
     pub max_held_bytes: usize,
     /// The longest time that one tool call is held.
     pub max_hold_secs: u64,
@@ -495,8 +499,9 @@ pub struct ToolInterceptionConfig {
     pub enabled: bool,
     /// D8: one SSE record larger than this is a failure, never skipped.
     pub max_record_bytes: usize,
-    /// D13: the queued bytes of one stream, across every hold. Also the cap on one non-stream
-    /// body (spec 5.2).
+    /// D13: the queued bytes of one stream, across every hold. For a non-stream chat body, it
+    /// caps the body that interception checks. `max_response_bytes` caps the read itself
+    /// (SMA-759).
     pub max_held_bytes: usize,
     /// D14: from a hold's first frame to its completion. The default equals the stream idle
     /// timeout: a file-writing call with 40 KB of arguments takes about 200 s.
@@ -519,7 +524,9 @@ pub struct ResponsesConfig {
     pub max_request_bytes: usize,
     /// D15: one SSE record larger than this is a failure, never skipped.
     pub max_record_bytes: usize,
-    /// D15: the queued bytes of one stream. Also the cap on one non-stream body.
+    /// D15: the queued bytes of one stream. Also the cap on the non-stream upstream read of
+    /// `/v1/responses`, with tool interception on or off (SMA-759). Over it the gateway answers
+    /// 502 `upstream-response-too-large`.
     pub max_held_bytes: usize,
 }
 
