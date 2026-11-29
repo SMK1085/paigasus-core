@@ -79,6 +79,7 @@ pub static CHAT: Endpoint = Endpoint {
     terminal: TERMINAL_SSE_ERROR,
     limits: |ti, _state| ti.limits,
     max_body_bytes: |s| Some(s.max_response_bytes),
+    cap_key: "max_response_bytes",
 };
 
 /// Parse a COPY of the body only to read `model` and `stream`; the ORIGINAL bytes flow upstream

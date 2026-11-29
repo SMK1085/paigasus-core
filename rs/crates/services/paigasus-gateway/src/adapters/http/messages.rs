@@ -69,6 +69,7 @@ pub static MESSAGES: Endpoint = Endpoint {
     terminal: MESSAGES_TERMINAL_SSE_ERROR,
     limits: messages_limits,
     max_body_bytes: |s| s.messages.as_ref().map(|m| m.max_held_bytes),
+    cap_key: "messages.max_held_bytes",
 };
 
 /// D15: the interception limits with the record, hold and time caps of `[messages]`. The route

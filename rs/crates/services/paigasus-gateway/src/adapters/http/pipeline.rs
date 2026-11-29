@@ -32,7 +32,7 @@ use axum::http::header;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use metrics::{counter, histogram};
-use paigasus_gateway_core::{DecisionContext, Format, Limits, RequestEntry};
+use paigasus_gateway_core::{DecisionContext, Format, Limits, Metric, OnFailure, RequestEntry};
 use paigasus_observability::names;
 
 use super::AppState;
@@ -40,7 +40,7 @@ use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use super::interception::{self, ToolInterception};
 use super::relay::terminal_sse_error_stream;
-use super::usage::{BodyUsage, StreamUsage};
+use super::usage::{BodyUsage, StreamUsage, bytes_to_tokens};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
 use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamResponse};
@@ -90,6 +90,9 @@ pub struct Endpoint {
     /// SMA-759: the cap on one non-stream upstream answer of this endpoint. `None` means that the
     /// settings of the route are missing, which boot validation makes unreachable.
     pub max_body_bytes: fn(&AppState) -> Option<usize>,
+    /// SMA-759 § 4.5: the config key of [`max_body_bytes`](Self::max_body_bytes), for the warn
+    /// line of a cap hit.
+    pub cap_key: &'static str,
 }
 
 /// Proxy one request through `endpoint`. See the module docs for the rules that bind it.
@@ -332,6 +335,44 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             };
             (resp, status)
         }
+        Err(UpstreamError::BodyTooLarge { status, head, read, limit, .. }) => {
+            // SMA-759 § 4.3–4.5: the upstream answered, so the metric records its own status (D5).
+            record_upstream_call(status, started, endpoint.name);
+            tracing::warn!(
+                endpoint = endpoint.name,
+                status = status.as_u16(),
+                limit,
+                config_key = endpoint.cap_key,
+                "the upstream answer passed the body cap"
+            );
+            // D4: a 2xx did the work, and its usage is in the part of the body that was not read,
+            // so the charge is the byte estimate of what was read (the cap after the pre-check).
+            // A non-2xx charges nothing.
+            if let Some(guard) = guard.as_mut() {
+                if status.is_success() {
+                    guard.set_completion_estimate(bytes_to_tokens(if read == 0 { limit } else { read }));
+                } else {
+                    guard.mark_no_charge();
+                }
+            }
+            // G2: with interception on, a 2xx counts as a malformed body. `block` refuses it as one;
+            // `allow` has no body to forward, so it gets the too-large error.
+            let err = match &interception {
+                Some((_, limits, _, _)) if status.is_success() => {
+                    interception::record(Metric::OnFailure("malformed"));
+                    match limits.on_failure {
+                        OnFailure::Block => GatewayError::ToolInterceptionMalformedResponse,
+                        OnFailure::Allow => GatewayError::UpstreamResponseTooLarge,
+                    }
+                }
+                _ => GatewayError::UpstreamResponseTooLarge,
+            };
+            let mut resp = err.into_response();
+            head.apply(resp.headers_mut());
+            add_request_report(&mut resp, &request_entries);
+            let status = resp.status();
+            (resp, status)
+        }
         Err(err) => {
             // Connect/transport/build → 502; timeout → 504 (see `GatewayError::from`). No upstream
             // HTTP status exists in this case at all, so record under the MAPPED gateway status
@@ -420,7 +461,9 @@ fn add_request_report(resp: &mut Response, requests: &[RequestEntry]) {
 /// for one upstream call. `status` is either the upstream's OWN status (a completed response,
 /// full or streamed) or, on a transport/connect/timeout failure, the GATEWAY status the error
 /// was mapped to (502/504 — see `GatewayError::from<UpstreamError>`), since no upstream status
-/// exists in that case. See the call sites above for the TTFB-vs-stream-vs-full timing note.
+/// exists in that case. A cap hit (`UpstreamError::BodyTooLarge`, SMA-759 D5) records the
+/// upstream's OWN status, because the upstream did answer: the read stopped at the cap, not the
+/// call. See the call sites above for the TTFB-vs-stream-vs-full timing note.
 pub(crate) fn record_upstream_call(status: StatusCode, started: Instant, endpoint: &'static str) {
     let status_class = format!("{}xx", status.as_u16() / 100);
     counter!(names::GATEWAY_UPSTREAM_REQUESTS_TOTAL, "status_class" => status_class, "endpoint" => endpoint).increment(1);
