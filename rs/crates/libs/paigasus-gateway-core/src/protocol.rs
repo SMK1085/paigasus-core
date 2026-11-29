@@ -169,3 +169,12 @@ pub(crate) fn raws_len(raws: &[Value]) -> usize {
 pub(crate) fn per_call(d: Vec<Decision>) -> Verdict {
     Verdict::PerCall(d.into_iter().map(|d| (d, None)).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Frame, Step);
+}

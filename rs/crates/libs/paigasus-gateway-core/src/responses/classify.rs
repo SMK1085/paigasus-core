@@ -196,11 +196,22 @@ pub(crate) fn content_part_item(event: &Value) -> Result<&'static str, Malformed
 }
 
 /// One classified record.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Event {
     Done,
     UpstreamError(Value),
     Known { ty: &'static str, value: Value },
+}
+
+/// The `Value` holds raw upstream content, so no variant prints it (SMA-760).
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Done => f.write_str("Done"),
+            Self::UpstreamError(_) => f.write_str("UpstreamError(..)"),
+            Self::Known { ty, value: _ } => f.debug_struct("Known").field("ty", ty).finish_non_exhaustive(),
+        }
+    }
 }
 
 fn truthy(v: &Value) -> bool {
@@ -414,5 +425,22 @@ mod tests {
             }
         }
         assert!(seen > 100, "{seen}");
+    }
+
+    #[test]
+    fn debug_hides_event_values() {
+        let v = serde_json::json!({"a": "CANARY-ARGS-7f3a"});
+        assert_eq!(format!("{:?}", Event::Done), "Done");
+        assert_eq!(format!("{:?}", Event::UpstreamError(v.clone())), "UpstreamError(..)");
+        assert_eq!(
+            format!(
+                "{:?}",
+                Event::Known {
+                    ty: "response.output_item.added",
+                    value: v
+                }
+            ),
+            "Known { ty: \"response.output_item.added\", .. }"
+        );
     }
 }

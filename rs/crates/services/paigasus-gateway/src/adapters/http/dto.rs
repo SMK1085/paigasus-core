@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// gateway's needs. `model` and `messages` are the required core; `stream` selects the egress
 /// path (defaults to `false` when absent); every other top-level field (`temperature`, `top_p`,
 /// `tools`, `response_format`, …) is captured losslessly in [`extra`](Self::extra).
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ChatCompletionRequest {
     /// The target model id (read for request logging; the upstream body carries it verbatim).
     pub model: String,
@@ -38,7 +38,7 @@ pub struct ChatCompletionRequest {
 /// stateful fields that D3 and D4 refuse. Every field is optional: a JSON `null` reads as `None`,
 /// so an explicit `null` is the same as an absent field (Review Focus 2). Like
 /// [`ChatCompletionRequest`], it is never the wire body: the original bytes go upstream.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ResponsesRequest {
     pub model: Option<String>,
     /// A string or an array of items; another type is a schema error.
@@ -61,7 +61,7 @@ pub struct ResponsesRequest {
 /// gateway reads: `model` (the log), `messages` (an array, required) and `stream` (the egress
 /// path; absent or `null` is `false`). Like [`ChatCompletionRequest`], it is never the wire body:
 /// the original bytes go upstream.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct MessagesRequest {
     pub model: String,
     /// The conversation turns, kept as opaque JSON.
@@ -72,10 +72,97 @@ pub struct MessagesRequest {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// SMA-760: the Debug output shows `model` and the sizes, never the message, input or extra
+/// content (spec 5.2).
+impl std::fmt::Debug for ChatCompletionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { model, stream, messages, extra } = self;
+        f.debug_struct("ChatCompletionRequest")
+            .field("model", model)
+            .field("stream", stream)
+            .field("messages_len", &messages.len())
+            .field("extra_len", &extra.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// SMA-760: shows `model`, the flags and the presence of each content field, never the content.
+impl std::fmt::Debug for ResponsesRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            model,
+            input,
+            stream,
+            background,
+            previous_response_id,
+            conversation,
+            prompt,
+            extra,
+        } = self;
+        f.debug_struct("ResponsesRequest")
+            .field("model", model)
+            .field("stream", stream)
+            .field("background", background)
+            .field("has_input", &input.is_some())
+            .field("has_previous_response_id", &previous_response_id.is_some())
+            .field("has_conversation", &conversation.is_some())
+            .field("has_prompt", &prompt.is_some())
+            .field("extra_len", &extra.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// SMA-760: shows `model` and the sizes, never the message or extra content.
+impl std::fmt::Debug for MessagesRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { model, messages, stream, extra } = self;
+        f.debug_struct("MessagesRequest")
+            .field("model", model)
+            .field("stream", stream)
+            .field("messages_len", &messages.len())
+            .field("extra_len", &extra.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const CANARY: &str = "CANARY-7f3a";
+
+    #[test]
+    fn debug_hides_chat_completion_request_content() {
+        let raw = json!({"model":"gpt-x","stream":true,"messages":[{"role":"user","content":CANARY},{"role":"user","content":CANARY}],"tools":[{"name":CANARY}]});
+        let req: ChatCompletionRequest = serde_json::from_value(raw).expect("parses");
+        assert_eq!(format!("{req:?}"), r#"ChatCompletionRequest { model: "gpt-x", stream: true, messages_len: 2, extra_len: 1, .. }"#);
+        assert!(!format!("{req:#?}").contains(CANARY));
+    }
+
+    #[test]
+    fn debug_hides_responses_request_content() {
+        let raw = json!({"model":"gpt-x","input":CANARY,"previous_response_id":CANARY,"conversation":CANARY,"prompt":{"id":CANARY},"tools":[CANARY]});
+        let req: ResponsesRequest = serde_json::from_value(raw).expect("parses");
+        assert_eq!(
+            format!("{req:?}"),
+            r#"ResponsesRequest { model: Some("gpt-x"), stream: None, background: None, has_input: true, has_previous_response_id: true, has_conversation: true, has_prompt: true, extra_len: 1, .. }"#
+        );
+        assert!(!format!("{req:#?}").contains(CANARY));
+        let bare: ResponsesRequest = serde_json::from_value(json!({"model":"gpt-x","input":CANARY})).expect("parses");
+        assert_eq!(
+            format!("{bare:?}"),
+            r#"ResponsesRequest { model: Some("gpt-x"), stream: None, background: None, has_input: true, has_previous_response_id: false, has_conversation: false, has_prompt: false, extra_len: 0, .. }"#
+        );
+    }
+
+    #[test]
+    fn debug_hides_messages_request_content() {
+        let raw = json!({"model":"claude-x","stream":true,"messages":[{"role":"user","content":CANARY}],"system":CANARY});
+        let req: MessagesRequest = serde_json::from_value(raw).expect("parses");
+        assert_eq!(format!("{req:?}"), r#"MessagesRequest { model: "claude-x", stream: Some(true), messages_len: 1, extra_len: 1, .. }"#);
+        assert!(!format!("{req:#?}").contains(CANARY));
+    }
 
     /// SMA-750 § 8: `model` and `messages` are required, `stream` is optional, and the other
     /// fields land in `extra`.

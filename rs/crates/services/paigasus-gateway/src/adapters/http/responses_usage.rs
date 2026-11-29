@@ -39,7 +39,7 @@ const TYPE_KEY: &[u8] = b"type";
 /// Every field is fixed size: the scanner holds no heap buffer, whatever the record size. Two
 /// compile-time checks below keep it so: the type is `Copy` (a `Vec`, `Box` or `String` field
 /// cannot be `Copy`), and its size is under 1024 bytes.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 pub struct ResponsesUsageScanner {
     /// The current line has at least one byte.
     line_started: bool,
@@ -56,6 +56,35 @@ pub struct ResponsesUsageScanner {
     json: JsonScan,
     records: u64,
     reported: Option<u64>,
+}
+
+/// SMA-760: shows the line state, the counters and the totals, never `head` (the first bytes of
+/// the data value) or `json` (the captured `type` and key bytes).
+impl std::fmt::Debug for ResponsesUsageScanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            line_started,
+            after_cr,
+            line,
+            prefix_len,
+            has_data,
+            data_len,
+            head: _,
+            json: _,
+            records,
+            reported,
+        } = self;
+        f.debug_struct("ResponsesUsageScanner")
+            .field("line_started", line_started)
+            .field("after_cr", after_cr)
+            .field("line", line)
+            .field("prefix_len", prefix_len)
+            .field("has_data", has_data)
+            .field("data_len", data_len)
+            .field("records", records)
+            .field("reported", reported)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The scanner has no heap field: only a `Copy` type can satisfy this bound.
@@ -280,7 +309,7 @@ enum Capture {
 }
 
 /// The captured `type` bytes (std has no `Default` for `[u8; 64]`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct TypeBuf([u8; MAX_TYPE_BYTES]);
 
 impl Default for TypeBuf {
@@ -294,7 +323,7 @@ impl Default for TypeBuf {
 /// `/response/usage/total_tokens`. The last value of a duplicate key wins, as in serde_json. It
 /// does not check UTF-8, and it does not decode escapes: a key or a `type` with an escape matches
 /// nothing, so the estimate applies.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 struct JsonScan {
     error: bool,
     expect: Expect,
@@ -683,6 +712,9 @@ mod tests {
     use super::super::usage::{StreamUsage, UsageScanner};
     use super::*;
     use serde_json::json;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    crate::debug_guard::assert_no_debug!(JsonScan, TypeBuf);
 
     fn scan(chunks: &[&[u8]]) -> ResponsesUsageScanner {
         let mut scanner = ResponsesUsageScanner::new();
@@ -1089,5 +1121,26 @@ mod tests {
         // A non-text part keeps the fixed count; text parts of any type add their bytes.
         let mixed = json!({"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "f"}, {"type": "summary_text", "text": "abcd"}]}]});
         assert_eq!(est(mixed), 1 + NON_TEXT_PART_TOKENS);
+    }
+
+    /// SMA-760: the Debug output shows counts, never the captured `type` or key bytes.
+    #[test]
+    fn debug_hides_stream_bytes() {
+        let mut scanner = ResponsesUsageScanner::new();
+        scanner.feed(b"data: {\"type\":\"CANARY-ARGS-7f3a\",\"CANARY-KEY\":1");
+        for out in [format!("{scanner:?}"), format!("{scanner:#?}")] {
+            assert!(!out.contains("CANARY"), "Debug leaked stream bytes: {out}");
+            assert!(out.contains("data_len:"), "Debug lacks data_len: {out}");
+            assert!(!out.contains("head:") && !out.contains("json:") && !out.contains("type_buf"), "Debug shows byte state: {out}");
+        }
+    }
+
+    /// SMA-760: the exact `Debug` of a fresh scanner pins the field list and its order.
+    #[test]
+    fn debug_of_a_new_scanner_is_exact() {
+        assert_eq!(
+            format!("{:?}", ResponsesUsageScanner::new()),
+            "ResponsesUsageScanner { line_started: false, after_cr: false, line: Prefix, prefix_len: 0, has_data: false, data_len: 0, records: 0, reported: None, .. }"
+        );
     }
 }

@@ -410,6 +410,10 @@ mod tests {
 
     use super::*;
     use crate::adapters::http::usage::UsageScanner;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Relay);
 
     /// A metric name, its labels and its value.
     type Sample = (String, Vec<(String, String)>, DebugValue);

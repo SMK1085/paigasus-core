@@ -23,6 +23,18 @@ const TS_PARSER_CONFIG: Linter.Config = { languageOptions: { parser: tseslint.pa
 const TS_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
 /**
+ * A REAL, tracked, tsconfig-included TS file. The shipped config lints every TS path with
+ * projectService, and a path that no tsconfig includes gives one fatal parse error and runs no
+ * rule. lintText uses the source given here, not the file on disk.
+ */
+const LIVE_PATH = 'packages/paigasus-console-core/src/prn-tenancy.ts';
+/**
+ * 120 s: this boots a real ESLint against the SHIPPED flat config with typed linting. The first
+ * call pays the whole config-resolution cost, and a cold CI runner took 9.7 s on a lighter row.
+ */
+const REAL_CONFIG_TIMEOUT = 120_000;
+
+/**
  * Map every `ts/packages/*` package's declared `package.json` `name` to its directory. Used to
  * catch a package landing under a directory name the boundary preset does not expect — see
  * `expectedPackageName` below.
@@ -399,4 +411,18 @@ describe('the workspace eslint config actually applies the preset', () => {
     const messages = await realConfigRestrictedImportsFor('apps/iam-console/tests/unit/errors.mjs', "import { ErrorInfoSchema } from '@paigasus/proto';\nexport const y = ErrorInfoSchema;\n");
     expect(messages, 'the test-double exemption covers more than apps/*/tests/support/**').not.toHaveLength(0);
   }, 30_000);
+
+  // spec A7 (SMA-725). The other boundary rows lint `.mjs` paths only. A block that replaced
+  // the boundary options on TS files would leave them green, so this row lints a TS file.
+  it(
+    'keeps the console-core boundary rule on the same TS file through the REAL config',
+    async () => {
+      const eslint = new ESLint({ cwd: TS_ROOT });
+      const [result] = await eslint.lintText("import { x } from '@paigasus/proto';\nexport const y = x;\n", { filePath: LIVE_PATH, warnIgnored: false });
+      const messages = result?.messages ?? [];
+      expect(messages.filter((m) => m.fatal === true)).toEqual([]);
+      expect(messages.filter((m) => m.ruleId === 'no-restricted-imports')).not.toHaveLength(0);
+    },
+    REAL_CONFIG_TIMEOUT,
+  );
 });

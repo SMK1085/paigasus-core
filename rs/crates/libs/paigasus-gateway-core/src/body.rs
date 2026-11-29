@@ -173,9 +173,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::debug_guard::assert_no_debug;
     use crate::decision_log::{DecisionDetail, RecordBasis};
     use crate::report::{RequestAction, RequestReason};
     use crate::types::ToolCallKind;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(BodyCalls);
     use serde_json::json;
 
     const MAX: usize = 1 << 20;

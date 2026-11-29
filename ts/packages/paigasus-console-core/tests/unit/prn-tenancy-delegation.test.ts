@@ -5,21 +5,16 @@
 // prove either: a hand-written reader, or a six-call reader, passes the same rows. This file mocks
 // the kernel and asserts that its one answer decides the result.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { prnBuild, prnErrorKind, prnOrg, prnParse, prnRegion, prnResourceId, prnResourceType, prnService, type PrnParseResult } from '@paigasus/kernel';
+import { prnBuild, prnParse, type PrnParseResult } from '@paigasus/kernel';
 import { ROOT_PRN, organizationPrn, parsePrincipalPrn, parseTenancyPrn, principalPrn, projectPrn, teamPrn } from '../../src/prn-tenancy';
 
 const { appEvent } = vi.hoisted(() => ({ appEvent: vi.fn() }));
 
+// The guard is the closed key set of this mock. Vitest throws when code reads a key that the
+// factory does not return. `readKernelFields` in src/prn-tenancy.ts catches the throw and returns
+// null, so the field tests fail. Do not add `vi.importActual` to this factory.
 vi.mock('@paigasus/kernel', () => ({
   prnParse: vi.fn(),
-  // The six single-field accessors stay in the mock ONLY so the A4 test can assert that they are
-  // never called. If prn-tenancy.ts calls one, it gets `undefined`, and the field tests red too.
-  prnErrorKind: vi.fn(),
-  prnService: vi.fn(),
-  prnRegion: vi.fn(),
-  prnResourceType: vi.fn(),
-  prnResourceId: vi.fn(),
-  prnOrg: vi.fn(),
   prnBuild: vi.fn(),
 }));
 vi.mock('../../src/logger', () => ({ logger: { appEvent } }));
@@ -29,7 +24,6 @@ const TEAM = '0190a1b2-0000-7000-8000-000000000001';
 // A PRN that is valid and of a tenancy shape, so only the kernel's verdict can reject it.
 const TEAM_PRN = `prn:pgs:iam::${ORG}:team/${TEAM}`;
 const PRINCIPAL_PRN = `prn:pgs:iam:::principal/${TEAM}`;
-const OLD_ACCESSORS = [prnErrorKind, prnService, prnRegion, prnResourceType, prnResourceId, prnOrg];
 
 type Ok = Extract<PrnParseResult, { ok: true }>;
 function ok(fields: Partial<Omit<Ok, 'ok'>> = {}): PrnParseResult {
@@ -90,7 +84,6 @@ describe('one kernel call per parse (SMA-673 A4)', () => {
   function expectOneCall(prn: string): void {
     expect(vi.mocked(prnParse)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(prnParse)).toHaveBeenCalledWith(prn);
-    for (const accessor of OLD_ACCESSORS) expect(vi.mocked(accessor)).not.toHaveBeenCalled();
   }
 
   it('reads a tenancy PRN with exactly one prnParse call', () => {

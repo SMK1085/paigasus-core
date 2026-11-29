@@ -151,7 +151,7 @@ impl<'a> RawArray<'a> {
 }
 
 /// What happens to one member or element.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Slot {
     Keep,
     /// The new value, as JSON text.
@@ -291,6 +291,19 @@ pub(crate) fn top_level(text: &str) -> Option<(usize, &RawValue)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(
+        Slot,
+        Member<'static>,
+        RawObject<'static>,
+        Element<'static>,
+        RawArray<'static>,
+        ObjectEdit<'static, 'static>,
+        ArrayEdit<'static, 'static>,
+        Pairs<'static>
+    );
 
     const ODD: &str = " {\n  \"a\" :1e400 ,\"b\\u0020c\":  [ 1 , {\"x\":12345678901234567890} ,3 ]\t,\n \"d\":\"\\\"}\" } ";
 

@@ -200,6 +200,12 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // Holds raw content: a Debug must redact it (SMA-760).
+    assert_no_debug!(Call);
+
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -210,7 +216,6 @@ mod tests {
     use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
     use secrecy::SecretString;
 
-    use super::{Call, pass_through};
     use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute};
     use crate::adapters::http::AppState;
     use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
