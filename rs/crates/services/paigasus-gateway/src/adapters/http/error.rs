@@ -109,6 +109,10 @@ pub enum GatewayError {
     /// The upstream answered with a redirect, which the gateway never follows (D16) → 502. It has
     /// the wire body of `UpstreamUnavailable`. Not retryable: the same request meets the same redirect.
     UpstreamRedirected,
+    /// A non-stream upstream answer was larger than the configured byte cap (SMA-759) → 502.
+    /// Not retryable: the same request meets the same oversize answer. Both envelopes send
+    /// `x-should-retry: false`.
+    UpstreamResponseTooLarge,
     /// The OpenAI upstream did not respond within a configured timeout → 504.
     UpstreamTimeout,
     /// Streaming is disabled by configuration and the request asked for it → 400. Carries
@@ -267,6 +271,7 @@ impl GatewayError {
                 None,
                 "The upstream model provider is temporarily unavailable.",
             ),
+            GatewayError::UpstreamResponseTooLarge => (StatusCode::BAD_GATEWAY, "api_error", Some("upstream-response-too-large"), None, "The upstream response is too large."),
             GatewayError::UpstreamTimeout => (StatusCode::GATEWAY_TIMEOUT, "api_error", Some("upstream-timeout"), None, "The upstream model provider timed out."),
             GatewayError::StreamingDisabled => (
                 StatusCode::BAD_REQUEST,
@@ -361,6 +366,7 @@ impl GatewayError {
             | Self::RequestTooLarge
             | Self::StreamingDisabled
             | Self::UpstreamRedirected
+            | Self::UpstreamResponseTooLarge
             | Self::InvalidOrgHeader
             | Self::OrgRequired
             | Self::ResponsesStatefulNotSupported { .. }
@@ -396,7 +402,7 @@ impl IntoResponse for GatewayError {
                 headers.insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs.max(1)));
                 headers.insert(SHOULD_RETRY_HEADER, HeaderValue::from_static("true"));
             }
-            GatewayError::BudgetExhausted { .. } => {
+            GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge => {
                 headers.insert(SHOULD_RETRY_HEADER, HeaderValue::from_static("false"));
             }
             _ => {}
@@ -524,11 +530,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_two_refusals_carry_x_should_retry() {
+    async fn only_the_refusals_and_the_too_large_502_carry_x_should_retry() {
         use strum::IntoEnumIterator;
         for err in GatewayError::iter() {
             let has = err.into_response().headers().contains_key("x-should-retry");
-            assert_eq!(has, matches!(err, GatewayError::RateLimited { .. } | GatewayError::BudgetExhausted { .. }), "{err:?}");
+            assert_eq!(
+                has,
+                matches!(err, GatewayError::RateLimited { .. } | GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge),
+                "{err:?}"
+            );
         }
     }
 
@@ -699,6 +709,20 @@ mod tests {
         }
     }
 
+    /// SMA-759: an over-cap upstream body is a 502 that tells the client not to retry.
+    #[tokio::test]
+    async fn upstream_response_too_large_is_a_502_that_says_do_not_retry() {
+        use paigasus_observability::Retryable;
+
+        let resp = GatewayError::UpstreamResponseTooLarge.into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(resp.headers()["x-should-retry"], "false");
+        assert_eq!(resp.headers()["paigasus-retryable"], Retryable::No.as_wire());
+        let body = body_json(resp).await;
+        assert_eq!(body["error"]["code"], "upstream-response-too-large");
+        assert_eq!(body["error"]["type"], "api_error");
+    }
+
     /// D4's table, asserted exhaustively so a new variant must state its retryability.
     #[test]
     fn retryability_matches_the_documented_table() {
@@ -709,7 +733,7 @@ mod tests {
             let want = match err {
                 GatewayError::IamUnavailable | GatewayError::UpstreamUnavailable | GatewayError::UpstreamTimeout | GatewayError::RateLimited { .. } => Retryable::Yes,
                 GatewayError::Internal | GatewayError::MissingScope | GatewayError::ToolInterceptionMalformedResponse => Retryable::Unknown,
-                GatewayError::BudgetExhausted { .. } => Retryable::No,
+                GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge => Retryable::No,
                 _ => Retryable::No,
             };
             assert_eq!(err.retryable(), want, "{err:?}");
