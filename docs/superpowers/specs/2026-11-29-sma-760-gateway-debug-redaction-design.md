@@ -49,6 +49,16 @@ These types hold raw content and have **no** `Debug`, so they are safe today:
   `responses::assembly::Assembly`, and the `openai/` helpers `Fragment`, `NameArgs`,
   `ChoiceAssembly`.
 
+Recorded residual. The types that keep a derived `Debug` print raw identifiers. On the request
+side the length is not capped. These are `ToolResultRef.call_id`, `ToolResultRef.name`,
+`ToolResultRef.item_id`, `LatestTurn.call_ids`, `LatestTurn.result_call_ids`,
+`ToolChoice::Named`, `ToolChoice::AllowedTools`, `RequestEntry.tool`, `RequestPlan.removed`,
+`ResultTarget`, `ScreenRecord.tool`, and `CallEvent.tool` and `AppendCall.tool` (through
+`PendingWrite`). On the response side the length is capped at 1024 bytes. These are
+`ReportEntry.name` and `CallFacts`. No argument or body content reaches this output. `Debug`
+escapes control characters. The residual is log volume. The same id also appears in two forms:
+sanitized in `PriorCall`, and raw in `LatestTurn`.
+
 `StepError` holds only `&'static str`; it is not a content type. Every other `Debug` type holds
 only ids, names, codes, counts or closed-set strings. `Action::Count(Metric)` holds only
 `&'static str` and `f64`.
@@ -66,8 +76,8 @@ Goals:
 - G1. `ToolCall`, `PriorCall`, `ToolDefinition`, `Record`, `Event`, `Action` and `ArgumentDigest`
   get a hand-written `Debug` (section 5). It shows identity and shape, never content.
 - G2. `Slot` loses its `Debug` derive. No code or test needs it (the tests compare with `!=`).
-- G3. Every identifier that `Debug` prints goes through `sanitize_name`, so it is bounded and
-  holds only safe characters.
+- G3. Every identifier that a G1 impl (and a section 5.2 impl) prints goes through
+  `sanitize_name`, so it is bounded and holds only safe characters.
 - G4. A unit test per redacted type asserts the **exact** `Debug` string, for a value that holds a
   canary in every content field. It also asserts that the canary is absent from `{:#?}`.
 - G5. A pipeline canary test (section 6) formats every output of the crate's entry points with
@@ -198,6 +208,8 @@ call). A shared copy would need a `test-support` feature on `paigasus-gateway-co
   field, red first. The canary sweep in `tests/tool_policy.rs` (about line 2162) also formats
   the parsed `facts` and the `RequestOutcome` with `{:?}` and `{:#?}`, and asserts that its
   canary is absent.
+  The integration test has no public path to build a `RequestOutcome`. The `RequestOutcome` check
+  lives in the unit test `debug_hides_request_outcome_body` (`application/tool_policy/request.rs`).
 - The whole crate suite stays green: `cargo nextest run -p paigasus-gateway-core`,
   `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. The service crate
   `paigasus-gateway` must still build and pass, because it reads these types.
