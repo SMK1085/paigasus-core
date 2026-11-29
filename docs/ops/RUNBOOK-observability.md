@@ -2058,7 +2058,10 @@ When `relax` refuses the schema, first look at `context` and `context.input` of 
 context is a common-type name, copy that record type inline into the action. If `context.input` is a
 common-type name, copy that record type inline into the action also. If `context.input` is not a
 record type at all (for example `String`), replace it with an empty record `{}` in the copy. A policy
-that reads `context.input` then gets an evaluation error on replay. Cedar skips that policy.
+that uses the original value of `context.input` can then evaluate differently on replay. Some reads
+give an evaluation error, and Cedar skips that policy. Other reads give a different result with no
+error. For a string input, `context.input == "blocked"` is `false` on `{}`. So a `forbid` policy can
+fail to block a call, and no diagnostic shows it.
 
 ### `TargetDown` — a scrape target is unreachable (critical)
 

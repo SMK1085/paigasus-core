@@ -7,6 +7,7 @@
 pub mod gen_kv;
 pub mod gen_redis;
 pub mod generation;
+pub(crate) mod guarded_write;
 pub mod jetstream;
 pub mod proto;
 pub mod reader;

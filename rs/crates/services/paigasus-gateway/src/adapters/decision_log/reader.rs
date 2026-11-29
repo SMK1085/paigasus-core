@@ -12,6 +12,7 @@ use async_nats::jetstream::{self, consumer::DeliverPolicy, consumer::pull::Order
 use futures::StreamExt;
 use time::OffsetDateTime;
 
+use super::guarded_write::{WriteError, write_guarded};
 use super::jetstream::{STREAM, subject_for};
 use super::replay_schema::read_policy_schema;
 use crate::application::decision_export::{Exit, ExportArgs, Exported, USAGE, count_undeclared, export, parse_args, relaxed_path, same_existing_file};
@@ -169,14 +170,14 @@ pub async fn read_bounded(args: &ExportArgs) -> Result<ReadResult, ReaderError> 
     Ok(ReadResult { events: out, stopped_at: None })
 }
 
-fn write_all(args: &ExportArgs, lines: &[String]) -> std::io::Result<()> {
+fn write_all(args: &ExportArgs, protected: &[&Path], lines: &[String]) -> Result<(), WriteError> {
     let mut text = lines.join("\n");
     if !text.is_empty() {
         text.push('\n');
     }
     match &args.out {
-        Some(path) => std::fs::write(path, text),
-        None => std::io::stdout().lock().write_all(text.as_bytes()),
+        Some(path) => write_guarded(path, protected, text.as_bytes()),
+        None => std::io::stdout().lock().write_all(text.as_bytes()).map_err(WriteError::Io),
     }
 }
 
@@ -230,18 +231,26 @@ pub async fn run(args: Vec<String>) -> Exit {
     let summary = result.summary.to_string();
     // A hard link or a symlink made after `parse_args` must not let the trace replace another input or output.
     if let Some(out) = &args.out
-        && let Some(flag) = out_alias(out, args.policy_schema.as_deref(), args.report.as_deref())
+        && let Some(flag) = out_alias(out, args.policy_schema.as_deref(), args.report.as_deref(), relaxed_file.as_deref())
     {
         eprintln!("error: --out must not be the same file as {flag}");
         return Exit::BadArgs;
     }
-    if let Err(e) = write_all(&args, &result.lines) {
-        eprintln!("error: the trace could not be written: {e}");
-        return Exit::Nats;
+    let trace_protected: Vec<&Path> = args.policy_schema.iter().chain(args.report.iter()).map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
+    match write_all(&args, &trace_protected, &result.lines) {
+        Ok(()) => {}
+        Err(WriteError::Alias) => {
+            eprintln!("error: --out must not be the same file as --policy-schema, --report or the relaxed schema file");
+            return Exit::BadArgs;
+        }
+        Err(WriteError::Io(e)) => {
+            eprintln!("error: the trace could not be written: {e}");
+            return Exit::Nats;
+        }
     }
     if let (Some((text, _)), Some(path)) = (&relaxed, &relaxed_file) {
         let others: Vec<&Path> = args.out.iter().chain(args.report.iter()).chain(args.policy_schema.iter()).map(PathBuf::as_path).collect();
-        match write_guarded(path, &others, text) {
+        match write_guarded(path, &others, text.as_bytes()) {
             Ok(()) => {}
             Err(WriteError::Alias) => {
                 eprintln!("error: the relaxed schema file must not be the same file as --out, --report or --policy-schema");
@@ -256,7 +265,7 @@ pub async fn run(args: Vec<String>) -> Exit {
     eprint!("{summary}");
     if let Some(path) = &args.report {
         let others: Vec<&Path> = args.out.iter().chain(args.policy_schema.iter()).map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
-        match write_guarded(path, &others, &summary) {
+        match write_guarded(path, &others, summary.as_bytes()) {
             Ok(()) => {}
             Err(WriteError::Alias) => {
                 eprintln!("error: {}", report_alias_text(relaxed_file.is_some()));
@@ -282,27 +291,11 @@ fn report_alias_text(has_relaxed_file: bool) -> &'static str {
 }
 
 /// The flag whose file is the same existing file as `--out`, if any.
-fn out_alias(out: &Path, policy_schema: Option<&Path>, report: Option<&Path>) -> Option<&'static str> {
-    [("--policy-schema", policy_schema), ("--report", report)]
+fn out_alias(out: &Path, policy_schema: Option<&Path>, report: Option<&Path>, relaxed: Option<&Path>) -> Option<&'static str> {
+    [("--policy-schema", policy_schema), ("--report", report), ("the relaxed schema file", relaxed)]
         .into_iter()
         .find(|(_, other)| other.is_some_and(|other| same_existing_file(out, other)))
         .map(|(flag, _)| flag)
-}
-
-enum WriteError {
-    /// The path is the same file as one of the other outputs.
-    Alias,
-    Io(std::io::Error),
-}
-
-/// Write `text` to `path`, after the other outputs are on disk. A path that aliases one of them is refused, so
-/// the text cannot replace that file. The up-front check in `parse_args` cannot see a hard link or a dangling
-/// symlink that appears later.
-fn write_guarded(path: &Path, others: &[&Path], text: &str) -> Result<(), WriteError> {
-    if others.iter().any(|other| same_existing_file(path, other)) {
-        return Err(WriteError::Alias);
-    }
-    std::fs::write(path, text).map_err(WriteError::Io)
 }
 
 #[cfg(all(test, unix))]
@@ -315,7 +308,7 @@ mod tests {
         let (schema, relaxed) = (dir.path().join("policy.cedarschema"), dir.path().join("trace.dw.replay.cedarschema"));
         std::fs::write(&schema, "schema").unwrap();
         std::fs::hard_link(&schema, &relaxed).unwrap();
-        assert!(matches!(write_guarded(&relaxed, &[&schema], "relaxed"), Err(WriteError::Alias)));
+        assert!(matches!(write_guarded(&relaxed, &[&schema], "relaxed".as_bytes()), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&schema).unwrap(), "schema");
     }
 
@@ -325,7 +318,7 @@ mod tests {
         let (schema, out) = (dir.path().join("policy.cedarschema"), dir.path().join("trace.dw"));
         std::fs::write(&schema, "schema").unwrap();
         std::fs::hard_link(&schema, &out).unwrap();
-        assert_eq!(out_alias(&out, Some(&schema), None), Some("--policy-schema"));
+        assert_eq!(out_alias(&out, Some(&schema), None, None), Some("--policy-schema"));
         assert_eq!(std::fs::read_to_string(&schema).unwrap(), "schema");
     }
 
@@ -335,7 +328,7 @@ mod tests {
         let (out, report) = (dir.path().join("trace.dw"), dir.path().join("report.txt"));
         std::fs::write(&out, "trace").unwrap();
         std::fs::hard_link(&out, &report).unwrap();
-        assert!(matches!(write_guarded(&report, &[&out], "summary"), Err(WriteError::Alias)));
+        assert!(matches!(write_guarded(&report, &[&out], "summary".as_bytes()), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
     }
 
@@ -346,7 +339,7 @@ mod tests {
         std::os::unix::fs::symlink(&out, &report).unwrap();
         // The up-front check ran while the trace did not exist. Now the trace is written.
         std::fs::write(&out, "trace").unwrap();
-        assert!(matches!(write_guarded(&report, &[&out], "summary"), Err(WriteError::Alias)));
+        assert!(matches!(write_guarded(&report, &[&out], "summary".as_bytes()), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
     }
 
@@ -356,7 +349,7 @@ mod tests {
         let (out, relaxed) = (dir.path().join("trace.dw"), dir.path().join("trace.dw.replay.cedarschema"));
         std::fs::write(&out, "trace").unwrap();
         std::fs::hard_link(&out, &relaxed).unwrap();
-        assert!(matches!(write_guarded(&relaxed, &[&out], "relaxed"), Err(WriteError::Alias)));
+        assert!(matches!(write_guarded(&relaxed, &[&out], "relaxed".as_bytes()), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
     }
 
@@ -366,7 +359,7 @@ mod tests {
         let (out, relaxed) = (dir.path().join("trace.dw"), dir.path().join("trace.dw.replay.cedarschema"));
         std::os::unix::fs::symlink(&out, &relaxed).unwrap();
         std::fs::write(&out, "trace").unwrap();
-        assert!(matches!(write_guarded(&relaxed, &[&out], "relaxed"), Err(WriteError::Alias)));
+        assert!(matches!(write_guarded(&relaxed, &[&out], "relaxed".as_bytes()), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
     }
 
@@ -377,8 +370,47 @@ mod tests {
         std::fs::write(&out, "trace").unwrap();
         std::fs::write(&relaxed, "relaxed").unwrap();
         std::fs::hard_link(&relaxed, &report).unwrap();
-        assert!(matches!(write_guarded(&report, &[&out, &relaxed], "summary"), Err(WriteError::Alias)));
+        assert!(matches!(write_guarded(&report, &[&out, &relaxed], "summary".as_bytes()), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&relaxed).unwrap(), "relaxed");
+    }
+
+    #[test]
+    fn a_hard_link_out_to_the_policy_schema_made_after_parse_is_refused_by_the_trace_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (schema, out) = (dir.path().join("policy.cedarschema"), dir.path().join("trace.dw"));
+        std::fs::write(&schema, "schema").unwrap();
+        std::fs::hard_link(&schema, &out).unwrap();
+        assert!(matches!(write_guarded(&out, &[&schema], b"trace"), Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&schema).unwrap(), "schema");
+    }
+
+    #[test]
+    fn a_hard_link_report_to_the_policy_schema_is_refused_and_the_schema_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (schema, out, report) = (dir.path().join("policy.cedarschema"), dir.path().join("trace.dw"), dir.path().join("report.txt"));
+        std::fs::write(&schema, "schema").unwrap();
+        std::fs::hard_link(&schema, &report).unwrap();
+        assert!(matches!(write_guarded(&report, &[&out, &schema], b"summary"), Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&schema).unwrap(), "schema");
+    }
+
+    #[test]
+    fn a_hard_link_out_to_the_relaxed_file_is_found_before_the_trace_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relaxed, out) = (dir.path().join("r.cedarschema"), dir.path().join("trace.dw"));
+        std::fs::write(&relaxed, "relaxed").unwrap();
+        std::fs::hard_link(&relaxed, &out).unwrap();
+        assert_eq!(out_alias(&out, None, None, Some(&relaxed)), Some("the relaxed schema file"));
+    }
+
+    #[test]
+    fn distinct_destinations_are_not_an_out_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c, d) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("c"), dir.path().join("d"));
+        for p in [&a, &b, &c, &d] {
+            std::fs::write(p, "x").unwrap();
+        }
+        assert_eq!(out_alias(&a, Some(&b), Some(&c), Some(&d)), None);
     }
 
     #[test]
@@ -392,7 +424,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (out, report) = (dir.path().join("trace.dw"), dir.path().join("report.txt"));
         std::fs::write(&out, "trace").unwrap();
-        assert!(write_guarded(&report, &[&out], "summary").is_ok());
+        assert!(write_guarded(&report, &[&out], "summary".as_bytes()).is_ok());
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "summary");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
     }
