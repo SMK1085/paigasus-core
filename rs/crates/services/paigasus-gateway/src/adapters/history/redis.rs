@@ -30,7 +30,7 @@
 //!
 //! The window read (spec P4) runs at the end of a reserve, after its writes, so the reply holds the
 //! pending events of the reserve. It reads at most `MAX_READ_SETS` sets and `MAX_READ_EVENTS`
-//! events: the set that passes a limit and every later set come back truncated, with no event. A
+//! events: when any set passes a limit, every set comes back truncated, with no event. A
 //! member whose `e:` body is gone is skipped and counted (spec P10). The reply carries the body and
 //! the verdict of each event, not the member or the score: the adapter takes the id and the time
 //! from the body. The script checks the body id against the member, and the read fails closed on a
@@ -379,52 +379,61 @@ if turn ~= '' then
   redis.call('EXPIRE', skey, ttl)
 end
 
--- The window read (spec P4), after every write. A set past a read limit and every later set come
--- back truncated with no event and no mark. An entry is {set index (1..R), truncated, mark ('' =
--- none), {the ZRANGEBYSCORE reply of each h: key that the set read}}. A member IS the body: it holds
--- the id and the time, and the script does no per-member work. The adapter decodes each member and
--- checks the id and the time.
+-- The window read (spec P4, 6.4), after every write. A count pass runs first. When a set is past a
+-- read limit, EVERY set comes back truncated with no event and no mark, and no ZRANGEBYSCORE runs.
+-- An entry is {set index (1..R), truncated, mark ('' = none), {the ZRANGEBYSCORE reply of each h:
+-- key that the set read}}. A member IS the body: it holds the id and the time, and the script does
+-- no per-member work. The adapter decodes each member and checks the id and the time.
 local window = {}
 if window_from ~= '' then
   local R = tonumber(ARGV[a + 1])
-  local read_events, stopped = 0, false
+  local stopped, total, plan = R > max_sets, 0, {}
   for r = 1, R do
-    local kind, hprefix, xprefix = ARGV[a + 3 * r - 1], ARGV[a + 3 * r], ARGV[a + 3 * r + 1]
-    local k1, k2 = KEYS[k + 2 * r - 1], KEYS[k + 2 * r]
-    if r > max_sets or (kind ~= 't' and kind ~= 'e') then
+    if stopped then break end
+    local kind, hprefix = ARGV[a + 3 * r - 1], ARGV[a + 3 * r]
+    local k1 = KEYS[k + 2 * r - 1]
+    if kind ~= 't' and kind ~= 'e' then
       stopped = true
+      break
     end
-    local entry = {tostring(r), '1', '', {}}
-    if not stopped then
-      local hkeys, mark = {}, redis.call('GET', k2)
+    local hkeys, digests = {}, {}
+    if kind == 't' then
+      hkeys[1] = k1
+    else
+      for _, d in ipairs(redis.call('SMEMBERS', k1)) do
+        digests[#digests + 1] = d
+        hkeys[#hkeys + 1] = hprefix .. d
+      end
+    end
+    for _, h in ipairs(hkeys) do
+      total = total + redis.call('ZCOUNT', h, window_from, '+inf')
+    end
+    if total > max_events then
+      stopped = true
+      break
+    end
+    plan[r] = {hkeys, digests}
+  end
+  for r = 1, R do
+    if stopped then
+      window[r] = {tostring(r), '1', '', {}}
+    else
+      local xprefix = ARGV[a + 3 * r + 1]
+      local k2 = KEYS[k + 2 * r]
+      local mark = redis.call('GET', k2)
       mark = mark and tonumber(mark) or nil
-      if kind == 't' then
-        hkeys[1] = k1
-      else
-        for _, d in ipairs(redis.call('SMEMBERS', k1)) do
-          hkeys[#hkeys + 1] = hprefix .. d
-          local m = redis.call('GET', xprefix .. d)
-          if m and (not mark or tonumber(m) > mark) then
-            mark = tonumber(m)
-          end
+      for _, d in ipairs(plan[r][2]) do
+        local m = redis.call('GET', xprefix .. d)
+        if m and (not mark or tonumber(m) > mark) then
+          mark = tonumber(m)
         end
       end
-      local count = 0
-      for _, h in ipairs(hkeys) do
-        count = count + redis.call('ZCOUNT', h, window_from, '+inf')
+      local replies = {}
+      for _, h in ipairs(plan[r][1]) do
+        replies[#replies + 1] = redis.call('ZRANGEBYSCORE', h, window_from, '+inf')
       end
-      if read_events + count > max_events then
-        stopped = true
-      else
-        read_events = read_events + count
-        local replies = {}
-        for _, h in ipairs(hkeys) do
-          replies[#replies + 1] = redis.call('ZRANGEBYSCORE', h, window_from, '+inf')
-        end
-        entry = {tostring(r), '0', mark and string.format('%.0f', mark) or '', replies}
-      end
+      window[r] = {tostring(r), '0', mark and string.format('%.0f', mark) or '', replies}
     end
-    window[r] = entry
   end
 end
 

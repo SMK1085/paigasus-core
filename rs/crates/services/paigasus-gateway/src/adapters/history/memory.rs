@@ -344,13 +344,17 @@ impl State {
         Some(link)
     }
 
-    /// The window read of a reserve (spec P4), at the clock and after its writes. A set past a read
-    /// limit, and every later set, is truncated with no event and no mark.
+    /// The window read of a reserve (spec P4, 6.4), at the clock and after its writes. A count pass
+    /// runs first. When a limit is passed, every set is truncated with no event and no mark.
     fn read_window(&self, h: &Histories, read: &ReadRequest) -> Vec<SetWindow> {
         let clock = self.clock_ms;
-        let mut window = Vec::with_capacity(read.sets.len());
-        let (mut read_events, mut stopped) = (0usize, false);
-        for (n, (scope, set)) in read.sets.iter().enumerate() {
+        let mut stopped = read.sets.len() > MAX_READ_SETS;
+        let mut plan = Vec::with_capacity(read.sets.len());
+        let mut read_events = 0usize;
+        for (scope, set) in &read.sets {
+            if stopped {
+                break;
+            }
             let key = hkey(h.org, *scope, h.scope_id(*scope));
             let (tools, index_mark): (Vec<String>, Option<u64>) = match set {
                 SetTool::Tool(t) => (vec![t.clone()], None),
@@ -361,34 +365,37 @@ impl State {
                 // A set kind that this adapter does not know: fail closed.
                 _ => {
                     stopped = true;
-                    (Vec::new(), None)
+                    break;
                 }
             };
             let lists: Vec<&EventList> = tools
                 .iter()
                 .filter_map(|t| self.lists.get(&(key.clone(), t.clone())).filter(|l| l.alive(clock)).map(|l| &l.value))
                 .collect();
-            stopped = stopped || n >= MAX_READ_SETS;
-            if !stopped {
-                let count: usize = lists.iter().map(|l| l.iter().filter(|m| m.ts_ms >= read.from_ms).count()).sum();
-                stopped = read_events + count > MAX_READ_EVENTS;
-                read_events += count;
-            }
-            let mut entry = SetWindow {
-                scope: *scope,
-                tool: set.clone(),
-                events: Vec::new(),
-                mark_ms: None,
-                truncated: stopped,
-            };
-            if !stopped {
-                entry.mark_ms = tools.iter().filter_map(|t| self.mark(&(key.clone(), Some(t.clone())))).chain(index_mark).max();
-                entry.events.extend(lists.iter().flat_map(|l| l.iter()).filter(|m| m.ts_ms >= read.from_ms).cloned());
-                entry.events.sort_by_key(|e| (e.ts_ms, e.id));
-            }
-            window.push(entry);
+            read_events += lists.iter().map(|l| l.iter().filter(|m| m.ts_ms >= read.from_ms).count()).sum::<usize>();
+            stopped = read_events > MAX_READ_EVENTS;
+            plan.push((key, tools, index_mark, lists));
         }
-        window
+        read.sets
+            .iter()
+            .enumerate()
+            .map(|(n, (scope, set))| {
+                let mut entry = SetWindow {
+                    scope: *scope,
+                    tool: set.clone(),
+                    events: Vec::new(),
+                    mark_ms: None,
+                    truncated: stopped,
+                };
+                if !stopped {
+                    let (key, tools, index_mark, lists) = &plan[n];
+                    entry.mark_ms = tools.iter().filter_map(|t| self.mark(&(key.clone(), Some(t.clone())))).chain(*index_mark).max();
+                    entry.events.extend(lists.iter().flat_map(|l| l.iter()).filter(|m| m.ts_ms >= read.from_ms).cloned());
+                    entry.events.sort_by_key(|e| (e.ts_ms, e.id));
+                }
+                entry
+            })
+            .collect()
     }
 }
 

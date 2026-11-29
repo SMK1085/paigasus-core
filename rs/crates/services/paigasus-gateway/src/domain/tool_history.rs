@@ -231,7 +231,8 @@ pub struct SetWindow {
     /// The truncation mark of the set: the largest score that a cap trim removed. For `Every`, the
     /// largest of the index mark and the marks of the sets that it read.
     pub mark_ms: Option<u64>,
-    /// The read stopped at a read limit before this set: it holds no event, and no mark.
+    /// The read stopped at a read limit: every set of the hold is truncated (SMA-867 § 6.4).
+    /// A truncated set holds no event, and no mark.
     pub truncated: bool,
 }
 
@@ -343,8 +344,8 @@ pub trait SessionStore: Send + Sync {
     /// Inside the decide future: one pending call event per call in every history, its `d:` link,
     /// and its `c:` links. A `c:` link that names another event is kept (spec P8). Then, in the same
     /// atomic step, it reads the sets of `read` into `AppendReply::window` (spec P4): at most
-    /// `MAX_READ_SETS` sets and `MAX_READ_EVENTS` events; the set that passes a limit and every
-    /// later set come back `truncated`. A limit is not a store error.
+    /// `MAX_READ_SETS` sets and `MAX_READ_EVENTS` events; when any set passes a limit, every
+    /// set comes back `truncated` (SMA-867 § 6.4). A limit is not a store error.
     async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError>;
     /// At the report site: set each verdict. An allowed event writes its `c:` links; a denied event
     /// deletes each `c:` link that still names it. Idempotent. The reply counts the items whose

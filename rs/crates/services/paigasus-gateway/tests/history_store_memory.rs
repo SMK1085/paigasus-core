@@ -340,13 +340,18 @@ async fn the_mark_keeps_the_larger_value() {
 }
 
 #[tokio::test]
-async fn a_read_over_64_sets_returns_the_rest_as_truncated() {
-    contract::a_read_over_64_sets_returns_the_rest_as_truncated(&harness()).await;
+async fn a_read_over_64_sets_truncates_every_set() {
+    contract::a_read_over_64_sets_truncates_every_set(&harness()).await;
 }
 
 #[tokio::test]
-async fn a_read_over_20_000_events_returns_the_rest_as_truncated() {
-    contract::a_read_over_20_000_events_returns_the_rest_as_truncated(&harness()).await;
+async fn a_read_over_20_000_events_truncates_every_set() {
+    contract::a_read_over_20_000_events_truncates_every_set(&harness()).await;
+}
+
+#[tokio::test]
+async fn an_early_stop_still_writes_the_events_of_the_hold() {
+    contract::an_early_stop_still_writes_the_events_of_the_hold(&harness()).await;
 }
 
 #[tokio::test]

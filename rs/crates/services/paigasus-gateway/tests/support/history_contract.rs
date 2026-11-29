@@ -1294,7 +1294,7 @@ pub async fn the_mark_keeps_the_larger_value(h: &impl Harness) {
     assert_eq!(reply.window[0].mark_ms, Some(NOW - 100));
 }
 
-pub async fn a_read_over_64_sets_returns_the_rest_as_truncated(h: &impl Harness) {
+pub async fn a_read_over_64_sets_truncates_every_set(h: &impl Harness) {
     let (ctx, store) = (Ctx::new(false), h.store().await);
     let names: Vec<String> = (0..MAX_READ_SETS + 2).map(|i| format!("t{i}")).collect();
     let first = call(&names[0]);
@@ -1303,14 +1303,13 @@ pub async fn a_read_over_64_sets_returns_the_rest_as_truncated(h: &impl Harness)
     let sets: Vec<(Scope, SetTool)> = names.iter().map(|n| (Scope::Session, tool(n))).collect();
     let reply = store.reserve(&ctx.reserve_reading(vec![call("z")], NOW, NOW - 100, sets)).await.unwrap();
     assert_eq!(reply.window.len(), MAX_READ_SETS + 2);
-    let truncated: Vec<bool> = reply.window.iter().map(|w| w.truncated).collect();
-    assert!(truncated[..MAX_READ_SETS].iter().all(|t| !t), "the first 64 sets are read");
-    assert!(truncated[MAX_READ_SETS..].iter().all(|t| *t), "the rest is truncated");
-    assert_eq!(ids_of(&reply.window[0]), vec![first.id]);
-    assert!(reply.window[MAX_READ_SETS + 1].events.is_empty(), "a truncated set returns no event");
+    assert!(
+        reply.window.iter().all(|w| w.truncated && w.events.is_empty() && w.mark_ms.is_none()),
+        "one set past the limit truncates every set (SMA-867 6.4)"
+    );
 }
 
-pub async fn a_read_over_20_000_events_returns_the_rest_as_truncated(h: &impl Harness) {
+pub async fn a_read_over_20_000_events_truncates_every_set(h: &impl Harness) {
     let (ctx, store) = (Ctx::new(false), h.store().await);
     fill(&store, &ctx, &calls("a", MAX_EVENTS_PER_TOOL), NOW - 10).await;
     fill(&store, &ctx, &calls("b", MAX_EVENTS_PER_TOOL), NOW - 10).await;
@@ -1318,13 +1317,24 @@ pub async fn a_read_over_20_000_events_returns_the_rest_as_truncated(h: &impl Ha
     store.reserve(&ctx.reserve(vec![small.clone()], NOW - 10, None)).await.unwrap();
     const { assert!(2 * MAX_EVENTS_PER_TOOL + 1 > MAX_READ_EVENTS) };
     // The every-tool set holds 20,002 events in the window (a, b, c and the hold): over the limit.
-    // The small set before it is read; the set after it is truncated too.
+    // The small set before it is truncated too (Q1), and so is the set after it.
     let sets = vec![(Scope::Session, tool("c")), (Scope::Principal, SetTool::Every), (Scope::Session, tool("d"))];
     let reply = store.reserve(&ctx.reserve_reading(vec![call("e")], NOW, NOW - 100, sets)).await.unwrap();
     let truncated: Vec<bool> = reply.window.iter().map(|w| w.truncated).collect();
-    assert_eq!(truncated, [false, true, true]);
-    assert_eq!(ids_of(&reply.window[0]), vec![small.id]);
-    assert!(reply.window[1].events.is_empty() && reply.window[2].events.is_empty());
+    assert_eq!(truncated, [true, true, true]);
+    assert!(reply.window[0].events.is_empty(), "the small first set is truncated too");
+    assert!(reply.window.iter().all(|w| w.events.is_empty() && w.mark_ms.is_none()));
+}
+
+/// Review Focus 4: an early stop does not skip the writes of the same reserve.
+pub async fn an_early_stop_still_writes_the_events_of_the_hold(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let sets: Vec<(Scope, SetTool)> = (0..=MAX_READ_SETS).map(|i| (Scope::Session, tool(&format!("t{i}")))).collect();
+    let hold = call("t0");
+    let reply = store.reserve(&ctx.reserve_reading(vec![hold.clone()], NOW, NOW - 100, sets)).await.unwrap();
+    assert!(reply.window.iter().all(|w| w.truncated));
+    assert_eq!(reply.written, 1);
+    assert_eq!(principal_events(h, &ctx, "t0").await.iter().map(|e| e.id).collect::<Vec<_>>(), vec![hold.id]);
 }
 
 pub async fn a_tool_past_256_in_the_index_marks_every_tool(h: &impl Harness) {
@@ -1403,7 +1413,8 @@ pub async fn run_all(h: &impl Harness) {
     an_every_tool_read_returns_the_events_of_every_indexed_tool(h).await;
     a_cap_trim_writes_a_mark_that_a_later_read_of_that_set_returns(h).await;
     the_mark_keeps_the_larger_value(h).await;
-    a_read_over_64_sets_returns_the_rest_as_truncated(h).await;
-    a_read_over_20_000_events_returns_the_rest_as_truncated(h).await;
+    a_read_over_64_sets_truncates_every_set(h).await;
+    a_read_over_20_000_events_truncates_every_set(h).await;
+    an_early_stop_still_writes_the_events_of_the_hold(h).await;
     a_tool_past_256_in_the_index_marks_every_tool(h).await;
 }

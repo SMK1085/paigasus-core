@@ -259,8 +259,9 @@ contract_cases!(
     an_every_tool_read_returns_the_events_of_every_indexed_tool,
     a_cap_trim_writes_a_mark_that_a_later_read_of_that_set_returns,
     the_mark_keeps_the_larger_value,
-    a_read_over_64_sets_returns_the_rest_as_truncated,
-    a_read_over_20_000_events_returns_the_rest_as_truncated,
+    a_read_over_64_sets_truncates_every_set,
+    a_read_over_20_000_events_truncates_every_set,
+    an_early_stop_still_writes_the_events_of_the_hold,
     a_tool_past_256_in_the_index_marks_every_tool,
 );
 
@@ -324,6 +325,51 @@ async fn a_member_that_does_not_decode_or_repeats_an_id_fails_the_window_read_on
         assert_eq!(redis_cli(&h.node, &["ZREM", &set_key, &member]).await, "1", "{case}: the raw member is removed");
         assert_eq!(clean().await.len(), 2, "{case}: the read is clean again");
     }
+}
+
+/// The `calls=` value of `cmdstat_zrangebyscore` in `INFO commandstats` (0 when absent).
+async fn zrangebyscore_calls(node: &ContainerAsync<Redis>) -> u64 {
+    let out = redis_cli(node, &["INFO", "commandstats"]).await;
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("cmdstat_zrangebyscore:"))
+        .and_then(|rest| rest.split(',').find_map(|f| f.strip_prefix("calls=")))
+        .map_or(0, |n| n.parse().expect("an integer call count"))
+}
+
+/// 7.1: the early stop sends no body. `cmdstat_zrangebyscore` grows on a normal read (the
+/// control) and does not grow on a read past the set limit. The reserves write no event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_early_stop_reads_no_member_on_redis() {
+    let Some(h) = harness("7.4-alpine", "history_store_redis the early stop reads no member").await else {
+        return;
+    };
+    const NOW: u64 = 1_700_000_000_000;
+    let store = h.store().await;
+    let histories = Histories {
+        org: Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0019_0d01),
+        principal: "prn:pgs:iam:::principal/t19d".into(),
+        key: None,
+        session: Uuid::from_u128(0x0190_a1e5_0000_7000_8000_0000_0019_0d02),
+    };
+    let reserve = |sets: Vec<(Scope, SetTool)>| ReserveRequest {
+        histories: histories.clone(),
+        turn: 1,
+        calls: Vec::new(),
+        now_ms: NOW,
+        read: Some(ReadRequest { from_ms: NOW - 100, sets }),
+    };
+    let before = zrangebyscore_calls(&h.node).await;
+    let control = store.reserve(&reserve(vec![(Scope::Session, SetTool::Tool("send".into()))])).await.expect("the control read");
+    assert!(control.window.iter().all(|w| !w.truncated));
+    let after_control = zrangebyscore_calls(&h.node).await;
+    assert!(after_control > before, "the probe sees a read");
+    let many: Vec<(Scope, SetTool)> = (0..=paigasus_gateway::domain::tool_history::MAX_READ_SETS)
+        .map(|i| (Scope::Session, SetTool::Tool(format!("t{i}"))))
+        .collect();
+    let stopped = store.reserve(&reserve(many)).await.expect("the stopped read");
+    assert!(stopped.window.iter().all(|w| w.truncated), "every set is truncated");
+    let after_stop = zrangebyscore_calls(&h.node).await;
+    assert_eq!(after_stop, after_control, "the early stop runs no ZRANGEBYSCORE");
 }
 
 /// After the whole contract suite, every key has one of the two prefix forms (spec 7.1).

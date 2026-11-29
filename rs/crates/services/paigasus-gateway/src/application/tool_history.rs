@@ -1604,10 +1604,10 @@ mod tests {
         assert_eq!(e.missing, vec![Missing::new("c_a", Part::Tenant, MissingReason::Truncated)]);
     }
 
-    /// A read plan of more than 64 sets: each set past 64 comes back truncated in the kernel
-    /// window, and its condition is missing (`Truncated`). A set before the limit is evaluated.
+    /// A read plan of more than 64 sets: every set comes back truncated in the kernel window
+    /// (SMA-867 6.4), and the condition of each is missing (`Truncated`).
     #[tokio::test]
-    async fn a_set_past_the_read_set_limit_is_truncated_and_its_slot_is_missing() {
+    async fn a_set_past_the_read_set_limit_truncates_every_set_and_its_slot_is_missing() {
         use paigasus_kernel::tool_policy::history::{Missing, MissingReason};
 
         use crate::domain::tool_history::MAX_READ_SETS;
@@ -1619,12 +1619,7 @@ mod tests {
         let plan = policy.read().expect("a read plan");
         assert_eq!(plan.sets.len(), MAX_READ_SETS + 1);
         let out = h.reserve(&ctx(), &session, &calls(&[("c-1", "z")]), &[u(1)], Some(&policy)).await;
-        let want: Vec<WindowSet> = plan
-            .sets
-            .iter()
-            .enumerate()
-            .map(|(i, s)| WindowSet::new(s.scope, s.tool.clone(), vec![], None, i >= MAX_READ_SETS))
-            .collect();
+        let want: Vec<WindowSet> = plan.sets.iter().map(|s| WindowSet::new(s.scope, s.tool.clone(), vec![], None, true)).collect();
         let window = Window::new(want);
         assert_eq!(out.window, WindowRead::Read(window.clone()));
         let slot_of = |i: usize| match &plan.sets[i].tool {
@@ -1632,8 +1627,11 @@ mod tests {
             other => panic!("a named set, not {other:?}"),
         };
         let e = evaluate(policy.conditions(), &window, &out.hold, 0, out.now_ms, policy.catalog());
-        assert_eq!(e.missing, vec![Missing::new(slot_of(MAX_READ_SETS), Part::Tenant, MissingReason::Truncated)]);
-        assert_eq!(e.slots.get(&slot_of(0)), Some(false), "a set before the limit is read");
+        let mut slots: Vec<String> = (0..=MAX_READ_SETS).map(slot_of).collect();
+        slots.sort();
+        let want_missing: Vec<Missing> = slots.into_iter().map(|slot| Missing::new(slot, Part::Tenant, MissingReason::Truncated)).collect();
+        assert_eq!(e.missing, want_missing);
+        assert_eq!(e.slots.get(&slot_of(0)), None, "a truncated set has no slot value");
     }
 
     /// Final review I-2: an `any_catalog_tool` condition over a catalog of 65 tools reads the
