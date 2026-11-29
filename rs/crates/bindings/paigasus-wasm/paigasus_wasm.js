@@ -5,5 +5,5 @@ import { __wbg_set_wasm } from "./paigasus_wasm_bg.js";
 __wbg_set_wasm(wasm);
 wasm.__wbindgen_start();
 export {
-    mintUuid7, prnBuild, prnCanonicalize, prnCedarEntityId, prnCedarEntityType, prnErrorKind, prnOrg, prnParseFields, prnRegion, prnResourceId, prnResourceType, prnService, sum
+    mintUuid7, prnBuild, prnCanonicalize, prnCedarEntityId, prnCedarEntityType, prnParseFields, sum
 } from "./paigasus_wasm_bg.js";

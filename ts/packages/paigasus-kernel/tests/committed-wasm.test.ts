@@ -38,11 +38,11 @@ const GLUE = ['paigasus_wasm.js', 'paigasus_wasm_bg.js', 'paigasus_wasm.d.ts', '
 // lists and exits 0, and an equality between two empty lists is a vacuous pass. These literals are
 // what makes check 2 bite.
 //
-// Thirteen of the exports are the kernel's own API; the rest are wasm-bindgen's runtime surface.
-// `__externref_drop_slice` came with `prnParseFields` (SMA-673): the glue calls it to free the
-// slice of a returned `Vec<String>`. The three imports are the glue functions the binary calls
-// back into. `__wbindgen_generic_<16 hex>` also came with `prnParseFields`: it is the cast
-// intrinsic that makes a JS string from each returned Rust string.
+// Seven of the exports are the kernel's own API (SMA-742 removed six); the rest are wasm-bindgen's
+// runtime surface. `__externref_drop_slice` came with `prnParseFields` (SMA-673): the glue calls it
+// to free the slice of a returned `Vec<String>`. The three imports are the glue functions the
+// binary calls back into. `__wbindgen_generic_<16 hex>` also came with `prnParseFields`: it is the
+// cast intrinsic that makes a JS string from each returned Rust string.
 const EXPECTED_EXPORTS = [
   '__abort_handler:global',
   '__externref_drop_slice:function',
@@ -59,13 +59,7 @@ const EXPECTED_EXPORTS = [
   'prnCanonicalize:function',
   'prnCedarEntityId:function',
   'prnCedarEntityType:function',
-  'prnErrorKind:function',
-  'prnOrg:function',
   'prnParseFields:function',
-  'prnRegion:function',
-  'prnResourceId:function',
-  'prnResourceType:function',
-  'prnService:function',
   'sum:function',
 ];
 

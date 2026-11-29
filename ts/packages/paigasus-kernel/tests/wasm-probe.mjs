@@ -64,7 +64,7 @@ async function corpus(dir) {
 
   const canonical = vectors('prn_canonical');
   for (const row of canonical) {
-    same(`prnErrorKind(${row.input})`, api.prnErrorKind(row.input), row.error_kind);
+    same(`prnParseFields(${row.input})[0]`, api.prnParseFields(row.input)[0], row.error_kind);
     if (row.error_kind === '') same(`prnCanonicalize(${row.input})`, api.prnCanonicalize(row.input), row.canonical);
   }
 
@@ -76,11 +76,7 @@ async function corpus(dir) {
 
   const fields = vectors('prn_fields');
   for (const row of fields) {
-    same(`prnService(${row.prn})`, api.prnService(row.prn), row.service);
-    same(`prnRegion(${row.prn})`, api.prnRegion(row.prn), row.region);
-    same(`prnOrg(${row.prn})`, api.prnOrg(row.prn), row.org);
-    same(`prnResourceType(${row.prn})`, api.prnResourceType(row.prn), row.resource_type);
-    same(`prnResourceId(${row.prn})`, api.prnResourceId(row.prn), row.resource_id);
+    same(`prnParseFields(${row.prn})`, JSON.stringify(api.prnParseFields(row.prn)), JSON.stringify(['', row.service, row.region, row.org, row.resource_type, row.resource_id]));
     same(`prnBuild(${row.prn})`, api.prnBuild(row.service, row.region, row.org, row.resource_type, row.resource_id), row.prn);
   }
 
