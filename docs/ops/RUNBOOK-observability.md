@@ -2046,7 +2046,7 @@ deploy the copy.
 - A revision 1 schema has no `max_severity`. Every call then replays as `DENY`.
 - Replay omits the floor policy set.
 
-**Manual step (fallback).** Use it in two cases. The command refuses the schema, for example a context or an `input` that is not an inline record. Or the gateway binary is not available on the host. Make the copy by hand. Make every
+**Manual step (fallback).** Make the copy by hand when the command refuses the schema. An example is a context or an `input` that is not an inline record. Make it by hand also when the gateway binary is not on the host. Make every
 `context.input` attribute optional (`name?: Type`). Make `context.input_text` optional. Remove every
 top-level context attribute with a name that ends in `__temporal_<digits>`. Remove `providers`. The
 fixtures `rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace.strict.cedarschema` and
