@@ -24,7 +24,7 @@ mod turn;
 mod types;
 
 pub use body::{BodyCalls, parse_body};
-pub use decider::{AllowAll, DecideFuture, DecidedCall, DecisionContext, ToolCallDecider};
+pub use decider::{AllowAll, DecideFuture, DecidedCall, DecisionContext, TokenCharger, ToolCallDecider};
 pub use interceptor::{Action, DeciderError, Interceptor, Metric};
 pub use json::{Malformed, parse_value_strict};
 pub use limits::{Limits, OnFailure};
