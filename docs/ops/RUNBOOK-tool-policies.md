@@ -609,15 +609,22 @@ Run `TYPE` on these history keys and delete the bad one. No partial event result
 A history mark (an `x:` key) that is not a number makes the window read fail closed. The error
 text starts with `PGSKEYMARK` and names the key, and the call counts as a store error. Do not
 delete the bad `x:` key. The key holds the boundary of an earlier truncation. If you delete it,
-a read can look complete although the trim removed events. Set the key to the current time in
-epoch milliseconds, with the TTL that the gateway gives to history keys. This is `KEY_TTL_SECS`
-(`RETENTION_MS / 1000`, 90000 seconds):
+a read can look complete although the trim removed events. Do not set it to the bare current
+time either. A trim can raise the mark between your choice of the time and your `SET`. A trim
+on a replica with a slow clock can also write a score that is lower than an earlier trim.
 
-    SET <key> <now-ms> EX 90000
+Set the key to the current time plus the retention, in epoch milliseconds, with the TTL that the
+gateway gives to history keys. The retention is `RETENTION_MS` (90000000 ms). The TTL is
+`KEY_TTL_SECS` (`RETENTION_MS / 1000`, 90000 seconds). For example:
 
-History conditions whose window starts before that time read as truncated (they fail closed)
-until the TTL ends. A write that meets a bad mark does the same: it sets the mark to the time of
-the script.
+    SET <key> <now-ms + 90000000> EX 90000
+
+No event inside the retention can have a later score. A concurrent trim cannot write a higher
+value, so the race does no harm.
+
+The cost: every history condition that reads this set reads it as truncated, so it fails closed,
+until the mark time is in the past. This is at most the retention, about 25 hours. A write that
+meets a bad mark does the same: it sets the mark to the time of the script plus the retention.
 
 ### The memory backend
 

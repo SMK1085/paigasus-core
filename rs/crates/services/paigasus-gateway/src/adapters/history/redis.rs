@@ -32,8 +32,11 @@
 //!   value.
 //!
 //! A mark that is not a number has lost its boundary. A write replaces it with the time of the
-//! script (or the larger value of the trim), so a read that starts before that time reports
-//! truncated until the TTL ends. A window read that meets such a mark fails closed (`PGSKEYMARK`).
+//! script plus the retention (or the larger value of the trim). No event inside the retention can
+//! have a later score, so a replica with a slow clock cannot set the mark too low. The cost: every
+//! window read of that set reports truncated, so its history conditions fail closed, until the
+//! mark time is in the past. This is at most the retention, about 25 hours. A window read that
+//! meets such a mark fails closed (`PGSKEYMARK`).
 //!
 //! Pop order. At equal scores, a Redis sorted set orders by member text, so a cap trim pops the
 //! member with the lowest body text. The memory store pops the lowest event id. The two orders
@@ -210,7 +213,8 @@ const APPEND_SCRIPT: &str = concat!(
 -- A history key and a tool go once per distinct tool, not once per event: a reserve of 10,000
 -- events must stay small on the wire.
 local now = tonumber(ARGV[1])
-local cutoff = now - tonumber(ARGV[2])
+local retention = tonumber(ARGV[2])
+local cutoff = now - retention
 local cap = tonumber(ARGV[3])
 local ttl = tonumber(ARGV[4])
 local window_from = ARGV[5]
@@ -244,9 +248,12 @@ end
 
 -- A truncation mark keeps the larger value, and gets the TTL of its set. A stored value that is
 -- not a number (or is NaN) has lost its boundary: an earlier trim may have been higher than
--- `value`. So it gets the time of the script (`now`), or `value` if that is larger. A read that
--- starts before that time then reports truncated until the TTL ends, so reads fail closed. An
--- error here would stop the script after the trim and before `w`, so the script goes on.
+-- `value`, and the clock of this replica may be behind the clock of that trim. So the mark gets
+-- `now + retention` (ARGV[2], in ms), or `value` if that is larger. No event inside the retention
+-- can have a later score, so the mark cannot be too low. The cost: every window read of that set
+-- reports truncated, so its history conditions fail closed, until the mark time is in the past.
+-- This is at most the retention, about 25 hours. An error here would stop the script after the
+-- trim and before `w`, so the script goes on.
 local function raise_mark(key, value)
   local old = tonumber(redis.call('GET', key) or '')
   if old ~= nil and old ~= old then
@@ -254,7 +261,7 @@ local function raise_mark(key, value)
   end
   local stored = redis.call('EXISTS', key) == 1
   if stored and old == nil then
-    redis.call('SET', key, string.format('%.0f', math.max(now, value)))
+    redis.call('SET', key, string.format('%.0f', math.max(now + retention, value)))
   elseif not stored or old < value then
     redis.call('SET', key, string.format('%.0f', value))
   end
