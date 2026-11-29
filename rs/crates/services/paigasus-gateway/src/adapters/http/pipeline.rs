@@ -44,6 +44,7 @@ use super::usage::{BodyUsage, StreamUsage};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
 use crate::adapters::upstream::{ResponseHead, UpstreamError, UpstreamResponse};
+use crate::application::charge_guard::ChargeGuard;
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::{CallerContext, Credential};
 
@@ -165,14 +166,11 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 }
             }
         }
-        Some((Arc::new(ctx), Arc::new(turn)))
+        // SMA-857 PD9: plain values until the admission, which adds the token charger.
+        Some((ctx, turn))
     } else {
         None
     };
-    let interception = state.tool_interception.clone().zip(prepared).map(|(ti, (ctx, turn))| {
-        let limits = (endpoint.limits)(&ti, &state);
-        (ti, limits, ctx, turn)
-    });
 
     // SMA-677 D9: the limits run after the body and streaming checks and just before egress, so a
     // refused body never uses quota. `None` (no `[limits]` table) skips them entirely (A6).
@@ -196,6 +194,18 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     if let (Some(tp), Some(pending), Some(sample)) = (&state.tool_policy, pending_history.take(), overhead.as_ref()) {
         tp.commit_history(pending, sample.snapshot()).await;
     }
+    // SMA-857 D10 "the order": the request is admitted, so the context gets the token charger of
+    // its ticket now, and only then becomes the shared `Arc`. No ticket (no budget, or a store that
+    // failed at the admission) gives no charger, so the judge charges nothing.
+    let charger = guard.as_ref().and_then(ChargeGuard::charger);
+    let interception = state.tool_interception.clone().zip(prepared).map(|(ti, (ctx, turn))| {
+        let ctx = match &charger {
+            Some(c) => ctx.with_charger(Arc::clone(c)),
+            None => ctx,
+        };
+        let limits = (endpoint.limits)(&ti, &state);
+        (ti, limits, Arc::new(ctx), Arc::new(turn))
+    });
     if let Some(guard) = guard.as_mut() {
         guard.set_request_estimate(request_estimate);
         // The ids exist here; inside the stream `current_ids()` is `None` (SMA-504 § 4.3).

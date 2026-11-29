@@ -246,6 +246,9 @@ pub struct PolicyCache {
     /// The webhook providers of the gateway (SMA-856 P4). A load of a tenant entry reads it to warn
     /// about an opt-in that the gateway cannot run. Without it, no warn is written.
     registry: OnceLock<Arc<WebhookRegistry>>,
+    /// Whether the gateway has a judge model (SMA-857 § 6.6). Unset means `false`. A load of a
+    /// tenant entry that opts in to the judge writes a warn when no judge is configured.
+    judge_configured: OnceLock<bool>,
 }
 
 impl PolicyCache {
@@ -267,12 +270,28 @@ impl PolicyCache {
             }),
             known_orgs: AtomicUsize::new(0),
             registry: OnceLock::new(),
+            judge_configured: OnceLock::new(),
         })
     }
 
     /// Set the webhook registry (SMA-856 P4). The first call wins.
     pub fn set_webhook_registry(&self, registry: Arc<WebhookRegistry>) {
         let _ = self.registry.set(registry);
+    }
+
+    /// Say whether the gateway has a judge model (SMA-857 § 6.6). The first call wins. Without a
+    /// call, the cache acts as if no judge is configured.
+    pub fn set_judge_configured(&self, on: bool) {
+        let _ = self.judge_configured.set(on);
+    }
+
+    /// Write one warn for a new tenant entry that opts in to the judge while the gateway has no
+    /// judge (SMA-856 D7, A9: an opt-in is never silently ignored). The line names the org only
+    /// (A4). The calls of the org then get `detector_error` version `not_configured`.
+    fn warn_unconfigured_judge(&self, org: Uuid, judge: bool) {
+        if judge && !self.judge_configured.get().copied().unwrap_or(false) {
+            tracing::warn!(org = %org, "a tenant opts in to the judge model, but no judge is configured on this gateway");
+        }
     }
 
     /// Write one warn for each opt-in name of a new tenant entry that the gateway cannot run for
@@ -647,9 +666,9 @@ impl PolicyCache {
             return ok;
         }
 
-        // The opt-in names of a new tenant entry, for the warn after the build.
+        // The opt-in names and the judge opt-in of a new tenant entry, for the warns after the build.
         let opt_ins = match &fetched {
-            Fetched::Tenant(org, t) => t.settings.as_ref().map(|s| (*org, Arc::clone(&s.webhooks))),
+            Fetched::Tenant(org, t) => t.settings.as_ref().map(|s| (*org, Arc::clone(&s.webhooks), s.judge)),
             Fetched::Floor(_) => None,
         };
         let compile_started = Instant::now();
@@ -657,10 +676,11 @@ impl PolicyCache {
         let compiled_on = floor.clone();
         let built = self.build(key, fetched, floor);
         histogram!(names::GATEWAY_TOOL_POLICY_COMPILE_SECONDS).record(compile_started.elapsed().as_secs_f64());
-        if let Some((org, names)) = &opt_ins
+        if let Some((org, names, judge)) = &opt_ins
             && (built.is_ok() || matches!(&built, Err(Some(_))))
         {
             self.warn_unrunnable_opt_ins(*org, names);
+            self.warn_unconfigured_judge(*org, *judge);
         }
         match built {
             Ok(data) => {
@@ -1414,6 +1434,7 @@ mod tests {
             mode: TenantMode::Enforce,
             on_unavailable: OnUnavailable::Open,
             webhooks: Arc::from([]),
+            judge: false,
         }
     }
 
@@ -1434,6 +1455,7 @@ mod tests {
             mode: TenantMode::Enforce,
             on_unavailable: OnUnavailable::Open,
             webhooks: Arc::from(vec!["acme_dlp".to_owned(), "nobody".to_owned(), "Bad\u{7}".to_owned()]),
+            judge: false,
         });
         let cache = PolicyCache::new(src.clone(), settings(), keyless());
         cache.set_webhook_registry(registry);
@@ -1451,6 +1473,51 @@ mod tests {
         // A second load with the same token stores nothing new, so it writes no warn.
         assert!(cache.refresh_entry(Key::Tenant(ORG), Some(floor.clone())).await);
         assert_eq!(logs.text().lines().filter(|l| l.contains("cannot run for it")).count(), 3);
+    }
+
+    /// SMA-857 § 6.6: an IAM opt-in while no judge is configured writes one warn per org when the
+    /// cache stores a new entry. The line names the org only (A4).
+    #[tokio::test(start_paused = true)]
+    async fn an_iam_opt_in_with_no_judge_warns_once_per_org() {
+        use paigasus_logging::test_support::capture_logs;
+        const LINE: &str = "no judge is configured";
+        let judged = |judge| TenantSettings { judge, ..enforce_open() };
+        let src = FakeSource::new();
+        src.set_settings(judged(true));
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        cache.set_judge_configured(false);
+        let (logs, _guard) = capture_logs();
+        let floor = ready_floor(&cache, OnUnavailable::Closed).await;
+        assert!(matches!(cache.tenant(ORG, &floor, OnUnavailable::Closed).await, Lookup::Ready(_)));
+        let text = logs.text();
+        let warns: Vec<&str> = text.lines().filter(|l| l.contains(LINE)).collect();
+        assert_eq!(warns.len(), 1, "{text}");
+        assert!(warns[0].contains(&ORG.to_string()), "the line names the org: {}", warns[0]);
+        assert!(warns[0].contains("WARN"), "{}", warns[0]);
+        assert!(!warns[0].contains("permit"), "no policy text: {}", warns[0]);
+        // A second load with the same token stores nothing new, so it writes no warn.
+        assert!(cache.refresh_entry(Key::Tenant(ORG), Some(floor.clone())).await);
+        assert_eq!(logs.text().lines().filter(|l| l.contains(LINE)).count(), 1);
+
+        // An entry with no opt-in writes no warn.
+        let src = FakeSource::new();
+        src.set_settings(judged(false));
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        let (logs, _guard) = capture_logs();
+        let floor = ready_floor(&cache, OnUnavailable::Closed).await;
+        assert!(matches!(cache.tenant(ORG, &floor, OnUnavailable::Closed).await, Lookup::Ready(_)));
+        assert_eq!(logs.text().lines().filter(|l| l.contains(LINE)).count(), 0, "no opt-in");
+
+        // A configured judge: no warn. The first call wins.
+        let src = FakeSource::new();
+        src.set_settings(judged(true));
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        cache.set_judge_configured(true);
+        cache.set_judge_configured(false);
+        let (logs, _guard) = capture_logs();
+        let floor = ready_floor(&cache, OnUnavailable::Closed).await;
+        assert!(matches!(cache.tenant(ORG, &floor, OnUnavailable::Closed).await, Lookup::Ready(_)));
+        assert_eq!(logs.text().lines().filter(|l| l.contains(LINE)).count(), 0, "a judge is configured");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1502,6 +1569,7 @@ mod tests {
                 mode: TenantMode::LogOnly,
                 on_unavailable: OnUnavailable::Open,
                 webhooks: Arc::from([]),
+                judge: false,
             }
         }
         fn enforce_closed() -> TenantSettings {
@@ -1509,6 +1577,7 @@ mod tests {
                 mode: TenantMode::Enforce,
                 on_unavailable: OnUnavailable::Closed,
                 webhooks: Arc::from([]),
+                judge: false,
             }
         }
         let src = FakeSource::new();
@@ -1553,6 +1622,7 @@ mod tests {
                 mode: TenantMode::Enforce,
                 on_unavailable: OnUnavailable::Closed,
                 webhooks: Arc::from([]),
+                judge: false,
             }
         }
         let deadline = || Instant::now() + secs(5);
@@ -1587,6 +1657,7 @@ mod tests {
                 mode: TenantMode::LogOnly,
                 on_unavailable: OnUnavailable::Closed,
                 webhooks: Arc::from([]),
+                judge: false,
             }
         }
         let src = FakeSource::new();
