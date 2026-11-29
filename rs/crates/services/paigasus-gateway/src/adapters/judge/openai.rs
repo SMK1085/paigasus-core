@@ -60,7 +60,8 @@ impl TokenField {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestSettings {
     pub max_output_tokens: u32,
-    pub temperature: f64,
+    /// Sent only when set: an endpoint can refuse every `temperature` (SMA-857 smoke step).
+    pub temperature: Option<f64>,
     /// Sent only when set.
     pub reasoning_effort: Option<String>,
     /// `false` sends no `response_format`, for an endpoint that refuses a schema.
@@ -118,7 +119,7 @@ impl OpenAiJudge {
     pub fn from_config(cfg: &JudgeConfig, key: SecretString) -> Result<Self, JudgeBuildError> {
         let settings = RequestSettings {
             max_output_tokens: cfg.max_output_tokens,
-            temperature: cfg.temperature,
+            temperature: Some(cfg.temperature),
             reasoning_effort: cfg.reasoning_effort.clone(),
             response_format: cfg.response_format,
             token_field: TokenField::default(),
@@ -186,7 +187,9 @@ impl OpenAiJudge {
                 {"role": "user", "content": user_message(input)},
             ]),
         );
-        b.insert("temperature".to_owned(), json!(s.temperature));
+        if let Some(t) = s.temperature {
+            b.insert("temperature".to_owned(), json!(t));
+        }
         b.insert(s.token_field.key().to_owned(), json!(s.max_output_tokens));
         if let Some(effort) = &s.reasoning_effort {
             b.insert("reasoning_effort".to_owned(), json!(effort));
@@ -407,7 +410,7 @@ mod tests {
     fn settings() -> RequestSettings {
         RequestSettings {
             max_output_tokens: 512,
-            temperature: 0.0,
+            temperature: Some(0.0),
             reasoning_effort: None,
             response_format: true,
             token_field: TokenField::default(),
@@ -739,7 +742,7 @@ mod tests {
 
         let other = RequestSettings {
             max_output_tokens: 64,
-            temperature: 0.5,
+            temperature: Some(0.5),
             reasoning_effort: Some("low".to_owned()),
             response_format: false,
             token_field: TokenField::MaxTokens,
@@ -752,6 +755,19 @@ mod tests {
         assert!(body.get("max_completion_tokens").is_none());
         assert_eq!(body["temperature"], 0.5);
         assert_eq!(body["reasoning_effort"], "low");
+    }
+
+    /// An endpoint that refuses every `temperature` (SMA-857 smoke step, Claude Haiku 5.5) gets
+    /// a body with no `temperature` key.
+    #[tokio::test]
+    async fn a_temperature_of_none_is_not_sent() {
+        let s = RequestSettings { temperature: None, ..settings() };
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        judge_with(&m.base, s, 64).judge(&input(), far()).await.unwrap();
+        let body: Value = serde_json::from_slice(&m.only().body).unwrap();
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body["max_completion_tokens"], 512);
+        assert_eq!(body["response_format"]["type"], "json_schema");
     }
 
     #[tokio::test]

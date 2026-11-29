@@ -350,7 +350,9 @@ struct ModelConfig {
     api_key_env: String,
     token_field: String,
     max_output_tokens: u32,
-    temperature: f64,
+    /// Absent: the request has no `temperature` (an endpoint that refuses it).
+    #[serde(default)]
+    temperature: Option<f64>,
     #[serde(default)]
     reasoning_effort: Option<String>,
     response_format: bool,
