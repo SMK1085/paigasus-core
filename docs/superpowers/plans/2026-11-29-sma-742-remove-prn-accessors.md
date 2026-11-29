@@ -226,6 +226,11 @@ together.
   M1: `export const prnService = prnBuild;` in `src/wasm.ts`. M2: the same in `src/index.ts`.
   M3: `export declare function prnService(s: string): string` in the napi `index.d.ts`.
   M4: the same line in `rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts`.
+  For M3 and M4, the test reads the installed copy in `ts/node_modules`. A write that replaces
+  the file breaks the pnpm hard link. Before each M3/M4 run, check that the installed copy has the
+  same inode as the crate file (`stat -f %i` on both). If it does not, run
+  `rm -rf ts/node_modules && pnpm -C ts install --frozen-lockfile` after the insert, and again
+  after the deletion.
   M5: a stub `#[napi(js_name = "prnService")] pub fn prn_service(s: String) -> String { s }` in the
   napi crate, then rebuild the `.node` through the kernel test task. Expected for M5: the runtime
   test fails. After M5, rebuild once more with the stub deleted and confirm PASS.
