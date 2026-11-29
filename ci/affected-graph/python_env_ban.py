@@ -106,7 +106,7 @@ PINNED_LINES: dict[tuple[str, str], str] = {
     (".gitignore", ".venv/"): "ignore pattern: the name of the project environment directory that git must ignore",
     (".moon/toolchains.yml", "packageManager: 'uv'"): "Moon toolchain schema value: the schema accepts only the tool name here",
     (".moon/workspace.yml", "- '**/.venv/**'"): "Moon hasher ignore glob: it names the project environment directory",
-    (".prototools", 'uv = "0.13.9"'): "proto tool version pin: proto reads the tool name as the key",
+    (".prototools", 'uv = "0.13.10"'): "proto tool version pin: proto reads the tool name as the key",
     (
         "py/pyproject.toml",
         'exclude = ["**/__pycache__", "**/node_modules", "**/.venv", "**/dist", "**/build", "**/generated/**"]',
