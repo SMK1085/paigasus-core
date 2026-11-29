@@ -36,6 +36,14 @@ ignore = [
   # from the graph. Remove this entry when those upstream crates no longer need chrono, and
   # move our crates off it then (SMA-784).
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no patched version; cedar-policy, sea-orm and sqlx still need it (SMA-784)" },
+  # RUSTSEC-2026-0620: a scalar multiplication bug in the AVX-512 backend of curve25519-dalek.
+  # The 5.x copy (jsonwebtoken 12 -> ed25519-dalek 3) is on the fixed 5.1.0. The 4.1.3 copy comes
+  # in through nkeys 0.4 -> ed25519-dalek 2 (async-nats), and no fixed 4.x release exists. The
+  # advisory affects 4.0.0-4.1.3 only on a nightly compiler with the AVX-512 backend. This repo
+  # builds on the stable channel (rs/rust-toolchain.toml), and no file sets a
+  # `curve25519_dalek_backend` cfg. Remove this entry when nkeys moves to ed25519-dalek 3, or when
+  # the locked graph has no curve25519-dalek 4.x.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via nkeys/async-nats has no fixed 4.x; affected only on nightly with the AVX-512 backend; we build on stable" },
 ]
 
 [licenses]
