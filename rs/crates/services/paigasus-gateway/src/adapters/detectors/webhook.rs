@@ -8,9 +8,9 @@
 //! label or a `Debug` holds a secret, a body, an argument, a nonce, a signature or a URL path (A4).
 //! The `Display` of a `reqwest::Error` holds the URL, so no code here ever prints one.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -26,6 +26,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::detectors::count_webhook_failure;
+use crate::application::detectors::warn_limit::WarnLimiter;
 use crate::config::{ProviderSecrets, WebhookConfig};
 use crate::domain::detectors::{ADAPTER, DetectBatch, Detector, DetectorError, WebhookFailure, failure_finding};
 use crate::domain::limits::Clock;
@@ -65,37 +66,6 @@ impl NonceSource for OsNonce {
 /// The provider name and the reason of a warn.
 type WarnKey = (String, &'static str);
 
-/// Lets one warn through per provider and reason in each window and counts the others. The time is
-/// an input, so a test needs no clock.
-#[derive(Default)]
-struct WarnLimiter {
-    state: Mutex<HashMap<WarnKey, (Instant, u64)>>,
-}
-
-impl WarnLimiter {
-    /// `Some(suppressed)` when the caller may warn now, with the number of warns that the limiter
-    /// held back since the last one. `None` when the warn is held back.
-    fn admit(&self, provider: &str, reason: WebhookFailure, now: Instant) -> Option<u64> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match state.get_mut(&(provider.to_owned(), reason.as_str())) {
-            None => {
-                state.insert((provider.to_owned(), reason.as_str()), (now, 0));
-                Some(0)
-            }
-            Some((last, suppressed)) if now.saturating_duration_since(*last) >= WARN_WINDOW => {
-                let held = *suppressed;
-                *last = now;
-                *suppressed = 0;
-                Some(held)
-            }
-            Some((_, suppressed)) => {
-                *suppressed += 1;
-                None
-            }
-        }
-    }
-}
-
 /// One webhook provider. It holds the client, the secrets and the in-flight bound of the provider.
 pub struct WebhookDetector {
     name: String,
@@ -112,7 +82,7 @@ pub struct WebhookDetector {
     client: reqwest::Client,
     clock: Arc<dyn Clock>,
     nonce: Arc<dyn NonceSource>,
-    warn: WarnLimiter,
+    warn: WarnLimiter<WarnKey>,
 }
 
 impl WebhookDetector {
@@ -147,7 +117,7 @@ impl WebhookDetector {
             client,
             clock,
             nonce,
-            warn: WarnLimiter::default(),
+            warn: WarnLimiter::new(WARN_WINDOW),
         })
     }
 
@@ -248,7 +218,7 @@ impl WebhookDetector {
             Ok(found) => found,
             Err(reason) => {
                 count_webhook_failure(&self.name, reason);
-                if let Some(suppressed) = self.warn.admit(&self.name, reason, Instant::now()) {
+                if let Some(suppressed) = self.warn.admit((self.name.clone(), reason.as_str()), Instant::now()) {
                     tracing::warn!(detector = %self.name, reason = reason.as_str(), request_id = ?batch.request_id, suppressed, "a webhook call failed");
                 }
                 vec![failure_finding(&self.name, self.failure_severity, reason)]
@@ -313,6 +283,7 @@ pub fn prime_webhook_failure_metrics(providers: &[&str]) {
 mod tests {
     use std::collections::BTreeMap;
     use std::future::Future;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::SystemTime;
 
@@ -760,18 +731,19 @@ mod tests {
 
     #[test]
     fn the_warn_limiter_lets_one_through_per_window_and_counts_the_rest() {
-        let limiter = WarnLimiter::default();
+        let limiter = WarnLimiter::new(WARN_WINDOW);
+        let admit = |p: &str, r: WebhookFailure, at| limiter.admit((p.to_owned(), r.as_str()), at);
         let t0 = Instant::now();
         let s = Duration::from_secs;
-        assert_eq!(limiter.admit(NAME, WebhookFailure::Status, t0), Some(0));
-        assert_eq!(limiter.admit(NAME, WebhookFailure::Status, t0 + s(1)), None);
-        assert_eq!(limiter.admit(NAME, WebhookFailure::Status, t0 + s(9)), None);
+        assert_eq!(admit(NAME, WebhookFailure::Status, t0), Some(0));
+        assert_eq!(admit(NAME, WebhookFailure::Status, t0 + s(1)), None);
+        assert_eq!(admit(NAME, WebhookFailure::Status, t0 + s(9)), None);
         // Another reason and another provider have their own window.
-        assert_eq!(limiter.admit(NAME, WebhookFailure::Signature, t0 + s(1)), Some(0));
-        assert_eq!(limiter.admit("other_dlp", WebhookFailure::Status, t0 + s(1)), Some(0));
-        assert_eq!(limiter.admit(NAME, WebhookFailure::Status, t0 + s(10)), Some(2));
-        assert_eq!(limiter.admit(NAME, WebhookFailure::Status, t0 + s(11)), None);
-        assert_eq!(limiter.admit(NAME, WebhookFailure::Status, t0 + s(20)), Some(1));
+        assert_eq!(admit(NAME, WebhookFailure::Signature, t0 + s(1)), Some(0));
+        assert_eq!(admit("other_dlp", WebhookFailure::Status, t0 + s(1)), Some(0));
+        assert_eq!(admit(NAME, WebhookFailure::Status, t0 + s(10)), Some(2));
+        assert_eq!(admit(NAME, WebhookFailure::Status, t0 + s(11)), None);
+        assert_eq!(admit(NAME, WebhookFailure::Status, t0 + s(20)), Some(1));
     }
 
     #[tokio::test]

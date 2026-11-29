@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use paigasus_gateway_core::{MessageText, TokenCharger};
 use paigasus_kernel::detect::{Finding, HostSet, Severity};
 use paigasus_kernel::tool_policy::ToolInvocation;
 use serde_json::Value;
@@ -158,6 +159,12 @@ pub struct DetectBatch {
     /// the pipeline builds it. A slot is `None` when the body of that call did not build: the webhook
     /// sends nothing for that call.
     pub webhook_bodies: Option<Arc<[Option<Bytes>]>>,
+    /// The bounded message text of the request, for the judge only (SMA-857 § 6.2). `new` sets
+    /// `None`. Only the judge batch gets it; the webhook batch keeps `None` (A4).
+    pub messages: Option<Arc<MessageText>>,
+    /// The port that charges the judge tokens to the budget of the request (SMA-857 D10). `new`
+    /// sets `None`. `None`: no `[limits]`, no budget, or the store is down; nothing is charged.
+    pub charger: Option<Arc<dyn TokenCharger>>,
 }
 
 impl DetectBatch {
@@ -174,6 +181,8 @@ impl DetectBatch {
             caller: Caller::none(),
             deadline: tokio::time::Instant::now(),
             webhook_bodies: None,
+            messages: None,
+            charger: None,
         }
     }
 

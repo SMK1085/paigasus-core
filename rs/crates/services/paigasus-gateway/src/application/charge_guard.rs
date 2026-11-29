@@ -19,15 +19,19 @@ use crate::domain::limits::{LimitTicket, MAX_TOKENS_PER_CHARGE};
 pub enum ChargeSource {
     Reported,
     Estimated,
+    /// The tokens of the judge model, charged to the budget of the tenant (SMA-857 D10, PD10).
+    /// `ChargeGuard::tokens()` never returns it.
+    Judge,
 }
 
 impl ChargeSource {
-    pub const ALL: [ChargeSource; 2] = [ChargeSource::Reported, ChargeSource::Estimated];
+    pub const ALL: [ChargeSource; 3] = [ChargeSource::Reported, ChargeSource::Estimated, ChargeSource::Judge];
 
     pub fn as_label(self) -> &'static str {
         match self {
             ChargeSource::Reported => "reported",
             ChargeSource::Estimated => "estimated",
+            ChargeSource::Judge => "judge",
         }
     }
 }

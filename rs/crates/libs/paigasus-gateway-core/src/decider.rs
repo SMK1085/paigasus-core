@@ -22,6 +22,7 @@ use crate::types::{Decision, ToolCall};
 /// The gateway sets it after the limits admission. A decider that uses a model charges the
 /// tokens of that use here.
 pub trait TokenCharger: Send + Sync + std::fmt::Debug {
+    /// Charge `tokens`, the total tokens of one judge call, to the budget of the tenant.
     fn charge(&self, tokens: u64);
 }
 
