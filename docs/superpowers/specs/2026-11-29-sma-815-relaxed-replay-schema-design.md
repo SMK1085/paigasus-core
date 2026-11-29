@@ -152,9 +152,12 @@ pub enum RelaxError {
 
 **The input.** The first non-whitespace character selects the form:
 
-- `{`: JSON. If the object has a key `cedar_schema`, the value of that key is the schema. This is
-  the body of `GET .../compiled-tool-policies`. Otherwise the object is the schema itself. Use
-  `SchemaFragment::from_json_value`.
+- `{`: JSON. The body of `GET .../compiled-tool-policies` is
+  `{"set": {…, "cedar_schema": <schema>}, "settings": …, "floor_version": …}`
+  (`paigasus-iam/src/adapters/http/tool_policies.rs:337`). If the object has `set.cedar_schema`,
+  that value is the schema. Else, if it has a top-level `cedar_schema` (the `set` object alone),
+  that value is the schema. Else the object is the schema itself. A `cedar_schema` of `null` (an
+  org with no stored version) is a `Parse` error. Use `SchemaFragment::from_json_value`.
 - Anything else: Cedar text. Use `SchemaFragment::from_cedarschema_str`. Cedar's warnings are
   ignored.
 
@@ -291,7 +294,7 @@ text gets every form.
   `tenant_schema_json` (gateway-core already has `paigasus-iam-core` as a dev-dependency):
   - `search` is a `Function` tool with required `q: String` and `n: Long`;
   - `read_file` is a `Custom` tool (`input: {}` and a required `input_text`).
-  Then it adds one slot attribute `p_search-rate_0__temporal_0: Bool` (required) to every action
+  Then it adds one slot attribute `p_search_hrate_0__temporal_0: Bool` (required) to every action
   context, in the form that the IAM compiler writes (the builder takes the exact name from
   `lower.rs`). Then it prints the fragment with `to_cedarschema`.
 - `decision-trace.cedarschema` becomes generated: `relax(strict)`.
