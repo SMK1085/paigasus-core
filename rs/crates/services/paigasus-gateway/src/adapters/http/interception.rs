@@ -211,6 +211,21 @@ struct Relay {
     sleep: Pin<Box<tokio::time::Sleep>>,
 }
 
+/// The result of a batch, one entry per hold (SMA-857 D23). An `Ok` is split by `counts`, the call
+/// count of each hold. An `Ok` of the wrong length is a `wrong_length` error for every hold, and
+/// an `Err` goes to every hold (`DeciderError` is `Copy`).
+fn split_batch(counts: &[usize], result: Result<Vec<DecidedCall>, DeciderError>) -> Vec<Result<Vec<DecidedCall>, DeciderError>> {
+    let total: usize = counts.iter().sum();
+    match result {
+        Ok(v) if v.len() == total => {
+            let mut v = v.into_iter();
+            counts.iter().map(|n| Ok(v.by_ref().take(*n).collect())).collect()
+        }
+        Ok(_) => vec![Err(DeciderError { reason: "wrong_length" }); counts.len()],
+        Err(e) => vec![Err(e); counts.len()],
+    }
+}
+
 /// What woke the relay.
 enum Event {
     Decided(Result<Vec<DecidedCall>, DeciderError>),
@@ -287,16 +302,10 @@ impl Relay {
     /// hold. An `Err` goes to every hold. A hold that a timeout ruled on in the meantime is skipped,
     /// so it never gets a second report.
     fn finish_batch(&mut self, batch: Vec<(HoldKey, usize)>, result: Result<Vec<DecidedCall>, DeciderError>) {
-        let total: usize = batch.iter().map(|(_, n)| n).sum();
-        let parts: Vec<Result<Vec<DecidedCall>, DeciderError>> = match result {
-            Ok(v) if v.len() == total => {
-                let mut v = v.into_iter();
-                batch.iter().map(|(_, n)| Ok(v.by_ref().take(*n).collect())).collect()
-            }
-            Ok(_) => vec![Err(DeciderError { reason: "wrong_length" }); batch.len()],
-            Err(e) => vec![Err(e); batch.len()],
-        };
-        for ((hold, _), part) in batch.into_iter().zip(parts) {
+        let counts: Vec<usize> = batch.iter().map(|(_, n)| *n).collect();
+        for ((hold, _), part) in batch.into_iter().zip(split_batch(&counts, result)) {
+            // `Interceptor::decided` also ignores a hold that is not deciding; this guard stays
+            // because it skips the extra `settle(now)` that `decided` runs for an ignored hold.
             if self.icpt.is_deciding(hold) {
                 let acts = self.icpt.decided(hold, part, Instant::now());
                 self.apply(acts);
@@ -774,6 +783,8 @@ mod tests {
         block: Vec<&'static str>,
         short: bool,
         seen: Arc<std::sync::Mutex<Vec<Seen>>>,
+        /// The `hold_start` of each `decide_holds` call.
+        batch_starts: Arc<std::sync::Mutex<Vec<Instant>>>,
     }
 
     impl Batching {
@@ -803,7 +814,8 @@ mod tests {
             })
         }
 
-        fn decide_holds(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, holds: Vec<Vec<ToolCall>>, _hold_start: Instant) -> DecideFuture {
+        fn decide_holds(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, holds: Vec<Vec<ToolCall>>, hold_start: Instant) -> DecideFuture {
+            self.batch_starts.lock().expect("lock").push(hold_start);
             let names: Vec<String> = holds.iter().flat_map(|h| call_names(h)).collect();
             self.seen.lock().expect("lock").push((Some(holds.iter().map(Vec::len).collect()), names.clone(), Instant::now()));
             if names.iter().any(|n| n.starts_with("hang_")) {
@@ -911,9 +923,15 @@ mod tests {
             ..Batching::default()
         });
         let upstream = timed_blocks(&["slow_a", "b", "c"], &[Duration::ZERO, Duration::ZERO, Duration::from_millis(700)]);
+        let start = Instant::now();
         let text = tokio::time::timeout(Duration::from_secs(5), run(decider.clone(), limits, upstream)).await.expect("the stream ends");
         let seen = decider.seen();
         assert_eq!(seen.iter().map(|(s, _, _)| s.clone()).collect::<Vec<_>>(), [None, Some(vec![1, 1])], "{seen:?}");
+        // The batch hold start is the completion of its FIRST hold, b (t = 0), not of c (700 ms).
+        let starts = decider.batch_starts.lock().expect("lock").clone();
+        assert_eq!(starts.len(), 1);
+        let since = starts[0].saturating_duration_since(start);
+        assert!(since < Duration::from_millis(300), "the batch counts from b's completion: {since:?}");
         let b = entries_of(&text, "b");
         assert_eq!(b.len(), 1, "b has exactly one report: {text}");
         assert!(b[0].contains(r#""basis":"on_failure""#), "the timeout ruled on b: {}", b[0]);
@@ -982,6 +1000,13 @@ mod tests {
             assert!(e[0].contains(&format!(r#""code":"{}""#, BlockCode::DeciderError.as_kebab())), "{n}: {}", e[0]);
             assert!(forwarded_at(&text, n).is_none(), "{n}: {text}");
         }
+        // The client bytes do not show the reason; the split that feeds each hold does.
+        let wrong = DeciderError { reason: "wrong_length" };
+        assert_eq!(split_batch(&[1, 1], Ok(vec![DecidedCall::from(Decision::Allow)])), [Err(wrong), Err(wrong)]);
+        let boom = DeciderError { reason: "boom" };
+        assert_eq!(split_batch(&[2, 1], Err(boom)), [Err(boom), Err(boom)], "an Err goes to every hold");
+        let ok = split_batch(&[2, 0, 1], Ok(vec![DecidedCall::from(Decision::Allow); 3]));
+        assert_eq!(ok.iter().map(|r| r.as_ref().map(Vec::len)).collect::<Vec<_>>(), [Ok(2), Ok(0), Ok(1)]);
     }
 
     /// Counts the decide calls of the Cedar decider.
