@@ -33,7 +33,7 @@ pub struct Migration;
 
 /// `CREATE TABLE IF NOT EXISTS audit_log_<sub>_YYYY_MM PARTITION OF audit_log_<sub>` for the
 /// month containing `year`/`month1` (`month1` is 1-based), with UTC-qualified bounds.
-fn month_leaf_ddl(sub: &str, year: i32, month1: u32) -> String {
+pub(crate) fn month_leaf_ddl(sub: &str, year: i32, month1: u32) -> String {
     let (ny, nm) = if month1 == 12 { (year + 1, 1) } else { (year, month1 + 1) };
     format!(
         "CREATE TABLE IF NOT EXISTS audit_log_{sub}_{year:04}_{month1:02} \
