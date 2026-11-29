@@ -38,8 +38,11 @@ REPO="$(cd "$HERE/../.." && pwd)"
 RUN_SH="$HERE/run.sh"
 FX="$REPO/ci/images/fixtures/build-retry"
 
-# The functions copied out of run.sh.
+# The functions copied out of run.sh and sourced.
 FUNCS="rootfs_step_failed build_rs_with_retry"
+# The functions copied out of run.sh for the call-site pins only. They are NOT sourced: they need
+# the globals of run.sh and they call docker.
+PIN_FUNCS="build_one build_oci_service chisel_self_test"
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/paigasus-build-retry-selftest.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
@@ -94,6 +97,11 @@ for fn in $FUNCS; do
   [ -s "$T/fn-$fn.sh" ] || infra "no '${fn}() {' line in ci/images/run.sh; the loader copies from that line to the next line that is exactly '}'"
   cat "$T/fn-$fn.sh" >> "$T/funcs.sh"
 done
+for fn in $PIN_FUNCS; do
+  extract_fn "$fn" > "$T/fn-$fn.sh" || infra "awk could not read ${RUN_SH}"
+  [ -s "$T/fn-$fn.sh" ] || infra "no '${fn}() {' line in ci/images/run.sh; the loader copies from that line to the next line that is exactly '}'"
+  "$BASH" -n "$T/fn-$fn.sh" || infra "bash -n rejected ${fn} copied out of ci/images/run.sh"
+done
 "$BASH" -n "$T/funcs.sh" || infra "bash -n rejected the functions copied out of ci/images/run.sh"
 # shellcheck source=/dev/null
 . "$T/funcs.sh"
@@ -124,8 +132,10 @@ mkdir -p "$T/bin"
     'printf "%s\n" "$n" > "$t/calls"' \
     'name="$(sed -n "${n}p" "$t/outcomes")"' \
     'if [ -z "$name" ]; then echo "stub docker: no outcome for call $n" >&2; exit 99; fi' \
-    'cat "$fx/$name.log"' \
-    'if [ "$name" = F-ok ]; then exit 0; fi' \
+    'f="$fx/$name.log"' \
+    '[ -f "$f" ] || f="$t/$name.log"' \
+    'cat "$f"' \
+    'if [ "$name" = F-ok ] || [ "$name" = F-novertex ]; then exit 0; fi' \
     'exit 17'
 } > "$T/bin/docker"
 {
@@ -135,6 +145,11 @@ mkdir -p "$T/bin"
   printf '%s\n' 'printf "%s\n" "$1" >> "$t/sleeps"' 'exit 0'
 } > "$T/bin/sleep"
 chmod +x "$T/bin/docker" "$T/bin/sleep"
+
+# F-novertex is made at run time: a successful log with no `#N [rootfs N/M]` line, the last five
+# lines of F-ok. The docker stub looks for a fixture in $FX first and then in $T.
+tail -n 5 "$FX/F-ok.log" > "$T/F-novertex.log"
+[ -s "$T/F-novertex.log" ] || infra "could not make F-novertex.log"
 
 # join_lines <file> — the lines of the file, joined with one space.
 join_lines() {
@@ -188,6 +203,19 @@ row_R1() {
   case "$(cat "$T/R1.out")" in
     *"$want_warn"*"; retrying in 30 s"*) say_pass R1-warn ;;
     *) say_fail R1-warn "the output does not hold '${want_warn} … ; retrying in 30 s'" "$T/R1.out" ;;
+  esac
+  # F-ok holds rootfs vertex lines, so the log-format warning must NOT be printed.
+  case "$(cat "$T/R1.out")" in
+    *"the BuildKit log format may have changed"*) say_fail R1-nofmt "the log-format warning was printed for a log that holds rootfs vertex lines" "$T/R1.out" ;;
+    *) say_pass R1-nofmt ;;
+  esac
+}
+# R8: a successful build whose log has no rootfs vertex line. The rc is 0 and the warning is printed.
+row_R8() {
+  run_retry R8 "F-novertex" 0 1 ""
+  case "$(cat "$T/R8.out")" in
+    *"the BuildKit log format may have changed"*) say_pass R8-warn ;;
+    *) say_fail R8-warn "the log-format warning was not printed for a log with no rootfs vertex line" "$T/R8.out" ;;
   esac
 }
 row_R2() { run_retry R2 "F-builder" 17 1 ""; }
@@ -274,6 +302,7 @@ run_all_rows() {
   row_R3
   row_R4
   row_R5
+  row_R8
   row_R6a
   row_R6b
   row_R6c
@@ -283,6 +312,44 @@ run_all_rows() {
 
 run_all_rows
 row_R7
+
+# --- call-site pins (D8) -----------------------------------------------------------------------
+# The truncate line of the loop: without it the log holds every attempt, and the classifier reads
+# an old failure.
+pin_rows P7 "$T/fn-build_rs_with_retry.sh" ': > "$log"'
+# Each rs build goes through the helper. pin_rows also deletes the line and checks the pin sees it.
+CALL='build_rs_with_retry "$build_log" \'
+pin_rows P1 "$T/fn-build_one.sh" "$CALL"
+pin_rows P2 "$T/fn-build_oci_service.sh" "$CALL"
+pin_rows P3 "$T/fn-chisel_self_test.sh" "$CALL"
+# No raw `docker buildx build \` line is left in the two callers.
+for fn in build_one build_oci_service; do
+  n="$(count_line "$T/fn-$fn.sh" 'docker buildx build \')"
+  if [ "$n" -eq 0 ]; then
+    say_pass "P4-$fn"
+  else
+    say_fail "P4-$fn" "${fn} holds ${n} raw docker buildx build line(s); use build_rs_with_retry" "$T/fn-$fn.sh"
+  fi
+done
+# The workflow runs the subcommand once and holds no raw build of the test stage.
+YML="$REPO/.github/workflows/images.yml"
+[ -s "$YML" ] || infra "no ${YML}"
+pin_rows P5 "$YML" 'run: ci/images/run.sh chisel-self-test'
+n="$(grep -c -e '--target chisel-dpkg-status-test' "$YML" || true)"
+if [ "$n" -eq 0 ]; then
+  say_pass P5-noraw
+else
+  say_fail P5-noraw "images.yml holds ${n} line(s) with '--target chisel-dpkg-status-test'; use the subcommand"
+fi
+# The self-test step comes before the build step.
+pin_rows P6 "$YML" 'run: ci/images/build-retry-selftest.sh'
+l6="$(awk '{ l = $0; sub(/^[[:space:]]+/, "", l) } l == "run: ci/images/build-retry-selftest.sh" { print NR; exit }' "$YML")"
+l5="$(awk '{ l = $0; sub(/^[[:space:]]+/, "", l) } l == "run: ci/images/run.sh chisel-self-test" { print NR; exit }' "$YML")"
+if [ -n "$l6" ] && [ -n "$l5" ] && [ "$l6" -lt "$l5" ]; then
+  say_pass P6-order
+else
+  say_fail P6-order "the retry self-test step (line '${l6}') is not before the chisel self-test step (line '${l5}')"
+fi
 
 # --- helper mutations (D9) ---------------------------------------------------------------------
 # mutate_row <row> <fn> <sed-script> "<target rows>" — sed changes the copy of <fn>, a subshell
@@ -317,12 +384,17 @@ mutate_row() {
 
 # M1: the classifier loses its `^ > ` anchor, so it matches any `[rootfs N/M] ` text.
 mutate_row M1 rootfs_step_failed 's/\^ > //' "R2 R6c"
+# M1b: the classifier matches the bare word `rootfs` in any line.
+mutate_row M1b rootfs_step_failed 's/^\( *\)grep -qE .*"\$1"$/\1grep -q rootfs "$1"/' "R2 R6c"
 # M2: the loop never retries.
 mutate_row M2 build_rs_with_retry 's/if \[ "\$attempt" -lt "\$RS_BUILD_ATTEMPTS" \] && rootfs_step_failed "\$log"; then/if false; then/' "R1 R4"
 # M3: the loop retries every failure.
 mutate_row M3 build_rs_with_retry 's/rootfs_step_failed "\$log"/true/' "R2"
 # M4: the loop returns 1 in place of the docker status.
 mutate_row M4 build_rs_with_retry 's/return "\$rc"/return 1/' "R2 R4"
+
+# M5: the log-format check is inverted: it warns when a vertex line exists, and not when none does.
+mutate_row M5 build_rs_with_retry 's/if ! grep -qE /if grep -qE /' "R1-nofmt R8-warn"
 
 echo "build-retry-selftest: ${N_PASS} passed, ${N_FAIL} failed"
 if [ "$N_FAIL" -ne 0 ]; then exit 1; fi

@@ -352,7 +352,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 ## Container images
 
 - Container images (SMA-500) live behind
-  `ci/images/run.sh {build,smoke,all,build-oci,load-oci,rehearse,context-check}` and
+  `ci/images/run.sh {build,smoke,all,build-oci,load-oci,rehearse,chisel-self-test,context-check}` and
   `.github/workflows/images.yml`, **not** Moon — a `repo:*` task would have to join `ci.yml`'s
   `T=(…)` array (a `--release` build on every affected PR) or become a `T_EXEMPT` entry.
   The console images (SMA-513) use the same script: `build-console [iam|gateway]` and
@@ -422,7 +422,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   ON PURPOSE, because each package then appears twice: remove the generator in the same PR
   (SMA-665 D6).
 - The generator self-test is the `chisel-dpkg-status-test` stage of `rs/Dockerfile`.
-  `ci/images/run.sh chisel-self-test` builds it with `--target`. Keep it ABOVE the final `FROM scratch`: a build with no `--target`
+  `ci/images/run.sh chisel-self-test` builds it with `--target`, through `build_rs_with_retry`. That helper retries a failed `rootfs` stage up to
+  three times (SMA-875), as do `build` and `build-oci`. Keep it ABOVE the final `FROM scratch`: a build with no `--target`
   builds the last stage, and `assert_pins` reads the last `FROM` as the final stage. Its fixtures
   are in `rs/docker/fixtures/`, because the build context is `rs/`. The generator runs under dash:
   no pipe, no bash syntax.
