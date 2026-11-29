@@ -319,6 +319,11 @@ Costs (state them in the runbook and the P7 table of spec 2):
   is at most 24 hours. So a member whose `e:` key is gone is outside every window, and a same-id
   write after 25 hours does not occur (the ids are new UUIDs; an append under a reserved id comes
   within the hold). The builder adds no code for this case.
+  An operator can change `maxmemory-policy` to an evicting policy at runtime, after the boot check.
+  If eviction then removes an `e:` key but not its member, an append under that id adds a second
+  member. The duplicate-id check of § 6.4 then fails the read of that set closed until the old
+  member leaves the window. This is a fail-closed result, not a fail-open one. The runbook already
+  requires `noeviction` (added at Stage 5, 2026-11-29).
 - An `e:` key with no `b` field (a corrupt hash) on the append path: treat it as a missing old
   member in every set, count each, and fail nothing.
 

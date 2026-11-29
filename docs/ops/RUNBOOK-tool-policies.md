@@ -551,8 +551,9 @@ slot is missing.
   history key. An evicting policy can remove any key of the history, an event body too.
 - Since SMA-867, the sorted-set member holds the event body. A window read needs no `e:` key. The
   metric `gateway_tool_history_events_missing_total` counts a write that finds no old member or no
-  event body (see "Metrics"). An expiry race causes a rare count. A steady rise means eviction. Set
-  `noeviction`.
+  event body (see "Metrics"). An expiry race causes a rare count. A cap trim also causes a count:
+  it can remove a reserved event from one set before its append. A steady rise with no rise of
+  `gateway_tool_history_events_trimmed_total{reason="cap"}` means eviction. Set `noeviction`.
 - The history can share the limits Redis of SMA-677. Split them when the hold read time grows
   (see "Sizing").
 - The history must NOT share the IAM Redis.
@@ -647,7 +648,9 @@ Section 2.3 of `RUNBOOK-observability.md` lists the history metrics.
 - `gateway_tool_history_events_trimmed_total`: events that a write removed, by `retention` or `cap`.
 - `gateway_tool_history_events_missing_total`: history event copies that a write could not find. It
   counts an append under a reserved id that finds no old member in a set. It also counts a settle
-  whose event has no `e:` key. It has no label. A steady rise means that Redis evicts keys.
+  whose event has no `e:` key. It has no label. A cap trim between a reserve and its append also
+  counts. Before you diagnose eviction, look at `gateway_tool_history_events_trimmed_total{reason="cap"}`.
+  A steady rise with no cap trims means that Redis evicts keys.
 - `gateway_tool_history_slots_missing_total{part, reason}`: slots with no value in a decision.
   `part` is `floor` or `tenant`. `reason` is one of 8 values: `disabled` (no `[tool_history]`
   table), `store` (a reserve error, a deadline or a budget skip), `no_session` (the session lookup
@@ -820,10 +823,11 @@ These limits apply after PR 2.
     organization. That replica stores only the paths of the floor conditions.
   So a new field cap starts from zero. Do not rely on it for the first 24 hours.
 - The tool index never removes a tool. A history that reaches 256 tools makes every-tool rules
-  fail closed (the slot is missing) while that history is active. The same happens to an
-  `any_catalog_tool` rule over more than 64 tools, and to every condition of a scope that fell back
-  to its `Every` set (see "Sizing"). The fallback makes these slots `Truncated` more often. This
-  fails closed.
+  fail closed (the slot is missing) while that history is active. An `any_catalog_tool` rule over
+  more than 64 tools reads the `Every` set, so the same 256-tool limit applies to it. Every condition
+  of a scope that fell back to its `Every` set reads that set too (see "Sizing"). Below the limits,
+  such a read is exact. A read of the `Every` set reaches the 20,000-event limit and the marks of
+  all tools sooner, so these slots are `Truncated` more often. A `Truncated` slot fails closed.
 - The hold read costs time in proportion to the events in the window (see "Sizing"). A truncated
   hold that passes through still makes no event.
 - Under a tenant `fail_mode = open`, a store error makes every tenant policy only observed for that

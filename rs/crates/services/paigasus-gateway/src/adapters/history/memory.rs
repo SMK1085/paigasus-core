@@ -214,6 +214,7 @@ impl State {
             return reply;
         }
         let cutoff = now_ms.saturating_sub(RETENTION_MS);
+        let clock = self.clock_ms;
         let mut by_retention: HashSet<Uuid> = HashSet::new();
         let mut by_cap: HashSet<Uuid> = HashSet::new();
         let tools: BTreeSet<&str> = writes.iter().map(|(e, _)| e.tool.as_str()).collect();
@@ -242,9 +243,10 @@ impl State {
                     by_retention.extend(dead.value.iter().filter(|m| m.ts_ms < cutoff).map(|m| m.id));
                 }
                 // A rewrite replaces the live entry of its id and moves it to `now_ms` (plan decision
-                // D-E). With no live entry it adds none (A2), and an absent list is not created.
+                // D-E). With no live entry it adds none (A2), and an absent list is not created. A
+                // list that is expired at the store clock is not live, even for an older `now_ms`.
                 let list = if rewrite {
-                    match self.lists.get_mut(&lkey).filter(|l| l.value.iter().any(|m| m.id == e.id)) {
+                    match self.lists.get_mut(&lkey).filter(|l| l.alive(clock) && l.value.iter().any(|m| m.id == e.id)) {
                         Some(list) => list,
                         None => {
                             reply.missing_bodies += 1;
@@ -805,6 +807,27 @@ mod tests {
         store.reserve(&reserve_at(2_000, 10)).await.unwrap();
         let ttls = store.ttls_ms(Uuid::from_u128(1), 10_000);
         assert!(ttls.iter().flatten().all(|t| *t >= TTL_MS), "{ttls:?}");
+    }
+
+    /// A rewrite does not bring back a list that is expired at the store clock, even when the
+    /// append carries an older time (A2, as the Redis server TTL decides).
+    #[tokio::test]
+    async fn an_older_append_does_not_revive_a_list_expired_at_the_store_clock() {
+        let store = MemorySessionStore::new();
+        store.reserve(&reserve_at(1_000, 10)).await.unwrap();
+        // A settle keeps the body alive; the list keeps its first expiry.
+        {
+            let mut st = store.lock();
+            st.bodies.get_mut(&(Uuid::from_u128(1), Uuid::from_u128(10))).unwrap().exp_ms = 4 * TTL_MS;
+        }
+        // Another org's write moves the store clock past the list expiry.
+        store.append(&append_req(9, TTL_MS + 1_500)).await.unwrap();
+        let mut req = append_req(1, 2_000);
+        req.calls[0].id = Uuid::from_u128(10);
+        let reply = store.append(&req).await.unwrap();
+        assert_eq!(reply.missing_bodies, 2, "the session and principal lists are expired");
+        let ids: Vec<Uuid> = store.events(Uuid::from_u128(1), Scope::Session, &Uuid::from_u128(2).to_string(), "send").iter().map(|e| e.id).collect();
+        assert!(ids.is_empty(), "{ids:?}");
     }
 
     /// The member carries the body: a window read returns an event whose `e:` body is gone (spec 6.1).
