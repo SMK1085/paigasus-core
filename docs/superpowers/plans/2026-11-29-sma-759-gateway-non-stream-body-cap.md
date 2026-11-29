@@ -182,7 +182,7 @@ Behaviour of a dedicated `Err(UpstreamError::BodyTooLarge { status, head, read, 
 | `Metric::OnFailure("malformed")` | on only (both modes) | never |
 | Guard | `set_completion_estimate(bytes_to_tokens(if read == 0 { limit } else { read }))` | `mark_no_charge()` |
 | `record_upstream_call` | upstream `status` | upstream `status` |
-| Headers | `head.apply`, request report | same |
+| Headers | upstream `request-id` only (`apply_request_id`), `x-should-retry: false`, `paigasus-retryable: false`, request report | same |
 
 Plus one `tracing::warn!(endpoint, status = status.as_u16(), limit, config_key = endpoint.cap_key, "the upstream answer passed the body cap")`. Update the doc comment of `record_upstream_call` to say that a cap hit records the upstream status. The `on_failure` mode is `limits.on_failure` of the `interception` tuple. A non-2xx chunk read error keeps today's charge (the request estimate); the spec § 6 allows this, and the PR body must say so.
 

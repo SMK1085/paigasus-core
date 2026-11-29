@@ -33,6 +33,8 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use metrics::{counter, histogram};
 use paigasus_gateway_core::{DecisionContext, Format, Limits, Metric, OnFailure, RequestEntry};
+use paigasus_observability::Retryable;
+use paigasus_observability::correlation::RETRYABLE_HEADER;
 use paigasus_observability::names;
 
 use super::AppState;
@@ -373,6 +375,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // the interception error (which sends no `x-should-retry` itself) is the answer.
             head.apply_request_id(resp.headers_mut());
             resp.headers_mut().insert("x-should-retry", HeaderValue::from_static("false"));
+            resp.headers_mut().insert(RETRYABLE_HEADER, HeaderValue::from_static(Retryable::No.as_wire()));
             add_request_report(&mut resp, &request_entries);
             let status = resp.status();
             (resp, status)

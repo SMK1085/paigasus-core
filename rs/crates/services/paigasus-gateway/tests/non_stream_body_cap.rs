@@ -201,6 +201,7 @@ async fn the_answer_follows_the_interception_mode() {
     assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
     assert_eq!(code(&sent), "tool-interception-malformed-response");
     assert_eq!(sent.header("x-should-retry"), "false", "a cap hit is not retryable, also with the interception error");
+    assert_eq!(sent.header("paigasus-retryable"), "false", "both retry headers agree on a cap hit");
     assert_eq!(malformed(), before + 1.0, "block counts on_failure");
 
     assert_too_large(&chat(&app(&ok.base_url, None, ti_with(OnFailure::Allow))).await);
