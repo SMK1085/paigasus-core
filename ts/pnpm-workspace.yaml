@@ -164,7 +164,7 @@ catalog:
   '@types/react-dom': ^19.3.0
   # Track the Node runtime major (Active LTS 26); Dependabot ignores major bumps so
   # the types can't drift ahead of the runtime (see .github/dependabot.yml).
-  '@types/node': ^26.6.6
+  '@types/node': ^26.6.11
   # Per-package add-ons (catalog-listed so they bump centrally even when used in only one app)
   '@next/eslint-plugin-next': ^16.4.6
   '@tanstack/eslint-plugin-query': ^5.100.14

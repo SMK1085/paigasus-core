@@ -171,14 +171,27 @@ fn page_of<T: Clone>(mut rows: Vec<T>, page: PageRequest, id_of: impl Fn(&T) -> 
     }
 }
 
+/// The one-organization rule of the gateway (SMA-851 D3) over the rows in memory: the orgs of
+/// the other active agents on a gateway model.
+fn check_gateway(agents: &[AgentRecord], gateway: Option<&GatewayModels>, id: &AgentId) -> Result<(), RegistryError> {
+    let Some(gateway) = gateway else { return Ok(()) };
+    let others: Vec<Uuid> = agents
+        .iter()
+        .filter(|a| &a.definition.id != id && a.archived_at.is_none() && gateway.names().contains(&a.definition.model_id))
+        .map(|a| a.definition.id.org())
+        .collect();
+    GatewayModels::check_one_org(id.org(), &others)
+}
+
 #[async_trait]
 impl AgentRegistry for MemRegistry {
-    async fn create(&self, id: &AgentId, fields: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn create(&self, id: &AgentId, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
         self.call("create");
         let mut agents = self.agents.lock().unwrap();
         if agents.iter().any(|a| a.definition.id.org() == id.org() && a.archived_at.is_none() && a.definition.name == fields.name) {
             return Err(RegistryError::NameTaken);
         }
+        check_gateway(&agents, gateway, id)?;
         let record = AgentRecord {
             definition: AgentDefinition {
                 id: id.clone(),
@@ -214,7 +227,7 @@ impl AgentRegistry for MemRegistry {
         Ok(page_of(rows, page, |a| a.definition.id.uuid()))
     }
 
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
         self.call("update");
         let mut agents = self.agents.lock().unwrap();
         let row = agents.iter_mut().find(|a| &a.definition.id == id).ok_or(RegistryError::NotFound)?;
@@ -231,6 +244,11 @@ impl AgentRegistry for MemRegistry {
         {
             return Err(RegistryError::NameTaken);
         }
+        let mut proposed = agents.clone();
+        if let Some(row) = proposed.iter_mut().find(|a| a.definition.id == me) {
+            row.definition.model_id = fields.model_id.clone();
+        }
+        check_gateway(&proposed, gateway, &me)?;
         let row = agents.iter_mut().find(|a| a.definition.id == me).expect("row");
         row.definition.name = fields.name.clone();
         row.definition.model_id = fields.model_id.clone();
@@ -278,12 +296,13 @@ impl AgentRegistry for MemRegistry {
     }
 }
 
-/// The capabilities of the tests: the model `m1` and the tool `memory`.
+/// The capabilities of the tests: the models `m1`, `g1` and `g2`, and the tool `memory`.
+/// [`gateway_harness`] makes `g1` and `g2` the gateway models.
 struct FakeCapabilities;
 
 impl RunCapabilities for FakeCapabilities {
     fn has_model(&self, model: &str) -> bool {
-        model == "m1"
+        matches!(model, "m1" | "g1" | "g2")
     }
 
     fn has_tool(&self, tool: &str) -> bool {
@@ -312,9 +331,18 @@ struct Harness {
 }
 
 fn harness(answer: Answer) -> Harness {
+    harness_with(answer, GatewayModels::default())
+}
+
+/// A harness whose gateway models are `g1` and `g2` (SMA-851 D3).
+fn gateway_harness(answer: Answer) -> Harness {
+    harness_with(answer, GatewayModels::new(["g1", "g2"]))
+}
+
+fn harness_with(answer: Answer, gateway: GatewayModels) -> Harness {
     let iam = Arc::new(RecordingIam::new(answer));
     let registry = Arc::new(MemRegistry::default());
-    let admin = AgentAdmin::new(registry.clone(), Arc::new(FakeCapabilities), iam.clone(), Arc::new(CountingIds::default()));
+    let admin = AgentAdmin::new(registry.clone(), Arc::new(FakeCapabilities), iam.clone(), Arc::new(CountingIds::default()), gateway);
     Harness { admin, iam, registry }
 }
 
@@ -828,4 +856,76 @@ async fn the_writes_pass_the_registry_refusals_through() {
     let archived = h.admin.archive(&user(), id).await.expect("archived");
     assert!(archived.archived_at.is_some());
     assert_eq!(h.admin.update(&user(), id, 2, fields()).await, Err(AdminError::Archived));
+}
+
+// ---- the one-organization rule of the gateway (SMA-851 D3) ------------------------------------
+
+fn on(model: &str, name: &str) -> AgentFields {
+    AgentFields {
+        model_id: model.to_owned(),
+        ..named(name)
+    }
+}
+
+/// The models of the active agents of `org` in the registry.
+fn models_of(h: &Harness, org: Uuid) -> Vec<String> {
+    let agents = h.registry.agents.lock().unwrap();
+    agents.iter().filter(|a| a.definition.id.org() == org).map(|a| a.definition.model_id.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_create_on_a_gateway_model_in_a_second_org_is_refused_and_writes_nothing() {
+    let h = gateway_harness(Answer::GrantsEverywhere(BOTH));
+    h.admin.create(&user(), org(), on("g1", "a")).await.expect("the first org");
+    assert_eq!(h.admin.create(&user(), other_org(), on("g1", "b")).await, Err(AdminError::GatewayOrgTaken));
+    // Another gateway model counts too: one key serves all of them.
+    assert_eq!(h.admin.create(&user(), other_org(), on("g2", "b")).await, Err(AdminError::GatewayOrgTaken));
+    assert!(models_of(&h, other_org()).is_empty());
+}
+
+#[tokio::test]
+async fn a_create_in_the_same_org_or_on_a_non_gateway_model_passes() {
+    let h = gateway_harness(Answer::GrantsEverywhere(BOTH));
+    h.admin.create(&user(), org(), on("g1", "a")).await.expect("the first org");
+    h.admin.create(&user(), org(), on("g2", "b")).await.expect("the same org");
+    h.admin.create(&user(), other_org(), on("m1", "c")).await.expect("a non-gateway model");
+    assert_eq!(models_of(&h, other_org()), vec!["m1".to_owned()]);
+}
+
+#[tokio::test]
+async fn with_no_gateway_models_the_rule_never_runs() {
+    let h = harness(Answer::GrantsEverywhere(BOTH));
+    h.admin.create(&user(), org(), on("g1", "a")).await.expect("the first org");
+    h.admin.create(&user(), other_org(), on("g1", "b")).await.expect("no gateway: no rule");
+}
+
+#[tokio::test]
+async fn an_update_to_a_gateway_model_in_a_second_org_is_refused_and_changes_nothing() {
+    let h = gateway_harness(Answer::GrantsEverywhere(BOTH));
+    h.admin.create(&user(), org(), on("g1", "a")).await.expect("the first org");
+    let other = h.admin.create(&user(), other_org(), on("m1", "b")).await.expect("a non-gateway model");
+    let id = key(other.definition.id.uuid());
+    assert_eq!(h.admin.update(&user(), id, 1, on("g1", "b")).await, Err(AdminError::GatewayOrgTaken));
+    let row = h.admin.get(&user(), id).await.expect("read");
+    assert_eq!((row.version, row.definition.model_id.as_str()), (1, "m1"));
+    // An update that keeps a non-gateway model passes.
+    h.admin.update(&user(), id, 1, on("m1", "renamed")).await.expect("a non-gateway model");
+}
+
+#[tokio::test]
+async fn an_update_in_the_org_of_the_gateway_agents_passes() {
+    let h = gateway_harness(Answer::GrantsEverywhere(BOTH));
+    let first = h.admin.create(&user(), org(), on("g1", "a")).await.expect("the first org");
+    let id = key(first.definition.id.uuid());
+    h.admin.update(&user(), id, 1, on("g2", "a")).await.expect("the same org");
+    let second = h.admin.create(&user(), org(), on("m1", "b")).await.expect("a non-gateway model");
+    h.admin.update(&user(), key(second.definition.id.uuid()), 1, on("g1", "b")).await.expect("the same org");
+}
+
+#[tokio::test]
+async fn an_archived_gateway_agent_does_not_hold_the_gateway() {
+    let h = gateway_harness(Answer::GrantsEverywhere(BOTH));
+    let first = h.admin.create(&user(), org(), on("g1", "a")).await.expect("the first org");
+    h.admin.archive(&user(), key(first.definition.id.uuid())).await.expect("archived");
+    h.admin.create(&user(), other_org(), on("g1", "b")).await.expect("no active gateway agent in another org");
 }

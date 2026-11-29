@@ -61,7 +61,7 @@ describe('the collapsible sidebar (SMA-783)', () => {
     expect(sidebar()).toHaveClass('hidden', 'md:flex');
     await user.click(toggle());
     expect(toggle()).toHaveAttribute('aria-expanded', 'false');
-    expect(sidebar().className).toBe('hidden');
+    expect(sidebar()).toHaveClass('hidden');
     await user.click(toggle());
     expect(toggle()).toHaveAttribute('aria-expanded', 'true');
     expect(sidebar()).toHaveClass('flex');

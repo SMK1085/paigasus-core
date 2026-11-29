@@ -2,12 +2,13 @@
 
 //! paigasus-agent-host composition root (spec §6.5). The boot order is:
 //!
-//! 1. load and validate the configuration, 2. start logging, 3. build the model registry
-//!    (the agents live in the database, SMA-852), 4. install the metrics recorder,
+//! 1. load and validate the configuration, 2. start logging, 3. build the model registry (the
+//!    gateway models of `[[models]]` when `[gateway]` is set, SMA-851; the agents live in the
+//!    database, SMA-852), 4. install the metrics recorder,
 //! 5. connect to the database (and, when the worker pool starts, the lease pool), 6. bind the HTTP
 //!    listener (and the metrics and gRPC listeners), 7. serve the boot router, 8. start the Prometheus
-//!    upkeep task, 9. migrate under the advisory lock and warn about each active agent whose model
-//!    this host does not serve, 10. when `[nats]` is set, check each
+//!    upkeep task, 9. migrate under the advisory lock, refuse two organizations on the gateway
+//!    models (SMA-851 D3) and warn about each active agent whose model this host does not serve, 10. when `[nats]` is set, check each
 //!    channel inbox and the durable (spec §9.1), 11. install the application router in the boot
 //!    slot, 12. start the NATS source, the scheduler loop (when `timers.enabled` is true) and,
 //!    when the pool starts, the worker pool, 13. wait for a shutdown signal and drain.
@@ -22,6 +23,7 @@ use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
 use paigasus_agent_host::adapters::grpc::AgentGrpcSlot;
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
+use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
@@ -44,6 +46,7 @@ use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, Work
 use paigasus_agent_host::config::Config;
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, RunCapabilities, Scheduler};
+use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
@@ -97,7 +100,8 @@ async fn serve() -> anyhow::Result<()> {
 
     // SMA-852: the agents live in the database. The pool starts whenever the worker is on, and it
     // takes the inboxes of the agents that exist, also those that are created later.
-    let models = Arc::new(model_registry()?);
+    let (models, gateway_probe) = model_registry(&config)?;
+    let models = Arc::new(models);
     let pool_starts = config.worker.enabled;
     if !pool_starts {
         tracing::info!("worker.enabled is false; the worker pool is off");
@@ -200,6 +204,14 @@ async fn serve() -> anyhow::Result<()> {
         });
     }
     tracing::info!(%config.http_addr, "paigasus-agent-host listener bound; migrating");
+
+    // The probe is detached and is not in `servers`: an ended task there stops the process. The
+    // boot does not fail on the probe.
+    if let Some(probe) = gateway_probe {
+        tokio::spawn(async move {
+            let _ = probe.run().await;
+        });
+    }
 
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
@@ -310,14 +322,18 @@ async fn connect(url: &str, max_connections: u32) -> Result<DatabaseConnection, 
     Database::connect(options).await
 }
 
-/// The model registry. In production it is empty (spec §6.2): the real provider is SMA-851. The
-/// `test-model` feature registers the file-scripted `scripted` model.
-fn model_registry() -> anyhow::Result<ModelRegistry> {
-    #[cfg_attr(not(feature = "test-model"), allow(unused_mut))]
+/// The model registry. With `[gateway]` set, it holds each `[[models]]` entry (SMA-851), also when
+/// `worker.enabled` is false. The `test-model` feature adds the file-scripted `scripted` model. The
+/// probe is `None` without a gateway.
+fn model_registry(config: &Config) -> anyhow::Result<(ModelRegistry, Option<GatewayProbe>)> {
     let mut models = ModelRegistry::default();
+    let probe = match &config.gateway {
+        Some(gateway) => Some(gateway_model::register(&mut models, gateway, &config.models)?),
+        None => None,
+    };
     #[cfg(feature = "test-model")]
     paigasus_agent_host::adapters::test_model::register(&mut models)?;
-    Ok(models)
+    Ok((models, probe))
 }
 
 /// The fault point of the run commit and the run worker. Only the `test-model` feature has one:
@@ -361,6 +377,7 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
         retry: config.retry.to_policy(),
         max_runs_per_lease: config.worker.max_runs_per_lease,
         caps,
+        host_fault: config.worker.host_fault_settings(),
     };
     Ok(WorkerPoolTask {
         worker: Arc::new(RunWorker::new(ports, settings)),
@@ -385,9 +402,16 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
         migrations_applied = migration.migrations_applied,
         "database migrations complete"
     );
+    let registry = PgAgentRegistry::new(db.clone());
+    // SMA-851 D3: every active agent on a gateway model has the same organization, because one
+    // gateway key serves them all. The agents live in the database (SMA-852), so the rule runs
+    // here, after the migration. A failed read stops the boot too: the rule is a check.
+    if !config.models.is_empty() {
+        config.check_gateway_agents_org(&registry.active_models().await?)?;
+    }
     // SMA-852 spec §6.7: one warning for each active agent whose model this host does not serve.
     // The boot goes on, also when the read fails: the warning is advice, not a check.
-    if let Err(e) = warn_unknown_models(&PgAgentRegistry::new(db.clone()), &HelikonCapabilities::new(Arc::clone(&models))).await {
+    if let Err(e) = warn_unknown_models(&registry, &HelikonCapabilities::new(Arc::clone(&models))).await {
         tracing::warn!(error = %e, "the check of the agent models failed");
     }
     let inboxes: Arc<dyn InboxRepository> = Arc::new(PgInboxRepository::new(db.clone()));
@@ -420,6 +444,8 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
                 Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
                 iam,
                 Arc::new(MintIds),
+                // SMA-851 D3: the API refuses a write that breaks the one-organization rule.
+                GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
             ));
             (Some(ingress), Some(admin))
         }
@@ -519,7 +545,7 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_LEASE_LOST_TOTAL,
-        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, release_after_shutdown or deadline)."
+        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown or deadline)."
     );
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
@@ -558,13 +584,17 @@ fn describe_agent_host_metrics() {
     // The worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
     describe_counter!(
         names::AGENT_HOST_RUNS_TOTAL,
-        "Runs that ended, labeled by class (completed, stopped, deterministic, transient, screened, discarded or shutdown)."
+        "Runs that ended, labeled by class (completed, stopped, deterministic, transient, host_fault, screened, discarded or shutdown)."
     );
-    describe_histogram!(names::AGENT_HOST_RUN_DURATION_SECONDS, "Duration of one run, from the claim to the end of the commit, in seconds.");
+    describe_histogram!(
+        names::AGENT_HOST_RUN_DURATION_SECONDS,
+        "Duration of one run, from just before the claim to the end of the commit, in seconds."
+    );
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
     describe_counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, "Run commits whose COMMIT statement failed, so the outcome is unknown.");
     describe_counter!(names::AGENT_HOST_WORKER_RESTARTS_TOTAL, "Restarts of a worker task of the pool.");
+    describe_gauge!(names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED, "1 while the worker pool pauses after host faults in a row, else 0.");
     describe_gauge!(
         names::AGENT_HOST_INBOX_LAG_SECONDS,
         "Age in seconds of the oldest due pending event of the agents that this host can take: active, with a served model. It is 0 when nothing is due."

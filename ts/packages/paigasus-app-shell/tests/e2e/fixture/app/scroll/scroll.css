@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+@import 'tailwindcss';
+@import '@paigasus/ui/styles.css';
+
+/* This package's shell classes and the ui package's classes live behind pnpm links, so Tailwind
+   does not scan them on its own. These paths are relative to this file. */
+@source '../../../../../src';
+@source '../../../../../../paigasus-ui/src';
+
+body {
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+}
