@@ -64,7 +64,7 @@ a gate. Do not copy it here.
 
 ### Moon and proto
 
-- Moon is 2.6.5 and proto is 0.64.0 (SMA-807; 2.5.3 and 0.61.1 before, SMA-595): `vcs.client` (not `manager`), `codeowners.sync`
+- Moon is 2.6.6 and proto is 0.64.1 (dependency sweep 2026-11-29; 2.6.5 and 0.64.0 before, SMA-807; 2.5.3 and 0.61.1 before that, SMA-595): `vcs.client` (not `manager`), `codeowners.sync`
   (not `syncOnRun`), Python/uv toolchains keyed `unstable_python` + a separate `unstable_uv`.
   The two pins are **coupled**: moon 2.5.3's Python toolchain plugin requires proto >= 0.60.0,
   and moon 2.5.3 reads the proto CLI at the fixed path `~/.proto/bin/proto` — neither `PATH` order nor
