@@ -99,6 +99,7 @@ mod tests {
                 first_byte_timeout_secs: 30,
                 stream_idle_timeout_secs: 300,
                 max_request_bytes: 1_048_576,
+                max_response_bytes: 33_554_432,
                 iam: IamClientConfig::default(),
                 upstream: UpstreamConfig {
                     openai: OpenAiConfig {

@@ -157,6 +157,22 @@ pub enum UpstreamError {
     /// The upstream answered `3xx`. The gateway never follows a redirect (D16).
     #[error("the {provider} upstream answered with a redirect ({status}), which the gateway does not follow")]
     Redirect { provider: Provider, status: StatusCode },
+    /// The non-stream upstream body passed the cap of its route (SMA-759). The read stopped
+    /// before the chunk that passed the cap, so `read` never passes `limit`. `read` is 0 when the
+    /// declared `Content-Length` was already over the cap. The text holds no body content.
+    #[error("the {provider} upstream answer ({status}) passed the response cap of {limit} bytes")]
+    BodyTooLarge {
+        provider: Provider,
+        /// The upstream status, known before the read.
+        status: StatusCode,
+        /// The D8 headers, so the answer keeps the upstream `request-id`. Boxed, so that every
+        /// `Result<_, UpstreamError>` stays small (`clippy::result_large_err`).
+        head: Box<ResponseHead>,
+        /// The bytes read before the stop.
+        read: usize,
+        /// The cap.
+        limit: usize,
+    },
     /// The configured CA bundle could not be read, parsed, or contained no certificates. A
     /// boot-time fault like `Build`.
     #[error("failed to load {} {path:?}", .provider.ca_key())]
@@ -179,6 +195,66 @@ pub fn classify(provider: Provider, e: reqwest::Error) -> UpstreamError {
     } else {
         UpstreamError::Transport { provider, source: e }
     }
+}
+
+/// How a client reads the upstream body (SMA-759 § 4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Read {
+    /// Return the UNBUFFERED chunk stream ([`UpstreamResponse::Stream`]).
+    Stream,
+    /// Read the whole body into memory ([`UpstreamResponse::Full`]), and stop the read when it
+    /// passes `max_bytes`. The cap is inclusive.
+    Full { max_bytes: usize },
+}
+
+/// Read a non-stream body from `chunks` with a cap of `max_bytes` (SMA-759 § 4.1).
+///
+/// A declared `content_length` over the cap returns [`UpstreamError::BodyTooLarge`] before any
+/// chunk is pulled. In the loop, the check comes before the copy, so the buffer never passes the
+/// cap and no chunk is pulled after the one that passes it. A chunk error maps through
+/// [`classify`]. Returning early drops `chunks`, which cancels the upstream request.
+pub(crate) async fn read_capped<S>(provider: Provider, status: StatusCode, head: ResponseHead, content_length: Option<u64>, chunks: S, max_bytes: usize) -> Result<Bytes, UpstreamError>
+where
+    S: futures::Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
+{
+    read_capped_vec(provider, status, head, content_length, chunks, max_bytes).await.map(Bytes::from)
+}
+
+/// [`read_capped`] before the `Bytes` conversion, so a test can read the buffer capacity.
+async fn read_capped_vec<S>(provider: Provider, status: StatusCode, head: ResponseHead, content_length: Option<u64>, mut chunks: S, max_bytes: usize) -> Result<Vec<u8>, UpstreamError>
+where
+    S: futures::Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
+{
+    use futures::StreamExt;
+
+    let too_large = |head: ResponseHead, read: usize| UpstreamError::BodyTooLarge {
+        provider,
+        status,
+        head: Box::new(head),
+        read,
+        limit: max_bytes,
+    };
+    // A `usize` always fits a `u64` on the supported targets.
+    if content_length.is_some_and(|n| n > max_bytes as u64) {
+        return Err(too_large(head, 0));
+    }
+    // Never pre-sized from `Content-Length`: the upstream controls that value.
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|e| classify(provider, e))?;
+        let needed = buf.len() + chunk.len();
+        if needed > max_bytes {
+            return Err(too_large(head, buf.len()));
+        }
+        if needed > buf.capacity() {
+            // Grow geometrically, so a body of many small chunks is not copied once per chunk,
+            // but never past the cap. So the capacity never passes `max_bytes`.
+            let target = needed.max(buf.capacity().saturating_mul(2)).min(max_bytes);
+            buf.reserve_exact(target - buf.len());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// The `source` of a `CaBundle` error raised when the bundle's certificates parse as PEM but not
@@ -674,6 +750,120 @@ mod tests {
             .to_string(),
             "the Anthropic upstream answered with a redirect (307 Temporary Redirect), which the gateway does not follow"
         );
+        assert_eq!(
+            UpstreamError::BodyTooLarge {
+                provider: p,
+                status: StatusCode::OK,
+                head: Box::default(),
+                read: 2000,
+                limit: 2000
+            }
+            .to_string(),
+            "the OpenAI upstream answer (200 OK) passed the response cap of 2000 bytes"
+        );
+    }
+
+    // ---- the capped non-stream read (SMA-759 § 4.1, T1) --------------------------------------
+    const CAP: usize = 1_000;
+
+    /// A chunk stream over `chunks` that counts each pull in `pulls`.
+    fn counted(chunks: Vec<Vec<u8>>, pulls: Arc<AtomicUsize>) -> impl futures::Stream<Item = Result<Bytes, reqwest::Error>> + Unpin {
+        use futures::StreamExt;
+        futures::stream::iter(chunks).map(move |c| {
+            pulls.fetch_add(1, Ordering::SeqCst);
+            Ok(Bytes::from(c))
+        })
+    }
+
+    fn chunks(n: usize, size: usize) -> Vec<Vec<u8>> {
+        (0..n).map(|i| vec![b'a' + (i % 26) as u8; size]).collect()
+    }
+
+    async fn read(content_length: Option<u64>, chunks: Vec<Vec<u8>>, cap: usize) -> (Result<Bytes, UpstreamError>, usize) {
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let out = read_capped(Provider::OpenAi, StatusCode::OK, ResponseHead::default(), content_length, counted(chunks, pulls.clone()), cap).await;
+        (out, pulls.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn a_body_of_exactly_the_cap_is_read() {
+        let (out, _) = read(None, chunks(10, 100), CAP).await;
+        assert_eq!(out.expect("a body of exactly the cap is accepted").len(), 1000);
+    }
+
+    #[tokio::test]
+    async fn one_byte_over_the_cap_is_refused() {
+        let mut c = chunks(10, 100);
+        c.push(vec![b'z']);
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let out = read_capped(Provider::Anthropic, StatusCode::CREATED, ResponseHead::default(), None, counted(c, pulls), CAP).await;
+        assert!(
+            matches!(
+                out,
+                Err(UpstreamError::BodyTooLarge {
+                    provider: Provider::Anthropic,
+                    status: StatusCode::CREATED,
+                    read: 1000,
+                    limit: 1000,
+                    ..
+                })
+            ),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_chunk_is_pulled_after_the_one_that_passes_the_cap() {
+        let (out, pulls) = read(None, chunks(20, 100), CAP).await;
+        assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 1000, .. })), "{out:?}");
+        assert_eq!(pulls, 11, "the read must stop at the chunk that passes the cap");
+    }
+
+    #[tokio::test]
+    async fn one_large_chunk_is_refused_before_the_copy() {
+        let (out, pulls) = read(None, vec![vec![b'x'; 65_536]], CAP).await;
+        assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 0, limit: 1000, .. })), "{out:?}");
+        assert_eq!(pulls, 1);
+    }
+
+    #[tokio::test]
+    async fn the_capacity_never_passes_the_cap() {
+        let mut c = chunks(7, 130);
+        c.push(vec![b'q'; 90]);
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let buf = read_capped_vec(Provider::OpenAi, StatusCode::OK, ResponseHead::default(), None, counted(c, pulls), CAP)
+            .await
+            .expect("1000 bytes fit");
+        assert_eq!(buf.len(), 1000);
+        assert!(buf.capacity() <= CAP, "the capacity {} passed the cap {CAP}", buf.capacity());
+    }
+
+    #[tokio::test]
+    async fn a_content_length_over_the_cap_reads_nothing() {
+        let (out, pulls) = read(Some(1001), chunks(10, 100), CAP).await;
+        assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 0, limit: 1000, .. })), "{out:?}");
+        assert_eq!(pulls, 0, "a declared body over the cap must not be read");
+    }
+
+    #[tokio::test]
+    async fn a_content_length_equal_to_the_cap_is_read() {
+        let (out, _) = read(Some(1000), chunks(10, 100), CAP).await;
+        assert_eq!(out.expect("a declared body equal to the cap is accepted").len(), 1000);
+    }
+
+    #[tokio::test]
+    async fn an_empty_body_is_read() {
+        let (out, pulls) = read(Some(0), Vec::new(), CAP).await;
+        assert!(out.expect("an empty body is accepted").is_empty());
+        assert_eq!(pulls, 0);
+    }
+
+    #[tokio::test]
+    async fn the_body_too_large_text_has_no_body_bytes() {
+        let (out, _) = read(None, vec![b"SECRET-BODY-CONTENT-".repeat(100)], CAP).await;
+        let text = out.expect_err("over the cap").to_string();
+        assert!(text.contains("OpenAI") && text.contains("200") && text.contains("1000"), "{text}");
+        assert!(!text.contains("SECRET-BODY-CONTENT"), "{text}");
     }
 
     #[test]

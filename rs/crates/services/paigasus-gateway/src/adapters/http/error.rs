@@ -200,6 +200,7 @@ impl From<UpstreamError> for GatewayError {
         match err {
             UpstreamError::Timeout { .. } => GatewayError::UpstreamTimeout,
             UpstreamError::Redirect { .. } => GatewayError::UpstreamRedirected,
+            UpstreamError::BodyTooLarge { .. } => GatewayError::UpstreamResponseTooLarge,
             UpstreamError::Connect { .. } | UpstreamError::Transport { .. } | UpstreamError::Build { .. } | UpstreamError::CaBundle { .. } | UpstreamError::InvalidHeaderValue { .. } => {
                 GatewayError::UpstreamUnavailable
             }
@@ -632,6 +633,16 @@ mod tests {
                 source: "boom".into()
             }),
             GatewayError::UpstreamUnavailable
+        );
+        assert_eq!(
+            GatewayError::from(UpstreamError::BodyTooLarge {
+                provider: Provider::OpenAi,
+                status: StatusCode::OK,
+                head: Box::default(),
+                read: 0,
+                limit: 1
+            }),
+            GatewayError::UpstreamResponseTooLarge
         );
     }
 

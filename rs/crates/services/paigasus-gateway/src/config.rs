@@ -36,6 +36,9 @@ pub struct GatewayConfig {
     pub first_byte_timeout_secs: u64,
     pub stream_idle_timeout_secs: u64,
     pub max_request_bytes: usize,
+    /// The cap on one non-stream chat upstream answer, with tool interception on or off
+    /// (SMA-759). Over it the gateway stops the read and answers 502 `upstream-response-too-large`.
+    pub max_response_bytes: usize,
     pub iam: IamClientConfig,
     pub upstream: UpstreamConfig,
     pub log_level: String,
@@ -716,6 +719,7 @@ struct Defaults {
     first_byte_timeout_secs: u64,
     stream_idle_timeout_secs: u64,
     max_request_bytes: usize,
+    max_response_bytes: usize,
     iam: IamClientConfig,
     upstream: UpstreamDefaults,
     log_level: String,
@@ -751,7 +755,8 @@ impl Default for Defaults {
             connect_timeout_secs: 10,
             first_byte_timeout_secs: 30,
             stream_idle_timeout_secs: 300,
-            max_request_bytes: 1_048_576, // 1 MiB
+            max_request_bytes: 1_048_576,   // 1 MiB
+            max_response_bytes: 33_554_432, // 32 MiB
             iam: IamClientConfig::default(),
             upstream: UpstreamDefaults::default(),
             log_level: "info".to_string(),
@@ -852,6 +857,10 @@ impl GatewayConfig {
 
         if self.max_request_bytes == 0 {
             return Err("max_request_bytes must be at least 1".to_string());
+        }
+
+        if self.max_response_bytes == 0 {
+            return Err("max_response_bytes must be at least 1".to_string());
         }
 
         if self.upstream.openai.api_key.expose_secret().is_empty() {
@@ -1882,6 +1891,31 @@ mod tests {
             jail.create_file("gateway.toml", &format!("stream_idle_timeout_secs = 0\n{}", valid_toml()))?;
             let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
             assert!(cfg.validate().is_err(), "expected stream_idle_timeout_secs = 0 to fail validation");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn max_response_bytes_defaults_to_32_mib_and_reads_the_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert_eq!(cfg.max_response_bytes, 33_554_432);
+            jail.set_env("GATEWAY_MAX_RESPONSE_BYTES", "5");
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert_eq!(cfg.max_response_bytes, 5);
+            assert!(cfg.validate().is_ok(), "a cap of 5 is valid");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn validate_rejects_zero_max_response_bytes() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &format!("max_response_bytes = 0\n{}", valid_toml()))?;
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            let err = cfg.validate().expect_err("expected max_response_bytes = 0 to fail validation");
+            assert!(err.contains("max_response_bytes"), "{err}");
             Ok(())
         });
     }

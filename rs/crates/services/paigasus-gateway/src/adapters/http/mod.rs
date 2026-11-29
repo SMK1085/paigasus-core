@@ -62,6 +62,9 @@ pub struct AppState {
     /// Max inbound request-body size in bytes; an over-limit body is rejected by [`bytes::EnvelopeBytes`]
     /// with a `413` rendered inside the OpenAI envelope (SMA-588).
     pub max_request_bytes: usize,
+    /// The cap on one non-stream chat upstream answer, with tool interception on or off
+    /// (SMA-759). Over it the gateway stops the read and answers 502 `upstream-response-too-large`.
+    pub max_response_bytes: usize,
     /// The capability toggles this build was configured with (SMA-505), projected once via
     /// `Capabilities::from_config` in `main.rs` (mirrors `paigasus-iam`'s `AppState.capabilities`
     /// — one source of truth, read by both the `chat` streaming guard and the `service_info`
@@ -379,6 +382,7 @@ mod tests {
             iam,
             openai: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,
+            max_response_bytes: 33_554_432,
             capabilities: crate::service_info::Capabilities { chat_stream: true },
             limits: None,
             dpop_enabled: false,

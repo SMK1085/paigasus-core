@@ -43,7 +43,7 @@ use super::relay::terminal_sse_error_stream;
 use super::usage::{BodyUsage, StreamUsage};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
-use crate::adapters::upstream::{ResponseHead, UpstreamError, UpstreamResponse};
+use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamResponse};
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::{CallerContext, Credential};
 
@@ -87,6 +87,9 @@ pub struct Endpoint {
     pub terminal: &'static str,
     /// The interception limits for this endpoint.
     pub limits: fn(&ToolInterception, &AppState) -> Limits,
+    /// SMA-759: the cap on one non-stream upstream answer of this endpoint. `None` means that the
+    /// settings of the route are missing, which boot validation makes unreachable.
+    pub max_body_bytes: fn(&AppState) -> Option<usize>,
 }
 
 /// Proxy one request through `endpoint`. See the module docs for the rules that bind it.
@@ -119,6 +122,16 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
         (Upstream::OpenAi(route), _) => Client::OpenAi(Arc::clone(&state.openai), route),
         (Upstream::Anthropic(route), Some(anthropic)) => Client::Anthropic(Arc::clone(anthropic), route),
         (Upstream::Anthropic(_), None) => return GatewayError::Internal.into_response(),
+    };
+    // SMA-759: a non-stream read stops at the cap of the endpoint. A missing cap is an internal
+    // fault, refused before the limits so it uses no quota.
+    let read = if stream {
+        Read::Stream
+    } else {
+        match (endpoint.max_body_bytes)(&state) {
+            Some(max_bytes) => Read::Full { max_bytes },
+            None => return GatewayError::Internal.into_response(),
+        }
     };
 
     // SMA-749: capture what the decider needs while the request ids still exist (SMA-504 § 4.3:
@@ -207,8 +220,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     let started = Instant::now();
     // EGRESS HYGIENE: only the raw body bytes cross the boundary — never the caller's headers.
     let result = match &client {
-        Client::OpenAi(openai, route) => openai.send(*route, body, stream).await,
-        Client::Anthropic(anthropic, route) => anthropic.send(*route, Method::POST, body, stream, &fwd).await,
+        Client::OpenAi(openai, route) => openai.send(*route, body, read).await,
+        Client::Anthropic(anthropic, route) => anthropic.send(*route, Method::POST, body, read, &fwd).await,
     };
 
     let (response, status) = match result {

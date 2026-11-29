@@ -233,6 +233,7 @@ fn build(
         iam,
         openai: Arc::new(openai(base_url, first_byte)),
         max_request_bytes: 1_048_576,
+        max_response_bytes: 33_554_432,
         capabilities: Capabilities { chat_stream },
         limits,
         dpop_enabled: false,

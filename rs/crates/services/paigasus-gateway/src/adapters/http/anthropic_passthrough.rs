@@ -33,7 +33,7 @@ use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use super::pipeline::record_upstream_call;
 use crate::adapters::anthropic::AnthropicRoute;
-use crate::adapters::upstream::UpstreamResponse;
+use crate::adapters::upstream::{Read, UpstreamResponse};
 use crate::domain::{CallerContext, Credential};
 
 /// What differs between the two routes.
@@ -107,6 +107,11 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
     let Some(client) = state.anthropic.as_ref() else {
         return GatewayError::Internal.into_response();
     };
+    // SMA-759: the answer is read with the `[messages]` hold cap. The routes are mounted only
+    // with `[messages]` on, so a missing table is an internal fault, refused before the limits.
+    let Some(max_bytes) = state.messages.as_ref().map(|m| m.max_held_bytes) else {
+        return GatewayError::Internal.into_response();
+    };
     let fwd = client.forward(headers, query);
 
     // D11: one unit of the request rate; no token is charged (the guard drops with no charge).
@@ -126,7 +131,7 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
     }
 
     let started = Instant::now();
-    let (response, status) = match client.send(route, method, body, false, &fwd).await {
+    let (response, status) = match client.send(route, method, body, Read::Full { max_bytes }, &fwd).await {
         Ok(UpstreamResponse::Full { status, head, body }) => {
             record_upstream_call(status, started, endpoint);
             let mut resp = with_upstream_content_type(status, &head, Body::from(body));

@@ -28,6 +28,7 @@ fn app_for(base_url: &str) -> Router {
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: 1_048_576,
+        max_response_bytes: 33_554_432,
         capabilities: Capabilities { chat_stream: true },
         // One request per window: the second request is refused by a limit.
         limits: Some(limits(rules(Some(1), None, None), Arc::new(MemoryLimitStore::new()))),
