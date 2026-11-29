@@ -4,7 +4,7 @@
 //! client (G4); `openai` is the outbound OpenAI egress client (G6); `limits` holds the limit-store
 //! adapters (SMA-677); `nats` is the tool-policy invalidation subscription (SMA-752); `decision_log`
 //! writes the tool decision records to a Redis stream (SMA-755); `history` holds the session history
-//! store adapters (SMA-753).
+//! store adapters (SMA-753); `judge` calls the judge model (SMA-857).
 
 pub mod anthropic;
 pub mod decision_log;
@@ -12,6 +12,7 @@ pub mod detectors;
 pub mod history;
 pub mod http;
 pub mod iam;
+pub mod judge;
 pub mod limits;
 pub mod nats;
 pub mod openai;

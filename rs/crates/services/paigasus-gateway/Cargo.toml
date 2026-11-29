@@ -103,6 +103,9 @@ tokio-util = { version = "0.7", features = ["rt"] }
 # and encodes it (`prost::Message`); `prost-types` names its `Timestamp` and `Duration`.
 prost = { workspace = true }
 prost-types = { workspace = true }
+# SMA-857 D12: `adapters::judge::prompt::prompt_hash` is the blake3 hash of the judge prompt. Already in
+# Cargo.lock through paigasus-iam.
+blake3 = { workspace = true }
 # SMA-752: the file policy source hashes file contents into the policy version.
 sha2 = "0.11"
 # SMA-755: the keyed (HMAC-SHA256) digest of the tool-call arguments in a decision record, and the

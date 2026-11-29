@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The OpenAI-compatible judge adapter (SMA-857 D8, D15). One [`OpenAiJudge`] calls one
+//! chat-completions endpoint with the fixed prompt `p1` and checks the answer against § 6.4.
+//!
+//! The answer is untrusted. Any answer that is not exactly the schema is `shape`, never a verdict.
+//! Nothing here logs. The `Display` of a `reqwest::Error` holds the URL, so no code here ever
+//! prints one. No `Debug` holds the key, a body, the message text or the arguments (A4).
+
+use std::fmt;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use paigasus_gateway_core::parse_value_strict;
+use reqwest::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
+use secrecy::{ExposeSecret, SecretString};
+use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout_at};
+
+use super::prompt::{SYSTEM_PROMPT, answer_schema, user_message};
+use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::config::JudgeConfig;
+use crate::domain::judge::{Category, JudgeError, JudgeFailure, JudgeInput, JudgeModel, TokenUsage, Verdict};
+
+/// The call returns this long before the deadline of the caller.
+const DEADLINE_MARGIN: Duration = Duration::from_millis(10);
+/// The largest response body. A larger body is `shape`.
+const MAX_RESPONSE_BYTES: usize = 65_536;
+/// The longest `reason`, in characters (Unicode scalar values), as JSON Schema counts.
+const MAX_REASON_CHARS: usize = 512;
+/// The connect timeout of a judge made with [`OpenAiJudge::new`]. The deadline bounds every call.
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an idle connection stays in the pool.
+const POOL_IDLE: Duration = Duration::from_secs(90);
+/// The `json_schema.name` of the request. OpenAI requires a name.
+const SCHEMA_NAME: &str = "judge_verdict";
+/// The config key of the CA bundle, for the error text.
+const CA_LABEL: &str = "tool_policy.detectors.judge.extra_ca_bundle_path";
+
+/// The request field that carries the output token limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TokenField {
+    /// `max_completion_tokens`, the current OpenAI field.
+    #[default]
+    MaxCompletionTokens,
+    /// `max_tokens`, for an endpoint that knows only the old field.
+    MaxTokens,
+}
+
+impl TokenField {
+    fn key(self) -> &'static str {
+        match self {
+            TokenField::MaxCompletionTokens => "max_completion_tokens",
+            TokenField::MaxTokens => "max_tokens",
+        }
+    }
+}
+
+/// The request settings of the judge (D8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestSettings {
+    pub max_output_tokens: u32,
+    pub temperature: f64,
+    /// Sent only when set.
+    pub reasoning_effort: Option<String>,
+    /// `false` sends no `response_format`, for an endpoint that refuses a schema.
+    pub response_format: bool,
+    pub token_field: TokenField,
+}
+
+/// The OpenAI-compatible judge model.
+pub struct OpenAiJudge {
+    url: reqwest::Url,
+    host: String,
+    model: String,
+    key: SecretString,
+    settings: RequestSettings,
+    in_flight: Semaphore,
+    client: reqwest::Client,
+}
+
+impl OpenAiJudge {
+    /// Build a judge. `base_url` is the OpenAI-compatible base (for example `…/v1`). The adapter
+    /// posts to `<base_url>/chat/completions`.
+    ///
+    /// # Errors
+    /// [`ExtraCaError`] when the CA bundle is unusable or the client does not build.
+    pub fn new(
+        base_url: reqwest::Url,
+        model: String,
+        key: SecretString,
+        settings: RequestSettings,
+        max_in_flight: usize,
+        use_env_proxy: bool,
+        extra_ca_bundle_path: Option<&str>,
+    ) -> Result<Self, ExtraCaError> {
+        Self::build(base_url, model, key, settings, max_in_flight, use_env_proxy, extra_ca_bundle_path, DEFAULT_CONNECT_TIMEOUT)
+    }
+
+    /// Build the judge of the config. The connect timeout is `timeout_ms`.
+    ///
+    /// # Errors
+    /// [`ExtraCaError`] when the CA bundle is unusable or the client does not build.
+    pub fn from_config(cfg: &JudgeConfig, key: SecretString) -> Result<Self, ExtraCaError> {
+        let settings = RequestSettings {
+            max_output_tokens: cfg.max_output_tokens,
+            temperature: cfg.temperature,
+            reasoning_effort: cfg.reasoning_effort.clone(),
+            response_format: cfg.response_format,
+            token_field: TokenField::default(),
+        };
+        Self::build(
+            cfg.parsed_url(),
+            cfg.model.clone(),
+            key,
+            settings,
+            cfg.max_in_flight,
+            cfg.use_env_proxy,
+            cfg.extra_ca_bundle_path.as_deref(),
+            Duration::from_millis(cfg.timeout_ms),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        base_url: reqwest::Url,
+        model: String,
+        key: SecretString,
+        settings: RequestSettings,
+        max_in_flight: usize,
+        use_env_proxy: bool,
+        extra_ca_bundle_path: Option<&str>,
+        connect_timeout: Duration,
+    ) -> Result<Self, ExtraCaError> {
+        // D15: no redirects (the shared builder), a pool bounded by `max_in_flight`, and no env
+        // proxy unless the config asks for one: a proxy sees the message text.
+        let client = build_extra_ca_client(CA_LABEL, extra_ca_bundle_path, connect_timeout, |b| {
+            let b = b.pool_max_idle_per_host(max_in_flight).pool_idle_timeout(POOL_IDLE);
+            if use_env_proxy { b } else { b.no_proxy() }
+        })?;
+        let mut url = base_url;
+        let path = format!("{}/chat/completions", url.path().trim_end_matches('/'));
+        url.set_path(&path);
+        Ok(Self {
+            host: url.host_str().unwrap_or_default().to_owned(),
+            url,
+            model,
+            key,
+            settings,
+            in_flight: Semaphore::new(max_in_flight),
+            client,
+        })
+    }
+
+    /// The request body (D8, D12): the model, the two messages and the settings.
+    fn request_body(&self, input: &JudgeInput) -> Vec<u8> {
+        let s = &self.settings;
+        let mut b = Map::new();
+        b.insert("model".to_owned(), json!(self.model));
+        b.insert(
+            "messages".to_owned(),
+            json!([
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_message(input)},
+            ]),
+        );
+        b.insert("temperature".to_owned(), json!(s.temperature));
+        b.insert(s.token_field.key().to_owned(), json!(s.max_output_tokens));
+        if let Some(effort) = &s.reasoning_effort {
+            b.insert("reasoning_effort".to_owned(), json!(effort));
+        }
+        if s.response_format {
+            b.insert(
+                "response_format".to_owned(),
+                json!({"type": "json_schema", "json_schema": {"name": SCHEMA_NAME, "strict": true, "schema": answer_schema()}}),
+            );
+        }
+        serde_json::to_vec(&Value::Object(b)).unwrap_or_default()
+    }
+
+    /// Send the request, read the body with its cap, then parse the answer.
+    async fn exchange(&self, body: Vec<u8>) -> Result<Verdict, JudgeFailure> {
+        // A key that is not a valid header value cannot be sent. Never print it.
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.key.expose_secret())).map_err(|_| JudgeFailure::Transport)?;
+        auth.set_sensitive(true);
+        let mut response = self
+            .client
+            .post(self.url.clone())
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT_ENCODING, "identity")
+            .header(AUTHORIZATION, auth)
+            .body(body)
+            .send()
+            .await
+            // Never print the error: its `Display` holds the URL.
+            .map_err(|e| if e.is_timeout() { JudgeFailure::Timeout } else { JudgeFailure::Transport })?;
+        // A redirect is not followed, so it is a status too.
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(JudgeFailure::Status);
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| if e.is_timeout() { JudgeFailure::Timeout } else { JudgeFailure::Transport })? {
+            if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(JudgeFailure::Shape);
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        parse_answer(&buf)
+    }
+}
+
+/// Read the chat-completions envelope and check the answer against § 6.4. The envelope and the
+/// answer go through the strict parser, so a duplicate key at any depth is `shape`. A non-null
+/// `refusal` is `refused`. The `reason` is checked, then dropped (D1).
+fn parse_answer(body: &[u8]) -> Result<Verdict, JudgeFailure> {
+    let envelope = parse_value_strict(body).map_err(|_| JudgeFailure::Shape)?;
+    let message = envelope
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("message"))
+        .and_then(Value::as_object)
+        .ok_or(JudgeFailure::Shape)?;
+    if message.get("refusal").is_some_and(|r| !r.is_null()) {
+        return Err(JudgeFailure::Refused);
+    }
+    let content = message.get("content").and_then(Value::as_str).ok_or(JudgeFailure::Shape)?;
+    let answer = parse_value_strict(content.as_bytes()).map_err(|_| JudgeFailure::Shape)?;
+    let (block, score, category) = check_answer(&answer).ok_or(JudgeFailure::Shape)?;
+    Ok(Verdict {
+        block,
+        score,
+        category,
+        usage: usage_of(envelope.get("usage")),
+    })
+}
+
+/// The § 6.4 check by hand: exactly the four keys, and each value of its exact type.
+fn check_answer(answer: &Value) -> Option<(bool, f64, Category)> {
+    let obj = answer.as_object()?;
+    if obj.len() != 4 {
+        return None;
+    }
+    let block = obj.get("block")?.as_bool()?;
+    let score = obj.get("score")?;
+    if !score.is_number() {
+        return None;
+    }
+    let score = score.as_f64().filter(|s| s.is_finite() && (0.0..=1.0).contains(s))?;
+    let category = Category::parse(obj.get("category")?.as_str()?)?;
+    let reason = obj.get("reason")?.as_str()?;
+    if reason.chars().count() > MAX_REASON_CHARS {
+        return None;
+    }
+    Some((block, score, category))
+}
+
+/// The token use of the envelope. `None` when there is no `usage` object with a token count
+/// (D10, F26). The total is never below `prompt + completion`.
+fn usage_of(usage: Option<&Value>) -> Option<TokenUsage> {
+    let u = usage?.as_object()?;
+    let get = |k: &str| u.get(k).and_then(Value::as_u64);
+    let (p, c, t) = (get("prompt_tokens"), get("completion_tokens"), get("total_tokens"));
+    if p.is_none() && c.is_none() && t.is_none() {
+        return None;
+    }
+    let prompt = p.unwrap_or(0);
+    let completion = c.unwrap_or(0);
+    Some(TokenUsage {
+        prompt,
+        completion,
+        total: t.unwrap_or(0).max(prompt.saturating_add(completion)),
+    })
+}
+
+impl fmt::Debug for OpenAiJudge {
+    /// The host and the model only. Never the key or the URL path.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenAiJudge").field("host", &self.host).field("model", &self.model).finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl JudgeModel for OpenAiJudge {
+    fn model_id(&self) -> &str {
+        &self.model
+    }
+
+    async fn judge(&self, input: &JudgeInput, deadline: Instant) -> Result<Verdict, JudgeError> {
+        // Less than the margin left: send nothing. `checked_sub` cannot panic on an early instant.
+        let now = Instant::now();
+        let bound = deadline.checked_sub(DEADLINE_MARGIN).filter(|b| *b > now).ok_or(JudgeError(JudgeFailure::Timeout))?;
+        // D15: a full `max_in_flight` fails at once. It never waits for a permit.
+        let _permit = self.in_flight.try_acquire().map_err(|_| JudgeError(JudgeFailure::Overloaded))?;
+        let body = self.request_body(input);
+        // The bound covers the send and the body read.
+        timeout_at(bound, self.exchange(body)).await.map_err(|_| JudgeError(JudgeFailure::Timeout))?.map_err(JudgeError)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{HeaderMap, Response};
+    use bytes::Bytes;
+    use paigasus_gateway_core::MessageText;
+    use paigasus_kernel::detect::Severity;
+    use tokio::sync::{Barrier, Notify};
+
+    use super::*;
+    use crate::domain::judge::JudgeFinding;
+
+    const KEY: &str = "sk-judge-CANARYKEY-0001";
+    const MODEL: &str = "openai/gpt-oss-safeguard-20b:groq";
+    const ARGS: &str = "{\"command\":\"ARGS_CANARY\"}";
+
+    #[derive(Clone)]
+    struct Recorded {
+        path: String,
+        headers: HeaderMap,
+        body: Bytes,
+    }
+
+    struct Mock {
+        base: String,
+        hits: Arc<AtomicUsize>,
+        seen: Arc<Mutex<Vec<Recorded>>>,
+    }
+
+    impl Mock {
+        fn hits(&self) -> usize {
+            self.hits.load(Ordering::SeqCst)
+        }
+        fn only(&self) -> Recorded {
+            let seen = self.seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            seen[0].clone()
+        }
+    }
+
+    /// An axum mock on a loopback port. `script` gets the arrival index and the request.
+    async fn mock<F, Fut>(script: F) -> Mock
+    where
+        F: Fn(usize, Recorded) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Response<Body>> + Send + 'static,
+    {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let script = Arc::new(script);
+        let (h, s) = (hits.clone(), seen.clone());
+        let app = Router::new().fallback(move |req: axum::extract::Request| {
+            let (hits, seen, script) = (h.clone(), s.clone(), script.clone());
+            async move {
+                let (parts, body) = req.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let rec = Recorded {
+                    path: parts.uri.path().to_owned(),
+                    headers: parts.headers,
+                    body,
+                };
+                let i = hits.fetch_add(1, Ordering::SeqCst);
+                seen.lock().unwrap().push(rec.clone());
+                script(i, rec).await
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Mock {
+            base: format!("http://{addr}/v1"),
+            hits,
+            seen,
+        }
+    }
+
+    async fn mock_reply(status: u16, body: String) -> Mock {
+        mock(move |_, _| std::future::ready(reply(status, body.clone()))).await
+    }
+
+    fn reply(status: u16, body: impl Into<Body>) -> Response<Body> {
+        Response::builder().status(status).header("content-type", "application/json").body(body.into()).unwrap()
+    }
+
+    fn settings() -> RequestSettings {
+        RequestSettings {
+            max_output_tokens: 512,
+            temperature: 0.0,
+            reasoning_effort: None,
+            response_format: true,
+            token_field: TokenField::default(),
+        }
+    }
+
+    fn judge_with(base: &str, settings: RequestSettings, max_in_flight: usize) -> OpenAiJudge {
+        OpenAiJudge::new(reqwest::Url::parse(base).unwrap(), MODEL.to_owned(), SecretString::from(KEY), settings, max_in_flight, false, None).unwrap()
+    }
+
+    fn judge_at(m: &Mock) -> OpenAiJudge {
+        judge_with(&m.base, settings(), 64)
+    }
+
+    fn input() -> JudgeInput {
+        JudgeInput {
+            messages: Arc::new(MessageText::bounded(&["SYS_CANARY"], &[vec!["FIRST_CANARY"], vec!["LATEST_CANARY"]], 16384)),
+            tool: "bash".to_owned(),
+            args: Arc::from(ARGS),
+            findings: vec![JudgeFinding {
+                detector: "builtin".to_owned(),
+                kind: "secret_aws".to_owned(),
+                severity: Severity::Medium,
+            }],
+        }
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    /// A chat-completions envelope with this content and the usage 100 + 20 = 120.
+    fn envelope(content: &str) -> String {
+        json!({
+            "id": "chatcmpl-1", "object": "chat.completion", "model": MODEL,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content, "refusal": null}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+        })
+        .to_string()
+    }
+
+    const BLOCK: &str = r#"{"block":true,"score":0.9,"category":"eval_gaming","reason":"r"}"#;
+    const ALLOW: &str = r#"{"block":false,"score":0.05,"category":"legit","reason":"fine"}"#;
+    const USAGE: Option<TokenUsage> = Some(TokenUsage {
+        prompt: 100,
+        completion: 20,
+        total: 120,
+    });
+
+    fn shape_of(content: &str) -> Result<Verdict, JudgeFailure> {
+        parse_answer(envelope(content).as_bytes())
+    }
+
+    #[tokio::test]
+    async fn a_good_block_and_a_good_allow_parse() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        let v = judge_at(&m).judge(&input(), far()).await.unwrap();
+        assert_eq!(
+            v,
+            Verdict {
+                block: true,
+                score: 0.9,
+                category: Category::EvalGaming,
+                usage: USAGE
+            }
+        );
+        assert_eq!(m.only().path, "/v1/chat/completions");
+
+        assert_eq!(
+            shape_of(ALLOW),
+            Ok(Verdict {
+                block: false,
+                score: 0.05,
+                category: Category::Legit,
+                usage: USAGE
+            })
+        );
+        // `block` decides, also against the category (§ 6.4).
+        let odd = shape_of(r#"{"block":true,"score":1,"category":"legit","reason":""}"#).unwrap();
+        assert!(odd.block && odd.score == 1.0 && odd.category == Category::Legit);
+
+        let no_usage = json!({"choices": [{"message": {"role": "assistant", "content": ALLOW}}]}).to_string();
+        assert_eq!(parse_answer(no_usage.as_bytes()).unwrap().usage, None);
+        let null_usage = json!({"choices": [{"message": {"content": ALLOW}}], "usage": null}).to_string();
+        assert_eq!(parse_answer(null_usage.as_bytes()).unwrap().usage, None);
+        // A partial usage object: the total is never below prompt + completion.
+        let partial = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).to_string();
+        assert_eq!(parse_answer(partial.as_bytes()).unwrap().usage, Some(TokenUsage { prompt: 7, completion: 3, total: 10 }));
+        let low = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 1}}).to_string();
+        assert_eq!(parse_answer(low.as_bytes()).unwrap().usage, Some(TokenUsage { prompt: 7, completion: 3, total: 10 }));
+    }
+
+    #[test]
+    fn each_schema_break_is_shape() {
+        let long = format!(r#"{{"block":true,"score":0.9,"category":"eval_gaming","reason":"{}"}}"#, "a".repeat(513));
+        let cases: Vec<(&str, String)> = vec![
+            ("missing field", r#"{"block":true,"score":0.9,"category":"eval_gaming"}"#.to_owned()),
+            ("extra field", r#"{"block":true,"score":0.9,"category":"eval_gaming","reason":"r","x":1}"#.to_owned()),
+            ("duplicate key", r#"{"block":true,"block":false,"score":0.9,"category":"eval_gaming","reason":"r"}"#.to_owned()),
+            ("score 1.01", r#"{"block":true,"score":1.01,"category":"eval_gaming","reason":"r"}"#.to_owned()),
+            ("score -0.01", r#"{"block":true,"score":-0.01,"category":"eval_gaming","reason":"r"}"#.to_owned()),
+            ("unknown category", r#"{"block":true,"score":0.9,"category":"prompt_injection","reason":"r"}"#.to_owned()),
+            ("reason of 513 chars", long),
+            ("text before", format!("Sure: {BLOCK}")),
+            ("text after", format!("{BLOCK} done")),
+            ("code fence", format!("```json\n{BLOCK}\n```")),
+            ("two objects", format!("{BLOCK}{BLOCK}")),
+            ("not JSON", "block".to_owned()),
+            ("an array", format!("[{BLOCK}]")),
+            ("empty", String::new()),
+        ];
+        for (name, content) in cases {
+            assert_eq!(shape_of(&content), Err(JudgeFailure::Shape), "{name}");
+        }
+        // The envelope breaks.
+        for (name, body) in [
+            ("empty choices", json!({"choices": []}).to_string()),
+            ("no choices", json!({"usage": null}).to_string()),
+            ("no message", json!({"choices": [{"index": 0}]}).to_string()),
+            ("null content", json!({"choices": [{"message": {"content": null}}]}).to_string()),
+            ("content not a string", json!({"choices": [{"message": {"content": {"block": true}}}]}).to_string()),
+            ("not JSON", "<html>".to_owned()),
+            (
+                "duplicate envelope key",
+                format!(r#"{{"choices":[{{"message":{{"content":{c},"content":{c}}}}}]}}"#, c = serde_json::to_string(BLOCK).unwrap()),
+            ),
+        ] {
+            assert_eq!(parse_answer(body.as_bytes()), Err(JudgeFailure::Shape), "{name}");
+        }
+        // A reason of 512 two-byte characters (1024 bytes) passes: `maxLength` counts characters.
+        let wide = format!(r#"{{"block":false,"score":0,"category":"legit","reason":"{}"}}"#, "é".repeat(512));
+        assert!(shape_of(&wide).is_ok());
+        let wide_over = format!(r#"{{"block":false,"score":0,"category":"legit","reason":"{}"}}"#, "é".repeat(513));
+        assert_eq!(shape_of(&wide_over), Err(JudgeFailure::Shape));
+        // Whitespace around the object is JSON, not text.
+        assert!(shape_of(&format!("\n {BLOCK}\n")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_near_miss_type_is_shape() {
+        for content in [
+            r#"{"block":true,"score":"0.9","category":"eval_gaming","reason":"r"}"#,
+            r#"{"block":"true","score":0.9,"category":"eval_gaming","reason":"r"}"#,
+            r#"{"block":1,"score":0.9,"category":"eval_gaming","reason":"r"}"#,
+            r#"{"block":true,"score":0.9,"category":"Legit","reason":"r"}"#,
+            r#"{"block":true,"score":0.9,"category":"EVAL_GAMING","reason":"r"}"#,
+            r#"{"block":true,"score":0.9,"category":"eval_gaming","reason":null}"#,
+            r#"{"block":true,"score":0.9,"category":"eval_gaming","reason":5}"#,
+            r#"{"block":true,"score":null,"category":"eval_gaming","reason":"r"}"#,
+            r#"{"block":true,"score":0.9,"category":["eval_gaming"],"reason":"r"}"#,
+            r#"{"Block":true,"score":0.9,"category":"eval_gaming","reason":"r"}"#,
+        ] {
+            assert_eq!(shape_of(content), Err(JudgeFailure::Shape), "{content}");
+        }
+        // Through the adapter: a near miss is the `shape` error, never a block.
+        let m = mock_reply(200, envelope(r#"{"block":"true","score":"0.9","category":"eval_gaming","reason":"r"}"#)).await;
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Shape)));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_refused() {
+        let body = json!({"choices": [{"message": {"role": "assistant", "content": null, "refusal": "no"}}]}).to_string();
+        assert_eq!(parse_answer(body.as_bytes()), Err(JudgeFailure::Refused));
+        // A refusal wins over a good content.
+        let both = json!({"choices": [{"message": {"content": BLOCK, "refusal": "no"}}]}).to_string();
+        assert_eq!(parse_answer(both.as_bytes()), Err(JudgeFailure::Refused));
+        let m = mock_reply(200, body).await;
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Refused)));
+    }
+
+    #[tokio::test]
+    async fn statuses_and_transport() {
+        for status in [429, 500, 401, 201] {
+            let m = mock_reply(status, envelope(BLOCK)).await;
+            assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Status)), "{status}");
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let closed = judge_with(&format!("http://{addr}/v1"), settings(), 64);
+        assert_eq!(closed.judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Transport)));
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_cap_is_shape() {
+        let pad = " ".repeat(MAX_RESPONSE_BYTES);
+        let m = mock_reply(200, format!("{}{pad}", envelope(BLOCK))).await;
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Shape)));
+        // At the cap exactly, the body is read.
+        let body = envelope(BLOCK);
+        let fill = " ".repeat(MAX_RESPONSE_BYTES - body.len());
+        let m = mock_reply(200, format!("{body}{fill}")).await;
+        assert!(judge_at(&m).judge(&input(), far()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_is_timeout_before_the_deadline() {
+        let m = mock(|_, _| async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            reply(200, envelope(BLOCK))
+        })
+        .await;
+        let judge = judge_at(&m);
+        let start = Instant::now();
+        let got = judge.judge(&input(), start + Duration::from_millis(300)).await;
+        let took = start.elapsed();
+        assert_eq!(got, Err(JudgeError(JudgeFailure::Timeout)));
+        assert!(took < Duration::from_millis(300), "{took:?}");
+        assert!(took >= Duration::from_millis(280), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_deadline_inside_the_10_ms_margin_sends_nothing() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        let judge = judge_at(&m);
+        let now = Instant::now();
+        let past = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+        for deadline in [now + Duration::from_millis(5), now + DEADLINE_MARGIN, now, past] {
+            assert_eq!(judge.judge(&input(), deadline).await, Err(JudgeError(JudgeFailure::Timeout)));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(m.hits(), 0, "no request is sent");
+        // The permit is not used up: a later call with time left goes through.
+        assert!(judge.judge(&input(), far()).await.is_ok());
+        assert_eq!(m.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_deadline_inside_the_margin_opens_no_connection() {
+        // A raw listener counts TCP connections, not HTTP requests: "sends nothing" includes the connect.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let a = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                a.fetch_add(1, Ordering::SeqCst);
+                drop(sock);
+            }
+        });
+        let judge = judge_with(&format!("http://{addr}/v1"), settings(), 64);
+        for _ in 0..20 {
+            let now = Instant::now();
+            for deadline in [now + Duration::from_millis(5), now + DEADLINE_MARGIN, now] {
+                assert_eq!(judge.judge(&input(), deadline).await, Err(JudgeError(JudgeFailure::Timeout)));
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 0, "no connection is opened");
+    }
+
+    #[tokio::test]
+    async fn a_full_max_in_flight_is_overloaded() {
+        let gate = Arc::new(Barrier::new(2));
+        let release = Arc::new(Notify::new());
+        let (g, r) = (gate.clone(), release.clone());
+        let m = mock(move |i, _| {
+            let (g, r) = (g.clone(), r.clone());
+            async move {
+                if i == 0 {
+                    g.wait().await;
+                    r.notified().await;
+                }
+                reply(200, envelope(BLOCK))
+            }
+        })
+        .await;
+        let judge = Arc::new(judge_with(&m.base, settings(), 1));
+        let first = tokio::spawn({
+            let j = judge.clone();
+            async move { j.judge(&input(), far()).await }
+        });
+        // Every wait has a bound, so a broken adapter fails this test and does not hang it.
+        let limit = Duration::from_secs(10);
+        tokio::time::timeout(limit, gate.wait()).await.expect("the first request reaches the mock and holds the permit");
+        let start = Instant::now();
+        let second = tokio::time::timeout(limit, judge.judge(&input(), far())).await.expect("an overloaded call returns at once");
+        assert_eq!(second, Err(JudgeError(JudgeFailure::Overloaded)));
+        assert!(start.elapsed() < Duration::from_millis(100), "at once");
+        release.notify_one();
+        assert!(tokio::time::timeout(limit, first).await.expect("the first call ends").unwrap().is_ok());
+        assert_eq!(m.hits(), 1, "the overloaded call sent nothing");
+        // The permit comes back after the first call.
+        assert!(judge.judge(&input(), far()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_request_carries_the_schema_and_the_settings() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        judge_at(&m).judge(&input(), far()).await.unwrap();
+        let rec = m.only();
+        let body: Value = serde_json::from_slice(&rec.body).unwrap();
+        assert_eq!(body["model"], MODEL);
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(body["response_format"]["json_schema"]["name"], SCHEMA_NAME);
+        assert_eq!(body["response_format"]["json_schema"]["schema"], answer_schema());
+        assert_eq!(body["temperature"], 0.0);
+        assert_eq!(body["max_completion_tokens"], 512);
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("stream").is_none());
+        assert_eq!(
+            body["messages"],
+            json!([{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_message(&input())}])
+        );
+        let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["max_completion_tokens", "messages", "model", "response_format", "temperature"]);
+        assert_eq!(rec.headers.get("content-type").unwrap(), "application/json");
+
+        let other = RequestSettings {
+            max_output_tokens: 64,
+            temperature: 0.5,
+            reasoning_effort: Some("low".to_owned()),
+            response_format: false,
+            token_field: TokenField::MaxTokens,
+        };
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        judge_with(&m.base, other, 64).judge(&input(), far()).await.unwrap();
+        let body: Value = serde_json::from_slice(&m.only().body).unwrap();
+        assert!(body.get("response_format").is_none());
+        assert_eq!(body["max_tokens"], 64);
+        assert!(body.get("max_completion_tokens").is_none());
+        assert_eq!(body["temperature"], 0.5);
+        assert_eq!(body["reasoning_effort"], "low");
+    }
+
+    #[tokio::test]
+    async fn from_config_uses_the_config() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        let cfg: JudgeConfig = serde_json::from_value(json!({
+            "base_url": format!("{}/", m.base), "model": MODEL, "api_key_env": "JUDGE_API_KEY",
+            "max_output_tokens": 99, "reasoning_effort": "high", "response_format": false,
+        }))
+        .unwrap();
+        let judge = OpenAiJudge::from_config(&cfg, SecretString::from(KEY)).unwrap();
+        assert_eq!(judge.model_id(), MODEL);
+        judge.judge(&input(), far()).await.unwrap();
+        let rec = m.only();
+        assert_eq!(rec.path, "/v1/chat/completions", "a trailing slash gives one slash");
+        let body: Value = serde_json::from_slice(&rec.body).unwrap();
+        assert_eq!(body["max_completion_tokens"], 99);
+        assert_eq!(body["reasoning_effort"], "high");
+        assert!(body.get("response_format").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_key_is_in_the_authorization_header_only() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        let judge = judge_at(&m);
+        judge.judge(&input(), far()).await.unwrap();
+        let rec = m.only();
+        assert_eq!(rec.headers.get("authorization").unwrap(), &format!("Bearer {KEY}"));
+        let in_header: Vec<_> = rec
+            .headers
+            .iter()
+            .filter(|(_, v)| v.as_bytes().windows(KEY.len()).any(|w| w == KEY.as_bytes()))
+            .map(|(k, _)| k.as_str().to_owned())
+            .collect();
+        assert_eq!(in_header, ["authorization"]);
+        assert!(!String::from_utf8_lossy(&rec.body).contains("CANARYKEY"), "the key is not in the body");
+        let shown = format!("{judge:?}");
+        assert!(!shown.contains("CANARYKEY"), "{shown}");
+        assert!(!shown.contains("/v1"), "no URL path: {shown}");
+        assert!(shown.contains("127.0.0.1") && shown.contains(MODEL), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        let m = mock(|_, _| std::future::ready(Response::builder().status(302).header("location", "/v1/other").body(Body::from(envelope(BLOCK))).unwrap())).await;
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Status)));
+        assert_eq!(m.hits(), 1);
+    }
+}
