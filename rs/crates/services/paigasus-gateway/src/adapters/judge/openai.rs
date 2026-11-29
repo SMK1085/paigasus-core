@@ -775,7 +775,7 @@ mod tests {
         let m = mock_reply(200, envelope(BLOCK)).await;
         let cfg: JudgeConfig = serde_json::from_value(json!({
             "base_url": format!("{}/", m.base), "model": MODEL, "api_key_env": "JUDGE_API_KEY",
-            "max_output_tokens": 99, "reasoning_effort": "high", "response_format": false,
+            "max_output_tokens": 99, "reasoning_effort": "high", "response_format": false, "temperature": 0.7,
         }))
         .unwrap();
         let judge = OpenAiJudge::from_config(&cfg, SecretString::from(KEY)).unwrap();
@@ -787,6 +787,8 @@ mod tests {
         assert_eq!(body["max_completion_tokens"], 99);
         assert_eq!(body["reasoning_effort"], "high");
         assert!(body.get("response_format").is_none());
+        // The gateway always sends its configured temperature (SMA-857 review).
+        assert_eq!(body["temperature"], 0.7);
     }
 
     #[tokio::test]
