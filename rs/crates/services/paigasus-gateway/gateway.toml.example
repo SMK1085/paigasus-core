@@ -288,17 +288,19 @@
 # The table is checked even when the detectors are off. An unset or empty api_key_env variable is a boot failure.
 # With tool_policy.enabled: 2 x (detectors.timeout_ms + timeout_ms) + tool_history.deadline (0 without [tool_history]) + 250
 #   must not exceed tool_interception.decide_timeout_secs * 1000. An org opts in with judge = true (file source) or in IAM.
+# No default model ships (SMA-857 D20): the operator sets model and base_url. See docs/evals/2026-11-29-sma-857-judge-bench.md.
 # [tool_policy.detectors.judge]
 # base_url             = "https://router.huggingface.co/v1"           # OpenAI-compatible; https, or http for a loopback host
-# model                = "<set by the SMA-857 benchmark>"             # the model id, for example "name:provider"
+# model                = "<the model that you choose>"                # the model id, for example "name:provider"
 # api_key_env          = "JUDGE_API_KEY"                              # the variable that holds the key; not GATEWAY_*
 # timeout_ms           = 1250                                         # the budget of the whole judge stage of one decision
 # failure_severity     = "high"                                       # info | low | medium | high
-# min_severity         = "low"                                        # a call goes to the judge when the built-in severity is in [min, max]
+# min_severity         = "low"                                        # a call goes to the judge when the highest earlier severity is in [min, max]
 # max_severity         = "medium"
 # always_tools         = []                                           # exact, case-sensitive tool names, for example ["bash", "shell"]
 # billing              = "tenant"                                     # tenant | operator
 # max_message_bytes    = 16384                                        # 8192 to 1048576; the message text that the judge reads
+# max_argument_bytes   = 65536                                        # 1024 to 1048576; larger call arguments are not sent (too_large)
 # max_output_tokens    = 512
 # temperature          = 0.0                                          # 0 to 2
 # # reasoning_effort   = "low"                                        # sent only when set

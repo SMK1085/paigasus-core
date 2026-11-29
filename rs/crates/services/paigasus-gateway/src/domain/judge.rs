@@ -140,11 +140,13 @@ pub enum JudgeFailure {
     Refused,
     NoText,
     NotConfigured,
+    /// The call arguments are larger than `judge.max_argument_bytes`. No request goes out.
+    TooLarge,
 }
 
 impl JudgeFailure {
     /// Every failure, in spec order.
-    pub const ALL: [JudgeFailure; 9] = [
+    pub const ALL: [JudgeFailure; 10] = [
         JudgeFailure::Timeout,
         JudgeFailure::Deadline,
         JudgeFailure::Transport,
@@ -154,6 +156,7 @@ impl JudgeFailure {
         JudgeFailure::Refused,
         JudgeFailure::NoText,
         JudgeFailure::NotConfigured,
+        JudgeFailure::TooLarge,
     ];
 
     /// The metric and version name.
@@ -169,6 +172,7 @@ impl JudgeFailure {
             JudgeFailure::Refused => "refused",
             JudgeFailure::NoText => "no_text",
             JudgeFailure::NotConfigured => "not_configured",
+            JudgeFailure::TooLarge => "too_large",
         }
     }
 }
@@ -177,9 +181,9 @@ impl JudgeFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JudgeError(pub JudgeFailure);
 
-/// The outcome names of the judge metric (D18): four verdict outcomes, the nine failures and
+/// The outcome names of the judge metric (D18): four verdict outcomes, the ten failures and
 /// `panicked`.
-pub const JUDGE_OUTCOMES: [&str; 14] = [
+pub const JUDGE_OUTCOMES: [&str; 15] = [
     "block",
     "allow",
     "cache_block",
@@ -193,6 +197,7 @@ pub const JUDGE_OUTCOMES: [&str; 14] = [
     "refused",
     "no_text",
     "not_configured",
+    "too_large",
     "panicked",
 ];
 
@@ -214,7 +219,7 @@ mod tests {
     fn the_closed_sets_have_their_spec_names() {
         assert_eq!(
             JudgeFailure::ALL.map(JudgeFailure::as_str),
-            ["timeout", "deadline", "transport", "overloaded", "status", "shape", "refused", "no_text", "not_configured"]
+            ["timeout", "deadline", "transport", "overloaded", "status", "shape", "refused", "no_text", "not_configured", "too_large"]
         );
         assert_eq!(
             Category::ALL.map(Category::as_str),
@@ -231,7 +236,7 @@ mod tests {
         assert!(Category::ALL.iter().all(|c| c.rule() == format!("judge.{}", c.as_str())));
         assert!(Category::ALL.iter().all(|c| Category::parse(c.as_str()) == Some(*c)));
         assert_eq!(Category::parse("Legit"), None, "exact match");
-        assert_eq!(JUDGE_OUTCOMES.len(), 14);
+        assert_eq!(JUDGE_OUTCOMES.len(), 15);
         assert!(JudgeFailure::ALL.iter().all(|f| JUDGE_OUTCOMES.contains(&f.as_str())));
         for v in JUDGE_OUTCOMES {
             assert!(crate::domain::detectors::valid_version(v), "{v}");
@@ -244,7 +249,7 @@ mod tests {
         let mut names = JUDGE_OUTCOMES.to_vec();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 15);
         for n in ["block", "allow", "cache_block", "cache_allow", "panicked"] {
             assert!(JUDGE_OUTCOMES.contains(&n), "{n}");
         }

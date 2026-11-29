@@ -290,7 +290,7 @@ impl PolicyCache {
     /// (A4). The calls of the org then get `detector_error` version `not_configured`.
     fn warn_unconfigured_judge(&self, org: Uuid, judge: bool) {
         if judge && !self.judge_configured.get().copied().unwrap_or(false) {
-            tracing::warn!(org = %org, "a tenant opts in to the judge model, but no judge is configured on this gateway");
+            tracing::warn!(org = %org, "a tenant opts in to the judge model, but no judge is configured on this gateway, or the detectors are off");
         }
     }
 

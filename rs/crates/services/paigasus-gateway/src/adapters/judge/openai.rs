@@ -216,7 +216,9 @@ impl OpenAiJudge {
             .await
             // Never print the error: its `Display` holds the URL.
             .map_err(|e| if e.is_timeout() { JudgeFailure::Timeout } else { JudgeFailure::Transport })?;
-        // A redirect is not followed, so it is a status too.
+        // Every status except 200 is `status`. This is stricter than spec D7 ("non-2xx") on
+        // purpose: a chat completion answers 200, so a 201 or a 204 is not a known answer. A
+        // redirect is not followed, so it is a status too.
         if response.status() != reqwest::StatusCode::OK {
             return Err(JudgeFailure::Status);
         }

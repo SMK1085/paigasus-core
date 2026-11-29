@@ -511,7 +511,15 @@ fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, Provide
 fn build_judge(cfg: &JudgeConfig, key: SecretString, clock: Arc<dyn Clock>) -> anyhow::Result<JudgeStage> {
     let model = OpenAiJudge::from_config(cfg, key).map_err(judge_build_error)?;
     let cache = JudgeCache::new(cfg.cache_entries, Duration::from_secs(cfg.cache_ttl_secs), clock);
-    let detector = JudgeDetector::new(Arc::new(model), cache, cfg.billing, cfg.failure_severity.into(), cfg.max_concurrency, cfg.max_output_tokens);
+    let detector = JudgeDetector::new(
+        Arc::new(model),
+        cache,
+        cfg.billing,
+        cfg.failure_severity.into(),
+        cfg.max_concurrency,
+        cfg.max_output_tokens,
+        cfg.max_argument_bytes,
+    );
     let url = cfg.parsed_url();
     tracing::info!(
         model = cfg.model.as_str(),
@@ -971,7 +979,7 @@ mod tool_policy_tests {
         for outcome in crate::domain::judge::JUDGE_OUTCOMES {
             assert_eq!(snap.get(&series(names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL, &[("outcome", outcome)])), Some(&0), "{outcome}");
         }
-        assert_eq!(crate::domain::judge::JUDGE_OUTCOMES.len(), 14);
+        assert_eq!(crate::domain::judge::JUDGE_OUTCOMES.len(), 15);
         for billing in ["tenant", "operator"] {
             assert_eq!(snap.get(&series(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, &[("billing", billing)])), Some(&0), "{billing}");
         }

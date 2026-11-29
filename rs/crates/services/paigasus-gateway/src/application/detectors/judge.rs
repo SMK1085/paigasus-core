@@ -63,14 +63,16 @@ pub struct JudgeDetector {
     failure_severity: Severity,
     max_concurrency: usize,
     max_output_tokens: u32,
+    max_argument_bytes: usize,
     kinds: BTreeSet<String>,
     warn: WarnLimiter<&'static str>,
 }
 
 impl JudgeDetector {
-    /// A detector that asks `model`, at most `max_concurrency` calls at the same time.
+    /// A detector that asks `model`, at most `max_concurrency` calls at the same time. A call with
+    /// more than `max_argument_bytes` of arguments is not sent (`too_large`).
     #[must_use]
-    pub fn new(model: Arc<dyn JudgeModel>, cache: JudgeCache, billing: JudgeBilling, failure_severity: Severity, max_concurrency: usize, max_output_tokens: u32) -> Self {
+    pub fn new(model: Arc<dyn JudgeModel>, cache: JudgeCache, billing: JudgeBilling, failure_severity: Severity, max_concurrency: usize, max_output_tokens: u32, max_argument_bytes: usize) -> Self {
         Self {
             model,
             cache,
@@ -78,6 +80,7 @@ impl JudgeDetector {
             failure_severity,
             max_concurrency: max_concurrency.max(1),
             max_output_tokens,
+            max_argument_bytes,
             kinds: BTreeSet::from([JUDGE_BLOCK.to_owned()]),
             warn: WarnLimiter::new(WARN_WINDOW),
         }
@@ -96,6 +99,11 @@ impl JudgeDetector {
             // A new kind of argument that this code cannot read: no verdict, not a silent allow.
             _ => return self.fail(batch, JudgeFailure::Shape),
         };
+        // Ruling FR1: an oversize call is not sent and not cut (a cut would change prompt `p1`).
+        // It fails closed before the cache, so no request and no cache entry.
+        if args.len() > self.max_argument_bytes {
+            return self.fail(batch, JudgeFailure::TooLarge);
+        }
         let findings = batch
             .earlier
             .get(index)
@@ -171,6 +179,7 @@ impl fmt::Debug for JudgeDetector {
             .field("billing", &self.billing)
             .field("failure_severity", &self.failure_severity)
             .field("max_concurrency", &self.max_concurrency)
+            .field("max_argument_bytes", &self.max_argument_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -233,6 +242,8 @@ mod tests {
 
     const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
     const CANARY: &str = "canary-7c2e-judge-text";
+    /// `judge.max_argument_bytes` of the test detectors: the smallest value that the config accepts.
+    const MAX_ARGS: usize = 1024;
 
     fn call(index: usize, tool: &str, args: &str) -> Subject {
         Subject::Call {
@@ -280,7 +291,7 @@ mod tests {
 
     fn detector(model: Arc<dyn JudgeModel>, billing: JudgeBilling, severity: Severity, concurrency: usize) -> JudgeDetector {
         let cache = JudgeCache::new(100, Duration::from_secs(600), Arc::new(SystemClock));
-        JudgeDetector::new(model, cache, billing, severity, concurrency, 512)
+        JudgeDetector::new(model, cache, billing, severity, concurrency, 512, MAX_ARGS)
     }
 
     /// The counters of one snapshot. A snapshot of the debugging recorder resets the counters, so a
@@ -425,6 +436,66 @@ mod tests {
             assert_eq!(c.calls(failure.as_str()), Some(1));
             assert_eq!(probe.total(), 0, "a failure charges nothing");
         }
+    }
+
+    /// JSON arguments of exactly `bytes` bytes, made of `fill` (an ASCII or a multi-byte char).
+    fn args_of(bytes: usize, fill: char) -> String {
+        let room = bytes - "{\"a\":\"\"}".len();
+        assert_eq!(room % fill.len_utf8(), 0, "the fill must divide the room");
+        let s = format!("{{\"a\":\"{}\"}}", fill.to_string().repeat(room / fill.len_utf8()));
+        assert_eq!(s.len(), bytes);
+        s
+    }
+
+    /// The cache key of a one-call batch from [`batch`] with `args`.
+    fn key_of(model: &dyn JudgeModel, args: &str) -> [u8; 32] {
+        JudgeCache::key(ORG, model.model_id(), PROMPT_VERSION, &text(), "shell", args, &[])
+    }
+
+    /// Ruling FR1: arguments over `max_argument_bytes` give `too_large` at the failure severity.
+    /// No request goes to the model, nothing is charged, and nothing is cached. A second try of
+    /// the same call is `too_large` again, with no request. The bound counts bytes, not chars.
+    #[tokio::test]
+    async fn arguments_over_the_bound_give_too_large_and_send_nothing() {
+        for fill in ['x', 'é'] {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let model = FakeModel::new(vec![verdict(false, Some(10)), verdict(false, Some(10))]);
+            let d = detector(model.clone(), JudgeBilling::Tenant, Severity::Medium, 4);
+            let probe = ProbeCharger::new();
+            let args = args_of(MAX_ARGS + fill.len_utf8(), fill);
+            if fill != 'x' {
+                assert!(args.chars().count() <= MAX_ARGS, "the chars are under the bound, the bytes are over it");
+            }
+            for round in 0..2 {
+                let b = batch(vec![call(0, "shell", &args)], Vec::new(), Some(text()), Some(probe.clone()));
+                let out = d.detect(b).await.expect("never Err");
+                assert_eq!(out, vec![vec![failure_finding(Severity::Medium, JudgeFailure::TooLarge)]], "{fill} round {round}");
+                assert_eq!(out[0][0].version, "too_large");
+            }
+            assert_eq!(model.calls(), 0, "{fill}: no request for an oversize call");
+            assert!(d.cache.get(&key_of(model.as_ref(), &args)).is_none(), "{fill}: no cache entry");
+            assert_eq!(probe.total(), 0, "{fill}: nothing is charged");
+            let c = Counters::take(&snapshotter);
+            assert_eq!(c.calls("too_large"), Some(2), "{fill}");
+        }
+    }
+
+    /// The boundary: arguments of exactly `max_argument_bytes` go to the model; one byte more do not.
+    #[tokio::test]
+    async fn arguments_of_exactly_the_bound_go_to_the_model() {
+        let model = FakeModel::new(vec![verdict(true, Some(10))]);
+        let d = detector(model.clone(), JudgeBilling::Tenant, Severity::High, 4);
+        let at = args_of(MAX_ARGS, 'x');
+        let out = d.detect(batch(vec![call(0, "shell", &at)], Vec::new(), Some(text()), None)).await.expect("never Err");
+        assert_eq!(out[0][0].kind, "judge_block", "exactly the bound is judged");
+        assert_eq!(model.calls(), 1);
+        assert_eq!(model.inputs()[0].args.len(), MAX_ARGS, "the arguments are sent whole, not cut");
+        let over = args_of(MAX_ARGS + 1, 'x');
+        let out = d.detect(batch(vec![call(0, "shell", &over)], Vec::new(), Some(text()), None)).await.expect("never Err");
+        assert_eq!(out[0][0].version, "too_large", "one byte more is not judged");
+        assert_eq!(model.calls(), 1);
     }
 
     #[tokio::test]

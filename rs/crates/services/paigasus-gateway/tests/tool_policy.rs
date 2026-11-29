@@ -3190,6 +3190,33 @@ mod detectors {
             }
         }
 
+        /// Ruling FR1: an `always_tools` call with arguments over `judge.max_argument_bytes` sends
+        /// no judge request. The record holds `detector_error` version `too_large` at the failure
+        /// severity (the default `high`), so the starter forbid on `max_severity >= 3` blocks it.
+        /// The same call with arguments at the bound sends one request (the negative control).
+        #[tokio::test]
+        async fn an_oversize_call_sends_nothing_and_gets_too_large() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant_block_high());
+            let s = Jc::new(&mock).with_extra("max_argument_bytes = 1024").boot(&dir);
+            // `{"q":"…"}` holds 8 bytes around the fill.
+            let over = format!("{{\"q\":\"{}\"}}", "x".repeat(1025 - 8));
+            assert_eq!(over.len(), 1025);
+            let ex = s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("fetch", over.as_str())]).await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(judge_findings(&call), detector_error(Severity::High, "too_large"), "{:?}", findings(&call));
+            assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED, "fail-closed at the default failure severity");
+            assert_eq!(mock.requests().len(), 0, "an oversize call sends nothing to the judge");
+
+            s.log.clear();
+            let at = format!("{{\"q\":\"{}\"}}", "x".repeat(1024 - 8));
+            let ex = s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("fetch", at.as_str())]).await;
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED);
+            assert!(judge_findings(&call_record(&s.log.records(), "fetch")).is_empty());
+            assert_eq!(mock.requests().len(), 1, "a call at the bound is judged");
+        }
+
         // --- who is asked ----------------------------------------------------------------------------
 
         /// D4: a call with no finding and a tool that is not in `always_tools` sends nothing. The

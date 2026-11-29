@@ -465,6 +465,8 @@ impl DetectorPipeline {
         if kept.len() < before {
             match stage {
                 Stage::Judge => {
+                    // Not reachable today: `JudgeDetector` makes only findings that pass this check.
+                    // If it becomes reachable, one call counts two outcomes (its own and `shape`).
                     kept.push(failure_finding(d.name(), d.failure_severity(), WebhookFailure::Shape));
                     count_judge_call(JudgeFailure::Shape.as_str());
                 }
@@ -1764,7 +1766,7 @@ mod tests {
 
     fn real_judge(model: Arc<dyn JudgeModel>) -> Arc<dyn Detector> {
         let cache = JudgeCache::new(100, Duration::from_secs(600), Arc::new(SystemClock));
-        Arc::new(JudgeDetector::new(model, cache, JudgeBilling::Operator, Severity::High, 4, 512))
+        Arc::new(JudgeDetector::new(model, cache, JudgeBilling::Operator, Severity::High, 4, 512, 65_536))
     }
 
     /// Ruling C10: a cut drops the detector future, so the detector counts nothing, and the pipeline

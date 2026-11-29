@@ -38,7 +38,7 @@ pub fn count_judge_tokens(billing: JudgeBilling, tokens: u64) {
     counter!(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "billing" => billing_label(billing)).increment(tokens);
 }
 
-/// Register every judge series at zero (SMA-857 D18): the 14 outcomes and the two billing values.
+/// Register every judge series at zero (SMA-857 D18): the 15 outcomes and the two billing values.
 /// The runtime calls it when the detectors are on and a judge is configured.
 pub fn prime_judge_metrics() {
     for outcome in JUDGE_OUTCOMES {
@@ -72,7 +72,7 @@ mod tests {
     use crate::test_support::counter;
 
     #[test]
-    fn prime_judge_metrics_primes_all_16_series_at_zero() {
+    fn prime_judge_metrics_primes_all_17_series_at_zero() {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         metrics::with_local_recorder(&recorder, prime_judge_metrics);
@@ -82,6 +82,6 @@ mod tests {
         for billing in ["tenant", "operator"] {
             assert_eq!(counter(&snapshotter, names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, &[("billing", billing)]), Some(0), "{billing}");
         }
-        assert_eq!(snapshotter.snapshot().into_vec().len(), 16, "no other series");
+        assert_eq!(snapshotter.snapshot().into_vec().len(), 17, "no other series");
     }
 }

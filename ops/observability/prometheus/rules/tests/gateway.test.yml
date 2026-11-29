@@ -548,6 +548,23 @@ tests:
               description: "More than 20 percent of the tool calls that the judge saw failed for 10m. Each failed call gets a detector_error finding with the judge failure_severity, so under a policy that blocks on it the calls are blocked. Read gateway_tool_policy_judge_calls_total by outcome. See RUNBOOK-observability.md, section \"GatewayJudgeFailing\"."
               runbook_url: "docs/ops/RUNBOOK-tool-policies.md#12-the-judge-model-sma-857"
 
+  # GatewayJudgeFailing: too_large (ruling FR1) is a failure. 30 % too_large for 15 minutes (3/min against allow 7/min).
+  - interval: 1m
+    input_series:
+      - series: 'gateway_tool_policy_judge_calls_total{outcome="allow"}'
+        values: '0+7x15'
+      - series: 'gateway_tool_policy_judge_calls_total{outcome="too_large"}'
+        values: '0+3x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayJudgeFailing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Gateway judge failures > 20% of judge calls"
+              description: "More than 20 percent of the tool calls that the judge saw failed for 10m. Each failed call gets a detector_error finding with the judge failure_severity, so under a policy that blocks on it the calls are blocked. Read gateway_tool_policy_judge_calls_total by outcome. See RUNBOOK-observability.md, section \"GatewayJudgeFailing\"."
+              runbook_url: "docs/ops/RUNBOOK-tool-policies.md#12-the-judge-model-sma-857"
+
   # GatewayJudgeFailing quiet: 10 % failures for 15 minutes (status 1/min against allow 9/min).
   - interval: 1m
     input_series:

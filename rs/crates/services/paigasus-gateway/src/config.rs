@@ -1186,6 +1186,9 @@ fn default_judge_billing() -> JudgeBilling {
 fn default_judge_max_message_bytes() -> usize {
     16_384
 }
+fn default_judge_max_argument_bytes() -> usize {
+    65_536
+}
 fn default_judge_max_output_tokens() -> u32 {
     512
 }
@@ -1208,6 +1211,10 @@ fn default_judge_cache_ttl_secs() -> u64 {
 /// The smallest and the largest `judge.max_message_bytes`.
 const MIN_JUDGE_MESSAGE_BYTES: usize = 8192;
 const MAX_JUDGE_MESSAGE_BYTES: usize = 1_048_576;
+
+/// The smallest and the largest `judge.max_argument_bytes`.
+const MIN_JUDGE_ARGUMENT_BYTES: usize = 1024;
+const MAX_JUDGE_ARGUMENT_BYTES: usize = 1_048_576;
 
 /// `[tool_policy.detectors.judge]` (SMA-857 § 6.1). `Serialize` and `Debug` are written by hand:
 /// they print the URL host, the model, the key env name, the limits and the count of always tools.
@@ -1236,6 +1243,10 @@ pub struct JudgeConfig {
     pub billing: JudgeBilling,
     #[serde(default = "default_judge_max_message_bytes")]
     pub max_message_bytes: usize,
+    /// A call with larger arguments does not go to the model: it gets `detector_error` version
+    /// `too_large` at the failure severity. The gateway never cuts the arguments.
+    #[serde(default = "default_judge_max_argument_bytes")]
+    pub max_argument_bytes: usize,
     #[serde(default = "default_judge_max_output_tokens")]
     pub max_output_tokens: u32,
     #[serde(default)]
@@ -1325,6 +1336,12 @@ impl JudgeConfig {
             return Err(format!(
                 "{J}.max_message_bytes must be from {MIN_JUDGE_MESSAGE_BYTES} to {MAX_JUDGE_MESSAGE_BYTES}; got {}",
                 self.max_message_bytes
+            ));
+        }
+        if !(MIN_JUDGE_ARGUMENT_BYTES..=MAX_JUDGE_ARGUMENT_BYTES).contains(&self.max_argument_bytes) {
+            return Err(format!(
+                "{J}.max_argument_bytes must be from {MIN_JUDGE_ARGUMENT_BYTES} to {MAX_JUDGE_ARGUMENT_BYTES}; got {}",
+                self.max_argument_bytes
             ));
         }
         if self.max_output_tokens == 0 {
@@ -3543,6 +3560,9 @@ mod tests {
             ("always_tools = [\"bash\", \"bash\"]", "judge.always_tools"),
             ("max_message_bytes = 8191", "judge.max_message_bytes"),
             ("max_message_bytes = 1048577", "judge.max_message_bytes"),
+            ("max_argument_bytes = 1023", "tool_policy.detectors.judge.max_argument_bytes"),
+            ("max_argument_bytes = 1048577", "tool_policy.detectors.judge.max_argument_bytes"),
+            ("max_argument_bytes = 0", "tool_policy.detectors.judge.max_argument_bytes"),
             ("max_output_tokens = 0", "judge.max_output_tokens"),
             ("temperature = -0.1", "judge.temperature"),
             ("temperature = 2.1", "judge.temperature"),
@@ -3556,6 +3576,16 @@ mod tests {
         for (field, want) in cases {
             let err = tp_load(&judge_toml(field)).and_then(|c| c.validate()).expect_err(field);
             assert!(err.contains(want), "{field}: {err}");
+        }
+    }
+
+    /// Ruling FR1: both ends of the `max_argument_bytes` range are accepted.
+    #[test]
+    fn the_argument_bound_accepts_both_ends_of_its_range() {
+        for n in [1024, 1_048_576] {
+            let cfg = tp_load(&judge_toml(&format!("max_argument_bytes = {n}"))).expect("loads");
+            cfg.validate().unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert_eq!(cfg.tool_policy.detectors.judge.as_ref().expect("the table").max_argument_bytes, n);
         }
     }
 
@@ -3602,6 +3632,7 @@ mod tests {
         assert!(j.always_tools.is_empty());
         assert_eq!(j.billing, JudgeBilling::Tenant);
         assert_eq!((j.max_message_bytes, j.max_output_tokens), (16_384, 512));
+        assert_eq!(j.max_argument_bytes, 65_536);
         assert!(j.temperature.abs() < f64::EPSILON);
         assert!(j.reasoning_effort.is_none());
         assert!(j.response_format && !j.use_env_proxy);
@@ -3704,6 +3735,7 @@ mod tests {
         assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
         let j = cfg.tool_policy.detectors.judge.as_ref().expect("the table");
         assert_eq!((j.timeout_ms, j.billing), (1250, JudgeBilling::Tenant));
+        assert_eq!(j.max_argument_bytes, 65_536, "the example holds the argument bound");
     }
 
     // --- SMA-750 `[upstream.anthropic]` and `[messages]` ----------------------------------------
