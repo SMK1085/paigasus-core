@@ -42,47 +42,11 @@ pub fn prn_canonicalize(s: String) -> napi::Result<String> {
     Prn::parse(&s).map(|p| p.canonical()).map_err(to_napi)
 }
 
-/// Return the stable `PrnError::kind()` token for an invalid PRN, or `""` if `s` parses.
-#[napi(js_name = "prnErrorKind")]
-pub fn prn_error_kind(s: String) -> String {
-    Prn::parse(&s).map_or_else(|e| e.kind().to_string(), |_| String::new())
-}
-
 /// Build a PRN from typed fields and return its canonical form, or throw `kind()`.
 #[napi(js_name = "prnBuild")]
 pub fn prn_build(service: String, region: String, org: String, resource_type: String, resource_id: String) -> napi::Result<String> {
     let candidate = format!("prn:pgs:{service}:{region}:{org}:{resource_type}/{resource_id}");
     Prn::parse(&candidate).map(|p| p.canonical()).map_err(to_napi)
-}
-
-/// Parse `s` and return its service field, or throw `kind()`.
-#[napi(js_name = "prnService")]
-pub fn prn_service(s: String) -> napi::Result<String> {
-    Prn::parse(&s).map(|p| p.service().to_string()).map_err(to_napi)
-}
-
-/// Parse `s` and return its region field, or throw `kind()`.
-#[napi(js_name = "prnRegion")]
-pub fn prn_region(s: String) -> napi::Result<String> {
-    Prn::parse(&s).map(|p| p.region().to_string()).map_err(to_napi)
-}
-
-/// Parse `s` and return its org field (hyphenated UUID, or `""` if absent), or throw `kind()`.
-#[napi(js_name = "prnOrg")]
-pub fn prn_org(s: String) -> napi::Result<String> {
-    Prn::parse(&s).map(|p| p.org().map(|u| u.as_hyphenated().to_string()).unwrap_or_default()).map_err(to_napi)
-}
-
-/// Parse `s` and return its resource-type field, or throw `kind()`.
-#[napi(js_name = "prnResourceType")]
-pub fn prn_resource_type(s: String) -> napi::Result<String> {
-    Prn::parse(&s).map(|p| p.resource_type().to_string()).map_err(to_napi)
-}
-
-/// Parse `s` and return its resource-id field (hyphenated UUID), or throw `kind()`.
-#[napi(js_name = "prnResourceId")]
-pub fn prn_resource_id(s: String) -> napi::Result<String> {
-    Prn::parse(&s).map(|p| p.resource_id().as_hyphenated().to_string()).map_err(to_napi)
 }
 
 /// Parse `s` ONCE and return `[errorKind, service, region, org, resourceType, resourceId]`: always
