@@ -34,9 +34,10 @@ const MAX_LISTED_GAPS: usize = 20;
 /// The usage text.
 pub const USAGE: &str = "usage: paigasus-gateway decisions export --org <uuid> --since <rfc3339> --until <rfc3339>\n    \
 [--principal <prn>] [--api-key <id>] [--max-lag <n>s|m|h] [--max-events <n>]\n    \
-[--out <file>] [--report <file>] [--nats-url-file <file>] [--creds <file>] [--ca <file>]\n\
+[--out <file>] [--report <file>] [--policy-schema <file>] [--nats-url-file <file>] [--creds <file>] [--ca <file>]\n\
 The NATS URL comes from --nats-url-file or from PAIGASUS_NATS_URL. It is never an argument.\n\
---ca is a PEM bundle that REPLACES the system trust store. Without it the system roots are used.";
+--ca is a PEM bundle that REPLACES the system trust store. Without it the system roots are used.\n\
+--policy-schema writes a relaxed copy for dogwood replay to <--out>.replay.cedarschema";
 
 /// The exit codes of the command (§ 5.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,7 @@ pub struct ExportArgs {
     pub max_events: usize,
     pub out: Option<PathBuf>,
     pub report: Option<PathBuf>,
+    pub policy_schema: Option<PathBuf>,
     pub nats_url_file: Option<PathBuf>,
     pub creds: Option<PathBuf>,
     pub ca: Option<PathBuf>,
@@ -106,7 +108,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     let mut api_key = None;
     let mut max_lag = DEFAULT_MAX_LAG;
     let mut max_events = DEFAULT_MAX_EVENTS;
-    let (mut out, mut report, mut nats_url_file, mut creds, mut ca) = (None, None, None, None, None);
+    let (mut out, mut report, mut policy_schema, mut nats_url_file, mut creds, mut ca) = (None, None, None, None, None, None);
     let mut it = args.into_iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("missing value for {flag}"));
@@ -125,6 +127,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
             }
             "--out" => out = Some(PathBuf::from(value()?)),
             "--report" => report = Some(PathBuf::from(value()?)),
+            "--policy-schema" => policy_schema = Some(PathBuf::from(value()?)),
             "--nats-url-file" => nats_url_file = Some(PathBuf::from(value()?)),
             "--creds" => creds = Some(PathBuf::from(value()?)),
             "--ca" => ca = Some(PathBuf::from(value()?)),
@@ -144,9 +147,32 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     }
     // The summary write would replace the trace, and the command would still exit 0.
     if let (Some(o), Some(r)) = (&out, &report)
-        && same_destination(o, r)?
+        && same_destination(o, "--out", r, "--report")?
     {
         return Err("--out and --report must be different files".to_owned());
+    }
+    if let Some(schema) = &policy_schema {
+        let out = out.as_deref().ok_or("--policy-schema needs --out")?;
+        let relaxed = relaxed_path(out);
+        if same_destination(schema, "--policy-schema", out, "--out")? {
+            return Err("--policy-schema and --out must be different files".to_owned());
+        }
+        if let Some(r) = &report
+            && same_destination(schema, "--policy-schema", r, "--report")?
+        {
+            return Err("--policy-schema and --report must be different files".to_owned());
+        }
+        if same_destination(schema, "--policy-schema", &relaxed, "the relaxed schema file")? {
+            return Err("--policy-schema and the relaxed schema file must be different files".to_owned());
+        }
+        if same_destination(out, "--out", &relaxed, "the relaxed schema file")? {
+            return Err("--out and the relaxed schema file must be different files".to_owned());
+        }
+        if let Some(r) = &report
+            && same_destination(r, "--report", &relaxed, "the relaxed schema file")?
+        {
+            return Err("--report and the relaxed schema file must be different files".to_owned());
+        }
     }
     Ok(ExportArgs {
         org,
@@ -158,6 +184,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
         max_events,
         out,
         report,
+        policy_schema,
         nats_url_file,
         creds,
         ca,
@@ -199,9 +226,20 @@ pub fn same_existing_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
-/// True when the two paths write to the same file.
-fn same_destination(out: &std::path::Path, report: &std::path::Path) -> Result<bool, String> {
-    Ok(resolve_destination(out, "--out")? == resolve_destination(report, "--report")? || same_existing_file(out, report))
+/// True when the two paths write to the same file. The flags name the paths in an error.
+pub fn same_destination(a: &std::path::Path, a_flag: &str, b: &std::path::Path, b_flag: &str) -> Result<bool, String> {
+    Ok(resolve_destination(a, a_flag)? == resolve_destination(b, b_flag)? || same_existing_file(a, b))
+}
+
+/// The suffix of the relaxed schema file, added to the `--out` path.
+pub const RELAXED_SUFFIX: &str = ".replay.cedarschema";
+
+/// The path of the relaxed schema file: the `--out` path plus [`RELAXED_SUFFIX`].
+#[must_use]
+pub fn relaxed_path(out: &std::path::Path) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(RELAXED_SUFFIX);
+    PathBuf::from(name)
 }
 
 /// One message of the stream: its payload and the time that JetStream stored it.
@@ -1015,6 +1053,59 @@ ALLOW a call that the gateway blocked.\n";
         let real = dir.path().canonicalize().unwrap();
         let err = export_args_with(&real.join("missing").join("trace.dw"), &real.join("report.txt")).unwrap_err();
         assert!(err.contains("--out") && err.contains("cannot be resolved"), "{err}");
+    }
+
+    const SPAN4: [&str; 4] = ["--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z"];
+
+    fn four_args(schema: &std::path::Path, out: &std::path::Path, report: &std::path::Path) -> Result<ExportArgs, String> {
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--policy-schema", schema.to_str().unwrap(), "--out", out.to_str().unwrap(), "--report", report.to_str().unwrap()]);
+        parse_args(base(&v))
+    }
+
+    #[test]
+    fn policy_schema_needs_out() {
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--policy-schema", "s.cedarschema"]);
+        assert!(parse_args(base(&v)).unwrap_err().contains("--policy-schema needs --out"));
+    }
+
+    #[test]
+    fn the_relaxed_path_is_out_plus_the_suffix() {
+        assert_eq!(relaxed_path(std::path::Path::new("/tmp/acme.log")), PathBuf::from("/tmp/acme.log.replay.cedarschema"));
+        assert_eq!(relaxed_path(std::path::Path::new("t.log")), PathBuf::from("t.log.replay.cedarschema"));
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--out", "t.log", "--policy-schema", "s"]);
+        assert_eq!(parse_args(base(&v)).unwrap().policy_schema, Some(PathBuf::from("s")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_pair_of_the_four_paths_that_alias_is_refused() {
+        // The paths: 0 policy schema, 1 out, 2 report, 3 the relaxed file (derived from out).
+        for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().canonicalize().unwrap();
+            let out = real.join("t.log");
+            let p = [real.join("s.cedarschema"), out.clone(), real.join("r.txt"), relaxed_path(&out)];
+            std::fs::write(&p[i], "x").unwrap();
+            std::fs::hard_link(&p[i], &p[j]).unwrap();
+            let err = four_args(&p[0], &p[1], &p[2]).unwrap_err();
+            assert!(err.contains("different files"), "pair {i},{j}: {err}");
+        }
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--policy-schema", "t.log", "--out", "t.log"]);
+        assert!(parse_args(base(&v)).unwrap_err().contains("different files"));
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--out", "t.log", "--policy-schema", "r.txt", "--report", "r.txt"]);
+        assert!(parse_args(base(&v)).unwrap_err().contains("different files"));
+    }
+
+    #[test]
+    fn four_different_paths_are_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        assert!(four_args(&real.join("s.cedarschema"), &real.join("t.log"), &real.join("r.txt")).is_ok());
     }
 
     #[test]

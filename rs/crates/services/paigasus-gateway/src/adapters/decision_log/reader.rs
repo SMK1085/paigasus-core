@@ -5,7 +5,7 @@
 //! An error text never holds the NATS URL, because a URL can hold credentials.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use async_nats::jetstream::{self, consumer::DeliverPolicy, consumer::pull::OrderedConfig};
@@ -13,7 +13,9 @@ use futures::StreamExt;
 use time::OffsetDateTime;
 
 use super::jetstream::{STREAM, subject_for};
-use crate::application::decision_export::{Exit, ExportArgs, Exported, USAGE, export, parse_args, same_existing_file};
+use super::replay_schema::read_policy_schema;
+use crate::application::decision_export::{Exit, ExportArgs, Exported, USAGE, count_undeclared, export, parse_args, relaxed_path, same_existing_file};
+use paigasus_gateway_core::decision_log::replay_schema::{gateway_actions, relax};
 
 /// The inbox prefix of `gateway-decision-reader` (P-13).
 pub const READER_INBOX_PREFIX: &str = "_INBOX_GW_RD";
@@ -188,6 +190,22 @@ pub async fn run(args: Vec<String>) -> Exit {
             return Exit::BadArgs;
         }
     };
+    // The schema work comes first, so that a bad schema never starts a NATS read.
+    let relaxed = match &args.policy_schema {
+        Some(path) => {
+            let prepared = read_policy_schema(path)
+                .and_then(|text| relax(&text).map_err(|e| e.to_string()))
+                .and_then(|relaxed| gateway_actions(&relaxed).map(|declared| (relaxed, declared)).map_err(|e| e.to_string()));
+            match prepared {
+                Ok(pair) => Some(pair),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return Exit::BadArgs;
+                }
+            }
+        }
+        None => None,
+    };
     let read = match read_bounded(&args).await {
         Ok(r) => r,
         Err(e) => {
@@ -203,20 +221,41 @@ pub async fn run(args: Vec<String>) -> Exit {
         }
     };
     result.summary.read_stopped_at = read.stopped_at;
+    // `parse_args` makes sure that `--out` is set when `--policy-schema` is set.
+    let relaxed_file = args.out.as_deref().filter(|_| relaxed.is_some()).map(relaxed_path);
+    if let Some((_, declared)) = &relaxed {
+        result.summary.replay_schema = relaxed_file.clone();
+        result.summary.undeclared = count_undeclared(&result.actions, declared);
+    }
     let summary = result.summary.to_string();
     if let Err(e) = write_all(&args, &result.lines) {
         eprintln!("error: the trace could not be written: {e}");
         return Exit::Nats;
     }
+    if let (Some((text, _)), Some(path)) = (&relaxed, &relaxed_file) {
+        let others: Vec<&Path> = args.out.iter().chain(args.report.iter()).map(PathBuf::as_path).collect();
+        match write_guarded(path, &others, text) {
+            Ok(()) => {}
+            Err(WriteError::Alias) => {
+                eprintln!("error: the relaxed schema file must not be the same file as --out or --report");
+                return Exit::BadArgs;
+            }
+            Err(WriteError::Io(e)) => {
+                eprintln!("error: the relaxed schema could not be written: {e}");
+                return Exit::Nats;
+            }
+        }
+    }
     eprint!("{summary}");
     if let Some(path) = &args.report {
-        match write_report(path, args.out.as_deref(), &summary) {
+        let others: Vec<&Path> = args.out.iter().map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
+        match write_guarded(path, &others, &summary) {
             Ok(()) => {}
-            Err(ReportError::Alias) => {
+            Err(WriteError::Alias) => {
                 eprintln!("error: --out and --report must be different files");
                 return Exit::BadArgs;
             }
-            Err(ReportError::Io(e)) => {
+            Err(WriteError::Io(e)) => {
                 eprintln!("error: the report could not be written: {e}");
                 return Exit::Nats;
             }
@@ -225,22 +264,20 @@ pub async fn run(args: Vec<String>) -> Exit {
     Exit::Done
 }
 
-enum ReportError {
-    /// `--report` is the same file as the trace.
+enum WriteError {
+    /// The path is the same file as one of the other outputs.
     Alias,
     Io(std::io::Error),
 }
 
-/// Write the summary to `--report`, after the trace is on disk. A report that aliases the trace is refused,
-/// so the summary cannot replace the trace. The up-front check in `parse_args` cannot see a hard link or a
-/// dangling symlink to the trace path.
-fn write_report(report: &std::path::Path, out: Option<&std::path::Path>, summary: &str) -> Result<(), ReportError> {
-    if let Some(out) = out
-        && same_existing_file(report, out)
-    {
-        return Err(ReportError::Alias);
+/// Write `text` to `path`, after the other outputs are on disk. A path that aliases one of them is refused, so
+/// the text cannot replace that file. The up-front check in `parse_args` cannot see a hard link or a dangling
+/// symlink that appears later.
+fn write_guarded(path: &Path, others: &[&Path], text: &str) -> Result<(), WriteError> {
+    if others.iter().any(|other| same_existing_file(path, other)) {
+        return Err(WriteError::Alias);
     }
-    std::fs::write(report, summary).map_err(ReportError::Io)
+    std::fs::write(path, text).map_err(WriteError::Io)
 }
 
 #[cfg(all(test, unix))]
@@ -253,7 +290,7 @@ mod tests {
         let (out, report) = (dir.path().join("trace.dw"), dir.path().join("report.txt"));
         std::fs::write(&out, "trace").unwrap();
         std::fs::hard_link(&out, &report).unwrap();
-        assert!(matches!(write_report(&report, Some(&out), "summary"), Err(ReportError::Alias)));
+        assert!(matches!(write_guarded(&report, &[&out], "summary"), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
     }
 
@@ -264,8 +301,39 @@ mod tests {
         std::os::unix::fs::symlink(&out, &report).unwrap();
         // The up-front check ran while the trace did not exist. Now the trace is written.
         std::fs::write(&out, "trace").unwrap();
-        assert!(matches!(write_report(&report, Some(&out), "summary"), Err(ReportError::Alias)));
+        assert!(matches!(write_guarded(&report, &[&out], "summary"), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
+    }
+
+    #[test]
+    fn a_hard_link_relaxed_file_is_refused_and_the_trace_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, relaxed) = (dir.path().join("trace.dw"), dir.path().join("trace.dw.replay.cedarschema"));
+        std::fs::write(&out, "trace").unwrap();
+        std::fs::hard_link(&out, &relaxed).unwrap();
+        assert!(matches!(write_guarded(&relaxed, &[&out], "relaxed"), Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
+    }
+
+    #[test]
+    fn a_dangling_symlink_relaxed_file_to_the_trace_is_refused_and_the_trace_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, relaxed) = (dir.path().join("trace.dw"), dir.path().join("trace.dw.replay.cedarschema"));
+        std::os::unix::fs::symlink(&out, &relaxed).unwrap();
+        std::fs::write(&out, "trace").unwrap();
+        assert!(matches!(write_guarded(&relaxed, &[&out], "relaxed"), Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
+    }
+
+    #[test]
+    fn a_report_that_is_a_hard_link_of_the_relaxed_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, relaxed, report) = (dir.path().join("trace.dw"), dir.path().join("trace.dw.replay.cedarschema"), dir.path().join("report.txt"));
+        std::fs::write(&out, "trace").unwrap();
+        std::fs::write(&relaxed, "relaxed").unwrap();
+        std::fs::hard_link(&relaxed, &report).unwrap();
+        assert!(matches!(write_guarded(&report, &[&out, &relaxed], "summary"), Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&relaxed).unwrap(), "relaxed");
     }
 
     #[test]
@@ -273,7 +341,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (out, report) = (dir.path().join("trace.dw"), dir.path().join("report.txt"));
         std::fs::write(&out, "trace").unwrap();
-        assert!(write_report(&report, Some(&out), "summary").is_ok());
+        assert!(write_guarded(&report, &[&out], "summary").is_ok());
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "summary");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
     }

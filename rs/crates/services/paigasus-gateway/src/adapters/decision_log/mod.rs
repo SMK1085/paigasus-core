@@ -12,6 +12,7 @@ pub mod proto;
 pub mod reader;
 pub mod redis_conn;
 pub mod relay;
+pub mod replay_schema;
 pub mod supervised;
 pub mod writer;
 
