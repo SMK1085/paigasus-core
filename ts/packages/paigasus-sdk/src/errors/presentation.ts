@@ -9,7 +9,7 @@
 // refactor to `Partial<Record<…>>`, which the test notices; the test alone runs later.
 //
 // The `Exclude` is load-bearing: UNSPECIFIED is the zero sentinel, the test skips it, and
-// demanding an entry for it would make the table 103 keys rather than 102.
+// demanding an entry for it would make the table 104 keys rather than 103.
 import { ErrorReason } from '@paigasus/proto';
 
 import type { Presentation } from './types';
