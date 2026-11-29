@@ -29,6 +29,18 @@ pub struct Migration;
 /// The shared column list. Never `SELECT *`.
 const COLS: &str = "id, occurred_at, actor_prn, action, resource_prn, outcome, determining_policies, detail, correlation_id";
 
+/// Block every writer of `audit_log` (and its leaves) until the transaction ends.
+///
+/// Race this closes: each statement runs under READ COMMITTED. A writer can commit an `allowed`
+/// row after the staging copy took its snapshot and before `DROP TABLE` gets its ACCESS
+/// EXCLUSIVE lock. The `DROP` then deletes that row with no error. `SHARE ROW EXCLUSIVE` conflicts
+/// with the ROW EXCLUSIVE lock of an INSERT, and `LOCK TABLE` on the parent also locks the leaves.
+/// `lock_timeout` bounds the wait, so `up` fails at once and not at the first `CREATE`.
+async fn lock_audit_log_against_writers(db: &impl sea_orm::ConnectionTrait) -> Result<(), DbErr> {
+    db.execute_unprepared("LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE;").await?;
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -36,6 +48,7 @@ impl MigrationTrait for Migration {
         db.execute_unprepared("SET LOCAL TimeZone = 'UTC';").await?;
         db.execute_unprepared("SET LOCAL lock_timeout = '5s';").await?;
         db.execute_unprepared(&format!("SELECT pg_advisory_xact_lock({AUDIT_PARTITION_LOCK_KEY});")).await?;
+        lock_audit_log_against_writers(db).await?;
 
         // 1. Move the allowed rows out of the LIST default.
         db.execute_unprepared("CREATE TABLE audit_log_allowed_staging (LIKE audit_log INCLUDING DEFAULTS);").await?;
@@ -66,6 +79,7 @@ impl MigrationTrait for Migration {
         db.execute_unprepared("SET LOCAL TimeZone = 'UTC';").await?;
         db.execute_unprepared("SET LOCAL lock_timeout = '5s';").await?;
         db.execute_unprepared(&format!("SELECT pg_advisory_xact_lock({AUDIT_PARTITION_LOCK_KEY});")).await?;
+        lock_audit_log_against_writers(db).await?;
 
         db.execute_unprepared("CREATE TABLE audit_log_allowed_staging (LIKE audit_log INCLUDING DEFAULTS);").await?;
         db.execute_unprepared(&format!("INSERT INTO audit_log_allowed_staging ({COLS}) SELECT {COLS} FROM audit_log_allowed;"))
