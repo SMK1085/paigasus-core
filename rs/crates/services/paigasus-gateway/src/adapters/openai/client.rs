@@ -37,7 +37,7 @@ use futures::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::adapters::upstream::{Provider, ResponseHead, StreamReadError, UpstreamError, UpstreamResponse, build_client, classify};
+use crate::adapters::upstream::{Provider, Read, ResponseHead, StreamReadError, UpstreamError, UpstreamResponse, build_client, classify, read_capped};
 use crate::config::OpenAiConfig;
 
 /// The upstream routes the client can call (SMA-769 D7). A closed set: a caller never passes a
@@ -92,19 +92,21 @@ impl OpenAiClient {
     }
 
     /// Forward a chat-completion request upstream. `body` is the caller's ORIGINAL raw request
-    /// bytes (byte-lossless passthrough); `stream` selects the path (G7 reads it off the parsed
-    /// [`ChatCompletionRequest`](crate::adapters::http::dto::ChatCompletionRequest)).
+    /// bytes (byte-lossless passthrough); `read` selects the path (G7 reads `stream` off the parsed
+    /// [`ChatCompletionRequest`](crate::adapters::http::dto::ChatCompletionRequest)). A
+    /// [`Read::Full`] read stops when the body passes its cap (SMA-759).
     ///
     /// The request is built FRESH with only the curated headers below — the caller's inbound
     /// headers are never present here to forward. The real key is exposed solely to build the
     /// `Authorization` value.
-    pub async fn chat_completion(&self, body: Bytes, stream: bool) -> Result<UpstreamResponse, UpstreamError> {
-        self.send(UpstreamRoute::ChatCompletions, body, stream).await
+    pub async fn chat_completion(&self, body: Bytes, read: Read) -> Result<UpstreamResponse, UpstreamError> {
+        self.send(UpstreamRoute::ChatCompletions, body, read).await
     }
 
     /// Forward a request to `route` (SMA-769 D7). Same headers, timeouts and cancel-on-drop for
     /// every route; see [`Self::chat_completion`] for the hygiene rules.
-    pub async fn send(&self, route: UpstreamRoute, body: Bytes, stream: bool) -> Result<UpstreamResponse, UpstreamError> {
+    pub async fn send(&self, route: UpstreamRoute, body: Bytes, read: Read) -> Result<UpstreamResponse, UpstreamError> {
+        let stream = matches!(read, Read::Stream);
         let url = format!("{}{}", self.base_url, route.path());
         // `Accept` advertises the path: SSE for stream, JSON otherwise.
         let accept = if stream { "text/event-stream" } else { "application/json" };
@@ -131,22 +133,27 @@ impl OpenAiClient {
             return Err(UpstreamError::Redirect { provider: Provider::OpenAi, status });
         }
 
-        if stream {
-            // UNBUFFERED: hand back the raw chunk stream as-is — no `.collect()`, no line-buffering.
-            // Boxing erases the opaque `bytes_stream()` type but does not buffer; dropping the
-            // boxed stream drops the response and cancels the upstream request (cancel-on-drop).
-            Ok(UpstreamResponse::Stream {
-                status,
-                head: ResponseHead::default(),
-                stream: response.bytes_stream().map(|r| r.map_err(StreamReadError::from)).boxed(),
-            })
-        } else {
-            let body = response.bytes().await.map_err(|e| classify(Provider::OpenAi, e))?;
-            Ok(UpstreamResponse::Full {
-                status,
-                head: ResponseHead::default(),
-                body,
-            })
+        match read {
+            Read::Stream => {
+                // UNBUFFERED: hand back the raw chunk stream as-is — no `.collect()`, no line-buffering.
+                // Boxing erases the opaque `bytes_stream()` type but does not buffer; dropping the
+                // boxed stream drops the response and cancels the upstream request (cancel-on-drop).
+                Ok(UpstreamResponse::Stream {
+                    status,
+                    head: ResponseHead::default(),
+                    stream: response.bytes_stream().map(|r| r.map_err(StreamReadError::from)).boxed(),
+                })
+            }
+            Read::Full { max_bytes } => {
+                // SMA-759: the read stops when the body passes the cap; it never buffers more.
+                let content_length = response.content_length();
+                let body = read_capped(Provider::OpenAi, status, ResponseHead::default(), content_length, response.bytes_stream(), max_bytes).await?;
+                Ok(UpstreamResponse::Full {
+                    status,
+                    head: ResponseHead::default(),
+                    body,
+                })
+            }
         }
     }
 }
@@ -208,12 +215,88 @@ mod tests {
             extra_ca_bundle_path: None,
         };
         let client = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).unwrap();
-        for stream in [false, true] {
-            let err = client.send(UpstreamRoute::ChatCompletions, Bytes::from_static(b"{}"), stream).await.expect_err("a 3xx is an error");
+        for read in [Read::Full { max_bytes: usize::MAX }, Read::Stream] {
+            let err = client.send(UpstreamRoute::ChatCompletions, Bytes::from_static(b"{}"), read).await.expect_err("a 3xx is an error");
             assert!(
                 matches!(err, UpstreamError::Redirect { provider: Provider::OpenAi, status } if status == StatusCode::TEMPORARY_REDIRECT),
                 "{err:?}"
             );
         }
+    }
+
+    // ---- the capped non-stream read (SMA-759 T1b) ---------------------------------------------
+
+    /// A raw HTTP/1 upstream that declares `Content-Length: 2001`, sends no body and keeps the
+    /// socket open. A client that waits for the body would hang.
+    async fn declared_over_cap_upstream() -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2001\r\nContent-Type: application/json\r\n\r\n").await;
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    drop(socket);
+                });
+            }
+        });
+        addr
+    }
+
+    /// An axum upstream with a chunked 2xx body of 3 x 1000 bytes (no `Content-Length`).
+    async fn chunked_upstream() -> std::net::SocketAddr {
+        use axum::Router;
+        use axum::body::Body;
+        use axum::routing::any;
+        let app = Router::new().fallback(any(|| async {
+            let chunks = (0..3).map(|_| Ok::<_, std::convert::Infallible>(Bytes::from(vec![b'a'; 1000])));
+            Body::from_stream(futures::stream::iter(chunks))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    fn local_client(addr: std::net::SocketAddr) -> OpenAiClient {
+        let cfg = OpenAiConfig {
+            base_url: format!("http://{addr}"),
+            api_key: SecretString::from("sk-x".to_string()),
+            extra_ca_bundle_path: None,
+        };
+        OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_content_length_over_the_cap_is_refused_before_any_body() {
+        let client = local_client(declared_over_cap_upstream().await);
+        let out = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.send(UpstreamRoute::ChatCompletions, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }),
+        )
+        .await;
+        assert!(
+            matches!(
+                out,
+                Ok(Err(UpstreamError::BodyTooLarge {
+                    provider: Provider::OpenAi,
+                    status: StatusCode::OK,
+                    read: 0,
+                    limit: 2000,
+                    ..
+                }))
+            ),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_over_the_cap_is_refused() {
+        let client = local_client(chunked_upstream().await);
+        let out = client.send(UpstreamRoute::ChatCompletions, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }).await;
+        assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 2000, limit: 2000, .. })), "{out:?}");
     }
 }
