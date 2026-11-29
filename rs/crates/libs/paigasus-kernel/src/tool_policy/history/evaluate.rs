@@ -56,9 +56,9 @@ pub fn evaluate(conditions: &[Condition], window: &Window, hold: &[Event], index
 ///
 /// # Panics
 ///
-/// When `sets` has fewer conditions than `conditions`.
+/// When the number of conditions of `sets` is not equal to the number of `conditions`.
 pub fn evaluate_with(conditions: &[Condition], sets: &ReadSets, window: &Window, hold: &[Event], index: usize, now_ms: u64, catalog: &Catalog) -> Evaluation {
-    debug_assert_eq!(sets.len(), conditions.len(), "the read sets of other conditions");
+    assert_eq!(sets.len(), conditions.len(), "the read sets of other conditions");
     let hold = &hold[..hold.len().min(index.saturating_add(1))];
     let mut slots = Slots::new();
     let mut missing = Vec::new();

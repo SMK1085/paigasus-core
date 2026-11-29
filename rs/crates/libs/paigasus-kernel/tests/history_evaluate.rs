@@ -743,6 +743,50 @@ fn a_condition_that_requires_every_alone_is_not_a_fallback() {
     assert_eq!(sets.total(), 1);
 }
 
+#[test]
+fn the_read_fallback_moves_the_principal_scope_before_the_key_scope_in_step_one() {
+    // Principal and Key each hold one catalog condition over 40 tools: 80 sets. Step 1 moves the
+    // Principal condition (no Session one) and stops at 41.
+    let conditions = [
+        slot_cond("p_cat", Scope::Principal, any_catalog_at_least_one()),
+        slot_cond("k_cat", Scope::Key, any_catalog_at_least_one()),
+    ];
+    let sets = ReadSets::of(&conditions, &catalog_of(40));
+    assert!(sets.fell_back());
+    assert_eq!(sets.sets(0), &BTreeSet::from([SetTool::Every]), "Principal goes first");
+    assert_eq!(sets.sets(1).len(), 40, "Key keeps its 40 sets");
+    assert!(!sets.sets(1).contains(&SetTool::Every));
+    assert_eq!(sets.total(), 41);
+}
+
+#[test]
+fn the_read_fallback_moves_the_principal_scope_before_the_key_scope_in_step_two() {
+    // 40 named-tool conditions in each of Principal and Key: 80 sets, no catalog condition. Step 1
+    // moves nothing. Step 2 moves the Principal conditions and stops at 41.
+    let mut conditions = Vec::new();
+    for scope in [Scope::Principal, Scope::Key] {
+        for i in 0..40 {
+            conditions.push(slot_cond(&format!("{scope:?}{i}"), scope, Shape::Formerly { predicate: tool(&format!("n{i}")) }));
+        }
+    }
+    let sets = ReadSets::of(&conditions, &catalog_of(2));
+    assert!(sets.fell_back());
+    for i in 0..40 {
+        assert_eq!(sets.sets(i), &BTreeSet::from([SetTool::Every]), "Principal condition {i}");
+        assert_eq!(sets.sets(40 + i), &BTreeSet::from([SetTool::Tool(format!("n{i}"))]), "Key condition {i}");
+    }
+    assert_eq!(sets.total(), 41);
+}
+
+#[test]
+#[should_panic(expected = "the read sets of other conditions")]
+fn evaluate_with_panics_when_the_read_sets_are_of_other_conditions() {
+    let one = [slot_cond("a", Scope::Session, Shape::Formerly { predicate: tool("send") })];
+    let two = [one[0].clone(), slot_cond("b", Scope::Session, Shape::Formerly { predicate: tool("rm") })];
+    let catalog = catalog_of(2);
+    let _ = evaluate_with(&two, &ReadSets::of(&one, &catalog), &Window::new(vec![]), &[], 0, NOW, &catalog);
+}
+
 /// The window that the store gives for `sets`: each Session set holds its events (the `Every` set
 /// holds all of them), and each Principal set is empty.
 fn window_of(sets: &ReadSets, conditions: &[Condition], events: &[Event]) -> Window {

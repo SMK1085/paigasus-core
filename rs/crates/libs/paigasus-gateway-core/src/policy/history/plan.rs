@@ -98,6 +98,9 @@ pub struct ReadPlan {
     pub w_max_ms: u64,
     /// Sorted by scope, then tool, with no duplicates.
     pub sets: Vec<ReadSet>,
+    /// The § 6.5 rule moved at least one condition to the `Every` set of its scope
+    /// (`ReadSets::fell_back`). A `catalog` set that `requires_every` is not a fallback.
+    pub fell_back: bool,
 }
 
 impl ReadPlan {
@@ -111,7 +114,8 @@ impl ReadPlan {
     ///
     /// The sets are the sets of `ReadSets::of` (SMA-867 § 6.5), the sets that the evaluator reads:
     /// when the sets of all conditions pass `MAX_READ_SETS`, conditions move to the `Every` set of
-    /// their scope, so the plan holds at most `MAX_READ_SETS` sets.
+    /// their scope, so the plan holds at most `MAX_READ_SETS` sets. `fell_back` says that the rule moved a
+    /// condition.
     #[must_use]
     pub fn of(conditions: &[Condition], catalog: &Catalog) -> Option<ReadPlan> {
         Self::of_sets(conditions, &ReadSets::of(conditions, catalog))
@@ -125,7 +129,11 @@ impl ReadPlan {
             sets.extend(read_sets.sets(i).iter().map(|tool| (condition.scope, tool.clone())));
         }
         let sets = sets.into_iter().map(|(scope, tool)| ReadSet { scope, tool }).collect();
-        Some(ReadPlan { w_max_ms, sets })
+        Some(ReadPlan {
+            w_max_ms,
+            sets,
+            fell_back: read_sets.fell_back(),
+        })
     }
 }
 
@@ -393,6 +401,7 @@ mod tests {
             [read(Scope::Session, named("send")), read(Scope::Session, SetTool::Every), read(Scope::Principal, SetTool::Every)]
         );
         assert!(plan.sets.len() <= MAX_READ_SETS);
+        assert!(!plan.fell_back, "a `requires_every` set is not a fallback");
         // The field plan stores the path for every tool, so each catalog tool keeps it.
         let fields = FieldPlan::of(&conditions, &catalog);
         assert_eq!(fields.paths_for("t64"), paths(&["amount"]));
@@ -402,6 +411,31 @@ mod tests {
         let plan = ReadPlan::of(&conditions[..1], &at_limit).expect("one");
         assert_eq!(plan.sets.len(), MAX_READ_SETS);
         assert!(!plan.sets.contains(&read(Scope::Session, SetTool::Every)));
+    }
+
+    #[test]
+    fn a_plan_over_64_sets_falls_back_and_keeps_the_field_paths() {
+        use paigasus_kernel::tool_policy::history::MAX_READ_SETS;
+        let catalog = Catalog::known((0..40).map(|i| format!("t{i}")));
+        let conditions = [
+            session("s_cat", all(any_catalog(), field("amount"))),
+            session("s_send", tool("send")),
+            formerly("p_cat", Part::Tenant, Scope::Principal, 5000, any_catalog()),
+            formerly("p_x", Part::Tenant, Scope::Principal, 5000, tool("x")),
+        ];
+        let plan = ReadPlan::of(&conditions, &catalog).expect("conditions");
+        assert!(plan.fell_back && plan.sets.len() <= MAX_READ_SETS);
+        assert!(plan.sets.contains(&read(Scope::Session, SetTool::Every)));
+        assert!(!plan.sets.contains(&read(Scope::Principal, SetTool::Every)), "the Session scope goes first");
+        assert_eq!(FieldPlan::of(&conditions, &catalog).paths_for("other"), PathSet::new(), "§ 7.1");
+        assert_eq!(FieldPlan::of(&conditions, &catalog).paths_for("t3"), paths(&["amount"]), "each catalog tool keeps its path");
+    }
+
+    #[test]
+    fn a_plan_that_does_not_pass_the_limit_does_not_fall_back() {
+        let conditions = [session("a", tool("send")), formerly("b", Part::Tenant, Scope::Principal, 5000, any_catalog())];
+        assert!(!ReadPlan::of(&conditions, &known(&["x", "y"])).expect("conditions").fell_back);
+        assert!(!ReadPlan::of(&conditions, &Catalog::unknown()).expect("conditions").fell_back);
     }
 
     #[test]
