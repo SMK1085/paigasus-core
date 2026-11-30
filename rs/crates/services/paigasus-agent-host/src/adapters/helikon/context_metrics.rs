@@ -21,6 +21,10 @@ use uuid::Uuid;
 /// The shortest time between two WARN lines about the same agent.
 pub const OVERHEAD_WARN_INTERVAL: Duration = Duration::from_secs(600);
 
+/// The number of agents that `OverheadWarnings` keeps before it drops the entries that are older
+/// than [`OVERHEAD_WARN_INTERVAL`].
+const OVERHEAD_WARN_MAX_AGENTS: usize = 1024;
+
 /// Sets the breach counter to 0, so that its first increment is visible to `increase()`. The
 /// histogram has no zero state: it appears with its first run.
 pub fn prime_context_metrics() {
@@ -77,6 +81,10 @@ impl OverheadWarnings {
         let due = last.get(&agent).is_none_or(|at| now.checked_duration_since(*at).is_some_and(|d| d >= OVERHEAD_WARN_INTERVAL));
         if due {
             last.insert(agent, now);
+            // An entry older than the interval would warn again anyway, so dropping it changes nothing.
+            if last.len() > OVERHEAD_WARN_MAX_AGENTS {
+                last.retain(|_, at| now.checked_duration_since(*at).is_none_or(|d| d < OVERHEAD_WARN_INTERVAL));
+            }
         }
         due
     }
@@ -118,7 +126,7 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::{OVERHEAD_WARN_INTERVAL, OverheadParts, OverheadWarnings, check_overhead, estimate_overhead, prime_context_metrics};
+    use super::{OVERHEAD_WARN_INTERVAL, OVERHEAD_WARN_MAX_AGENTS, OverheadParts, OverheadWarnings, check_overhead, estimate_overhead, prime_context_metrics};
 
     const BREACHES: &str = "agent_host_overhead_budget_breaches_total";
     const OVERHEAD: &str = "agent_host_run_overhead_tokens";
@@ -189,6 +197,26 @@ mod tests {
             "the window restarts at the last true answer"
         );
         assert!(warnings.should_warn(Uuid::from_u128(2), t0 + Duration::from_secs(1)), "another agent has its own window");
+    }
+
+    #[test]
+    fn the_warning_map_drops_old_entries_and_keeps_recent_ones() {
+        let warnings = OverheadWarnings::default();
+        let t0 = Instant::now();
+        let later = t0 + OVERHEAD_WARN_INTERVAL * 2;
+        // One recent entry, then enough old ones to fill the map to the cap.
+        let recent = Uuid::from_u128(u128::MAX);
+        assert!(warnings.should_warn(recent, later - Duration::from_secs(1)));
+        for i in 0..OVERHEAD_WARN_MAX_AGENTS as u128 {
+            assert!(warnings.should_warn(Uuid::from_u128(i), t0));
+        }
+        assert_eq!(warnings.last.lock().unwrap().len(), OVERHEAD_WARN_MAX_AGENTS + 1);
+        // One more agent at `later` goes over the cap and drops every old entry.
+        assert!(warnings.should_warn(Uuid::from_u128(u128::MAX - 1), later));
+        let len = warnings.last.lock().unwrap().len();
+        assert!(len <= OVERHEAD_WARN_MAX_AGENTS, "the map has {len} entries");
+        assert_eq!(len, 2, "only the two recent entries stay");
+        assert!(!warnings.should_warn(recent, later), "a recent entry still suppresses the warning");
     }
 
     #[tokio::test]
