@@ -291,7 +291,7 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 | `POST /v1/agents` | `CreateAgent` | Make an agent. Answer 201. |
 | `GET /v1/agents?org=<org PRN>` | `ListAgents` | List the agents of an organization. Optional `include_archived`, `page_size` (1 to 100), `page_token`. |
 | `GET /v1/agents/{agent}` | `GetAgent` | Read one agent. |
-| `PATCH /v1/agents/{agent}` | `UpdateAgent` | Replace `name`, `model`, `instructions` and `tools`. The body needs the current `version`. |
+| `PATCH /v1/agents/{agent}` | `UpdateAgent` | Replace `name`, `model`, `instructions` and `tools`. The body needs the current `version`. The optional `context` changes only the fields that it holds. |
 | `DELETE /v1/agents/{agent}` | `ArchiveAgent` | Archive the agent. It keeps the row and frees the name. |
 | `POST /v1/agents/{agent}/inboxes` | `CreateInbox` | Bind the agent to a principal. Answer 201. |
 | `GET /v1/agents/{agent}/inboxes` | `ListInboxes` | List the inboxes of an agent. |
@@ -313,7 +313,8 @@ transport that was called. A negative `version` is `invalid-agent-field` over gR
 AGENT=$(curl -sS -X POST http://localhost:8086/v1/agents \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"org":"<org PRN>","name":"support","model":"<model id>",
-       "instructions":"Answer the customer.","tools":[]}' | jq -r '.agent | split("/") | last')
+       "instructions":"Answer the customer.","tools":[],
+       "context":{"prompt_cache":"1h","overhead_budget_tokens":8000}}' | jq -r '.agent | split("/") | last')
 
 # Bind the agent to a principal. The answer holds the PRN of the inbox in "inbox".
 # Use the same extraction for GET /v1/inboxes/{inbox}.
@@ -321,6 +322,13 @@ curl -sS -X POST "http://localhost:8086/v1/agents/$AGENT/inboxes" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"principal":"<principal PRN>"}' | jq -r '.inbox | split("/") | last'
 ```
+
+The optional `context` object is the context policy of the agent. `prompt_cache` is `off`, `5m`
+or `1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and the default is
+16000. On create, an absent field gets the default. On update, an absent `context` or an absent
+field keeps the stored value, so a partial update does not reset the policy. Every answer holds
+the full stored `context`. Another `prompt_cache` value is `invalid-request-schema`. A budget out
+of range is `invalid-agent-field` with the field `overhead_budget_tokens`.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
 In a build with no model, every create fails with `unknown-model` until SMA-851 adds a model.
