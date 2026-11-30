@@ -194,7 +194,7 @@ fn two_events() -> Vec<Exported> {
 async fn an_allowed_export_returns_the_trace_json() {
     let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
     let body = service(&source, &iam, limits()).run(&caller(ORG), req()).await.expect("export");
-    let v = json(&body);
+    let v = json(&body.bytes);
     assert_eq!(v["lines"], 2);
     assert_eq!(v["org"], ORG);
     assert!(v["trace"].as_str().unwrap().ends_with('\n'));
@@ -208,7 +208,7 @@ async fn an_allowed_export_returns_the_trace_json() {
 #[tokio::test]
 async fn an_empty_range_is_a_200_with_no_lines() {
     let (source, iam) = (FakeSource::events(Vec::new), FakeIam::allow());
-    let v = json(&service(&source, &iam, limits()).run(&caller(ORG), req()).await.expect("export"));
+    let v = json(&service(&source, &iam, limits()).run(&caller(ORG), req()).await.expect("export").bytes);
     assert_eq!(v["lines"], 0);
     assert_eq!(v["trace"], "");
 }
@@ -218,7 +218,7 @@ async fn until_is_clamped_to_now_and_a_recent_until_warns() {
     let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
     let mut r = req();
     r.until = at(NOW_SECS + 3600);
-    let v = json(&service(&source, &iam, limits()).run(&caller(ORG), r).await.expect("export"));
+    let v = json(&service(&source, &iam, limits()).run(&caller(ORG), r).await.expect("export").bytes);
     assert_eq!(v["until"], "2027-01-15T08:00:00Z");
     assert_eq!(v["warnings"][0], RECENT_WARNING);
 }
@@ -298,7 +298,8 @@ async fn a_dropped_export_releases_the_org_slot_and_the_permit() {
     assert!(first.await.unwrap_err().is_cancelled());
     source.block.store(false, Ordering::SeqCst);
     let again = svc.run(&caller(ORG), req()).await.expect("the slot and the permit are free");
-    assert_eq!(json(&again)["lines"], 2);
+    assert_eq!(json(&again.bytes)["lines"], 2);
+    drop(again);
     // After a finished export the slot is free too.
     assert!(svc.run(&caller(ORG), req()).await.is_ok());
 }
@@ -422,7 +423,7 @@ async fn the_log_line_holds_no_trace_content() {
     let (logs, _guard) = capture_logs();
     let source = FakeSource::events(two_events);
     let body = service(&source, &FakeIam::allow(), limits()).run(&caller(ORG), req()).await.expect("export");
-    let trace = json(&body)["trace"].as_str().unwrap().to_owned();
+    let trace = json(&body.bytes)["trace"].as_str().unwrap().to_owned();
     let text = logs.text();
     let info = text.lines().find(|l| l.contains("decision trace export finished")).expect("the info line");
     assert!(info.contains(ORG) && info.contains("lines=2"), "{info}");
@@ -430,4 +431,62 @@ async fn the_log_line_holds_no_trace_content() {
         assert!(!text.contains(line), "a trace line is in the log");
     }
     assert!(!text.contains("Get_Weather"));
+}
+
+#[tokio::test]
+async fn a_timeout_in_the_cpu_stage_keeps_the_slot_until_the_closure_ends() {
+    let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let entered_tx = Mutex::new(entered_tx);
+    let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = entered_tx.lock().unwrap().send(());
+        let _ = release_rx.lock().unwrap().recv();
+    });
+    let (s, i): (Arc<dyn DecisionSource>, Arc<dyn Iam>) = (source.clone(), iam.clone());
+    let svc = Arc::new(
+        DecisionTraceExport::new(
+            s,
+            i,
+            ExportLimits {
+                timeout: Duration::from_millis(200),
+                max_concurrent: 1,
+                ..limits()
+            },
+            Arc::new(now),
+        )
+        .with_cpu_hook(hook),
+    );
+    let started = std::time::Instant::now();
+    let r = svc.run(&caller(ORG), req()).await;
+    assert!(matches!(r, Err(GatewayError::DecisionExportUnavailable)), "{:?}", r.err());
+    assert!(started.elapsed() < Duration::from_secs(5), "the 503 does not wait for the closure");
+    entered_rx.recv().expect("the CPU stage started");
+    // The closure still runs: the org slot and the permit are held.
+    assert_eq!(svc.in_flight(), 1);
+    assert!(matches!(svc.run(&caller(ORG), req()).await, Err(GatewayError::RateLimited { retry_after_secs: 10 })));
+    assert!(matches!(svc.run(&caller(ORG_B), req()).await, Err(GatewayError::RateLimited { retry_after_secs: 10 })));
+    release_tx.send(()).unwrap();
+    // Free after the closure ends (it ends on its own thread: poll briefly).
+    for _ in 0..200 {
+        if svc.in_flight() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(svc.in_flight(), 0, "the slot is free after the closure ended");
+}
+
+#[tokio::test]
+async fn the_body_owns_the_slot_until_it_is_dropped() {
+    let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
+    let svc = service(&source, &iam, ExportLimits { max_concurrent: 1, ..limits() });
+    let body = svc.run(&caller(ORG), req()).await.expect("export");
+    assert_eq!(svc.in_flight(), 1);
+    assert!(matches!(svc.run(&caller(ORG), req()).await, Err(GatewayError::RateLimited { retry_after_secs: 10 })));
+    assert!(matches!(svc.run(&caller(ORG_B), req()).await, Err(GatewayError::RateLimited { retry_after_secs: 10 })));
+    drop(body);
+    assert_eq!(svc.in_flight(), 0);
+    assert!(svc.run(&caller(ORG), req()).await.is_ok());
 }

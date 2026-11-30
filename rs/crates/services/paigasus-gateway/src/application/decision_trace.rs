@@ -67,15 +67,35 @@ pub struct ExportLimits {
 }
 
 /// The org slot and the permit. Dropping it releases both.
-struct Slot {
+pub struct ExportSlot {
     org: Uuid,
     in_flight: Arc<Mutex<HashSet<Uuid>>>,
     _permit: OwnedSemaphorePermit,
 }
 
-impl Drop for Slot {
+impl Drop for ExportSlot {
     fn drop(&mut self) {
         self.in_flight.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.org);
+    }
+}
+
+/// The JSON body and the slot that bounds it. The slot stays with the body until the body is fully sent or
+/// dropped (ruling P10, amended): `max_concurrent` then bounds the bodies that are still in flight to slow
+/// clients, not only the CPU stage. The HTTP adapter must keep `slot` alive for the whole response body.
+pub struct ExportBody {
+    pub bytes: Vec<u8>,
+    pub slot: ExportSlot,
+}
+
+impl fmt::Debug for ExportSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ExportSlot")
+    }
+}
+
+impl fmt::Debug for ExportBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ExportBody({} bytes)", self.bytes.len())
     }
 }
 
@@ -87,6 +107,7 @@ pub struct DecisionTraceExport {
     in_flight: Arc<Mutex<HashSet<Uuid>>>,
     limits: ExportLimits,
     clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    cpu_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct Failure {
@@ -122,7 +143,22 @@ impl DecisionTraceExport {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             limits,
             clock,
+            cpu_hook: None,
         }
+    }
+
+    /// Test seam: `hook` runs in the blocking stage before `export()`, while the closure owns the slot.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_cpu_hook(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.cpu_hook = Some(hook);
+        self
+    }
+
+    /// The number of orgs with an export in flight (the slot is held).
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
     /// Run one export and return the JSON body.
@@ -130,7 +166,7 @@ impl DecisionTraceExport {
     /// # Errors
     ///
     /// The [`GatewayError`] that the route answers with.
-    pub async fn run(&self, caller: &ExportCaller, req: TraceRequest) -> Result<Vec<u8>, GatewayError> {
+    pub async fn run(&self, caller: &ExportCaller, req: TraceRequest) -> Result<ExportBody, GatewayError> {
         let started = Instant::now();
         let (since_in, until_in) = (rfc3339(req.since), rfc3339(req.until));
         let result = self.run_inner(caller, req).await;
@@ -153,7 +189,7 @@ impl DecisionTraceExport {
         result.map(|(body, _)| body).map_err(|f| f.err)
     }
 
-    async fn run_inner(&self, caller: &ExportCaller, req: TraceRequest) -> Result<(Vec<u8>, usize), Failure> {
+    async fn run_inner(&self, caller: &ExportCaller, req: TraceRequest) -> Result<(ExportBody, usize), Failure> {
         // 1. Input.
         let now = (self.clock)();
         let until = req.until.min(now);
@@ -191,7 +227,7 @@ impl DecisionTraceExport {
             self.in_flight.lock().unwrap_or_else(PoisonError::into_inner).remove(&caller.org);
             return Err(busy());
         };
-        let slot = Slot {
+        let slot = ExportSlot {
             org: caller.org,
             in_flight: Arc::clone(&self.in_flight),
             _permit: permit,
@@ -234,6 +270,7 @@ impl DecisionTraceExport {
             max_events: self.limits.max_events,
         };
         let source = Arc::clone(&self.source);
+        let cpu_hook = self.cpu_hook.clone();
         let work = async move {
             let read = source.read(&query).await.map_err(|e| match e {
                 ReaderError::TooMany => too_many(),
@@ -243,12 +280,17 @@ impl DecisionTraceExport {
             let stopped_at = read.stopped_at;
             let events = read.events;
             let caller_org = query.org;
+            let hook = cpu_hook;
             let joined = tokio::task::spawn_blocking(move || {
-                let _slot = slot;
+                // The closure owns the slot until it ends. On success the slot moves into the body.
+                let slot = slot;
+                if let Some(h) = &hook {
+                    h();
+                }
                 let mut out = export(&query, events).map_err(Blocking::Export)?;
                 out.summary.read_stopped_at = stopped_at;
                 let lines = out.lines.len();
-                build_body(&out, recent).map(|b| (b, lines)).map_err(|()| Blocking::Json)
+                build_body(&out, recent).map(|bytes| (ExportBody { bytes, slot }, lines)).map_err(|()| Blocking::Json)
             })
             .await;
             match joined {
