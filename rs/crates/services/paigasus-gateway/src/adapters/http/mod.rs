@@ -237,7 +237,12 @@ pub fn router(state: AppState) -> Router {
     // SMA-802: the export route authenticates in its handler (spec 5.7 step 1: no `InvokeModel`, and the
     // order of the refusals is the handler's own), so it has no auth layer. A GET has no body limit.
     let decision_trace = match &state.decision_trace {
-        Some(_) => Router::new().route(decision_trace::ROUTE, get(decision_trace::get_decision_trace)),
+        // axum answers a HEAD with the GET handler and drops the body, so an explicit `head` refuses it
+        // before any IAM call: a HEAD must not write an allowed audit row or hold an org slot.
+        Some(_) => Router::new().route(
+            decision_trace::ROUTE,
+            get(decision_trace::get_decision_trace).head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }),
+        ),
         None => Router::new(),
     };
 

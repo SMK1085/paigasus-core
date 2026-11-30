@@ -467,7 +467,7 @@ async fn a_timeout_in_the_cpu_stage_keeps_the_slot_until_the_closure_ends() {
     let r = svc.run(&caller(ORG), req()).await;
     assert!(matches!(r, Err(GatewayError::DecisionExportUnavailable)), "{:?}", r.err());
     assert!(started.elapsed() < Duration::from_secs(5), "the 503 does not wait for the closure");
-    entered_rx.recv().expect("the CPU stage started");
+    entered_rx.recv_timeout(Duration::from_secs(5)).expect("the CPU stage started before the export deadline");
     // The closure still runs: the org slot and the permit are held.
     assert_eq!(svc.in_flight(), 1);
     assert!(matches!(svc.run(&caller(ORG), req()).await, Err(GatewayError::RateLimited { retry_after_secs: 10 })));

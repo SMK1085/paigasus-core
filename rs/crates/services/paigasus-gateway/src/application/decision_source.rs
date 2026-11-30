@@ -15,5 +15,8 @@ pub trait DecisionSource: Send + Sync {
     /// # Errors
     ///
     /// [`ReaderError`] when the connection, the consumer or the read fails, or when a limit is passed.
+    ///
+    /// The read stops at the count of messages that the stream held when the consumer was created. A message
+    /// that is published after that point is not read.
     async fn read(&self, query: &TraceQuery) -> Result<ReadResult, ReaderError>;
 }

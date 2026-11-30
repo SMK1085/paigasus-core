@@ -155,7 +155,7 @@ pub fn parse_filters(principal: Option<&str>, api_key: Option<&str>) -> Result<F
         .map(|v| {
             check("api_key", v)?;
             // The filter matches the key ID. A pasted secret would reach the query string and the audit row.
-            if v.starts_with(API_KEY_SECRET_PREFIX) {
+            if v.contains(API_KEY_SECRET_PREFIX) {
                 return Err("api_key must be an API key ID, not an API key secret".to_owned());
             }
             Ok::<String, String>(v.to_owned())
@@ -1234,6 +1234,10 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         let err = parse_filters(None, Some(secret)).unwrap_err();
         assert!(err.contains("api_key") && !err.contains("topsecretvalue") && !err.contains(secret), "{err}");
         assert!(parse_filters(None, Some("abc123")).is_ok());
+        // A leading space (a copy-paste) must not let the secret through (CodeRabbit, PR 565).
+        let spaced = format!(" {secret}");
+        let err = parse_filters(None, Some(&spaced)).unwrap_err();
+        assert!(err.contains("api_key") && !err.contains("topsecretvalue"), "{err}");
         let mut argv: Vec<String> = ["--org", ORG].iter().chain(RANGE.iter()).map(ToString::to_string).collect();
         argv.extend(["--api-key".to_owned(), secret.to_owned()]);
         let err = parse_args(argv).unwrap_err();

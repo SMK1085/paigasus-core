@@ -63,11 +63,9 @@ impl NatsDecisionSource {
     }
 }
 
-/// A consumer name that no other read and no other gateway instance uses: 128 random bits from the std hasher seed.
+/// A consumer name that no other read and no other gateway instance uses: 122 random bits from a v4 UUID.
 fn consumer_name() -> String {
-    use std::hash::{BuildHasher, Hasher, RandomState};
-    let bits = || RandomState::new().build_hasher().finish();
-    format!("gwexp-{:016x}{:016x}", bits(), bits())
+    format!("gwexp-{}", uuid::Builder::from_random_bytes(rand::random()).into_uuid().simple())
 }
 
 /// Deletes its consumer when it drops. `Drop` cannot await, so it spawns the delete on the current runtime.

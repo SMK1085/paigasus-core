@@ -211,6 +211,23 @@ async fn an_oidc_org_admin_gets_200_json_no_store() {
 }
 
 #[tokio::test]
+async fn a_head_request_is_405_with_no_iam_call_and_no_audit_row() {
+    let iam = FakeIam::oidc();
+    let req = Request::builder()
+        .method("HEAD")
+        .uri(format!("/v1/decisions/trace?{QUERY}"))
+        .header(header::AUTHORIZATION, bearer(OIDC))
+        .body(Body::empty())
+        .unwrap();
+    let resp = send(&app(&iam), req).await;
+    assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(iam.audited.lock().unwrap().is_empty(), "a HEAD writes no audit row");
+    assert_eq!(iam.introspects.load(Ordering::SeqCst), 0, "a HEAD makes no IAM call");
+    let get_resp = send(&app(&iam), get(QUERY, Some(&bearer(OIDC)))).await;
+    assert_eq!(get_resp.status(), StatusCode::OK, "GET is unchanged");
+}
+
+#[tokio::test]
 async fn the_route_never_asks_invoke_model() {
     // `is_authorized_self` panics: a panic inside the handler would fail the request with a non-200.
     let iam = FakeIam::new(Some(ORG_PRN), allow());

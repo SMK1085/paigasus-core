@@ -324,7 +324,7 @@ async fn wait_consumers(js: &jetstream::Context, want: usize, limit: Duration) -
         if start.elapsed() > limit {
             return Err(n);
         }
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -392,6 +392,24 @@ async fn the_export_source_refuses_more_raw_bytes_than_its_budget() {
     let src = source(&stack.url, 1024).await;
     let err = src.read(&trace_query(t0, ORG_A)).await.expect_err("20 events are above 1 KiB");
     assert!(matches!(err, ReaderError::TooMany), "{err}");
+    wait_consumers(&stack.js, 0, Duration::from_secs(2)).await.expect("the consumer is deleted after the error");
+}
+
+#[tokio::test]
+async fn the_export_source_refuses_more_raw_events_than_twice_max_events() {
+    let Some(stack) = stack("decision_export_nats").await else {
+        return;
+    };
+    let t0 = now_secs();
+    for n in 1..=6u64 {
+        publish(&stack.js, &record(ORG_A, t0 + 1, n, u128::from(n))).await;
+    }
+    let mut q = trace_query(t0, ORG_A);
+    q.max_events = 2;
+    let err = source(&stack.url, 1 << 20).await.read(&q).await.expect_err("6 raw events are above the cap of 2 x 2");
+    assert!(matches!(err, ReaderError::TooMany), "{err}");
+    q.max_events = 3;
+    assert_eq!(source(&stack.url, 1 << 20).await.read(&q).await.expect("6 raw events equal the cap of 2 x 3").events.len(), 6);
     wait_consumers(&stack.js, 0, Duration::from_secs(2)).await.expect("the consumer is deleted after the error");
 }
 

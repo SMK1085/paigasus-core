@@ -1478,6 +1478,15 @@ impl DecisionExportConfig {
         if self.ca_file.as_deref().is_some_and(|p| p.trim().is_empty()) {
             return Err("decision_log.export.ca_file must not be empty (omit the key to use the system roots)".to_string());
         }
+        // async-nats 0.53: `add_root_certificates` implies `require_tls(true)`, so a CA file with a plain
+        // `nats://` url fails at every connect. Refuse it at boot, as `[tool_policy.nats]` does.
+        if self.ca_file.is_some() {
+            let url = self.url.expose_secret().trim();
+            let scheme_is_tls = url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tls"));
+            if !scheme_is_tls {
+                return Err("decision_log.export.ca_file requires a tls:// url — async-nats 0.53 makes a named CA file imply require_tls(true), so a plain nats:// broker would fail to connect; remove ca_file or use a tls:// url".to_string());
+            }
+        }
         if !(1..=MAX_ROUTE_MAX_EVENTS).contains(&self.max_events) {
             return Err(format!("decision_log.export.max_events must be from 1 to {MAX_ROUTE_MAX_EVENTS}, got {}", self.max_events));
         }
@@ -3631,6 +3640,17 @@ mod tests {
         }
         let ok = format!("[decision_log.export]\n{base}\nmax_events = {MAX_ROUTE_MAX_EVENTS}\nmax_range_days = 30");
         assert!(dl_validate(&ok).is_ok());
+    }
+
+    #[test]
+    fn an_export_ca_file_with_a_plaintext_nats_url_is_rejected() {
+        let body = "[decision_log.export]\nurl = \"nats://n:4222\"\ncreds_file = \"c\"\nca_file = \"/ca\"";
+        let err = dl_validate(body).expect_err("ca_file implies require_tls");
+        assert!(err.contains("decision_log.export.ca_file requires a tls:// url"), "{err}");
+        let tls = "[decision_log.export]\nurl = \"tls://n:4222\"\ncreds_file = \"c\"\nca_file = \"/ca\"";
+        assert!(dl_validate(tls).is_ok());
+        let plain = "[decision_log.export]\nurl = \"nats://n:4222\"\ncreds_file = \"c\"";
+        assert!(dl_validate(plain).is_ok(), "a plaintext url without a ca_file stays valid");
     }
 
     #[test]
