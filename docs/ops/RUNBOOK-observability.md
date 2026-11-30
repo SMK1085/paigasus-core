@@ -2013,14 +2013,56 @@ already restarted by itself.
 The export CLI prints this warning with every summary. Dogwood 1.2 checks each replayed call
 against the signature of its action. The trace has no tool arguments, so every `request` line has
 `input: {}`. A tool whose schema declares a required `context.input` attribute then replays as `DENY`
-with the error "nonconforming decision event", whatever the policy says. No `dogwood replay` flag
-changes this, and replay still exits 0.
+with the error "nonconforming decision event", whatever the policy says. A `Custom` tool has a required
+`context.input_text`. It also replays as `DENY` with "nonconforming request". The temporal slot
+attributes of the served schema (`p_<id>_<n>__temporal_<j>`) give the same error. No `dogwood replay`
+flag changes this, and replay still exits 0.
 
-**Manual step.** Make a copy of the tenant schema. In the copy, make every attribute under
-`context.input` optional (`name?: Type`). Replay the trace against the copy. Do not deploy the copy.
+**Get the input.** Use the `set.cedar_schema` field of
+`GET /v1/organizations/{id}/compiled-tool-policies`. You can also use the whole response body. A body
+with `"cedar_schema": null` has no compiled version. Then there is nothing to relax.
 
-SMA-815 plans a generator for this relaxed schema. Until it ships, make the copy by hand. The
-fixture `rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace.cedarschema` shows the form.
+**Make the relaxed copy.** Use one of these two commands. The first command also exports the trace. It
+writes `acme.log.replay.cedarschema` next to `acme.log`.
+
+```sh
+paigasus-gateway decisions export ... --out acme.log --policy-schema schema.json
+```
+
+The second command makes the copy only. It does not read NATS.
+
+```sh
+paigasus-gateway decisions relax-schema --policy-schema schema.json --out acme.replay.cedarschema
+```
+
+**Rule.** Validate against your real schema. Use the relaxed copy only for `dogwood replay`. Do not
+deploy the copy.
+
+**Residuals.** Replay of a relaxed copy is not a full proof of the gateway decision.
+
+- A line whose action the schema does not declare replays as `DENY`. The export summary counts these lines only when you give `--policy-schema`.
+- Replay supplies `context.input` as `{}`. Some attributes are then missing, for example `context.input.q`
+  and `context.input_text`. A `forbid` policy whose evaluation reaches a missing attribute gets an
+  evaluation error. Cedar skips that policy. Replay can then `ALLOW` a call that the gateway blocked.
+  A policy such as `context.input == {}` still evaluates.
+- A revision 1 schema has no `max_severity`. Every call then replays as `DENY`.
+- Replay omits the floor policy set.
+
+**Manual step (fallback).** Make the copy by hand when the command refuses the schema. An example is a context or an `input` that is not an inline record. Make it by hand also when the gateway binary is not on the host. Make every
+`context.input` attribute optional (`name?: Type`). Make `context.input_text` optional. Remove every
+top-level context attribute with a name that ends in `__temporal_<digits>`. Remove `providers`. The
+fixtures `rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace.strict.cedarschema` and
+`rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace.cedarschema` show the strict and the
+relaxed form.
+
+When `relax` refuses the schema, first look at `context` and `context.input` of the action. If the
+context is a common-type name, copy that record type inline into the action. If `context.input` is a
+common-type name, copy that record type inline into the action also. If `context.input` is not a
+record type at all (for example `String`), replace it with an empty record `{}` in the copy. A policy
+that uses the original value of `context.input` can then evaluate differently on replay. Some reads
+give an evaluation error, and Cedar skips that policy. Other reads give a different result with no
+error. For a string input, `context.input == "blocked"` is `false` on `{}`. So a `forbid` policy can
+fail to block a call, and no diagnostic shows it.
 
 ### `TargetDown` — a scrape target is unreachable (critical)
 
