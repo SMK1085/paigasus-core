@@ -6,7 +6,7 @@
 //! The snapshot goes into `DecisionContext` (D30), so the decider uses the same policies as the
 //! request side. Logs and metrics hold no arguments, results or prompts (ADR-0027 (i)).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,8 +14,8 @@ use bytes::Bytes;
 use metrics::{counter, histogram};
 use paigasus_gateway_core::decision_log::FindingRecord;
 use paigasus_gateway_core::{
-    DecisionContext, Format, HistoryPolicy, OnUnavailable, PolicySet, PolicySnapshot, RefusalCause, RequestAction, RequestEntry, RequestPlan, RequestScreen, SeenHosts, SessionContext, TenantMode,
-    TenantPart, ToolTurn, TurnFacts, ingress, name_collisions, plan_request, rewrite_request, screen_request, screens, seen_hosts,
+    DecisionContext, Format, HistoryPolicy, MessageText, OnUnavailable, PolicySet, PolicySnapshot, RefusalCause, RequestAction, RequestEntry, RequestPlan, RequestScreen, SeenHosts, SessionContext,
+    TenantMode, TenantPart, ToolTurn, TurnFacts, ingress, name_collisions, plan_request, rewrite_request, screen_request_with_text, screens, seen_hosts,
 };
 use paigasus_kernel::detect::{DETECTOR_BUILT_IN, DETECTOR_KERNEL, Evidence, Finding, HostSet, NAME_COLLISION, Severity, detector_error};
 use paigasus_kernel::tool_policy::history::Part;
@@ -139,6 +139,9 @@ struct Screened {
     findings: Vec<Vec<Finding>>,
     /// The pipeline stage of each finding, in the shape of `findings`, for the metric label.
     stages: Vec<Vec<Stage>>,
+    /// The bounded message text for the judge model (SMA-857 § 6.2). `None` when the org did not
+    /// opt in, no judge is configured, or the screen failed.
+    messages: Option<Arc<MessageText>>,
 }
 
 impl Screened {
@@ -225,17 +228,24 @@ pub struct RequestToolPolicy {
     org_webhooks: HashMap<Uuid, Arc<[String]>>,
     /// The metric labels of the findings (SMA-856 D17). The default is the built-in table.
     labels: Arc<FindingLabels>,
+    /// The orgs of the config file that opt in to the judge model (SMA-857 D5). The IAM path reads
+    /// the opt-in from the tenant settings instead.
+    org_judge: HashSet<Uuid>,
+    /// The bound of the message text for the judge model (SMA-857 § 6.2). `None`: no text is kept.
+    judge_text: Option<usize>,
 }
 
-/// The opt-in list that a snapshot holds (SMA-856 D8): the list of the org only when the mode is
-/// `log_only` or `enforce` and the tenant part is evaluated. Otherwise it is empty.
-fn opt_in_for(set: &PolicySet, mode: TenantMode, list: Arc<[String]>) -> Arc<[String]> {
+/// Whether the opt-ins of the org apply (SMA-856 D8, SMA-857 D5): only when the mode is
+/// `log_only` or `enforce` and the tenant part is evaluated.
+fn opt_ins_apply(set: &PolicySet, mode: TenantMode) -> bool {
     let evaluated = matches!(set, PolicySet::Available { tenant: TenantPart::Evaluated, .. });
-    if evaluated && matches!(mode, TenantMode::LogOnly | TenantMode::Enforce) {
-        list
-    } else {
-        Arc::from(Vec::<String>::new())
-    }
+    evaluated && matches!(mode, TenantMode::LogOnly | TenantMode::Enforce)
+}
+
+/// The opt-in list that a snapshot holds (SMA-856 D8): the list of the org only when
+/// [`opt_ins_apply`]. Otherwise it is empty.
+fn opt_in_for(set: &PolicySet, mode: TenantMode, list: Arc<[String]>) -> Arc<[String]> {
+    if opt_ins_apply(set, mode) { list } else { Arc::from(Vec::<String>::new()) }
 }
 
 /// Count and log a refusal, or a refusal that enforce mode would make (P-10, D17: log-only is
@@ -300,6 +310,8 @@ impl RequestToolPolicy {
             history: None,
             org_webhooks: HashMap::new(),
             labels: Arc::new(FindingLabels::built_in()),
+            org_judge: HashSet::new(),
+            judge_text: None,
         }
     }
 
@@ -315,6 +327,22 @@ impl RequestToolPolicy {
     #[must_use]
     pub fn with_org_webhooks(mut self, map: HashMap<Uuid, Arc<[String]>>) -> Self {
         self.org_webhooks = map;
+        self
+    }
+
+    /// Set the orgs of the config file that opt in to the judge model (SMA-857 D5). The IAM path
+    /// reads the opt-in from the tenant settings instead.
+    #[must_use]
+    pub fn with_org_judge(mut self, orgs: HashSet<Uuid>) -> Self {
+        self.org_judge = orgs;
+        self
+    }
+
+    /// Keep the message text of an opted-in request for the judge model, at most `max_message_bytes`
+    /// bytes (SMA-857 § 6.2). `Some` when a judge is configured. `None` keeps no text.
+    #[must_use]
+    pub fn with_judge_text(mut self, max_message_bytes: Option<usize>) -> Self {
+        self.judge_text = max_message_bytes;
         self
     }
 
@@ -407,6 +435,7 @@ impl RequestToolPolicy {
             mode: TenantMode::Enforce,
             on_unavailable: global,
             webhooks: Arc::from([]),
+            judge: false,
         });
         let fin_of = || self.cache.tenant_settings(org).unwrap_or_else(|| pre.clone());
         let Ok(principal) = Prn::parse(&ctx.principal) else {
@@ -485,20 +514,26 @@ impl RequestToolPolicy {
     /// unfinished detector gives `detector_error` and the request goes on. So the request side
     /// waits at most `load_timeout_ms` (the policy load) plus the built-in run plus `timeout_ms`.
     /// There is no other timer, and no task is spawned (D30).
+    ///
+    /// SMA-857 § 6.2: the screen keeps the bounded message text only for an org that opted in to
+    /// the judge, and only when a judge is configured (`judge_text`). A failed screen keeps none.
     async fn screen(&self, ctx: &DecisionContext, snapshot: &PolicySnapshot, format: Format, body: &[u8], turn: &TurnFacts) -> Option<Screened> {
         let pipeline = self.pipeline.as_ref()?;
         if !screens(snapshot, self.detectors.enabled) {
             return None;
         }
         let n = turn.tool_results.len();
-        let Ok(screen) = screen_request(format, body, turn, self.detectors.max_scan_bytes) else {
+        let keep_text = if snapshot.judge { self.judge_text } else { None };
+        let Ok(mut screen) = screen_request_with_text(format, body, turn, self.detectors.max_scan_bytes, keep_text) else {
             // A screen failure after a parsed turn (S13): every result gets `detector_error`.
             return Some(Screened {
                 screen: None,
                 findings: vec![vec![detector_error(DETECTOR_BUILT_IN)]; n],
                 stages: vec![vec![Stage::BuiltIn]; n],
+                messages: None,
             });
         };
+        let messages = screen.messages.take();
         let mut findings: Vec<Vec<Finding>> = vec![Vec::new(); n];
         let mut stages: Vec<Vec<Stage>> = vec![Vec::new(); n];
         let names = call_names(turn);
@@ -540,12 +575,13 @@ impl RequestToolPolicy {
             screen: Some(screen),
             findings,
             stages,
+            messages,
         })
     }
 
     async fn apply_inner(&self, ctx: &DecisionContext, model: &str, format: Format, turn: &ToolTurn, body: Bytes, started: Instant) -> Result<RequestOutcome, Refused> {
         let org = org_of(&ctx.scope);
-        let (mut set, history, mode, on, list) = match org {
+        let (mut set, history, mode, on, list, judge) = match org {
             // The source returns the tenant settings: they decide the mode and the fail mode. The
             // turn check follows the lookup, because the lookup can change the mode.
             Some(o) if self.settings.settings_from_source => {
@@ -557,7 +593,7 @@ impl RequestToolPolicy {
                     fin.on_unavailable
                 };
                 self.check_turn(ctx, turn, fin.mode)?;
-                (set, history, fin.mode, on, Arc::clone(&fin.webhooks))
+                (set, history, fin.mode, on, Arc::clone(&fin.webhooks), fin.judge)
             }
             _ => {
                 // D7, D34: the settings of the scope's org; without an org, the global values.
@@ -565,7 +601,8 @@ impl RequestToolPolicy {
                 self.check_turn(ctx, turn, mode)?;
                 let (set, history) = self.policy_set(ctx, org, mode, on, model, format).await;
                 let list = org.and_then(|o| self.org_webhooks.get(&o)).cloned().unwrap_or_else(|| Arc::from(Vec::<String>::new()));
-                (set, history, mode, on, list)
+                let judge = org.is_some_and(|o| self.org_judge.contains(&o));
+                (set, history, mode, on, list, judge)
             }
         };
         // Spec D4, D5, F14, P7: link only when the history is on, the org is known, and the mode is
@@ -593,12 +630,14 @@ impl RequestToolPolicy {
             ctx
         };
         let opt_in = opt_in_for(&set, mode, list);
-        let mut snapshot = PolicySnapshot::new(set, mode, on).with_webhooks(opt_in);
+        // SMA-857 D5: the judge opt-in follows the same rule as the webhook list.
+        let judge = judge && opt_ins_apply(&set, mode);
+        let mut snapshot = PolicySnapshot::new(set, mode, on).with_webhooks(opt_in).with_judge(judge);
         if let Some(h) = history {
             snapshot = snapshot.with_history(h);
         }
 
-        let (body, entries, seen) = if let ToolTurn::Parsed(facts) = turn {
+        let (body, entries, seen, messages) = if let ToolTurn::Parsed(facts) = turn {
             // One finding per colliding tool name (SMA-755 § 5.9).
             for _ in name_collisions(&facts.definitions) {
                 count_finding(&self.labels, "request", &FindingRecord::new(NAME_COLLISION, Some(Severity::High), DETECTOR_KERNEL, ""), None);
@@ -651,10 +690,11 @@ impl RequestToolPolicy {
                 self.recorder.record_screen(ctx, Some(mode), r);
             }
             // The seen hosts only when a screen ran (§ 6.8.0): else `unseen_host` does not run.
-            let seen = screened.map(|s| s.seen_hosts(&plan, facts));
-            (body, plan.entries, seen)
+            let seen = screened.as_ref().map(|s| s.seen_hosts(&plan, facts));
+            let messages = screened.and_then(|s| s.messages);
+            (body, plan.entries, seen, messages)
         } else {
-            (body, Vec::new(), None)
+            (body, Vec::new(), None, None)
         };
 
         for e in entries.iter().filter(|e| e.action != RequestAction::ResetToolChoice) {
@@ -664,6 +704,11 @@ impl RequestToolPolicy {
 
         let snapshot = match seen {
             Some(seen) => snapshot.with_seen_hosts(seen),
+            None => snapshot,
+        };
+        // SMA-857 § 6.2: the text for the judge model. Without it, a selected call gets `no_text`.
+        let snapshot = match messages {
+            Some(text) => snapshot.with_messages(text),
             None => snapshot,
         };
         let snapshot = Arc::new(snapshot.with_request_elapsed(started.elapsed()));
@@ -1077,6 +1122,7 @@ mod tests {
                 mode,
                 on_unavailable: OnUnavailable::Closed,
                 webhooks: acme(),
+                judge: false,
             })
         };
         for (mode, want) in [(TenantMode::Enforce, vec!["acme_dlp"]), (TenantMode::LogOnly, vec!["acme_dlp"]), (TenantMode::Off, vec![])] {
@@ -1193,6 +1239,7 @@ mod tests {
             mode,
             on_unavailable,
             webhooks: Arc::from([]),
+            judge: false,
         })
     }
 
@@ -1899,6 +1946,136 @@ mod tests {
         assert_eq!(started.elapsed(), Duration::ZERO, "paused time: nothing waited");
         assert_eq!(stage.runs(), 1);
         assert_eq!(of_action(&log, RecordedAction::ScreenResult).len(), 1);
+    }
+
+    // ---- SMA-857 Task 11: the judge opt-in and the message text -----------------------------
+
+    const JUDGE_TEXT: Option<usize> = Some(16384);
+
+    /// A request side that screens with a counting built-in stage, over `source`.
+    fn judging(source: &Arc<FakeSource>, s: ToolPolicySettings) -> (RequestToolPolicy, Arc<CountingStage>) {
+        let stage = Arc::new(CountingStage(AtomicUsize::new(0), BuiltInDetector::new(1 << 24)));
+        let pipeline = Arc::new(DetectorPipeline::new(Arc::clone(&stage) as Arc<dyn BuiltInStage>, Vec::new(), None, TIMEOUT));
+        (testing::policy(source, s).with_detectors(Some(pipeline), detector_settings(true, 1 << 24)), stage)
+    }
+
+    /// `policy` with ORG_A opted in to the judge, and the text bound `text`.
+    fn judge_org_a(policy: RequestToolPolicy, text: Option<usize>) -> RequestToolPolicy {
+        policy.with_org_judge(HashSet::from([testing::ORG_A])).with_judge_text(text)
+    }
+
+    fn first_user(out: &RequestOutcome) -> Option<String> {
+        out.snapshot.messages.as_ref().map(|m| m.first_user.to_string())
+    }
+
+    fn judged_body() -> Bytes {
+        chat_results("judge this", "read", &[("c1", json!("a"))])
+    }
+
+    /// D5: the opt-in follows the webhook rule (SMA-856 D8). Only an evaluated tenant part in mode
+    /// `log_only` or `enforce` opts in. The text is kept only with a bound.
+    #[tokio::test(start_paused = true)]
+    async fn the_judge_opt_in_follows_the_webhook_rule() {
+        for mode in [TenantMode::Enforce, TenantMode::LogOnly] {
+            let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+            let (policy, _) = judging(&source, settings(mode));
+            let out = run(&judge_org_a(policy, JUDGE_TEXT), judged_body()).await.expect("apply");
+            assert!(out.snapshot.judge, "{mode:?}");
+            assert_eq!(first_user(&out).as_deref(), Some("judge this"), "{mode:?}");
+        }
+        let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+        let (policy, _) = judging(&source, settings(TenantMode::Off));
+        let out = run(&judge_org_a(policy, JUDGE_TEXT), judged_body()).await.expect("apply");
+        assert!(!out.snapshot.judge, "mode off");
+        assert!(out.snapshot.messages.is_none(), "mode off");
+        // A tenant set that does not compile: the tenant part is not evaluated.
+        let source = FakeSource::new(testing::FLOOR, "permit((");
+        let (policy, _) = judging(&source, settings(TenantMode::Enforce));
+        let out = run(&judge_org_a(policy, JUDGE_TEXT), judged_body()).await.expect("apply");
+        assert!(matches!(out.snapshot.set, PolicySet::Available { tenant: TenantPart::Unavailable, .. }));
+        assert!(!out.snapshot.judge, "an unavailable tenant part");
+        assert!(out.snapshot.messages.is_none(), "an unavailable tenant part");
+        // Another org opted in, not this one.
+        let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+        let (policy, _) = judging(&source, settings(TenantMode::Enforce));
+        let policy = policy.with_org_judge(HashSet::from([Uuid::from_u128(0xb)])).with_judge_text(JUDGE_TEXT);
+        let out = run(&policy, judged_body()).await.expect("apply");
+        assert!(!out.snapshot.judge, "another org");
+        assert!(out.snapshot.messages.is_none(), "another org");
+        // No judge is configured: the opt-in stays, but no text is kept.
+        let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+        let (policy, _) = judging(&source, settings(TenantMode::Enforce));
+        let out = run(&judge_org_a(policy, None), judged_body()).await.expect("apply");
+        assert!(out.snapshot.judge, "the opt-in does not depend on the text");
+        assert!(out.snapshot.messages.is_none(), "with_judge_text(None) keeps no text");
+    }
+
+    /// D5 on the IAM path: the opt-in comes from the tenant settings, by the same rule.
+    #[tokio::test(start_paused = true)]
+    async fn the_iam_judge_opt_in_comes_from_the_tenant_settings() {
+        let settings_of = |mode, judge| {
+            Some(TenantSettings {
+                mode,
+                on_unavailable: OnUnavailable::Closed,
+                webhooks: Arc::from([]),
+                judge,
+            })
+        };
+        for (mode, judge, want) in [
+            (TenantMode::Enforce, true, true),
+            (TenantMode::LogOnly, true, true),
+            (TenantMode::Off, true, false),
+            (TenantMode::Enforce, false, false),
+        ] {
+            let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+            source.set_settings(settings_of(mode, judge));
+            let (policy, _) = judging(&source, settings_from_source(TenantMode::Off));
+            // The file map is not read on the IAM path.
+            let policy = policy.with_org_judge(HashSet::from([testing::ORG_A])).with_judge_text(JUDGE_TEXT);
+            let out = run(&policy, judged_body()).await.expect("apply");
+            assert_eq!(out.snapshot.judge, want, "{mode:?} judge={judge}");
+            assert_eq!(first_user(&out).is_some(), want, "{mode:?} judge={judge}");
+        }
+        let slow = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+        slow.set_settings(settings_of(TenantMode::Enforce, true));
+        slow.set_tenant_delay(Duration::from_secs(30));
+        let (policy, _) = judging(&slow, settings_from_source(TenantMode::Off));
+        let out = run(&policy.with_judge_text(JUDGE_TEXT), judged_body()).await.expect("apply");
+        assert!(!out.snapshot.judge, "an unavailable tenant part");
+    }
+
+    /// § 6.2: an opted-in request whose screen fails, or that has no screen, has no text. The
+    /// decider then gives `no_text`.
+    #[tokio::test]
+    async fn an_opted_in_request_whose_screen_fails_has_no_text() {
+        let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+        let (policy, _) = judging(&source, settings(TenantMode::LogOnly));
+        let policy = judge_org_a(policy, JUDGE_TEXT);
+        // The turn has two results, the body three: the keys differ (KeyMismatch).
+        let short = chat_results("judge this", "read", &[("c1", json!("a")), ("c2", json!("b"))]);
+        let long = chat_results("judge this", "read", &[("c1", json!("a")), ("c2", json!("b")), ("c3", json!("c"))]);
+        let turn = parse_request(Format::OpenAiChat, &short);
+        let out = policy.apply(&ctx(), "m", Format::OpenAiChat, &turn, long).await.expect("forwarded");
+        assert_eq!(seen(&out), Some(Vec::new()), "the screen ran and failed");
+        assert!(out.snapshot.judge);
+        assert!(out.snapshot.messages.is_none(), "a failed screen keeps no text");
+        // No detector pipeline: no screen, so no text.
+        let unscreened = judge_org_a(testing::policy(&source, settings(TenantMode::LogOnly)), JUDGE_TEXT);
+        let out = run(&unscreened, judged_body()).await.expect("forwarded");
+        assert!(out.snapshot.judge);
+        assert!(out.snapshot.messages.is_none(), "no screen keeps no text");
+    }
+
+    /// A5: an org that did not opt in gets no copy of its text, although its request screens.
+    #[tokio::test]
+    async fn no_copy_for_an_org_that_did_not_opt_in() {
+        let source = FakeSource::new(testing::FLOOR, testing::PERMIT_ALL);
+        let (policy, stage) = judging(&source, settings(TenantMode::Enforce));
+        let policy = policy.with_org_judge(HashSet::new()).with_judge_text(JUDGE_TEXT);
+        let out = run(&policy, judged_body()).await.expect("forwarded");
+        assert_eq!(stage.runs(), 1, "the screen ran");
+        assert!(!out.snapshot.judge);
+        assert!(out.snapshot.messages.is_none(), "the screen kept no text");
     }
 
     // --- SMA-753: linking and the write after the admission ---------------------------------

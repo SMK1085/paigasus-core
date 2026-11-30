@@ -222,6 +222,16 @@ pub struct ToolPolicySettings {
     /// The webhook providers that the organization opts in to (SMA-856). Sorted and unique.
     /// `upsert_settings_in` ignores this field: the write takes the list as its own argument.
     pub webhooks: Vec<String>,
+    /// Whether the organization opts in to the judge (SMA-857). `upsert_settings_in` ignores
+    /// this field, like `webhooks`: the write takes the flag as its own argument.
+    pub judge: bool,
+}
+
+/// The two opt-in values that a settings write may replace (SMA-856, SMA-857).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StoredOptIn {
+    pub webhooks: Vec<String>,
+    pub judge: bool,
 }
 
 impl ToolPolicySettings {
@@ -234,6 +244,7 @@ impl ToolPolicySettings {
             updated_by: None,
             first_enabled_at: None,
             webhooks: Vec::new(),
+            judge: false,
         }
     }
 }

@@ -16,6 +16,8 @@ pub struct Model {
     pub first_enabled_at: Option<DateTimeUtc>,
     /// A JSON array of strings (SMA-856).
     pub webhooks: String,
+    /// The judge opt-in (SMA-857).
+    pub judge: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

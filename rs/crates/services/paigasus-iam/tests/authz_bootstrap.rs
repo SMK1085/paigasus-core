@@ -332,6 +332,40 @@ async fn reconcile_system_converges_a_code_change_without_reporting_an_edit() {
 }
 
 #[tokio::test]
+async fn a_revision_9_org_admin_converges_to_revision_10_with_export_tool_decisions() {
+    use paigasus_iam::adapters::persistence::entities::policy;
+    use paigasus_iam_core::SystemPolicyReconciler;
+    use paigasus_iam_core::authz::reconcile::{StarterPolicyOutcome, content_fingerprint};
+    use paigasus_iam_core::authz::roles::STARTER_POLICY_REVISION;
+
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let store = PgPolicyStore::new(db.clone(), Generations::memory());
+    let doc = starter_policies().into_iter().find(|d| d.policy_id == "org_admin").expect("org_admin is a starter policy");
+    assert!(doc.source.contains("\"ExportToolDecisions\""), "the code-defined org_admin names the action");
+
+    // The row a revision-9 release wrote: the same template without the new action, correctly
+    // fingerprinted, stamped revision 9.
+    let old = doc.source.replace(r#", Pgs::Iam::Action::"ExportToolDecisions""#, "");
+    assert!(!old.contains("ExportToolDecisions"), "the revision-9 source lacks the action");
+    store.reconcile_system(&doc, STARTER_POLICY_REVISION).await.unwrap();
+    let old_fp = content_fingerprint(doc.kind, &old, &doc.description);
+    tamper_policy(&db, &doc.policy_id, &old, Some(&old_fp)).await;
+    db.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        format!(r#"UPDATE "policy" SET starter_revision = 9 WHERE policy_id = '{}'"#, doc.policy_id),
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(store.reconcile_system(&doc, STARTER_POLICY_REVISION).await.unwrap(), StarterPolicyOutcome::Reconciled);
+
+    let stored = policy::Entity::find_by_id(doc.policy_id.clone()).one(&db).await.unwrap().unwrap();
+    assert_eq!(STARTER_POLICY_REVISION, 10);
+    assert_eq!(stored.starter_revision, Some(10));
+    assert!(stored.source.contains("\"ExportToolDecisions\""));
+}
+
+#[tokio::test]
 async fn reconcile_system_reports_and_reverts_an_out_of_band_edit() {
     use paigasus_iam_core::SystemPolicyReconciler;
     use paigasus_iam_core::authz::reconcile::StarterPolicyOutcome;
