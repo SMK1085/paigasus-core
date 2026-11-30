@@ -165,6 +165,7 @@ async fn enable_log_only(env: &Env, org: &str) {
                 mode: ToolPolicyMode::LogOnly as i32,
                 fail_mode: ToolPolicyFailMode::Closed as i32,
                 webhooks: None,
+                judge: None,
             },
             &env.admin,
         ))

@@ -335,6 +335,7 @@ mod tests {
             principal: Arc::from("prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000004"),
             session: Some(session),
             opt_in: Arc::from(Vec::<String>::new()),
+            judge: false,
         };
         let subject = Subject::Call {
             index: 0,

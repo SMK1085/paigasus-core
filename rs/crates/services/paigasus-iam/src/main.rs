@@ -647,7 +647,7 @@ async fn boot_deferred(
             if config.audit.retention.committed_months > 0 {
                 tracing::warn!(
                     committed_months = config.audit.retention.committed_months,
-                    "audit.retention.committed_months > 0 — committed (compliance) audit partitions will be auto-dropped at this age"
+                    "audit.retention.committed_months > 0 — committed (compliance) and allowed audit partitions will be auto-dropped at this age"
                 );
             }
             let maintainer = PgPartitionMaintainer::new(db_for_maintenance);

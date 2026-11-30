@@ -282,14 +282,15 @@ lists (nothing in CI can reach a running broker to inspect a live stream's confi
 
 The gateway tool decision log has its own account, `PAIGASUS_GATEWAY`. A full `GATEWAY_DECISIONS`
 stream can then not use the disk of `IAM_EVENTS` (anti-goal A6). The account has its own
-JetStream limits: no memory storage, a disk limit, 2 streams and 16 consumers. The lists of the
-three identities are in `subjects.env` (`GW_DEC_*`). This table renders that file; if they differ,
+JetStream limits: no memory storage, a disk limit, 2 streams and 32 consumers. The lists of the
+four identities are in `subjects.env` (`GW_DEC_*`). This table renders that file; if they differ,
 `subjects.env` is correct.
 
 | identity | deployed as | publish (allow) | subscribe (allow) |
 |---|---|---|---|
 | `gateway-decision-publisher` | the gateway decision relay | `gateway.decision.>`, `$JS.API.INFO`, `$JS.API.STREAM.INFO.GATEWAY_DECISIONS`, `$JS.API.STREAM.CREATE.GATEWAY_DECISIONS`, `$JS.API.STREAM.INFO.KV_GATEWAY_DECISIONS_GEN`, `$JS.API.DIRECT.GET.KV_GATEWAY_DECISIONS_GEN.>`, `$KV.GATEWAY_DECISIONS_GEN.>` | `_INBOX_GW_DEC.>` |
 | `gateway-decision-reader` | the export CLI of an operator; never the gateway | `$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS`, `…CREATE.GATEWAY_DECISIONS.>`, `$JS.API.CONSUMER.DELETE.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.MSG.NEXT.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.INFO.GATEWAY_DECISIONS.*` | `_INBOX_GW_RD.>` |
+| `gateway-decision-exporter` | the gateway export route (SMA-802) | `$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS`, `…CREATE.GATEWAY_DECISIONS.>`, `$JS.API.CONSUMER.DELETE.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.MSG.NEXT.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.INFO.GATEWAY_DECISIONS.*` | `_INBOX_GW_EXP.>` |
 | `gateway-decision-provisioner` | nobody; operator tooling only | `$JS.API.INFO`, `$JS.API.STREAM.>` | `_INBOX_GW_PROV.>` |
 
 - The publisher subscribes only to its inbox, for the PubAck. It cannot read, delete or purge the
@@ -302,6 +303,17 @@ three identities are in `subjects.env` (`GW_DEC_*`). This table renders that fil
   has a name and a filter suffix, and it deletes the old consumer first. So the grants have both
   `CREATE` forms and `DELETE`. There is no `$JS.ACK` grant: an ordered consumer has no acks. The
   reader cannot publish to `gateway.decision.>` and cannot purge.
+- The exporter has the same five grants as the reader and its own inbox. The gateway export route uses a
+  plain pull consumer with no acks, not an ordered consumer.
+- Trust boundary. With the exporter creds in the gateway process, NATS no longer keeps one org's decisions
+  from the gateway. The org isolation of the export depends on gateway code: the subject filter
+  `gateway.decision.<org>` and the `WrongOrg` check of `export()`. It does not depend on NATS permissions.
+- Consumer budget. Each export makes one consumer. The bound is
+  `replicas × max_concurrent + CLI exports + consumers left by an abort ≤ js-consumer`. The value of
+  `js-consumer` is 32. The export deletes its consumer on every exit path. A consumer that a crash leaves
+  goes away after its `inactive_threshold` of 5 s. A NATS "maximum consumers" error gives the tenant a 429.
+  To size `max_concurrent` before a rollout, use `max_concurrent ≤ (32 − CLI headroom) / replicas`. For example,
+  4 replicas and a CLI headroom of 4 give `max_concurrent ≤ 7`.
 - The provisioner makes the stream (P-15). The `nats` CLI calls `$JS.API.INFO` at start. The
   provisioner also has `$JS.API.STREAM.>`, which the publisher does not have. It is an operator
   artifact, as `iam-provisioner` is (§9).

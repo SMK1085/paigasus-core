@@ -112,6 +112,38 @@ async fn get_audit_rejects_a_malformed_cursor() {
 }
 
 #[tokio::test]
+async fn list_audit_entries_filters_on_allowed() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db.clone()).await;
+
+    // One row per outcome, seeded directly through `PgAuditLog`.
+    let sink = PgAuditLog::new(db);
+    let actor = "prn:pgs:iam:::principal/00000000-0000-0000-0000-0000000000aa";
+    let committed_id = Uuid::from_u128(1);
+    let denied_id = Uuid::from_u128(2);
+    let allowed_id = Uuid::from_u128(3);
+    let mut committed = denial(committed_id, actor);
+    committed.outcome = AuditOutcome::Committed;
+    let mut allowed = denial(allowed_id, actor);
+    allowed.outcome = AuditOutcome::Allowed;
+    for e in [&committed, &denial(denied_id, actor), &allowed] {
+        sink.record_out_of_band(e).await.expect("seed row");
+    }
+
+    let admin_token = idp.bearer("http-audit-allowed-admin", Some("http-audit-allowed-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin_token).await;
+
+    let (status, body) = send(&app, "GET", "/v1/audit?outcome=allowed", None, Some(admin_token.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = body["entries"].as_array().expect("entries array");
+    assert_eq!(entries.len(), 1, "only the allowed row must match");
+    assert_eq!(entries[0]["id"], allowed_id.to_string());
+    assert_eq!(entries[0]["outcome"], "allowed");
+}
+
+#[tokio::test]
 async fn get_audit_paginates_with_limit_and_cursor() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;

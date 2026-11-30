@@ -21,6 +21,8 @@ sha2 = "0.11"
 # The kernel's tool-policy types (SMA-752 Task 7).
 paigasus-kernel = { workspace = true, features = ["tool-policy"] }
 thiserror = { workspace = true }
+# The relaxed replay schema (SMA-815) parses and prints Cedar schemas. Already in rs/Cargo.lock through paigasus-kernel.
+cedar-policy = { workspace = true }
 # The history conditions of a compiled set arrive in their proto form (SMA-753). The decision-report
 # reasons are also checked against the canonical error registry (SMA-752 D10).
 paigasus-proto = { workspace = true }
