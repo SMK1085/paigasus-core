@@ -285,36 +285,87 @@ fn rfc3339(t: SystemTime) -> String {
     OffsetDateTime::from(t).format(&Rfc3339).unwrap_or_else(|_| "?".to_owned())
 }
 
-impl fmt::Display for Summary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "exported {} decisions for org {} from {} to {} (until exclusive)",
-            self.exported,
-            self.org,
-            rfc3339(self.since),
-            rfc3339(self.until)
-        )?;
+/// Who reads the report. The CLI text names flags. The console text names fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    Cli,
+    Console,
+}
+
+/// The kind of one report item: a count, or a warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    Count,
+    Warning,
+}
+
+/// One item of the report. The first line starts the item. Each further line continues it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportItem {
+    pub kind: ItemKind,
+    pub lines: Vec<String>,
+}
+
+fn item(kind: ItemKind, lines: &[String]) -> ReportItem {
+    ReportItem { kind, lines: lines.to_vec() }
+}
+
+fn one(kind: ItemKind, line: String) -> ReportItem {
+    ReportItem { kind, lines: vec![line] }
+}
+
+impl Summary {
+    /// The report as ordered items, for the CLI and for the console.
+    pub fn items(&self, audience: Audience) -> Vec<ReportItem> {
+        use ItemKind::{Count, Warning};
+        let cli = audience == Audience::Cli;
+        let mut items = vec![one(
+            Count,
+            format!(
+                "exported {} decisions for org {} from {} to {} (until exclusive)",
+                self.exported,
+                self.org,
+                rfc3339(self.since),
+                rfc3339(self.until)
+            ),
+        )];
         let total: usize = self.skipped.iter().map(|(_, n)| n).sum();
         if total == 0 {
-            writeln!(f, "skipped 0")?;
+            items.push(one(Count, "skipped 0".to_owned()));
         } else {
             let parts: Vec<String> = self.skipped.iter().map(|(reason, n)| format!("{n} {}", reason.as_str())).collect();
-            writeln!(f, "skipped {total}: {}", parts.join(", "))?;
+            items.push(one(Count, format!("skipped {total}: {}", parts.join(", "))));
         }
         if self.unmapped > 0 {
-            writeln!(f, "{} events could not be mapped (a newer gateway or a forged entry); they are not in the trace", self.unmapped)?;
-            writeln!(f, "WARNING: the trace misses {} events that this tool could not read.", self.unmapped)?;
+            items.push(one(
+                Count,
+                format!("{} events could not be mapped (a newer gateway or a forged entry); they are not in the trace", self.unmapped),
+            ));
+            items.push(one(Warning, format!("WARNING: the trace misses {} events that this tool could not read.", self.unmapped)));
         }
         if let Some(bound) = self.read_stopped_at {
-            writeln!(f, "WARNING: the read stopped at {}, which is --until plus --max-lag. The stream holds later", rfc3339(bound))?;
-            writeln!(f, "  messages. A decision of the range that JetStream stored after that time (for example after a long")?;
-            writeln!(f, "  NATS outage) is not in the trace. Run the export again with a larger --max-lag to include it.")?;
+            let lines = if cli {
+                [
+                    format!("WARNING: the read stopped at {}, which is --until plus --max-lag. The stream holds later", rfc3339(bound)),
+                    "messages. A decision of the range that JetStream stored after that time (for example after a long".to_owned(),
+                    "NATS outage) is not in the trace. Run the export again with a larger --max-lag to include it.".to_owned(),
+                ]
+            } else {
+                [
+                    format!(
+                        "WARNING: the read stopped at {}, which is the end of the range plus the maximum lag. The stream holds later",
+                        rfc3339(bound)
+                    ),
+                    "messages. A decision of the range that JetStream stored after that time (for example after a long".to_owned(),
+                    "NATS outage) is not in the trace. Ask an operator to run the export with a larger max lag to include it.".to_owned(),
+                ]
+            };
+            items.push(item(Warning, &lines));
         }
-        writeln!(f, "removed {} duplicates; {} decisions arrived later than 10 min", self.duplicates, self.late)?;
-        writeln!(f, "{} lines share a second with another line", self.shared_second)?;
+        items.push(one(Count, format!("removed {} duplicates; {} decisions arrived later than 10 min", self.duplicates, self.late)));
+        items.push(one(Count, format!("{} lines share a second with another line", self.shared_second)));
         if self.gaps.is_empty() {
-            writeln!(f, "sequence gaps: none (gaps inside the range only)")?;
+            items.push(one(Count, "sequence gaps: none (gaps inside the range only)".to_owned()));
         } else {
             let parts: Vec<String> = self
                 .gaps
@@ -327,25 +378,64 @@ impl fmt::Display for Summary {
                     format!("instance {}: {} missing ({})", g.instance, g.missing, numbers.join(", "))
                 })
                 .collect();
-            writeln!(f, "sequence gaps: {} (gaps inside the range only)", parts.join("; "))?;
+            items.push(one(Count, format!("sequence gaps: {} (gaps inside the range only)", parts.join("; "))));
         }
-        writeln!(f, "WARNING: the trace holds no tool arguments and no tool results.")?;
-        writeln!(f, "  A policy that reads context.input or context.input_text gets an evaluation error on replay.")?;
-        writeln!(f, "  A policy that uses a `response` or `error` event in a temporal block never matches.")?;
+        items.push(item(
+            Warning,
+            &[
+                "WARNING: the trace holds no tool arguments and no tool results.".to_owned(),
+                "A policy that reads context.input or context.input_text gets an evaluation error on replay.".to_owned(),
+                "A policy that uses a `response` or `error` event in a temporal block never matches.".to_owned(),
+            ],
+        ));
         if self.severity_inferred > 0 {
-            writeln!(f, "severity inferred: {} (events of before the detectors: max_severity comes from the kinds)", self.severity_inferred)?;
+            items.push(one(
+                Count,
+                format!("severity inferred: {} (events of before the detectors: max_severity comes from the kinds)", self.severity_inferred),
+            ));
         }
-        writeln!(f, "A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].")?;
-        writeln!(f, "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool")?;
-        writeln!(f, "  arguments, so a tool with a required argument replays as DENY (\"nonconforming decision event\").")?;
-        writeln!(f, "  Replay against a copy of your schema in which every context.input attribute is optional (`name?: Type`).")?;
+        items.push(one(Warning, "A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].".to_owned()));
+        items.push(item(
+            Warning,
+            &[
+                "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool".to_owned(),
+                "arguments, so a tool with a required argument replays as DENY (\"nonconforming decision event\").".to_owned(),
+                "Replay against a copy of your schema in which every context.input attribute is optional (`name?: Type`).".to_owned(),
+            ],
+        ));
         if self.unregistered > 0 {
-            writeln!(f, "WARNING: {} lines are tools that the live gateway put under Unregistered. Replay takes the", self.unregistered)?;
-            writeln!(f, "  action groups from your schema, so `action in Unregistered` can decide differently.")?;
+            items.push(item(
+                Warning,
+                &[
+                    format!("WARNING: {} lines are tools that the live gateway put under Unregistered. Replay takes the", self.unregistered),
+                    "action groups from your schema, so `action in Unregistered` can decide differently.".to_owned(),
+                ],
+            ));
         }
-        writeln!(f, "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or")?;
-        writeln!(f, "  @scope(\"key\") replays against the wrong history unless you filter with --principal or")?;
-        writeln!(f, "  --api-key. Session ids are empty until SMA-753.")
+        let scope = if cli {
+            [
+                "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or",
+                "@scope(\"key\") replays against the wrong history unless you filter with --principal or",
+                "--api-key. Session ids are empty until SMA-753.",
+            ]
+        } else {
+            [
+                "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or",
+                "@scope(\"key\") replays against the wrong history unless you filter with the Principal field or",
+                "the API key field. Session ids are empty until SMA-753.",
+            ]
+        };
+        items.push(item(Warning, &scope.map(str::to_owned)));
+        items
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for item in self.items(Audience::Cli) {
+            writeln!(f, "{}", item.lines.join("\n  "))?;
+        }
+        Ok(())
     }
 }
 
@@ -669,6 +759,83 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
 --api-key. Session ids are empty until SMA-753.\n"
         );
         assert_eq!(out.summary.to_string(), expected);
+    }
+
+    fn summary_with_every_line() -> Summary {
+        Summary {
+            org: ORG.parse().expect("uuid"),
+            since: at(T0),
+            until: at(T0 + 10),
+            exported: 3,
+            skipped: vec![(SkipReason::RequestSide, 2), (SkipReason::Truncated, 1)],
+            duplicates: 4,
+            late: 5,
+            shared_second: 6,
+            gaps: vec![InstanceGaps {
+                instance: Uuid::from_u128(1),
+                missing: 5,
+                listed: vec![2, 3],
+            }],
+            unregistered: 1,
+            severity_inferred: 2,
+            unmapped: 1,
+            read_stopped_at: Some(at(T0 + 3610)),
+        }
+    }
+
+    #[test]
+    fn the_summary_has_every_conditional_line() {
+        let expected = format!(
+            "exported 3 decisions for org {ORG} from 2023-11-14T22:13:20Z to 2023-11-14T22:13:30Z (until exclusive)\n\
+skipped 3: 2 request side, 1 truncated\n\
+1 events could not be mapped (a newer gateway or a forged entry); they are not in the trace\n\
+WARNING: the trace misses 1 events that this tool could not read.\n\
+WARNING: the read stopped at 2023-11-14T23:13:30Z, which is --until plus --max-lag. The stream holds later\n  \
+messages. A decision of the range that JetStream stored after that time (for example after a long\n  \
+NATS outage) is not in the trace. Run the export again with a larger --max-lag to include it.\n\
+removed 4 duplicates; 5 decisions arrived later than 10 min\n\
+6 lines share a second with another line\n\
+sequence gaps: instance 00000000-0000-0000-0000-000000000001: 5 missing (2, 3, ...) (gaps inside the range only)\n\
+WARNING: the trace holds no tool arguments and no tool results.\n  \
+A policy that reads context.input or context.input_text gets an evaluation error on replay.\n  \
+A policy that uses a `response` or `error` event in a temporal block never matches.\n\
+severity inferred: 2 (events of before the detectors: max_severity comes from the kinds)\n\
+A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].\n\
+WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool\n  \
+arguments, so a tool with a required argument replays as DENY (\"nonconforming decision event\").\n  \
+Replay against a copy of your schema in which every context.input attribute is optional (`name?: Type`).\n\
+WARNING: 1 lines are tools that the live gateway put under Unregistered. Replay takes the\n  \
+action groups from your schema, so `action in Unregistered` can decide differently.\n\
+WARNING: the trace is one history for the org. A policy with @scope(\"session\") or\n  \
+@scope(\"key\") replays against the wrong history unless you filter with --principal or\n  \
+--api-key. Session ids are empty until SMA-753.\n"
+        );
+        assert_eq!(summary_with_every_line().to_string(), expected);
+    }
+
+    #[test]
+    fn display_is_the_cli_items_joined() {
+        let s = summary_with_every_line();
+        let joined: String = s.items(Audience::Cli).iter().map(|i| format!("{}\n", i.lines.join("\n  "))).collect();
+        assert_eq!(s.to_string(), joined);
+    }
+
+    #[test]
+    fn the_console_items_name_fields_not_flags() {
+        let text: Vec<String> = summary_with_every_line().items(Audience::Console).into_iter().flat_map(|i| i.lines).collect();
+        assert!(text.iter().all(|l| !l.contains("--max-lag") && !l.contains("--principal") && !l.contains("--api-key")));
+        assert!(text.iter().any(|l| l.contains("the Principal field")));
+        assert!(text.iter().any(|l| l.contains("Ask an operator")));
+    }
+
+    #[test]
+    fn the_hosts_line_is_a_warning_and_the_counts_are_counts() {
+        let items = summary_with_every_line().items(Audience::Console);
+        let kind_of = |needle: &str| items.iter().find(|i| i.lines[0].contains(needle)).map(|i| i.kind);
+        assert_eq!(kind_of("context.call.hosts"), Some(ItemKind::Warning));
+        assert_eq!(kind_of("removed "), Some(ItemKind::Count));
+        assert_eq!(kind_of("could not be mapped"), Some(ItemKind::Count));
+        assert_eq!(kind_of("the trace misses"), Some(ItemKind::Warning));
     }
 
     #[test]
