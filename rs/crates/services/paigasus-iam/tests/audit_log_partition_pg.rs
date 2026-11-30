@@ -386,7 +386,7 @@ async fn m0017_down_puts_allowed_rows_back_in_the_default() {
     let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
     let id = Uuid::from_u128(0xa113);
     row(id, "allowed", Utc::now()).insert(&db).await.expect("allowed insert");
-    Migrator::down(&db, Some(1)).await.expect("m0017 down must succeed");
+    Migrator::down(&db, Some(support::steps_down_to("m0016_tool_policy_webhooks"))).await.expect("m0017 down must succeed");
     assert_eq!(physical_leaf(&db, id).await, "audit_log_other");
     let stmt = Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT to_regclass('audit_log_allowed')::text AS t".to_string());
     let t = db.query_one_raw(stmt).await.unwrap().unwrap().try_get::<Option<String>>("", "t").unwrap();

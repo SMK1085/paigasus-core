@@ -1200,7 +1200,13 @@ async fn the_decision_exporter_reads_with_a_pull_consumer_and_deletes_it() {
 async fn the_decision_exporter_cannot_publish_or_purge() {
     let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
     let (client, mut events) = client_for(&fixture, &fixture.gw_exporter, GW_EXPORTER_INBOX).await;
-    for subject in ["gateway.decision.x", "$JS.API.STREAM.PURGE.GATEWAY_DECISIONS", "$JS.API.STREAM.CREATE.X"] {
+    for subject in [
+        "gateway.decision.x",
+        "$JS.API.STREAM.PURGE.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.CREATE.X",
+        "$JS.API.STREAM.DELETE.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.UPDATE.GATEWAY_DECISIONS",
+    ] {
         expect_publish_denied(&client, &mut events, subject).await;
     }
 }
