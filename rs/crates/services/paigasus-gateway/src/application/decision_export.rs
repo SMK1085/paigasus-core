@@ -28,26 +28,30 @@ pub const DEFAULT_MAX_LAG: Duration = Duration::from_secs(3600);
 pub const DEFAULT_MAX_EVENTS: usize = 5_000_000;
 /// The memory budget of one export, 256 MiB.
 pub const EXPORT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
-/// The most raw event bytes that one read holds.
+/// The most raw event bytes that one read holds: 11 MiB.
 ///
-/// Measured by `the_read_budget_keeps_one_export_under_256_mb`:
-/// - the largest event is 65 386 bytes (the stream refuses more than 65 536);
-/// - the largest line is 63 894 bytes;
-/// - the smallest valid event is 179 bytes (`MIN_EVENT_BYTES`);
-/// - the largest line-to-event ratio is 1.8222 (a small event: the fixed text of the line).
+/// `tests/export_budget.rs` measures the peak of the live bytes with a counting allocator. Each scenario holds
+/// the raw events, runs `export()`, joins the lines, and builds the JSON body, with the lines, the joined trace
+/// and the body live together. The limit is 90 % of `EXPORT_BUDGET_BYTES` (241 591 905 bytes).
+/// - A: `MAX_ROUTE_MAX_EVENTS` smallest events (179 bytes each).
+/// - B: maximum-size events (about 65 KiB each) up to `MAX_READ_BYTES`, in two shapes (the longest line, and the
+///   widest decoded record).
+/// - C: as B, with every capped field full of `\u{1}`, which is the worst case of the escape.
 ///
-/// Formula: peak per raw byte = 1 (raw) + 2 (decoded record, conservative) + ratio (line) + 6 * ratio
-/// (JSON escape, worst case), so `derived = EXPORT_BUDGET_BYTES / (3 + 7 * ratio)` = 17 037 511 bytes.
-/// The constant is `derived` rounded down to a MiB: 16 MiB.
-pub const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
+/// Measured peaks at 11 MiB and 64 000 events: A 115 MB, B 54 MB (longest line) and 14 MB (widest record),
+/// C 209 MB. At 12 MiB and 70 000 events C reaches 319 MB and fails, so the peak does not grow in a line
+/// with the raw bytes (the buffers double). At 16 MiB and 93 000 events: A 196 MB, C 359 MB. 11 MiB is the
+/// largest MiB for which A, B and C pass. The older per-raw-byte formula did not hold: the fixed cost of one
+/// record does not grow with the raw bytes.
+pub const MAX_READ_BYTES: usize = 11 * 1024 * 1024;
 /// The encoded size of the smallest valid event (measured, 179 bytes).
 pub const MIN_EVENT_BYTES: usize = 179;
 /// The default `max_events` of the console route. It is `MAX_ROUTE_MAX_EVENTS`: the 100 000 of the plan
 /// does not fit into `MAX_READ_BYTES` at `MIN_EVENT_BYTES` (P4).
 pub const DEFAULT_ROUTE_MAX_EVENTS: usize = MAX_ROUTE_MAX_EVENTS;
-/// The most `max_events` that the console route accepts: `MAX_READ_BYTES / MIN_EVENT_BYTES` (93 727), rounded
+/// The most `max_events` that the console route accepts: `MAX_READ_BYTES / MIN_EVENT_BYTES` (64 437), rounded
 /// down to a thousand.
-pub const MAX_ROUTE_MAX_EVENTS: usize = 93_000;
+pub const MAX_ROUTE_MAX_EVENTS: usize = 64_000;
 /// The store delay that the summary counts, "10 min".
 const LATE_AFTER: Duration = Duration::from_secs(600);
 /// The most missing sequence numbers that the summary names for one instance.
@@ -222,14 +226,16 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     {
         return Err("--out and --report must be different files".to_owned());
     }
-    let filters = parse_filters(principal.as_deref(), api_key.as_deref()).map_err(|e| format!("--{}", e.replace("api_key", "api-key")))?;
+    // Each flag is checked on its own, so the error names the flag and not the field.
+    let principal = parse_filters(principal.as_deref(), None).map_err(|e| format!("--principal: {e}"))?.principal;
+    let api_key = parse_filters(None, api_key.as_deref()).map_err(|e| format!("--api-key: {e}"))?.api_key;
     Ok(ExportArgs {
         query: TraceQuery {
             org,
             since,
             until,
-            principal: filters.principal,
-            api_key: filters.api_key,
+            principal,
+            api_key,
             max_lag,
             max_events,
         },
@@ -653,15 +659,12 @@ pub fn export(args: &TraceQuery, events: impl IntoIterator<Item = Exported>) -> 
 
 #[cfg(test)]
 mod tests {
-    use paigasus_gateway_core::decision_log::MAX_FIELD_BYTES;
     use paigasus_gateway_core::decision_log::{CedarDetail, DecisionRecord, FindingRecord, RecordBasis, RecordHeader, ReportedCall, Side, build_response};
     use paigasus_gateway_core::{Basis, BlockCode, DecisionContext, ReportDecision, ReportEntry};
     use paigasus_kernel::CedarUid;
-    use paigasus_kernel::detect::Severity;
-    use paigasus_kernel::tool_policy::{Declared, Effect, PolicyOrigin, PolicyRef};
+    use paigasus_kernel::tool_policy::{Declared, Effect};
 
     use super::*;
-    use crate::adapters::decision_log::jetstream::MAX_MESSAGE_SIZE;
     use crate::adapters::decision_log::proto::to_event;
 
     const ORG: &str = "0190a100-0000-7000-8000-0000000000a1";
@@ -1246,89 +1249,9 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         assert!(err.contains("since") && !err.contains("2026-01-01T00"), "{err}");
     }
 
-    /// A record with every capped field at `MAX_FIELD_BYTES`.
-    fn full_record(id: u128) -> DecisionRecord {
-        let cap = "x".repeat(MAX_FIELD_BYTES);
-        let mut r = record(ORG, T0 + 1, 1, 1, id);
-        r.principal = Some(CedarUid {
-            entity_type: "Pgs::Iam::User".into(),
-            entity_id: cap.clone(),
-        });
-        r.scope_prn = cap.clone();
-        r.request_id = Some(cap.clone());
-        r.api_key_id = Some(cap.clone());
-        r.session = paigasus_kernel::tool_policy::SessionInfo::new(cap.clone(), 7);
-        r.ingress = cap.clone();
-        r.model = cap.clone();
-        r.tool.name = cap.clone();
-        r.tool.namespace = cap.clone();
-        r.tool.action_id = cap.clone();
-        r.tool.kind = cap.clone();
-        r.tool.call_id = cap;
-        r
-    }
-
-    /// Add one item at a time with `add` until the event passes `MAX_MESSAGE_SIZE`, then remove the last item.
-    fn filled(mut r: DecisionRecord, add: impl Fn(&mut CedarDetail, usize), remove: impl Fn(&mut CedarDetail)) -> Exported {
-        r.cedar = Some(CedarDetail::new(
-            Effect::Deny,
-            vec![],
-            vec![],
-            false,
-            Vec::new(),
-            None,
-            Declared::Unknown,
-            ActionGroup::Unregistered,
-            Duration::ZERO,
-        ));
-        for i in 0.. {
-            add(r.cedar.as_mut().unwrap(), i);
-            if to_event(&r).encode_to_vec().len() > MAX_MESSAGE_SIZE as usize {
-                remove(r.cedar.as_mut().unwrap());
-                break;
-            }
-        }
-        exported(&r, 1)
-    }
-
     #[test]
-    fn the_read_budget_keeps_one_export_under_256_mb() {
+    fn the_route_caps_are_consistent_with_the_smallest_event() {
         let q = args_of(&[]).query;
-        let wide = "k".repeat(MAX_FIELD_BYTES);
-        // Shape 1, the longest line per event byte: findings that differ in their kind only. The line lists each kind.
-        let kinds = filled(
-            full_record(1),
-            |c, i| c.findings.push(FindingRecord::new(format!("{i:x>w$}", w = MAX_FIELD_BYTES), Some(Severity::Low), "", "")),
-            |c| {
-                c.findings.pop();
-            },
-        );
-        // Shape 2, the largest event: findings with every field full, and policies.
-        let full = filled(
-            full_record(2),
-            |c, i| {
-                c.findings
-                    .push(FindingRecord::new(format!("{i:x>w$}", w = MAX_FIELD_BYTES), Some(Severity::High), wide.clone(), wide.clone()));
-                c.determining.push(PolicyRef::new(PolicyOrigin::Tenant, format!("{i:p>w$}", w = MAX_FIELD_BYTES)));
-            },
-            |c| {
-                c.determining.pop();
-                c.findings.pop();
-            },
-        );
-        let mut ratio = 0f64;
-        let mut largest_event = 0usize;
-        let mut largest_line = 0usize;
-        for ev in [kinds, full, plain(T0 + 1, 1, 3)] {
-            let event_bytes = ev.bytes.len();
-            assert!(event_bytes <= MAX_MESSAGE_SIZE as usize, "{event_bytes}");
-            let line_bytes = export(&q, vec![ev]).unwrap().lines.first().expect("the event gives a line").len();
-            ratio = ratio.max(line_bytes as f64 / event_bytes as f64);
-            largest_event = largest_event.max(event_bytes);
-            largest_line = largest_line.max(line_bytes);
-        }
-        // A shape that did not fill the event would make the measurement worthless.
-        assert!(largest_event > MAX_MESSAGE_SIZE as usize - 2_000, "the largest event is {largest_event} bytes");
         // The smallest valid event: every optional field empty.
         let mut small = record(ORG, T0 + 1, 1, 1, 4);
         small.request_id = None;
@@ -1339,13 +1262,9 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         small.tool.name = "a".into();
         small.tool.action_id = "a".into();
         let min_event = to_event(&small).encode_to_vec().len();
-        assert!(export(&q, vec![exported(&small, 1)]).unwrap().lines.len() == 1, "the smallest event is valid");
-        // peak per raw byte: 1 (raw) + 2 (decoded record, conservative) + ratio (line) + 6 * ratio (JSON escape, worst case)
-        let derived = (EXPORT_BUDGET_BYTES as f64 / (3.0 + 7.0 * ratio)) as usize;
-        eprintln!("MEASURED largest_event={largest_event} largest_line={largest_line} ratio={ratio} derived={derived} min_event={min_event}");
-        assert!(MAX_READ_BYTES <= derived, "MAX_READ_BYTES {MAX_READ_BYTES} > derived {derived}; measured ratio {ratio}");
-        assert!(derived - MAX_READ_BYTES < 1024 * 1024, "MAX_READ_BYTES is `derived` rounded down to a MiB");
+        assert_eq!(export(&q, vec![exported(&small, 1)]).unwrap().lines.len(), 1, "the smallest event is valid");
         assert_eq!(MIN_EVENT_BYTES, min_event, "MIN_EVENT_BYTES pins the smallest valid event");
+        // `tests/export_budget.rs` measures the memory peak of these limits.
         const { assert!(MAX_ROUTE_MAX_EVENTS <= MAX_READ_BYTES / MIN_EVENT_BYTES) };
         assert_eq!(MAX_ROUTE_MAX_EVENTS, MAX_READ_BYTES / MIN_EVENT_BYTES / 1000 * 1000);
         const { assert!(DEFAULT_ROUTE_MAX_EVENTS <= MAX_ROUTE_MAX_EVENTS) };
