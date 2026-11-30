@@ -101,7 +101,7 @@ impl ContextPolicy {
 `validate` rules, after PR A's two rules, in this order:
 3. `verbatim_runs > 10` → `Err("verbatim_runs")`.
 4. `summary_max_tokens < 256` → `Err("summary_max_tokens")`. With `limits = Some(l)`: `summary_max_tokens > l.max_output_tokens` → `Err("summary_max_tokens")`.
-5. Only when `compaction != Off`: with `limits = Some(l)`, the effective threshold `t = threshold(l)` must hold `overhead + summary < t ≤ room` (u64 sums), else `Err("compact_at_tokens")`. With `limits = None` and `compact_at_tokens = Some(n)`: `n ≤ overhead + summary` → `Err("compact_at_tokens")`.
+5. `compact_at_tokens = Some(0)` → `Err("compact_at_tokens")` for every `compaction`, `Off` included (the stored value must be positive; the clear operation is REST `null` or proto `0`, which map to `Some(None)` before `validate`). Then, only when `compaction != Off`: with `limits = Some(l)`, the effective threshold `t = threshold(l)` must hold `overhead + summary < t ≤ room` (u64 sums), else `Err("compact_at_tokens")`. With `limits = None` and `compact_at_tokens = Some(n)`: `n ≤ overhead + summary` → `Err("compact_at_tokens")`.
 
 - [ ] **Step 1: Write the failing tests** in the `tests` module of `context.rs`.
 
@@ -120,6 +120,7 @@ impl ContextPolicy {
     //   summary 4096 → Ok; compact_at Some(5096) → Err("compact_at_tokens") (equal); Some(5097) → Ok;
     //   Some(40000) → Ok; Some(40001) → Err("compact_at_tokens")
 #[test] fn off_skips_the_threshold_rule()                   // Off, compact_at Some(1) → Ok
+#[test] fn off_still_requires_a_positive_compact_at_tokens() // Off, compact_at Some(0) → Err("compact_at_tokens") (the DB check rejects 0 too)
 #[test] fn without_limits_only_the_lower_bound_is_checked() // None limits: Some(5096) with 1000+4096 → Err; Some(999_999) → Ok
 ```
 
@@ -665,7 +666,8 @@ pub fn build_flush_agent(def: &AgentDefinition, model: SharedModel, max_output_t
 async fn the_flush_request_is_the_stored_history_then_memory_then_the_host_message()
     // the last user message: memory text part, then FLUSH_REQUEST; the stored history before it
 async fn the_flush_request_has_the_tools_of_the_run()                // the tool array bytes equal the run request's tool array bytes
-async fn the_flush_request_reads_the_stored_history_of_the_run()     // its after_message breakpoint block equals the run request's (same bytes up to it)
+async fn the_flush_request_reads_the_stored_history_of_the_run()     // the flush reads the history including run C, but the run request's after_message ends at run B:
+    // assert the flush request includes C, then compare the common prefix (the bytes up to and with the run request's after_message block) with the run request's
 async fn a_memory_call_in_the_flush_changes_the_workspace()          // Reply: tool_use_sse memory create → workspace.take_changes() has the file
 async fn the_flush_stops_after_five_model_calls()                    // tool calls forever → Failed, 5 requests
 async fn context_length_in_the_flush_is_context_exceeded()           // Reply::Error 400 PROMPT_TOO_LONG → ContextExceeded
@@ -982,7 +984,8 @@ Fixed test values (spec §17 leaves them to the builder; they must give a cycle 
 #[tokio::test] async fn the_flush_saves_the_fact_before_the_summary()
     // compactions[0] == 7; at the first compaction: call kinds in order Flush …, Summary;
     // the script saw the fact in memory at the Summary call; the compacted row exists after it;
-    // run 8's request: its memory text part holds "FACT-7Q2"; its history holds no run-5 event text;
+    // run 8's request: its first history item is the stored summary text (this assertion fails first when PgRunSession drops the summary);
+    // its memory text part holds "FACT-7Q2"; its history holds no run-5 event text;
     // the summary text holds no "FACT-7Q2"
 #[tokio::test] async fn negative_control_compaction_off_fails_the_flat_check()
     // compaction Off: check_flat(weighted_cost).is_err() and check_flat(raw_tokens).is_err()
@@ -998,7 +1001,7 @@ Fixed test values (spec §17 leaves them to the builder; they must give a cycle 
 Run: `cargo nextest run -p paigasus-agent-host --test compaction_soak_pg --no-fail-fast`
 Expected: four PASS. A pass of a negative control means its check failed, as the test asserts.
 
-- [ ] **Step 3: Prove that the controls bite.** Temporarily change `PgRunSession` to drop the summary item (comment out the push), run `the_flush_saves_the_fact_before_the_summary` and `the_cost_stays_flat_and_the_cache_works`, and see one FAIL. Then remove the summary breakpoint effect: set `after_message` to `None` in `cache_hint`, run `the_cost_stays_flat_and_the_cache_works`, and see it FAIL. Restore both by deleting the marked edits (not `git checkout --`). Record the two failure lines in the commit body.
+- [ ] **Step 3: Prove that the controls bite.** First check that the test of Task 6 (`the_summary_is_the_first_item_although_its_sequence_is_last`) and the soak assert that the first history item of the next request is the stored summary text. Then temporarily change `PgRunSession` to drop the summary item (comment out the push), run that assertion, `the_flush_saves_the_fact_before_the_summary` and `the_cost_stays_flat_and_the_cache_works`. The first-item assertion must be the one that FAILS first; the other two may fail as a result. If it does not fail, the assertion is missing: add it before you go on. Then remove the summary breakpoint effect: set `after_message` to `None` in `cache_hint`, run `the_cost_stays_flat_and_the_cache_works`, and see it FAIL. Restore both by deleting the marked edits (not `git checkout --`). Record the two failure lines in the commit body.
 
 - [ ] **Step 4: Commit.**
 

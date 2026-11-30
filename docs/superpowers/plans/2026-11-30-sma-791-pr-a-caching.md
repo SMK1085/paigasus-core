@@ -311,10 +311,10 @@ git commit -m "feat(rs): store the agent context policy and the cache-write toke
   - `ModelRegistry::limits(&self, id: &str) -> Option<ModelLimits>` replaces `max_output_tokens(id)`. `register` (no limits) removes the limits of a replaced id, as today.
   - `HelikonCapabilities::model_limits` returns `self.models.limits(model)`.
 
-Validation rule: `context_window_tokens` is required, and `max_output_tokens < context_window_tokens ≤ 2_000_000`. A value out of range is `ConfigError::ValueOutOfRange { key: "models.context_window_tokens", value, min: u64::from(max_output_tokens) + 1, max: 2_000_000 }`. Check it after the `max_output_tokens` range check.
+Validation rule: `context_window_tokens` is required, and `max_output_tokens + 2 ≤ context_window_tokens ≤ 2_000_000` (the room is at least 2, so a budget of 1 fits). A value out of range is `ConfigError::ValueOutOfRange { key: "models.context_window_tokens", value, min: u64::from(max_output_tokens) + 2, max: 2_000_000 }`. Check it after the `max_output_tokens` range check.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `config.rs`: `context_window_tokens_is_required_and_above_the_output_limit` — without the key the load fails and the error names `context_window_tokens`; with `max_output_tokens = 16000`: `16000` → `Err(ValueOutOfRange { min: 16001, max: 2_000_000, value: 16000, .. })`, `16001` → `Ok`, `2_000_000` → `Ok`, `2_000_001` → `Err`. Add `context_window_tokens = 200000` to the `MODEL` constant.
+  - `config.rs`: `context_window_tokens_is_required_and_leaves_room_for_a_budget` — without the key the load fails and the error names `context_window_tokens`; with `max_output_tokens = 16000`: `16000` → `Err(ValueOutOfRange { min: 16002, max: 2_000_000, value: 16000, .. })`, `16001` → `Err` (same `min`), `16002` → `Ok`, `2_000_000` → `Ok`, `2_000_001` → `Err`. Add `context_window_tokens = 200000` to the `MODEL` constant.
   - `model_registry.rs`: rename `a_limit_is_stored_per_model` to `limits_are_stored_per_model`, assert `registry.limits("m") == Some(ModelLimits { max_output_tokens: 512, context_window_tokens: 8192 })` and `limits("n") == None`. Update `register_removes_the_limit_of_a_replaced_model` to `limits`.
   - `capabilities.rs`: `model_limits_come_from_the_registry` — a registry with `register_with_limits("m", .., limits)` gives `Some(limits)`; an id from `register` gives `None`; an unknown id gives `None`.
   - `gateway_model.rs` `register_registers_each_entry_with_its_limit`: the `entry` helper adds `"context_window_tokens": 200000`; assert `limits("a")` holds both values.
@@ -326,7 +326,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement** the field, the rule, the registry change, `register` (pass `ModelLimits { max_output_tokens: entry.max_output_tokens, context_window_tokens: entry.context_window_tokens }`), `model_limits`, and the runner read.
 
-- [ ] **Step 4: Update the docs.** README configuration table: add a `models.context_window_tokens` row ("none (required)", "The context window of the model, in tokens. It must be greater than `models.max_output_tokens` and at most 2000000."). Add the key to the `[[models]]` list at `:131-136` and to `agent-host.toml.example`.
+- [ ] **Step 4: Update the docs.** README configuration table: add a `models.context_window_tokens` row ("none (required)", "The context window of the model, in tokens. It must be at least `models.max_output_tokens` + 2 and at most 2000000."). Add the key to the `[[models]]` list at `:131-136` and to `agent-host.toml.example`.
 
 - [ ] **Step 5: Run the tests.**
 
