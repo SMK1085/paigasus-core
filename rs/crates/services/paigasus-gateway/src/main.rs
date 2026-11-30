@@ -147,8 +147,39 @@ async fn serve() -> anyhow::Result<()> {
         (false, _) => (None, None),
     };
 
+    // SMA-802: the tenant export route, only with `[decision_log.export]`. The client retries its first
+    // connection in the background, so a broker that is down does not block the boot.
+    let iam: Arc<dyn paigasus_gateway::adapters::iam::Iam> = Arc::new(iam);
+    let decision_trace = match &config.decision_log.export {
+        Some(export) => {
+            use paigasus_gateway::adapters::decision_log::export_source::{ExportConnection, NatsDecisionSource};
+            use paigasus_gateway::application::decision_export::MAX_READ_BYTES;
+            use paigasus_gateway::application::decision_trace::{DecisionTraceExport, ExportLimits};
+            let source = NatsDecisionSource::connect(
+                ExportConnection {
+                    url: export.url.clone(),
+                    creds_file: Some(export.creds_file.clone().into()),
+                    ca_file: export.ca_file.clone().map(Into::into),
+                },
+                MAX_READ_BYTES,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("decision trace export source: {e}"))?;
+            let limits = ExportLimits {
+                max_events: export.max_events,
+                max_range_days: export.max_range_days,
+                max_concurrent: export.max_concurrent,
+                timeout: Duration::from_secs(export.timeout_secs),
+            };
+            tracing::info!("the decision trace export route is on (SMA-802)");
+            Some(Arc::new(DecisionTraceExport::new(Arc::new(source), Arc::clone(&iam), limits, Arc::new(std::time::SystemTime::now))))
+        }
+        None => None,
+    };
+
     let state = AppState {
-        iam: Arc::new(iam),
+        decision_trace,
+        iam,
         openai: Arc::new(openai),
         max_request_bytes: config.max_request_bytes,
         max_response_bytes: config.max_response_bytes,

@@ -15,6 +15,7 @@ pub mod anthropic_usage;
 pub mod auth;
 pub(crate) mod bytes;
 pub mod chat;
+pub mod decision_trace;
 pub mod dto;
 pub(crate) mod duplicates;
 pub mod error;
@@ -94,6 +95,9 @@ pub struct AppState {
     /// SMA-750 D4: the `/v1/messages` route group, or `None` when `[messages] enabled = false`.
     /// [`router`] mounts the group only when this is `Some`.
     pub messages: Option<Arc<MessagesSettings>>,
+    /// SMA-802: the tenant export of the decision trace, or `None` when `[decision_log.export]` is
+    /// absent. [`router`] mounts `GET /v1/decisions/trace` only when this is `Some`.
+    pub decision_trace: Option<Arc<crate::application::decision_trace::DecisionTraceExport>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -230,6 +234,13 @@ pub fn router(state: AppState) -> Router {
     let discovery_auth = axum::middleware::from_fn_with_state(auth_state, require_authenticated);
     let discovery = Router::new().route(paigasus_service_info::ROUTE, get(service_info::get_service_info)).route_layer(discovery_auth);
 
+    // SMA-802: the export route authenticates in its handler (spec 5.7 step 1: no `InvokeModel`, and the
+    // order of the refusals is the handler's own), so it has no auth layer. A GET has no body limit.
+    let decision_trace = match &state.decision_trace {
+        Some(_) => Router::new().route(decision_trace::ROUTE, get(decision_trace::get_decision_trace)),
+        None => Router::new(),
+    };
+
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
@@ -238,6 +249,7 @@ pub fn router(state: AppState) -> Router {
         .merge(messages)
         .merge(models)
         .merge(discovery)
+        .merge(decision_trace)
         .layer(paigasus_observability::http_metrics_layer("gateway"))
         // SMA-504 D10: mirrors IAM's placement exactly — outermost, so an auth rejection is
         // attributable. Note this router DOES include /healthz and /readyz (unlike IAM's, which
@@ -409,6 +421,7 @@ mod tests {
     /// A test `AppState` over the given IAM port (the OpenAI client is never called by these routes).
     fn state_with_iam(iam: Arc<dyn Iam>) -> AppState {
         AppState {
+            decision_trace: None,
             iam,
             openai: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,

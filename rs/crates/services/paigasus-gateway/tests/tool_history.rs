@@ -187,6 +187,7 @@ fn rig_with(o: Options) -> Rig {
 impl Rig {
     fn app(&self, principal: &str, base_url: &str) -> Router {
         router(AppState {
+            decision_trace: None,
             iam: ScopedIam::arc(principal, ORG_A_PRN),
             openai: Arc::new(openai(base_url, Duration::from_secs(30))),
             max_request_bytes: MIB,
@@ -631,6 +632,7 @@ impl Rig {
             non_stream_timeout_secs: 600,
         };
         let app = router(AppState {
+            decision_trace: None,
             iam: ScopedIam::arc(principal, ORG_A_PRN),
             openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
             max_request_bytes: MIB,

@@ -59,7 +59,8 @@ use tonic_types::StatusExt;
 
 use super::error::GatewayError;
 use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
-use crate::domain::{CallerContext, Credential, OrgHeader, resolve_org};
+use crate::application::decision_trace::ExportCaller;
+use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
@@ -207,60 +208,128 @@ async fn bearer_iam_auth(iam: &dyn Iam, token: String, req: Request, next: Next)
     // 2. The API-key leg. An `active` key continues on the unchanged API-key path. Anything else
     //    falls through to the OIDC leg; `api_key_inconclusive` records whether this leg failed to
     //    reach a VERDICT, with the same rule `require_authenticated` uses.
+    let (key, api_key_inconclusive) = key_leg(iam, &token).await;
+    if let Some(resp) = key {
+        return api_key_caller(iam, &token, resp, req, next).await;
+    }
+    // 3. The OIDC leg.
+    let user = oidc_leg(iam, &token, api_key_inconclusive).await?;
+    oidc_caller(iam, CallerCredential::Bearer(token), user, req, next).await
+}
+
+/// The API-key leg of the Bearer scheme, shared with the export route (SMA-802 P7): the introspection
+/// result when the key is `active`, else `None` and whether the leg failed to reach a VERDICT.
+async fn key_leg(iam: &dyn Iam, token: &str) -> (Option<IntrospectApiKeyResponse>, bool) {
     let started = Instant::now();
-    let mut api_key_inconclusive = false;
-    match iam.introspect_api_key(&token).await {
+    match iam.introspect_api_key(token).await {
         Ok(resp) if resp.status == "active" => {
             record_iam_call("introspect", "ok", started);
-            return api_key_caller(iam, &token, resp, req, next).await;
+            (Some(resp), false)
         }
         // IAM answered, and the answer was "not active" — a verdict, not an outage.
-        Ok(_) => record_iam_call("introspect", "denied", started),
+        Ok(_) => {
+            record_iam_call("introspect", "denied", started);
+            (None, false)
+        }
         Err(err) => {
             let label = iam_result(&err);
-            api_key_inconclusive = introspect_error(err) == GatewayError::IamUnavailable;
+            let inconclusive = introspect_error(err) == GatewayError::IamUnavailable;
             record_iam_call("introspect", label, started);
+            (None, inconclusive)
         }
     }
+}
 
-    // 3. The OIDC leg. Unlike `require_authenticated`, `identity-not-provisioned` is REJECTED
-    //    here: a user with no provisioned identity has no grants. `introspect_error` maps that
-    //    `PermissionDenied` to a 401, and `preserve_outage` widens it to a 503 when the key leg
-    //    never reached a verdict.
+/// The OIDC leg of the Bearer scheme, shared with the export route (SMA-802 P7). Unlike
+/// `require_authenticated`, `identity-not-provisioned` is REJECTED here: a user with no provisioned
+/// identity has no grants. `introspect_error` maps that `PermissionDenied` to a 401, and
+/// `preserve_outage` widens it to a 503 when the key leg never reached a verdict.
+async fn oidc_leg(iam: &dyn Iam, token: &str, api_key_inconclusive: bool) -> Result<IntrospectResponse, GatewayError> {
     let started = Instant::now();
-    let user = match iam.introspect_token(&token, None).await {
+    match iam.introspect_token(token, None).await {
         Ok(resp) if resp.status == "active" => {
             record_iam_call("introspect_token", "ok", started);
-            resp
+            Ok(resp)
         }
         Ok(_) => {
             record_iam_call("introspect_token", "denied", started);
-            return Err(preserve_outage(api_key_inconclusive, GatewayError::InvalidCredential));
+            Err(preserve_outage(api_key_inconclusive, GatewayError::InvalidCredential))
         }
         Err(err) => {
             let label = iam_result(&err);
             let mapped = introspect_error(err);
             record_iam_call("introspect_token", label, started);
-            return Err(preserve_outage(api_key_inconclusive, mapped));
+            Err(preserve_outage(api_key_inconclusive, mapped))
         }
+    }
+}
+
+/// The organization of an OIDC caller (spec §4.2), shared with the export route (SMA-802 P7). Every
+/// membership node and every grant scope is evidence for inference; the header, when present, wins and
+/// IAM checks it in the authorization step. Returns the canonical org PRN.
+fn oidc_org_prn(headers: &HeaderMap, user: &IntrospectResponse) -> Result<String, GatewayError> {
+    let node_prns: Vec<&str> = user
+        .memberships
+        .iter()
+        .map(|m| m.node_prn.as_str())
+        .chain(user.role_grants.iter().map(|g| g.scope_prn.as_str()))
+        .collect();
+    Ok(org_header(headers).and_then(|header| resolve_org(header, &node_prns).map_err(GatewayError::from))?.canonical())
+}
+
+/// Authenticate the caller of the tenant export route (SMA-802 spec 5.7 step 1). The same credential
+/// legs as [`require_iam_auth`], but NO `InvokeModel` ask: the audited authorization of the use case is
+/// the only one. DPoP is refused (401, no IAM call). An API key exports only its own org scope.
+///
+/// # Errors
+///
+/// The [`GatewayError`] of the first failed step.
+pub async fn authenticate_export_caller(iam: &dyn Iam, headers: &HeaderMap, dpop_enabled: bool) -> Result<ExportCaller, GatewayError> {
+    let token = match credentials(headers, dpop_enabled, false) {
+        None => return Err(GatewayError::MissingBearer),
+        Some(Credentials::Dpop { .. }) => return Err(GatewayError::DecisionExportDpopUnsupported),
+        Some(Credentials::Bearer(token)) => token,
     };
-    oidc_caller(iam, CallerCredential::Bearer(token), user, req, next).await
+    let (key, api_key_inconclusive) = key_leg(iam, &token).await;
+    if let Some(resp) = key {
+        if resp.scope_prn.is_empty() {
+            tracing::error!(principal_prn = %resp.principal_prn, key_id = %resp.key_id, "introspect returned an empty scope_prn — IAM plumbing bug (SMA-446 D11)");
+            return Err(GatewayError::MissingScope);
+        }
+        return match key_scope_of(&resp.scope_prn) {
+            KeyScope::Org(org) => Ok(ExportCaller {
+                principal_prn: resp.principal_prn,
+                org,
+                credential: CallerCredential::ApiKey(token),
+            }),
+            KeyScope::Narrower => Err(GatewayError::DecisionExportKeyScope),
+            KeyScope::NoOrg => Err(GatewayError::DecisionExportRootKey),
+        };
+    }
+    let user = oidc_leg(iam, &token, api_key_inconclusive).await?;
+    let org_prn = oidc_org_prn(headers, &user)?;
+    // `resolve_org` returns an org PRN; anything else is a plumbing defect, not caller input.
+    let KeyScope::Org(org) = key_scope_of(&org_prn) else {
+        return Err(GatewayError::Internal);
+    };
+    Ok(ExportCaller {
+        principal_prn: user.principal_prn,
+        org,
+        credential: CallerCredential::Bearer(token),
+    })
+}
+
+/// Render a refusal of the export route, with the DPoP challenge rules of [`dpop_challenge`].
+pub fn export_rejection(dpop_enabled: bool, headers: &HeaderMap, err: GatewayError) -> Response {
+    let scheme = SchemeUsed::of(credentials(headers, dpop_enabled, false).as_ref());
+    reject(dpop_enabled, scheme, err)
 }
 
 /// Steps 4-6 of the OIDC leg, shared by the Bearer and the DPoP scheme: the organization, the
 /// self-query, the caller context.
 async fn oidc_caller(iam: &dyn Iam, caller: CallerCredential, user: IntrospectResponse, mut req: Request, next: Next) -> Result<Response, GatewayError> {
-    // 4. The organization (spec §4.2). Every membership node and every grant scope is evidence
-    //    for inference; the header, when present, wins and is checked by IAM in step 5.
-    let org_prn = {
-        let node_prns: Vec<&str> = user
-            .memberships
-            .iter()
-            .map(|m| m.node_prn.as_str())
-            .chain(user.role_grants.iter().map(|g| g.scope_prn.as_str()))
-            .collect();
-        org_header(req.headers()).and_then(|header| resolve_org(header, &node_prns).map_err(GatewayError::from))?.canonical()
-    };
+    // 4. The organization (spec §4.2).
+    let org_prn = oidc_org_prn(req.headers(), &user)?;
     let principal_prn = user.principal_prn;
 
     // 5. The self-query against the ORG (D4): an org UUID that does not exist is a Deny, not an

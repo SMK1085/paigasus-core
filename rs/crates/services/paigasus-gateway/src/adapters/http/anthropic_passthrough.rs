@@ -285,6 +285,7 @@ mod tests {
             extra_ca_bundle_path: None,
         };
         let state = AppState {
+            decision_trace: None,
             iam: Arc::new(UnusedIam),
             openai: Arc::new(OpenAiClient::new(&openai, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")),
             max_request_bytes: 1_048_576,

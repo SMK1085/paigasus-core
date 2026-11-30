@@ -148,6 +148,7 @@ impl Default for Opts {
 /// The router over one mock: OpenAI and Anthropic both point at it.
 fn app(base_url: &str, o: Opts) -> Router {
     router(AppState {
+        decision_trace: None,
         iam: o.iam,
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
