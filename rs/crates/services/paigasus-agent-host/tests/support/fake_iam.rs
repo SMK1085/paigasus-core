@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use paigasus_proto::paigasus::iam::v1::authn_service_server::{AuthnService, AuthnServiceServer};
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::{AuthorizationService, AuthorizationServiceServer};
 use paigasus_proto::paigasus::iam::v1::{
-    DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest,
-    IsAuthorizedResponse, ListPoliciesRequest, ListPoliciesResponse, ListRoleGrantsRequest, ListRoleGrantsResponse, PutPolicyRequest, PutPolicyResponse, RetireSystemPolicyRequest,
-    RetireSystemPolicyResponse, RevokeRoleRequest, RevokeRoleResponse, WhoAmIRequest, WhoAmIResponse,
+    AuthorizeAuditedRequest, AuthorizeAuditedResponse, DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IntrospectApiKeyRequest, IntrospectApiKeyResponse,
+    IntrospectRequest, IntrospectResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest, ListPoliciesResponse, ListRoleGrantsRequest, ListRoleGrantsResponse, PutPolicyRequest,
+    PutPolicyResponse, RetireSystemPolicyRequest, RetireSystemPolicyResponse, RevokeRoleRequest, RevokeRoleResponse, WhoAmIRequest, WhoAmIResponse,
 };
 use tokio::task::JoinHandle;
 use tonic::{Request, Response, Status};
@@ -81,6 +81,10 @@ impl AuthnService for Svc {
 
 #[tonic::async_trait]
 impl AuthorizationService for Svc {
+    async fn authorize_audited(&self, _request: Request<AuthorizeAuditedRequest>) -> Result<Response<AuthorizeAuditedResponse>, Status> {
+        Err(Status::unimplemented("AuthorizeAudited"))
+    }
+
     async fn is_authorized(&self, _request: Request<IsAuthorizedRequest>) -> Result<Response<IsAuthorizedResponse>, Status> {
         self.0.authorizations.fetch_add(1, Ordering::SeqCst);
         Ok(Response::new(IsAuthorizedResponse { allowed: true, ..Default::default() }))

@@ -31,8 +31,9 @@ use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::AuthorizationService;
 use paigasus_proto::paigasus::iam::v1::{
-    DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest, ListPoliciesResponse, ListRoleGrantsRequest,
-    ListRoleGrantsResponse, PutPolicyRequest, PutPolicyResponse, RetireSystemPolicyRequest, RetireSystemPolicyResponse, RevokeRoleRequest, RevokeRoleResponse,
+    AuthorizeAuditedRequest, AuthorizeAuditedResponse, DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest,
+    ListPoliciesResponse, ListRoleGrantsRequest, ListRoleGrantsResponse, PutPolicyRequest, PutPolicyResponse, RetireSystemPolicyRequest, RetireSystemPolicyResponse, RevokeRoleRequest,
+    RevokeRoleResponse,
 };
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -102,6 +103,11 @@ fn follow_up_self_query(is_follow_up: bool, actor: &Prn, principal: &Prn) -> Res
 
 #[tonic::async_trait]
 impl AuthorizationService for AuthzGrpc {
+    /// `AuthorizeAudited`: a stub until SMA-802 Task 9 serves it.
+    async fn authorize_audited(&self, _request: Request<AuthorizeAuditedRequest>) -> Result<Response<AuthorizeAuditedResponse>, Status> {
+        Err(Status::unimplemented("AuthorizeAudited"))
+    }
+
     /// `IsAuthorized`: see the module docs for the self/admin exposure rule.
     async fn is_authorized(&self, request: Request<IsAuthorizedRequest>) -> Result<Response<IsAuthorizedResponse>, Status> {
         let started = Instant::now();

@@ -228,6 +228,7 @@ mod tests {
         "tool-policy-history-unsupported",
         "tool-policy-held-not-acceptable",
         "invalid-webhook-opt-in",
+        "invalid-audit-detail",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -253,6 +254,12 @@ mod tests {
         "tool-policy-unavailable",
         // Gateway tool decisions: the one HTTP error of the banner (SMA-776)
         "tool-result-unreplaceable",
+        // Gateway decision trace export (SMA-802)
+        "decision-range-invalid",
+        "decision-export-dpop-unsupported",
+        "decision-export-key-scope",
+        "decision-export-too-large",
+        "decision-export-unavailable",
         // Shared
         "internal",
         "invalid-request-body",
@@ -284,7 +291,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 102, "the registry should hold 102 reasons");
+        assert_eq!(actual.len(), 108, "the registry should hold 108 reasons");
     }
 
     #[test]

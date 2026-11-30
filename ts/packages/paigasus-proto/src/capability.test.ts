@@ -14,6 +14,7 @@ describe('capabilityWireKey', () => {
     // SMA-633: three segments, not "iam.authngrants".
     expect(capabilityWireKey(Capability.IAM_AUTHN_GRANTS)).toBe('iam.authn.grants');
     expect(capabilityWireKey(Capability.IAM_TOOL_POLICIES)).toBe('iam.tool.policies');
+    expect(capabilityWireKey(Capability.GATEWAY_DECISION_TRACE)).toBe('gateway.decision.trace');
   });
 
   it('has no wire key for the zero sentinel', () => {

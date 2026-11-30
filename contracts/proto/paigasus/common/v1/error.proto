@@ -277,6 +277,8 @@ enum ErrorReason {
   // "invalid-webhook-opt-in" — a webhook opt-in name breaks [a-z0-9_]{1,64}, or the list holds
   // more than 16 distinct names (SMA-856). The field is "webhooks". gRPC INVALID_ARGUMENT, HTTP 400.
   ERROR_REASON_INVALID_WEBHOOK_OPT_IN = 64;
+  // "invalid-audit-detail" — the `detail` map of an AuthorizeAudited call breaks the audit detail rules (SMA-802). gRPC INVALID_ARGUMENT.
+  ERROR_REASON_INVALID_AUDIT_DETAIL = 65;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and
@@ -337,6 +339,16 @@ enum ErrorReason {
   ERROR_REASON_TOOL_POLICY_UNAVAILABLE = 317;
   // "tool-result-unreplaceable" — the tool policy blocked a Responses computer_call_output, and that item has no field that can carry the notice, so the gateway refused the request (400, OpenAI type "invalid_request_error", param "input"). It is the only code of this banner that is an HTTP error (SMA-776).
   ERROR_REASON_TOOL_RESULT_UNREPLACEABLE = 318;
+  // "decision-range-invalid" — the `from`/`to` range of a decision trace export is missing, malformed, reversed or too wide (SMA-802). HTTP 400.
+  ERROR_REASON_DECISION_RANGE_INVALID = 319;
+  // "decision-export-dpop-unsupported" — a decision trace export call carried a DPoP-bound token; the route takes Bearer only (SMA-802). HTTP 401.
+  ERROR_REASON_DECISION_EXPORT_DPOP_UNSUPPORTED = 320;
+  // "decision-export-key-scope" — the API key does not hold the scope for a decision trace export (SMA-802). HTTP 403.
+  ERROR_REASON_DECISION_EXPORT_KEY_SCOPE = 321;
+  // "decision-export-too-large" — the decision trace export holds more rows than the route can return (SMA-802). HTTP 413.
+  ERROR_REASON_DECISION_EXPORT_TOO_LARGE = 322;
+  // "decision-export-unavailable" — the decision trace store could not answer (SMA-802). HTTP 503.
+  ERROR_REASON_DECISION_EXPORT_UNAVAILABLE = 323;
 
   // ---- Shared (900-999) ----------------------------------------------------
   // Any domain may emit these; `domain` is what distinguishes them.
