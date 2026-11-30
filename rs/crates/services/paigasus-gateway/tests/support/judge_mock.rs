@@ -100,7 +100,10 @@ impl Drop for JudgeMock {
 
 impl JudgeMock {
     /// Start a judge that answers each request with `script(index, body)`. The index counts
-    /// requests from 0, in arrival order. Call it inside a Tokio runtime.
+    /// requests from 0, in the order in which the mock finished reading their bodies. That is not
+    /// always the order in which the requests came in, so a test of parallel requests chooses a
+    /// reply by the body (for example by [`tool_of`]), not by the index. Call it inside a Tokio
+    /// runtime.
     pub fn spawn(script: impl Fn(usize, &Value) -> JudgeReply + Send + Sync + 'static) -> JudgeMock {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         std_listener.set_nonblocking(true).expect("nonblocking");
@@ -126,12 +129,14 @@ impl JudgeMock {
         format!("{}/v1", self.url)
     }
 
-    /// The request bodies that the mock received, in arrival order (`Null` for a body that is not JSON).
+    /// The request bodies that the mock received, in body-read order, as the script index
+    /// (`Null` for a body that is not JSON or that the mock could not read).
     pub fn requests(&self) -> Vec<Value> {
         self.shared.seen.lock().unwrap().iter().map(|(v, _)| v.clone()).collect()
     }
 
-    /// The raw request bodies, in arrival order.
+    /// The raw request bodies, in body-read order, as the script index (empty for a body that the
+    /// mock could not read).
     pub fn raw_requests(&self) -> Vec<Vec<u8>> {
         self.shared.seen.lock().unwrap().iter().map(|(_, r)| r.clone()).collect()
     }
@@ -149,7 +154,19 @@ pub fn tool_of(request: &Value) -> String {
 }
 
 async fn handle(State(shared): State<Arc<Shared>>, req: Request<Body>) -> Response<Body> {
-    let raw = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024).await.map(|b| b.to_vec()).unwrap_or_default();
+    let raw = match axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024).await {
+        Ok(b) => b.to_vec(),
+        // A body over the cap or a read error: record it, and answer with an error, never with the
+        // script, so a test does not see a normal reply for a body that the mock did not read.
+        Err(e) => {
+            shared.seen.lock().unwrap().push((Value::Null, Vec::new()));
+            return Response::builder()
+                .status(500)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"error": format!("judge mock: the body was not read: {e}")}).to_string()))
+                .expect("response");
+        }
+    };
     let value: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     let index = {
         let mut seen = shared.seen.lock().unwrap();

@@ -1198,8 +1198,10 @@ a selected call gets `detector_error` version `no_text`.
 The gateway does not cut the call arguments. When the arguments of a selected call are larger
 than `max_argument_bytes` (65536 bytes by default), the gateway sends no request for that call.
 The call gets `detector_error` version `too_large` at `failure_severity`, and nothing is cached
-or charged. This is fail closed: a model cannot skip the judge with large arguments. Under
-`detectors-block-high` with the default `failure_severity = "high"`, such a call is blocked. If
+or charged. The call is blocked only when the policy blocks on that finding. Under
+`detectors-block-high` with the default `failure_severity = "high"`, such a call is blocked, so
+a model cannot skip the judge with large arguments. With `failure_severity = "low"`, or under a
+policy that does not block on a `high` finding, such a call is allowed without a verdict. If
 a tool of a tenant sends large arguments, for example a file body, increase `max_argument_bytes`
 and plan for the token cost below.
 
@@ -1270,7 +1272,11 @@ message text is at most `max_message_bytes` (16384 bytes by default). That is ab
 tokens at 4 bytes per token. The call arguments also count, and the benchmark rows have only
 short arguments. The arguments are at most `max_argument_bytes` (65536 bytes by default). That
 is about 16,400 more tokens at 4 bytes per token. So one judge call can use up to about 22,000
-tokens with the defaults. A larger `max_argument_bytes` increases this limit.
+tokens with the defaults. A larger `max_argument_bytes` increases this limit. The bound applies
+to the raw bytes of the arguments. The prompt puts the arguments in a JSON string, and JSON
+escaping makes some bytes longer: a quote or a backslash becomes 2 bytes, and a control
+character can become 6 bytes. So arguments with many such bytes can use more tokens than this
+estimate.
 
 `always_tools` sends every call of a listed tool to the judge. A busy `bash` tool in
 `always_tools` can be the largest token cost of a tenant. For example, 1,000 `bash` calls each
@@ -1288,7 +1294,9 @@ after an opt-out, the gateway reads no cached verdict for that tenant.
 
 ### Metrics and the alert
 
-- `gateway_tool_policy_judge_calls_total{outcome}` counts the tool calls that the judge saw.
+- `gateway_tool_policy_judge_calls_total{outcome}` counts the judge outcomes of the selected
+  tool calls, labelled by `outcome`. A failure such as `not_configured` or `too_large` is counted,
+  although no request went to a judge model.
   `outcome` is one of 15 values: `block`, `allow`, `cache_block`, `cache_allow`, the ten
   failure members, and `panicked`. A call that the pipeline does not select is not counted.
 - `gateway_tool_policy_judge_tokens_total{billing}` counts the judge tokens. `billing` is

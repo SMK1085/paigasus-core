@@ -417,7 +417,7 @@ git commit -m "feat(rs): decide the queued holds of a stream together (SMA-857)"
         ("base_url = \"https://u:p@judge.example/v1\"", "judge.base_url"),
         ("api_key_env = \"GATEWAY_JUDGE_KEY\"", "judge.api_key_env"), ("api_key_env = \"lower\"", "judge.api_key_env"),
         ("model = \"\"", "judge.model"),
-        ("timeout_ms = 0", "judge.timeout_ms"), ("timeout_ms = 1376", "judge.timeout_ms"),
+        ("timeout_ms = 0", "judge.timeout_ms"), ("timeout_ms = 1876", "judge.timeout_ms"), // no history: 2 x 2376 + 250 > 5000
         ("min_severity = \"high\"", "judge.min_severity"),            // min > max (max = medium)
         ("always_tools = [\"\"]", "judge.always_tools"), ("always_tools = [\"bash\", \"bash\"]", "judge.always_tools"),
         ("max_message_bytes = 8191", "judge.max_message_bytes"), ("max_message_bytes = 1048577", "judge.max_message_bytes"),
@@ -432,7 +432,8 @@ git commit -m "feat(rs): decide the queued holds of a stream together (SMA-857)"
     }
 }
 #[test] fn the_budget_rule_counts_both_stages_twice_and_the_history() {
-    // defaults (500, J, 5 s, no history): J = 1750 fails, J = 1250 passes (2 x 1750 + 250 = 3750 <= 5000);
+    // defaults (500, J, 5 s, no history): J = 1875 passes (2 x 2375 + 250 = 5000), J = 1876 fails;
+    // (corrected after the execution: the shipped tests in config.rs use these values)
     // with [tool_history] deadline = "1s": J = 1375 passes (2 x 1875 + 1000 + 250 = 5000), J = 1376 fails.
     // The message names tool_policy.detectors.timeout_ms, tool_policy.detectors.judge.timeout_ms,
     // tool_history.deadline and tool_interception.decide_timeout_secs.

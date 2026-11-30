@@ -355,7 +355,10 @@ fn describe_gateway_metrics() {
         names::GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
         "Tool calls whose webhook provider failed, and opt-ins that were rejected, labelled by the configured provider name and a fixed reason. The provider is \"unknown\" for an opt-in name that is not registered or not valid (SMA-856)."
     );
-    describe_counter!(names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL, "Tool calls that the judge saw, labelled by a fixed outcome (SMA-857).");
+    describe_counter!(
+        names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
+        "The judge outcomes of the selected tool calls, labelled by a fixed outcome (SMA-857)."
+    );
     describe_counter!(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "Judge model tokens, labelled by who pays (SMA-857).");
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

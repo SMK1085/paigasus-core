@@ -35,6 +35,8 @@ struct Inner {
     /// The keys in insert order, with their insert number. A record whose number is not the number
     /// in `map` is stale: its key expired or was put again. Its length is at most `entries`.
     order: VecDeque<([u8; 32], u64)>,
+    /// The number of stale records in `order`.
+    stale: usize,
     next: u64,
 }
 
@@ -57,6 +59,7 @@ impl JudgeCache {
             inner: Mutex::new(Inner {
                 map: HashMap::new(),
                 order: VecDeque::new(),
+                stale: 0,
                 next: 0,
             }),
         }
@@ -89,14 +92,16 @@ impl JudgeCache {
         if self.entries == 0 {
             return None;
         }
-        let now = self.clock.now();
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        // The time comes after the lock, so no entry in the map is newer than `now`.
+        let now = self.clock.now();
         let (v, at, _) = *inner.map.get(key)?;
         // A clock that went back counts as expired: one more model call, never a stale verdict.
         match now.duration_since(at) {
             Ok(age) if age < self.ttl => Some(v),
             _ => {
                 inner.map.remove(key);
+                inner.stale += 1;
                 None
             }
         }
@@ -107,18 +112,28 @@ impl JudgeCache {
         if self.entries == 0 {
             return;
         }
-        let now = self.clock.now();
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = self.clock.now();
         let seq = inner.next;
         inner.next += 1;
-        inner.map.insert(key, (v, now, seq));
+        if inner.map.insert(key, (v, now, seq)).is_some() {
+            inner.stale += 1;
+        }
         inner.order.push_back((key, seq));
-        // The live entries are a subset of the order records, so this also bounds the map.
+        if inner.order.len() <= self.entries {
+            return;
+        }
+        // Remove the stale records first, so a live entry goes out only when the map is full.
+        // After this, each live entry has exactly one record.
+        if inner.stale > 0 {
+            let Inner { map, order, stale, .. } = &mut *inner;
+            order.retain(|(k, s)| map.get(k).is_some_and(|(_, _, live)| live == s));
+            *stale = 0;
+        }
+        // The live entries are the order records now, so this also bounds the map.
         while inner.order.len() > self.entries {
-            let Some((old, old_seq)) = inner.order.pop_front() else { break };
-            if inner.map.get(&old).is_some_and(|(_, _, s)| *s == old_seq) {
-                inner.map.remove(&old);
-            }
+            let Some((old, _)) = inner.order.pop_front() else { break };
+            inner.map.remove(&old);
         }
     }
 }
@@ -311,6 +326,21 @@ mod tests {
         c.put(d, verdict(true));
         assert_eq!(c.get(&a), None, "a is now the oldest live entry");
         assert_eq!(c.get(&b), Some(verdict(true)));
+        assert_eq!(c.get(&d), Some(verdict(true)));
+    }
+
+    #[test]
+    fn replacing_a_key_does_not_evict_a_live_entry() {
+        let c = cache(2, StepClock::new());
+        let (a, b, d) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        c.put(a, verdict(true));
+        c.put(b, verdict(true));
+        c.put(b, verdict(false));
+        assert_eq!(c.get(&a), Some(verdict(true)), "two keys fit: a stays");
+        assert_eq!(c.get(&b), Some(verdict(false)), "the new verdict of b");
+        c.put(d, verdict(true));
+        assert_eq!(c.get(&a), None, "a third key evicts the oldest");
+        assert_eq!(c.get(&b), Some(verdict(false)));
         assert_eq!(c.get(&d), Some(verdict(true)));
     }
 

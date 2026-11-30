@@ -433,9 +433,15 @@ impl Detector for RecordingDetector {
 /// A judge model that gives one scripted result per call, counts its calls and keeps its inputs
 /// (SMA-857, ruling C14). When the script has one result left, every later call gets that result.
 pub(crate) struct FakeModel {
-    script: Mutex<VecDeque<Result<Verdict, JudgeError>>>,
+    /// The script and the inputs under one lock, so the input order is the script order.
+    state: Mutex<FakeState>,
     calls: AtomicUsize,
-    inputs: Mutex<Vec<JudgeInput>>,
+}
+
+/// The script of a [`FakeModel`] and the inputs it received.
+struct FakeState {
+    script: VecDeque<Result<Verdict, JudgeError>>,
+    inputs: Vec<JudgeInput>,
 }
 
 impl FakeModel {
@@ -449,9 +455,11 @@ impl FakeModel {
     pub(crate) fn new(script: Vec<Result<Verdict, JudgeError>>) -> Arc<Self> {
         assert!(!script.is_empty(), "a FakeModel needs at least one result");
         Arc::new(Self {
-            script: Mutex::new(script.into()),
+            state: Mutex::new(FakeState {
+                script: script.into(),
+                inputs: Vec::new(),
+            }),
             calls: AtomicUsize::new(0),
-            inputs: Mutex::new(Vec::new()),
         })
     }
 
@@ -462,7 +470,7 @@ impl FakeModel {
 
     /// The inputs of the calls, in call order.
     pub(crate) fn inputs(&self) -> Vec<JudgeInput> {
-        self.inputs.lock().unwrap().clone()
+        self.state.lock().unwrap().inputs.clone()
     }
 }
 
@@ -474,9 +482,9 @@ impl JudgeModel for FakeModel {
 
     async fn judge(&self, input: &JudgeInput, _deadline: tokio::time::Instant) -> Result<Verdict, JudgeError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inputs.lock().unwrap().push(input.clone());
-        let mut script = self.script.lock().unwrap();
-        if script.len() > 1 { script.pop_front().expect("not empty") } else { script[0] }
+        let mut state = self.state.lock().unwrap();
+        state.inputs.push(input.clone());
+        if state.script.len() > 1 { state.script.pop_front().expect("not empty") } else { state.script[0] }
     }
 }
 

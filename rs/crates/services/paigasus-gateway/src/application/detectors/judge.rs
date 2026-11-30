@@ -94,16 +94,18 @@ impl JudgeDetector {
         let Some(messages) = &batch.messages else {
             return self.fail(batch, JudgeFailure::NoText);
         };
-        let args: Arc<str> = match &invocation.input {
-            ToolInput::Json(s) | ToolInput::Text(s) => Arc::from(s.as_str()),
+        let raw: &str = match &invocation.input {
+            ToolInput::Json(s) | ToolInput::Text(s) => s.as_str(),
             // A new kind of argument that this code cannot read: no verdict, not a silent allow.
             _ => return self.fail(batch, JudgeFailure::Shape),
         };
         // Ruling FR1: an oversize call is not sent and not cut (a cut would change prompt `p1`).
-        // It fails closed before the cache, so no request and no cache entry.
-        if args.len() > self.max_argument_bytes {
+        // It fails before the cache, so no request and no cache entry. The check comes before the
+        // copy, so an oversize argument is never copied.
+        if raw.len() > self.max_argument_bytes {
             return self.fail(batch, JudgeFailure::TooLarge);
         }
+        let args: Arc<str> = Arc::from(raw);
         let findings = batch
             .earlier
             .get(index)

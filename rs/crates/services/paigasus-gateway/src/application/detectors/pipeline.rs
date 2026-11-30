@@ -305,6 +305,10 @@ impl DetectorPipeline {
     /// one entry per item, each with one vector per call. An unfinished webhook gives its failure
     /// finding here, so the judge's `earlier` holds it (§ 6.5).
     async fn webhook_stage(&self, batch: &DetectBatch, calls: &[usize], cut: Instant, items: &[Late<'_>], bodies: Option<Arc<[Option<Bytes>]>>) -> Vec<Vec<Vec<Finding>>> {
+        // No webhook item: no batch to build, and no subject to copy.
+        if items.is_empty() {
+            return Vec::new();
+        }
         let m = calls.len();
         let side = batch.side;
         // The webhook batch gets no message text and no charger: they are for the judge only (§ 6.2).

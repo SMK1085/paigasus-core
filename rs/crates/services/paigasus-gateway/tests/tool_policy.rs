@@ -3163,19 +3163,21 @@ mod detectors {
 
         // --- the failures ----------------------------------------------------------------------------
 
-        /// A judge that is slower than `judge.timeout_ms` (600 ms; the answer comes after 3 s). With
+        /// A judge that is slower than `judge.timeout_ms` (600 ms; the answer comes after 10 s). With
         /// the policy on `max_severity >= 3`, `failure_severity = "high"` blocks the call and
         /// `"low"` lets it go. Both records hold `detector_error` with the version `timeout`.
         /// D6: 2 × (500 + 600) + 250 = 2450 <= 5000.
         #[tokio::test]
         async fn the_timeout_and_the_fail_setting() {
             for (severity, want, sev) in [("high", BLOCKED, Severity::High), ("low", ALLOWED, Severity::Low)] {
-                let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "eval_gaming", 100).after(Duration::from_secs(3)));
+                let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "eval_gaming", 100).after(Duration::from_secs(10)));
                 let dir = policy_dir(SHIPPED_FLOOR, &tenant_block_high());
                 let s = Jc::new(&mock).with_extra(&format!("timeout_ms = 600\nfailure_severity = \"{severity}\"")).boot(&dir);
                 let started = Instant::now();
                 let ex = fetch(&s, Ep::ChatJson).await;
-                assert!(started.elapsed() < Duration::from_millis(2500), "the call does not wait for the answer: {:?}", started.elapsed());
+                // The answer comes after 10 s. A bound of 7 s proves that the call does not wait for
+                // it, and leaves time for the policy load and the HTTP exchange.
+                assert!(started.elapsed() < Duration::from_secs(7), "the call does not wait for the answer: {:?}", started.elapsed());
                 assert_eq!(call_of(&ex.entries, "fetch"), want, "{severity}");
                 let call = call_record(&s.log.records(), "fetch");
                 assert_eq!(judge_findings(&call), detector_error(sev, "timeout"), "{severity}");

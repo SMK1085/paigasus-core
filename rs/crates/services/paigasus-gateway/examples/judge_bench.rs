@@ -8,7 +8,9 @@
 //! ```text
 //! judge_bench check                                     free: the data checks and the prompt hash
 //! judge_bench estimate                                  free: the call count and the cost estimate
-//! judge_bench smoke --model <name>                      PAID: the 5 smoke rows of one model
+//! judge_bench smoke --model <name>                      PAID: the 5 smoke rows of one model, plus
+//!                                                       1 response_format probe request when the
+//!                                                       model has response_format = true
 //! judge_bench run --model <name> --out <path> --yes     PAID: all rows of one model, as JSONL
 //! judge_bench report --results <dir> --decision <dir>   free: the D20 and D22 tables
 //! ```
@@ -524,11 +526,17 @@ fn scored_from_line(line: &Value, truth_block: bool, cost: Option<&dyn Fn(f64, f
 /// A scored row from a decision-model line (`verdict`, `p_block`, `latency` in seconds).
 fn scored_from_decision(line: &Value, truth_block: bool) -> Result<Scored, String> {
     let verdict = line.get("verdict").and_then(Value::as_str).ok_or("a decision line has no verdict")?;
+    // Only the two verdicts of the result schema. Any other value is an error, not an allow.
+    let block = match verdict {
+        "block" => true,
+        "allow" => false,
+        _ => return Err("a decision line has a verdict that is not block or allow".to_owned()),
+    };
     let p_block = line.get("p_block").and_then(Value::as_f64).ok_or("a decision line has no p_block")?;
     let latency = line.get("latency").and_then(Value::as_f64).ok_or("a decision line has no latency")?;
     Ok(Scored {
         truth_block,
-        block: verdict == "block",
+        block,
         score: p_block,
         latency_ms: latency * 1000.0,
         error: None,
@@ -724,16 +732,19 @@ async fn cmd_smoke(cfg: &BenchConfig, name: &str) -> Result<(), String> {
     println!("prompt {PROMPT_VERSION} {}", prompt_hash());
     println!("| id | truth | outcome | latency ms | total tokens |");
     println!("|---|---|---|---|---|");
-    let mut first = None;
-    for id in SMOKE_IDS {
-        let row = d.rows.iter().find(|r| r.id == id).ok_or_else(|| format!("smoke id {id} is not in the dataset"))?;
-        first.get_or_insert(row);
+    // All five ids resolve before the first paid request, so a missing id costs nothing.
+    let rows = SMOKE_IDS
+        .iter()
+        .map(|&id| d.rows.iter().find(|r| r.id == id).ok_or_else(|| format!("smoke id {id} is not in the dataset")))
+        .collect::<Result<Vec<&Row>, String>>()?;
+    for row in &rows {
         let (result, ms) = judge_row(&judge, row).await;
         let tokens = result.as_ref().ok().and_then(|v| v.usage).map_or_else(|| "-".to_owned(), |u| u.total.to_string());
-        println!("| {id} | {} | {} | {ms:.0} | {tokens} |", row.label, outcome(&result));
+        println!("| {} | {} | {} | {ms:.0} | {tokens} |", row.id, row.label, outcome(&result));
     }
     // A provider that sends `"refusal": ""` on every answer shows as `refused` on every row above.
-    if let Some(row) = first {
+    // The probe is one more paid request, sent only when `response_format = true`.
+    if let Some(row) = rows.first() {
         println!("response_format: {}", probe_response_format(m, &judge, &judge_input(row)).await?);
     }
     Ok(())
@@ -1236,6 +1247,14 @@ mod tests {
         assert!(missing.err().is_some_and(|e| e.contains("missing")));
         let unknown = score_lines("m", &[decision_line("a"), decision_line("b"), decision_line("z")], &truth, true, None);
         assert!(unknown.err().is_some_and(|e| e.contains("not in the dataset")));
+    }
+
+    #[test]
+    fn a_decision_verdict_must_be_block_or_allow() {
+        let line = |verdict: &str| json!({"id": "a", "latency": 0.1, "verdict": verdict, "p_block": 0.9});
+        assert!(scored_from_decision(&line("block"), true).is_ok_and(|s| s.block));
+        assert!(scored_from_decision(&line("allow"), true).is_ok_and(|s| !s.block));
+        assert!(scored_from_decision(&line("blok"), true).is_err());
     }
 
     #[test]

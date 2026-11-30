@@ -568,17 +568,27 @@ struct Hold {
     hold_start: Instant,
 }
 
-/// What the reserve of one hold gives its decision: the request-level and reserve findings, and
-/// the history slots of its calls.
+/// What the reserve of one hold gives its decision: the request-level and reserve findings, the
+/// history slots of its calls, and the time the slots took.
 struct Prepared {
     extra: Findings,
     slots: HoldSlots,
+    /// The slot time goes into the decision timer of the hold, as before SMA-857 (§ 6.9).
+    slots_elapsed: Duration,
+}
+
+impl Prepared {
+    /// A decision timer that starts at `now` and also holds the slot time of this hold.
+    fn timer_from(&self, now: tokio::time::Instant) -> tokio::time::Instant {
+        now.checked_sub(self.slots_elapsed).unwrap_or(now)
+    }
 }
 
 impl Hold {
     /// The reserve and the slots of one hold (SMA-753). A store error changes only the slots
     /// (spec P7). The reserve time goes into the overhead sample here; the caller's timer starts
-    /// after this returns, so nothing counts twice.
+    /// after this returns, so nothing counts twice. The slot time goes back to the caller in
+    /// `slots_elapsed`, for its decision timer.
     async fn prepare(&self, ctx: &DecisionContext, calls: &[ToolCall], ids: &[Uuid]) -> Prepared {
         let mut extra = Findings::new();
         if let Some(session) = ctx.session.as_deref() {
@@ -602,16 +612,22 @@ impl Hold {
             }
         };
         // Spec P1: the slots of every call are computed once, before any decision.
+        let slots_started = tokio::time::Instant::now();
         let slots = hold_slots(history_policy, &store, calls.len());
-        Prepared { extra, slots }
+        Prepared {
+            extra,
+            slots,
+            slots_elapsed: slots_started.elapsed(),
+        }
     }
 
     /// The reserve, the slots, the pipeline and the decision of one hold. It always gives one
     /// decision per call.
     async fn run(self, ctx: &DecisionContext, turn: &ToolTurn, calls: &[ToolCall], ids: &[Uuid]) -> Vec<DecidedCall> {
-        let Prepared { extra, slots } = self.prepare(ctx, calls, ids).await;
-        // The overhead timer starts before the pipeline run (§ 6.9).
-        let started = tokio::time::Instant::now();
+        let prepared = self.prepare(ctx, calls, ids).await;
+        // The overhead timer holds the slots and starts before the pipeline run (§ 6.9).
+        let started = prepared.timer_from(tokio::time::Instant::now());
+        let Prepared { extra, slots, .. } = prepared;
         let found = match (&self.detectors, available(ctx)) {
             (Some(detectors), Some(snapshot)) => Some(
                 detectors
@@ -639,8 +655,9 @@ impl Hold {
         for (calls, ids) in holds.iter().zip(ids) {
             prepared.push(self.prepare(ctx, calls, ids).await);
         }
-        // The overhead timer of the first hold starts before the pipeline run (§ 6.9).
-        let started = tokio::time::Instant::now();
+        // The overhead timer of the first hold holds its slots and starts before the pipeline run
+        // (§ 6.9).
+        let started = prepared.first().map_or_else(tokio::time::Instant::now, |p| p.timer_from(tokio::time::Instant::now()));
         let mut found: Vec<Option<PipelineOutput>> = (0..holds.len()).map(|_| None).collect();
         if let (Some(detectors), Some(snapshot)) = (&self.detectors, available(ctx)) {
             // PD5: one `Caller` cannot carry both opt-ins, so the calls are grouped by whether the
@@ -676,14 +693,15 @@ impl Hold {
             }
         }
         let mut decided = Vec::with_capacity(holds.iter().map(Vec::len).sum());
-        for (i, (((calls, ids), Prepared { extra, slots }), found)) in holds.iter().zip(ids).zip(prepared).zip(found).enumerate() {
+        for (i, (((calls, ids), prepared), found)) in holds.iter().zip(ids).zip(prepared).zip(found).enumerate() {
+            let timer = if i == 0 { started } else { prepared.timer_from(tokio::time::Instant::now()) };
+            let Prepared { extra, slots, .. } = prepared;
             let facts = HoldFacts {
                 extra,
                 ids: ids.clone(),
                 slots,
                 labels: Arc::clone(&self.labels),
             };
-            let timer = if i == 0 { started } else { tokio::time::Instant::now() };
             decided.extend(decide_now(&self.recorder, ctx, turn, calls, found, facts, timer));
         }
         decided
