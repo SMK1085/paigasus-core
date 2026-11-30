@@ -115,6 +115,39 @@ async fn record_out_of_band_then_query_filters_and_paginates() {
     assert!(rows.iter().all(|e| e.actor_prn.as_deref() == Some("a")));
 }
 
+/// An `allowed` row (the gateway tool-decision trace outcome) must round-trip: write it, then
+/// read it back through the outcome filter. Proves `model_to_entry` parses the stored string.
+#[tokio::test]
+async fn an_allowed_row_round_trips_through_the_store() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let sink = PgAuditLog::new(db.clone());
+
+    let id = Uuid::from_u128(7);
+    let mut entry = denial(id, "a");
+    entry.outcome = AuditOutcome::Allowed;
+    entry.determining_policies = vec![];
+    sink.record_out_of_band(&entry).await.expect("record_out_of_band must succeed");
+    // A denied row for the same actor must not leak into the `allowed` filter.
+    sink.record_out_of_band(&denial(Uuid::from_u128(8), "a")).await.expect("record_out_of_band must succeed");
+
+    let rows = sink
+        .query(&AuditFilter {
+            actor_prn: None,
+            resource_prn: None,
+            action: None,
+            outcome: Some(AuditOutcome::Allowed),
+            from: None,
+            to: None,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .expect("query must succeed");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id);
+    assert_eq!(rows[0].outcome, AuditOutcome::Allowed);
+}
+
 /// `query`'s `from`/`to` `occurred_at` filters (both `gte`/`lte`, i.e. inclusive on both
 /// ends) must select only the in-range rows, not silently ignore the bounds.
 #[tokio::test]

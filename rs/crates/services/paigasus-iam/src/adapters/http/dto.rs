@@ -1134,6 +1134,9 @@ pub struct PutToolPolicySettingsBody {
     /// replaces it, and `[]` clears it.
     #[serde(default)]
     pub webhooks: Option<Vec<String>>,
+    /// The judge opt-in (SMA-857). Absent and `null` keep the stored flag. A boolean replaces it.
+    #[serde(default)]
+    pub judge: Option<bool>,
 }
 
 /// Query of the two `GET` set routes.

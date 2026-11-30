@@ -34,9 +34,10 @@ const MAX_LISTED_GAPS: usize = 20;
 /// The usage text.
 pub const USAGE: &str = "usage: paigasus-gateway decisions export --org <uuid> --since <rfc3339> --until <rfc3339>\n    \
 [--principal <prn>] [--api-key <id>] [--max-lag <n>s|m|h] [--max-events <n>]\n    \
-[--out <file>] [--report <file>] [--nats-url-file <file>] [--creds <file>] [--ca <file>]\n\
+[--out <file>] [--report <file>] [--policy-schema <file>] [--nats-url-file <file>] [--creds <file>] [--ca <file>]\n\
 The NATS URL comes from --nats-url-file or from PAIGASUS_NATS_URL. It is never an argument.\n\
---ca is a PEM bundle that REPLACES the system trust store. Without it the system roots are used.";
+--ca is a PEM bundle that REPLACES the system trust store. Without it the system roots are used.\n\
+--policy-schema writes a relaxed copy for dogwood replay to <--out>.replay.cedarschema\n       paigasus-gateway decisions relax-schema --policy-schema <file> --out <file>";
 
 /// The exit codes of the command (§ 5.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,7 @@ pub struct ExportArgs {
     pub max_events: usize,
     pub out: Option<PathBuf>,
     pub report: Option<PathBuf>,
+    pub policy_schema: Option<PathBuf>,
     pub nats_url_file: Option<PathBuf>,
     pub creds: Option<PathBuf>,
     pub ca: Option<PathBuf>,
@@ -106,7 +108,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     let mut api_key = None;
     let mut max_lag = DEFAULT_MAX_LAG;
     let mut max_events = DEFAULT_MAX_EVENTS;
-    let (mut out, mut report, mut nats_url_file, mut creds, mut ca) = (None, None, None, None, None);
+    let (mut out, mut report, mut policy_schema, mut nats_url_file, mut creds, mut ca) = (None, None, None, None, None, None);
     let mut it = args.into_iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("missing value for {flag}"));
@@ -125,6 +127,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
             }
             "--out" => out = Some(PathBuf::from(value()?)),
             "--report" => report = Some(PathBuf::from(value()?)),
+            "--policy-schema" => policy_schema = Some(PathBuf::from(value()?)),
             "--nats-url-file" => nats_url_file = Some(PathBuf::from(value()?)),
             "--creds" => creds = Some(PathBuf::from(value()?)),
             "--ca" => ca = Some(PathBuf::from(value()?)),
@@ -144,9 +147,32 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     }
     // The summary write would replace the trace, and the command would still exit 0.
     if let (Some(o), Some(r)) = (&out, &report)
-        && same_destination(o, r)?
+        && same_destination(o, "--out", r, "--report")?
     {
         return Err("--out and --report must be different files".to_owned());
+    }
+    if let Some(schema) = &policy_schema {
+        let out = out.as_deref().ok_or("--policy-schema needs --out")?;
+        let relaxed = relaxed_path(out);
+        if same_destination(schema, "--policy-schema", out, "--out")? {
+            return Err("--policy-schema and --out must be different files".to_owned());
+        }
+        if let Some(r) = &report
+            && same_destination(schema, "--policy-schema", r, "--report")?
+        {
+            return Err("--policy-schema and --report must be different files".to_owned());
+        }
+        if same_destination(schema, "--policy-schema", &relaxed, "the relaxed schema file")? {
+            return Err("--policy-schema and the relaxed schema file must be different files".to_owned());
+        }
+        if same_destination(out, "--out", &relaxed, "the relaxed schema file")? {
+            return Err("--out and the relaxed schema file must be different files".to_owned());
+        }
+        if let Some(r) = &report
+            && same_destination(r, "--report", &relaxed, "the relaxed schema file")?
+        {
+            return Err("--report and the relaxed schema file must be different files".to_owned());
+        }
     }
     Ok(ExportArgs {
         org,
@@ -158,10 +184,47 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
         max_events,
         out,
         report,
+        policy_schema,
         nats_url_file,
         creds,
         ca,
     })
+}
+
+/// The arguments of `decisions relax-schema`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelaxArgs {
+    pub policy_schema: PathBuf,
+    pub out: PathBuf,
+}
+
+/// Read the arguments after `decisions relax-schema`. The command takes no other flag.
+///
+/// # Errors
+///
+/// A text for the operator when an argument is unknown, missing or bad. The exit code is 1. The text never
+/// holds an argument value.
+pub fn parse_relax_args<I: IntoIterator<Item = String>>(args: I) -> Result<RelaxArgs, String> {
+    let (mut policy_schema, mut out) = (None, None);
+    let mut it = args.into_iter();
+    while let Some(flag) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("missing value for {flag}"));
+        match flag.as_str() {
+            "--policy-schema" => policy_schema = Some(PathBuf::from(value()?)),
+            "--out" => out = Some(PathBuf::from(value()?)),
+            other if other.starts_with("--") => {
+                let name = other.split_once('=').map_or(other, |(name, _)| name);
+                return Err(format!("unknown argument {name}"));
+            }
+            _ => return Err("unexpected positional argument (the value is not shown)".to_owned()),
+        }
+    }
+    let policy_schema = policy_schema.ok_or("--policy-schema is required")?;
+    let out = out.ok_or("--out is required")?;
+    if same_destination(&policy_schema, "--policy-schema", &out, "--out")? {
+        return Err("--policy-schema and --out must be different files".to_owned());
+    }
+    Ok(RelaxArgs { policy_schema, out })
 }
 
 /// The real destination of an output path: the canonical parent directory plus the file name. An empty
@@ -199,9 +262,20 @@ pub fn same_existing_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
-/// True when the two paths write to the same file.
-fn same_destination(out: &std::path::Path, report: &std::path::Path) -> Result<bool, String> {
-    Ok(resolve_destination(out, "--out")? == resolve_destination(report, "--report")? || same_existing_file(out, report))
+/// True when the two paths write to the same file. The flags name the paths in an error.
+pub fn same_destination(a: &std::path::Path, a_flag: &str, b: &std::path::Path, b_flag: &str) -> Result<bool, String> {
+    Ok(resolve_destination(a, a_flag)? == resolve_destination(b, b_flag)? || same_existing_file(a, b))
+}
+
+/// The suffix of the relaxed schema file, added to the `--out` path.
+pub const RELAXED_SUFFIX: &str = ".replay.cedarschema";
+
+/// The path of the relaxed schema file: the `--out` path plus [`RELAXED_SUFFIX`].
+#[must_use]
+pub fn relaxed_path(out: &std::path::Path) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(RELAXED_SUFFIX);
+    PathBuf::from(name)
 }
 
 /// One message of the stream: its payload and the time that JetStream stored it.
@@ -271,6 +345,11 @@ pub struct Summary {
     /// An event of the range that JetStream stored after that time (for example after a long NATS outage) is
     /// not in the trace. `export` itself never sets it.
     pub read_stopped_at: Option<SystemTime>,
+    /// Set by the reader: the relaxed copy of the schema, as the operator named it (with the suffix).
+    /// `export` itself never sets it.
+    pub replay_schema: Option<PathBuf>,
+    /// Set by the reader: the lines whose action the schema does not declare. `export` itself sets 0.
+    pub undeclared: usize,
 }
 
 /// The result of an export.
@@ -278,7 +357,15 @@ pub struct Summary {
 pub struct Export {
     /// The trace lines, in order, with no newline.
     pub lines: Vec<String>,
+    /// The `tool.action_id` of each line, in line order. Same length as `lines`.
+    pub actions: Vec<String>,
     pub summary: Summary,
+}
+
+/// The number of lines whose action is not in the declared set.
+#[must_use]
+pub fn count_undeclared(actions: &[String], declared: &BTreeSet<String>) -> usize {
+    actions.iter().filter(|a| !declared.contains(a.as_str())).count()
 }
 
 fn rfc3339(t: SystemTime) -> String {
@@ -337,11 +424,32 @@ impl fmt::Display for Summary {
         }
         writeln!(f, "A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].")?;
         writeln!(f, "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool")?;
-        writeln!(f, "  arguments, so a tool with a required argument replays as DENY (\"nonconforming decision event\").")?;
-        writeln!(f, "  Replay against a copy of your schema in which every context.input attribute is optional (`name?: Type`).")?;
+        if let Some(path) = &self.replay_schema {
+            let path = path.display();
+            writeln!(f, "  arguments, so with your real schema every call to a tool with a required argument replays as DENY.")?;
+            writeln!(f, "  Replay against {path}. It is your schema with every context.input attribute and context.input_text")?;
+            writeln!(f, "  optional and the temporal slot attributes removed. Do not deploy or validate against that file.")?;
+            writeln!(f, "  A forbid whose evaluation reaches a missing attribute (such as context.input.q or")?;
+            writeln!(f, "  context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW a blocked call.")?;
+            if self.undeclared > 0 {
+                writeln!(f, "WARNING: {} lines name an action that {path} does not declare. Dogwood 1.2 denies them", self.undeclared)?;
+                writeln!(f, "  (\"nonconforming decision event\"), whatever the policy says.")?;
+            }
+        } else {
+            writeln!(f, "  arguments, so a tool with a required argument (context.input) or a Custom tool (context.input_text)")?;
+            writeln!(f, "  replays as DENY (\"nonconforming decision event\" or \"nonconforming request\").")?;
+            writeln!(f, "  Run the export again with --out <file> --policy-schema <file> to write a relaxed copy for replay,")?;
+            writeln!(f, "  or run `paigasus-gateway decisions relax-schema`.")?;
+        }
         if self.unregistered > 0 {
-            writeln!(f, "WARNING: {} lines are tools that the live gateway put under Unregistered. Replay takes the", self.unregistered)?;
-            writeln!(f, "  action groups from your schema, so `action in Unregistered` can decide differently.")?;
+            writeln!(
+                f,
+                "WARNING: {} lines are tools that the live gateway put under Unregistered. If your schema does not",
+                self.unregistered
+            )?;
+            writeln!(f, "  declare the action, Dogwood 1.2 denies the line (\"nonconforming decision event\"), whatever the")?;
+            writeln!(f, "  policy says. If it declares the action, replay takes the action groups from your schema, so")?;
+            writeln!(f, "  `action in Unregistered` can decide differently.")?;
         }
         writeln!(f, "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or")?;
         writeln!(f, "  @scope(\"key\") replays against the wrong history unless you filter with --principal or")?;
@@ -419,6 +527,7 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
     kept.sort_by_key(order_key);
 
     let mut lines = Vec::new();
+    let mut actions = Vec::new();
     let mut seconds: Vec<i64> = Vec::new();
     let mut skips: BTreeMap<usize, (SkipReason, usize)> = BTreeMap::new();
     let mut unregistered = 0usize;
@@ -434,6 +543,7 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
                 }
                 seconds.push(line.ts());
                 lines.push(line.to_string());
+                actions.push(record.tool.action_id.clone());
             }
             Encoded::Skipped(reason) => {
                 let rank = [SkipReason::RequestSide, SkipReason::NoOrg, SkipReason::NoPrincipal, SkipReason::Truncated, SkipReason::UnsafeActionId]
@@ -479,8 +589,11 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
             severity_inferred,
             unmapped,
             read_stopped_at: None,
+            replay_schema: None,
+            undeclared: 0,
         },
         lines,
+        actions,
     })
 }
 
@@ -660,15 +773,67 @@ A policy that reads context.input or context.input_text gets an evaluation error
 A policy that uses a `response` or `error` event in a temporal block never matches.\n\
 A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].\n\
 WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool\n  \
-arguments, so a tool with a required argument replays as DENY (\"nonconforming decision event\").\n  \
-Replay against a copy of your schema in which every context.input attribute is optional (`name?: Type`).\n\
-WARNING: 1 lines are tools that the live gateway put under Unregistered. Replay takes the\n  \
-action groups from your schema, so `action in Unregistered` can decide differently.\n\
+arguments, so a tool with a required argument (context.input) or a Custom tool (context.input_text)\n  \
+replays as DENY (\"nonconforming decision event\" or \"nonconforming request\").\n  \
+Run the export again with --out <file> --policy-schema <file> to write a relaxed copy for replay,\n  \
+or run `paigasus-gateway decisions relax-schema`.\n\
+WARNING: 1 lines are tools that the live gateway put under Unregistered. If your schema does not\n  \
+declare the action, Dogwood 1.2 denies the line (\"nonconforming decision event\"), whatever the\n  \
+policy says. If it declares the action, replay takes the action groups from your schema, so\n  \
+`action in Unregistered` can decide differently.\n\
 WARNING: the trace is one history for the org. A policy with @scope(\"session\") or\n  \
 @scope(\"key\") replays against the wrong history unless you filter with --principal or\n  \
 --api-key. Session ids are empty until SMA-753.\n"
         );
         assert_eq!(out.summary.to_string(), expected);
+    }
+
+    const WITH_FLAG: &str = "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool\n  \
+arguments, so with your real schema every call to a tool with a required argument replays as DENY.\n  \
+Replay against /tmp/acme.log.replay.cedarschema. It is your schema with every context.input attribute and context.input_text\n  \
+optional and the temporal slot attributes removed. Do not deploy or validate against that file.\n  \
+A forbid whose evaluation reaches a missing attribute (such as context.input.q or\n  \
+context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW a blocked call.\n";
+
+    #[test]
+    fn the_summary_names_the_relaxed_file() {
+        let mut out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        out.summary.replay_schema = Some("/tmp/acme.log.replay.cedarschema".into());
+        out.summary.undeclared = 0;
+        let text = out.summary.to_string();
+        assert!(text.contains(WITH_FLAG), "{text}");
+        assert!(!text.contains("Run the export again"), "{text}");
+        assert!(!text.contains("lines name an action"), "{text}");
+    }
+
+    #[test]
+    fn the_summary_counts_undeclared_lines() {
+        let mut out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        out.summary.replay_schema = Some("/tmp/acme.log.replay.cedarschema".into());
+        out.summary.undeclared = 2;
+        let text = out.summary.to_string();
+        let block = "WARNING: 2 lines name an action that /tmp/acme.log.replay.cedarschema does not declare. Dogwood 1.2 denies them\n  \
+(\"nonconforming decision event\"), whatever the policy says.\n";
+        assert!(text.contains(&format!("{WITH_FLAG}{block}")), "{text}");
+    }
+
+    #[test]
+    fn count_undeclared_counts_lines_whose_action_is_not_declared() {
+        let actions: Vec<String> = ["search", "x", "search", "y"].iter().map(ToString::to_string).collect();
+        let declared: BTreeSet<String> = ["search".to_owned()].into();
+        assert_eq!(count_undeclared(&actions, &declared), 2);
+        assert_eq!(count_undeclared(&actions, &BTreeSet::new()), 4);
+        assert_eq!(count_undeclared(&[], &declared), 0);
+    }
+
+    #[test]
+    fn the_export_lists_the_action_of_each_line() {
+        let out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).expect("export");
+        assert_eq!(out.actions.len(), out.lines.len());
+        assert!(!out.lines.is_empty());
+        for (line, action) in out.lines.iter().zip(&out.actions) {
+            assert!(line.contains(&format!("Action::\"{action}\"::request")), "{line}");
+        }
     }
 
     #[test]
@@ -926,6 +1091,59 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         assert!(err.contains("--out") && err.contains("cannot be resolved"), "{err}");
     }
 
+    const SPAN4: [&str; 4] = ["--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z"];
+
+    fn four_args(schema: &std::path::Path, out: &std::path::Path, report: &std::path::Path) -> Result<ExportArgs, String> {
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--policy-schema", schema.to_str().unwrap(), "--out", out.to_str().unwrap(), "--report", report.to_str().unwrap()]);
+        parse_args(base(&v))
+    }
+
+    #[test]
+    fn policy_schema_needs_out() {
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--policy-schema", "s.cedarschema"]);
+        assert!(parse_args(base(&v)).unwrap_err().contains("--policy-schema needs --out"));
+    }
+
+    #[test]
+    fn the_relaxed_path_is_out_plus_the_suffix() {
+        assert_eq!(relaxed_path(std::path::Path::new("/tmp/acme.log")), PathBuf::from("/tmp/acme.log.replay.cedarschema"));
+        assert_eq!(relaxed_path(std::path::Path::new("t.log")), PathBuf::from("t.log.replay.cedarschema"));
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--out", "t.log", "--policy-schema", "s"]);
+        assert_eq!(parse_args(base(&v)).unwrap().policy_schema, Some(PathBuf::from("s")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_pair_of_the_four_paths_that_alias_is_refused() {
+        // The paths: 0 policy schema, 1 out, 2 report, 3 the relaxed file (derived from out).
+        for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().canonicalize().unwrap();
+            let out = real.join("t.log");
+            let p = [real.join("s.cedarschema"), out.clone(), real.join("r.txt"), relaxed_path(&out)];
+            std::fs::write(&p[i], "x").unwrap();
+            std::fs::hard_link(&p[i], &p[j]).unwrap();
+            let err = four_args(&p[0], &p[1], &p[2]).unwrap_err();
+            assert!(err.contains("different files"), "pair {i},{j}: {err}");
+        }
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--policy-schema", "t.log", "--out", "t.log"]);
+        assert!(parse_args(base(&v)).unwrap_err().contains("different files"));
+        let mut v: Vec<&str> = SPAN4.to_vec();
+        v.extend(["--out", "t.log", "--policy-schema", "r.txt", "--report", "r.txt"]);
+        assert!(parse_args(base(&v)).unwrap_err().contains("different files"));
+    }
+
+    #[test]
+    fn four_different_paths_are_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        assert!(four_args(&real.join("s.cedarschema"), &real.join("t.log"), &real.join("r.txt")).is_ok());
+    }
+
     #[test]
     fn max_lag_units_and_other_flags() {
         let range = ["--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z"];
@@ -943,5 +1161,43 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         }
         assert!(parse_args(base(&["--since", "2026-01-01T00:00:00Z"])).is_err(), "--until is required");
         assert!(parse_args(vec!["--since".to_owned()]).unwrap_err().contains("missing value"));
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn relax_schema_needs_both_flags() {
+        assert_eq!(parse_relax_args(strs(&["--policy-schema", "s.json"])).unwrap_err(), "--out is required");
+        assert_eq!(parse_relax_args(strs(&["--out", "o.cedarschema"])).unwrap_err(), "--policy-schema is required");
+    }
+
+    #[test]
+    fn relax_schema_out_must_not_be_the_input() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let input = dir.path().join("s.json");
+        std::fs::write(&input, "x").unwrap();
+        let p = input.to_str().unwrap();
+        let err = parse_relax_args(strs(&["--policy-schema", p, "--out", p])).unwrap_err();
+        assert_eq!(err, "--policy-schema and --out must be different files");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.json");
+            std::fs::hard_link(&input, &link).unwrap();
+            let err = parse_relax_args(strs(&["--policy-schema", p, "--out", link.to_str().unwrap()])).unwrap_err();
+            assert_eq!(err, "--policy-schema and --out must be different files");
+        }
+        let ok = parse_relax_args(strs(&["--policy-schema", p, "--out", dir.path().join("o").to_str().unwrap()])).unwrap();
+        assert_eq!(ok.policy_schema, input);
+    }
+
+    #[test]
+    fn relax_schema_never_echoes_a_value() {
+        let err = parse_relax_args(strs(&["--x=secret"])).unwrap_err();
+        assert_eq!(err, "unknown argument --x");
+        assert!(!err.contains("secret"));
+        let err = parse_relax_args(strs(&["secret"])).unwrap_err();
+        assert!(err.contains("positional") && !err.contains("secret"), "{err}");
     }
 }
