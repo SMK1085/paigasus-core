@@ -10,7 +10,7 @@ ARG BIN
 # Builder glibc MUST be <= runtime glibc (bookworm 2.36 <= noble 2.39). Inverting this produces
 # `GLIBC_2.4x not found` at CONTAINER START, not at build time — invisible on a PR, since the
 # image workflow is not a required check.
-FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS builder
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS builder
 # `rust-toolchain.toml` is inside the build context, so rustup would honour it over this image's
 # own toolchain and could fetch a DIFFERENT channel over the network — the `FROM` pin above
 # would be decorative. Pin explicitly (SMA-500 D3); ci/images/run.sh asserts the two agree.
