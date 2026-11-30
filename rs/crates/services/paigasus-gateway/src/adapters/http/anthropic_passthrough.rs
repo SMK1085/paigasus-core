@@ -231,6 +231,17 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("the handler never calls IAM")
         }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("this route never exports")
+        }
+
         async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
             unreachable!("the handler never calls IAM")
         }

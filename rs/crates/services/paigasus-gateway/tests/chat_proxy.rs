@@ -104,6 +104,17 @@ impl Iam for FakeIam {
         }
     }
 
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         Ok(self.allow)
     }
@@ -647,6 +658,17 @@ struct DpopIam {
 impl Iam for DpopIam {
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         panic!("D15: the DPoP scheme skips the API-key leg")
+    }
+
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
     }
 
     async fn is_authorized_self(&self, caller: &CallerCredential, principal_prn: &str, _action: &str, resource_prn: &str) -> Result<bool, IamError> {

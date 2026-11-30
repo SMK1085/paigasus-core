@@ -103,6 +103,17 @@ impl Iam for FakeIam {
         }
     }
 
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         match self.authz {
             AuthzOutcome::Unreachable => panic!("discovery must never call is_authorized_self — it performs no authorization"),

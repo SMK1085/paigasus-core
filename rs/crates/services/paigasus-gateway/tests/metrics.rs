@@ -46,6 +46,17 @@ impl Iam for UnusedIam {
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         unreachable!("these tests never drive the protected route")
     }
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         unreachable!("these tests never drive the protected route")
     }
@@ -70,6 +81,17 @@ impl Iam for AllowedIam {
             role_grants: Vec::new(),
             scope_prn: CALLER_SCOPE.to_owned(),
         })
+    }
+
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
     }
 
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
@@ -214,6 +236,17 @@ impl Iam for UserIam {
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         Err(IamError::Rpc(Status::unauthenticated("not an API key")))
     }
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         Ok(true)
     }

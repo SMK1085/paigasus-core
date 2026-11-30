@@ -327,6 +327,17 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("this route must never call IAM")
         }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("this route never exports")
+        }
+
         async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
             unreachable!("this route must never call IAM")
         }
@@ -365,6 +376,17 @@ mod tests {
                 Probe::UnreachableConnect => Err(IamError::Connect("channel build failed".to_string())),
             }
         }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("this route never exports")
+        }
+
         async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
             unreachable!("the readiness probe never authorizes")
         }

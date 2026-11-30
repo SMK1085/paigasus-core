@@ -848,6 +848,17 @@ mod tests {
             }
         }
 
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("this route never exports")
+        }
+
         async fn is_authorized_self(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
             *self.recorded.lock().unwrap() = Some(RecordedAuthz {
                 caller: caller.clone(),
