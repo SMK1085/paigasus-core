@@ -33,7 +33,8 @@ pub enum UsagePhase {
 }
 
 impl UsagePhase {
-    /// Every phase.
+    /// Every phase. A new phase must be added here so that `prime_context_metrics` primes it. The
+    /// prime test counts the series.
     pub const ALL: [UsagePhase; 1] = [UsagePhase::Run];
 
     /// The value of the `phase` label.

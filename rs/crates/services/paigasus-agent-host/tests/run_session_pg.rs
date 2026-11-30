@@ -26,7 +26,7 @@ use paigasus_agent_host_core::ids::{AgentId, ThreadId};
 use paigasus_agent_host_core::memory::conformance::fresh_scope;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
 use paigasus_agent_host_core::run::SessionRow;
-use paigasus_helikon::core::{ContentPart, ConversationSnapshot, SequenceId, Session, SessionError, SessionEvent};
+use paigasus_helikon::core::{ContentPart, ConversationSnapshot, FinishReason, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest, SequenceId, Session, SessionError, SessionEvent};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, SqlErr, Statement, TransactionTrait};
 use serde_json::json;
 use support::inbox::migrated_postgres;
@@ -481,4 +481,88 @@ async fn a_run_records_its_overhead_and_counts_a_breach() {
     assert_eq!(breaches, Some(1));
     // A snapshot drains the histogram, so this is the sample of the second run only.
     assert_eq!(samples.len(), 1);
+}
+
+/// A model that reports one `Usage` snapshot and ends the turn, or that fails the call.
+struct UsageModel {
+    fail: bool,
+}
+
+#[async_trait]
+impl Model for UsageModel {
+    async fn invoke(&self, _request: ModelRequest, _cancel: paigasus_helikon::core::CancellationToken) -> Result<futures::stream::BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        if self.fail {
+            return Err(ModelError::Other(anyhow::anyhow!("the gateway failed")));
+        }
+        let events = vec![
+            ModelEvent::Usage {
+                input_tokens: 1000,
+                output_tokens: 50,
+                cached_input_tokens: Some(600),
+                cache_creation_input_tokens: Some(300),
+                reasoning_tokens: None,
+            },
+            ModelEvent::TokenDelta { text: "done".to_owned() },
+            ModelEvent::Finish { reason: FinishReason::Stop },
+        ];
+        Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
+    }
+
+    fn capabilities(&self) -> ModelCapabilities {
+        ModelCapabilities::default()
+    }
+}
+
+/// The token counters by `name{labels}`, from one snapshot.
+fn token_counters(recorder: &DebuggingRecorder) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    for (key, _, _, value) in recorder.snapshotter().snapshot().into_vec() {
+        if let (name @ ("agent_host_input_tokens_total" | "agent_host_output_tokens_total"), DebugValue::Counter(n)) = (key.key().name(), value) {
+            let mut labels: Vec<String> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
+            labels.sort();
+            out.insert(format!("{name}{{{}}}", labels.join(",")), n);
+        }
+    }
+    out
+}
+
+fn usage_runner(db: &DatabaseConnection, fail: bool) -> HelikonAgentRunner {
+    let mut models = ModelRegistry::default();
+    models.register("scripted", SharedModel::new(UsageModel { fail }));
+    HelikonAgentRunner::new(db.clone(), Arc::new(models))
+}
+
+/// A completed run adds its usage to the token counters, split by kind. The default current-thread
+/// runtime keeps the whole run on the thread of the local recorder.
+#[tokio::test]
+async fn a_completed_run_records_its_token_usage() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    assert!(matches!(usage_runner(&db, false).run(spec).await.end, RunEnd::Completed { .. }));
+    let counters = token_counters(&recorder);
+    assert_eq!(counters.get("agent_host_input_tokens_total{kind=uncached,phase=run}"), Some(&100));
+    assert_eq!(counters.get("agent_host_input_tokens_total{kind=cache_read,phase=run}"), Some(&600));
+    assert_eq!(counters.get("agent_host_input_tokens_total{kind=cache_write,phase=run}"), Some(&300));
+    assert_eq!(counters.get("agent_host_output_tokens_total{phase=run}"), Some(&50));
+}
+
+/// A run that ends in `Err` reports no usage: the counters stay empty.
+#[tokio::test]
+async fn a_failed_run_records_no_token_usage() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    let end = usage_runner(&db, true).run(spec).await.end;
+    assert!(!matches!(end, RunEnd::Completed { .. }), "{end:?}");
+    let counters = token_counters(&recorder);
+    assert!(counters.values().all(|n| *n == 0), "{counters:?}");
 }

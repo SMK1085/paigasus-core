@@ -195,6 +195,7 @@ sum(rate(agent_host_input_tokens_total{phase="run"}[1h]))
 ```
 
 A failed run reports no usage. The ratio counts only runs that ended with usage.
+On an idle host the expression divides 0 by 0, so its value is NaN.
 
 ### The fixed overhead of a run
 
