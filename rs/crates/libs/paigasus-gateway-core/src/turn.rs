@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::json::{Malformed, ResponsesDoc, opt_obj, opt_str, parse_strict, parse_strict_anthropic_request, parse_strict_responses};
+use crate::message_text::TextRole;
 use crate::report::{notice_ref, sanitize_name};
 use crate::responses::assembly::tool_call;
 use crate::responses::classify::{ItemClass, item_class};
@@ -278,8 +279,9 @@ pub(crate) trait TextSink<'a> {
     /// result holds content that the walker cannot read as text (an object `content`, a
     /// `document` block): the parts then miss some of the result, and the screen reports it.
     fn result(&mut self, index: usize, parts: &[&'a str], complete: bool);
-    /// One text of a seen message source (§ 6.3.3).
-    fn message(&mut self, text: &'a str);
+    /// One text of a seen message source (§ 6.3.3), with its role and the position of its
+    /// message in its list (plan PD7). The texts of one message come one after the other.
+    fn message(&mut self, role: TextRole, index: usize, text: &'a str);
 }
 
 /// The `text` of each part of `parts` whose `type` is `ty`. Other parts are skipped.
@@ -408,17 +410,22 @@ fn strings_of<'a>(p: &'a Value, keys: &[&str], out: &mut Vec<&'a str>) -> bool {
 }
 
 /// Give each text of a seen message source to the sink.
-fn sink_messages<'a>(sink: &mut Option<&mut (dyn TextSink<'a> + '_)>, content: Option<&'a Value>, ty: &str) {
+fn sink_messages<'a>(sink: &mut Option<&mut (dyn TextSink<'a> + '_)>, role: TextRole, index: usize, content: Option<&'a Value>, ty: &str) {
     if let Some(s) = sink.as_deref_mut() {
         for t in content_texts(content, ty) {
-            s.message(t);
+            s.message(role, index, t);
         }
     }
 }
 
-/// Whether a message role is a seen source (§ 6.3.3).
-fn seen_role(role: Option<&str>) -> bool {
-    matches!(role, Some("system" | "developer" | "user"))
+/// The text role of a message role that is a seen source (§ 6.3.3), or `None`.
+fn seen_role(role: Option<&str>) -> Option<TextRole> {
+    match role {
+        Some("system") => Some(TextRole::System),
+        Some("developer") => Some(TextRole::Developer),
+        Some("user") => Some(TextRole::User),
+        _ => None,
+    }
 }
 
 /// The text parts of a Responses result item of this shape, and whether they are all of it (see
@@ -508,7 +515,7 @@ fn openai<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -> R
             schema: d.get("parameters").cloned().map(Arc::new),
         });
     }
-    for m in arr(top, "messages")? {
+    for (i, m) in arr(top, "messages")?.iter().enumerate() {
         let m = obj(m)?;
         match opt_str(m.get("role"), "role")?.as_deref() {
             Some("assistant") => {
@@ -553,8 +560,8 @@ fn openai<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -> R
                 });
             }
             role => {
-                if seen_role(role) {
-                    sink_messages(&mut sink, m.get("content"), "text");
+                if let Some(role) = seen_role(role) {
+                    sink_messages(&mut sink, role, i, m.get("content"), "text");
                 }
             }
         }
@@ -651,11 +658,12 @@ fn responses<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -
         }
     }
     if let Some(s) = sink.as_deref_mut() {
+        // Plan PD7: the instructions and a string input are both index 0.
         if let Some(Value::String(t)) = top.get("instructions") {
-            s.message(t);
+            s.message(TextRole::System, 0, t);
         }
         if let Some(Value::String(t)) = top.get("input") {
-            s.message(t);
+            s.message(TextRole::User, 0, t);
         }
     }
     // A string `input` is one user message. Only an array has items.
@@ -668,8 +676,10 @@ fn responses<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -
         let item = obj(item)?;
         // A message in the short form has no `type`. It is still a seen source (§ 6.3.3).
         let ty = opt_str(item.get("type"), "type")?;
-        if matches!(ty.as_deref(), None | Some("message")) && seen_role(item.get("role").and_then(Value::as_str)) {
-            sink_messages(&mut sink, item.get("content"), "input_text");
+        if matches!(ty.as_deref(), None | Some("message"))
+            && let Some(role) = seen_role(item.get("role").and_then(Value::as_str))
+        {
+            sink_messages(&mut sink, role, i, item.get("content"), "input_text");
         }
         let Some(ty) = ty else { continue };
         if let Some(shape) = responses_result_shape(&ty) {
@@ -938,12 +948,12 @@ fn anthropic<'a>(v: &'a Value, mut sink: Option<&mut (dyn TextSink<'a> + '_)>) -
             Some(_) => f.server_tools = true, // a server tool
         }
     }
-    sink_messages(&mut sink, top.get("system"), "text");
-    for m in arr(top, "messages")? {
+    sink_messages(&mut sink, TextRole::System, 0, top.get("system"), "text");
+    for (i, m) in arr(top, "messages")?.iter().enumerate() {
         let m = obj(m)?;
         // Only `user` text is a seen source. Its `tool_result` blocks are results, not messages.
         if m.get("role").and_then(Value::as_str) == Some("user") {
-            sink_messages(&mut sink, m.get("content"), "text");
+            sink_messages(&mut sink, TextRole::User, i, m.get("content"), "text");
         }
         let Some(Value::Array(blocks)) = m.get("content") else { continue };
         for b in blocks {

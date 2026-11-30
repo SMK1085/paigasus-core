@@ -18,6 +18,14 @@ use crate::session::SessionContext;
 use crate::turn::ToolTurn;
 use crate::types::{Decision, ToolCall};
 
+/// The port that a decider uses to charge tokens to the budget of the request (SMA-857).
+/// The gateway sets it after the limits admission. A decider that uses a model charges the
+/// tokens of that use here.
+pub trait TokenCharger: Send + Sync + std::fmt::Debug {
+    /// Charge `tokens`, the total tokens of one judge call, to the budget of the tenant.
+    fn charge(&self, tokens: u64);
+}
+
 /// Who is asking, captured in the handler. Inside the stream `current_ids()` is `None`
 /// (SMA-504 § 4.3), so the request id comes in here.
 ///
@@ -39,6 +47,8 @@ pub struct DecisionContext {
     pub model: String,
     /// The session of the request (SMA-753). `None` when the gateway keeps no session.
     pub session: Option<Arc<SessionContext>>,
+    /// The token charger of the request (SMA-857). `None` until the gateway sets it.
+    pub charger: Option<Arc<dyn TokenCharger>>,
 }
 
 impl DecisionContext {
@@ -53,6 +63,7 @@ impl DecisionContext {
             ingress: String::new(),
             model: String::new(),
             session: None,
+            charger: None,
         }
     }
 
@@ -76,6 +87,13 @@ impl DecisionContext {
     #[must_use]
     pub fn with_session(mut self, s: Arc<SessionContext>) -> Self {
         self.session = Some(s);
+        self
+    }
+
+    /// Attach the token charger of the request (SMA-857).
+    #[must_use]
+    pub fn with_charger(mut self, charger: Arc<dyn TokenCharger>) -> Self {
+        self.charger = Some(charger);
         self
     }
 }
@@ -126,6 +144,20 @@ pub trait ToolCallDecider: Send + Sync + 'static {
     fn decide_by(&self, ctx: Arc<DecisionContext>, turn: Arc<ToolTurn>, calls: Vec<ToolCall>, hold_start: Instant) -> DecideFuture {
         let _ = hold_start;
         self.decide(ctx, turn, calls)
+    }
+
+    /// Decide all the holds of a turn that completed at `hold_start` (SMA-857). The result is
+    /// the decisions of all holds, joined in hold order. The default makes one `decide_by`
+    /// future for each hold, then awaits them one after the other. The first `Err` is the result.
+    fn decide_holds(&self, ctx: Arc<DecisionContext>, turn: Arc<ToolTurn>, holds: Vec<Vec<ToolCall>>, hold_start: Instant) -> DecideFuture {
+        let futures: Vec<DecideFuture> = holds.into_iter().map(|hold| self.decide_by(Arc::clone(&ctx), Arc::clone(&turn), hold, hold_start)).collect();
+        Box::pin(async move {
+            let mut all = Vec::new();
+            for fut in futures {
+                all.extend(fut.await?);
+            }
+            Ok(all)
+        })
     }
 }
 
@@ -215,5 +247,127 @@ mod tests {
         let d: Arc<dyn ToolCallDecider> = Arc::new(AllowAll);
         let fut = d.decide(Arc::new(DecisionContext::new("p", "s", Some("r".into()))), Arc::new(ToolTurn::Unavailable("test")), vec![call()]);
         assert_eq!(ready(fut), Ok(vec![Decision::Allow]));
+    }
+
+    #[derive(Debug)]
+    struct Probe;
+    impl TokenCharger for Probe {
+        fn charge(&self, _tokens: u64) {}
+    }
+
+    #[test]
+    fn the_charger_is_absent_by_default_and_debug_names_no_value() {
+        let ctx = DecisionContext::new("p", "s", None);
+        assert!(ctx.charger.is_none());
+        let ctx = ctx.with_charger(Arc::new(Probe));
+        assert!(ctx.charger.is_some());
+        ctx.charger.as_ref().expect("set").charge(3);
+        assert!(!format!("{ctx:?}").is_empty());
+    }
+
+    #[derive(Default)]
+    struct Shared {
+        records: std::sync::Mutex<Vec<(usize, Instant)>>,
+        in_flight: std::sync::atomic::AtomicUsize,
+        max_in_flight: std::sync::atomic::AtomicUsize,
+        polled: std::sync::atomic::AtomicUsize,
+    }
+
+    /// Pends once, then completes. Counts itself in flight from its first poll to its drop.
+    struct Slow {
+        shared: Arc<Shared>,
+        result: Result<Vec<DecidedCall>, DeciderError>,
+        started: bool,
+    }
+    impl Future for Slow {
+        type Output = Result<Vec<DecidedCall>, DeciderError>;
+        fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if !self.started {
+                self.started = true;
+                self.shared.polled.fetch_add(1, SeqCst);
+                let now = self.shared.in_flight.fetch_add(1, SeqCst) + 1;
+                self.shared.max_in_flight.fetch_max(now, SeqCst);
+                cx.waker().wake_by_ref();
+                return std::task::Poll::Pending;
+            }
+            std::task::Poll::Ready(self.result.clone())
+        }
+    }
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            if self.started {
+                self.shared.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    struct Recorder {
+        shared: Arc<Shared>,
+        /// The 0-based index of the `decide_by` call that errs.
+        fail_at: Option<usize>,
+    }
+    impl ToolCallDecider for Recorder {
+        fn decide(&self, _c: Arc<DecisionContext>, _t: Arc<ToolTurn>, _calls: Vec<ToolCall>) -> DecideFuture {
+            unreachable!("decide_holds goes through decide_by")
+        }
+        fn decide_by(&self, _c: Arc<DecisionContext>, _t: Arc<ToolTurn>, calls: Vec<ToolCall>, hold_start: Instant) -> DecideFuture {
+            let index = {
+                let mut r = self.shared.records.lock().expect("lock");
+                r.push((calls.len(), hold_start));
+                r.len() - 1
+            };
+            let result = if self.fail_at == Some(index) {
+                Err(DeciderError { reason: "boom" })
+            } else {
+                Ok(vec![DecidedCall::from(Decision::Allow); calls.len()])
+            };
+            Box::pin(Slow {
+                shared: Arc::clone(&self.shared),
+                result,
+                started: false,
+            })
+        }
+    }
+
+    fn drive(mut fut: DecideFuture) -> Result<Vec<DecidedCall>, DeciderError> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        for _ in 0..100 {
+            if let std::task::Poll::Ready(r) = fut.as_mut().poll(&mut cx) {
+                return r;
+            }
+        }
+        panic!("never ready");
+    }
+
+    fn run_holds(fail_at: Option<usize>) -> (Result<Vec<DecidedCall>, DeciderError>, Arc<Shared>, Instant) {
+        let shared = Arc::new(Shared::default());
+        let d = Recorder { shared: Arc::clone(&shared), fail_at };
+        let t0 = Instant::now();
+        let fut = d.decide_holds(
+            Arc::new(DecisionContext::new("p", "s", None)),
+            Arc::new(ToolTurn::Unavailable("test")),
+            vec![vec![call()], vec![call(), call()], vec![call()]],
+            t0,
+        );
+        (drive(fut), shared, t0)
+    }
+
+    #[test]
+    fn decide_holds_defaults_to_decide_by_in_order() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (r, shared, t0) = run_holds(None);
+        assert_eq!(r.map(|v| v.len()), Ok(4));
+        assert_eq!(*shared.records.lock().expect("lock"), vec![(1, t0), (2, t0), (1, t0)]);
+        assert_eq!(shared.max_in_flight.load(SeqCst), 1);
+        assert_eq!(shared.polled.load(SeqCst), 3);
+    }
+
+    #[test]
+    fn decide_holds_stops_at_the_first_error() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (r, shared, _) = run_holds(Some(1));
+        assert_eq!(r, Err(DeciderError { reason: "boom" }));
+        assert_eq!(shared.polled.load(SeqCst), 2, "the third hold is never polled");
     }
 }

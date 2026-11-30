@@ -5,6 +5,7 @@
 
 mod build;
 mod record;
+pub mod replay_schema;
 pub mod trace;
 
 pub use build::{MAX_FIELD_BYTES, build_refusal, build_request, build_response, build_screen, cap, response_org};
