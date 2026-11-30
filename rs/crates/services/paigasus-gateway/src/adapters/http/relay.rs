@@ -130,6 +130,40 @@ mod tests {
     use super::*;
     use crate::debug_guard::assert_no_debug;
 
+    /// A client that disconnects drops the stream before the upstream ends, so `finish_scan` never
+    /// runs. The cache tokens of `message_start` then reach the counter only through `feed_scan`.
+    #[tokio::test]
+    async fn a_dropped_stream_records_the_cache_tokens_of_the_message_start() {
+        use crate::adapters::http::anthropic_usage::AnthropicUsageScanner;
+        use crate::adapters::http::chat::tests::{admit, sent_guard};
+        use crate::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
+        use crate::test_support::{ScriptedStore, cache_series};
+        use metrics_util::debugging::DebuggingRecorder;
+
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        // The test runtime has one thread, so the stream runs on the thread of this recorder.
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let store = ScriptedStore::new(admit);
+        let mut guard = sent_guard(&store);
+        guard.set_endpoint("messages");
+        let start = Bytes::from_static(
+            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_creation_input_tokens\":40,\"cache_read_input_tokens\":300,\"output_tokens\":1}}}\n\n",
+        );
+        // The upstream stays open after the first chunk.
+        let upstream = futures::stream::iter(vec![Ok(start.clone())]).chain(futures::stream::pending()).boxed();
+        let mut stream = Box::pin(terminal_sse_error_stream(
+            upstream,
+            Some(guard),
+            StreamUsage::Anthropic(AnthropicUsageScanner::new()),
+            MESSAGES_TERMINAL_SSE_ERROR,
+        ));
+        assert_eq!(stream.next().await, Some(Ok(start)));
+        drop(stream);
+        let want = [(("messages".to_owned(), "read".to_owned()), 300), (("messages".to_owned(), "write".to_owned()), 40)];
+        assert_eq!(cache_series(&snapshotter), want.into());
+    }
+
     // Holds raw content: a Debug must redact it (SMA-760).
     assert_no_debug!(Relay);
 }

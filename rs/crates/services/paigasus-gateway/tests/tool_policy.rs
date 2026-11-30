@@ -3127,6 +3127,32 @@ mod detectors {
             }
         }
 
+        /// The judge path keeps the request body: the screen and the judge read a copy. Each
+        /// `cache_control` marker and its `ttl` go upstream byte-identical, also when the judge
+        /// blocks a call of the answer.
+        #[tokio::test]
+        async fn cache_control_reaches_the_upstream_unchanged_with_the_judge_on() {
+            let body = [
+                r#"{ "model":"claude-x","max_tokens":16,"stream":true,"#,
+                r#" "system":[{"type":"text","text":"Be brief.","cache_control": { "ttl":"1h", "type":"ephemeral" }}],"#,
+                r#" "tools":[{"name":"fetch","description":"d","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"5m"}}],"#,
+                r#" "messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral" , "ttl":"1h"}}]},"#,
+                r#"{"role":"assistant","content":[{"type":"tool_use","id":"toolu_9","name":"fetch","input":{}}]},"#,
+                r#"{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_9","content":"out","cache_control":{"type":"ephemeral","ttl" : "1h"}}]}]}"#,
+            ]
+            .concat();
+            for block in [false, true] {
+                let mock = JudgeMock::spawn(move |_, _| JudgeReply::verdict(block, "eval_gaming", 100));
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let s = Jc::new(&mock).boot(&dir);
+                let ex = run_messages(&s, &body, &[("fetch", "{}")]).await;
+                assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+                assert_eq!(mock.requests().len(), 1, "the judge was asked");
+                assert_eq!(call_of(&ex.entries, "fetch"), if block { BLOCKED } else { ALLOWED });
+                assert_eq!(String::from_utf8(ex.upstream.expect("the upstream got the request")).expect("utf8"), body, "block: {block}");
+            }
+        }
+
         // --- the verdicts ----------------------------------------------------------------------------
 
         /// A block answer blocks the call, and the record holds exactly the finding

@@ -686,6 +686,52 @@ mod tests {
         assert_eq!(store.charges(), vec![7]);
     }
 
+    /// The intercepting relay feeds the scanner itself: a stream that the client drops before the
+    /// upstream ends still counts the cache tokens of its `message_start`.
+    #[tokio::test]
+    async fn a_dropped_stream_records_the_cache_tokens_of_the_message_start() {
+        use crate::adapters::http::anthropic_usage::AnthropicUsageScanner;
+        use crate::adapters::http::chat::tests::{admit, sent_guard};
+        use crate::test_support::{ScriptedStore, cache_series};
+        use metrics_util::debugging::DebuggingRecorder;
+
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        // The test runtime has one thread, so the stream runs on the thread of this recorder.
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let store = ScriptedStore::new(admit);
+        let mut guard = sent_guard(&store);
+        guard.set_endpoint("messages");
+        let start = Bytes::from_static(
+            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_creation_input_tokens\":40,\"cache_read_input_tokens\":300,\"output_tokens\":1}}}\n\n",
+        );
+        // The upstream stays open after the first chunk.
+        let upstream = futures::stream::iter(vec![Ok(start.clone())]).chain(futures::stream::pending()).boxed();
+        let ti = Arc::new(ToolInterception {
+            limits: Limits::defaults(),
+            decider: Arc::new(paigasus_gateway_core::AllowAll),
+            recorder: None,
+            history: None,
+        });
+        let mut stream = Box::pin(intercepted_stream(
+            Format::AnthropicMessages,
+            ti.limits,
+            upstream,
+            Some(guard),
+            StreamUsage::Anthropic(AnthropicUsageScanner::new()),
+            ti,
+            Arc::new(DecisionContext::new("principal", "scope", None)),
+            Arc::new(ToolTurn::Unavailable("unit test")),
+            TERMINAL,
+            Vec::new(),
+        ));
+        let first = stream.next().await.expect("the first record passes").expect("infallible");
+        assert!(start.starts_with(&first), "{first:?}");
+        drop(stream);
+        let want = [(("messages".to_owned(), "read".to_owned()), 300), (("messages".to_owned(), "write".to_owned()), 40)];
+        assert_eq!(cache_series(&snapshotter), want.into());
+    }
+
     /// P-5: two holds, decided one after the other, never both at once.
     #[tokio::test]
     async fn the_decider_runs_one_hold_at_a_time() {
