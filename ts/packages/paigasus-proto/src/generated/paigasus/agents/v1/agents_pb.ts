@@ -198,8 +198,6 @@ export type ContextPolicy = Message<"paigasus.agents.v1.ContextPolicy"> & {
   promptCache?: PromptCache | undefined;
 
   /**
-   * PR B adds fields 3 and up.
-   *
    * @generated from field: optional uint32 overhead_budget_tokens = 2;
    */
   overheadBudgetTokens?: number | undefined;
@@ -691,7 +689,7 @@ export const TimerOriginSchema: GenEnum<TimerOrigin> = /*@__PURE__*/
   enumDesc(file_paigasus_agents_v1_agents, 1);
 
 /**
- * The prompt cache setting of an agent (SMA-791).
+ * The prompt cache setting of an agent.
  *
  * @generated from enum paigasus.agents.v1.PromptCache
  */

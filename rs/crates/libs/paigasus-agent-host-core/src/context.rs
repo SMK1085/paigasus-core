@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The per-agent context policy (SMA-791): prompt caching and the overhead budget.
+//! The per-agent context policy: prompt caching and the overhead budget.
 
 /// The default overhead budget in tokens.
 pub const OVERHEAD_BUDGET_TOKENS_DEFAULT: u32 = 16_000;
@@ -40,12 +40,12 @@ impl PromptCache {
     }
 }
 
-/// The context policy of an agent. PR B adds the compaction fields.
+/// The context policy of an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextPolicy {
     /// The prompt cache setting.
     pub prompt_cache: PromptCache,
-    /// The token budget for the tools and the instructions.
+    /// The token budget for the instructions, the tools and the memory text of the run start.
     pub overhead_budget_tokens: u32,
 }
 

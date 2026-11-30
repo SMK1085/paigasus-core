@@ -50,7 +50,7 @@ betterproto2.check_compiler_version(_COMPILER_VERSION)
 
 class PromptCache(betterproto2.Enum):
     """
-    The prompt cache setting of an agent (SMA-791).
+    The prompt cache setting of an agent.
     """
 
     UNSPECIFIED = 0
@@ -242,9 +242,6 @@ class ContextPolicy(betterproto2.Message):
     overhead_budget_tokens: "int | None" = betterproto2.field(
         2, betterproto2.TYPE_UINT32, optional=True
     )
-    """
-    PR B adds fields 3 and up.
-    """
 
 
 default_message_pool.register_message(

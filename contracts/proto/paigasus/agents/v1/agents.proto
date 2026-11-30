@@ -97,7 +97,7 @@ message Agent {
   ContextPolicy context = 11;
 }
 
-// The prompt cache setting of an agent (SMA-791).
+// The prompt cache setting of an agent.
 enum PromptCache {
   PROMPT_CACHE_UNSPECIFIED = 0;
   PROMPT_CACHE_OFF = 1;
@@ -110,7 +110,6 @@ enum PromptCache {
 message ContextPolicy {
   optional PromptCache prompt_cache = 1;
   optional uint32 overhead_budget_tokens = 2;
-  // PR B adds fields 3 and up.
 }
 
 // The inbox of one principal at one agent.
