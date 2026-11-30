@@ -560,7 +560,7 @@ pub fn export(args: &TraceQuery, events: impl IntoIterator<Item = Exported>) -> 
             continue;
         };
         if Uuid::try_parse(&event.org_id).is_ok_and(|o| o != args.org) {
-            return Err(ExportError::WrongOrg(format!("decision {} has another org", event.decision_id)));
+            return Err(ExportError::WrongOrg(format!("decision {} has org {}", event.decision_id, event.org_id)));
         }
         let Ok(record) = from_event(event) else {
             unmapped += 1;

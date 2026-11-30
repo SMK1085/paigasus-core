@@ -2,8 +2,8 @@
 
 //! SMA-802 Task 11: the memory budget of one export, measured. A counting global allocator (this test binary
 //! only) tracks the live bytes. Three scenarios run `export()` on the raw events that the reader would hold,
-//! then build the response body the way the console route does: the lines joined with `\n`, put into a JSON
-//! string (the serializer escapes the trace). The lines, the joined trace and the body are live together. The peak of each scenario must
+//! then build the response body with the route's own `build_body`: the trace is written from the lines with
+//! `collect_str`, so no joined trace string exists. The lines and the body are live together. The peak of each scenario must
 //! stay under 90 % of `EXPORT_BUDGET_BYTES`.
 //!
 //! - A: `MAX_ROUTE_MAX_EVENTS` copies of the smallest valid event.
@@ -19,6 +19,7 @@ use bytes::Bytes;
 use paigasus_gateway::adapters::decision_log::jetstream::MAX_MESSAGE_SIZE;
 use paigasus_gateway::adapters::decision_log::proto::to_event;
 use paigasus_gateway::application::decision_export::{EXPORT_BUDGET_BYTES, Exported, MAX_READ_BYTES, MAX_ROUTE_MAX_EVENTS, TraceQuery, export};
+use paigasus_gateway::application::decision_trace::build_body;
 use paigasus_gateway_core::decision_log::{CedarDetail, DecisionRecord, FindingRecord, MAX_FIELD_BYTES, RecordHeader, ReportedCall, build_response};
 use paigasus_gateway_core::{Basis, BlockCode, DecisionContext, ReportDecision, ReportEntry};
 use paigasus_kernel::CedarUid;
@@ -204,13 +205,9 @@ fn peak_of(events: Vec<Exported>) -> (usize, usize, usize) {
     PEAK.store(LIVE.load(Ordering::SeqCst), Ordering::SeqCst);
     let out = export(&query(), events).expect("export");
     assert_eq!(out.lines.len(), n, "every event gives one line");
-    let joined = out.lines.join("\n");
-    let trace_bytes = joined.len();
-    // The lines stay alive, as in a handler that keeps the `Export`. The joined string moves into the JSON value.
-    let mut object = serde_json::Map::new();
-    object.insert("trace".to_owned(), serde_json::Value::String(joined));
-    object.insert("summary".to_owned(), serde_json::Value::String(out.summary.to_string()));
-    let body = serde_json::to_string(&object).expect("json");
+    // The route builder: the lines stay alive, and the body is written with no joined trace string.
+    let trace_bytes: usize = out.lines.iter().map(|l| l.len() + 1).sum();
+    let body = build_body(&out, true).expect("json");
     let peak = PEAK.load(Ordering::SeqCst);
     assert!(!body.is_empty() && !out.lines.is_empty());
     (peak, raw, trace_bytes)

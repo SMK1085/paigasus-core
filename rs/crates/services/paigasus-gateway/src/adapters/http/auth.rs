@@ -707,7 +707,7 @@ fn introspect_error(err: IamError) -> GatewayError {
 /// step 5): `principal-inactive` and `provisioning-failed` are IAM's bearer enforcement rejecting
 /// an OIDC caller (`authn.rs:217-241`) → 401. Any other `PermissionDenied` — `forbidden`, or no
 /// `ErrorInfo` at all — means IAM's exposure gate denied a self-query, our bug → 500.
-fn authz_error(err: IamError) -> GatewayError {
+pub(crate) fn authz_error(err: IamError) -> GatewayError {
     match err {
         IamError::Connect(_) => GatewayError::IamUnavailable,
         IamError::Rpc(status) => match status.code() {
