@@ -39,6 +39,14 @@ pub enum NoTicket {
     StoreUnavailable,
 }
 
+/// The cached input tokens that an upstream reported. `None` means that the upstream did not say.
+/// The OpenAI routes report only `read`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheTokens {
+    pub read: Option<u64>,
+    pub write: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Admitted,
@@ -54,6 +62,7 @@ pub struct ChargeGuard {
     request_estimate: u64,
     completion_estimate: u64,
     reported: Option<u64>,
+    cache: CacheTokens,
     phase: Phase,
     ids: Option<RequestIds>,
     endpoint: &'static str,
@@ -69,6 +78,7 @@ impl ChargeGuard {
             request_estimate: 0,
             completion_estimate: 0,
             reported: None,
+            cache: CacheTokens::default(),
             phase: Phase::Admitted,
             ids: None,
             endpoint: "chat_completions",
@@ -123,6 +133,12 @@ impl ChargeGuard {
         }
     }
 
+    /// The cached tokens that the upstream reported. A later call replaces an earlier one. The
+    /// drop records them once, and only when the request was sent.
+    pub fn set_cache_tokens(&mut self, cache: CacheTokens) {
+        self.cache = cache;
+    }
+
     /// The tokens and source the drop would charge now (A4, D23).
     pub fn tokens(&self) -> (u64, ChargeSource) {
         match (self.phase, self.reported) {
@@ -149,6 +165,13 @@ impl Drop for ChargeGuard {
     /// Never panics: no `unwrap`, no `expect`, and `LimitStore::charge` must not panic.
     fn drop(&mut self) {
         let (tokens, source) = self.tokens();
+        if self.phase == Phase::Sent {
+            for (kind, count) in [("read", self.cache.read), ("write", self.cache.write)] {
+                if let Some(count) = count {
+                    counter!(names::GATEWAY_CACHE_TOKENS_TOTAL, "route" => self.endpoint, "kind" => kind).increment(count);
+                }
+            }
+        }
         let outcome = if tokens == 0 {
             "zero"
         } else if self.ticket.is_some() {
@@ -181,7 +204,7 @@ mod tests {
     use super::*;
     use crate::adapters::limits::MemoryLimitStore;
     use crate::domain::limits::{BudgetPeriod, LimitDecision, LimitPolicy, LimitRules, LimitStore, LimitStoreError, LimitTicket};
-    use crate::test_support::{FixedClock, ORG_A, ScriptedStore, at, counter};
+    use crate::test_support::{FixedClock, ORG_A, ScriptedStore, at, cache_series, counter};
     use metrics_util::debugging::DebuggingRecorder;
     use std::num::NonZeroU64;
 
@@ -318,6 +341,56 @@ mod tests {
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].contains("endpoint=\"chat_completions\""), "the default: {}", lines[0]);
         assert!(lines[1].contains("endpoint=\"responses\""), "{}", lines[1]);
+    }
+
+    fn series(pairs: &[(&str, &str, u64)]) -> std::collections::BTreeMap<(String, String), u64> {
+        pairs.iter().map(|(route, kind, n)| ((route.to_string(), kind.to_string()), *n)).collect()
+    }
+
+    #[test]
+    fn a_sent_guard_records_its_cache_tokens_once() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let store = ScriptedStore::new(admit);
+        metrics::with_local_recorder(&recorder, || {
+            let mut guard = guard_with(store.clone(), Some(ticket()), NoTicket::NoBudget);
+            guard.set_endpoint("messages");
+            guard.mark_sent();
+            guard.set_cache_tokens(CacheTokens { read: Some(1), write: None });
+            // A later call replaces the earlier one: the stream feed calls it for every chunk.
+            guard.set_cache_tokens(CacheTokens { read: Some(3), write: Some(2) });
+        });
+        assert_eq!(cache_series(&snapshotter), series(&[("messages", "read", 3), ("messages", "write", 2)]));
+    }
+
+    #[test]
+    fn a_guard_records_a_kind_only_when_the_upstream_reported_it() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let store = ScriptedStore::new(admit);
+        metrics::with_local_recorder(&recorder, || {
+            let mut guard = guard_with(store.clone(), Some(ticket()), NoTicket::NoBudget);
+            guard.set_endpoint("responses");
+            guard.mark_sent();
+            guard.set_cache_tokens(CacheTokens { read: Some(7), write: None });
+        });
+        assert_eq!(cache_series(&snapshotter), series(&[("responses", "read", 7)]), "no write series");
+    }
+
+    #[test]
+    fn a_no_charge_guard_records_no_cache_tokens() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let store = ScriptedStore::new(admit);
+        metrics::with_local_recorder(&recorder, || {
+            let mut guard = guard_with(store.clone(), Some(ticket()), NoTicket::NoBudget);
+            guard.mark_sent();
+            guard.set_cache_tokens(CacheTokens { read: Some(3), write: Some(2) });
+            guard.mark_no_charge();
+            let mut never_sent = guard_with(store.clone(), Some(ticket()), NoTicket::NoBudget);
+            never_sent.set_cache_tokens(CacheTokens { read: Some(3), write: None });
+        });
+        assert!(cache_series(&snapshotter).is_empty(), "a no-charge guard and a never-sent guard record nothing");
     }
 
     /// Spec § 5.8, memory: a guard dropped on a plain thread charges at once (no spawn).

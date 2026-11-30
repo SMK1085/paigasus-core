@@ -33,6 +33,24 @@ pub(crate) fn counter(snapshotter: &Snapshotter, name: &str, labels: &[(&str, &s
     }
 }
 
+/// Every `gateway_cache_tokens_total` series, keyed by (`route`, `kind`), from ONE snapshot. A
+/// `DebuggingRecorder` snapshot drains its counters, so a second `counter()` call in the same
+/// test reads 0 for a series that the first call has already read.
+pub(crate) fn cache_series(snapshotter: &Snapshotter) -> std::collections::BTreeMap<(String, String), u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+        let key = key.key();
+        if key.name() != paigasus_observability::names::GATEWAY_CACHE_TOKENS_TOTAL {
+            continue;
+        }
+        let label = |name: &str| key.labels().find(|l| l.key() == name).map(|l| l.value().to_owned()).unwrap_or_default();
+        if let DebugValue::Counter(n) = value {
+            out.insert((label("route"), label("kind")), n);
+        }
+    }
+    out
+}
+
 pub(crate) fn gauge(snapshotter: &Snapshotter, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
     match value(snapshotter, name, labels)? {
         DebugValue::Gauge(v) => Some(v.into_inner()),

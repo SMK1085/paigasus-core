@@ -65,6 +65,7 @@ pub static MESSAGES: Endpoint = Endpoint {
     parse: parse_messages,
     strict_with_policy: true,
     non_stream_usage: anthropic_usage::non_stream_usage,
+    non_stream_cache: anthropic_usage::non_stream_cache,
     stream_usage: || StreamUsage::Anthropic(AnthropicUsageScanner::new()),
     terminal: MESSAGES_TERMINAL_SSE_ERROR,
     limits: messages_limits,

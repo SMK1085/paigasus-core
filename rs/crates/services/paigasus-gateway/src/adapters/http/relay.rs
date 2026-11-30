@@ -47,6 +47,7 @@ pub(crate) fn feed_scan(scan: &mut StreamUsage, guard: &mut Option<ChargeGuard>,
     if let Some(guard) = guard.as_mut() {
         scan.feed(chunk);
         guard.set_stream_progress(scan.completion_records(), scan.reported_total());
+        guard.set_cache_tokens(scan.cache_tokens());
     }
 }
 
@@ -57,6 +58,7 @@ pub(crate) fn finish_scan(scan: &mut StreamUsage, guard: &mut Option<ChargeGuard
     if let Some(guard) = guard.as_mut() {
         scan.finish();
         guard.set_stream_progress(scan.completion_records(), scan.reported_total());
+        guard.set_cache_tokens(scan.cache_tokens());
     }
 }
 

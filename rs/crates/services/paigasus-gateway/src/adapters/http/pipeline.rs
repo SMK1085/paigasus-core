@@ -46,6 +46,7 @@ use super::usage::{BodyUsage, StreamUsage, bytes_to_tokens};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
 use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamResponse};
+use crate::application::charge_guard::CacheTokens;
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::{CallerContext, Credential};
 
@@ -83,6 +84,8 @@ pub struct Endpoint {
     pub strict_with_policy: bool,
     /// The usage a non-stream 2xx body reports.
     pub non_stream_usage: fn(&[u8]) -> BodyUsage,
+    /// The cached tokens a non-stream 2xx body reports. A second read of the body, with `[limits]`.
+    pub non_stream_cache: fn(&[u8]) -> CacheTokens,
     /// A new usage reader for one stream.
     pub stream_usage: fn() -> StreamUsage,
     /// The terminal SSE frame for a mid-stream upstream failure.
@@ -241,6 +244,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                         BodyUsage::Reported(total) => guard.set_reported(total),
                         BodyUsage::Completion(tokens) => guard.set_completion_estimate(tokens),
                     }
+                    guard.set_cache_tokens((endpoint.non_stream_cache)(&upstream_body));
                 } else {
                     guard.mark_no_charge();
                 }

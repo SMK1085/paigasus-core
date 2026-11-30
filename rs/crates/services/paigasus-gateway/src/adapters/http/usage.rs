@@ -4,10 +4,13 @@
 //! non-stream completion estimate, and `UsageScanner`, which reads a COPY of a forwarded SSE
 //! stream. None of them changes a byte that reaches the client (A5).
 
+use metrics::counter;
+use paigasus_observability::names;
 use serde_json::Value;
 
 use super::anthropic_usage::AnthropicUsageScanner;
 use super::responses_usage::ResponsesUsageScanner;
+use crate::application::charge_guard::CacheTokens;
 
 /// § 4.6: the bound on one partial SSE record. A larger record is skipped, not buffered, and
 /// still counts as one record. The same bound as the console parser (`chat-stream.ts`).
@@ -78,6 +81,28 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
     BodyUsage::Completion(bytes_to_tokens(bytes))
 }
 
+/// Every `(route, kind)` of `gateway_cache_tokens_total`. The OpenAI routes report only `read`.
+pub const CACHE_SERIES: [(&str, &str); 4] = [("chat_completions", "read"), ("responses", "read"), ("messages", "read"), ("messages", "write")];
+
+/// Register every cache series at zero, so that `increase()` sees the first event. Call it where
+/// the charge guard exists: the readers run only with `[limits]`.
+pub fn prime_cache_metrics() {
+    for (route, kind) in CACHE_SERIES {
+        counter!(names::GATEWAY_CACHE_TOKENS_TOTAL, "route" => route, "kind" => kind).increment(0);
+    }
+}
+
+/// The cached prompt tokens of a chat usage object: `prompt_tokens_details.cached_tokens`.
+fn chat_cache_read(value: &Value) -> Option<u64> {
+    value.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(Value::as_u64)
+}
+
+/// What a non-stream chat `2xx` body says about cached tokens. Only `read` exists on this route.
+pub fn non_stream_cache(body: &[u8]) -> CacheTokens {
+    let read = serde_json::from_slice::<Value>(body).ok().as_ref().and_then(chat_cache_read);
+    CacheTokens { read, write: None }
+}
+
 /// The stream reader for one endpoint (SMA-769).
 #[derive(Debug)]
 pub enum StreamUsage {
@@ -120,6 +145,15 @@ impl StreamUsage {
             StreamUsage::Anthropic(s) => s.reported_total(),
         }
     }
+
+    /// The cached tokens that the stream reported so far.
+    pub fn cache_tokens(&self) -> CacheTokens {
+        match self {
+            StreamUsage::Chat(s) => s.cache_tokens(),
+            StreamUsage::Responses(s) => s.cache_tokens(),
+            StreamUsage::Anthropic(s) => s.cache_tokens(),
+        }
+    }
 }
 
 /// Reads a copy of a forwarded SSE stream (§ 4.6). Every complete `data:` record that is not
@@ -142,6 +176,8 @@ pub struct UsageScanner {
     oversized: bool,
     records: u64,
     reported: Option<u64>,
+    /// `usage.prompt_tokens_details.cached_tokens` of the last usage record that has it.
+    cache_read: Option<u64>,
 }
 
 /// SMA-760: shows the lengths and the counters, never `line` or `data` (the buffered stream bytes).
@@ -157,6 +193,7 @@ impl std::fmt::Debug for UsageScanner {
             oversized,
             records,
             reported,
+            cache_read: _,
         } = self;
         f.debug_struct("UsageScanner")
             .field("line_len", line_len)
@@ -219,6 +256,11 @@ impl UsageScanner {
         self.reported
     }
 
+    /// The cached tokens of the last usage record. A record without them keeps the earlier value.
+    pub fn cache_tokens(&self) -> CacheTokens {
+        CacheTokens { read: self.cache_read, write: None }
+    }
+
     fn end_line(&mut self) {
         if self.line_len == 0 {
             self.end_record();
@@ -256,9 +298,13 @@ impl UsageScanner {
             return;
         }
         if has_usage_object(&self.data)
-            && let Some(total) = serde_json::from_slice::<Value>(&self.data).ok().and_then(|v| v.pointer("/usage/total_tokens").and_then(Value::as_u64))
+            && let Some(value) = serde_json::from_slice::<Value>(&self.data).ok()
+            && let Some(total) = value.pointer("/usage/total_tokens").and_then(Value::as_u64)
         {
             self.reported = Some(total);
+            if let Some(read) = chat_cache_read(&value) {
+                self.cache_read = Some(read);
+            }
             return;
         }
         self.records = self.records.saturating_add(1);
@@ -480,6 +526,84 @@ mod tests {
         assert_eq!(non_stream_usage(body), BodyUsage::Completion(4));
         assert_eq!(non_stream_usage(b"not json"), BodyUsage::Completion(0));
         assert_eq!(non_stream_usage(br#"{"usage":{"total_tokens":"many"},"choices":[]}"#), BodyUsage::Completion(0));
+    }
+
+    fn usage_chunk_cached(total: u64, cached: u64) -> String {
+        format!("data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":3,\"total_tokens\":{total},\"prompt_tokens_details\":{{\"cached_tokens\":{cached}}}}}}}\n\n")
+    }
+
+    #[test]
+    fn the_chat_body_reports_cached_tokens() {
+        let cache = non_stream_cache(br#"{"usage":{"total_tokens":10,"prompt_tokens_details":{"cached_tokens":4}}}"#);
+        assert_eq!(cache, CacheTokens { read: Some(4), write: None });
+        assert_eq!(non_stream_cache(br#"{"usage":{"total_tokens":10}}"#), CacheTokens::default(), "no details");
+        assert_eq!(
+            non_stream_cache(br#"{"usage":{"prompt_tokens_details":{"cached_tokens":"4"}}}"#),
+            CacheTokens::default(),
+            "not a number"
+        );
+        assert_eq!(non_stream_cache(b"not json"), CacheTokens::default());
+    }
+
+    #[test]
+    fn the_chat_stream_reports_the_last_cached_tokens() {
+        let stream = format!("{}{}", usage_chunk_cached(10, 3), usage_chunk_cached(12, 5));
+        assert_eq!(scan(&[stream.as_str()]).cache_tokens(), CacheTokens { read: Some(5), write: None });
+        assert_eq!(scan(&[usage_chunk_cached(10, 3).as_str()]).cache_tokens().read, Some(3));
+        assert_eq!(scan(&[usage_chunk(7).as_str()]).cache_tokens(), CacheTokens::default(), "a usage record without details");
+        assert_eq!(scan(&[chunk("a", true).as_str()]).cache_tokens(), CacheTokens::default());
+        // Byte by byte, and through `StreamUsage`.
+        let mut reader = StreamUsage::Chat(UsageScanner::new());
+        for byte in usage_chunk_cached(10, 3).as_bytes() {
+            reader.feed(std::slice::from_ref(byte));
+        }
+        assert_eq!(reader.cache_tokens().read, Some(3));
+    }
+
+    #[test]
+    fn each_stream_reader_names_its_endpoint_route() {
+        use crate::adapters::http::{chat::CHAT, messages::MESSAGES, responses::RESPONSES};
+        for endpoint in [&CHAT, &RESPONSES, &MESSAGES] {
+            assert!(CACHE_SERIES.contains(&(endpoint.name, "read")), "{} has no read series", endpoint.name);
+        }
+        assert!(CACHE_SERIES.contains(&(MESSAGES.name, "write")));
+        assert_eq!(CACHE_SERIES.len(), 4);
+    }
+
+    /// Each descriptor wires the reader of its own wire format (a swap would still compile).
+    #[test]
+    fn each_endpoint_reads_the_cache_of_its_own_wire_format() {
+        use crate::adapters::http::{chat::CHAT, messages::MESSAGES, responses::RESPONSES};
+        let chat = br#"{"usage":{"total_tokens":9,"prompt_tokens_details":{"cached_tokens":1}}}"#;
+        let responses = br#"{"usage":{"total_tokens":9,"input_tokens_details":{"cached_tokens":2}}}"#;
+        let messages = br#"{"usage":{"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}"#;
+        assert_eq!((CHAT.non_stream_cache)(chat), CacheTokens { read: Some(1), write: None });
+        assert_eq!((RESPONSES.non_stream_cache)(responses), CacheTokens { read: Some(2), write: None });
+        assert_eq!((MESSAGES.non_stream_cache)(messages), CacheTokens { read: Some(3), write: Some(4) });
+        // The stream readers, one record each.
+        let mut reader = (CHAT.stream_usage)();
+        reader.feed(format!("data: {}\n\n", std::str::from_utf8(chat).unwrap()).as_bytes());
+        assert_eq!(reader.cache_tokens(), CacheTokens { read: Some(1), write: None });
+        let mut reader = (RESPONSES.stream_usage)();
+        let terminal = r#"{"type":"response.completed","response":{"usage":{"input_tokens_details":{"cached_tokens":2},"total_tokens":9}}}"#;
+        reader.feed(format!("data: {terminal}\n\n").as_bytes());
+        assert_eq!(reader.cache_tokens(), CacheTokens { read: Some(2), write: None });
+        let mut reader = (MESSAGES.stream_usage)();
+        let start = r#"{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_creation_input_tokens":4,"cache_read_input_tokens":3,"output_tokens":1}}}"#;
+        reader.feed(format!("data: {start}\n\n").as_bytes());
+        assert_eq!(reader.cache_tokens(), CacheTokens { read: Some(3), write: Some(4) });
+    }
+
+    #[test]
+    fn prime_cache_metrics_sets_every_series_to_zero() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, prime_cache_metrics);
+        let series = crate::test_support::cache_series(&snapshotter);
+        assert_eq!(series.len(), CACHE_SERIES.len());
+        for (route, kind) in CACHE_SERIES {
+            assert_eq!(series.get(&(route.to_owned(), kind.to_owned())), Some(&0), "{route}/{kind}");
+        }
     }
 
     /// SMA-760: the Debug output shows counts, never the buffered stream bytes.

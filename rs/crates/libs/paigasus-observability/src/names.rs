@@ -17,6 +17,10 @@ pub const GATEWAY_UPSTREAM_REQUEST_DURATION_SECONDS: &str = "gateway_upstream_re
 pub const GATEWAY_LIMIT_REFUSALS_TOTAL: &str = "gateway_limit_refusals_total";
 /// Tokens the charge guard sent to the limit store; `source` = `reported` | `estimated`.
 pub const GATEWAY_TOKENS_CHARGED_TOTAL: &str = "gateway_tokens_charged_total";
+/// Cached input tokens that an upstream reported. Labels: `route` (`chat_completions`,
+/// `responses`, `messages`) and `kind` (`read`, `write`; the OpenAI routes report only `read`).
+/// The charge guard records it, so it exists only with `[limits]`.
+pub const GATEWAY_CACHE_TOKENS_TOTAL: &str = "gateway_cache_tokens_total";
 /// Chat requests whose scope PRN names no organization (D2). Expected 0.
 pub const GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL: &str = "gateway_limit_unscoped_requests_total";
 /// Limit-store calls that failed or met an open breaker; `op` = `check` | `charge`, `kind` = `io` |
@@ -485,6 +489,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_UPSTREAM_REQUEST_DURATION_SECONDS,
     GATEWAY_LIMIT_REFUSALS_TOTAL,
     GATEWAY_TOKENS_CHARGED_TOTAL,
+    GATEWAY_CACHE_TOKENS_TOTAL,
     GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL,
     GATEWAY_LIMIT_STORE_UNAVAILABLE_TOTAL,
     GATEWAY_LIMIT_CHARGES_DROPPED_TOTAL,
@@ -617,6 +622,7 @@ mod tests {
         for name in [
             GATEWAY_LIMIT_REFUSALS_TOTAL,
             GATEWAY_TOKENS_CHARGED_TOTAL,
+            GATEWAY_CACHE_TOKENS_TOTAL,
             GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL,
             GATEWAY_LIMIT_STORE_UNAVAILABLE_TOTAL,
             GATEWAY_LIMIT_CHARGES_DROPPED_TOTAL,

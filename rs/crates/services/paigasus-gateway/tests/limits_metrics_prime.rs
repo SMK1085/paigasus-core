@@ -34,6 +34,9 @@ async fn every_limit_series_reads_zero_after_boot() {
     for reason in ["no_runtime", "shutdown", "period_expired"] {
         series.push(("gateway_limit_charges_dropped_total", vec![("reason", reason)]));
     }
+    for (route, kind) in paigasus_gateway::adapters::http::usage::CACHE_SERIES {
+        series.push(("gateway_cache_tokens_total", vec![("route", route), ("kind", kind)]));
+    }
     for (name, labels) in &series {
         assert_eq!(sample(&out, name, labels), Some(0.0), "{name}{labels:?} must read 0 after boot:\n{out}");
     }
