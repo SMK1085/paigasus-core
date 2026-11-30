@@ -51,6 +51,7 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::Internal
         | GatewayError::UpstreamUnavailable
         | GatewayError::UpstreamRedirected
+        | GatewayError::UpstreamResponseTooLarge
         | GatewayError::ToolInterceptionMalformedResponse => "api_error",
         GatewayError::BadRequestBody
         | GatewayError::InvalidRequestSchema
@@ -113,7 +114,7 @@ pub async fn rerender(resp: Response) -> Response {
         GatewayError::BudgetExhausted { retry_after_secs, .. } => {
             headers.insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs.max(BUDGET_RETRY_AFTER_FLOOR_SECS)));
         }
-        GatewayError::ToolInterceptionMalformedResponse | GatewayError::UpstreamRedirected => {
+        GatewayError::ToolInterceptionMalformedResponse | GatewayError::UpstreamRedirected | GatewayError::UpstreamResponseTooLarge => {
             headers.insert(SHOULD_RETRY_HEADER, HeaderValue::from_static("false"));
         }
         _ => {}
@@ -312,6 +313,10 @@ mod tests {
         let redirected = rerendered(GatewayError::UpstreamRedirected).await;
         assert_eq!(redirected.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(redirected.headers()["x-should-retry"], "false");
+        let too_large = rerendered(GatewayError::UpstreamResponseTooLarge).await;
+        assert_eq!(too_large.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(too_large.headers()["x-should-retry"], "false");
+        assert_eq!(json(&body_of(too_large).await)["error"]["type"], "api_error");
     }
 
     /// The body's `request_id` is the `paigasus-request-id` of the scope the request runs in.

@@ -67,6 +67,8 @@ pub static RESPONSES: Endpoint = Endpoint {
     stream_usage: || StreamUsage::Responses(ResponsesUsageScanner::new()),
     terminal: RESPONSES_TERMINAL_SSE_ERROR,
     limits: responses_limits,
+    max_body_bytes: |s| s.responses.as_ref().map(|r| r.max_held_bytes),
+    cap_key: "responses.max_held_bytes",
 };
 
 /// D15: the interception limits with the record and hold caps of `[responses]`. The route is

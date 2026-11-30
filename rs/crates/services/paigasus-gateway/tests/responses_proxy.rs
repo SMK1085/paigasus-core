@@ -94,6 +94,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
+        max_response_bytes: 33_554_432,
         capabilities: Capabilities { chat_stream: o.chat_stream },
         limits: o.limits,
         dpop_enabled: false,

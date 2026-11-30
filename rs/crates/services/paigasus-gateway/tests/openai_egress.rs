@@ -15,7 +15,7 @@ use secrecy::SecretString;
 use support::MockOpenAi;
 
 use paigasus_gateway::adapters::openai::OpenAiClient;
-use paigasus_gateway::adapters::upstream::UpstreamResponse;
+use paigasus_gateway::adapters::upstream::{Read, UpstreamResponse};
 use paigasus_gateway::config::OpenAiConfig;
 
 const REAL_KEY: &str = "sk-real-secret-server-key-9f8e7d";
@@ -41,7 +41,7 @@ async fn non_stream_returns_upstream_status_and_body_verbatim() {
     let mock = MockOpenAi::spawn_json(axum::http::StatusCode::OK, canned).await;
     let client = client_for(&mock);
 
-    let resp = client.chat_completion(sample_body(), false).await.expect("egress succeeds");
+    let resp = client.chat_completion(sample_body(), Read::Full { max_bytes: usize::MAX }).await.expect("egress succeeds");
 
     match resp {
         UpstreamResponse::Full { status, body, .. } => {
@@ -60,7 +60,10 @@ async fn non_2xx_upstream_is_returned_verbatim_not_an_error() {
     let mock = MockOpenAi::spawn_json(axum::http::StatusCode::TOO_MANY_REQUESTS, envelope).await;
     let client = client_for(&mock);
 
-    let resp = client.chat_completion(sample_body(), false).await.expect("a non-2xx upstream is not a send error");
+    let resp = client
+        .chat_completion(sample_body(), Read::Full { max_bytes: usize::MAX })
+        .await
+        .expect("a non-2xx upstream is not a send error");
 
     match resp {
         UpstreamResponse::Full { status, body, .. } => {
@@ -77,7 +80,7 @@ async fn stream_yields_chunks_in_order_unbuffered() {
     let mock = MockOpenAi::spawn_sse(events.clone()).await;
     let client = client_for(&mock);
 
-    let resp = client.chat_completion(sample_body(), true).await.expect("egress succeeds");
+    let resp = client.chat_completion(sample_body(), Read::Stream).await.expect("egress succeeds");
 
     let mut stream = match resp {
         UpstreamResponse::Stream { status, stream, .. } => {
@@ -112,7 +115,7 @@ async fn injects_the_real_key_and_never_forwards_caller_headers() {
     let client = client_for(&mock);
     let body = sample_body();
 
-    let _ = client.chat_completion(body.clone(), false).await.expect("egress succeeds");
+    let _ = client.chat_completion(body.clone(), Read::Full { max_bytes: usize::MAX }).await.expect("egress succeeds");
 
     let recorded = mock.recorded().expect("the mock recorded the upstream request");
 
@@ -137,7 +140,7 @@ async fn stream_path_advertises_event_stream_accept() {
     let mock = MockOpenAi::spawn_sse(vec!["x".to_string()]).await;
     let client = client_for(&mock);
 
-    let resp = client.chat_completion(sample_body(), true).await.expect("egress succeeds");
+    let resp = client.chat_completion(sample_body(), Read::Stream).await.expect("egress succeeds");
     // Drain the stream so the request completes and the header is recorded.
     if let UpstreamResponse::Stream { mut stream, .. } = resp {
         while stream.next().await.is_some() {}
