@@ -12,9 +12,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use jiff::Timestamp;
-use paigasus_agent_host_core::context::ContextPolicyPatch;
+use paigasus_agent_host_core::context::{ContextPolicyPatch, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::registry::{AgentRecord, AgentWrite, InboxRecord};
+use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentService;
 use paigasus_proto::paigasus::agents::v1::{
     Agent, ArchiveAgentRequest, ArchiveAgentResponse, CreateAgentRequest, CreateAgentResponse, CreateInboxRequest, CreateInboxResponse, GetAgentRequest, GetAgentResponse, GetInboxRequest,
@@ -96,14 +97,45 @@ fn inbox_key(raw: &str) -> Result<ResourceKey, AdminError> {
     })
 }
 
-fn fields(name: String, model: String, instructions: String, tools: Vec<String>) -> AgentWrite {
-    AgentWrite {
+/// The prompt cache of a request value. `UNSPECIFIED` is absent. A number outside the enum is an
+/// invalid field.
+fn prompt_cache_of(number: i32) -> Result<Option<PromptCache>, AdminError> {
+    match pb::PromptCache::try_from(number) {
+        Ok(pb::PromptCache::Unspecified) => Ok(None),
+        Ok(pb::PromptCache::Off) => Ok(Some(PromptCache::Off)),
+        Ok(pb::PromptCache::FiveMinutes) => Ok(Some(PromptCache::FiveMinutes)),
+        Ok(pb::PromptCache::OneHour) => Ok(Some(PromptCache::OneHour)),
+        Err(_) => Err(invalid("context.prompt_cache")),
+    }
+}
+
+/// The patch of a request. An absent policy is an empty patch.
+fn context_patch(policy: Option<pb::ContextPolicy>) -> Result<ContextPolicyPatch, AdminError> {
+    let Some(policy) = policy else {
+        return Ok(ContextPolicyPatch::default());
+    };
+    Ok(ContextPolicyPatch {
+        prompt_cache: policy.prompt_cache.map(prompt_cache_of).transpose()?.flatten(),
+        overhead_budget_tokens: policy.overhead_budget_tokens,
+    })
+}
+
+fn prompt_cache_number(cache: PromptCache) -> pb::PromptCache {
+    match cache {
+        PromptCache::Off => pb::PromptCache::Off,
+        PromptCache::FiveMinutes => pb::PromptCache::FiveMinutes,
+        PromptCache::OneHour => pb::PromptCache::OneHour,
+    }
+}
+
+fn fields(name: String, model: String, instructions: String, tools: Vec<String>, context: Option<pb::ContextPolicy>) -> Result<AgentWrite, AdminError> {
+    Ok(AgentWrite {
         name,
         model_id: model,
         instructions,
         tool_names: tools,
-        context: ContextPolicyPatch::default(),
-    }
+        context: context_patch(context)?,
+    })
 }
 
 /// Sets a protobuf timestamp field. The type is named by the field that it fills, so this crate
@@ -132,6 +164,10 @@ fn agent_message(record: &AgentRecord) -> Agent {
         create_time: None,
         update_time: None,
         archive_time: None,
+        context: Some(pb::ContextPolicy {
+            prompt_cache: Some(prompt_cache_number(def.context.prompt_cache).into()),
+            overhead_budget_tokens: Some(def.context.overhead_budget_tokens),
+        }),
     };
     set_time!(agent.create_time, record.created_at);
     set_time!(agent.update_time, record.updated_at);
@@ -167,7 +203,7 @@ impl AgentService for AgentGrpcSlot {
     async fn create_agent(&self, request: Request<CreateAgentRequest>) -> Result<Response<CreateAgentResponse>, Status> {
         self.call("CreateAgent", request, |admin, caller, m| async move {
             let org = org_of(&m.org_prn)?;
-            let record = admin.create(&caller, org, fields(m.name, m.model, m.instructions, m.tools)).await?;
+            let record = admin.create(&caller, org, fields(m.name, m.model, m.instructions, m.tools, m.context)?).await?;
             Ok(CreateAgentResponse { agent: Some(agent_message(&record)) })
         })
         .await
@@ -197,7 +233,7 @@ impl AgentService for AgentGrpcSlot {
         self.call("UpdateAgent", request, |admin, caller, m| async move {
             let key = agent_key(&m.agent_prn)?;
             let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
-            let record = admin.update(&caller, key, version, fields(m.name, m.model, m.instructions, m.tools)).await?;
+            let record = admin.update(&caller, key, version, fields(m.name, m.model, m.instructions, m.tools, m.context)?).await?;
             Ok(UpdateAgentResponse { agent: Some(agent_message(&record)) })
         })
         .await
@@ -238,5 +274,50 @@ impl AgentService for AgentGrpcSlot {
             })
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(prompt_cache: Option<i32>) -> Option<pb::ContextPolicy> {
+        Some(pb::ContextPolicy {
+            prompt_cache,
+            overhead_budget_tokens: None,
+        })
+    }
+
+    #[test]
+    fn an_unspecified_or_absent_prompt_cache_is_absent() {
+        assert_eq!(context_patch(None).unwrap(), ContextPolicyPatch::default());
+        assert_eq!(context_patch(policy(None)).unwrap().prompt_cache, None);
+        assert_eq!(context_patch(policy(Some(0))).unwrap().prompt_cache, None);
+    }
+
+    #[test]
+    fn an_unknown_prompt_cache_number_is_an_invalid_field() {
+        assert_eq!(context_patch(policy(Some(9))).unwrap_err(), AdminError::InvalidField("context.prompt_cache"));
+        assert_eq!(context_patch(policy(Some(-1))).unwrap_err(), AdminError::InvalidField("context.prompt_cache"));
+    }
+
+    #[test]
+    fn each_enum_value_maps_to_its_prompt_cache() {
+        assert_eq!(context_patch(policy(Some(1))).unwrap().prompt_cache, Some(PromptCache::Off));
+        assert_eq!(context_patch(policy(Some(2))).unwrap().prompt_cache, Some(PromptCache::FiveMinutes));
+        assert_eq!(context_patch(policy(Some(3))).unwrap().prompt_cache, Some(PromptCache::OneHour));
+        for cache in PromptCache::ALL {
+            assert_eq!(prompt_cache_of(prompt_cache_number(cache) as i32).unwrap(), Some(cache));
+        }
+    }
+
+    #[test]
+    fn the_overhead_budget_passes_through() {
+        let patch = context_patch(Some(pb::ContextPolicy {
+            prompt_cache: None,
+            overhead_budget_tokens: Some(800),
+        }))
+        .unwrap();
+        assert_eq!(patch.overhead_budget_tokens, Some(800));
     }
 }

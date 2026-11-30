@@ -15,7 +15,9 @@ use paigasus_agent_host_core::ports::AgentRegistry;
 use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
-use paigasus_proto::paigasus::agents::v1::{ArchiveAgentRequest, CreateAgentRequest, CreateInboxRequest, GetAgentRequest, GetInboxRequest, ListAgentsRequest, ListInboxesRequest, UpdateAgentRequest};
+use paigasus_proto::paigasus::agents::v1::{
+    ArchiveAgentRequest, ContextPolicy, CreateAgentRequest, CreateInboxRequest, GetAgentRequest, GetInboxRequest, ListAgentsRequest, ListInboxesRequest, PromptCache, UpdateAgentRequest,
+};
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use support::memory_registry::{CountingIds, FixedCapabilities, MemoryRegistry, UnreachableRegistry};
 use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
@@ -169,6 +171,7 @@ async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid,
         model: "m1".to_owned(),
         instructions: "Be brief.".to_owned(),
         tools: vec!["memory".to_owned()],
+        context: None,
     };
     match rpc.name {
         "CreateAgent" => client
@@ -179,6 +182,7 @@ async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid,
                     model: "m1".to_owned(),
                     instructions: "Be brief.".to_owned(),
                     tools: vec!["memory".to_owned()],
+                    context: None,
                 },
                 token,
             ))
@@ -368,6 +372,7 @@ async fn create_agent_wires_to_agent_admin_and_returns_the_agent() {
                 model: "m1".to_owned(),
                 instructions: "Be brief.".to_owned(),
                 tools: vec!["memory".to_owned()],
+                context: None,
             },
             Some(TOKEN),
         ))
@@ -440,6 +445,7 @@ async fn update_agent_wires_and_a_stale_version_is_aborted_with_the_version_meta
         model: "m1".to_owned(),
         instructions: "i".to_owned(),
         tools: vec![],
+        context: None,
     };
     let status = client.update_agent(req(update(5), Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::Aborted);
@@ -476,6 +482,7 @@ async fn archive_agent_wires_and_sets_archive_time() {
         model: "m1".to_owned(),
         instructions: "i".to_owned(),
         tools: vec![],
+        context: None,
     };
     let status = client.update_agent(req(update, Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::FailedPrecondition);
@@ -558,4 +565,103 @@ async fn a_bad_prn_field_is_invalid_argument_with_the_field_name() {
     assert_eq!(info(&status).2.get("field").map(String::as_str), Some("agent_prn"));
     let status = client.get_inbox(req(GetInboxRequest { inbox_prn: "nope".to_owned() }, Some(TOKEN))).await.unwrap_err();
     assert_eq!(info(&status).2.get("field").map(String::as_str), Some("inbox_prn"));
+}
+
+fn create_with(context: Option<ContextPolicy>) -> CreateAgentRequest {
+    CreateAgentRequest {
+        org_prn: org_prn(org()),
+        name: "helper".to_owned(),
+        model: "m1".to_owned(),
+        instructions: "i".to_owned(),
+        tools: vec![],
+        context,
+    }
+}
+
+fn update_with(version: i64, context: Option<ContextPolicy>) -> UpdateAgentRequest {
+    UpdateAgentRequest {
+        agent_prn: agent_prn(org()),
+        version,
+        name: "helper".to_owned(),
+        model: "m1".to_owned(),
+        instructions: "i".to_owned(),
+        tools: vec![],
+        context,
+    }
+}
+
+fn policy(prompt_cache: Option<PromptCache>, budget: Option<u32>) -> Option<ContextPolicy> {
+    Some(ContextPolicy {
+        prompt_cache: prompt_cache.map(|p| p as i32),
+        overhead_budget_tokens: budget,
+    })
+}
+
+#[tokio::test]
+async fn create_without_context_answers_the_defaults() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = client.create_agent(req(create_with(None), Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    let context = created.context.unwrap();
+    assert_eq!(context.prompt_cache, Some(PromptCache::FiveMinutes as i32));
+    assert_eq!(context.overhead_budget_tokens, Some(16_000));
+}
+
+#[tokio::test]
+async fn update_with_only_overhead_keeps_the_prompt_cache() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = client
+        .create_agent(req(create_with(policy(Some(PromptCache::OneHour), None)), Some(TOKEN)))
+        .await
+        .unwrap()
+        .into_inner()
+        .agent
+        .unwrap();
+    let mut update = update_with(created.version, policy(None, Some(800)));
+    update.agent_prn = created.agent_prn.clone();
+    let updated = client.update_agent(req(update, Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    let context = updated.context.unwrap();
+    assert_eq!(context.prompt_cache, Some(PromptCache::OneHour as i32));
+    assert_eq!(context.overhead_budget_tokens, Some(800));
+}
+
+#[tokio::test]
+async fn an_explicit_unspecified_keeps_the_stored_value() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = client
+        .create_agent(req(create_with(policy(Some(PromptCache::Off), None)), Some(TOKEN)))
+        .await
+        .unwrap()
+        .into_inner()
+        .agent
+        .unwrap();
+    assert_eq!(created.context.unwrap().prompt_cache, Some(PromptCache::Off as i32));
+    let mut update = update_with(created.version, policy(Some(PromptCache::Unspecified), None));
+    update.agent_prn = created.agent_prn.clone();
+    let updated = client.update_agent(req(update, Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    assert_eq!(updated.context.unwrap().prompt_cache, Some(PromptCache::Off as i32));
+}
+
+#[tokio::test]
+async fn a_budget_of_zero_is_invalid_argument() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let status = client.create_agent(req(create_with(policy(None, Some(0))), Some(TOKEN))).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(info(&status).2.get("field").map(String::as_str), Some("overhead_budget_tokens"));
+}
+
+#[tokio::test]
+async fn an_unknown_prompt_cache_number_is_invalid_argument() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let bad = Some(ContextPolicy {
+        prompt_cache: Some(9),
+        overhead_budget_tokens: None,
+    });
+    let status = client.create_agent(req(create_with(bad), Some(TOKEN))).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(info(&status).2.get("field").map(String::as_str), Some("context.prompt_cache"));
 }
