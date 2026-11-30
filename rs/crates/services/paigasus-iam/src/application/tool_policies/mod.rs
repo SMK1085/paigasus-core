@@ -379,7 +379,9 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     /// `webhooks` is the opt-in list (SMA-856). `None` keeps the stored list. `Some` replaces it,
     /// and `Some` of an empty list clears it. After authorization, an invalid list is
     /// `InvalidWebhookOptIn` and nothing is read or written.
-    pub async fn put_settings(&self, actor: &Prn, org: Uuid, mode: ToolPolicyMode, fail_mode: FailMode, webhooks: Option<Vec<String>>) -> Result<SettingsAccepted, TenancyError> {
+    ///
+    /// `judge` is the judge opt-in (SMA-857). `None` keeps the stored flag. `Some` replaces it.
+    pub async fn put_settings(&self, actor: &Prn, org: Uuid, mode: ToolPolicyMode, fail_mode: FailMode, webhooks: Option<Vec<String>>, judge: Option<bool>) -> Result<SettingsAccepted, TenancyError> {
         let org_prn = self.authorize_org(actor, org, Action::ManageToolPolicySettings).await?;
         let webhooks = webhooks.map(normalise_opt_in).transpose()?;
         let key = ToolPolicySetKey::Tenant(org);
@@ -437,13 +439,20 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
             // Written once: the repository keeps a stored value (also under a concurrent write).
             first_enabled_at: first_enabled_at.or((mode != ToolPolicyMode::Off).then_some(now)),
             webhooks: Vec::new(),
+            judge: false,
         };
         // The predecessor for the audit entry is read here, under a row lock that lasts until the
         // commit. The read of step 1 can be stale: another settings write may commit between
         // that read and this transaction. The lock is taken only when the request carries a
         // list, because only then does the audit entry record one.
-        let webhooks_before = if webhooks.is_some() { Some(self.repo.webhooks_for_update_in(&*tx, org).await?) } else { None };
-        settings.webhooks = self.repo.upsert_settings_in(&*tx, org, &settings, webhooks.clone()).await?;
+        let before_opt_in = if webhooks.is_some() || judge.is_some() {
+            Some(self.repo.opt_in_for_update_in(&*tx, org).await?)
+        } else {
+            None
+        };
+        let stored = self.repo.upsert_settings_in(&*tx, org, &settings, webhooks.clone(), judge).await?;
+        settings.webhooks = stored.webhooks;
+        settings.judge = stored.judge;
         self.outbox.enqueue(&*tx, &events::settings_changed(&*self.ids, corr, actor, &org_prn, org, &settings, now)).await?;
         let mut detail = json!({
             "mode": mode.as_str(),
@@ -451,9 +460,15 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
             "starter_version": (starter_version > 0).then_some(starter_version),
         });
         // The list keys appear only when the request carries the field.
-        if let Some(webhooks_before) = webhooks_before {
-            detail["webhooks_before"] = json!(webhooks_before);
-            detail["webhooks_after"] = json!(settings.webhooks);
+        if let Some(before) = &before_opt_in {
+            if webhooks.is_some() {
+                detail["webhooks_before"] = json!(before.webhooks);
+                detail["webhooks_after"] = json!(settings.webhooks);
+            }
+            if judge.is_some() {
+                detail["judge_before"] = json!(before.judge);
+                detail["judge_after"] = json!(settings.judge);
+            }
         }
         let entry = AuditEntry {
             id: self.ids.new_audit_id(),
@@ -1933,7 +1948,7 @@ mod tests {
     use paigasus_iam_core::tool_policy::{FailMode, ToolPolicyMode};
 
     async fn put_mode(h: &Harness, mode: ToolPolicyMode, fail_mode: FailMode) -> Result<SettingsAccepted, TenancyError> {
-        h.svc.put_settings(&h.actor, h.org, mode, fail_mode, None).await
+        h.svc.put_settings(&h.actor, h.org, mode, fail_mode, None, None).await
     }
 
     #[tokio::test]
@@ -1964,7 +1979,10 @@ mod tests {
         let wire: Vec<&str> = ev.iter().map(|e| e.event_type.as_wire()).collect();
         assert_eq!(wire, vec!["iam.policy.tool_set.published", "iam.policy.tool_settings.changed"]);
         assert_eq!(ev[0].payload, json!({"org_id": h.org.to_string(), "version": 1, "origin": "starter"}));
-        assert_eq!(ev[1].payload, json!({"org_id": h.org.to_string(), "mode": "log_only", "fail_mode": "closed", "webhooks": []}));
+        assert_eq!(
+            ev[1].payload,
+            json!({"org_id": h.org.to_string(), "mode": "log_only", "fail_mode": "closed", "webhooks": [], "judge": false})
+        );
         let entries = h.audit.0.lock().unwrap().clone();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].action, "PutToolPolicySettings");
@@ -2061,7 +2079,7 @@ mod tests {
     #[tokio::test]
     async fn put_settings_with_webhooks_stores_audits_and_publishes_the_list() {
         let h = harness();
-        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["b", "a"])).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["b", "a"]), None).await.unwrap();
         assert_eq!(r.settings.webhooks, ["a", "b"]);
         assert_eq!(h.repo.settings(h.org).await.unwrap().unwrap().webhooks, ["a", "b"]);
         let detail = settings_audit(&h);
@@ -2073,8 +2091,8 @@ mod tests {
     #[tokio::test]
     async fn put_settings_without_webhooks_keeps_the_list_and_has_no_audit_keys() {
         let h = harness();
-        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["b", "a"])).await.unwrap();
-        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Open, None).await.unwrap();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["b", "a"]), None).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Open, None, None).await.unwrap();
         assert_eq!(r.settings.webhooks, ["a", "b"]);
         let detail = settings_audit(&h);
         assert!(detail.get("webhooks_before").is_none(), "{detail}");
@@ -2085,10 +2103,10 @@ mod tests {
     #[tokio::test]
     async fn the_audited_predecessor_is_the_list_stored_right_before_the_write() {
         let h = harness();
-        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["a"])).await.unwrap();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["a"]), None).await.unwrap();
         // Another writer replaces the list after the outer read of step 1.
         h.repo.store_webhooks_after_next_settings_read(h.org, vec!["b".to_owned()]);
-        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["c"])).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["c"]), None).await.unwrap();
         assert_eq!(r.settings.webhooks, ["c"]);
         let detail = settings_audit(&h);
         assert_eq!(detail["webhooks_before"], json!(["b"]));
@@ -2096,10 +2114,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn put_settings_with_judge_stores_audits_and_publishes_it() {
+        let h = harness();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, None, Some(true)).await.unwrap();
+        assert!(r.settings.judge);
+        assert!(h.repo.settings(h.org).await.unwrap().unwrap().judge);
+        let detail = settings_audit(&h);
+        assert_eq!(detail["judge_before"], json!(false));
+        assert_eq!(detail["judge_after"], json!(true));
+        assert!(detail.get("webhooks_before").is_none(), "{detail}");
+        assert_eq!(last_event_payload(&h)["judge"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn put_settings_without_judge_keeps_it_and_has_no_audit_keys() {
+        let h = harness();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, None, Some(true)).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Open, None, None).await.unwrap();
+        assert!(r.settings.judge);
+        let detail = settings_audit(&h);
+        assert!(detail.get("judge_before").is_none(), "{detail}");
+        assert!(detail.get("judge_after").is_none(), "{detail}");
+        assert_eq!(last_event_payload(&h)["judge"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn a_webhook_write_does_not_change_the_judge_flag() {
+        let h = harness();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, None, Some(true)).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["a"]), None).await.unwrap();
+        assert!(r.settings.judge);
+        assert_eq!(r.settings.webhooks, ["a"]);
+        let detail = settings_audit(&h);
+        assert!(detail.get("judge_before").is_none(), "{detail}");
+    }
+
+    #[tokio::test]
     async fn put_settings_with_an_empty_list_clears_it() {
         let h = harness();
-        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["a"])).await.unwrap();
-        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&[])).await.unwrap();
+        h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["a"]), None).await.unwrap();
+        let r = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&[]), None).await.unwrap();
         assert_eq!(r.settings.webhooks, Vec::<String>::new());
         let detail = settings_audit(&h);
         assert_eq!(detail["webhooks_before"], json!(["a"]));
@@ -2109,14 +2163,14 @@ mod tests {
     #[tokio::test]
     async fn an_unauthorized_caller_with_a_bad_opt_in_gets_forbidden() {
         let h = bare_harness();
-        let err = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["Bad"])).await.unwrap_err();
+        let err = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["Bad"]), None).await.unwrap_err();
         assert_eq!(err, TenancyError::Forbidden);
     }
 
     #[tokio::test]
     async fn a_bad_opt_in_writes_nothing() {
         let h = harness();
-        let err = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["Bad"])).await.unwrap_err();
+        let err = h.svc.put_settings(&h.actor, h.org, ToolPolicyMode::LogOnly, FailMode::Closed, names(&["Bad"]), None).await.unwrap_err();
         assert_eq!(err, TenancyError::InvalidWebhookOptIn);
         assert_eq!((h.repo.writes(), events(&h).len(), h.audit.0.lock().unwrap().len(), h.uow.commits()), (0, 0, 0, 0));
         assert_eq!(h.repo.settings(h.org).await.unwrap(), None);
@@ -2216,7 +2270,7 @@ mod tests {
         let absent = Uuid::from_u128(999);
         assert_eq!(h.svc.get_settings(&h.actor, absent).await.unwrap_err(), TenancyError::NotFound);
         assert_eq!(
-            h.svc.put_settings(&h.actor, absent, ToolPolicyMode::Off, FailMode::Closed, None).await.unwrap_err(),
+            h.svc.put_settings(&h.actor, absent, ToolPolicyMode::Off, FailMode::Closed, None, None).await.unwrap_err(),
             TenancyError::NotFound
         );
     }

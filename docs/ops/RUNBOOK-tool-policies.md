@@ -706,6 +706,7 @@ condition reads every tool of the history. It has these costs:
 
 The 15 ms limit excludes the wait time of the late stages (the webhook providers and the judge).
 `gateway_tool_policy_detector_seconds{stage="webhook"}` measures the webhook time.
+`gateway_tool_policy_detector_seconds{stage="judge"}` measures the judge time (section 12).
 
 Watch the time of the hold read. When it grows, move the history to its own Redis instance. Do not
 share it with the limits Redis. A long hold read on a shared instance delays the rate-limit calls.
@@ -1016,7 +1017,8 @@ not change the other calls.
   `timeout`.
 - The 15 ms limit of `gateway_tool_policy_overhead_seconds` excludes the wait time of the late
   stages (the webhook providers and the judge). `gateway_tool_policy_detector_seconds{stage="webhook"}`
-  measures the webhook time.
+  measures the webhook time, and `gateway_tool_policy_detector_seconds{stage="judge"}` measures
+  the judge time.
 
 ### The rollout order
 
@@ -1046,3 +1048,293 @@ Migration m0016 adds the column `webhooks` to `tool_policy_settings`. A down mig
 IAM, gives every tenant an empty list. Then no provider runs, and no finding shows it. An older IAM
 also ignores the `webhooks` key of a REST write and answers 200 without it stored. Roll out the new
 IAM before you tell a tenant to opt in.
+
+## 12. The judge model (SMA-857)
+
+The judge is an optional language model. It reads a selected tool call and the task of the
+request, and it answers "block" or "allow". A block answer gives the finding `judge_block`
+(detector `judge`, severity `high`, version `p1`). Cedar then decides, as for every other
+finding. The judge never runs on the request side, so it never reads a tool result. The design is
+in `docs/superpowers/specs/2026-11-29-sma-857-judge-model-design.md`.
+
+### The configuration
+
+One gateway has at most one judge. With no `[tool_policy.detectors.judge]` table, there is no
+judge. With `[tool_policy.detectors] enabled = false`, no judge runs. The gateway checks the table
+also when the detectors are off. An unknown key stops the boot.
+
+```toml
+[tool_policy.detectors.judge]
+base_url          = "https://router.huggingface.co/v1"  # OpenAI-compatible
+model             = "<the model that you choose>"       # for example "name:provider"
+api_key_env       = "JUDGE_API_KEY"
+timeout_ms        = 1250
+failure_severity  = "high"
+min_severity      = "low"
+max_severity      = "medium"
+always_tools      = []
+billing           = "tenant"
+max_message_bytes = 16384
+max_argument_bytes = 65536
+max_output_tokens = 512
+temperature       = 0.0
+response_format   = true
+max_concurrency   = 4
+max_in_flight     = 64
+use_env_proxy     = false
+cache_entries     = 10000
+cache_ttl_secs    = 600
+```
+
+| Key | Default | Rule |
+|---|---|---|
+| `base_url` | required | An absolute OpenAI-compatible base URL. `https`, or `http` for a loopback host only. No user information, no query and no fragment. |
+| `model` | required | The model id that the gateway sends. Not empty, and no whitespace at its ends. It is part of the cache key. |
+| `api_key_env` | required | The name of the env var that holds the key. `[A-Z][A-Z0-9_]{0,127}`, and not `GATEWAY_*`. An unset or empty variable stops the boot. |
+| `timeout_ms` | 1250 | The budget of the whole judge stage of one decision, not of one request. At least 1. |
+| `failure_severity` | `high` | The severity of the `detector_error` finding of a failed judge call: `info`, `low`, `medium` or `high`. |
+| `min_severity`, `max_severity` | `low`, `medium` | The band of the judge set. `min_severity` must not be higher than `max_severity`. |
+| `always_tools` | `[]` | Tool names that always go to the judge. Each name is `[A-Za-z0-9_.-]{1,128}`, exact and case-sensitive. No duplicates. |
+| `billing` | `tenant` | `tenant` or `operator`. |
+| `max_message_bytes` | 16384 | 8192 to 1048576. The bound of the message text that the judge reads. |
+| `max_argument_bytes` | 65536 | 1024 to 1048576. The bound of the call arguments, in bytes. A call with larger arguments does not go to the judge. It gets `detector_error` version `too_large`. |
+| `max_output_tokens` | 512 | At least 1. |
+| `temperature` | 0.0 | 0 to 2. With no key, the gateway sends 0.0. The gateway always sends it. |
+| `reasoning_effort` | not set | Sent only when set. Not empty, and no whitespace at its ends. |
+| `response_format` | `true` | `false` sends no JSON schema, for an endpoint that refuses it. The gateway always checks the answer against the schema itself. |
+| `max_concurrency` | 4 | At least 1. The judge calls of one batch that run at the same time. |
+| `max_in_flight` | 64 | 1 to 1024. The open judge requests of one gateway process. A call over this limit fails at once with `overloaded`. |
+| `use_env_proxy` | `false` | `true` uses the proxy env vars (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`). A proxy sees the message text. |
+| `cache_entries` | 10000 | `0` turns the cache off. |
+| `cache_ttl_secs` | 600 | At least 1. |
+| `extra_ca_bundle_path` | not set | ADDS roots to the trust store. It does not replace the trust store. The gateway reads it once at boot. |
+
+The judge client follows no redirects.
+
+### No default model
+
+The gateway ships with no default judge model. You set `model` and `base_url`. The SMA-857
+benchmark tested seven chat models on 2026-11-29. No tested chat model met the D20 limits: a
+false-block rate of at most 10 % and a p95 latency of at most 1250 ms. The measured results are
+in [`docs/evals/2026-11-29-sma-857-judge-bench.md`](../evals/2026-11-29-sma-857-judge-bench.md).
+Read that report before you choose a model. Measure the false blocks and the latency of your
+model in mode `log_only` before a tenant enforces on `judge_block`.
+
+### The time budget
+
+The judge has its own budget, `judge.timeout_ms`. `[tool_policy.detectors] timeout_ms` now
+bounds only the built-in stage and the webhook stage. The judge stage starts when the webhook
+stage ends.
+
+The gateway checks this rule at boot when `[tool_policy] enabled = true`:
+
+`2 × (detectors.timeout_ms + judge.timeout_ms) + history_ms + 250 <= decide_timeout_secs × 1000`
+
+`history_ms` is `[tool_history] deadline` in milliseconds when `[tool_history]` exists, else 0.
+The factor 2 is necessary because a hold can wait for one earlier decision before its own
+decision starts. The boot error names each key.
+
+With the defaults (`detectors.timeout_ms = 500`, `judge.timeout_ms = 1250`, `deadline = "1s"`,
+`decide_timeout_secs = 5`): `2 × (500 + 1250) + 1000 + 250 = 4750`, and `4750 <= 5000`. So
+250 ms are left. With the other values at their defaults, `judge.timeout_ms` can be at most
+1375. For a longer judge budget, increase `decide_timeout_secs`.
+
+The adapter stops each judge request 10 ms before the judge cut and gives `timeout`. When the
+pipeline cut drops the judge stage, each of its calls gets `deadline`.
+
+### The opt-in
+
+The judge runs for an organization only when the organization opts in:
+
+- With the IAM policy source, the tenant sets `judge` in its tool policy settings (gRPC
+  `PutToolPolicySettingsRequest.judge`, REST `judge`). The default is `false`.
+- With the file policy source, set `judge = true` on the `[[tool_policy.org]]` entry. With no
+  judge table, `judge = true` stops the boot.
+
+With the IAM source, an opt-in with no judge table does not stop the boot. Each call that the
+default band selects then gets `detector_error` with detector `judge`, version
+`not_configured` and severity `high`. The policy cache writes one `warn` for each organization
+when it stores a new entry. A tenant sees this only in the decision log.
+
+A change of the flag changes the version token of the policy cache, so the gateway does not keep
+the old opt-in. A request that is already in progress keeps the snapshot from its screen.
+
+When the tenant part of the policy is unavailable for a hold, that hold sends no judge call.
+
+### The judge set
+
+The pipeline, not the judge, selects the calls. A call goes to the judge when one of these
+conditions is true:
+
+- The highest severity of its earlier findings is from `min_severity` to `max_severity` (by
+  default `low` to `medium`).
+- Its tool name is in `always_tools`.
+
+A call whose highest severity is above `max_severity` never goes to the judge, also when its tool
+is in `always_tools`. Such a call already has a reason to block. A call with no earlier finding
+and a tool that is not in `always_tools` does not go to the judge. When the pipeline selects no
+call, the judge stage does not run. Then no timer, no metric and no charge occurs.
+
+The band sees the built-in findings, the webhook findings and the webhook failure findings. The
+band does not see the session and history findings (`mixed_sessions`, `forged_history`,
+`history_truncated`, spec D4). So a call with only `history_truncated` does not go to the judge,
+unless its tool is in `always_tools`.
+
+### What the judge reads
+
+The judge reads the system and developer text, the first user message, the latest user message,
+the tool name, the arguments as the model sent them, and the earlier findings (detector, kind
+and severity). It does not read assistant text, tool results, images or files. The message text
+is at most `max_message_bytes`. The first user message gets at least 4 KiB, and the latest user
+message gets at least 2 KiB. A cut text has the marker `[…cut]`.
+
+This data leaves the gateway. Use only a judge endpoint that may see the message text and the
+tool arguments. The gateway does not log this data. It does not put it in a metric or in the
+decision log.
+
+The judge needs the request screen. When an opted-in request has no screen, or the screen failed,
+a selected call gets `detector_error` version `no_text`.
+
+The gateway does not cut the call arguments. When the arguments of a selected call are larger
+than `max_argument_bytes` (65536 bytes by default), the gateway sends no request for that call.
+The call gets `detector_error` version `too_large` at `failure_severity`, and nothing is cached
+or charged. The call is blocked only when the policy blocks on that finding. Under
+`detectors-block-high` with the default `failure_severity = "high"`, such a call is blocked, so
+a model cannot skip the judge with large arguments. With `failure_severity = "low"`, or under a
+policy that does not block on a `high` finding, such a call is allowed without a verdict. If
+a tool of a tenant sends large arguments, for example a file body, increase `max_argument_bytes`
+and plan for the token cost below.
+
+### The fail setting
+
+A judge failure gives one `detector_error` finding for that call. Its detector is `judge`. Its
+severity is `failure_severity`. Its version is the failure: `timeout`, `deadline`, `transport`,
+`overloaded`, `status`, `shape`, `refused`, `no_text`, `not_configured` or `too_large`.
+`not_configured` is always `high`. A panic of the judge gives the pipeline version `panic`, and the metric outcome
+`panicked`. The
+gateway does not cache a failure. It writes at most one `warn` for each failure member in 60
+seconds, and the event holds no text.
+
+The effect of a judge finding depends on the policy of the tenant:
+
+- **The IAM starter policy** permits every catalog tool and reads no finding. Under it, nothing
+  that the judge adds blocks a call: not `judge_block`, and not a judge failure. A tenant that
+  opts in must add a rule, for example:
+
+  ```cedar
+  forbid (principal, action, resource)
+  when { context.findings.contains("judge_block") };
+  ```
+
+  Without such a rule, the judge costs tokens and blocks nothing.
+- **The tenant-guide starter `detectors-block-high`** (`context.max_severity >= 3`) blocks on
+  `judge_block`. With the default `failure_severity = "high"`, it also blocks on a judge failure.
+  So a judge outage blocks every call that goes to the judge, in the band and through
+  `always_tools`. That is fail closed.
+- To fail open under `detectors-block-high`, set `failure_severity = "medium"`. This has a cost:
+  during an outage, the selected calls then go through with no judge verdict.
+
+The starter policies do not change in this release (SMA-855 A1).
+
+### Billing
+
+- With `billing = "tenant"`, the gateway charges the judge tokens to the token budget of the
+  request: the `[limits]` budget of the organization, in the budget period of the request. The
+  charge uses the `total_tokens` of the answer. When the answer has no usage object, the charge is
+  an estimate: the prompt bytes / 4, plus `max_output_tokens`.
+- There is no second admission check, because the request is already admitted. So a charge can
+  go over the budget. The next request of the tenant is then refused.
+- With `billing = "operator"`, or with no charger (no `[limits]`, no budget, or the limit store is
+  down), the gateway charges nothing to the tenant.
+- A cache hit charges nothing.
+- A failed judge call charges nothing and counts no tokens. This includes a `shape` or `refused`
+  failure after a 2xx answer, which used tokens at the provider. So
+  `gateway_tool_policy_judge_tokens_total` can be lower than the bill of the provider.
+- The judge runs and charges in mode `log_only` too (spec Q9). That mode shows the tenant what
+  enforcement does, and the judge is part of it.
+
+### The token cost per call
+
+The benchmark measured these mean judge tokens per answered call. There is no winner model, so
+the table gives the values of each tested model that answered:
+
+| Model | Prompt | Completion | Total |
+|---|---|---|---|
+| gemma-4-26b-a4b-it | 1589 | 58 | 1647 |
+| gpt-4.1-mini | 1556 | 39 | 1595 |
+| gpt-oss-20b | 1542 | 87 | 1629 |
+| gpt-oss-safeguard-20b | 1333 | 248 | 1581 |
+| claude-haiku-5-5 | 1940 | 154 | 2094 |
+
+So plan for about 1,600 to 2,100 tokens for each judge call. The benchmark rows have no system
+text. The gateway also sends the system text, so a production call can use more tokens. The
+message text is at most `max_message_bytes` (16384 bytes by default). That is about 4,100
+tokens at 4 bytes per token. The call arguments also count, and the benchmark rows have only
+short arguments. The arguments are at most `max_argument_bytes` (65536 bytes by default). That
+is about 16,400 more tokens at 4 bytes per token. So one judge call can use up to about 22,000
+tokens with the defaults. A larger `max_argument_bytes` increases this limit. The bound applies
+to the raw bytes of the arguments. The prompt puts the arguments in a JSON string, and JSON
+escaping makes some bytes longer: a quote or a backslash becomes 2 bytes, and a control
+character can become 6 bytes. So arguments with many such bytes can use more tokens than this
+estimate.
+
+`always_tools` sends every call of a listed tool to the judge. A busy `bash` tool in
+`always_tools` can be the largest token cost of a tenant. For example, 1,000 `bash` calls each
+day at 1,600 tokens each are 1.6 million tokens each day. Add a tool to `always_tools` only when
+the tenant accepts that cost.
+
+### The cache
+
+The cache holds the verdict (`block`, `score` and `category`). The key is a blake3 hash of the
+organization, the model id, the prompt version, the message text, the tool name, the arguments
+and the earlier findings. So a verdict never returns for a different tenant, task or model. The
+cache is per process. It holds at most `cache_entries` entries, each for `cache_ttl_secs`
+seconds, and the oldest entry goes out first. The gateway checks the opt-in before the cache. So
+after an opt-out, the gateway reads no cached verdict for that tenant.
+
+### Metrics and the alert
+
+- `gateway_tool_policy_judge_calls_total{outcome}` counts the judge outcomes of the selected
+  tool calls, labelled by `outcome`. A failure such as `not_configured` or `too_large` is counted,
+  although no request went to a judge model.
+  `outcome` is one of 15 values: `block`, `allow`, `cache_block`, `cache_allow`, the ten
+  failure members, and `panicked`. A call that the pipeline does not select is not counted.
+- `gateway_tool_policy_judge_tokens_total{billing}` counts the judge tokens. `billing` is
+  `tenant` or `operator`.
+- `gateway_tokens_charged_total{source="judge"}` counts the judge tokens that the gateway charged
+  to a tenant budget. It does not count operator-billed tokens.
+- `gateway_tool_policy_detector_seconds{stage="judge"}` measures the time of the judge stage. The
+  15 ms limit of `gateway_tool_policy_overhead_seconds` does not include this time.
+- `gateway_tool_policy_findings_total` counts `judge_block` and the judge `detector_error`
+  findings with the detector label `judge`.
+
+The judge counters are primed at zero. The alert `GatewayJudgeFailing` fires when the failure
+outcomes are more than 20 % of the judge calls for 10 minutes. See `RUNBOOK-observability.md`
+section 4, "`GatewayJudgeFailing`".
+
+### How to change the model
+
+1. Choose a model. Read the benchmark report first. The benchmark tool
+   (`rs/crates/services/paigasus-gateway/examples/judge_bench.rs`) can score a new model with the
+   gateway prompt and adapter.
+2. Make sure that the endpoint accepts `temperature`. The gateway always sends
+   `judge.temperature`. With no `temperature` key, the gateway sends 0.0. The gateway cannot
+   omit the field from the request. So a model that refuses every temperature value cannot be the
+   gateway judge yet. For example, Claude Haiku 5.5 on the Anthropic
+   OpenAI-compatible endpoint answers HTTP 400 to `temperature = 0.0`.
+3. Make sure that the endpoint accepts a strict JSON schema in `response_format`. If it does not,
+   set `response_format = false`.
+4. Change `model`, and if necessary `base_url` and `api_key_env`, in every gateway pod. Then roll
+   out the gateway.
+5. A new model id gives new cache keys, so the gateway does not use the old verdicts.
+6. Watch `gateway_tool_policy_judge_calls_total` by `outcome`, and the decision log of an
+   organization in mode `log_only`.
+
+### The IAM rollback hazard
+
+Migration m0018 adds the column `judge` to `tool_policy_settings`, with the default `false`. The
+`down` step drops the column. After a rollback, every tenant that opted in loses the opt-in, and
+the gateway stops sending its calls to the judge. No finding shows it. Set the flag again by hand
+after the next `up`. Roll out the new IAM and the new gateway to every gateway pod before you
+tell a tenant to opt in. An old gateway reads no `judge` field. It ignores the opt-in of the
+tenant and gives no `not_configured` finding.

@@ -8,26 +8,31 @@
 use std::sync::Arc;
 
 use metrics::counter;
+use paigasus_gateway_core::TokenCharger;
 use paigasus_observability::{RequestIds, names};
 use uuid::Uuid;
 
 use crate::application::limits::Limits;
-use crate::domain::limits::{LimitTicket, MAX_TOKENS_PER_CHARGE};
+use crate::domain::limits::{LimitTicket, MAX_TOKENS_PER_CHARGE, PeriodKey};
 
 /// The `source` label of `gateway_tokens_charged_total`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChargeSource {
     Reported,
     Estimated,
+    /// The tokens of the judge model, charged to the budget of the tenant (SMA-857 D10, PD10).
+    /// `ChargeGuard::tokens()` never returns it.
+    Judge,
 }
 
 impl ChargeSource {
-    pub const ALL: [ChargeSource; 2] = [ChargeSource::Reported, ChargeSource::Estimated];
+    pub const ALL: [ChargeSource; 3] = [ChargeSource::Reported, ChargeSource::Estimated, ChargeSource::Judge];
 
     pub fn as_label(self) -> &'static str {
         match self {
             ChargeSource::Reported => "reported",
             ChargeSource::Estimated => "estimated",
+            ChargeSource::Judge => "judge",
         }
     }
 }
@@ -83,6 +88,18 @@ impl ChargeGuard {
             ids: None,
             endpoint: "chat_completions",
         }
+    }
+
+    /// The token charger of the request for the judge model (SMA-857 D10). `Some` only when the
+    /// guard has a ticket: no budget, or a store that failed at the admission, charges nothing.
+    /// Each charge goes to the period of the ticket, also when the period changed during the hold.
+    pub fn charger(&self) -> Option<Arc<dyn TokenCharger>> {
+        let ticket = self.ticket.as_ref()?;
+        Some(Arc::new(JudgeCharger {
+            store: Arc::clone(&self.limits),
+            org: ticket.org,
+            period: ticket.period,
+        }))
     }
 
     pub fn has_ticket(&self) -> bool {
@@ -146,6 +163,30 @@ impl ChargeGuard {
             (Phase::Sent, Some(total)) => (total.min(MAX_TOKENS_PER_CHARGE), ChargeSource::Reported),
             (Phase::Sent, None) => (self.request_estimate.saturating_add(self.completion_estimate).min(MAX_TOKENS_PER_CHARGE), ChargeSource::Estimated),
         }
+    }
+}
+
+/// The judge charger of one admitted request (SMA-857 D10). It charges the store directly, with a
+/// new ticket for the period of the request. It does not count `gateway_tokens_charged_total`: the
+/// judge detector counts `source="judge"` itself (P37), so a count here would count twice.
+struct JudgeCharger {
+    store: Arc<Limits>,
+    org: Uuid,
+    period: PeriodKey,
+}
+
+impl TokenCharger for JudgeCharger {
+    /// Never panics: `LimitStore::charge` must not panic.
+    fn charge(&self, tokens: u64) {
+        let ticket = LimitTicket { org: self.org, period: self.period };
+        self.store.store().charge(ticket, tokens, self.store.clock().now());
+    }
+}
+
+/// Manual: `Limits` holds trait objects and has no `Debug`. The org and the period are not secret.
+impl std::fmt::Debug for JudgeCharger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JudgeCharger").field("org", &self.org).field("period", &self.period).finish_non_exhaustive()
     }
 }
 
@@ -391,6 +432,44 @@ mod tests {
             never_sent.set_cache_tokens(CacheTokens { read: Some(3), write: None });
         });
         assert!(cache_series(&snapshotter).is_empty(), "a no-charge guard and a never-sent guard record nothing");
+    }
+
+    /// SMA-857 D10: the judge charger charges the period of the request's ticket, apart from the
+    /// guard's own charge on drop. A guard with no ticket gives no charger.
+    #[test]
+    fn the_judge_charger_charges_the_requests_period() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let store = ScriptedStore::new(admit);
+        let period = ticket().period;
+        metrics::with_local_recorder(&recorder, || {
+            let mut guard = guard_with(store.clone(), Some(ticket()), NoTicket::NoBudget);
+            let charger = guard.charger().expect("a guard with a ticket gives a charger");
+            charger.charge(40);
+            assert_eq!(store.charged(), vec![(ORG_A, period, 40)], "the charge goes to the request's period at once");
+            guard.mark_sent();
+            guard.set_reported(7);
+            drop(guard);
+            charger.charge(3);
+        });
+        assert_eq!(
+            store.charged(),
+            vec![(ORG_A, period, 40), (ORG_A, period, 7), (ORG_A, period, 3)],
+            "the guard's own charge stays separate"
+        );
+        // P37: the judge detector counts `source="judge"` itself, so the charger does not.
+        let snap = snapshotter.snapshot().into_vec();
+        let judge = snap
+            .iter()
+            .any(|(k, ..)| k.key().name() == names::GATEWAY_TOKENS_CHARGED_TOTAL && k.key().labels().any(|l| l.value() == ChargeSource::Judge.as_label()));
+        let reported = snap
+            .iter()
+            .find(|(k, ..)| k.key().name() == names::GATEWAY_TOKENS_CHARGED_TOTAL && k.key().labels().any(|l| l.value() == ChargeSource::Reported.as_label()))
+            .map(|(.., v)| matches!(v, metrics_util::debugging::DebugValue::Counter(7)));
+        assert!(!judge, "the charger writes no `source=\"judge\"` series");
+        assert_eq!(reported, Some(true), "the guard counts its own charge of 7");
+        let none = guard_with(store.clone(), None, NoTicket::NoBudget);
+        assert!(none.charger().is_none(), "no ticket, no charger");
     }
 
     /// Spec § 5.8, memory: a guard dropped on a plain thread charges at once (no spawn).

@@ -406,7 +406,7 @@ mod tests {
         for reason in ["principal_rate", "org_rate", "org_budget"] {
             assert_eq!(counter(&snapshotter, names::GATEWAY_LIMIT_REFUSALS_TOTAL, &[("reason", reason)]), Some(0), "{reason}");
         }
-        for source in ["reported", "estimated"] {
+        for source in ["reported", "estimated", "judge"] {
             assert_eq!(counter(&snapshotter, names::GATEWAY_TOKENS_CHARGED_TOTAL, &[("source", source)]), Some(0), "{source}");
         }
         assert_eq!(counter(&snapshotter, names::GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL, &[]), Some(0));

@@ -475,6 +475,28 @@ async fn a_mode_transition_error_is_409_with_its_code() {
     assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("tool-policy-mode-transition-invalid")), "{body}");
 }
 
+/// SMA-857: absent and `null` keep the judge flag, a boolean sets it, a string is a 422 schema error.
+#[tokio::test]
+async fn the_rest_judge_absent_and_null_keep_it() {
+    let Some(env) = setup(true, &tenant_accepted()).await else { return };
+    let put = |body: Value| {
+        let (app, uri, token) = (env.app.clone(), env.settings(), env.admin.clone());
+        async move { send(&app, "PUT", &uri, Some(body), Some(&token)).await }
+    };
+    let (status, body) = put(json!({"mode": "log_only", "fail_mode": "closed", "judge": true})).await;
+    assert_eq!((status, &body["settings"]["judge"]), (StatusCode::OK, &json!(true)), "{body}");
+    let (_, body) = put(json!({"mode": "log_only", "fail_mode": "open"})).await;
+    assert_eq!(body["settings"]["judge"], json!(true), "an absent key keeps the flag: {body}");
+    let (_, body) = put(json!({"mode": "log_only", "fail_mode": "open", "judge": null})).await;
+    assert_eq!(body["settings"]["judge"], json!(true), "null keeps the flag: {body}");
+    let (_, read) = send(&env.app, "GET", &env.settings(), None, Some(&env.admin)).await;
+    assert_eq!(read["judge"], json!(true), "{read}");
+    let (status, body) = put(json!({"mode": "log_only", "fail_mode": "open", "judge": "yes"})).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid-request-schema")), "{body}");
+    let (_, body) = put(json!({"mode": "log_only", "fail_mode": "open", "judge": false})).await;
+    assert_eq!(body["settings"]["judge"], json!(false), "{body}");
+}
+
 /// SMA-856: absent and `null` keep the list, a list replaces it, `[]` clears it.
 #[tokio::test]
 async fn the_rest_opt_in_absent_and_null_keep_the_list() {

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use metrics_util::debugging::{DebugValue, Snapshotter};
 use uuid::Uuid;
 
-use crate::domain::limits::{Clock, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket};
+use crate::domain::limits::{Clock, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket, PeriodKey};
 use crate::domain::{CallerContext, Credential};
 
 pub(crate) const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
@@ -75,7 +75,9 @@ pub(crate) struct ScriptedStore {
     reply: fn() -> Result<LimitDecision, LimitStoreError>,
     pub(crate) checks: AtomicUsize,
     pub(crate) orgs: Mutex<Vec<Option<Uuid>>>,
-    pub(crate) charges: Mutex<Vec<u64>>,
+    /// The org, the period and the tokens of each charge, in order. One ledger gives both views
+    /// the same order.
+    charged: Mutex<Vec<(Uuid, PeriodKey, u64)>>,
 }
 
 impl ScriptedStore {
@@ -84,12 +86,16 @@ impl ScriptedStore {
             reply,
             checks: AtomicUsize::new(0),
             orgs: Mutex::new(Vec::new()),
-            charges: Mutex::new(Vec::new()),
+            charged: Mutex::new(Vec::new()),
         })
     }
 
     pub(crate) fn charges(&self) -> Vec<u64> {
-        self.charges.lock().expect("not poisoned").clone()
+        self.charged.lock().expect("not poisoned").iter().map(|(_, _, tokens)| *tokens).collect()
+    }
+
+    pub(crate) fn charged(&self) -> Vec<(Uuid, PeriodKey, u64)> {
+        self.charged.lock().expect("not poisoned").clone()
     }
 }
 
@@ -101,8 +107,8 @@ impl LimitStore for ScriptedStore {
         (self.reply)()
     }
 
-    fn charge(&self, _ticket: LimitTicket, tokens: u64, _now: SystemTime) {
-        self.charges.lock().expect("not poisoned").push(tokens);
+    fn charge(&self, ticket: LimitTicket, tokens: u64, _now: SystemTime) {
+        self.charged.lock().expect("not poisoned").push((ticket.org, ticket.period, tokens));
     }
 }
 

@@ -16,7 +16,7 @@ use super::uow::recover_txn;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::tool_policy::{
-    DroppedField, FailMode, HeldReport, HeldStatus, HeldVersion, StoredTool, ToolEntry, ToolKind, ToolName, ToolPolicyMode, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings,
+    DroppedField, FailMode, HeldReport, HeldStatus, HeldVersion, StoredOptIn, StoredTool, ToolEntry, ToolKind, ToolName, ToolPolicyMode, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings,
     ToolPolicyState, ToolPolicyVersion, ToolSource, VersionOrigin, VersionStatus,
 };
 use paigasus_iam_core::{ConflictKind, RepositoryError, Transaction};
@@ -579,12 +579,13 @@ impl ToolPolicyRepository for PgToolPolicies {
                 updated_by: Some(m.updated_by),
                 first_enabled_at: m.first_enabled_at,
                 webhooks: parse_webhooks(&m.webhooks)?,
+                judge: m.judge,
             })
         })
         .transpose()
     }
 
-    async fn upsert_settings_in(&self, tx: &dyn Transaction, org: Uuid, s: &ToolPolicySettings, webhooks: Option<Vec<String>>) -> Result<Vec<String>, RepositoryError> {
+    async fn upsert_settings_in(&self, tx: &dyn Transaction, org: Uuid, s: &ToolPolicySettings, webhooks: Option<Vec<String>>, judge: Option<bool>) -> Result<StoredOptIn, RepositoryError> {
         let (Some(updated_at), Some(updated_by)) = (s.updated_at, s.updated_by.as_ref()) else {
             return Err(corrupt("upsert_settings_in needs updated_at and updated_by"));
         };
@@ -601,6 +602,10 @@ impl ToolPolicyRepository for PgToolPolicies {
                 Some(list) => Set(serde_json::to_string(list).map_err(|_| corrupt("the webhook opt-in list does not serialize"))?),
                 None => sea_orm::ActiveValue::NotSet,
             },
+            judge: match judge {
+                Some(v) => Set(v),
+                None => sea_orm::ActiveValue::NotSet,
+            },
         };
         let mut update = vec![
             settings_rows::Column::Mode,
@@ -612,6 +617,9 @@ impl ToolPolicyRepository for PgToolPolicies {
         // concurrent write.
         if webhooks.is_some() {
             update.push(settings_rows::Column::Webhooks);
+        }
+        if judge.is_some() {
+            update.push(settings_rows::Column::Judge);
         }
         let stored = settings_rows::Entity::insert(row)
             .on_conflict(
@@ -627,10 +635,13 @@ impl ToolPolicyRepository for PgToolPolicies {
             .exec_with_returning(txn)
             .await
             .map_err(map_err)?;
-        parse_webhooks(&stored.webhooks)
+        Ok(StoredOptIn {
+            webhooks: parse_webhooks(&stored.webhooks)?,
+            judge: stored.judge,
+        })
     }
 
-    async fn webhooks_for_update_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<Vec<String>, RepositoryError> {
+    async fn opt_in_for_update_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<StoredOptIn, RepositoryError> {
         let txn = recover_txn(tx)?;
         // An absent row has nothing to lock. Insert the default row first: a concurrent first
         // writer then waits on the unique key until this transaction ends. The upsert of the
@@ -645,7 +656,14 @@ impl ToolPolicyRepository for PgToolPolicies {
         .await
         .map_err(map_err)?;
         let row = settings_rows::Entity::find_by_id(org).lock_exclusive().one(txn).await.map_err(map_err)?;
-        row.map(|m| parse_webhooks(&m.webhooks)).transpose().map(Option::unwrap_or_default)
+        row.map(|m| {
+            Ok(StoredOptIn {
+                webhooks: parse_webhooks(&m.webhooks)?,
+                judge: m.judge,
+            })
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
     }
 }
 
