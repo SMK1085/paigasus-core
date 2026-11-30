@@ -12,9 +12,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use jiff::Timestamp;
-use paigasus_agent_host_core::context::ContextPolicy;
+use paigasus_agent_host_core::context::ContextPolicyPatch;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
-use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, InboxRecord};
+use paigasus_agent_host_core::registry::{AgentRecord, AgentWrite, InboxRecord};
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentService;
 use paigasus_proto::paigasus::agents::v1::{
     Agent, ArchiveAgentRequest, ArchiveAgentResponse, CreateAgentRequest, CreateAgentResponse, CreateInboxRequest, CreateInboxResponse, GetAgentRequest, GetAgentResponse, GetInboxRequest,
@@ -96,13 +96,13 @@ fn inbox_key(raw: &str) -> Result<ResourceKey, AdminError> {
     })
 }
 
-fn fields(name: String, model: String, instructions: String, tools: Vec<String>) -> AgentFields {
-    AgentFields {
+fn fields(name: String, model: String, instructions: String, tools: Vec<String>) -> AgentWrite {
+    AgentWrite {
         name,
         model_id: model,
         instructions,
         tool_names: tools,
-        context: ContextPolicy::default(),
+        context: ContextPolicyPatch::default(),
     }
 }
 

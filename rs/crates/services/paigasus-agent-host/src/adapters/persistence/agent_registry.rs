@@ -9,7 +9,7 @@ use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::Inbox;
 use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
-use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, GatewayModels, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
+use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, QueryResult, SqlErr, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
@@ -35,7 +35,7 @@ const INSERT_AGENT_SQL: &str = concat!(
 
 const GET_AGENT_SQL: &str = concat!("SELECT ", agent_columns!(), " FROM agent WHERE id = $1");
 
-const GET_AGENT_IN_ORG_SQL: &str = concat!("SELECT ", agent_columns!(), " FROM agent WHERE org_id = $1 AND id = $2");
+const LOCK_AGENT_ROW_SQL: &str = concat!("SELECT ", agent_columns!(), " FROM agent WHERE org_id = $1 AND id = $2 FOR UPDATE");
 
 const LIST_AGENTS_SQL: &str = concat!(
     "SELECT ",
@@ -273,12 +273,25 @@ impl AgentRegistry for PgAgentRegistry {
         Ok(finish_page(items, size, |a| a.definition.id.uuid()))
     }
 
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError> {
         let version = i64::try_from(version).map_err(|_| RegistryError::Invalid("version"))?;
         let tx = self.db.begin().await.map_err(store)?;
         if gateway.is_some() {
             lock_gateway_writes(&tx).await?;
         }
+        // Lock the row. A concurrent update waits here, so the merge below reads the policy that
+        // is stored at the time of the write. A return before the commit drops `tx` and rolls back.
+        let row = tx.query_one_raw(stmt(LOCK_AGENT_ROW_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
+        let current = row.as_ref().map(row_to_agent).transpose()?.ok_or(RegistryError::NotFound)?;
+        if current.archived_at.is_some() {
+            return Err(RegistryError::Archived);
+        }
+        let current_version = i64::try_from(current.version).map_err(|_| RegistryError::Invalid("version"))?;
+        if current_version != version {
+            return Err(RegistryError::VersionMismatch { current: current.version });
+        }
+        let fields = write.clone().resolve(&current.definition.context);
+        check(&fields)?;
         let values = vec![
             id.org().into(),
             id.uuid().into(),
@@ -288,31 +301,19 @@ impl AgentRegistry for PgAgentRegistry {
             fields.instructions.clone().into(),
             fields.tool_names.clone().into(),
             fields.context.prompt_cache.as_str().into(),
-            policy_budget(fields)?.into(),
+            policy_budget(&fields)?.into(),
         ];
-        match tx.query_one_raw(stmt(UPDATE_AGENT_SQL, values)).await {
-            Ok(Some(row)) => {
-                let record = row_to_agent(&row)?;
-                // A refusal drops `tx`, so the update rolls back.
-                if let Some(gateway) = gateway {
-                    check_gateway_org(&tx, gateway, id).await?;
-                }
-                tx.commit().await.map_err(store)?;
-                return Ok(record);
-            }
-            Ok(None) => {}
+        let record = match tx.query_one_raw(stmt(UPDATE_AGENT_SQL, values)).await {
+            Ok(Some(row)) => row_to_agent(&row)?,
+            Ok(None) => return Err(RegistryError::Store("the update of a locked agent matched no row".to_string())),
             Err(e) if is_unique_violation(&e, NAME_INDEX) => return Err(RegistryError::NameTaken),
             Err(e) => return Err(store(e)),
+        };
+        if let Some(gateway) = gateway {
+            check_gateway_org(&tx, gateway, id).await?;
         }
-        // No row matched. Read the row again in the same transaction to tell why.
-        let row = tx.query_one_raw(stmt(GET_AGENT_IN_ORG_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
-        let current = row.as_ref().map(row_to_agent).transpose()?;
         tx.commit().await.map_err(store)?;
-        match current {
-            None => Err(RegistryError::NotFound),
-            Some(r) if r.archived_at.is_some() => Err(RegistryError::Archived),
-            Some(r) => Err(RegistryError::VersionMismatch { current: r.version }),
-        }
+        Ok(record)
     }
 
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError> {

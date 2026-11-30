@@ -29,13 +29,13 @@ use paigasus_agent_host::application::worker::pool::{PoolSettings, run_worker_po
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host_core::claim::ClaimConfig;
-use paigasus_agent_host_core::context::ContextPolicy;
+use paigasus_agent_host_core::context::ContextPolicyPatch;
 use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::{EventId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::NewInboxEvent;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::{InboxRepository, InsertOutcome, LeaseRepository};
-use paigasus_agent_host_core::registry::{AgentFields, GatewayModels};
+use paigasus_agent_host_core::registry::{AgentWrite, GatewayModels};
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_observability::names;
@@ -475,12 +475,12 @@ async fn an_agent_created_while_the_pool_runs_is_served_without_a_restart() {
         credential: CallerCredential::Bearer(support::stub_iam::TOKEN.to_owned()),
         kind: CallerKind::Oidc { member_orgs: vec![org] },
     };
-    let fields = AgentFields {
+    let fields = AgentWrite {
         name: "late".to_owned(),
         model_id: "scripted".to_owned(),
         instructions: "Be brief.".to_owned(),
         tool_names: Vec::new(),
-        context: ContextPolicy::default(),
+        context: ContextPolicyPatch::default(),
     };
     let agent = admin.create(&caller, org, fields).await.expect("create the agent");
     let inbox = admin

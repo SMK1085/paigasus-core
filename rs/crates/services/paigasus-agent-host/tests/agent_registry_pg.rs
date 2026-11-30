@@ -8,10 +8,10 @@ mod support;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::persistence::agent_registry::{GATEWAY_ORG_LOCK_KEY, PgAgentRegistry};
-use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
+use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::AgentRegistry;
-use paigasus_agent_host_core::registry::{AgentFields, GatewayModels, PageRequest, RegistryError};
+use paigasus_agent_host_core::registry::{AgentFields, AgentWrite, FieldsCheck, GatewayModels, PageRequest, RegistryError};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use support::inbox::migrated_postgres;
 use support::timer::{insert_follow_up_row, timer_state};
@@ -32,6 +32,21 @@ fn fields(name: &str) -> AgentFields {
         instructions: "be brief".to_string(),
         tool_names: vec!["a".to_string(), "b".to_string()],
         context: ContextPolicy::default(),
+    }
+}
+
+/// An update with no policy rule of its own. The rules of the admin are in its unit tests.
+const NO_CHECK: FieldsCheck<'static> = &|_| Ok(());
+
+/// The fields of `fields(name)` as a write that sets no policy field.
+fn write(name: &str) -> AgentWrite {
+    let f = fields(name);
+    AgentWrite {
+        name: f.name,
+        model_id: f.model_id,
+        instructions: f.instructions,
+        tool_names: f.tool_names,
+        context: ContextPolicyPatch::default(),
     }
 }
 
@@ -109,10 +124,10 @@ async fn update_with_the_right_version_bumps_the_version_and_updated_at() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let reg = PgAgentRegistry::new(db);
     let created = reg.create(&agent_id(10), &fields("old"), None).await.expect("create");
-    let mut new_fields = fields("new");
+    let mut new_fields = write("new");
     new_fields.instructions = "other".to_string();
     new_fields.tool_names = vec![];
-    let updated = reg.update(&agent_id(10), 1, &new_fields, None).await.expect("update");
+    let updated = reg.update(&agent_id(10), 1, &new_fields, None, NO_CHECK).await.expect("update");
     assert_eq!(updated.version, 2);
     assert_eq!(updated.definition.name, "new");
     assert_eq!(updated.definition.instructions, "other");
@@ -127,8 +142,8 @@ async fn update_with_a_wrong_version_is_version_mismatch_with_the_current_versio
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let reg = PgAgentRegistry::new(db);
     reg.create(&agent_id(10), &fields("a"), None).await.expect("create");
-    reg.update(&agent_id(10), 1, &fields("b"), None).await.expect("update");
-    let err = reg.update(&agent_id(10), 1, &fields("c"), None).await.expect_err("stale");
+    reg.update(&agent_id(10), 1, &write("b"), None, NO_CHECK).await.expect("update");
+    let err = reg.update(&agent_id(10), 1, &write("c"), None, NO_CHECK).await.expect_err("stale");
     assert_eq!(err, RegistryError::VersionMismatch { current: 2 });
     assert_eq!(reg.get(u(10)).await.expect("get").expect("some").definition.name, "b");
 }
@@ -139,7 +154,7 @@ async fn update_of_an_archived_agent_is_archived() {
     let reg = PgAgentRegistry::new(db);
     reg.create(&agent_id(10), &fields("a"), None).await.expect("create");
     reg.archive(&agent_id(10)).await.expect("archive");
-    let err = reg.update(&agent_id(10), 1, &fields("b"), None).await.expect_err("archived");
+    let err = reg.update(&agent_id(10), 1, &write("b"), None, NO_CHECK).await.expect_err("archived");
     assert_eq!(err, RegistryError::Archived);
 }
 
@@ -149,7 +164,7 @@ async fn update_to_a_name_of_another_active_agent_is_name_taken() {
     let reg = PgAgentRegistry::new(db);
     reg.create(&agent_id(10), &fields("a"), None).await.expect("create");
     reg.create(&agent_id(11), &fields("b"), None).await.expect("create");
-    let err = reg.update(&agent_id(11), 1, &fields("a"), None).await.expect_err("taken");
+    let err = reg.update(&agent_id(11), 1, &write("a"), None, NO_CHECK).await.expect_err("taken");
     assert_eq!(err, RegistryError::NameTaken);
     let unchanged = reg.get(u(11)).await.expect("get").expect("some");
     assert_eq!(unchanged.version, 1);
@@ -269,7 +284,7 @@ async fn an_agent_id_of_another_org_is_not_found() {
     let reg = PgAgentRegistry::new(db);
     reg.create(&agent_id(10), &fields("a"), None).await.expect("create");
     let other = AgentId::new(u(2), u(10));
-    assert_eq!(reg.update(&other, 1, &fields("b"), None).await.expect_err("update"), RegistryError::NotFound);
+    assert_eq!(reg.update(&other, 1, &write("b"), None, NO_CHECK).await.expect_err("update"), RegistryError::NotFound);
     assert_eq!(reg.archive(&other).await.expect_err("archive"), RegistryError::NotFound);
     assert_eq!(
         reg.create_inbox(&InboxId::new(u(2), u(20)), &other, &PrincipalId::from_uuid(u(30))).await.expect_err("bind"),
@@ -361,8 +376,8 @@ async fn two_updates_with_one_version_on_two_connections_exactly_one_succeeds() 
     reg.create(&agent_id(10), &fields("a"), None).await.expect("create");
     let a = PgAgentRegistry::new(support::connect_pinned(&url).await);
     let b = PgAgentRegistry::new(support::connect_pinned(&url).await);
-    let (id, fa, fb) = (agent_id(10), fields("from-a"), fields("from-b"));
-    let (ra, rb) = tokio::join!(a.update(&id, 1, &fa, None), b.update(&id, 1, &fb, None));
+    let (id, fa, fb) = (agent_id(10), write("from-a"), write("from-b"));
+    let (ra, rb) = tokio::join!(a.update(&id, 1, &fa, None, NO_CHECK), b.update(&id, 1, &fb, None, NO_CHECK));
     let oks = [&ra, &rb].iter().filter(|r| r.is_ok()).count();
     assert_eq!(oks, 1, "{ra:?} / {rb:?}");
     let err = ra.as_ref().err().or(rb.as_ref().err()).expect("one error");
@@ -420,6 +435,13 @@ fn on_gateway(name: &str) -> AgentFields {
     AgentFields {
         model_id: "claude".to_string(),
         ..fields(name)
+    }
+}
+
+fn on_gateway_write(name: &str) -> AgentWrite {
+    AgentWrite {
+        model_id: "claude".to_string(),
+        ..write(name)
     }
 }
 
@@ -482,18 +504,18 @@ async fn a_refused_gateway_update_changes_nothing_and_a_rule_free_write_is_not_c
     reg.create(&in_org(1, 10), &on_gateway("a"), Some(&gateway())).await.expect("the first org");
     reg.create(&in_org(2, 11), &fields("b"), None).await.expect("a non-gateway model");
     assert_eq!(
-        reg.update(&in_org(2, 11), 1, &on_gateway("b"), Some(&gateway())).await.expect_err("refused"),
+        reg.update(&in_org(2, 11), 1, &on_gateway_write("b"), Some(&gateway()), NO_CHECK).await.expect_err("refused"),
         RegistryError::GatewayOrgTaken
     );
     let row = reg.get(u(11)).await.expect("get").expect("some");
     assert_eq!((row.version, row.definition.model_id.as_str()), (1, "scripted"));
     // A version mismatch comes before the rule: the update matched no row.
     assert_eq!(
-        reg.update(&in_org(2, 11), 9, &on_gateway("b"), Some(&gateway())).await.expect_err("stale"),
+        reg.update(&in_org(2, 11), 9, &on_gateway_write("b"), Some(&gateway()), NO_CHECK).await.expect_err("stale"),
         RegistryError::VersionMismatch { current: 1 }
     );
     // The same org passes.
-    reg.update(&in_org(1, 10), 1, &on_gateway("a2"), Some(&gateway())).await.expect("the same org");
+    reg.update(&in_org(1, 10), 1, &on_gateway_write("a2"), Some(&gateway()), NO_CHECK).await.expect("the same org");
 }
 
 #[tokio::test]
@@ -511,17 +533,116 @@ async fn a_created_agent_stores_and_returns_its_policy() {
 }
 
 #[tokio::test]
-async fn an_update_replaces_the_policy() {
+async fn an_update_changes_only_the_policy_fields_that_it_sets() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db);
+    let policy = ContextPolicy {
+        prompt_cache: PromptCache::Off,
+        overhead_budget_tokens: 900,
+    };
+    reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
+    let patch = |prompt_cache, overhead_budget_tokens| AgentWrite {
+        context: ContextPolicyPatch { prompt_cache, overhead_budget_tokens },
+        ..write("one")
+    };
+    // The cache field only: the budget stays.
+    let updated = reg.update(&agent_id(10), 1, &patch(Some(PromptCache::OneHour), None), None, NO_CHECK).await.expect("update");
+    assert_eq!(
+        updated.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 900
+        }
+    );
+    // The budget only: the field that the first update set survives the second update.
+    let updated = reg.update(&agent_id(10), 2, &patch(None, Some(5)), None, NO_CHECK).await.expect("update");
+    assert_eq!(
+        updated.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 5
+        }
+    );
+    // No policy field: both stay.
+    let updated = reg.update(&agent_id(10), 3, &write("one"), None, NO_CHECK).await.expect("update");
+    assert_eq!(
+        updated.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 5
+        }
+    );
+    let got = reg.get(u(10)).await.expect("get").expect("row");
+    assert_eq!((got.definition.context, got.version), (updated.definition.context, 4));
+}
+
+/// The merge reads the stored policy under a row lock (ruling A15). A writer that holds the row
+/// changes the budget and the version. The update starts while it holds the row, so it must wait,
+/// and it must merge into the budget that the writer committed. A read before the lock gives 16000.
+#[tokio::test]
+async fn an_update_merges_into_the_policy_that_a_concurrent_writer_committed() {
+    let Some((_node, url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(support::connect_pinned(&url).await);
+    reg.create(&agent_id(10), &fields("one"), None).await.expect("create");
+    let holder = support::connect_pinned(&url).await;
+    let tx = holder.begin().await.expect("begin");
+    tx.execute_unprepared(&format!("SELECT id FROM agent WHERE id = '{}' FOR UPDATE", u(10))).await.expect("lock");
+    tx.execute_unprepared(&format!("UPDATE agent SET overhead_budget_tokens = 777, version = 2 WHERE id = '{}'", u(10)))
+        .await
+        .expect("write");
+
+    let patch = AgentWrite {
+        context: ContextPolicyPatch {
+            prompt_cache: Some(PromptCache::OneHour),
+            overhead_budget_tokens: None,
+        },
+        ..write("one")
+    };
+    let update = tokio::spawn(async move { reg.update(&agent_id(10), 2, &patch, None, NO_CHECK).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!update.is_finished(), "the update must wait for the row lock");
+    tx.commit().await.expect("commit the writer");
+    let updated = tokio::time::timeout(Duration::from_secs(10), update)
+        .await
+        .expect("the update finishes")
+        .expect("join")
+        .expect("update");
+    assert_eq!(
+        updated.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 777
+        }
+    );
+    assert_eq!(updated.version, 3);
+    drop(db);
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_check_rolls_the_update_back() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let reg = PgAgentRegistry::new(db);
     reg.create(&agent_id(10), &fields("one"), None).await.expect("create");
-    let policy = ContextPolicy {
-        prompt_cache: PromptCache::Off,
-        overhead_budget_tokens: 5,
+    let patch = AgentWrite {
+        context: ContextPolicyPatch {
+            prompt_cache: None,
+            overhead_budget_tokens: Some(42),
+        },
+        ..write("two")
     };
-    let updated = reg.update(&agent_id(10), 1, &AgentFields { context: policy, ..fields("one") }, None).await.expect("update");
-    assert_eq!(updated.version, 2);
+    // The check sees the merged fields: the new budget and the stored cache setting.
+    let check = |f: &AgentFields| {
+        assert_eq!(
+            f.context,
+            ContextPolicy {
+                prompt_cache: PromptCache::default(),
+                overhead_budget_tokens: 42
+            }
+        );
+        Err(RegistryError::Invalid("overhead_budget_tokens"))
+    };
+    let err = reg.update(&agent_id(10), 1, &patch, None, &check).await.expect_err("refused");
+    assert_eq!(err, RegistryError::Invalid("overhead_budget_tokens"));
     let got = reg.get(u(10)).await.expect("get").expect("row");
-    assert_eq!(got.definition.context, policy);
-    assert_eq!(got.version, 2);
+    assert_eq!((got.version, got.definition.name.as_str(), got.definition.context), (1, "one", ContextPolicy::default()));
 }

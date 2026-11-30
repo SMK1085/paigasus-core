@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::agent::AgentDefinition;
-use crate::context::ContextPolicy;
+use crate::context::{ContextPolicy, ContextPolicyPatch};
 use crate::ids::InboxId;
 use crate::inbox::Inbox;
 
@@ -29,6 +29,34 @@ pub struct AgentFields {
     /// The full context policy that the registry stores. A write replaces the stored policy.
     pub context: ContextPolicy,
 }
+
+/// The fields that a caller sends. `context` holds only the fields that the caller set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentWrite {
+    pub name: String,
+    pub model_id: String,
+    pub instructions: String,
+    pub tool_names: Vec<String>,
+    pub context: ContextPolicyPatch,
+}
+
+impl AgentWrite {
+    /// The stored fields: `context` applied to `base`.
+    #[must_use]
+    pub fn resolve(self, base: &ContextPolicy) -> AgentFields {
+        AgentFields {
+            context: self.context.apply_to(base),
+            name: self.name,
+            model_id: self.model_id,
+            instructions: self.instructions,
+            tool_names: self.tool_names,
+        }
+    }
+}
+
+/// A rule that the registry runs on the merged fields of an update, in the transaction of the
+/// write and before the commit. An `Err` rolls the write back.
+pub type FieldsCheck<'a> = &'a (dyn Fn(&AgentFields) -> Result<(), RegistryError> + Send + Sync);
 
 /// A stored agent with its version and its times.
 #[derive(Debug, Clone, PartialEq, Eq)]

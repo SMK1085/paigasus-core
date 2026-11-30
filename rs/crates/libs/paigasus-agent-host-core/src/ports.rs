@@ -20,7 +20,7 @@ use crate::inbox::{Inbox, NewInboxEvent};
 use crate::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use crate::memory::{CapError, MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
 use crate::outbox::OutboxMessage;
-use crate::registry::{AgentFields, AgentRecord, GatewayModels, InboxRecord, Page, PageRequest, RegistryError};
+use crate::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError};
 use crate::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult};
 pub use crate::screen::EventScreen;
 use crate::timer::{TimerOrigin, TimerView};
@@ -250,7 +250,12 @@ pub trait AgentRegistry: Send + Sync {
     async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<AgentRecord>, RegistryError>;
     /// Replace the fields of an agent. `version` is the version that the caller read. `gateway`
     /// has the meaning of [`AgentRegistry::create`].
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError>;
+    ///
+    /// The registry merges `write.context` into the stored policy in the transaction of the
+    /// write, under a row lock. So a field that the caller left out keeps the value that is
+    /// stored at the time of the write, and two updates cannot lose each other's fields. It then
+    /// runs `check` on the merged fields. An `Err` of `check` is returned and nothing is written.
+    async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError>;
     /// Archive an agent.
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError>;
     /// Store a new inbox for an agent.

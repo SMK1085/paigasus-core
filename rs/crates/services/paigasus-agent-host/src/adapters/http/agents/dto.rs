@@ -5,8 +5,8 @@
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
-use paigasus_agent_host_core::context::ContextPolicy;
-use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, InboxRecord};
+use paigasus_agent_host_core::context::ContextPolicyPatch;
+use paigasus_agent_host_core::registry::{AgentRecord, AgentWrite, InboxRecord};
 use paigasus_kernel::resource_name::Prn;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -31,7 +31,7 @@ pub struct CreateBody {
 
 impl CreateBody {
     /// The fields that the caller sets.
-    pub fn fields(&self) -> AgentFields {
+    pub fn fields(&self) -> AgentWrite {
         fields(&self.name, &self.model, &self.instructions, &self.tools)
     }
 }
@@ -49,7 +49,7 @@ pub struct UpdateBody {
 
 impl UpdateBody {
     /// The fields that the caller sets.
-    pub fn fields(&self) -> AgentFields {
+    pub fn fields(&self) -> AgentWrite {
         fields(&self.name, &self.model, &self.instructions, &self.tools)
     }
 }
@@ -78,13 +78,13 @@ pub struct PageQuery {
     pub page_token: Option<String>,
 }
 
-fn fields(name: &str, model: &str, instructions: &str, tools: &[String]) -> AgentFields {
-    AgentFields {
+fn fields(name: &str, model: &str, instructions: &str, tools: &[String]) -> AgentWrite {
+    AgentWrite {
         name: name.to_owned(),
         model_id: model.to_owned(),
         instructions: instructions.to_owned(),
         tool_names: tools.to_vec(),
-        context: ContextPolicy::default(),
+        context: ContextPolicyPatch::default(),
     }
 }
 
