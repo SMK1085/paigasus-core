@@ -33,11 +33,16 @@ struct Inner {
     /// The verdict, its insert time and its insert number.
     map: HashMap<[u8; 32], (CachedVerdict, SystemTime, u64)>,
     /// The keys in insert order, with their insert number. A record whose number is not the number
-    /// in `map` is stale: its key expired or was put again. Its length is at most `entries`.
+    /// in `map` is stale: its key expired or was put again. Its length is at most `2 × entries`.
     order: VecDeque<([u8; 32], u64)>,
-    /// The number of stale records in `order`.
-    stale: usize,
     next: u64,
+}
+
+impl Inner {
+    /// True when `(key, seq)` is the record of a live entry.
+    fn live(&self, key: &[u8; 32], seq: u64) -> bool {
+        self.map.get(key).is_some_and(|(_, _, s)| *s == seq)
+    }
 }
 
 /// The bounded verdict cache. `entries == 0` turns it off.
@@ -59,7 +64,6 @@ impl JudgeCache {
             inner: Mutex::new(Inner {
                 map: HashMap::new(),
                 order: VecDeque::new(),
-                stale: 0,
                 next: 0,
             }),
         }
@@ -101,7 +105,6 @@ impl JudgeCache {
             Ok(age) if age < self.ttl => Some(v),
             _ => {
                 inner.map.remove(key);
-                inner.stale += 1;
                 None
             }
         }
@@ -116,24 +119,21 @@ impl JudgeCache {
         let now = self.clock.now();
         let seq = inner.next;
         inner.next += 1;
-        if inner.map.insert(key, (v, now, seq)).is_some() {
-            inner.stale += 1;
-        }
+        inner.map.insert(key, (v, now, seq));
         inner.order.push_back((key, seq));
-        if inner.order.len() <= self.entries {
-            return;
+        // The oldest live entry goes out only when the map is over the bound. A stale record at the
+        // front goes out on the way, and evicts nothing.
+        while inner.map.len() > self.entries {
+            let Some((old, s)) = inner.order.pop_front() else { break };
+            if inner.live(&old, s) {
+                inner.map.remove(&old);
+            }
         }
-        // Remove the stale records first, so a live entry goes out only when the map is full.
-        // After this, each live entry has exactly one record.
-        if inner.stale > 0 {
-            let Inner { map, order, stale, .. } = &mut *inner;
+        // A full scan for the stale records runs only when `order` holds twice the bound. So it
+        // runs at most once for each `entries` puts, and the cost of a put stays O(1) on average.
+        if inner.order.len() > 2 * self.entries {
+            let Inner { map, order, .. } = &mut *inner;
             order.retain(|(k, s)| map.get(k).is_some_and(|(_, _, live)| live == s));
-            *stale = 0;
-        }
-        // The live entries are the order records now, so this also bounds the map.
-        while inner.order.len() > self.entries {
-            let Some((old, _)) = inner.order.pop_front() else { break };
-            inner.map.remove(&old);
         }
     }
 }
@@ -342,6 +342,43 @@ mod tests {
         assert_eq!(c.get(&a), None, "a third key evicts the oldest");
         assert_eq!(c.get(&b), Some(verdict(false)));
         assert_eq!(c.get(&d), Some(verdict(true)));
+    }
+
+    #[test]
+    fn a_refreshed_expired_entry_keeps_the_insert_order() {
+        let clock = StepClock::new();
+        let c = cache(2, clock.clone());
+        let (a, b, d) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        c.put(a, verdict(true));
+        c.put(b, verdict(true));
+        clock.advance(Duration::from_secs(601));
+        assert_eq!(c.get(&a), None, "a expired and went out");
+        c.put(a, verdict(false));
+        assert_eq!(c.get(&a), Some(verdict(false)), "the refresh of a evicts nothing: two keys fit");
+        c.put(d, verdict(true));
+        assert_eq!(c.get(&a), Some(verdict(false)), "a is newer than b");
+        assert_eq!(c.get(&d), Some(verdict(true)));
+        let inner = c.inner.lock().unwrap();
+        assert!(!inner.map.contains_key(&b), "b is the oldest live entry, so it went out");
+    }
+
+    /// Each refresh of an expired entry leaves one stale record. The records stay bounded, and the
+    /// map never holds more than `entries`.
+    #[test]
+    fn the_order_records_stay_bounded_under_refreshes() {
+        let clock = StepClock::new();
+        let c = cache(3, clock.clone());
+        let keys = [[1u8; 32], [2u8; 32], [3u8; 32]];
+        for round in 0..20 {
+            for k in &keys {
+                assert_eq!(c.get(k), None, "round {round}: every entry expired");
+                c.put(*k, verdict(round % 2 == 0));
+            }
+            clock.advance(Duration::from_secs(601));
+            let inner = c.inner.lock().unwrap();
+            assert!(inner.order.len() <= 6, "round {round}: {} records", inner.order.len());
+            assert!(inner.map.len() <= 3);
+        }
     }
 
     #[test]

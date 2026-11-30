@@ -477,7 +477,18 @@ the failure:
 Under `detectors-block-high`, a failure at `high` blocks the call. So a judge outage blocks every
 call that goes to the judge. If you want a call to go through when the judge fails, ask the
 operator for a lower `failure_severity`, or use a rule on the kinds, as in "What one aggregated
-`max_severity` cannot express" above.
+`max_severity` cannot express" above. The `detectors-block-kinds` rule there does not list
+`judge_block`. If you use it in place of `detectors-block-high`, also keep the `block-judge` rule
+above, or add `judge_block` to the list:
+
+```cedar
+@id("detectors-block-kinds-judge")
+forbid (principal, action, resource)
+when { context.findings.containsAny(["secret_in_args", "injection_markers", "name_collision", "judge_block"]) };
+```
+
+This rule blocks a judge "block" verdict. It does not list `detector_error`, so a call whose only
+`high` finding is a judge failure goes through.
 
 **Cost.** With the default billing, the judge tokens count against the token budget of your
 organization. A judge call uses about 1,600 to 2,100 tokens, and more with a long system text. A

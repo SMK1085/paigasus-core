@@ -2062,8 +2062,10 @@ seconds. The event names the member (`reason`) and holds no text.
 `tool_interception.decide_timeout_secs` together, or change the model
 (`RUNBOOK-tool-policies.md` section 12). For `not_configured`, add the judge table, or ask the
 tenant to opt out. For `too_large`, increase `judge.max_argument_bytes` (at most 1048576), and
-plan for the token cost (`RUNBOOK-tool-policies.md` section 12), or remove the tool from
-`judge.always_tools`.
+plan for the token cost (`RUNBOOK-tool-policies.md` section 12). You can also remove the tool
+from `judge.always_tools`. This stops only the calls that `always_tools` alone selects. A call
+whose highest earlier finding is in the band (by default `low` to `medium`) still goes to the
+judge and can still give `too_large`. For such calls, increase `judge.max_argument_bytes`.
 
 ### `TargetDown` — a scrape target is unreachable (critical)
 
