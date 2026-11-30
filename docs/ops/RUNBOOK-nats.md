@@ -332,7 +332,10 @@ in Redis until the relay can publish.
 3. Deploy `gateway-decision-exporter.creds` with the gateway.
 4. Set `[decision_log.export]` in the gateway config. `gateway.toml.example` shows the keys. The
    route is on when the table is present. It does not need `[decision_log] enabled = true`.
-5. Restart the gateway. Call `GET /v1/decisions/trace` with an `org_admin` token to check the route.
+5. Restart the gateway. Use an `org_admin` token to call
+   `GET /v1/decisions/trace?since=<RFC 3339 start>&until=<RFC 3339 end>`. Both bounds are required.
+   Example: `since=2026-11-30T00:00:00Z&until=2026-11-30T01:00:00Z`. A call without both bounds
+   returns a range refusal. This refusal does not mean that the rollout failed.
 
 **Operator rules.**
 
