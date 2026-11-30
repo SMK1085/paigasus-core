@@ -198,3 +198,69 @@ async fn default_partition_gauge_counts_the_allowed_default() {
         gauge.3
     );
 }
+
+/// A row in the denied default blocks the create of the denied leaf for its month: Postgres
+/// refuses to attach a range that the default already holds a row for. The two other leaves of
+/// the month must still be created, and the tick must report the error.
+#[tokio::test]
+async fn ensure_ahead_creates_the_other_leaves_after_one_leaf_fails() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    db.execute_unprepared("INSERT INTO audit_log (id, occurred_at, action, outcome) VALUES (gen_random_uuid(), TIMESTAMPTZ '2031-11-15 00:00:00+00', 'GetProject', 'denied')")
+        .await
+        .expect("insert into the denied default");
+
+    let m = PgPartitionMaintainer::new(db.clone());
+    let now = Utc.with_ymd_and_hms(2031, 11, 15, 0, 0, 0).unwrap();
+    let report = m
+        .tick(
+            now,
+            RetentionPolicy {
+                ahead_months: 0,
+                denied_months: 0,
+                committed_months: 0,
+            },
+        )
+        .await;
+
+    assert!(report.errored, "the failed denied leaf must mark the tick as errored");
+    assert_eq!(report.created, 2, "the committed and the allowed leaf are still created");
+    assert!(leaf_exists(&db, "audit_log_committed_2031_11").await, "the leaf before the failed one must exist");
+    assert!(leaf_exists(&db, "audit_log_allowed_2031_11").await, "the leaf after the failed one must exist");
+    assert!(!leaf_exists(&db, "audit_log_denied_2031_11").await, "the blocked denied leaf must not exist");
+}
+
+/// A view that depends on the aged denied leaf makes its `DROP TABLE` fail. The aged committed
+/// and allowed leaves must still be dropped, and the tick must report the error.
+#[tokio::test]
+async fn prune_drops_the_other_leaves_after_one_drop_fails() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let m = PgPartitionMaintainer::new(db.clone());
+    let no_retention = RetentionPolicy {
+        ahead_months: 0,
+        denied_months: 0,
+        committed_months: 0,
+    };
+    m.tick(Utc.with_ymd_and_hms(2026, 3, 15, 0, 0, 0).unwrap(), no_retention).await;
+    db.execute_unprepared("CREATE VIEW blocks_denied_drop AS SELECT id FROM audit_log_denied_2026_03")
+        .await
+        .expect("create the dependent view");
+
+    let report = m
+        .tick(
+            Utc.with_ymd_and_hms(2026, 7, 15, 0, 0, 0).unwrap(),
+            RetentionPolicy {
+                ahead_months: 0,
+                denied_months: 2,
+                committed_months: 2,
+            },
+        )
+        .await;
+
+    assert!(report.errored, "the failed drop must mark the tick as errored");
+    assert_eq!(report.dropped_denied, 0, "the blocked denied leaf is not dropped");
+    assert_eq!(report.dropped_committed, 1, "the committed leaf is still dropped");
+    assert_eq!(report.dropped_allowed, 1, "the allowed leaf is still dropped");
+    assert!(leaf_exists(&db, "audit_log_denied_2026_03").await);
+    assert!(!leaf_exists(&db, "audit_log_committed_2026_03").await);
+    assert!(!leaf_exists(&db, "audit_log_allowed_2026_03").await);
+}

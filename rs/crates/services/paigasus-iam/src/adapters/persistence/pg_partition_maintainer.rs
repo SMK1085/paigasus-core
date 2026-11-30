@@ -69,24 +69,20 @@ impl PgPartitionMaintainer {
     pub async fn tick(&self, now: DateTime<Utc>, policy: RetentionPolicy) -> MaintenanceReport {
         let mut report = MaintenanceReport::default();
 
-        match self.ensure_partitions_ahead(now, policy.ahead_months).await {
-            Ok(n) => report.created = n,
-            Err(e) => {
-                report.errored = true;
-                tracing::warn!(error = %e, "audit partition create-ahead failed; will retry next tick");
-            }
+        let (created, create_err) = self.ensure_partitions_ahead(now, policy.ahead_months).await;
+        report.created = created;
+        if let Some(e) = create_err {
+            report.errored = true;
+            tracing::warn!(error = %e, "audit partition create-ahead failed; will retry next tick");
         }
         // prune runs regardless of create-ahead's outcome (independence, §5.1).
-        match self.prune(now, policy).await {
-            Ok(p) => {
-                report.dropped_denied = p.denied;
-                report.dropped_committed = p.committed;
-                report.dropped_allowed = p.allowed;
-            }
-            Err(e) => {
-                report.errored = true;
-                tracing::warn!(error = %e, "audit partition prune failed; will retry next tick");
-            }
+        let (pruned, prune_err) = self.prune(now, policy).await;
+        report.dropped_denied = pruned.denied;
+        report.dropped_committed = pruned.committed;
+        report.dropped_allowed = pruned.allowed;
+        if let Some(e) = prune_err {
+            report.errored = true;
+            tracing::warn!(error = %e, "audit partition prune failed; will retry next tick");
         }
 
         // Refresh the default-partition-rows gauge (the "create-ahead fell behind" signal). A
@@ -127,18 +123,26 @@ impl PgPartitionMaintainer {
     /// could both observe a leaf absent (both reads happen before either takes the lock) and both
     /// increment `created` for the one leaf that only one of them actually creates. Checking
     /// existence under the same lock that guards the CREATE closes that race.
-    async fn ensure_partitions_ahead(&self, now: DateTime<Utc>, ahead_months: u32) -> Result<u64, DbErr> {
+    ///
+    /// One failed leaf does not stop the others: the first error is returned with the count of
+    /// leaves created.
+    async fn ensure_partitions_ahead(&self, now: DateTime<Utc>, ahead_months: u32) -> (u64, Option<DbErr>) {
         let mut created = 0;
+        let mut first_err = None;
         let mut ym = (now.year(), now.month());
         for _ in 0..=ahead_months {
             for sub in ["committed", "denied", "allowed"] {
-                if self.ensure_leaf(sub, ym.0, ym.1).await? {
-                    created += 1;
+                match self.ensure_leaf(sub, ym.0, ym.1).await {
+                    Ok(true) => created += 1,
+                    Ok(false) => {}
+                    Err(e) => {
+                        first_err.get_or_insert(e);
+                    }
                 }
             }
             ym = add_one_month(ym);
         }
-        Ok(created)
+        (created, first_err)
     }
 
     /// Atomically ensure the `audit_log_<sub>_<year>_<month1>` leaf exists: within ONE
@@ -170,18 +174,32 @@ impl PgPartitionMaintainer {
     /// leaves older than `committed_months` (`allowed` shares the committed retention). Enumerates
     /// ACTUAL child leaves from the catalog and drops those whose parsed `YYYY_MM` is strictly
     /// before the cutoff month. Never drops a `*_default`.
-    async fn prune(&self, now: DateTime<Utc>, policy: RetentionPolicy) -> Result<Pruned, DbErr> {
+    ///
+    /// One failed listing or drop does not stop the others: the first error is returned with the
+    /// counts of leaves dropped.
+    async fn prune(&self, now: DateTime<Utc>, policy: RetentionPolicy) -> (Pruned, Option<DbErr>) {
         let mut dropped = Pruned::default();
+        let mut first_err = None;
         for (sub, months) in [("denied", policy.denied_months), ("committed", policy.committed_months), ("allowed", policy.committed_months)] {
             if months == 0 {
                 continue; // 0 = never drop this outcome
             }
             let cutoff = subtract_months((now.year(), now.month()), months);
-            for leaf in self.child_leaves(sub).await? {
+            let leaves = match self.child_leaves(sub).await {
+                Ok(leaves) => leaves,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    continue;
+                }
+            };
+            for leaf in leaves {
                 if let Some(ym) = parse_leaf_month(&leaf, sub)
                     && ym < cutoff
                 {
-                    self.run_ddl(&format!("DROP TABLE IF EXISTS {leaf};")).await?;
+                    if let Err(e) = self.run_ddl(&format!("DROP TABLE IF EXISTS {leaf};")).await {
+                        first_err.get_or_insert(e);
+                        continue;
+                    }
                     match sub {
                         "denied" => dropped.denied += 1,
                         "committed" => dropped.committed += 1,
@@ -190,7 +208,7 @@ impl PgPartitionMaintainer {
                 }
             }
         }
-        Ok(dropped)
+        (dropped, first_err)
     }
 
     /// Names of the concrete leaf partitions under `audit_log_<sub>` (excludes the default, whose
