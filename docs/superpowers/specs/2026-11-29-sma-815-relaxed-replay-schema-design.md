@@ -56,10 +56,11 @@ makes the copy automatically, from the schema that IAM serves.
 
 The relaxation has two intended effects on a verdict, and one side effect. Intended: a call that
 conforms now reaches the policy, and it now enters the temporal history, so the temporal counts
-are correct. Side effect: a policy that reads `context.input.*` or `context.input_text` gets an
-evaluation error on replay, and Cedar skips that policy. So a `forbid` that reads an argument
-with no `has` check is skipped, and replay can `ALLOW` a call that the gateway blocked. A `forbid`
-that tests the attribute with `has` first still evaluates. The warning says this
+are correct. Side effect: replay supplies `context.input` as `{}`. A policy that reads an attribute of
+`context.input` (such as `context.input.q`) or reads `context.input_text` gets an evaluation error on
+replay, and Cedar skips that policy. So a `forbid` that does this with no `has` check is skipped, and
+replay can `ALLOW` a call that the gateway blocked. A `forbid` that tests the attribute with `has`
+first still evaluates. A `forbid` such as `context.input == {}` also still evaluates. The warning says this
 (5.5), and a test pins it (5.6).
 
 ## 3. Constraints and facts
@@ -260,8 +261,8 @@ WARNING: Dogwood 1.2 checks each replayed call against its action schema. The tr
   arguments, so with your real schema every call to a tool with a required argument replays as DENY.
   Replay against <path>. It is your schema with every context.input attribute and context.input_text
   optional and the temporal slot attributes removed. Do not deploy or validate against that file.
-  A forbid that reads context.input or context.input_text with no `has` check fails on replay, and
-  Cedar skips it. So replay can ALLOW a call that the gateway blocked.
+  A forbid that reads an attribute of context.input (such as context.input.q) or context.input_text
+  fails on replay when it has no `has` check. Cedar skips it, so replay can ALLOW a blocked call.
 ```
 
 and, when `undeclared > 0`:

@@ -12,7 +12,7 @@ use async_nats::jetstream::{self, consumer::DeliverPolicy, consumer::pull::Order
 use futures::StreamExt;
 use time::OffsetDateTime;
 
-use super::guarded_write::{WriteError, write_guarded};
+use super::guarded_write::{FileIdentity, WriteError, write_guarded_ids};
 use super::jetstream::{STREAM, subject_for};
 use super::replay_schema::read_policy_schema;
 use crate::application::decision_export::{Exit, ExportArgs, Exported, USAGE, count_undeclared, export, parse_args, relaxed_path, same_existing_file};
@@ -170,13 +170,13 @@ pub async fn read_bounded(args: &ExportArgs) -> Result<ReadResult, ReaderError> 
     Ok(ReadResult { events: out, stopped_at: None })
 }
 
-fn write_all(args: &ExportArgs, protected: &[&Path], lines: &[String]) -> Result<(), WriteError> {
+fn write_all(args: &ExportArgs, protected: &[&Path], identities: &[FileIdentity], lines: &[String]) -> Result<(), WriteError> {
     let mut text = lines.join("\n");
     if !text.is_empty() {
         text.push('\n');
     }
     match &args.out {
-        Some(path) => write_guarded(path, protected, text.as_bytes()),
+        Some(path) => write_guarded_ids(path, protected, identities, text.as_bytes()),
         None => std::io::stdout().lock().write_all(text.as_bytes()).map_err(WriteError::Io),
     }
 }
@@ -194,9 +194,11 @@ pub async fn run(args: Vec<String>) -> Exit {
     // The schema work comes first, so that a bad schema never starts a NATS read.
     let relaxed = match &args.policy_schema {
         Some(path) => {
-            let prepared = read_policy_schema(path)
-                .and_then(|text| relax(&text).map_err(|e| e.to_string()))
-                .and_then(|relaxed| gateway_actions(&relaxed).map(|declared| (relaxed, declared)).map_err(|e| e.to_string()));
+            let prepared = read_policy_schema(path).and_then(|input| {
+                let relaxed = relax(&input.text).map_err(|e| e.to_string())?;
+                let declared = gateway_actions(&relaxed).map_err(|e| e.to_string())?;
+                Ok((relaxed, declared, input.identity))
+            });
             match prepared {
                 Ok(pair) => Some(pair),
                 Err(e) => {
@@ -224,7 +226,7 @@ pub async fn run(args: Vec<String>) -> Exit {
     result.summary.read_stopped_at = read.stopped_at;
     // `parse_args` makes sure that `--out` is set when `--policy-schema` is set.
     let relaxed_file = args.out.as_deref().filter(|_| relaxed.is_some()).map(relaxed_path);
-    if let Some((_, declared)) = &relaxed {
+    if let Some((_, declared, _)) = &relaxed {
         result.summary.replay_schema = relaxed_file.clone();
         result.summary.undeclared = count_undeclared(&result.actions, declared);
     }
@@ -237,7 +239,9 @@ pub async fn run(args: Vec<String>) -> Exit {
         return Exit::BadArgs;
     }
     let trace_protected: Vec<&Path> = args.policy_schema.iter().chain(args.report.iter()).map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
-    match write_all(&args, &trace_protected, &result.lines) {
+    // The identity of the opened schema does not depend on its path after the read.
+    let schema_ids: Vec<FileIdentity> = relaxed.iter().map(|(_, _, identity)| *identity).collect();
+    match write_all(&args, &trace_protected, &schema_ids, &result.lines) {
         Ok(()) => {}
         Err(WriteError::Alias) => {
             eprintln!("error: --out must not be the same file as --policy-schema, --report or the relaxed schema file");
@@ -248,9 +252,9 @@ pub async fn run(args: Vec<String>) -> Exit {
             return Exit::Nats;
         }
     }
-    if let (Some((text, _)), Some(path)) = (&relaxed, &relaxed_file) {
+    if let (Some((text, _, _)), Some(path)) = (&relaxed, &relaxed_file) {
         let others: Vec<&Path> = args.out.iter().chain(args.report.iter()).chain(args.policy_schema.iter()).map(PathBuf::as_path).collect();
-        match write_guarded(path, &others, text.as_bytes()) {
+        match write_guarded_ids(path, &others, &schema_ids, text.as_bytes()) {
             Ok(()) => {}
             Err(WriteError::Alias) => {
                 eprintln!("error: the relaxed schema file must not be the same file as --out, --report or --policy-schema");
@@ -265,7 +269,7 @@ pub async fn run(args: Vec<String>) -> Exit {
     eprint!("{summary}");
     if let Some(path) = &args.report {
         let others: Vec<&Path> = args.out.iter().chain(args.policy_schema.iter()).map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
-        match write_guarded(path, &others, summary.as_bytes()) {
+        match write_guarded_ids(path, &others, &schema_ids, summary.as_bytes()) {
             Ok(()) => {}
             Err(WriteError::Alias) => {
                 eprintln!("error: {}", report_alias_text(relaxed_file.is_some()));
@@ -301,6 +305,24 @@ fn out_alias(out: &Path, policy_schema: Option<&Path>, report: Option<&Path>, re
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::adapters::decision_log::guarded_write::write_guarded;
+
+    #[test]
+    fn a_relaxed_file_hard_linked_to_a_renamed_policy_schema_is_refused_and_the_schema_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (schema, moved, relaxed) = (
+            dir.path().join("policy.cedarschema"),
+            dir.path().join("moved.cedarschema"),
+            dir.path().join("trace.dw.replay.cedarschema"),
+        );
+        std::fs::write(&schema, "schema").unwrap();
+        let read = super::super::replay_schema::read_policy_schema(&schema).unwrap();
+        std::fs::rename(&schema, &moved).unwrap();
+        std::fs::hard_link(&moved, &relaxed).unwrap();
+        let result = write_guarded_ids(&relaxed, &[&schema], &[read.identity], "relaxed".as_bytes());
+        assert!(matches!(result, Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "schema");
+    }
 
     #[test]
     fn a_hard_link_relaxed_file_to_the_policy_schema_is_refused_and_the_schema_stays() {

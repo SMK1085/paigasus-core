@@ -429,8 +429,8 @@ impl fmt::Display for Summary {
             writeln!(f, "  arguments, so with your real schema every call to a tool with a required argument replays as DENY.")?;
             writeln!(f, "  Replay against {path}. It is your schema with every context.input attribute and context.input_text")?;
             writeln!(f, "  optional and the temporal slot attributes removed. Do not deploy or validate against that file.")?;
-            writeln!(f, "  A forbid that reads context.input or context.input_text with no `has` check fails on replay, and")?;
-            writeln!(f, "  Cedar skips it. So replay can ALLOW a call that the gateway blocked.")?;
+            writeln!(f, "  A forbid that reads an attribute of context.input (such as context.input.q) or context.input_text")?;
+            writeln!(f, "  fails on replay when it has no `has` check. Cedar skips it, so replay can ALLOW a blocked call.")?;
             if self.undeclared > 0 {
                 writeln!(f, "WARNING: {} lines name an action that {path} does not declare. Dogwood 1.2 denies them", self.undeclared)?;
                 writeln!(f, "  (\"nonconforming decision event\"), whatever the policy says.")?;
@@ -792,8 +792,8 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
 arguments, so with your real schema every call to a tool with a required argument replays as DENY.\n  \
 Replay against /tmp/acme.log.replay.cedarschema. It is your schema with every context.input attribute and context.input_text\n  \
 optional and the temporal slot attributes removed. Do not deploy or validate against that file.\n  \
-A forbid that reads context.input or context.input_text with no `has` check fails on replay, and\n  \
-Cedar skips it. So replay can ALLOW a call that the gateway blocked.\n";
+A forbid that reads an attribute of context.input (such as context.input.q) or context.input_text\n  \
+fails on replay when it has no `has` check. Cedar skips it, so replay can ALLOW a blocked call.\n";
 
     #[test]
     fn the_summary_names_the_relaxed_file() {

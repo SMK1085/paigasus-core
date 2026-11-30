@@ -2041,9 +2041,10 @@ deploy the copy.
 **Residuals.** Replay of a relaxed copy is not a full proof of the gateway decision.
 
 - A line whose action the schema does not declare replays as `DENY`. The export summary counts these lines only when you give `--policy-schema`.
-- A `forbid` policy that reads `context.input` or `context.input_text` with no `has` check fails on
-  replay, and Cedar skips it. Replay can then `ALLOW` a call that the gateway blocked. A policy that
-  tests the attribute with `has` first still evaluates.
+- Replay supplies `context.input` as `{}`. A `forbid` policy that reads an attribute of `context.input`
+  (for example `context.input.q`) or reads `context.input_text` fails on replay when it has no `has`
+  check. Cedar skips it. Replay can then `ALLOW` a call that the gateway blocked. A policy that tests
+  the attribute with `has` first still evaluates. A policy such as `context.input == {}` also still evaluates.
 - A revision 1 schema has no `max_severity`. Every call then replays as `DENY`.
 - Replay omits the floor policy set.
 

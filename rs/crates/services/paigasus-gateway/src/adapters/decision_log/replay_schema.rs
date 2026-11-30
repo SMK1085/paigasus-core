@@ -8,27 +8,37 @@ use std::path::Path;
 
 use paigasus_gateway_core::decision_log::replay_schema::relax;
 
-use super::guarded_write::{WriteError, write_guarded};
+use super::guarded_write::{FileIdentity, WriteError, write_guarded_ids};
 use crate::application::decision_export::{Exit, USAGE, parse_relax_args};
 
 /// The largest policy schema file that the command reads: 16 MiB.
 pub const MAX_POLICY_SCHEMA_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Read the policy schema file.
+/// The text of the policy schema file, and the identity of the file that the command opened.
+#[derive(Debug)]
+pub(crate) struct PolicySchemaInput {
+    pub text: String,
+    pub identity: FileIdentity,
+}
+
+/// Read the policy schema file. The identity comes from the open handle, so a rename of the file after the
+/// read does not change it.
 ///
 /// # Errors
 ///
 /// A text for the operator when the file cannot be read, is larger than 16 MiB or is not UTF-8.
-pub fn read_policy_schema(path: &Path) -> Result<String, String> {
+pub(crate) fn read_policy_schema(path: &Path) -> Result<PolicySchemaInput, String> {
     let shown = path.display();
     let unreadable = || format!("--policy-schema {shown} could not be read");
     let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let identity = FileIdentity::of(&file).map_err(|_| unreadable())?;
     let mut bytes = Vec::new();
     file.take(MAX_POLICY_SCHEMA_BYTES + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
     if bytes.len() as u64 > MAX_POLICY_SCHEMA_BYTES {
         return Err(format!("--policy-schema {shown} is larger than 16 MiB"));
     }
-    String::from_utf8(bytes).map_err(|_| format!("--policy-schema {shown} is not UTF-8"))
+    let text = String::from_utf8(bytes).map_err(|_| format!("--policy-schema {shown} is not UTF-8"))?;
+    Ok(PolicySchemaInput { text, identity })
 }
 
 /// `decisions relax-schema`: read the policy schema, write the relaxed copy. It reads no stream and needs no
@@ -42,14 +52,21 @@ pub fn run_relax_schema(args: Vec<String>) -> Exit {
             return Exit::BadArgs;
         }
     };
-    let relaxed = match read_policy_schema(&parsed.policy_schema).and_then(|text| relax(&text).map_err(|e| e.to_string())) {
+    let input = match read_policy_schema(&parsed.policy_schema) {
+        Ok(input) => input,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return Exit::BadArgs;
+        }
+    };
+    let relaxed = match relax(&input.text) {
         Ok(relaxed) => relaxed,
         Err(e) => {
             eprintln!("error: {e}");
             return Exit::BadArgs;
         }
     };
-    match write_guarded(&parsed.out, &[parsed.policy_schema.as_path()], relaxed.as_bytes()) {
+    match write_guarded_ids(&parsed.out, &[parsed.policy_schema.as_path()], &[input.identity], relaxed.as_bytes()) {
         Ok(()) => {}
         Err(WriteError::Alias) => {
             eprintln!("error: --out must not be the same file as --policy-schema");
@@ -70,6 +87,21 @@ pub fn run_relax_schema(args: Vec<String>) -> Exit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::decision_log::guarded_write::write_guarded;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_input_renamed_after_the_read_is_still_protected_by_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, renamed, out) = (dir.path().join("in.cedarschema"), dir.path().join("moved.cedarschema"), dir.path().join("out.cedarschema"));
+        std::fs::write(&input, "original").unwrap();
+        let read = read_policy_schema(&input).unwrap();
+        std::fs::rename(&input, &renamed).unwrap();
+        std::fs::hard_link(&renamed, &out).unwrap();
+        let result = write_guarded_ids(&out, &[&input], &[read.identity], b"relaxed");
+        assert!(matches!(result, Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "original");
+    }
 
     #[cfg(unix)]
     #[test]
@@ -105,7 +137,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("max.cedarschema");
         std::fs::write(&path, vec![b' '; MAX_POLICY_SCHEMA_BYTES as usize]).unwrap();
-        assert_eq!(read_policy_schema(&path).unwrap().len() as u64, MAX_POLICY_SCHEMA_BYTES);
+        assert_eq!(read_policy_schema(&path).unwrap().text.len() as u64, MAX_POLICY_SCHEMA_BYTES);
     }
 
     #[test]
