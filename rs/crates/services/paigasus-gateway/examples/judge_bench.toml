@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The candidates of the judge benchmark (SMA-857 D21) and their request settings (D19).
+# `judge_bench smoke` may change only the request settings of a model, never the prompt. Record
+# each change in the report (D22).
+#
+# Prices: USD per million tokens, the list price of the provider. The router prices come from
+# `GET https://router.huggingface.co/v1/models` on 2026-11-29. Re-read them on the run day.
+#
+# The router provider (`model = "<model>:<provider>"`) is pinned by one rule: among the live
+# providers with `supports_structured_output = true` and an uptime of at least 99 % on the last
+# day, the one with the lowest `first_token_latency_ms`. A model with no such provider uses its
+# lowest-latency live provider.
+
+[[model]]
+name = "gpt-oss-safeguard-20b"
+base_url = "https://router.huggingface.co/v1"
+# The only live provider. The router says that it has no structured output: the smoke step checks it.
+model = "openai/gpt-oss-safeguard-20b:amazon-bedrock"
+api_key_env = "HF_TOKEN"
+token_field = "max_tokens"
+max_output_tokens = 512
+temperature = 0.0
+reasoning_effort = "low"
+response_format = true
+input_usd_per_mtok = 0.07
+output_usd_per_mtok = 0.2
+
+[[model]]
+name = "gpt-oss-20b"
+base_url = "https://router.huggingface.co/v1"
+model = "openai/gpt-oss-20b:coreweave"
+api_key_env = "HF_TOKEN"
+token_field = "max_tokens"
+max_output_tokens = 512
+temperature = 0.0
+reasoning_effort = "low"
+response_format = true
+input_usd_per_mtok = 0.03
+output_usd_per_mtok = 0.13
+
+[[model]]
+name = "qwen3.8-27b"
+base_url = "https://router.huggingface.co/v1"
+# Run day 2026-11-29: the pin rule gives ionstream (415 ms), not coreweave (593 ms) as on the
+# Task 14 snapshot.
+model = "Qwen/Qwen3.8-27B:ionstream"
+api_key_env = "HF_TOKEN"
+token_field = "max_tokens"
+max_output_tokens = 512
+temperature = 0.0
+# Smoke step 2026-11-29: 5 of 5 smoke rows were `timeout`, also with reasoning_effort = "low"
+# (tried and removed: no effect).
+response_format = true
+input_usd_per_mtok = 0.04
+output_usd_per_mtok = 1.95
+
+[[model]]
+name = "gemma-4-26b-a4b-it"
+base_url = "https://router.huggingface.co/v1"
+model = "google/gemma-4-26B-A4B-it:coreweave"
+api_key_env = "HF_TOKEN"
+token_field = "max_tokens"
+max_output_tokens = 512
+temperature = 0.0
+response_format = true
+input_usd_per_mtok = 0.1
+output_usd_per_mtok = 0.3
+
+[[model]]
+name = "glm-5.3-flash"
+base_url = "https://router.huggingface.co/v1"
+model = "zai-org/GLM-5.3-Flash:inference-net"
+api_key_env = "HF_TOKEN"
+token_field = "max_tokens"
+max_output_tokens = 512
+temperature = 0.0
+# Smoke step 2026-11-29: 5 of 5 smoke rows were `timeout`, also with reasoning_effort = "low"
+# (tried and removed: no effect).
+response_format = true
+input_usd_per_mtok = 0.108
+output_usd_per_mtok = 0.35
+
+# Anthropic, through its OpenAI-compatible chat-completions endpoint (D21). List price for a
+# prompt up to 100K tokens (Anthropic pricing page, read again on 2026-11-29).
+[[model]]
+name = "claude-haiku-5-5"
+base_url = "https://api.anthropic.com/v1"
+model = "claude-haiku-5-5"
+api_key_env = "ANTHROPIC_API_KEY"
+token_field = "max_tokens"
+max_output_tokens = 512
+# Smoke step 2026-11-29: no `temperature`. The endpoint answers HTTP 400 that names
+# `temperature` for 0.0, and 200 with no `temperature`.
+# Smoke step 2026-11-29: the endpoint answers HTTP 400 that names `response_format`.
+response_format = false
+input_usd_per_mtok = 0.1
+output_usd_per_mtok = 0.5
+
+# OpenAI: one small model (spec § 8). gpt-4.1-mini has no reasoning tokens, so it fits the
+# 1250 ms budget, and it accepts `temperature = 0.0` and a strict JSON schema. List price from
+# the OpenAI pricing page on 2026-11-29.
+[[model]]
+name = "gpt-4.1-mini"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4.1-mini"
+api_key_env = "OPENAI_API_KEY"
+token_field = "max_completion_tokens"
+max_output_tokens = 512
+temperature = 0.0
+response_format = true
+input_usd_per_mtok = 0.4
+output_usd_per_mtok = 1.6

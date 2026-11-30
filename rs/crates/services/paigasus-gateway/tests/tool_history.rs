@@ -163,7 +163,12 @@ fn rig_with(o: Options) -> Rig {
     let s = ToolPolicySettings { default_mode: o.mode, ..settings() };
     let source = o.source.unwrap_or_else(|| Arc::new(FilePolicySource::new(dir.path())));
     let cache = PolicyCache::new(source, CacheSettings::from_settings(&s), Arc::new(HmacHistoryDigester::keyless()));
-    let tp = Arc::new(RequestToolPolicy::new(cache, s, Arc::clone(&recorder)).with_history(Arc::clone(&history)));
+    let mut tp = RequestToolPolicy::new(cache, s, Arc::clone(&recorder)).with_history(Arc::clone(&history));
+    if o.slow_after_reserve {
+        // PD4: the slow webhook runs only for an org that opted in to it.
+        tp = tp.with_org_webhooks(HashMap::from([(org(), Arc::from(["slow_hook".to_owned()]))]));
+    }
+    let tp = Arc::new(tp);
     let mut decider = CedarDecider::new(Arc::clone(&recorder)).with_history(Arc::clone(&history));
     if o.slow_after_reserve {
         decider = slow_pipeline(decider);
@@ -791,14 +796,14 @@ impl SessionStore for LookupDown {
     }
 }
 
-/// A judge that sleeps 5 s, then gives no findings. The judge needs no opt-in, so the pipeline
-/// waits for it in every context (SMA-856 C8).
+/// A webhook `slow_hook` that sleeps 5 s, then gives no findings. The rig opts the org in to it
+/// when `slow_after_reserve` is set (SMA-857 PD4).
 struct SlowHook;
 
 #[async_trait::async_trait]
 impl Detector for SlowHook {
     fn name(&self) -> &str {
-        "judge"
+        "slow_hook"
     }
     async fn detect(&self, batch: Arc<DetectBatch>) -> Result<Vec<Vec<Finding>>, DetectorError> {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -816,8 +821,8 @@ fn slow_pipeline(decider: CedarDecider) -> CedarDecider {
     };
     let pipeline = Arc::new(DetectorPipeline::new(
         Arc::new(BuiltInDetector::new(settings.max_scan_bytes)),
-        Vec::<Arc<dyn Detector>>::new(),
-        Some(Arc::new(SlowHook)),
+        vec![Arc::new(SlowHook) as Arc<dyn Detector>],
+        None,
         settings.timeout,
     ));
     decider.with_detectors(pipeline, Duration::from_secs(20), settings)

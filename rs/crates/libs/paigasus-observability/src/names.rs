@@ -86,6 +86,13 @@ pub const GATEWAY_TOOL_POLICY_DETECTOR_SECONDS: &str = "gateway_tool_policy_dete
 /// (at most 8, set by the operator, never tenant content; `unknown` for `unknown_provider`);
 /// `reason` = one of the 16 fixed failure reasons. No label carries tenant content.
 pub const GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL: &str = "gateway_tool_policy_webhook_failures_total";
+/// Tool calls that the judge model saw (SMA-857 D18). `outcome` = `block` | `allow` | `cache_block` |
+/// `cache_allow` | one of the nine fixed judge failures | `panicked`. Calls that the pipeline did not
+/// select are not counted. No label carries tenant content.
+pub const GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL: &str = "gateway_tool_policy_judge_calls_total";
+/// Judge model tokens (SMA-857 D10, D18). `billing` = `tenant` | `operator`: who pays. No label
+/// carries tenant content.
+pub const GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL: &str = "gateway_tool_policy_judge_tokens_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -511,6 +518,8 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_FINDINGS_TOTAL,
     GATEWAY_TOOL_POLICY_DETECTOR_SECONDS,
     GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
+    GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
+    GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -666,6 +675,8 @@ mod tests {
             GATEWAY_TOOL_POLICY_FINDINGS_TOTAL,
             GATEWAY_TOOL_POLICY_DETECTOR_SECONDS,
             GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
+            GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
+            GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

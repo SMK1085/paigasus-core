@@ -3112,6 +3112,11 @@ class PutToolPolicySettingsRequest(betterproto2.Message):
     SMA-856: absent keeps the current list; present replaces it; an empty list clears it.
     """
 
+    judge: "bool | None" = betterproto2.field(5, betterproto2.TYPE_BOOL, optional=True)
+    """
+    SMA-857: absent keeps the current value; present sets it.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "PutToolPolicySettingsRequest", PutToolPolicySettingsRequest
@@ -3881,6 +3886,12 @@ class ToolPolicySettings(betterproto2.Message):
     """
     SMA-856: the webhook providers that this tenant opts in to, sorted, unique. The gateway
     decides which of them may run for this org (the provider's `orgs`).
+    """
+
+    judge: "bool" = betterproto2.field(6, betterproto2.TYPE_BOOL)
+    """
+    SMA-857: the tenant opts in to the judge model. The gateway sends selected tool calls of
+    this org to the judge only when this is true. The tenant pays for the judge tokens.
     """
 
 
