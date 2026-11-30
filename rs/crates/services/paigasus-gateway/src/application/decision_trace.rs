@@ -67,6 +67,7 @@ pub struct ExportLimits {
 }
 
 /// The org slot and the permit. Dropping it releases both.
+#[must_use = "dropping the slot releases the org and the permit"]
 pub struct ExportSlot {
     org: Uuid,
     in_flight: Arc<Mutex<HashSet<Uuid>>>,
@@ -81,10 +82,37 @@ impl Drop for ExportSlot {
 
 /// The JSON body and the slot that bounds it. The slot stays with the body until the body is fully sent or
 /// dropped (ruling P10, amended): `max_concurrent` then bounds the bodies that are still in flight to slow
-/// clients, not only the CPU stage. The HTTP adapter must keep `slot` alive for the whole response body.
+/// clients, not only the CPU stage. The fields are private: the only way out is
+/// `axum::body::Body::from`, whose stream owns the slot and drops it when the stream ends or the body is dropped.
+#[must_use = "dropping the body releases the export slot"]
 pub struct ExportBody {
-    pub bytes: Vec<u8>,
-    pub slot: ExportSlot,
+    bytes: Vec<u8>,
+    slot: ExportSlot,
+}
+
+impl ExportBody {
+    /// The length of the body in bytes, for a `Content-Length` header.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Whether the body has no bytes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+impl From<ExportBody> for axum::body::Body {
+    fn from(body: ExportBody) -> Self {
+        let ExportBody { bytes, slot } = body;
+        // The state holds the chunk until the first poll and the slot until the poll that ends the stream.
+        let stream = futures::stream::unfold((Some(bytes::Bytes::from(bytes)), Some(slot)), |(chunk, slot)| async move {
+            chunk.map(|c| (Ok::<_, std::convert::Infallible>(c), (None, slot)))
+        });
+        axum::body::Body::from_stream(stream)
+    }
 }
 
 impl fmt::Debug for ExportSlot {

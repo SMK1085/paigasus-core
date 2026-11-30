@@ -16,7 +16,7 @@ use paigasus_gateway::adapters::http::error::{GatewayError, RangeRefusal};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
 use paigasus_gateway::application::decision_export::{Exported, TraceQuery, parse_filters};
 use paigasus_gateway::application::decision_source::DecisionSource;
-use paigasus_gateway::application::decision_trace::{DecisionTraceExport, ExportCaller, ExportLimits, RECENT_WARNING, TraceRequest};
+use paigasus_gateway::application::decision_trace::{DecisionTraceExport, ExportBody, ExportCaller, ExportLimits, RECENT_WARNING, TraceRequest};
 use paigasus_gateway_core::decision_log::{DecisionRecord, RecordHeader, ReportedCall, build_response};
 use paigasus_gateway_core::{Basis, BlockCode, DecisionContext, ReportDecision, ReportEntry};
 use paigasus_kernel::CedarUid;
@@ -182,6 +182,12 @@ fn req() -> TraceRequest {
     }
 }
 
+/// Convert the body the way the route does, read it to the end and drop it.
+async fn read_json(body: ExportBody) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(axum::body::Body::from(body), usize::MAX).await.expect("the body");
+    json(&bytes)
+}
+
 fn json(body: &[u8]) -> serde_json::Value {
     serde_json::from_slice(body).expect("a JSON body")
 }
@@ -194,7 +200,7 @@ fn two_events() -> Vec<Exported> {
 async fn an_allowed_export_returns_the_trace_json() {
     let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
     let body = service(&source, &iam, limits()).run(&caller(ORG), req()).await.expect("export");
-    let v = json(&body.bytes);
+    let v = read_json(body).await;
     assert_eq!(v["lines"], 2);
     assert_eq!(v["org"], ORG);
     assert!(v["trace"].as_str().unwrap().ends_with('\n'));
@@ -208,7 +214,7 @@ async fn an_allowed_export_returns_the_trace_json() {
 #[tokio::test]
 async fn an_empty_range_is_a_200_with_no_lines() {
     let (source, iam) = (FakeSource::events(Vec::new), FakeIam::allow());
-    let v = json(&service(&source, &iam, limits()).run(&caller(ORG), req()).await.expect("export").bytes);
+    let v = read_json(service(&source, &iam, limits()).run(&caller(ORG), req()).await.expect("export")).await;
     assert_eq!(v["lines"], 0);
     assert_eq!(v["trace"], "");
 }
@@ -218,7 +224,7 @@ async fn until_is_clamped_to_now_and_a_recent_until_warns() {
     let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
     let mut r = req();
     r.until = at(NOW_SECS + 3600);
-    let v = json(&service(&source, &iam, limits()).run(&caller(ORG), r).await.expect("export").bytes);
+    let v = read_json(service(&source, &iam, limits()).run(&caller(ORG), r).await.expect("export")).await;
     assert_eq!(v["until"], "2027-01-15T08:00:00Z");
     assert_eq!(v["warnings"][0], RECENT_WARNING);
 }
@@ -298,8 +304,7 @@ async fn a_dropped_export_releases_the_org_slot_and_the_permit() {
     assert!(first.await.unwrap_err().is_cancelled());
     source.block.store(false, Ordering::SeqCst);
     let again = svc.run(&caller(ORG), req()).await.expect("the slot and the permit are free");
-    assert_eq!(json(&again.bytes)["lines"], 2);
-    drop(again);
+    assert_eq!(read_json(again).await["lines"], 2);
     // After a finished export the slot is free too.
     assert!(svc.run(&caller(ORG), req()).await.is_ok());
 }
@@ -325,7 +330,7 @@ async fn the_detail_holds_the_normalized_range_and_the_filters() {
     // The clock is later than the range, so no clamp.
     let (s, i): (Arc<dyn DecisionSource>, Arc<dyn Iam>) = (source.clone(), iam.clone());
     let svc = DecisionTraceExport::new(s, i, limits(), Arc::new(|| crate_time("2026-11-05T00:00:00Z")));
-    svc.run(&caller(ORG), r).await.expect("export");
+    let _ = svc.run(&caller(ORG), r).await.expect("export");
     let calls = iam.calls.lock().unwrap();
     let (principal, action, resource, detail) = &calls[0];
     assert_eq!(principal, "prn:pgs:iam:::user/u");
@@ -423,7 +428,7 @@ async fn the_log_line_holds_no_trace_content() {
     let (logs, _guard) = capture_logs();
     let source = FakeSource::events(two_events);
     let body = service(&source, &FakeIam::allow(), limits()).run(&caller(ORG), req()).await.expect("export");
-    let trace = json(&body.bytes)["trace"].as_str().unwrap().to_owned();
+    let trace = read_json(body).await["trace"].as_str().unwrap().to_owned();
     let text = logs.text();
     let info = text.lines().find(|l| l.contains("decision trace export finished")).expect("the info line");
     assert!(info.contains(ORG) && info.contains("lines=2"), "{info}");
@@ -479,14 +484,42 @@ async fn a_timeout_in_the_cpu_stage_keeps_the_slot_until_the_closure_ends() {
 }
 
 #[tokio::test]
-async fn the_body_owns_the_slot_until_it_is_dropped() {
+async fn the_body_owns_the_slot_until_it_is_read_to_the_end_and_dropped() {
+    use http_body_util_free::poll_frame;
     let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
     let svc = service(&source, &iam, ExportLimits { max_concurrent: 1, ..limits() });
     let body = svc.run(&caller(ORG), req()).await.expect("export");
+    assert!(!body.is_empty());
     assert_eq!(svc.in_flight(), 1);
+    // The converted body is alive and not read: the slot is held.
+    let mut stream = axum::body::Body::from(body).into_data_stream();
     assert!(matches!(svc.run(&caller(ORG), req()).await, Err(GatewayError::RateLimited { retry_after_secs: 10 })));
     assert!(matches!(svc.run(&caller(ORG_B), req()).await, Err(GatewayError::RateLimited { retry_after_secs: 10 })));
-    drop(body);
+    // One chunk read, the stream not at its end: still held.
+    let first = poll_frame(&mut stream).await.expect("a chunk");
+    assert!(!first.is_empty());
+    assert_eq!(svc.in_flight(), 1);
+    // The end of the stream releases the slot; the body itself is still alive.
+    assert!(poll_frame(&mut stream).await.is_none());
+    drop(stream);
     assert_eq!(svc.in_flight(), 0);
     assert!(svc.run(&caller(ORG), req()).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_dropped_converted_body_releases_the_slot() {
+    let (source, iam) = (FakeSource::events(two_events), FakeIam::allow());
+    let svc = service(&source, &iam, limits());
+    let body: axum::body::Body = svc.run(&caller(ORG), req()).await.expect("export").into();
+    assert_eq!(svc.in_flight(), 1);
+    drop(body);
+    assert_eq!(svc.in_flight(), 0);
+}
+
+mod http_body_util_free {
+    use futures::StreamExt;
+
+    pub async fn poll_frame<S: futures::Stream<Item = Result<bytes::Bytes, axum::Error>> + Unpin>(s: &mut S) -> Option<bytes::Bytes> {
+        s.next().await.map(|r| r.expect("chunk"))
+    }
 }
