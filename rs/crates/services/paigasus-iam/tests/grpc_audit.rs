@@ -192,6 +192,51 @@ async fn list_audit_entries_over_grpc_returns_seeded_rows_and_rejects_a_malforme
 }
 
 #[tokio::test]
+async fn list_audit_entries_filters_on_allowed() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+
+    // One row per outcome, seeded directly through `PgAuditLog`.
+    let sink = PgAuditLog::new(db);
+    let actor = "prn:pgs:iam:::principal/00000000-0000-0000-0000-0000000000aa";
+    let committed_id = Uuid::from_u128(1);
+    let denied_id = Uuid::from_u128(2);
+    let allowed_id = Uuid::from_u128(3);
+    let mut committed = denial(committed_id, actor);
+    committed.outcome = AuditOutcome::Committed;
+    let mut allowed = denial(allowed_id, actor);
+    allowed.outcome = AuditOutcome::Allowed;
+    for e in [&committed, &denial(denied_id, actor), &allowed] {
+        sink.record_out_of_band(e).await.expect("seed row");
+    }
+
+    let admin_token = idp.bearer("grpc-audit-allowed-admin", Some("grpc-audit-allowed-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin_token).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut audit = AuditServiceClient::new(channel(addr).await);
+
+    let resp = audit
+        .list_audit_entries(authed(
+            ListAuditEntriesRequest {
+                outcome: "allowed".to_string(),
+                ..default_request()
+            },
+            &admin_token,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.entries.len(), 1, "only the allowed row must match");
+    assert_eq!(resp.entries[0].id, allowed_id.to_string());
+    assert_eq!(resp.entries[0].outcome, "allowed");
+
+    server.abort();
+}
+
+#[tokio::test]
 async fn list_audit_entries_over_grpc_rejects_a_malformed_cursor() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;

@@ -144,7 +144,8 @@ pub(crate) fn tenant_from_response(org: Uuid, r: GetCompiledToolPoliciesResponse
         Ok(ToolPolicyFailMode::Closed) => (OnUnavailable::Closed, "closed"),
         _ => return Err(malformed("the fail mode is unspecified or unknown")),
     };
-    // R7: a change of the set version, the mode, the fail mode or the webhook list changes the token. The catalog
+    // R7: a change of the set version, the mode, the fail mode, the webhook list or the judge opt-in (SMA-857
+    // PD14) changes the token. The catalog
     // and the text change only with the set version.
     // The opt-in list is stored sorted and unique by IAM. The source sorts and de-duplicates again
     // and keeps a name that fails the name rule: the pipeline refuses such a name later.
@@ -154,11 +155,14 @@ pub(crate) fn tenant_from_response(org: Uuid, r: GetCompiledToolPoliciesResponse
     // Each name has its length in front (`<len>.<name>`), so the token is injective: `["a","b"]` and `["a,b"]`,
     // or `[]` and `[""]`, give different tokens.
     let hooks = webhooks.iter().map(|w| format!("{}.{w}", w.len())).collect::<Vec<_>>().join(",");
-    let version = format!("t{}:{}:{}:{}", set.version, mode.as_str(), fail, hooks);
+    // The judge field is always the last three bytes (`:j0` or `:j1`), so the token stays injective.
+    let judge = settings.judge;
+    let version = format!("t{}:{}:{}:{}:j{}", set.version, mode.as_str(), fail, hooks, u8::from(judge));
     let settings = Some(TenantSettings {
         mode,
         on_unavailable,
         webhooks: webhooks.into(),
+        judge,
     });
     Ok(TenantPolicies {
         text: set.cedar_policies,
@@ -247,15 +251,30 @@ mod tests {
         let t = tenant_from_response(org(), response(set(7), settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Open))).expect("maps");
         assert_eq!(t.text, "permit(principal, action, resource);");
         assert_eq!(t.catalog, ["read_file"]);
-        assert_eq!(t.version, "t7:enforce:open:");
+        assert_eq!(t.version, "t7:enforce:open::j0");
         assert_eq!(
             t.settings,
             Some(TenantSettings {
                 mode: TenantMode::Enforce,
                 on_unavailable: OnUnavailable::Open,
-                webhooks: Arc::from([])
+                webhooks: Arc::from([]),
+                judge: false,
             })
         );
+    }
+
+    #[test]
+    fn a_judge_flag_change_alone_changes_the_token() {
+        let judge = |on: bool| ToolPolicySettings {
+            judge: on,
+            ..settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Closed)
+        };
+        let on = tenant_from_response(org(), response(set(3), judge(true))).expect("on");
+        let off = tenant_from_response(org(), response(set(3), judge(false))).expect("off");
+        assert_eq!(on.version, "t3:enforce:closed::j1");
+        assert_eq!(off.version, "t3:enforce:closed::j0");
+        assert!(on.settings.expect("settings").judge);
+        assert!(!off.settings.expect("settings").judge);
     }
 
     #[test]
@@ -265,7 +284,7 @@ mod tests {
         let c = tenant_from_response(org(), response(set(7), settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Closed))).expect("c");
         assert_eq!(
             [a.version.as_str(), b.version.as_str(), c.version.as_str()],
-            ["t7:enforce:open:", "t7:log_only:open:", "t7:enforce:closed:"]
+            ["t7:enforce:open::j0", "t7:log_only:open::j0", "t7:enforce:closed::j0"]
         );
     }
 
@@ -273,14 +292,14 @@ mod tests {
     fn a_webhook_list_change_alone_changes_the_token() {
         let a = tenant_from_response(org(), response(set(3), with_hooks(&["acme_dlp"]))).unwrap();
         let b = tenant_from_response(org(), response(set(3), with_hooks(&[]))).unwrap();
-        assert_eq!(a.version, "t3:enforce:closed:8.acme_dlp");
-        assert_eq!(b.version, "t3:enforce:closed:");
+        assert_eq!(a.version, "t3:enforce:closed:8.acme_dlp:j0");
+        assert_eq!(b.version, "t3:enforce:closed::j0");
     }
 
     #[test]
     fn an_unsorted_or_doubled_list_gives_the_sorted_token() {
         let t = tenant_from_response(org(), response(set(3), with_hooks(&["b", "a", "b"]))).unwrap();
-        assert_eq!(t.version, "t3:enforce:closed:1.a,1.b");
+        assert_eq!(t.version, "t3:enforce:closed:1.a,1.b:j0");
         assert_eq!(&*t.settings.unwrap().webhooks, ["a", "b"]);
     }
 
@@ -305,16 +324,16 @@ mod tests {
             ..Default::default()
         };
         let t = tenant_from_response(org(), response(empty, settings(ToolPolicyMode::Off, ToolPolicyFailMode::Closed))).expect("valid");
-        assert_eq!((t.text.as_str(), t.catalog.len(), t.version.as_str()), ("", 0, "t0:off:closed:"));
+        assert_eq!((t.text.as_str(), t.catalog.len(), t.version.as_str()), ("", 0, "t0:off:closed::j0"));
     }
 
     #[test]
     fn a_set_with_a_history_condition_loads_with_its_text_catalog_and_settings() {
         // The set loads in every mode, with its text, its catalog and its settings.
         for (mode, fail, token) in [
-            (ToolPolicyMode::LogOnly, ToolPolicyFailMode::Closed, "t2:log_only:closed:"),
-            (ToolPolicyMode::Enforce, ToolPolicyFailMode::Open, "t2:enforce:open:"),
-            (ToolPolicyMode::Off, ToolPolicyFailMode::Closed, "t2:off:closed:"),
+            (ToolPolicyMode::LogOnly, ToolPolicyFailMode::Closed, "t2:log_only:closed::j0"),
+            (ToolPolicyMode::Enforce, ToolPolicyFailMode::Open, "t2:enforce:open::j0"),
+            (ToolPolicyMode::Off, ToolPolicyFailMode::Closed, "t2:off:closed::j0"),
         ] {
             let mut s = set(2);
             s.conditions.push(condition());
