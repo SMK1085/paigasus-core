@@ -158,7 +158,10 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         openai: Arc::new(unused_openai()),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: paigasus_gateway::service_info::Capabilities { chat_stream: stream_enabled },
+        capabilities: paigasus_gateway::service_info::Capabilities {
+            chat_stream: stream_enabled,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,

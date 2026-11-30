@@ -166,7 +166,10 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
         openai: Arc::new(openai),
         max_request_bytes,
         max_response_bytes: 33_554_432,
-        capabilities: paigasus_gateway::service_info::Capabilities { chat_stream: stream_enabled },
+        capabilities: paigasus_gateway::service_info::Capabilities {
+            chat_stream: stream_enabled,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,
@@ -691,7 +694,10 @@ async fn one_dpop_request_end_to_end() {
         openai: Arc::new(openai),
         max_request_bytes: ONE_MIB,
         max_response_bytes: 33_554_432,
-        capabilities: paigasus_gateway::service_info::Capabilities { chat_stream: true },
+        capabilities: paigasus_gateway::service_info::Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: true,
         tool_interception: None,

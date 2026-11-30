@@ -278,7 +278,10 @@ mod tests {
             openai: Arc::new(OpenAiClient::new(&openai, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")),
             max_request_bytes: 1_048_576,
             max_response_bytes: 33_554_432,
-            capabilities: crate::service_info::Capabilities { chat_stream: true },
+            capabilities: crate::service_info::Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
             limits: None,
             dpop_enabled: false,
             tool_interception: None,

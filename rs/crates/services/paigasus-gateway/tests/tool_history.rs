@@ -191,7 +191,10 @@ impl Rig {
             openai: Arc::new(openai(base_url, Duration::from_secs(30))),
             max_request_bytes: MIB,
             max_response_bytes: 33_554_432,
-            capabilities: Capabilities { chat_stream: true },
+            capabilities: Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
             limits: None,
             dpop_enabled: false,
             tool_interception: Some(Arc::clone(&self.ti)),
@@ -632,7 +635,10 @@ impl Rig {
             openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
             max_request_bytes: MIB,
             max_response_bytes: 33_554_432,
-            capabilities: Capabilities { chat_stream: true },
+            capabilities: Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
             limits: None,
             dpop_enabled: false,
             tool_interception: Some(Arc::clone(&self.ti)),

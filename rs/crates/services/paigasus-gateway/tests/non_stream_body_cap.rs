@@ -91,7 +91,10 @@ fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<T
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: CHAT_CAP,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits,
         dpop_enabled: false,
         tool_interception: ti,

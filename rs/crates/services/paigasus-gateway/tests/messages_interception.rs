@@ -101,7 +101,10 @@ fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<Request
         openai: Arc::new(support::limits::openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: ti,

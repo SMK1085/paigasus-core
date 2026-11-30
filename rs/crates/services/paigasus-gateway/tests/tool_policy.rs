@@ -200,7 +200,10 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits,
         dpop_enabled: false,
         tool_interception: ti,
@@ -2960,7 +2963,10 @@ async fn the_anthropic_route_applies_the_request_policy() {
         openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: cedar(),

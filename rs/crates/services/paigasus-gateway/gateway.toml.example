@@ -307,3 +307,14 @@
 # url        = "nats://nats:4222"                # never written to logs or dumps
 # creds_file = "/etc/paigasus/nats/gateway-decision-publisher.creds"
 # ca_file    = "/etc/paigasus/nats/ca.pem"       # optional; REPLACES the system trust store (absent: system roots)
+#
+# SMA-802: the tenant export of the decision trace. Present: the route is on and the capability
+# gateway.decision.trace is advertised. It does not need enabled = true.
+# [decision_log.export]
+# url             = "nats://nats:4222"           # never written to logs or dumps; env GATEWAY_DECISION_LOG__EXPORT__URL
+# creds_file      = "/etc/paigasus/nats/gateway-decision-exporter.creds"
+# ca_file         = "/etc/paigasus/nats/ca.pem"  # optional; REPLACES the system trust store (absent: system roots)
+# max_events      = 64000                        # default shown; 1 to 64000
+# max_range_days  = 30                           # default shown; 1 to 30
+# max_concurrent  = 2                            # default shown; at least 1
+# timeout_secs    = 60                           # default shown; at least 1

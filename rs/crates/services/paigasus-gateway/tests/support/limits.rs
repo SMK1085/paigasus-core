@@ -234,7 +234,10 @@ fn build(
         openai: Arc::new(openai(base_url, first_byte)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream },
+        capabilities: Capabilities {
+            chat_stream,
+            decision_trace_export: false,
+        },
         limits,
         dpop_enabled: false,
         tool_interception,
