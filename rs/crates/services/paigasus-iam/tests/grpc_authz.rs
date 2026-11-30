@@ -634,3 +634,262 @@ async fn list_role_grants_over_grpc_confirms_the_principal_prn_against_storage()
 
     server.abort();
 }
+
+// --- SMA-802 Task 9: `AuthorizeAudited` ------------------------------------------------------
+
+use paigasus_proto::paigasus::iam::v1::AuthorizeAuditedRequest;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
+use serde_json::json;
+
+/// A running `AuthorizeAudited` fixture: real `AppState` (real `CedarAuthorizer` with its
+/// decision cache and the real denial buffer, drained into Postgres), an `org_admin` and an
+/// `org_member` of one organization.
+struct Audited {
+    _node: Box<dyn std::any::Any + Send>,
+    db: DatabaseConnection,
+    server: JoinHandle<()>,
+    authz: AuthorizationServiceClient<Channel>,
+    org: String,
+    admin: (String, String),
+    member: (String, String),
+}
+
+async fn audited_fixture() -> Option<Audited> {
+    let (node, db) = support::start_migrated_postgres().await?;
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    // The denial buffer drain, as `main.rs` runs it. Without it a buffered denial never lands.
+    let drain = state.take_denial_drain().expect("the drain is available once");
+    let sink = state.audit_sink();
+    tokio::spawn(async move { drain.run(sink, std::future::pending::<()>()).await });
+
+    let org = support::seed_org_ref(&db).await.canonical();
+    let admin_token = idp.bearer("audited-admin", Some("audited-admin@example.com"), "paigasus", 3600);
+    let admin_prn = support::provision(&state, &admin_token).await;
+    support::seed_org_admin(&state, &admin_prn, &org).await;
+    let member_token = idp.bearer("audited-member", Some("audited-member@example.com"), "paigasus", 3600);
+    let member_prn = support::provision(&state, &member_token).await;
+    support::seed_org_role(&state, &member_prn, &org, "org_member").await;
+
+    let (addr, server) = spawn_server(state.clone()).await;
+    let authz = AuthorizationServiceClient::new(channel(addr).await);
+    Some(Audited {
+        _node: Box::new(node),
+        db,
+        server,
+        authz,
+        org,
+        admin: (admin_prn, admin_token),
+        member: (member_prn, member_token),
+    })
+}
+
+impl Audited {
+    fn req(&self, who: &(String, String), detail: &[(&str, &str)]) -> tonic::Request<AuthorizeAuditedRequest> {
+        authed(
+            AuthorizeAuditedRequest {
+                principal_prn: who.0.clone(),
+                action: "ExportToolDecisions".to_string(),
+                resource_prn: self.org.clone(),
+                detail: detail.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            },
+            &who.1,
+        )
+    }
+}
+
+/// The rows of `actor` for the audited action. Waits first, long enough for the denial buffer
+/// to drain a stray second row, so "exactly one" is a real claim.
+async fn rows_for(db: &DatabaseConnection, actor: &str) -> Vec<audit_log::Model> {
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    audit_log::Entity::find()
+        .filter(audit_log::Column::ActorPrn.eq(actor))
+        .filter(audit_log::Column::Action.eq("ExportToolDecisions"))
+        .all(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn authorize_audited_allow_writes_one_allowed_row_with_the_detail() {
+    let Some(mut f) = audited_fixture().await else { return };
+    let resp = f
+        .authz
+        .authorize_audited(f.req(&f.admin, &[("since", "2026-11-01T00:00:00Z"), ("until", "2026-11-08T00:00:00Z")]))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(resp.allowed, "{resp:?}");
+    assert_eq!(resp.reason, "allowed");
+    let rows = rows_for(&f.db, &f.admin.0).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].outcome, "allowed");
+    assert_eq!(rows[0].resource_prn.as_deref(), Some(f.org.as_str()));
+    let detail: serde_json::Value = serde_json::from_str(&rows[0].detail).unwrap();
+    assert_eq!(detail["since"], "2026-11-01T00:00:00Z");
+    assert!(rows[0].correlation_id.is_some());
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn authorize_audited_deny_writes_one_denied_row_not_two() {
+    let Some(mut f) = audited_fixture().await else { return };
+    let resp = f.authz.authorize_audited(f.req(&f.member, &[])).await.unwrap().into_inner();
+    assert!(!resp.allowed);
+    assert_eq!(resp.reason, "denied");
+    let rows = rows_for(&f.db, &f.member.0).await;
+    assert_eq!(rows.len(), 1, "a deny must write one row, not one here and one through the denial buffer: {rows:?}");
+    assert_eq!(rows[0].outcome, "denied");
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn a_cached_allow_and_a_cached_deny_each_write_one_row() {
+    let Some(mut f) = audited_fixture().await else { return };
+    for _ in 0..2 {
+        assert!(f.authz.authorize_audited(f.req(&f.admin, &[])).await.unwrap().into_inner().allowed);
+    }
+    for _ in 0..2 {
+        assert!(!f.authz.authorize_audited(f.req(&f.member, &[])).await.unwrap().into_inner().allowed);
+    }
+    let allowed = rows_for(&f.db, &f.admin.0).await;
+    assert_eq!(allowed.len(), 2, "{allowed:?}");
+    assert!(allowed.iter().all(|r| r.outcome == "allowed"));
+    let denied = rows_for(&f.db, &f.member.0).await;
+    assert_eq!(denied.len(), 2, "{denied:?}");
+    assert!(denied.iter().all(|r| r.outcome == "denied"));
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn a_non_self_principal_is_permission_denied_with_no_row() {
+    let Some(mut f) = audited_fixture().await else { return };
+    let mut req = f.req(&f.admin, &[]);
+    req.get_mut().principal_prn = f.member.0.clone();
+    let err = f.authz.authorize_audited(req).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+    assert_eq!(support::reason_of(&err), "forbidden");
+    assert!(rows_for(&f.db, &f.admin.0).await.is_empty());
+    assert!(rows_for(&f.db, &f.member.0).await.is_empty());
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn a_non_audited_action_is_invalid_argument() {
+    let Some(mut f) = audited_fixture().await else { return };
+    for action in ["GetOrganization", "NoSuchAction"] {
+        let mut req = f.req(&f.admin, &[]);
+        req.get_mut().action = action.to_string();
+        let err = f.authz.authorize_audited(req).await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument, "{action}");
+        assert_eq!(support::reason_of(&err), "invalid-action", "{action}");
+    }
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn a_team_resource_is_invalid_argument() {
+    let Some(mut f) = audited_fixture().await else { return };
+    let org_ref = paigasus_iam_core::TenancyNodeRef::from_prn(Prn::parse(&f.org).unwrap()).unwrap();
+    let team = support::seed_team_ref(&f.db, &org_ref).await.canonical();
+    let mut req = f.req(&f.admin, &[]);
+    req.get_mut().resource_prn = team;
+    let err = f.authz.authorize_audited(req).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert_eq!(support::reason_of(&err), "invalid-scope");
+    assert!(rows_for(&f.db, &f.admin.0).await.is_empty());
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn each_detail_limit_is_invalid_argument() {
+    let Some(mut f) = audited_fixture().await else { return };
+    let nine: Vec<(String, String)> = (0..9).map(|i| (format!("k{i}"), "v".to_string())).collect();
+    let nine_refs: Vec<(&str, &str)> = nine.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let long_key = "k".repeat(65);
+    let long_value = "v".repeat(513);
+    for detail in [nine_refs, vec![(long_key.as_str(), "v")], vec![("k", long_value.as_str())]] {
+        let err = f.authz.authorize_audited(f.req(&f.admin, &detail)).await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+        assert_eq!(support::reason_of(&err), "invalid-audit-detail");
+    }
+    assert!(rows_for(&f.db, &f.admin.0).await.is_empty(), "a refusal writes no row");
+    // The limits themselves pass.
+    let eight: Vec<(String, String)> = (0..8).map(|i| (format!("k{i}"), "v".to_string())).collect();
+    let eight_refs: Vec<(&str, &str)> = eight.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert!(f.authz.authorize_audited(f.req(&f.admin, &eight_refs)).await.unwrap().into_inner().allowed);
+    let k64 = "k".repeat(64);
+    let v512 = "v".repeat(512);
+    assert!(f.authz.authorize_audited(f.req(&f.admin, &[(k64.as_str(), v512.as_str())])).await.unwrap().into_inner().allowed);
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn an_audit_write_failure_is_unavailable_and_never_an_allow() {
+    let Some(mut f) = audited_fixture().await else { return };
+    f.db.execute_unprepared("ALTER TABLE audit_log RENAME TO audit_log_gone").await.unwrap();
+    let err = f.authz.authorize_audited(f.req(&f.admin, &[])).await.unwrap_err();
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+    assert_eq!(support::reason_of(&err), "store-unavailable");
+    // A deny with a failed write still returns the deny.
+    let resp = f.authz.authorize_audited(f.req(&f.member, &[])).await.unwrap().into_inner();
+    assert!(!resp.allowed);
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn a_plain_is_authorized_deny_still_writes_its_buffer_row() {
+    let Some(mut f) = audited_fixture().await else { return };
+    let resp = f
+        .authz
+        .is_authorized(authed(
+            IsAuthorizedRequest {
+                principal_prn: f.member.0.clone(),
+                action: "ExportToolDecisions".to_string(),
+                resource_prn: f.org.clone(),
+                context: Default::default(),
+            },
+            &f.member.1,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!resp.allowed);
+    let rows = rows_for(&f.db, &f.member.0).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].outcome, "denied");
+    f.server.abort();
+}
+
+#[tokio::test]
+async fn a_dpop_follow_up_cannot_call_authorize_audited() {
+    use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
+    let Some((_node, db)) = support::start_migrated_postgres().await else { return };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config_dpop(&idp)).await.unwrap();
+    let org = support::seed_org_ref(&db).await.canonical();
+    let key = support::DpopKey::generate();
+    let token = idp.bound_bearer("audited-dpop", Some("audited-dpop@example.com"), "paigasus", 3600, &key.jkt());
+    let prn = support::provision(&state, &idp.bearer("audited-dpop", Some("audited-dpop@example.com"), "paigasus", 3600)).await;
+    support::seed_org_admin(&state, &prn, &org).await;
+    let (addr, server) = spawn_server(state).await;
+    let ch = channel(addr).await;
+    let proof = key.proof("POST", support::CHAT_URL, &token, "jti-audited", json!({}));
+    // A valid Introspect first, so a DPoP follow-up ticket exists for this proof.
+    AuthnServiceClient::new(ch.clone()).introspect(support::dpop_introspect(&token, &proof)).await.expect("Introspect");
+    let err = AuthorizationServiceClient::new(ch)
+        .authorize_audited(support::dpop_follow_up(
+            AuthorizeAuditedRequest {
+                principal_prn: prn,
+                action: "ExportToolDecisions".to_string(),
+                resource_prn: org,
+                detail: Default::default(),
+            },
+            &token,
+            &proof,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::Unauthenticated, "{err:?}");
+    server.abort();
+}
