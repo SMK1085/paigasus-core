@@ -4,6 +4,7 @@
 
 pub mod capabilities;
 pub mod classify;
+pub mod context_metrics;
 pub mod gateway_model;
 pub mod memory_tool;
 pub mod model_registry;

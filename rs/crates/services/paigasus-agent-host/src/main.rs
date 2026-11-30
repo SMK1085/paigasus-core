@@ -23,6 +23,7 @@ use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
 use paigasus_agent_host::adapters::grpc::AgentGrpcSlot;
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
+use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
@@ -111,6 +112,7 @@ async fn serve() -> anyhow::Result<()> {
     let metrics_handle = config.metrics.enabled.then(|| paigasus_observability::init("paigasus-agent-host"));
     if metrics_handle.is_some() {
         describe_agent_host_metrics();
+        prime_context_metrics();
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
@@ -611,6 +613,14 @@ fn describe_agent_host_metrics() {
     describe_counter!(
         names::AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
         "S3 memory change sets that were partly applied. The store may hold part of the set."
+    );
+    describe_histogram!(
+        names::AGENT_HOST_RUN_OVERHEAD_TOKENS,
+        "The estimated fixed overhead of a run in tokens: the instructions, the tool definitions and the memory text of the run start."
+    );
+    describe_counter!(
+        names::AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
+        "Runs whose estimated fixed overhead is above the overhead budget of the agent."
     );
     // The name is provisional until SMA-798 moves it to `names::`.
     describe_counter!(

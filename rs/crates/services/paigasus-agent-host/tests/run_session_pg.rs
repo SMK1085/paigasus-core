@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
@@ -436,4 +437,48 @@ async fn an_unregistered_model_is_transient() {
         }
     );
     assert!(out.session.is_empty());
+}
+
+/// The counter value and the histogram samples of the overhead families, from one snapshot.
+fn overhead_metrics(recorder: &DebuggingRecorder) -> (Option<u64>, Vec<f64>) {
+    let (mut breaches, mut samples) = (None, Vec::new());
+    for (key, _, _, value) in recorder.snapshotter().snapshot().into_vec() {
+        match (key.key().name(), value) {
+            ("agent_host_overhead_budget_breaches_total", DebugValue::Counter(n)) => breaches = Some(n),
+            ("agent_host_run_overhead_tokens", DebugValue::Histogram(values)) => samples = values.into_iter().map(|v| v.into_inner()).collect(),
+            _ => {}
+        }
+    }
+    (breaches, samples)
+}
+
+/// The runner records the overhead of every run, and counts a breach of the budget. The default
+/// current-thread runtime keeps the whole run on the thread of the local recorder.
+#[tokio::test]
+async fn a_run_records_its_overhead_and_counts_a_breach() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let runner = runner(&db, ScriptedModel::new(vec![]));
+
+    // The default budget is far above this overhead: one sample, no breach.
+    let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, Some("<memory-N>notes</memory-N>"));
+    assert!(matches!(runner.run(spec).await.end, RunEnd::Completed { .. }));
+    let (breaches, samples) = overhead_metrics(&recorder);
+    assert_eq!(breaches, None);
+    assert_eq!(samples.len(), 1);
+    // 20 characters of instructions (5) and 26 of memory text (7), and the tool definition.
+    assert!(samples[0] > 12.0, "{samples:?}");
+
+    // A budget of 1 token is below it: the same sample, and one breach.
+    let (mut spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, Some("<memory-N>notes</memory-N>"));
+    spec.agent.context.overhead_budget_tokens = 1;
+    assert!(matches!(runner.run(spec).await.end, RunEnd::Completed { .. }));
+    let (breaches, samples) = overhead_metrics(&recorder);
+    assert_eq!(breaches, Some(1));
+    // A snapshot drains the histogram, so this is the sample of the second run only.
+    assert_eq!(samples.len(), 1);
 }

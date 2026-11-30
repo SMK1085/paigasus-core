@@ -176,6 +176,18 @@ Revoke the old key only after every host runs with the new key.
 **Rollback.** The gateway model writes `provider_data` (signed thinking blocks) into the session rows.
 A rollback of the agent host to a build with Helikon core below 0.8 needs a database restore.
 
+### The fixed overhead of a run
+
+Each model call of a run carries a fixed overhead: the instructions, the tool definitions and the memory text of the run start.
+The agent host estimates it once at the start of a run, as the number of characters divided by 4.
+The metrics carry no agent label.
+
+- `agent_host_run_overhead_tokens` is a histogram of the estimate of each run. Its buckets run from 500 to 128000 tokens.
+- `agent_host_overhead_budget_breaches_total` counts the runs with an estimate above `context.overhead_budget_tokens` of the agent.
+
+A breach also writes one WARN line with the PRN of the agent and the three parts of the estimate.
+The host writes at most one such line for one agent in 10 minutes. The counter counts every breach.
+
 ### Host faults
 
 A host fault is a fault of the host or of the gateway link. It is not a fault of the event.
