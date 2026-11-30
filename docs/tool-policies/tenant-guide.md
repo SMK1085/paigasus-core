@@ -487,8 +487,10 @@ forbid (principal, action, resource)
 when { context.findings.containsAny(["secret_in_args", "injection_markers", "name_collision", "judge_block"]) };
 ```
 
-This rule blocks a judge "block" verdict. It does not list `detector_error`, so a call whose only
-`high` finding is a judge failure goes through.
+This rule blocks a judge "block" verdict. It does not list `detector_error`, so a judge failure
+alone does not block the call. The rule tests kinds, not severities. So a call goes through only
+when it has no finding of a kind in the list, at any severity. For example, a call with a
+`medium` `injection_markers` finding and a judge failure is blocked.
 
 **Cost.** With the default billing, the judge tokens count against the token budget of your
 organization. A judge call uses about 1,600 to 2,100 tokens, and more with a long system text. A
