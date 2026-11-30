@@ -131,6 +131,9 @@ pub const GATEWAY_DECISION_LOG_BACKLOG: &str = "gateway_decision_log_backlog";
 pub const GATEWAY_DECISION_LOG_GENERATION_CHECK_ERRORS_TOTAL: &str = "gateway_decision_log_generation_check_errors_total";
 /// Unix time in seconds of the last Redis reset that a relay of this pod detected (SMA-821). The gauge is not primed.
 pub const GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS: &str = "gateway_decision_log_last_reset_timestamp_seconds";
+/// Tenant decision trace export requests (SMA-802 § 5.7); `outcome` = `ok` | `bad_request` |
+/// `denied` | `busy` | `too_many` | `timeout` | `unavailable` | `wrong_org`.
+pub const GATEWAY_DECISION_TRACE_EXPORTS_TOTAL: &str = "gateway_decision_trace_exports_total";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";
 pub const AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS: &str = "agent_host_http_request_duration_seconds";
@@ -524,6 +527,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_DECISION_LOG_BACKLOG,
     GATEWAY_DECISION_LOG_GENERATION_CHECK_ERRORS_TOTAL,
     GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS,
+    GATEWAY_DECISION_TRACE_EXPORTS_TOTAL,
     IAM_HTTP_REQUESTS_TOTAL,
     IAM_HTTP_REQUEST_DURATION_SECONDS,
     IAM_HTTP_INFLIGHT_REQUESTS,
@@ -694,6 +698,7 @@ mod tests {
             GATEWAY_DECISION_LOG_BACKLOG,
             GATEWAY_DECISION_LOG_GENERATION_CHECK_ERRORS_TOTAL,
             GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS,
+            GATEWAY_DECISION_TRACE_EXPORTS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

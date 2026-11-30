@@ -116,6 +116,10 @@ pub fn dpop_challenge(dpop_enabled: bool, scheme: SchemeUsed, err: &GatewayError
     if !dpop_enabled || err.status() != StatusCode::UNAUTHORIZED {
         return None;
     }
+    // The export route takes Bearer only: telling a DPoP client to use DPoP would be wrong.
+    if matches!(err, GatewayError::DecisionExportDpopUnsupported) {
+        return None;
+    }
     let value = match (scheme, err) {
         (SchemeUsed::Dpop, GatewayError::InvalidDpopProof) => CHALLENGE_INVALID_PROOF,
         (SchemeUsed::Dpop, _) => CHALLENGE_INVALID_TOKEN,

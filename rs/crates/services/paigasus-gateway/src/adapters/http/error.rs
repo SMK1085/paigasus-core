@@ -57,6 +57,31 @@ pub struct ErrorBody {
     pub code: Option<String>,
 }
 
+/// Why a decision trace export range was refused (SMA-802 § 5.7). It picks the message of
+/// `decision-range-invalid`. No message echoes a query value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RangeRefusal {
+    /// A required parameter is absent.
+    #[default]
+    Missing,
+    /// A time value does not parse.
+    BadTime,
+    /// `since` is later than the current time.
+    SinceInFuture,
+    /// `since` is not before `until`.
+    SinceNotBeforeUntil,
+    /// The range is longer than the allowed number of days.
+    SpanTooLong { max_days: u32 },
+    /// `since` is older than the retention of the decision stream.
+    BeforeRetention { retention_days: u32 },
+    /// A filter value does not parse.
+    BadFilter,
+    /// The query holds a parameter that the route does not know.
+    UnknownParameter,
+    /// A parameter appears more than once.
+    DuplicateParameter,
+}
+
 /// Every way a gateway request can fail with a client-facing error. Auth-path cases only for now;
 /// G6/G7 extend this enum with egress cases (upstream unavailable, bad gateway, …). The HTTP
 /// status each maps to is a binding part of the contract (see [`GatewayError::into_response`]).
@@ -155,6 +180,22 @@ pub enum GatewayError {
     /// An enforced block of a `computer_call_output`, which has no field for a notice → 400,
     /// `param: "input"`. Not retryable: the same request is refused again.
     ToolResultUnreplaceable,
+
+    // ---- tenant decision trace export (SMA-802) ----------------------------------------------
+    /// The export range or a query parameter is refused → 400. `param` names the query
+    /// parameter at fault (`"query"` for an unknown or duplicate one). Not retryable.
+    DecisionRangeInvalid { refusal: RangeRefusal, param: &'static str },
+    /// The export call carried a DPoP-bound token → 401. The route takes Bearer only, so no
+    /// DPoP challenge is sent. Not retryable.
+    DecisionExportDpopUnsupported,
+    /// The API key is a team or project key → 403. Not retryable.
+    DecisionExportKeyScope,
+    /// The API key has no organization → 400, same code as `DecisionExportKeyScope`. Not retryable.
+    DecisionExportRootKey,
+    /// The range holds more decisions than the route returns → 413. Not retryable.
+    DecisionExportTooLarge { max_events: u32 },
+    /// The decision trace store could not answer → 503. Retryable.
+    DecisionExportUnavailable,
 }
 
 /// Map a request-side tool-policy refusal (SMA-776 § 6.5). An unreadable turn and an unknown
@@ -216,6 +257,22 @@ impl From<crate::domain::OrgResolutionError> for GatewayError {
             crate::domain::OrgResolutionError::InvalidOrgHeader => GatewayError::InvalidOrgHeader,
             crate::domain::OrgResolutionError::OrgRequired => GatewayError::OrgRequired,
         }
+    }
+}
+
+/// The static message of a range refusal. It never echoes a query value. The two refusals that
+/// carry a number get their message from [`GatewayError::message`].
+fn range_refusal_message(refusal: RangeRefusal) -> &'static str {
+    match refusal {
+        RangeRefusal::Missing => "A required query parameter is missing. Send since and until.",
+        RangeRefusal::BadTime => "A time value is not valid. Use an RFC 3339 time, for example 2026-11-01T00:00:00Z.",
+        RangeRefusal::SinceInFuture => "since is in the future.",
+        RangeRefusal::SinceNotBeforeUntil => "since must be before until.",
+        RangeRefusal::SpanTooLong { .. } => "The range is longer than the maximum span. Export a shorter range at a time.",
+        RangeRefusal::BeforeRetention { .. } => "The range starts before the retention of the decision stream.",
+        RangeRefusal::BadFilter => "A filter value is not valid.",
+        RangeRefusal::UnknownParameter => "The query holds a parameter that this route does not know.",
+        RangeRefusal::DuplicateParameter => "A query parameter appears more than once.",
     }
 }
 
@@ -331,6 +388,48 @@ impl GatewayError {
                 Some("input"),
                 "A blocked computer_call_output cannot be replaced. Remove the computer call and its output from the input.",
             ),
+            GatewayError::DecisionRangeInvalid { refusal, param } => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                Some("decision-range-invalid"),
+                Some(param),
+                range_refusal_message(refusal),
+            ),
+            GatewayError::DecisionExportDpopUnsupported => (
+                StatusCode::UNAUTHORIZED,
+                "invalid_request_error",
+                Some("decision-export-dpop-unsupported"),
+                None,
+                "The decision trace export does not accept a DPoP-bound token. Use a Bearer API key.",
+            ),
+            GatewayError::DecisionExportKeyScope => (
+                StatusCode::FORBIDDEN,
+                "invalid_request_error",
+                Some("decision-export-key-scope"),
+                None,
+                "The decision trace export needs an organization-level API key. A team or project key cannot export.",
+            ),
+            GatewayError::DecisionExportRootKey => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                Some("decision-export-key-scope"),
+                None,
+                "The decision trace export needs an API key that belongs to an organization.",
+            ),
+            GatewayError::DecisionExportTooLarge { .. } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "invalid_request_error",
+                Some("decision-export-too-large"),
+                None,
+                "The range holds too many decisions. Use a smaller range or a Principal or API key filter.",
+            ),
+            GatewayError::DecisionExportUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                Some("decision-export-unavailable"),
+                None,
+                "The decision trace is temporarily unavailable. Try again later.",
+            ),
         }
     }
 
@@ -347,6 +446,17 @@ impl GatewayError {
                 // An instant outside chrono's range is a corrupt record: name no period, no instant.
                 None => self.parts().4.to_owned(),
             },
+            GatewayError::DecisionRangeInvalid {
+                refusal: RangeRefusal::SpanTooLong { max_days },
+                ..
+            } => format!("The range is longer than {max_days} days. Export at most {max_days} days at a time."),
+            GatewayError::DecisionRangeInvalid {
+                refusal: RangeRefusal::BeforeRetention { retention_days },
+                ..
+            } => format!("The range starts more than {retention_days} days ago. The decision stream keeps {retention_days} days."),
+            GatewayError::DecisionExportTooLarge { max_events } => {
+                format!("The range holds more than {max_events} decisions. Use a smaller range or a Principal or API key filter.")
+            }
             other => other.parts().4.to_owned(),
         }
     }
@@ -357,7 +467,7 @@ impl GatewayError {
     /// status-class guess this replaces.
     pub fn retryable(self) -> Retryable {
         match self {
-            Self::IamUnavailable | Self::UpstreamUnavailable | Self::UpstreamTimeout | Self::RateLimited { .. } => Retryable::Yes,
+            Self::IamUnavailable | Self::UpstreamUnavailable | Self::UpstreamTimeout | Self::RateLimited { .. } | Self::DecisionExportUnavailable => Retryable::Yes,
             Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse => Retryable::Unknown,
             Self::MissingBearer
             | Self::InvalidCredential
@@ -373,6 +483,11 @@ impl GatewayError {
             | Self::OrgRequired
             | Self::ResponsesStatefulNotSupported { .. }
             | Self::ToolResultUnreplaceable
+            | Self::DecisionRangeInvalid { .. }
+            | Self::DecisionExportDpopUnsupported
+            | Self::DecisionExportKeyScope
+            | Self::DecisionExportRootKey
+            | Self::DecisionExportTooLarge { .. }
             | Self::BudgetExhausted { .. } => Retryable::No,
         }
     }
@@ -743,13 +858,58 @@ mod tests {
 
         for err in GatewayError::iter() {
             let want = match err {
-                GatewayError::IamUnavailable | GatewayError::UpstreamUnavailable | GatewayError::UpstreamTimeout | GatewayError::RateLimited { .. } => Retryable::Yes,
+                GatewayError::IamUnavailable | GatewayError::UpstreamUnavailable | GatewayError::UpstreamTimeout | GatewayError::RateLimited { .. } | GatewayError::DecisionExportUnavailable => {
+                    Retryable::Yes
+                }
                 GatewayError::Internal | GatewayError::MissingScope | GatewayError::ToolInterceptionMalformedResponse => Retryable::Unknown,
                 GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge => Retryable::No,
                 _ => Retryable::No,
             };
             assert_eq!(err.retryable(), want, "{err:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_export_errors_have_their_status_code_and_param() {
+        use paigasus_proto::paigasus::common::v1::ErrorReason;
+
+        let span = GatewayError::DecisionRangeInvalid {
+            refusal: RangeRefusal::SpanTooLong { max_days: 30 },
+            param: "until",
+        };
+        for (err, status, reason) in [
+            (span, 400, ErrorReason::DecisionRangeInvalid),
+            (GatewayError::DecisionExportDpopUnsupported, 401, ErrorReason::DecisionExportDpopUnsupported),
+            (GatewayError::DecisionExportKeyScope, 403, ErrorReason::DecisionExportKeyScope),
+            (GatewayError::DecisionExportRootKey, 400, ErrorReason::DecisionExportKeyScope),
+            (GatewayError::DecisionExportTooLarge { max_events: 100_000 }, 413, ErrorReason::DecisionExportTooLarge),
+            (GatewayError::DecisionExportUnavailable, 503, ErrorReason::DecisionExportUnavailable),
+        ] {
+            let resp = err.into_response();
+            assert_eq!(resp.status().as_u16(), status, "{err:?}");
+            let body = body_json(resp).await;
+            let code = body["error"]["code"].as_str().unwrap();
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{err:?} emits {code:?}");
+        }
+        let body = body_json(span.into_response()).await;
+        assert_eq!(body["error"]["param"], "until");
+        assert_eq!(body["error"]["message"], "The range is longer than 30 days. Export at most 30 days at a time.");
+        assert!(crate::adapters::http::auth::dpop_challenge(true, crate::adapters::http::auth::SchemeUsed::Dpop, &GatewayError::DecisionExportDpopUnsupported).is_none());
+    }
+
+    #[test]
+    fn the_export_limit_messages_name_the_limit_and_no_query_value() {
+        let msg = |refusal| GatewayError::DecisionRangeInvalid { refusal, param: "since" }.message();
+        assert_eq!(
+            msg(RangeRefusal::BeforeRetention { retention_days: 30 }),
+            "The range starts more than 30 days ago. The decision stream keeps 30 days."
+        );
+        assert_eq!(msg(RangeRefusal::SinceNotBeforeUntil), "since must be before until.");
+        assert_eq!(msg(RangeRefusal::SinceInFuture), "since is in the future.");
+        assert_eq!(
+            GatewayError::DecisionExportTooLarge { max_events: 100_000 }.message(),
+            "The range holds more than 100000 decisions. Use a smaller range or a Principal or API key filter."
+        );
     }
 
     /// SMA-769: the stateful refusal names the refused field in `param`, and the message and
