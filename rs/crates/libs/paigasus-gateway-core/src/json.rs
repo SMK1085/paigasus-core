@@ -109,7 +109,11 @@ pub(crate) fn parse_strict_anthropic_request(bytes: &[u8]) -> Result<Value, Malf
 /// key and no `__proto__` key, at every depth. The envelope key rules (case-folded classifier keys,
 /// `constructor`, `prototype`) do not apply: the classifiers never read inside argument data, and
 /// a tool may well take an argument called `Id` or `constructor`.
-pub(crate) fn parse_value_strict(bytes: &[u8]) -> Result<Value, Malformed> {
+///
+/// # Errors
+///
+/// `Malformed` when the bytes break one of these rules.
+pub fn parse_value_strict(bytes: &[u8]) -> Result<Value, Malformed> {
     parse_with(bytes, Mode::Data)
 }
 

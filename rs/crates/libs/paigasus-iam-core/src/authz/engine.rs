@@ -463,6 +463,48 @@ mod tests {
         assert_eq!(decision.determining_policies, vec![format!("grant:{}", grant.id)]);
     }
 
+    /// SMA-802 rollback proxy (characterization test; it passes before the schema change). A
+    /// stored template may name an action that this binary's `SCHEMA_SRC` does not declare: an
+    /// IAM binary at revision N meets that when the stored row is at revision N+1. The engine
+    /// parses templates without schema validation, so the set compiles and other decisions hold.
+    #[test]
+    fn a_template_that_names_an_action_absent_from_the_schema_compiles_and_decides() {
+        let org = OrganizationId::from_uuid(u(1));
+        let team = TeamId::from_parts(u(1), u(2));
+        let project = ProjectId::from_parts(u(1), u(3));
+        let p_prn = principal_prn(4);
+        let principal = PrincipalId::from_prn(p_prn.clone());
+
+        let template = policy_doc(
+            "org_admin",
+            PolicyKind::Template,
+            r#"permit(principal == ?principal, action in [Pgs::Iam::Action::"GetOrganization", Pgs::Iam::Action::"FutureAction"], resource in ?resource);"#,
+        );
+        let grant = role_grant(u(100), &principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(org.clone())));
+
+        let compiled = PolicyEngine::compile(&[template], std::slice::from_ref(&grant)).expect("compiles");
+
+        let s = slice(&org, &team, &project, &p_prn, "active");
+        let allowed = AccessRequest {
+            principal: p_prn.clone(),
+            action: Action::GetOrganization,
+            resource: org.prn().clone(),
+            context: RequestContext::empty(),
+        };
+        let d = PolicyEngine::decide(&compiled.policy_set, &s, &allowed);
+        assert_eq!(d.effect, Effect::Allow);
+        assert_eq!(d.determining_policies, vec![format!("grant:{}", grant.id)]);
+
+        // An action the template does not name stays denied.
+        let other = AccessRequest {
+            principal: p_prn,
+            action: Action::CreateProject,
+            resource: project.prn().clone(),
+            context: RequestContext::empty(),
+        };
+        assert_eq!(PolicyEngine::decide(&compiled.policy_set, &s, &other).effect, Effect::Deny);
+    }
+
     #[test]
     fn default_deny_when_no_policy_links_the_principal() {
         let org = OrganizationId::from_uuid(u(1));

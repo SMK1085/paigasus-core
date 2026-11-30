@@ -275,6 +275,7 @@ stop `IAM_EVENTS`. The reasons for each grant are in
 |---|---|---|
 | `gateway-decision-publisher` | the gateway relay | yes, with the gateway (`[decision_log.nats] creds_file`) |
 | `gateway-decision-reader` | the export CLI | **never** with the gateway; give it to the person who runs the export |
+| `gateway-decision-exporter` | the gateway export route | **yes**, with the gateway, as `[decision_log.export] creds_file` |
 | `gateway-decision-provisioner` | makes the stream | **never**; an operator artifact |
 
 **Stream.** Name `GATEWAY_DECISIONS`, subjects `gateway.decision.>`, file storage, retention
@@ -322,6 +323,7 @@ in Redis until the relay can publish.
 **Operator rules.**
 
 - The reader creds are never deployed with the gateway. The provisioner creds are an operator artifact.
+- The exporter creds go with the gateway. Revoke them separately from the reader creds.
 - Write access to the Redis of the decision log equals write access to the decision log. Protect it as
   you protect the log.
 - Use Redis 7.0 or later with `maxmemory-policy noeviction` and `appendonly yes`. Use a Redis instance

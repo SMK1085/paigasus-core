@@ -6,6 +6,7 @@
 
 pub mod decision_log;
 pub mod detectors;
+pub mod judge;
 pub mod limits;
 pub mod tool_history;
 pub mod tool_policy;

@@ -78,7 +78,9 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 ///
 /// `9`: SMA-852 added `ManageAgents` (a non-restore write, so it joins the generated forbid
 /// list), `ReadAgents`, and the `agent_admin` role template.
-pub const STARTER_POLICY_REVISION: u32 = 9;
+///
+/// `10`: SMA-802 added `ExportToolDecisions` to `org_admin`.
+pub const STARTER_POLICY_REVISION: u32 = 10;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -109,7 +111,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "9258657f6fd5c9947043d704e3d1ef9d5edb1a38e04dd635d2ae9a59802547ca";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "999e8af5f17f3c94ef1da8b07572ab91823352a6b0932ef48da9fd38f336ac54";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -160,6 +162,7 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ReadToolPolicies,
     Action::ManageToolPolicySettings,
     Action::ReadAgents,
+    Action::ExportToolDecisions,
 ];
 
 /// `org_member`: org/team/project reads only (design §3.2) — no membership rosters, no grant
@@ -1054,6 +1057,36 @@ mod tests {
                 action: Action::ManageAgents,
                 resource: uni.archived_org.prn().clone(),
                 expect: Effect::Deny,
+            },
+            // -- SMA-802: ExportToolDecisions is held by org_admin (and platform_admin, whose
+            // template has no action list). A read, so the forbid list does not change.
+            Case {
+                name: "org_admin allows ExportToolDecisions on its own org",
+                grants: vec![grant(159, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ExportToolDecisions,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_member denies ExportToolDecisions",
+                grants: vec![grant(160, &uni.principal, "org_member", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ExportToolDecisions,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin of org O denies ExportToolDecisions on another org",
+                grants: vec![grant(161, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ExportToolDecisions,
+                resource: uni.org_other.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "platform_admin allows ExportToolDecisions",
+                grants: vec![grant(162, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::ExportToolDecisions,
+                resource: root_prn(),
+                expect: Effect::Allow,
             },
             Case {
                 name: "gateway_user at an org allows InvokeModel on the org itself (SMA-635 D4)",

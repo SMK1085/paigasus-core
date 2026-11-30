@@ -61,11 +61,12 @@ struct Detectors {
 }
 
 impl Detectors {
-    /// `min(hold_start + decide_timeout - margin, now + timeout)` (D35). The hold part is
-    /// absolute, so a hold that waited in the queue behind another one gets a shorter run.
+    /// `min(hold_start + decide_timeout - margin, now + timeout + judge budget)` (D35, SMA-857 D6,
+    /// PD6). The judge budget is zero with no judge. The hold part is absolute, so a hold that
+    /// waited in the queue behind another one gets a shorter run.
     fn deadline(&self, hold_start: Instant) -> tokio::time::Instant {
         let by_hold = tokio::time::Instant::from_std(hold_start + self.decide_timeout.saturating_sub(self.settings.margin));
-        by_hold.min(tokio::time::Instant::now() + self.settings.timeout)
+        by_hold.min(tokio::time::Instant::now() + self.settings.timeout + self.pipeline.judge_budget())
     }
 }
 
@@ -125,8 +126,8 @@ impl CedarDecider {
 }
 
 /// The finding kinds that `gateway_tool_policy_findings_total` labels (SMA-755 § 5.9, SMA-753,
-/// SMA-855 § 6.11.3).
-pub const FINDING_KINDS: [&str; 12] = [
+/// SMA-855 § 6.11.3, SMA-857 D13). The config refuses each of them as a webhook kind.
+pub const FINDING_KINDS: [&str; 13] = [
     "name_collision",
     "unparsed_arguments",
     "mixed_sessions",
@@ -138,6 +139,7 @@ pub const FINDING_KINDS: [&str; 12] = [
     "secret_in_args",
     "injection_markers",
     "detector_error",
+    "judge_block",
     "other",
 ];
 
@@ -177,6 +179,16 @@ pub const FINDING_TRIPLES: [(&str, &str, &str); 16] = [
     ("detector_error", "judge", "high"),
 ];
 
+/// The triples of the judge (SMA-857 D13, PD3): the block finding, and `detector_error` at the
+/// three severities that [`FINDING_TRIPLES`] lacks (the failure severity is a config value). They
+/// are label values and primed on the response side only when a judge is configured.
+pub const JUDGE_TRIPLES: [(&str, &str, &str); 4] = [
+    ("judge_block", "judge", "high"),
+    ("detector_error", "judge", "info"),
+    ("detector_error", "judge", "low"),
+    ("detector_error", "judge", "medium"),
+];
+
 /// The severity labels, for the `other` triples.
 const SEVERITY_LABELS: [&str; 4] = ["info", "low", "medium", "high"];
 
@@ -193,6 +205,8 @@ pub fn finding_label(kind: &str) -> &'static str {
 pub struct FindingLabels {
     /// The declared kinds of all webhooks, sorted and unique.
     webhook_kinds: Vec<String>,
+    /// Whether a judge is configured: the [`JUDGE_TRIPLES`] are then label values (SMA-857 D13).
+    judge: bool,
 }
 
 impl FindingLabels {
@@ -209,7 +223,15 @@ impl FindingLabels {
         let set: std::collections::BTreeSet<&str> = kinds.into_iter().collect();
         Self {
             webhook_kinds: set.into_iter().map(str::to_owned).collect(),
+            judge: false,
         }
+    }
+
+    /// The same labels with the judge triples (SMA-857 D13, PD3): for a gateway with a judge.
+    #[must_use]
+    pub fn with_judge(mut self) -> Self {
+        self.judge = true;
+        self
     }
 
     /// The labels with no webhook kind, shared by the code that has no config (the tool history).
@@ -243,16 +265,19 @@ impl FindingLabels {
             Some(Stage::Judge) => "judge",
             None | Some(Stage::BuiltIn) => DETECTOR_LABELS.iter().find(|d| **d == f.detector).copied().unwrap_or("other"),
         };
+        let judge: &[(&str, &str, &str)] = if self.judge { &JUDGE_TRIPLES } else { &[] };
         FINDING_TRIPLES
             .iter()
+            .chain(judge)
             .find(|(k, d, s)| *k == f.kind && *d == detector && *s == severity)
             .map_or(("other", "other", severity), |(k, d, s)| (*k, *d, *s))
     }
 
     /// The triples to prime at zero on `side`: the table, the four `other` triples, and on the
     /// response side, when a webhook kind exists, the webhook triples (four severities per declared
-    /// kind, and `detector_error` with the three severities that the table lacks). Request side: 20.
-    /// Response side: 20, or 20 + 4 x kinds + 3 with webhook kinds.
+    /// kind, and `detector_error` with the three severities that the table lacks) and, with a
+    /// judge, the four [`JUDGE_TRIPLES`] (PD3). Request side: 20. Response side: 20, plus
+    /// 4 x kinds + 3 with webhook kinds, plus 4 with a judge.
     #[must_use]
     pub fn triples(&self, side: &'static str) -> Vec<(&str, &'static str, &'static str)> {
         let mut out: Vec<(&str, &'static str, &'static str)> = FINDING_TRIPLES.to_vec();
@@ -263,6 +288,9 @@ impl FindingLabels {
                 out.extend(SEVERITY_LABELS.map(|s| (kind.as_str(), "webhook", s)));
             }
             out.extend(SEVERITY_LABELS.iter().filter(|s| **s != "high").map(|s| ("detector_error", "webhook", *s)));
+        }
+        if side == "response" && self.judge {
+            out.extend(JUDGE_TRIPLES);
         }
         out
     }
@@ -329,7 +357,8 @@ fn take_stage(pending: &mut Vec<Staged>, f: &FindingRecord) -> Option<Stage> {
 
 /// The detector batch of the calls of one hold: one call subject per call, in call order (§ 6.9).
 /// The seen hosts are those of the request screen, `None` when no screen ran, so `unseen_host` does
-/// not run then (S1).
+/// not run then (S1). The batch carries the judge opt-in, the message text and the charger; the
+/// pipeline gives the text and the charger to the judge batch only (SMA-857 § 6.2, D10).
 fn call_batch(snapshot: &PolicySnapshot, ctx: &DecisionContext, turn: &ToolTurn, calls: &[ToolCall], tenant_unavailable: bool) -> DetectBatch {
     let org = match &snapshot.set {
         PolicySet::Available { facts, .. } => Some(facts.org),
@@ -345,15 +374,20 @@ fn call_batch(snapshot: &PolicySnapshot, ctx: &DecisionContext, turn: &ToolTurn,
         })
         .collect();
     let seen = snapshot.seen_hosts.as_ref().map(|s| Arc::clone(&s.0));
-    // SMA-753 P7, SMA-856 P6: when the tenant part is unavailable for this hold, the hold sends no
-    // webhook, so the opt-in list is empty.
+    // SMA-753 P7, SMA-856 P6, SMA-857 D5: when the tenant part is unavailable for this hold, the
+    // hold sends no webhook and no judge call, so the opt-in list is empty and the judge is off.
     let opt_in = if tenant_unavailable { Arc::from(Vec::<String>::new()) } else { Arc::clone(&snapshot.webhooks) };
     let caller = Caller {
         principal: Arc::from(ctx.principal.as_str()),
         session: ctx.session.as_ref().map(|s| s.session_id),
         opt_in,
+        judge: !tenant_unavailable && snapshot.judge,
     };
-    DetectBatch::for_calls(org, ctx.request_id.clone(), subjects, seen, caller)
+    DetectBatch {
+        messages: snapshot.messages.clone(),
+        charger: ctx.charger.clone(),
+        ..DetectBatch::for_calls(org, ctx.request_id.clone(), subjects, seen, caller)
+    }
 }
 
 /// The snapshot of `ctx` when its policy set is available: the only case in which the pipeline
@@ -484,6 +518,45 @@ impl ToolCallDecider for CedarDecider {
             Ok(decided)
         })
     }
+
+    /// The holds that queued behind one decision, decided together (SMA-857 D23). One hold is
+    /// [`Self::decide_by`]. For more: the reserve and the slots of each hold, one hold at a time
+    /// in completion order (R1), then one pipeline run over the calls of the batch (two runs,
+    /// polled together, when the batch mixes holds whose tenant part is unavailable: PD5), then
+    /// one decision per hold. `hold_start` is the completion of the first, earliest hold, so the
+    /// cut is the earliest deadline of the batch. Nothing is spawned.
+    fn decide_holds(&self, ctx: Arc<DecisionContext>, turn: Arc<ToolTurn>, holds: Vec<Vec<ToolCall>>, hold_start: Instant) -> DecideFuture {
+        if holds.len() == 1 {
+            let calls = holds.into_iter().next().expect("one hold");
+            return self.decide_by(ctx, turn, calls, hold_start);
+        }
+        // The ids of every hold come first, as in `decide_by` (SMA-753 spec D1).
+        let ids: Vec<Vec<Uuid>> = holds.iter().map(|calls| calls.iter().map(|_| self.recorder.mint_decision_id()).collect()).collect();
+        let hold = Hold {
+            recorder: Arc::clone(&self.recorder),
+            history: self.history.clone(),
+            labels: Arc::clone(&self.labels),
+            detectors: self.detectors.clone().filter(|_| available(&ctx).is_some()),
+            hold_start,
+        };
+        Box::pin(async move {
+            // Spec P9: the intent of every hold is recorded at the first poll and forgotten on the
+            // one exit of the future, as in `decide_by`.
+            let session = ctx.session.clone();
+            if let Some(s) = &session {
+                for (calls, ids) in holds.iter().zip(&ids) {
+                    s.record_intent(calls.iter().map(CallFacts::of).zip(ids.iter().copied()).collect());
+                }
+            }
+            let decided = hold.run_batch(&ctx, &turn, &holds, &ids).await;
+            if let Some(s) = &session {
+                for ids in &ids {
+                    s.forget_intent(ids);
+                }
+            }
+            Ok(decided)
+        })
+    }
 }
 
 /// What the future of one hold needs from the decider.
@@ -495,10 +568,28 @@ struct Hold {
     hold_start: Instant,
 }
 
+/// What the reserve of one hold gives its decision: the request-level and reserve findings, the
+/// history slots of its calls, and the time the slots took.
+struct Prepared {
+    extra: Findings,
+    slots: HoldSlots,
+    /// The slot time goes into the decision timer of the hold, as before SMA-857 (§ 6.9).
+    slots_elapsed: Duration,
+}
+
+impl Prepared {
+    /// A decision timer that starts at `now` and also holds the slot time of this hold.
+    fn timer_from(&self, now: tokio::time::Instant) -> tokio::time::Instant {
+        now.checked_sub(self.slots_elapsed).unwrap_or(now)
+    }
+}
+
 impl Hold {
-    /// The reserve, the slots, the pipeline and the decision of one hold. It always gives one
-    /// decision per call: a store error changes only the slots (spec P7).
-    async fn run(self, ctx: &DecisionContext, turn: &ToolTurn, calls: &[ToolCall], ids: &[Uuid]) -> Vec<DecidedCall> {
+    /// The reserve and the slots of one hold (SMA-753). A store error changes only the slots
+    /// (spec P7). The reserve time goes into the overhead sample here; the caller's timer starts
+    /// after this returns, so nothing counts twice. The slot time goes back to the caller in
+    /// `slots_elapsed`, for its decision timer.
+    async fn prepare(&self, ctx: &DecisionContext, calls: &[ToolCall], ids: &[Uuid]) -> Prepared {
         let mut extra = Findings::new();
         if let Some(session) = ctx.session.as_deref() {
             merge_findings(&mut extra, &session.findings);
@@ -520,10 +611,23 @@ impl Hold {
                 StoreOutcome::Read(reserved)
             }
         };
-        // The overhead timer starts before the slots and the pipeline run (§ 6.9).
-        let started = tokio::time::Instant::now();
         // Spec P1: the slots of every call are computed once, before any decision.
+        let slots_started = tokio::time::Instant::now();
         let slots = hold_slots(history_policy, &store, calls.len());
+        Prepared {
+            extra,
+            slots,
+            slots_elapsed: slots_started.elapsed(),
+        }
+    }
+
+    /// The reserve, the slots, the pipeline and the decision of one hold. It always gives one
+    /// decision per call.
+    async fn run(self, ctx: &DecisionContext, turn: &ToolTurn, calls: &[ToolCall], ids: &[Uuid]) -> Vec<DecidedCall> {
+        let prepared = self.prepare(ctx, calls, ids).await;
+        // The overhead timer holds the slots and starts before the pipeline run (§ 6.9).
+        let started = prepared.timer_from(tokio::time::Instant::now());
+        let Prepared { extra, slots, .. } = prepared;
         let found = match (&self.detectors, available(ctx)) {
             (Some(detectors), Some(snapshot)) => Some(
                 detectors
@@ -540,6 +644,67 @@ impl Hold {
             labels: Arc::clone(&self.labels),
         };
         decide_now(&self.recorder, ctx, turn, calls, found, hold, started)
+    }
+
+    /// [`Self::run`] for the holds of a batch (SMA-857 D23). The decisions of all holds, joined in
+    /// hold order.
+    async fn run_batch(self, ctx: &DecisionContext, turn: &ToolTurn, holds: &[Vec<ToolCall>], ids: &[Vec<Uuid>]) -> Vec<DecidedCall> {
+        // R1: one reserve per hold, in completion order, so a later hold's window counts the
+        // pending events of the earlier ones (C21).
+        let mut prepared = Vec::with_capacity(holds.len());
+        for (calls, ids) in holds.iter().zip(ids) {
+            prepared.push(self.prepare(ctx, calls, ids).await);
+        }
+        // The overhead timer of the first hold holds its slots and starts before the pipeline run
+        // (§ 6.9).
+        let started = prepared.first().map_or_else(tokio::time::Instant::now, |p| p.timer_from(tokio::time::Instant::now()));
+        let mut found: Vec<Option<PipelineOutput>> = (0..holds.len()).map(|_| None).collect();
+        if let (Some(detectors), Some(snapshot)) = (&self.detectors, available(ctx)) {
+            // PD5: one `Caller` cannot carry both opt-ins, so the calls are grouped by whether the
+            // tenant part of their hold is unavailable. Each group is one run; both end by one cut.
+            let members = |unavailable: bool| -> Vec<usize> { (0..holds.len()).filter(|&i| prepared[i].slots.tenant_unavailable == unavailable).collect() };
+            let groups = [(members(false), false), (members(true), true)];
+            let batch_of = |(members, unavailable): &(Vec<usize>, bool)| -> Option<DetectBatch> {
+                let calls: Vec<ToolCall> = members.iter().flat_map(|&i| holds[i].iter().cloned()).collect();
+                (!members.is_empty()).then(|| call_batch(snapshot, ctx, turn, &calls, *unavailable))
+            };
+            let cut = detectors.deadline(self.hold_start);
+            let run = |batch: Option<DetectBatch>| async move {
+                match batch {
+                    Some(b) => Some(detectors.pipeline.run(b, cut).await),
+                    None => None,
+                }
+            };
+            // Two runs polled together inside this future: nothing is spawned (A8).
+            let (open, closed) = futures::join!(run(batch_of(&groups[0])), run(batch_of(&groups[1])));
+            // The two runs overlap, so the late time of the batch is the longer one. The first
+            // hold's timer holds it; every other hold has a fresh timer and gets zero.
+            let late = [&open, &closed].iter().filter_map(|o| o.as_ref().map(|o| o.late_elapsed)).max().unwrap_or_default();
+            for ((members, _), out) in groups.iter().zip([open, closed]) {
+                let Some(out) = out else { continue };
+                let counts: Vec<usize> = members.iter().map(|&i| holds[i].len()).collect();
+                for (&i, mut part) in members.iter().zip(out.split(&counts)) {
+                    part.late_elapsed = Duration::ZERO;
+                    found[i] = Some(part);
+                }
+            }
+            if let Some(first) = found.first_mut().and_then(Option::as_mut) {
+                first.late_elapsed = late;
+            }
+        }
+        let mut decided = Vec::with_capacity(holds.iter().map(Vec::len).sum());
+        for (i, (((calls, ids), prepared), found)) in holds.iter().zip(ids).zip(prepared).zip(found).enumerate() {
+            let timer = if i == 0 { started } else { prepared.timer_from(tokio::time::Instant::now()) };
+            let Prepared { extra, slots, .. } = prepared;
+            let facts = HoldFacts {
+                extra,
+                ids: ids.clone(),
+                slots,
+                labels: Arc::clone(&self.labels),
+            };
+            decided.extend(decide_now(&self.recorder, ctx, turn, calls, found, facts, timer));
+        }
+        decided
     }
 }
 
@@ -994,6 +1159,159 @@ mod tests {
         assert_eq!(hook.batches().len(), 1);
     }
 
+    // ---- SMA-857 D23: the queued holds of a stream, decided together ----------------------------
+
+    const SEND_3000: (&str, &str) = ("send", r#"{"amount":3000}"#);
+
+    /// The calls of `items`, one hold per call. The call ids differ (`c0`, `c1`, ...).
+    fn one_call_holds(items: &[(&str, &str)]) -> Vec<Vec<ToolCall>> {
+        calls_with(items).into_iter().map(|c| vec![c]).collect()
+    }
+
+    /// R1: the reserve runs once per hold, in order, so the second hold's window counts the pending
+    /// event of the first: 3000 + 3000 is over the cap of 5000. The pipeline runs once.
+    #[tokio::test]
+    async fn a_batch_reserves_each_hold_in_order_and_runs_the_pipeline_once() {
+        let store = Arc::new(MemorySessionStore::new());
+        let hook = recording("hook_a");
+        let decider = with_store(store.clone()).with_detectors(
+            pipeline_with(Arc::new(BuiltInDetector::new(1 << 24)), vec![hook.clone() as Arc<dyn Detector>]),
+            DECIDE_TIMEOUT,
+            detector_settings(),
+        );
+        let (ctx, turn) = history_ctx((testing::FLOOR, Vec::new()), (CAP_TENANT, vec![under()]), TenantMode::Enforce, OnUnavailable::Closed).await;
+        let s = session(Findings::new());
+        let ctx = opted(ctx, &["hook_a"]).with_session(Arc::clone(&s));
+        let holds = one_call_holds(&[SEND_3000, SEND_3000]);
+        let facts: Vec<CallFacts> = holds.iter().map(|h| CallFacts::of(&h[0])).collect();
+        let out = decider.decide_holds(Arc::new(ctx.clone()), Arc::new(turn.clone()), holds, Instant::now()).await.expect("decide");
+        assert_eq!(out.iter().map(|d| d.decision).collect::<Vec<_>>(), [Decision::Allow, BLOCK_POLICY], "the second reserve sees the first");
+        let events = store.events(ORG_A, Scope::Session, &s.session_id.to_string(), "send");
+        assert_eq!(events.len(), 2, "one reserve per hold: {events:?}");
+        for d in &out {
+            assert!(events.iter().any(|e| Some(e.id) == d.decision_id && e.verdict == EventVerdict::Pending), "{events:?}");
+        }
+        let batches = hook.batches();
+        assert_eq!(batches.len(), 1, "one pipeline run for the batch");
+        assert_eq!(batches[0].subjects.len(), 2);
+        assert!(facts.iter().all(|f| s.claim_intent(f).is_none()), "every intent is forgotten");
+        // Control: the same hold alone, in another session (another id), is under the cap.
+        let other = Arc::new(SessionContext::new(
+            ORG_A,
+            uuid::Uuid::from_u128(0x0190a1f0_0000_7000_8000_000000000098),
+            1,
+            Findings::new(),
+            StoreBudget::new(Duration::from_secs(1)),
+        ));
+        let fresh = ctx.with_session(other);
+        assert_eq!(hold_of(&decider, &fresh, &turn, &[SEND_3000]).await, [Decision::Allow]);
+    }
+
+    /// A detector setup whose pipeline timeout (20 s) is far above the hold margin, so only the
+    /// hold deadline can cut: `hook_slow` waits 10 s.
+    fn long_pipeline(decide_timeout: Duration, webhooks: Vec<Arc<dyn Detector>>) -> (Arc<DetectorPipeline>, DetectorSettings) {
+        let settings = DetectorSettings {
+            timeout: Duration::from_secs(20),
+            ..detector_settings()
+        };
+        assert!(decide_timeout < settings.timeout, "the hold deadline cuts first");
+        (Arc::new(DetectorPipeline::new(Arc::new(BuiltInDetector::new(1 << 24)), webhooks, None, settings.timeout)), settings)
+    }
+
+    /// D23: the batch cut is `hold_start + decide_timeout - margin`, from the hold start of the
+    /// batch (the earliest hold), never later.
+    #[tokio::test(start_paused = true)]
+    async fn the_batch_cut_is_the_earliest_holds_deadline() {
+        let decide_timeout = Duration::from_secs(2);
+        let margin = Duration::from_millis(DETECTOR_MARGIN_MS);
+        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("hook_slow", Duration::from_secs(10)));
+        let (pipeline, settings) = long_pipeline(decide_timeout, vec![slow]);
+        let decider = CedarDecider::new(Arc::new(DecisionRecorder::tracing())).with_detectors(pipeline, decide_timeout, settings);
+        let (ctx, turn) = request_side(testing::PERMIT_ALL, TenantMode::Enforce).await;
+        let ctx = opted(ctx, &["hook_slow"]);
+        let t0 = tokio::time::Instant::now();
+        let waited = Duration::from_millis(500);
+        let out = decider
+            .decide_holds(Arc::new(ctx), Arc::new(turn), one_call_holds(&[("ok", "{}"), ("ok", "{}")]), (t0 - waited).into_std())
+            .await
+            .expect("decide");
+        let took = t0.elapsed();
+        let cut = decide_timeout - margin - waited;
+        assert!(took >= cut && took < cut + Duration::from_millis(5), "the batch ends at the cut {cut:?}: {took:?}");
+        assert_eq!(out.len(), 2);
+        assert!(
+            out.iter().all(|d| kinds(d).contains(&("detector_error".to_owned(), "hook_slow".to_owned()))),
+            "{:?}",
+            out.iter().map(kinds).collect::<Vec<_>>()
+        );
+    }
+
+    /// The memory store; every reserve after the first fails.
+    struct FailAfterFirst(MemorySessionStore, AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl SessionStore for FailAfterFirst {
+        async fn lookup(&self, req: &LookupRequest) -> Result<LookupReply, HistoryStoreError> {
+            self.0.lookup(req).await
+        }
+        async fn write(&self, req: &WriteRequest) -> Result<AppendReply, HistoryStoreError> {
+            self.0.write(req).await
+        }
+        async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError> {
+            if self.1.fetch_add(1, Ordering::SeqCst) == 0 { self.0.reserve(req).await } else { Err(down()) }
+        }
+        async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
+            self.0.settle(req).await
+        }
+        async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
+            self.0.append(req).await
+        }
+    }
+
+    /// PD5: the first hold's tenant part is available, the second hold's is not (its reserve
+    /// fails). The opted-in webhook sees one batch with the first hold's call only, cut at the hold
+    /// deadline; the second group sends nothing and ends by the same cut.
+    #[tokio::test(start_paused = true)]
+    async fn a_mixed_tenant_part_batch_runs_two_groups_together() {
+        let decide_timeout = Duration::from_secs(2);
+        let margin = Duration::from_millis(DETECTOR_MARGIN_MS);
+        let hook = recording("hook_a");
+        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("hook_slow", Duration::from_secs(10)));
+        let (pipeline, settings) = long_pipeline(decide_timeout, vec![hook.clone() as Arc<dyn Detector>, slow]);
+        let decider = with_store(Arc::new(FailAfterFirst(MemorySessionStore::new(), AtomicUsize::new(0)))).with_detectors(pipeline, decide_timeout, settings);
+        let (ctx, turn) = cap_ctx(OnUnavailable::Open).await;
+        let ctx = opted(ctx, &["hook_a", "hook_slow"]).with_session(session(Findings::new()));
+        let t0 = tokio::time::Instant::now();
+        let out = decider
+            .decide_holds(Arc::new(ctx), Arc::new(turn), one_call_holds(&[SEND_100, SEND_100]), t0.into_std())
+            .await
+            .expect("decide");
+        let cut = t0 + decide_timeout - margin;
+        assert_eq!(out.iter().map(|d| d.decision).collect::<Vec<_>>(), [Decision::Allow, OBSERVE_UNAVAILABLE]);
+        let batches = hook.batches();
+        assert_eq!(batches.len(), 1, "only the available group sends the webhook");
+        assert_eq!(batches[0].subjects.len(), 1, "the first hold's call only");
+        assert_eq!(batches[0].deadline, cut, "the cut of the batch");
+        assert!(tokio::time::Instant::now() <= cut + Duration::from_millis(5), "both groups end by the cut");
+        assert!(kinds(&out[0]).contains(&("detector_error".to_owned(), "hook_slow".to_owned())), "{:?}", kinds(&out[0]));
+        assert!(!kinds(&out[1]).iter().any(|(_, d)| d == "hook_slow" || d == "hook_a"), "{:?}", kinds(&out[1]));
+    }
+
+    /// D23: every call of a batch gets its own decision id and its own detail, in hold order.
+    #[tokio::test]
+    async fn each_hold_of_a_batch_gets_its_own_ids_and_records() {
+        let (ctx, turn) = request_side(testing::PERMIT_ALL, TenantMode::Enforce).await;
+        let decider = detecting(Vec::new());
+        let items = [("x", "{}"), ("y", "{}"), ("rm", "{}")];
+        let all = calls_with(&items);
+        let holds = vec![all[..2].to_vec(), all[2..].to_vec()];
+        let out = decider.decide_holds(Arc::new(ctx), Arc::new(turn), holds, Instant::now()).await.expect("decide");
+        assert_eq!(out.iter().map(|d| d.decision).collect::<Vec<_>>(), [Decision::Allow, Decision::Allow, BLOCK_POLICY]);
+        let ids: std::collections::HashSet<_> = out.iter().map(|d| d.decision_id.expect("an id")).collect();
+        assert_eq!(ids.len(), 3, "three distinct ids");
+        assert!(out.iter().all(|d| d.detail.as_ref().is_some_and(|x| x.basis == RecordBasis::Policy)));
+    }
+
     #[test]
     fn the_decider_future_is_send() {
         fn send<T: Send>(_: &T) {}
@@ -1050,7 +1368,7 @@ mod tests {
         );
         // No severity (an old event) counts as high. A host-like detector name never reaches a label.
         assert_eq!(FindingLabels::built_in().labels(&rec("custom_x", None, "evil.example.com"), None), ("other", "other", "high"));
-        for t in FINDING_TRIPLES {
+        for t in FINDING_TRIPLES.iter().chain(&JUDGE_TRIPLES) {
             assert!(FINDING_KINDS.contains(&t.0) && DETECTOR_LABELS.contains(&t.1), "{t:?}");
         }
         assert_eq!(FINDING_TRIPLES.len(), 16);
@@ -1062,8 +1380,119 @@ mod tests {
         for k in FINDING_KINDS {
             assert_eq!(finding_label(k), k);
         }
-        assert_eq!(FINDING_KINDS.len(), 12);
+        assert_eq!(FINDING_KINDS.len(), 13);
+        assert_eq!(FINDING_KINDS[11..], ["judge_block", "other"], "judge_block before other");
         assert_eq!(DETECTOR_LABELS.len(), 10);
+    }
+
+    // ---- SMA-857 Task 10: the judge labels, the call batch and the deadline -------------------------
+
+    /// D13, ruling C6: a judge finding counts under the detector label `judge`, whatever detector
+    /// name it gives, and `judge_block` has its own triple when the judge is configured.
+    #[test]
+    fn a_judge_finding_counts_under_the_label_judge() {
+        let rec = |kind: &str, sev: Severity, detector: &str| FindingRecord::new(kind, Some(sev), detector, "p1");
+        let l = FindingLabels::built_in().with_judge();
+        assert_eq!(l.labels(&rec("judge_block", Severity::High, "judge"), Some(Stage::Judge)), ("judge_block", "judge", "high"));
+        assert_eq!(l.labels(&rec("judge_block", Severity::High, "kernel"), Some(Stage::Judge)), ("judge_block", "judge", "high"));
+        for (sev, label) in [(Severity::Info, "info"), (Severity::Low, "low"), (Severity::Medium, "medium"), (Severity::High, "high")] {
+            assert_eq!(l.labels(&rec("detector_error", sev, "kernel"), Some(Stage::Judge)), ("detector_error", "judge", label));
+        }
+        // A judge kind at another severity is outside the table.
+        assert_eq!(l.labels(&rec("judge_block", Severity::Medium, "judge"), Some(Stage::Judge)), ("other", "other", "medium"));
+        // With no judge configured, the judge triples are not label values.
+        assert_eq!(
+            FindingLabels::built_in().labels(&rec("judge_block", Severity::High, "judge"), Some(Stage::Judge)),
+            ("other", "other", "high")
+        );
+        assert_eq!(crate::domain::judge::DETECTOR_JUDGE, "judge");
+        assert_eq!(finding_label("judge_block"), "judge_block");
+    }
+
+    /// D13, PD3: the four judge triples are primed on the response side only, and only with a judge.
+    #[test]
+    fn the_failure_triples_exist_at_every_severity() {
+        let l = FindingLabels::built_in().with_judge();
+        let response = l.triples("response");
+        for t in JUDGE_TRIPLES {
+            assert!(response.contains(&t), "{t:?}");
+        }
+        for sev in ["info", "low", "medium", "high"] {
+            assert!(response.contains(&("detector_error", "judge", sev)), "{sev}");
+        }
+        let request = l.triples("request");
+        assert_eq!(request.len(), 20, "PD3: the request side keeps its 20 triples");
+        assert!(!request.contains(&JUDGE_TRIPLES[0]), "no judge_block on the request side");
+        assert_eq!(response.len(), 24);
+        assert_eq!(FindingLabels::built_in().triples("response").len(), 20);
+        assert_eq!(FindingLabels::with_webhook_kinds(["pii_email"]).with_judge().triples("response").len(), 20 + 4 + 3 + 4);
+    }
+
+    /// D5, § 6.2, D10: the call batch carries the judge opt-in, the message text and the charger.
+    /// An unavailable tenant part turns the opt-in off.
+    #[tokio::test]
+    async fn the_call_batch_carries_the_judge_flag_the_text_and_the_charger() {
+        use paigasus_gateway_core::{MessageText, TokenCharger};
+        let (ctx, turn) = ctx_under(testing::PERMIT_ALL).await;
+        let text = Arc::new(MessageText {
+            system: Arc::from("s"),
+            first_user: Arc::from("u"),
+            latest_user: None,
+            cut: false,
+        });
+        let snapshot = PolicySnapshot::clone(ctx.policy.as_ref().expect("a snapshot")).with_judge(true).with_messages(Arc::clone(&text));
+        let charger: Arc<dyn TokenCharger> = testing::ProbeCharger::new();
+        let ctx = ctx.with_charger(Arc::clone(&charger));
+        let calls = calls(&["a"]);
+        let b = call_batch(&snapshot, &ctx, &turn, &calls, false);
+        assert!(b.caller.judge);
+        assert!(Arc::ptr_eq(b.messages.as_ref().expect("the text"), &text));
+        assert!(b.charger.as_ref().is_some_and(|c| std::ptr::addr_eq(Arc::as_ptr(c), Arc::as_ptr(&charger))));
+        assert!(!call_batch(&snapshot, &ctx, &turn, &calls, true).caller.judge, "tenant_unavailable: no judge (D5)");
+        let off = PolicySnapshot::clone(&snapshot).with_judge(false);
+        assert!(!call_batch(&off, &ctx, &turn, &calls, false).caller.judge, "no opt-in: no judge");
+    }
+
+    /// PD6: the deadline is `min(hold + decide_timeout - margin, now + timeout + judge budget)`.
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_adds_the_judge_budget() {
+        use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
+        let judge = JudgeStage {
+            detector: Arc::new(SlowDetector("judge", Duration::from_secs(1))),
+            timeout: Duration::from_millis(1250),
+            select: JudgeSelect::default(),
+        };
+        let with_judge = Arc::new(DetectorPipeline::new(
+            Arc::new(BuiltInDetector::new(1 << 24)),
+            Vec::<Arc<dyn Detector>>::new(),
+            Some(judge),
+            PIPELINE_TIMEOUT,
+        ));
+        assert_eq!(with_judge.judge_budget(), Duration::from_millis(1250));
+        let settings = DetectorSettings {
+            timeout: Duration::from_millis(500),
+            margin: Duration::from_millis(250),
+            ..detector_settings()
+        };
+        let d = Detectors {
+            pipeline: with_judge,
+            decide_timeout: Duration::from_secs(5),
+            settings,
+        };
+        let now = tokio::time::Instant::now();
+        let hold = Instant::now();
+        let want = |hold: Instant| tokio::time::Instant::from_std(hold + Duration::from_millis(4750)).min(now + Duration::from_millis(1750));
+        assert_eq!(d.deadline(hold), want(hold));
+        assert_eq!(d.deadline(hold), now + Duration::from_millis(1750), "a new hold: the budget cuts");
+        let old = hold - Duration::from_secs(4);
+        assert_eq!(d.deadline(old), tokio::time::Instant::from_std(old + Duration::from_millis(4750)), "an old hold: the hold cuts");
+        let plain = Detectors {
+            pipeline: pipeline_with(Arc::new(BuiltInDetector::new(1 << 24)), Vec::new()),
+            decide_timeout: Duration::from_secs(5),
+            settings,
+        };
+        assert_eq!(plain.pipeline.judge_budget(), Duration::ZERO);
+        assert_eq!(plain.deadline(hold), now + Duration::from_millis(500), "no judge: no judge budget");
     }
 
     #[test]
@@ -1717,20 +2146,16 @@ mod tests {
         (during, has_intent(&s, &facts))
     }
 
-    /// A pipeline whose judge sleeps `sleep`. The judge needs no opt-in, so any context waits for it.
-    fn judge_pipeline(sleep: Duration) -> Arc<DetectorPipeline> {
-        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("judge", sleep));
-        Arc::new(DetectorPipeline::new(
-            Arc::new(BuiltInDetector::new(1 << 24)),
-            Vec::<Arc<dyn Detector>>::new(),
-            Some(slow),
-            PIPELINE_TIMEOUT,
-        ))
+    /// A pipeline whose webhook `hook_slow` sleeps `sleep`. A context waits for it only with the
+    /// opt-in `opted(ctx, &["hook_slow"])` (PD4).
+    fn hook_pipeline(sleep: Duration) -> Arc<DetectorPipeline> {
+        let slow: Arc<dyn Detector> = Arc::new(SlowDetector("hook_slow", sleep));
+        Arc::new(DetectorPipeline::new(Arc::new(BuiltInDetector::new(1 << 24)), vec![slow], None, PIPELINE_TIMEOUT))
     }
 
-    /// `decider` with a pipeline whose judge sleeps 1 s: the pipeline timeout (500 ms) ends it.
+    /// `decider` with a pipeline whose webhook sleeps 1 s: the pipeline timeout (500 ms) ends it.
     fn slow_pipeline(decider: CedarDecider) -> CedarDecider {
-        decider.with_detectors(judge_pipeline(Duration::from_secs(1)), DECIDE_TIMEOUT, detector_settings())
+        decider.with_detectors(hook_pipeline(Duration::from_secs(1)), DECIDE_TIMEOUT, detector_settings())
     }
 
     /// The memory store, and whether a reserve asked for a window read.
@@ -1767,10 +2192,15 @@ mod tests {
         let plain = || CedarDecider::new(Arc::new(DecisionRecorder::tracing()));
         let slow_reserve = || with_store(Arc::new(SlowReserve(MemorySessionStore::new(), Duration::from_secs(5))));
         let paths: Vec<(&str, CedarDecider, DecisionContext)> = vec![
-            // These three wait in the detector pipeline, and its timeout ends the wait.
-            ("no history (disabled)", slow_pipeline(plain()), ctx.clone()),
-            ("a reserve error", slow_pipeline(with_store(Arc::new(Down))), ctx.clone()),
-            ("a read window", slow_pipeline(with_store(Arc::new(ReadSpy(MemorySessionStore::new(), Arc::clone(&read))))), conditioned),
+            // These three wait in the detector pipeline (the org opted in to the slow webhook), and
+            // its timeout ends the wait.
+            ("no history (disabled)", slow_pipeline(plain()), opted(ctx.clone(), &["hook_slow"])),
+            ("a reserve error", slow_pipeline(with_store(Arc::new(Down))), opted(ctx.clone(), &["hook_slow"])),
+            (
+                "a read window",
+                slow_pipeline(with_store(Arc::new(ReadSpy(MemorySessionStore::new(), Arc::clone(&read))))),
+                opted(conditioned, &["hook_slow"]),
+            ),
             // The reserve waits past the store budget of 1 s: the deadline ends it.
             ("a reserve deadline", slow_reserve(), ctx.clone()),
             // No snapshot: the fallback blocks every call after the reserve deadline.

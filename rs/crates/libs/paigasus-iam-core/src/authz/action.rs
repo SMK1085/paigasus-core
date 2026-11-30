@@ -101,6 +101,8 @@ pub enum Action {
     /// Run the tool policy re-compile job and read its outcome (SMA-781). Held by `platform_admin`
     /// only, through its every-action template.
     ManageToolPolicyRecompile,
+    /// Read the tool decision trace of an org, SMA-802. Audited on allow too.
+    ExportToolDecisions,
 }
 
 impl Action {
@@ -163,6 +165,7 @@ impl Action {
         Action::ManageToolPolicySettings,
         Action::ReadCompiledToolPolicies,
         Action::ManageToolPolicyRecompile,
+        Action::ExportToolDecisions,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -227,6 +230,7 @@ impl Action {
             Action::ManageToolPolicySettings => "ManageToolPolicySettings",
             Action::ReadCompiledToolPolicies => "ReadCompiledToolPolicies",
             Action::ManageToolPolicyRecompile => "ManageToolPolicyRecompile",
+            Action::ExportToolDecisions => "ExportToolDecisions",
         }
     }
 
@@ -267,7 +271,8 @@ impl Action {
             | Action::ReadToolPolicies
             | Action::ReadToolPolicyFloor
             | Action::ReadCompiledToolPolicies
-            | Action::ReadAgents => false,
+            | Action::ReadAgents
+            | Action::ExportToolDecisions => false,
             Action::CreateOrganization
             | Action::RenameOrganization
             | Action::ArchiveOrganization
@@ -404,7 +409,8 @@ mod tests {
                 | Action::ReadCompiledToolPolicies
                 | Action::ManageToolPolicyRecompile
                 | Action::ManageAgents
-                | Action::ReadAgents => {}
+                | Action::ReadAgents
+                | Action::ExportToolDecisions => {}
             }
         }
         for a in Action::ALL {
@@ -412,8 +418,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            57,
-            "27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry"
+            58,
+            "27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions"
         );
     }
     #[test]
@@ -503,6 +509,14 @@ mod tests {
             assert_eq!(Action::parse(a.as_wire()), Some(a), "{} must round-trip", a.as_wire());
             assert!(Action::ALL.contains(&a), "{} must be in ALL", a.as_wire());
         }
+    }
+    /// SMA-802: the decision trace export is a read and round-trips.
+    #[test]
+    fn the_export_tool_decisions_action_is_a_read_and_round_trips() {
+        assert_eq!(Action::ExportToolDecisions.as_wire(), "ExportToolDecisions");
+        assert_eq!(Action::parse("ExportToolDecisions"), Some(Action::ExportToolDecisions));
+        assert!(!Action::ExportToolDecisions.is_write());
+        assert!(Action::ALL.contains(&Action::ExportToolDecisions));
     }
     /// SMA-781: the re-compile action is a non-restore write and round-trips.
     #[test]
