@@ -136,6 +136,7 @@ impl PgPartitionMaintainer {
                     Ok(true) => created += 1,
                     Ok(false) => {}
                     Err(e) => {
+                        tracing::warn!(sub, year = ym.0, month = ym.1, error = %e, "audit partition leaf create-ahead failed");
                         first_err.get_or_insert(e);
                     }
                 }
@@ -188,6 +189,7 @@ impl PgPartitionMaintainer {
             let leaves = match self.child_leaves(sub).await {
                 Ok(leaves) => leaves,
                 Err(e) => {
+                    tracing::warn!(sub, error = %e, "audit partition leaf listing failed");
                     first_err.get_or_insert(e);
                     continue;
                 }
@@ -197,6 +199,7 @@ impl PgPartitionMaintainer {
                     && ym < cutoff
                 {
                     if let Err(e) = self.run_ddl(&format!("DROP TABLE IF EXISTS {leaf};")).await {
+                        tracing::warn!(leaf = %leaf, error = %e, "audit partition leaf drop failed");
                         first_err.get_or_insert(e);
                         continue;
                     }
