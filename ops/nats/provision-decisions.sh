@@ -19,6 +19,7 @@
 # The creds files:
 #   gateway-decision-publisher.creds   deploy with the gateway
 #   gateway-decision-reader.creds      for the export CLI only; never deploy with the gateway
+#   gateway-decision-exporter.creds    for the gateway export route; deploy it with the gateway
 #   gateway-decision-provisioner.creds operator artifact; never deploy
 set -euo pipefail
 
@@ -50,7 +51,7 @@ nsc edit account --name "$GATEWAY_ACCOUNT" \
   --js-mem-storage 0 \
   --js-disk-storage "$DECISIONS_ACCOUNT_DISK_BYTES" \
   --js-streams 2 \
-  --js-consumer 16
+  --js-consumer 32
 
 # The 10 % of the account disk that the stream leaves free must hold the generation bucket.
 if (( DECISIONS_ACCOUNT_DISK_BYTES - DECISIONS_MAX_BYTES < DECISIONS_GEN_MAX_BYTES )); then
@@ -100,6 +101,7 @@ add_user() {
 
 add_user gateway-decision-publisher   GW_DEC_PUBLISHER_PUB   GW_DEC_PUBLISHER_SUB edit
 add_user gateway-decision-reader      GW_DEC_READER_PUB      GW_DEC_READER_SUB
+add_user gateway-decision-exporter    GW_DEC_EXPORTER_PUB    GW_DEC_EXPORTER_SUB
 add_user gateway-decision-provisioner GW_DEC_PROVISIONER_PUB GW_DEC_PROVISIONER_SUB
 
 if [ "${PUSH:-0}" != "1" ]; then

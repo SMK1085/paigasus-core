@@ -57,7 +57,7 @@ accounts {
   # IAM_EVENTS. max_mem 0: the stream is file-backed. The reader's ordered consumer asks for memory
   # storage of its state (async-nats 0.53 sets memory_storage), and the broker accepts it under max_mem 0.
   PAIGASUS_GATEWAY: {
-    jetstream: { max_mem: 0, max_file: 268435456, max_streams: 2, max_consumers: 16 }
+    jetstream: { max_mem: 0, max_file: 268435456, max_streams: 2, max_consumers: 32 }
 
     users: [
       {
@@ -72,6 +72,13 @@ accounts {
         permissions: {
           publish:   { allow: [ "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS", "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS.>", "$JS.API.CONSUMER.DELETE.GATEWAY_DECISIONS.*", "$JS.API.CONSUMER.MSG.NEXT.GATEWAY_DECISIONS.*", "$JS.API.CONSUMER.INFO.GATEWAY_DECISIONS.*" ] }
           subscribe: { allow: [ "_INBOX_GW_RD.>" ] }
+        }
+      },
+      {
+        nkey: "{{GW_DEC_EXPORTER_NKEY}}"
+        permissions: {
+          publish:   { allow: [ "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS", "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS.>", "$JS.API.CONSUMER.DELETE.GATEWAY_DECISIONS.*", "$JS.API.CONSUMER.MSG.NEXT.GATEWAY_DECISIONS.*", "$JS.API.CONSUMER.INFO.GATEWAY_DECISIONS.*" ] }
+          subscribe: { allow: [ "_INBOX_GW_EXP.>" ] }
         }
       },
       {
