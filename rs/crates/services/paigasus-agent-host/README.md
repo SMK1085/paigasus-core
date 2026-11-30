@@ -137,7 +137,10 @@ Each `[[models]]` table has these keys:
 - `context_window_tokens`: required. It must be greater than `max_output_tokens` and at most 2000000.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
-The agent host sends no `cache_control` and no native tool types. A model call has 3 attempts: the first call and 2 retries.
+The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
+With `5m` or `1h`, a request has up to three `cache_control` breakpoints: the end of the system prompt, the end of the stored history and the end of the last message.
+A fresh thread has no stored history, so it has two breakpoints. With `off`, a request has no `cache_control`.
+A model call has 3 attempts: the first call and 2 retries.
 A retry obeys `retry_after_ms` when the gateway sends it.
 When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fault. The event then waits at least `retry_after`.
 

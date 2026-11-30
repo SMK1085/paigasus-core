@@ -260,7 +260,8 @@ async fn the_request_has_the_key_the_version_the_model_and_the_limit() {
     assert!(first.headers.get("authorization").is_none(), "an authorization header was sent");
     assert_eq!(first.body["model"], "claude-sonnet-5-5");
     assert_eq!(first.body["max_tokens"], 16000);
-    assert!(!first.body.to_string().contains("cache_control"), "the request has cache_control");
+    // The default policy (5m) on a fresh thread: the system prompt and the last message.
+    assert_eq!(first.body.to_string().matches("cache_control").count(), 2, "{}", first.body);
     assert_eq!(first.body["tools"][0]["name"], "memory");
     assert!(first.body["tools"][0]["input_schema"].is_object(), "the tool has no input_schema object");
     assert_eq!(got.final_output.as_deref(), Some("Hello, it's nice to meet you!"));

@@ -61,11 +61,25 @@ impl AgentRunner for HelikonAgentRunner {
                 session: Vec::new(),
             };
         };
-        let agent = build_agent(&spec.agent, model, self.models.limits(&spec.agent.model_id).map(|l| l.max_output_tokens), spec.workspace);
+        // The session reads the committed events here, before the run, so that the cache hint
+        // knows where the stored history ends. The run reuses the same read.
+        let session = Arc::new(PgRunSession::new(self.db.clone(), spec.thread, spec.fresh_thread));
+        let history_len = match session.history_len().await {
+            Ok(n) => n,
+            Err(e) => {
+                return RunOutput {
+                    end: RunEnd::Transient {
+                        error: replace_nul(&format!("the session of the thread cannot be read: {e}")),
+                        retry_after: None,
+                    },
+                    session: Vec::new(),
+                };
+            }
+        };
+        let agent = build_agent(&spec.agent, model, self.models.limits(&spec.agent.model_id).map(|l| l.max_output_tokens), history_len, spec.workspace);
         let tool_defs: Vec<ToolDef> = agent.tools.iter().map(|t| ToolDef::from_tool::<(), _>(t.as_ref())).collect();
         let overhead = estimate_overhead(&spec.agent.instructions, &tool_defs, spec.turn.memory.as_deref());
         check_overhead(&spec.agent, overhead, &self.overhead, Instant::now());
-        let session = Arc::new(PgRunSession::new(self.db.clone(), spec.thread, spec.fresh_thread));
         let ctx = RunContext::new(Arc::new(()), session.clone() as Arc<dyn Session>, HookRegistry::new(), TracerHandle::default(), spec.cancel).with_deferred_tool_calls(false);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(spec.turn)];

@@ -68,6 +68,10 @@ impl PgRunSession {
 
     /// The number of items that `project` makes from the committed events. It reads the
     /// committed events once; `events` and `snapshot` reuse that read.
+    ///
+    /// Call it BEFORE the run starts (before `build_agent`). The value is the length of the
+    /// stored history only: the run appends to the buffer, and the buffer is not counted. The
+    /// cache hint of the run uses it to mark the end of the stored history.
     pub async fn history_len(&self) -> Result<usize, SessionError> {
         Ok(project(self.committed().await?).messages.len())
     }
