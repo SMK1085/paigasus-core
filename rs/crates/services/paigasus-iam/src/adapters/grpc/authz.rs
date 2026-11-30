@@ -171,13 +171,17 @@ impl AuthorizationService for AuthzGrpc {
                 correlation_id: Some(ids.new_correlation_id()),
             };
             let write = tokio::time::timeout(AUDIT_WRITE_TIMEOUT, self.state.audit_sink().record_out_of_band(&entry)).await;
-            let write_ok = matches!(write, Ok(Ok(())));
-            if !write_ok {
+            let cause = match write {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(_elapsed) => Some("timeout".to_owned()),
+            };
+            if let Some(cause) = cause {
                 if allowed {
-                    tracing::error!("AuthorizeAudited: the audit write failed or timed out; the allow is not returned");
+                    tracing::error!(error = %cause, "AuthorizeAudited: the audit write failed or timed out; the allow is not returned");
                     return Err(convert::audit_store_unavailable());
                 }
-                tracing::warn!("AuthorizeAudited: the audit write for a deny failed or timed out; the deny is returned");
+                tracing::warn!(error = %cause, "AuthorizeAudited: the audit write for a deny failed or timed out; the deny is returned");
             }
 
             Ok(Response::new(AuthorizeAuditedResponse {
