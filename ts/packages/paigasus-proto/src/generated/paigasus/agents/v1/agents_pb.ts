@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file paigasus/agents/v1/agents.proto.
  */
 export const file_paigasus_agents_v1_agents: GenFile = /*@__PURE__*/
-  fileDesc("Ch9wYWlnYXN1cy9hZ2VudHMvdjEvYWdlbnRzLnByb3RvEhJwYWlnYXN1cy5hZ2VudHMudjEiLgoNT3V0Ym94TWVzc2FnZRIPCgdydW5fcHJuGAEgASgJEgwKBHRleHQYAiABKAki6wEKClRpbWVyRmlyZWQSEAoIdGltZXJfaWQYASABKAkSKwoEa2luZBgCIAEoDjIdLnBhaWdhc3VzLmFnZW50cy52MS5UaW1lcktpbmQSLwoGb3JpZ2luGAMgASgOMh8ucGFpZ2FzdXMuYWdlbnRzLnYxLlRpbWVyT3JpZ2luEisKB2ZpcmVfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgwKBG5vdGUYBSABKAkSEQoEY3JvbhgGIAEoCUgAiAEBEg8KAnR6GAcgASgJSAGIAQFCBwoFX2Nyb25CBQoDX3R6IpICCgVBZ2VudBIRCglhZ2VudF9wcm4YASABKAkSDwoHb3JnX3BybhgCIAEoCRIMCgRuYW1lGAMgASgJEg0KBW1vZGVsGAQgASgJEhQKDGluc3RydWN0aW9ucxgFIAEoCRINCgV0b29scxgGIAMoCRIPCgd2ZXJzaW9uGAcgASgDEi8KC2NyZWF0ZV90aW1lGAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIvCgt1cGRhdGVfdGltZRgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMAoMYXJjaGl2ZV90aW1lGAogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCKtAQoFSW5ib3gSEQoJaW5ib3hfcHJuGAEgASgJEhEKCWFnZW50X3BybhgCIAEoCRIVCg1wcmluY2lwYWxfcHJuGAMgASgJEi8KC2NyZWF0ZV90aW1lGAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBI2ChJhZ2VudF9hcmNoaXZlX3RpbWUYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wImcKEkNyZWF0ZUFnZW50UmVxdWVzdBIPCgdvcmdfcHJuGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFbW9kZWwYAyABKAkSFAoMaW5zdHJ1Y3Rpb25zGAQgASgJEg0KBXRvb2xzGAUgAygJIj8KE0NyZWF0ZUFnZW50UmVzcG9uc2USKAoFYWdlbnQYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuQWdlbnQiJAoPR2V0QWdlbnRSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCSI8ChBHZXRBZ2VudFJlc3BvbnNlEigKBWFnZW50GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50ImUKEUxpc3RBZ2VudHNSZXF1ZXN0Eg8KB29yZ19wcm4YASABKAkSGAoQaW5jbHVkZV9hcmNoaXZlZBgCIAEoCBIRCglwYWdlX3NpemUYAyABKA0SEgoKcGFnZV90b2tlbhgEIAEoCSJYChJMaXN0QWdlbnRzUmVzcG9uc2USKQoGYWdlbnRzGAEgAygLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSJ6ChJVcGRhdGVBZ2VudFJlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJEg8KB3ZlcnNpb24YAiABKAMSDAoEbmFtZRgDIAEoCRINCgVtb2RlbBgEIAEoCRIUCgxpbnN0cnVjdGlvbnMYBSABKAkSDQoFdG9vbHMYBiADKAkiPwoTVXBkYXRlQWdlbnRSZXNwb25zZRIoCgVhZ2VudBgBIAEoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5BZ2VudCIoChNBcmNoaXZlQWdlbnRSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCSJAChRBcmNoaXZlQWdlbnRSZXNwb25zZRIoCgVhZ2VudBgBIAEoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5BZ2VudCI+ChJDcmVhdGVJbmJveFJlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJEhUKDXByaW5jaXBhbF9wcm4YAiABKAkiPwoTQ3JlYXRlSW5ib3hSZXNwb25zZRIoCgVpbmJveBgBIAEoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5JbmJveCIkCg9HZXRJbmJveFJlcXVlc3QSEQoJaW5ib3hfcHJuGAEgASgJIjwKEEdldEluYm94UmVzcG9uc2USKAoFaW5ib3gYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuSW5ib3giTgoSTGlzdEluYm94ZXNSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCRIRCglwYWdlX3NpemUYAiABKA0SEgoKcGFnZV90b2tlbhgDIAEoCSJaChNMaXN0SW5ib3hlc1Jlc3BvbnNlEioKB2luYm94ZXMYASADKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuSW5ib3gSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJKloKCVRpbWVyS2luZBIaChZUSU1FUl9LSU5EX1VOU1BFQ0lGSUVEEAASGAoUVElNRVJfS0lORF9GT0xMT1dfVVAQARIXChNUSU1FUl9LSU5EX1NDSEVEVUxFEAIqXAoLVGltZXJPcmlnaW4SHAoYVElNRVJfT1JJR0lOX1VOU1BFQ0lGSUVEEAASFgoSVElNRVJfT1JJR0lOX0FHRU5UEAESFwoTVElNRVJfT1JJR0lOX1NZU1RFTRACMvwFCgxBZ2VudFNlcnZpY2USXgoLQ3JlYXRlQWdlbnQSJi5wYWlnYXN1cy5hZ2VudHMudjEuQ3JlYXRlQWdlbnRSZXF1ZXN0GicucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUFnZW50UmVzcG9uc2USVQoIR2V0QWdlbnQSIy5wYWlnYXN1cy5hZ2VudHMudjEuR2V0QWdlbnRSZXF1ZXN0GiQucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEFnZW50UmVzcG9uc2USWwoKTGlzdEFnZW50cxIlLnBhaWdhc3VzLmFnZW50cy52MS5MaXN0QWdlbnRzUmVxdWVzdBomLnBhaWdhc3VzLmFnZW50cy52MS5MaXN0QWdlbnRzUmVzcG9uc2USXgoLVXBkYXRlQWdlbnQSJi5wYWlnYXN1cy5hZ2VudHMudjEuVXBkYXRlQWdlbnRSZXF1ZXN0GicucGFpZ2FzdXMuYWdlbnRzLnYxLlVwZGF0ZUFnZW50UmVzcG9uc2USYQoMQXJjaGl2ZUFnZW50EicucGFpZ2FzdXMuYWdlbnRzLnYxLkFyY2hpdmVBZ2VudFJlcXVlc3QaKC5wYWlnYXN1cy5hZ2VudHMudjEuQXJjaGl2ZUFnZW50UmVzcG9uc2USXgoLQ3JlYXRlSW5ib3gSJi5wYWlnYXN1cy5hZ2VudHMudjEuQ3JlYXRlSW5ib3hSZXF1ZXN0GicucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUluYm94UmVzcG9uc2USVQoIR2V0SW5ib3gSIy5wYWlnYXN1cy5hZ2VudHMudjEuR2V0SW5ib3hSZXF1ZXN0GiQucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEluYm94UmVzcG9uc2USXgoLTGlzdEluYm94ZXMSJi5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdEluYm94ZXNSZXF1ZXN0GicucGFpZ2FzdXMuYWdlbnRzLnYxLkxpc3RJbmJveGVzUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp]);
+  fileDesc("Ch9wYWlnYXN1cy9hZ2VudHMvdjEvYWdlbnRzLnByb3RvEhJwYWlnYXN1cy5hZ2VudHMudjEiLgoNT3V0Ym94TWVzc2FnZRIPCgdydW5fcHJuGAEgASgJEgwKBHRleHQYAiABKAki6wEKClRpbWVyRmlyZWQSEAoIdGltZXJfaWQYASABKAkSKwoEa2luZBgCIAEoDjIdLnBhaWdhc3VzLmFnZW50cy52MS5UaW1lcktpbmQSLwoGb3JpZ2luGAMgASgOMh8ucGFpZ2FzdXMuYWdlbnRzLnYxLlRpbWVyT3JpZ2luEisKB2ZpcmVfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgwKBG5vdGUYBSABKAkSEQoEY3JvbhgGIAEoCUgAiAEBEg8KAnR6GAcgASgJSAGIAQFCBwoFX2Nyb25CBQoDX3R6IsYCCgVBZ2VudBIRCglhZ2VudF9wcm4YASABKAkSDwoHb3JnX3BybhgCIAEoCRIMCgRuYW1lGAMgASgJEg0KBW1vZGVsGAQgASgJEhQKDGluc3RydWN0aW9ucxgFIAEoCRINCgV0b29scxgGIAMoCRIPCgd2ZXJzaW9uGAcgASgDEi8KC2NyZWF0ZV90aW1lGAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIvCgt1cGRhdGVfdGltZRgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMAoMYXJjaGl2ZV90aW1lGAogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIyCgdjb250ZXh0GAsgASgLMiEucGFpZ2FzdXMuYWdlbnRzLnYxLkNvbnRleHRQb2xpY3kinAEKDUNvbnRleHRQb2xpY3kSOgoMcHJvbXB0X2NhY2hlGAEgASgOMh8ucGFpZ2FzdXMuYWdlbnRzLnYxLlByb21wdENhY2hlSACIAQESIwoWb3ZlcmhlYWRfYnVkZ2V0X3Rva2VucxgCIAEoDUgBiAEBQg8KDV9wcm9tcHRfY2FjaGVCGQoXX292ZXJoZWFkX2J1ZGdldF90b2tlbnMirQEKBUluYm94EhEKCWluYm94X3BybhgBIAEoCRIRCglhZ2VudF9wcm4YAiABKAkSFQoNcHJpbmNpcGFsX3BybhgDIAEoCRIvCgtjcmVhdGVfdGltZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASNgoSYWdlbnRfYXJjaGl2ZV90aW1lGAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCKbAQoSQ3JlYXRlQWdlbnRSZXF1ZXN0Eg8KB29yZ19wcm4YASABKAkSDAoEbmFtZRgCIAEoCRINCgVtb2RlbBgDIAEoCRIUCgxpbnN0cnVjdGlvbnMYBCABKAkSDQoFdG9vbHMYBSADKAkSMgoHY29udGV4dBgGIAEoCzIhLnBhaWdhc3VzLmFnZW50cy52MS5Db250ZXh0UG9saWN5Ij8KE0NyZWF0ZUFnZW50UmVzcG9uc2USKAoFYWdlbnQYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuQWdlbnQiJAoPR2V0QWdlbnRSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCSI8ChBHZXRBZ2VudFJlc3BvbnNlEigKBWFnZW50GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50ImUKEUxpc3RBZ2VudHNSZXF1ZXN0Eg8KB29yZ19wcm4YASABKAkSGAoQaW5jbHVkZV9hcmNoaXZlZBgCIAEoCBIRCglwYWdlX3NpemUYAyABKA0SEgoKcGFnZV90b2tlbhgEIAEoCSJYChJMaXN0QWdlbnRzUmVzcG9uc2USKQoGYWdlbnRzGAEgAygLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSKuAQoSVXBkYXRlQWdlbnRSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCRIPCgd2ZXJzaW9uGAIgASgDEgwKBG5hbWUYAyABKAkSDQoFbW9kZWwYBCABKAkSFAoMaW5zdHJ1Y3Rpb25zGAUgASgJEg0KBXRvb2xzGAYgAygJEjIKB2NvbnRleHQYByABKAsyIS5wYWlnYXN1cy5hZ2VudHMudjEuQ29udGV4dFBvbGljeSI/ChNVcGRhdGVBZ2VudFJlc3BvbnNlEigKBWFnZW50GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50IigKE0FyY2hpdmVBZ2VudFJlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJIkAKFEFyY2hpdmVBZ2VudFJlc3BvbnNlEigKBWFnZW50GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50Ij4KEkNyZWF0ZUluYm94UmVxdWVzdBIRCglhZ2VudF9wcm4YASABKAkSFQoNcHJpbmNpcGFsX3BybhgCIAEoCSI/ChNDcmVhdGVJbmJveFJlc3BvbnNlEigKBWluYm94GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkluYm94IiQKD0dldEluYm94UmVxdWVzdBIRCglpbmJveF9wcm4YASABKAkiPAoQR2V0SW5ib3hSZXNwb25zZRIoCgVpbmJveBgBIAEoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5JbmJveCJOChJMaXN0SW5ib3hlc1JlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJEhEKCXBhZ2Vfc2l6ZRgCIAEoDRISCgpwYWdlX3Rva2VuGAMgASgJIloKE0xpc3RJbmJveGVzUmVzcG9uc2USKgoHaW5ib3hlcxgBIAMoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5JbmJveBIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkqWgoJVGltZXJLaW5kEhoKFlRJTUVSX0tJTkRfVU5TUEVDSUZJRUQQABIYChRUSU1FUl9LSU5EX0ZPTExPV19VUBABEhcKE1RJTUVSX0tJTkRfU0NIRURVTEUQAipcCgtUaW1lck9yaWdpbhIcChhUSU1FUl9PUklHSU5fVU5TUEVDSUZJRUQQABIWChJUSU1FUl9PUklHSU5fQUdFTlQQARIXChNUSU1FUl9PUklHSU5fU1lTVEVNEAIqewoLUHJvbXB0Q2FjaGUSHAoYUFJPTVBUX0NBQ0hFX1VOU1BFQ0lGSUVEEAASFAoQUFJPTVBUX0NBQ0hFX09GRhABEh0KGVBST01QVF9DQUNIRV9GSVZFX01JTlVURVMQAhIZChVQUk9NUFRfQ0FDSEVfT05FX0hPVVIQAzL8BQoMQWdlbnRTZXJ2aWNlEl4KC0NyZWF0ZUFnZW50EiYucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUFnZW50UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5DcmVhdGVBZ2VudFJlc3BvbnNlElUKCEdldEFnZW50EiMucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEFnZW50UmVxdWVzdBokLnBhaWdhc3VzLmFnZW50cy52MS5HZXRBZ2VudFJlc3BvbnNlElsKCkxpc3RBZ2VudHMSJS5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdEFnZW50c1JlcXVlc3QaJi5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdEFnZW50c1Jlc3BvbnNlEl4KC1VwZGF0ZUFnZW50EiYucGFpZ2FzdXMuYWdlbnRzLnYxLlVwZGF0ZUFnZW50UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5VcGRhdGVBZ2VudFJlc3BvbnNlEmEKDEFyY2hpdmVBZ2VudBInLnBhaWdhc3VzLmFnZW50cy52MS5BcmNoaXZlQWdlbnRSZXF1ZXN0GigucGFpZ2FzdXMuYWdlbnRzLnYxLkFyY2hpdmVBZ2VudFJlc3BvbnNlEl4KC0NyZWF0ZUluYm94EiYucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUluYm94UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5DcmVhdGVJbmJveFJlc3BvbnNlElUKCEdldEluYm94EiMucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEluYm94UmVxdWVzdBokLnBhaWdhc3VzLmFnZW50cy52MS5HZXRJbmJveFJlc3BvbnNlEl4KC0xpc3RJbmJveGVzEiYucGFpZ2FzdXMuYWdlbnRzLnYxLkxpc3RJbmJveGVzUmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5MaXN0SW5ib3hlc1Jlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp]);
 
 /**
  * A message that the host sends out to the user of a run.
@@ -169,6 +169,13 @@ export type Agent = Message<"paigasus.agents.v1.Agent"> & {
    * @generated from field: google.protobuf.Timestamp archive_time = 10;
    */
   archiveTime?: Timestamp | undefined;
+
+  /**
+   * The context policy. Every field is set.
+   *
+   * @generated from field: paigasus.agents.v1.ContextPolicy context = 11;
+   */
+  context?: ContextPolicy | undefined;
 };
 
 /**
@@ -177,6 +184,33 @@ export type Agent = Message<"paigasus.agents.v1.Agent"> & {
  */
 export const AgentSchema: GenMessage<Agent> = /*@__PURE__*/
   messageDesc(file_paigasus_agents_v1_agents, 2);
+
+/**
+ * The context policy of an agent. In a request, an absent field (or UNSPECIFIED) gets the
+ * default on create and keeps the stored value on update. In an `Agent`, every field is set.
+ *
+ * @generated from message paigasus.agents.v1.ContextPolicy
+ */
+export type ContextPolicy = Message<"paigasus.agents.v1.ContextPolicy"> & {
+  /**
+   * @generated from field: optional paigasus.agents.v1.PromptCache prompt_cache = 1;
+   */
+  promptCache?: PromptCache | undefined;
+
+  /**
+   * PR B adds fields 3 and up.
+   *
+   * @generated from field: optional uint32 overhead_budget_tokens = 2;
+   */
+  overheadBudgetTokens?: number | undefined;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.ContextPolicy.
+ * Use `create(ContextPolicySchema)` to create a new message.
+ */
+export const ContextPolicySchema: GenMessage<ContextPolicy> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 3);
 
 /**
  * The inbox of one principal at one agent.
@@ -217,7 +251,7 @@ export type Inbox = Message<"paigasus.agents.v1.Inbox"> & {
  * Use `create(InboxSchema)` to create a new message.
  */
 export const InboxSchema: GenMessage<Inbox> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 3);
+  messageDesc(file_paigasus_agents_v1_agents, 4);
 
 /**
  * @generated from message paigasus.agents.v1.CreateAgentRequest
@@ -247,6 +281,13 @@ export type CreateAgentRequest = Message<"paigasus.agents.v1.CreateAgentRequest"
    * @generated from field: repeated string tools = 5;
    */
   tools: string[];
+
+  /**
+   * An absent field gets the default.
+   *
+   * @generated from field: paigasus.agents.v1.ContextPolicy context = 6;
+   */
+  context?: ContextPolicy | undefined;
 };
 
 /**
@@ -254,7 +295,7 @@ export type CreateAgentRequest = Message<"paigasus.agents.v1.CreateAgentRequest"
  * Use `create(CreateAgentRequestSchema)` to create a new message.
  */
 export const CreateAgentRequestSchema: GenMessage<CreateAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 4);
+  messageDesc(file_paigasus_agents_v1_agents, 5);
 
 /**
  * @generated from message paigasus.agents.v1.CreateAgentResponse
@@ -271,7 +312,7 @@ export type CreateAgentResponse = Message<"paigasus.agents.v1.CreateAgentRespons
  * Use `create(CreateAgentResponseSchema)` to create a new message.
  */
 export const CreateAgentResponseSchema: GenMessage<CreateAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 5);
+  messageDesc(file_paigasus_agents_v1_agents, 6);
 
 /**
  * @generated from message paigasus.agents.v1.GetAgentRequest
@@ -288,7 +329,7 @@ export type GetAgentRequest = Message<"paigasus.agents.v1.GetAgentRequest"> & {
  * Use `create(GetAgentRequestSchema)` to create a new message.
  */
 export const GetAgentRequestSchema: GenMessage<GetAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 6);
+  messageDesc(file_paigasus_agents_v1_agents, 7);
 
 /**
  * @generated from message paigasus.agents.v1.GetAgentResponse
@@ -305,7 +346,7 @@ export type GetAgentResponse = Message<"paigasus.agents.v1.GetAgentResponse"> & 
  * Use `create(GetAgentResponseSchema)` to create a new message.
  */
 export const GetAgentResponseSchema: GenMessage<GetAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 7);
+  messageDesc(file_paigasus_agents_v1_agents, 8);
 
 /**
  * @generated from message paigasus.agents.v1.ListAgentsRequest
@@ -337,7 +378,7 @@ export type ListAgentsRequest = Message<"paigasus.agents.v1.ListAgentsRequest"> 
  * Use `create(ListAgentsRequestSchema)` to create a new message.
  */
 export const ListAgentsRequestSchema: GenMessage<ListAgentsRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 8);
+  messageDesc(file_paigasus_agents_v1_agents, 9);
 
 /**
  * @generated from message paigasus.agents.v1.ListAgentsResponse
@@ -359,7 +400,7 @@ export type ListAgentsResponse = Message<"paigasus.agents.v1.ListAgentsResponse"
  * Use `create(ListAgentsResponseSchema)` to create a new message.
  */
 export const ListAgentsResponseSchema: GenMessage<ListAgentsResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 9);
+  messageDesc(file_paigasus_agents_v1_agents, 10);
 
 /**
  * @generated from message paigasus.agents.v1.UpdateAgentRequest
@@ -396,6 +437,13 @@ export type UpdateAgentRequest = Message<"paigasus.agents.v1.UpdateAgentRequest"
    * @generated from field: repeated string tools = 6;
    */
   tools: string[];
+
+  /**
+   * An absent field keeps the stored value.
+   *
+   * @generated from field: paigasus.agents.v1.ContextPolicy context = 7;
+   */
+  context?: ContextPolicy | undefined;
 };
 
 /**
@@ -403,7 +451,7 @@ export type UpdateAgentRequest = Message<"paigasus.agents.v1.UpdateAgentRequest"
  * Use `create(UpdateAgentRequestSchema)` to create a new message.
  */
 export const UpdateAgentRequestSchema: GenMessage<UpdateAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 10);
+  messageDesc(file_paigasus_agents_v1_agents, 11);
 
 /**
  * @generated from message paigasus.agents.v1.UpdateAgentResponse
@@ -420,7 +468,7 @@ export type UpdateAgentResponse = Message<"paigasus.agents.v1.UpdateAgentRespons
  * Use `create(UpdateAgentResponseSchema)` to create a new message.
  */
 export const UpdateAgentResponseSchema: GenMessage<UpdateAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 11);
+  messageDesc(file_paigasus_agents_v1_agents, 12);
 
 /**
  * @generated from message paigasus.agents.v1.ArchiveAgentRequest
@@ -437,7 +485,7 @@ export type ArchiveAgentRequest = Message<"paigasus.agents.v1.ArchiveAgentReques
  * Use `create(ArchiveAgentRequestSchema)` to create a new message.
  */
 export const ArchiveAgentRequestSchema: GenMessage<ArchiveAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 12);
+  messageDesc(file_paigasus_agents_v1_agents, 13);
 
 /**
  * @generated from message paigasus.agents.v1.ArchiveAgentResponse
@@ -454,7 +502,7 @@ export type ArchiveAgentResponse = Message<"paigasus.agents.v1.ArchiveAgentRespo
  * Use `create(ArchiveAgentResponseSchema)` to create a new message.
  */
 export const ArchiveAgentResponseSchema: GenMessage<ArchiveAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 13);
+  messageDesc(file_paigasus_agents_v1_agents, 14);
 
 /**
  * @generated from message paigasus.agents.v1.CreateInboxRequest
@@ -476,7 +524,7 @@ export type CreateInboxRequest = Message<"paigasus.agents.v1.CreateInboxRequest"
  * Use `create(CreateInboxRequestSchema)` to create a new message.
  */
 export const CreateInboxRequestSchema: GenMessage<CreateInboxRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 14);
+  messageDesc(file_paigasus_agents_v1_agents, 15);
 
 /**
  * @generated from message paigasus.agents.v1.CreateInboxResponse
@@ -493,7 +541,7 @@ export type CreateInboxResponse = Message<"paigasus.agents.v1.CreateInboxRespons
  * Use `create(CreateInboxResponseSchema)` to create a new message.
  */
 export const CreateInboxResponseSchema: GenMessage<CreateInboxResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 15);
+  messageDesc(file_paigasus_agents_v1_agents, 16);
 
 /**
  * @generated from message paigasus.agents.v1.GetInboxRequest
@@ -510,7 +558,7 @@ export type GetInboxRequest = Message<"paigasus.agents.v1.GetInboxRequest"> & {
  * Use `create(GetInboxRequestSchema)` to create a new message.
  */
 export const GetInboxRequestSchema: GenMessage<GetInboxRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 16);
+  messageDesc(file_paigasus_agents_v1_agents, 17);
 
 /**
  * @generated from message paigasus.agents.v1.GetInboxResponse
@@ -527,7 +575,7 @@ export type GetInboxResponse = Message<"paigasus.agents.v1.GetInboxResponse"> & 
  * Use `create(GetInboxResponseSchema)` to create a new message.
  */
 export const GetInboxResponseSchema: GenMessage<GetInboxResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 17);
+  messageDesc(file_paigasus_agents_v1_agents, 18);
 
 /**
  * @generated from message paigasus.agents.v1.ListInboxesRequest
@@ -554,7 +602,7 @@ export type ListInboxesRequest = Message<"paigasus.agents.v1.ListInboxesRequest"
  * Use `create(ListInboxesRequestSchema)` to create a new message.
  */
 export const ListInboxesRequestSchema: GenMessage<ListInboxesRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 18);
+  messageDesc(file_paigasus_agents_v1_agents, 19);
 
 /**
  * @generated from message paigasus.agents.v1.ListInboxesResponse
@@ -576,7 +624,7 @@ export type ListInboxesResponse = Message<"paigasus.agents.v1.ListInboxesRespons
  * Use `create(ListInboxesResponseSchema)` to create a new message.
  */
 export const ListInboxesResponseSchema: GenMessage<ListInboxesResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 19);
+  messageDesc(file_paigasus_agents_v1_agents, 20);
 
 /**
  * The kind of a timer.
@@ -641,6 +689,39 @@ export enum TimerOrigin {
  */
 export const TimerOriginSchema: GenEnum<TimerOrigin> = /*@__PURE__*/
   enumDesc(file_paigasus_agents_v1_agents, 1);
+
+/**
+ * The prompt cache setting of an agent (SMA-791).
+ *
+ * @generated from enum paigasus.agents.v1.PromptCache
+ */
+export enum PromptCache {
+  /**
+   * @generated from enum value: PROMPT_CACHE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: PROMPT_CACHE_OFF = 1;
+   */
+  OFF = 1,
+
+  /**
+   * @generated from enum value: PROMPT_CACHE_FIVE_MINUTES = 2;
+   */
+  FIVE_MINUTES = 2,
+
+  /**
+   * @generated from enum value: PROMPT_CACHE_ONE_HOUR = 3;
+   */
+  ONE_HOUR = 3,
+}
+
+/**
+ * Describes the enum paigasus.agents.v1.PromptCache.
+ */
+export const PromptCacheSchema: GenEnum<PromptCache> = /*@__PURE__*/
+  enumDesc(file_paigasus_agents_v1_agents, 2);
 
 /**
  * The registry of agent definitions and their inboxes.
