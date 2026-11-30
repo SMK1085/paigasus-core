@@ -320,6 +320,20 @@ change one (§9 shows the pattern). `provision.sh` calls the script for a new en
 with the gateway and set `[decision_log.nats]`. 3. Set `[decision_log] enabled = true`. Events wait
 in Redis until the relay can publish.
 
+**Turn on the trace export route (SMA-802).** The route reads the stream with the user
+`gateway-decision-exporter`. Do the steps in this order.
+
+1. Deploy the IAM service first. Every IAM replica must run the new version before the gateway
+   serves the route. The route writes an audit row for each export, and an old IAM replica does not
+   know the action.
+2. On an existing account, run `ops/nats/provision-decisions.sh` again with `PUSH=1`. It makes the
+   user `gateway-decision-exporter` and its creds file. It also raises `--js-consumer` from 16 to 32,
+   because each export makes one short-lived consumer.
+3. Deploy `gateway-decision-exporter.creds` with the gateway.
+4. Set `[decision_log.export]` in the gateway config. `gateway.toml.example` shows the keys. The
+   route is on when the table is present. It does not need `[decision_log] enabled = true`.
+5. Restart the gateway. Call `GET /v1/decisions/trace` with an `org_admin` token to check the route.
+
 **Operator rules.**
 
 - The reader creds are never deployed with the gateway. The provisioner creds are an operator artifact.
