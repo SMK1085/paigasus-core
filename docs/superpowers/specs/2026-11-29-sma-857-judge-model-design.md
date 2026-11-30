@@ -75,7 +75,7 @@ the code before they were folded in.
   not cached (D1, D3, D9).
 - F29. Reserving `judge_block` is a breaking change for webhook configs: a changelog line (D13).
 - F30. The codegen-drift gate goes into the test list. The m0016 rollback note is copied into
-  m0017 (D16, § 7.5).
+  m0018 (D16, § 7.5).
 - F31. A8 also covers the Redis limit store (§ 2).
 - F32. The judge's warn logs are rate-limited (D7).
 - F33. The judge tokens count in `gateway_tokens_charged_total` with `source="judge"` (D10).
@@ -538,7 +538,7 @@ Sven chose a.
   message text.)
 - D16. **IAM.** Proto `ToolPolicySettings.judge = 6` (`bool`) and
   `PutToolPolicySettingsRequest.judge = 5` (`optional bool`: absent keeps the value, present
-  sets it). IAM migration `m0017_tool_policy_judge.rs` adds a `judge boolean not null default
+  sets it). IAM migration `m0018_tool_policy_judge.rs` adds a `judge boolean not null default
   false` column. Its doc comment copies the rollback note of m0016: the `down` step drops the
   column, and a tenant that opted in loses the opt-in. The HTTP DTO, the audit detail and the event
   payload get the old and the new value, as SMA-856 R8. With no row, IAM answers `false`.

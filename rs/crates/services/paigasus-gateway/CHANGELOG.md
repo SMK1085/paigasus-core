@@ -59,7 +59,7 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - Rollout note: roll out the new IAM and the new gateway to every gateway pod before a tenant
   opts in to the judge. An old gateway reads no `judge` field, so it ignores the opt-in and gives
   no `not_configured` finding. A rollback of
-  migration m0017 drops every judge opt-in, and no finding shows it (SMA-857).
+  migration m0018 drops every judge opt-in, and no finding shows it (SMA-857).
 - The key `max_response_bytes` (default 33554432, env `GATEWAY_MAX_RESPONSE_BYTES`, minimum 1). It
   caps the non-stream upstream read of chat, with tool interception on or off. Responses and messages use their own `max_held_bytes`.
 - The error code `upstream-response-too-large`: a 502 of type `api_error`. It is not retryable, and

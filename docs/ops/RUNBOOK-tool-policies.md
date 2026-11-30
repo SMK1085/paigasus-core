@@ -1332,7 +1332,7 @@ section 4, "`GatewayJudgeFailing`".
 
 ### The IAM rollback hazard
 
-Migration m0017 adds the column `judge` to `tool_policy_settings`, with the default `false`. The
+Migration m0018 adds the column `judge` to `tool_policy_settings`, with the default `false`. The
 `down` step drops the column. After a rollback, every tenant that opted in loses the opt-in, and
 the gateway stops sending its calls to the judge. No finding shows it. Set the flag again by hand
 after the next `up`. Roll out the new IAM and the new gateway to every gateway pod before you

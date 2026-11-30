@@ -12,7 +12,7 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Added
 
-- The tool policy settings hold the judge opt-in flag of the tenant. Migration m0017 adds the
+- The tool policy settings hold the judge opt-in flag of the tenant. Migration m0018 adds the
   column `judge` (boolean, default `false`) to `tool_policy_settings`. `ToolPolicySettings` has
   the new field `judge`. `PutToolPolicySettingsRequest` has the new field `optional bool judge`.
   When the field is absent, the flag does not change. In REST, an absent key and `null` keep the

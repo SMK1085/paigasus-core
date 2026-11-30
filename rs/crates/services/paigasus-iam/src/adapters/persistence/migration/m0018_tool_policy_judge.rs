@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! m0017 - the judge opt-in flag of a tenant (SMA-857).
+//! m0018 - the judge opt-in flag of a tenant (SMA-857).
 //!
 //! `tool_policy_settings.judge` is a boolean. The default `false` gives every existing row no
 //! opt-in.

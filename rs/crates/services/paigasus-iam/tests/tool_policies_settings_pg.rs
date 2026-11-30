@@ -310,8 +310,9 @@ async fn the_down_migration_drops_the_column() {
     let repo = PgToolPolicies::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
     write_with(&repo, &uow, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), list(&["a"])).await;
-    // The count depends on the number of later migrations: raise it when one is added.
-    Migrator::down(&db, Some(2)).await.expect("m0017 and m0016 down must succeed");
+    // Revert m0016 and everything above it. Computed, so a new migration does not shift it.
+    let steps = support::steps_down_to("m0015_tool_policy_held_versions");
+    Migrator::down(&db, Some(steps)).await.expect("m0016 and every later down must succeed");
     let columns = db
         .query_all_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -321,7 +322,7 @@ async fn the_down_migration_drops_the_column() {
         .unwrap();
     assert!(columns.is_empty(), "the column is gone");
     assert_eq!(row_count(&db, org).await, 1, "the row stays");
-    Migrator::up(&db, Some(2)).await.expect("m0016 and m0017 must apply again");
+    Migrator::up(&db, Some(steps)).await.expect("m0016 and every later migration must apply again");
     assert_eq!(repo.settings(org).await.unwrap().unwrap().webhooks, Vec::<String>::new());
 }
 
@@ -383,7 +384,7 @@ async fn an_absent_judge_does_not_undo_a_concurrent_write() {
 }
 
 #[tokio::test]
-async fn the_m0017_down_migration_drops_the_column() {
+async fn the_m0018_down_migration_drops_the_column() {
     use paigasus_iam::adapters::persistence::Migrator;
     use sea_orm_migration::MigratorTrait;
     let Some((_node, db)) = support::start_migrated_postgres().await else {
@@ -393,8 +394,9 @@ async fn the_m0017_down_migration_drops_the_column() {
     let repo = PgToolPolicies::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
     write_judge(&repo, &uow, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), Some(true)).await;
-    // The count depends on the number of later migrations: raise it when one is added.
-    Migrator::down(&db, Some(1)).await.expect("m0017 down must succeed");
+    // Revert m0018 and everything above it. Computed, so a new migration does not shift it.
+    let steps = support::steps_down_to("m0017_audit_log_allowed");
+    Migrator::down(&db, Some(steps)).await.expect("m0018 down must succeed");
     let columns = db
         .query_all_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -404,7 +406,7 @@ async fn the_m0017_down_migration_drops_the_column() {
         .unwrap();
     assert!(columns.is_empty(), "the column is gone");
     assert_eq!(row_count(&db, org).await, 1, "the row stays");
-    Migrator::up(&db, Some(1)).await.expect("m0017 must apply again");
+    Migrator::up(&db, Some(steps)).await.expect("m0018 must apply again");
     assert!(!repo.settings(org).await.unwrap().unwrap().judge);
 }
 

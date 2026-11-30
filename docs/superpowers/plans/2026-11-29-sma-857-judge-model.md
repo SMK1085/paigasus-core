@@ -4,7 +4,7 @@
 
 **Goal:** Add an optional judge to the gateway. The judge is a language model behind a `JudgeModel` port. It reads the system and user text, one tool call and its earlier findings, and answers "block" or "allow" in strict JSON. A "block" answer adds one `judge_block` finding. Only Cedar decides.
 
-**Architecture:** IAM stores a per-org `judge` flag (proto field 6 / 5, migration m0017). The request side keeps a bounded copy of the system and user text (`MessageText`) for an opted-in org and puts it on the `PolicySnapshot`. On the response side the relay decides the queued holds of a stream together (D23). The pipeline runs the built-ins, then the webhooks, adds the webhook failure findings, selects the judge set (D4), and runs the `JudgeDetector` with its own time cut (D6). The detector reads a per-process cache, calls the OpenAI-compatible adapter, charges the tokens through a GC `TokenCharger` port, and builds the finding.
+**Architecture:** IAM stores a per-org `judge` flag (proto field 6 / 5, migration m0018). The request side keeps a bounded copy of the system and user text (`MessageText`) for an opted-in org and puts it on the `PolicySnapshot`. On the response side the relay decides the queued holds of a stream together (D23). The pipeline runs the built-ins, then the webhooks, adds the webhook failure findings, selects the judge set (D4), and runs the `JudgeDetector` with its own time cut (D6). The detector reads a per-process cache, calls the OpenAI-compatible adapter, charges the tokens through a GC `TokenCharger` port, and builds the finding.
 
 **Tech Stack:** Rust 2024 (tokio, futures `buffer_unordered`, reqwest 0.13, serde_json, secrecy 0.10, blake3 1, async-trait, axum for mocks), protobuf + buf, sea-orm, Prometheus rules + promtool, Moon.
 
@@ -61,7 +61,7 @@
 
 **Contracts** — `contracts/proto/paigasus/iam/v1/iam.proto:1211-1243`. Generated: `rs/crates/libs/paigasus-proto/src/generated/paigasus/iam/v1/paigasus.iam.v1.rs`, `py/packages/paigasus-proto/src/paigasus_proto/generated/paigasus/iam/v1/__init__.py`, `ts/packages/paigasus-proto/src/generated/paigasus/iam/v1/iam_pb.ts`.
 
-**IAM** — `rs/crates/libs/paigasus-iam-core/src/tool_policy/{model,ports}.rs`; `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/{mod,m0017_tool_policy_judge}.rs`, `entities/tool_policy_settings.rs`, `pg_tool_policies.rs`; `src/application/{fakes.rs,tool_policies/mod.rs,tool_policies/events.rs}`; `src/adapters/grpc/tool_policies.rs`; `src/adapters/http/{tool_policies,dto}.rs`; tests `tests/{tool_policies_settings_pg,grpc_tool_policies,grpc_tool_policies_held,http_tool_policies}.rs`; `CHANGELOG.md`.
+**IAM** — `rs/crates/libs/paigasus-iam-core/src/tool_policy/{model,ports}.rs`; `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/{mod,m0018_tool_policy_judge}.rs`, `entities/tool_policy_settings.rs`, `pg_tool_policies.rs`; `src/application/{fakes.rs,tool_policies/mod.rs,tool_policies/events.rs}`; `src/adapters/grpc/tool_policies.rs`; `src/adapters/http/{tool_policies,dto}.rs`; tests `tests/{tool_policies_settings_pg,grpc_tool_policies,grpc_tool_policies_held,http_tool_policies}.rs`; `CHANGELOG.md`.
 
 **Gateway core** — `rs/crates/libs/paigasus-gateway-core/src/{turn,screen,json,decider,lib}.rs`, `src/policy/snapshot.rs`, new `src/message_text.rs`.
 
@@ -123,7 +123,7 @@ git commit -m "feat(contracts): add the judge opt-in to the tool policy settings
 ### Task 2: IAM — store, audit and serve the judge flag
 
 **Files:**
-- Create: `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0017_tool_policy_judge.rs`
+- Create: `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0018_tool_policy_judge.rs`
 - Modify: `migration/mod.rs` (after the m0016 entry), `entities/tool_policy_settings.rs:7-18`, `pg_tool_policies.rs:572-653`
 - Modify: `rs/crates/libs/paigasus-iam-core/src/tool_policy/model.rs:213-238`, `ports.rs:99-112`
 - Modify: `src/application/tool_policies/mod.rs:382-457`, `events.rs:34-44`, `src/application/fakes.rs:2324-2355`
@@ -162,9 +162,9 @@ git commit -m "feat(contracts): add the judge opt-in to the tool policy settings
 // a_judge_flag_round_trips: upsert(None, Some(true)) returns StoredOptIn { judge: true, .. } and settings() reads true.
 // an_absent_judge_does_not_undo_a_concurrent_write: tx1 Some(true) commits; tx2 with a stale struct
 //   (judge: false) and None commits -> settings() reads true.
-// the_m0017_down_migration_drops_the_column: down then up keeps the rows and gives false.
+// the_m0018_down_migration_drops_the_column: down then up keeps the rows and gives false.
 ```
-- [ ] **Step 6: Implement m0017 and the Pg adapter.** `up`: `SET LOCAL lock_timeout = '5s';` then `ALTER TABLE "tool_policy_settings" ADD COLUMN judge BOOLEAN NOT NULL DEFAULT false;`. `down`: the lock, then `ALTER TABLE "tool_policy_settings" DROP COLUMN IF EXISTS judge;`. The module doc copies the m0016 doc structure and its rollback note: "**Rollback hazard (spec D16).** The `down` step drops the column. After a rollback, a tenant that opted in to the judge loses that opt-in. The gateway then stops sending its calls to the judge. Re-apply the flag by hand after the next `up`." Register it after m0016. The entity gets `pub judge: bool`. `upsert_settings_in` sets `judge: Set(v)` or `NotSet`, and adds `Column::Judge` to the update columns only for `Some`. It returns both stored values from `exec_with_returning`.
+- [ ] **Step 6: Implement m0018 and the Pg adapter.** `up`: `SET LOCAL lock_timeout = '5s';` then `ALTER TABLE "tool_policy_settings" ADD COLUMN judge BOOLEAN NOT NULL DEFAULT false;`. `down`: the lock, then `ALTER TABLE "tool_policy_settings" DROP COLUMN IF EXISTS judge;`. The module doc copies the m0016 doc structure and its rollback note: "**Rollback hazard (spec D16).** The `down` step drops the column. After a rollback, a tenant that opted in to the judge loses that opt-in. The gateway then stops sending its calls to the judge. Re-apply the flag by hand after the next `up`." Register it after m0017 (`m0017_audit_log_allowed`, from main). The entity gets `pub judge: bool`. `upsert_settings_in` sets `judge: Set(v)` or `NotSet`, and adds `Column::Judge` to the update columns only for `Some`. It returns both stored values from `exec_with_returning`.
 - [ ] **Step 7: Run.** `$P && cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test tool_policies_settings_pg`. Expected: PASS.
 - [ ] **Step 8: Write the failing transport tests.**
 
@@ -177,7 +177,7 @@ git commit -m "feat(contracts): add the judge opt-in to the tool policy settings
 //   PUT {"mode","fail_mode","judge":true} -> body.settings.judge == true; PUT without the key -> true;
 //   PUT "judge": null -> true; PUT "judge": false -> false. PUT "judge": "yes" -> 400.
 ```
-- [ ] **Step 9: Implement the transports.** gRPC: `req.judge` straight into `put_settings`; `settings_to_pb` sets `judge: s.judge`. REST: `PutToolPolicySettingsBody` gets `#[serde(default)] pub judge: Option<bool>`; `settings_json` adds `"judge"`. Add a CHANGELOG line: the `judge` field, m0017 and its rollback note.
+- [ ] **Step 9: Implement the transports.** gRPC: `req.judge` straight into `put_settings`; `settings_to_pb` sets `judge: s.judge`. REST: `PutToolPolicySettingsBody` gets `#[serde(default)] pub judge: Option<bool>`; `settings_json` adds `"judge"`. Add a CHANGELOG line: the `judge` field, m0018 and its rollback note.
 - [ ] **Step 10: Run.** `$P && cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam`; `$P && moon run repo:error-code-single-site`. Expected: PASS (no new error reason).
 - [ ] **Step 11: Commit.**
 
@@ -1013,7 +1013,7 @@ git commit -m "docs(rs): add the SMA-857 judge benchmark report and the default 
 ```
   In `gateway.test.yml`: a series with 30 % failures for 15 minutes fires; 10 % does not fire.
 - [ ] **Step 2: Write the docs** in Simplified Technical English.
-  - Runbook § 12: every item of spec § 6.7: the config and the budget rule with the default arithmetic; the opt-in (IAM `judge`, file `[[tool_policy.org]] judge`); the judge set (the band, `always_tools`, and that the band does not see the session and history findings, D4); the fail setting under both starter policies (C18: under the IAM starter nothing that the judge adds blocks, and the tenant must add a rule such as `forbid (principal, action, resource) when { context.findings.contains("judge_block") };`; under `detectors-block-high` a judge outage blocks every call that goes to the judge, and `failure_severity = "medium"` fails open at the cost that an outage lets the selected calls go); billing and `log_only` (Q9); the cache; the token estimate per call from the report and the warning that a busy `bash` tool in `always_tools` can be the largest token cost of a tenant; the metrics and `GatewayJudgeFailing`; how to change the model; the m0017 rollback note; that the starter policies do not change. Change `:602-603` and `:858-859`: the judge time is measured by `stage="judge"` and is out of the overhead.
+  - Runbook § 12: every item of spec § 6.7: the config and the budget rule with the default arithmetic; the opt-in (IAM `judge`, file `[[tool_policy.org]] judge`); the judge set (the band, `always_tools`, and that the band does not see the session and history findings, D4); the fail setting under both starter policies (C18: under the IAM starter nothing that the judge adds blocks, and the tenant must add a rule such as `forbid (principal, action, resource) when { context.findings.contains("judge_block") };`; under `detectors-block-high` a judge outage blocks every call that goes to the judge, and `failure_severity = "medium"` fails open at the cost that an outage lets the selected calls go); billing and `log_only` (Q9); the cache; the token estimate per call from the report and the warning that a busy `bash` tool in `always_tools` can be the largest token cost of a tenant; the metrics and `GatewayJudgeFailing`; how to change the model; the m0018 rollback note; that the starter policies do not change. Change `:602-603` and `:858-859`: the judge time is measured by `stage="judge"` and is out of the overhead.
   - Observability runbook: the rows for `gateway_tool_policy_judge_calls_total` (`outcome`, the 14 values) and `gateway_tool_policy_judge_tokens_total` (`billing`), the new `source="judge"` of `gateway_tokens_charged_total`, the alert row and its detail section.
   - Tenant guide: the `judge_block` row (detector `judge`, severity high), the `detector_error` versions of the judge, the opt-in (gRPC `judge`, REST `judge`; absent and `null` keep), and the policy example.
   - Gateway CHANGELOG: `### Added` (the judge, the opt-in, the metrics, the alert, the batch decision of queued holds); `### Changed` (`detectors.timeout_ms` now bounds the built-in and webhook stages only; the judge has its own budget); a line that `judge_block` is now a reserved kind and a webhook that returns it gets a `check` failure (D13, a breaking change for such a webhook config).
