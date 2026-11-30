@@ -246,7 +246,7 @@ row_R6e() { classify_row R6e F-ok 1; }
 # --- whole-line pins ---------------------------------------------------------------------------
 # Each awk in this file reads its wanted text from ENVIRON, not from `-v`. awk applies escape
 # processing to a `-v` value, and gawk and busybox awk drop a trailing backslash, so the pin on
-# 'build_rs_with_retry "$build_log" \' found 0 copies on the arm64 runner, which uses gawk.
+# 'build_rs_with_retry "$build_log" \' finds 0 copies under them (SMA-886).
 count_line() {
   want="$2" awk 'BEGIN { want = ENVIRON["want"] } { l = $0; sub(/^[[:space:]]+/, "", l); if (l == want) n++ } END { print n + 0 }' "$1"
 }
