@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use metrics::{counter, histogram};
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_helikon::core::{ContentPart, HeuristicTokenCounter, Item, TokenCounter, ToolDef};
+use paigasus_helikon::core::{ContentPart, HeuristicTokenCounter, Item, TokenCounter, TokenUsage, ToolDef};
 use paigasus_observability::names;
 use uuid::Uuid;
 
@@ -25,10 +25,52 @@ pub const OVERHEAD_WARN_INTERVAL: Duration = Duration::from_secs(600);
 /// than [`OVERHEAD_WARN_INTERVAL`].
 const OVERHEAD_WARN_MAX_AGENTS: usize = 1024;
 
-/// Sets the breach counter to 0, so that its first increment is visible to `increase()`. The
-/// histogram has no zero state: it appears with its first run.
+/// The phase of a model call that a token counter belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsagePhase {
+    /// The model calls of the run itself.
+    Run,
+}
+
+impl UsagePhase {
+    /// Every phase.
+    pub const ALL: [UsagePhase; 1] = [UsagePhase::Run];
+
+    /// The value of the `phase` label.
+    #[must_use]
+    pub fn as_label(self) -> &'static str {
+        match self {
+            UsagePhase::Run => "run",
+        }
+    }
+}
+
+/// The values of the `kind` label of the input counter.
+pub const INPUT_KINDS: [&str; 3] = ["uncached", "cache_read", "cache_write"];
+
+/// Sets every token series and the breach counter to 0, so that the first increment of each is
+/// visible to `increase()`. The histogram has no zero state: it appears with its first run.
 pub fn prime_context_metrics() {
+    for phase in UsagePhase::ALL {
+        for kind in INPUT_KINDS {
+            counter!(names::AGENT_HOST_INPUT_TOKENS_TOTAL, "kind" => kind, "phase" => phase.as_label()).increment(0);
+        }
+        counter!(names::AGENT_HOST_OUTPUT_TOKENS_TOTAL, "phase" => phase.as_label()).increment(0);
+    }
     counter!(names::AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL).increment(0);
+}
+
+/// Adds the usage of one call, or of one run, to the two token counters. `input_tokens` counts the
+/// cache reads and the cache writes, so the uncached part is the rest. A provider can report
+/// numbers that do not add up, so the subtraction stops at 0.
+pub fn record_usage(phase: UsagePhase, usage: &TokenUsage) {
+    let label = phase.as_label();
+    let cached = usage.cached_input_tokens.saturating_add(usage.cache_creation_input_tokens);
+    let uncached = usage.input_tokens.saturating_sub(cached);
+    counter!(names::AGENT_HOST_INPUT_TOKENS_TOTAL, "kind" => "uncached", "phase" => label).increment(uncached);
+    counter!(names::AGENT_HOST_INPUT_TOKENS_TOTAL, "kind" => "cache_read", "phase" => label).increment(usage.cached_input_tokens);
+    counter!(names::AGENT_HOST_INPUT_TOKENS_TOTAL, "kind" => "cache_write", "phase" => label).increment(usage.cache_creation_input_tokens);
+    counter!(names::AGENT_HOST_OUTPUT_TOKENS_TOTAL, "phase" => label).increment(usage.output_tokens);
 }
 
 /// The estimated tokens of the three parts of the fixed overhead of a run.
@@ -122,11 +164,11 @@ mod tests {
     use paigasus_agent_host_core::agent::AgentDefinition;
     use paigasus_agent_host_core::context::ContextPolicy;
     use paigasus_agent_host_core::ids::AgentId;
-    use paigasus_helikon::core::ToolDef;
+    use paigasus_helikon::core::{TokenUsage, ToolDef};
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::{OVERHEAD_WARN_INTERVAL, OVERHEAD_WARN_MAX_AGENTS, OverheadParts, OverheadWarnings, check_overhead, estimate_overhead, prime_context_metrics};
+    use super::{INPUT_KINDS, OVERHEAD_WARN_INTERVAL, OVERHEAD_WARN_MAX_AGENTS, OverheadParts, OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, prime_context_metrics, record_usage};
 
     const BREACHES: &str = "agent_host_overhead_budget_breaches_total";
     const OVERHEAD: &str = "agent_host_run_overhead_tokens";
@@ -162,6 +204,68 @@ mod tests {
             }
         }
         (counters, histograms)
+    }
+
+    /// The counter values by name and by the label pairs, sorted and joined.
+    fn read_labeled(recorder: &DebuggingRecorder) -> HashMap<String, u64> {
+        let mut out = HashMap::new();
+        for (key, _, _, value) in recorder.snapshotter().snapshot().into_vec() {
+            if let DebugValue::Counter(n) = value {
+                let mut labels: Vec<String> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
+                labels.sort();
+                out.insert(format!("{}{{{}}}", key.key().name(), labels.join(",")), n);
+            }
+        }
+        out
+    }
+
+    const IN: &str = "agent_host_input_tokens_total";
+    const OUT: &str = "agent_host_output_tokens_total";
+
+    fn usage(input: u64, cached: u64, creation: u64, output: u64) -> TokenUsage {
+        let mut u = TokenUsage::default();
+        u.input_tokens = input;
+        u.cached_input_tokens = cached;
+        u.cache_creation_input_tokens = creation;
+        u.output_tokens = output;
+        u
+    }
+
+    #[test]
+    fn prime_sets_every_series_to_zero() {
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, prime_context_metrics);
+        let counters = read_labeled(&recorder);
+        for kind in INPUT_KINDS {
+            for phase in UsagePhase::ALL {
+                let key = format!("{IN}{{kind={kind},phase={}}}", phase.as_label());
+                assert_eq!(counters.get(&key), Some(&0), "{key}");
+            }
+        }
+        assert_eq!(counters.get(&format!("{OUT}{{phase=run}}")), Some(&0));
+        assert_eq!(counters.get(&format!("{BREACHES}{{}}")), Some(&0));
+        assert_eq!(counters.len(), 5);
+    }
+
+    #[test]
+    fn record_usage_splits_the_input_kinds() {
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, || record_usage(UsagePhase::Run, &usage(1000, 600, 300, 50)));
+        let counters = read_labeled(&recorder);
+        assert_eq!(counters.get(&format!("{IN}{{kind=uncached,phase=run}}")), Some(&100));
+        assert_eq!(counters.get(&format!("{IN}{{kind=cache_read,phase=run}}")), Some(&600));
+        assert_eq!(counters.get(&format!("{IN}{{kind=cache_write,phase=run}}")), Some(&300));
+        assert_eq!(counters.get(&format!("{OUT}{{phase=run}}")), Some(&50));
+    }
+
+    #[test]
+    fn cache_tokens_above_input_give_zero_uncached() {
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, || record_usage(UsagePhase::Run, &usage(100, 90, 30, 5)));
+        let counters = read_labeled(&recorder);
+        assert_eq!(counters.get(&format!("{IN}{{kind=uncached,phase=run}}")), Some(&0));
+        assert_eq!(counters.get(&format!("{IN}{{kind=cache_read,phase=run}}")), Some(&90));
+        assert_eq!(counters.get(&format!("{IN}{{kind=cache_write,phase=run}}")), Some(&30));
     }
 
     #[test]

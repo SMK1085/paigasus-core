@@ -614,6 +614,14 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
         "S3 memory change sets that were partly applied. The store may hold part of the set."
     );
+    describe_counter!(
+        names::AGENT_HOST_INPUT_TOKENS_TOTAL,
+        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run). A failed run reports no usage."
+    );
+    describe_counter!(
+        names::AGENT_HOST_OUTPUT_TOKENS_TOTAL,
+        "Output tokens of agent model calls, labeled by phase (run). A failed run reports no usage."
+    );
     describe_histogram!(
         names::AGENT_HOST_RUN_OVERHEAD_TOKENS,
         "The estimated fixed overhead of a run in tokens: the instructions, the tool definitions and the memory text of the run start."

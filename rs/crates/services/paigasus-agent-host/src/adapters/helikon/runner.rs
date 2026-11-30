@@ -13,7 +13,7 @@ use sea_orm::DatabaseConnection;
 
 use super::build_agent;
 use super::classify::classify;
-use super::context_metrics::{OverheadWarnings, check_overhead, estimate_overhead};
+use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
 use super::model_registry::ModelRegistry;
 use super::session::{PgRunSession, to_session_row};
 use crate::application::worker::ports::{AgentRunner, RunEnd, RunOutput, RunSpec, UserTurn};
@@ -86,7 +86,12 @@ impl AgentRunner for HelikonAgentRunner {
         let mut config = RunConfig::new().with_timeout(spec.limits.timeout);
         config.max_turns = spec.limits.max_turns;
 
-        let end = classify(TokioRunner.run(&agent, ctx, input, config).await);
+        let result = TokioRunner.run(&agent, ctx, input, config).await;
+        // A failed run reports no usage.
+        if let Ok(r) = &result {
+            record_usage(UsagePhase::Run, &r.usage);
+        }
+        let end = classify(result);
         finish(end, &session.take_buffer(), to_session_row)
     }
 }

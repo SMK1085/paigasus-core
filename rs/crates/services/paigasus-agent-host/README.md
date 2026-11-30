@@ -179,6 +179,23 @@ Revoke the old key only after every host runs with the new key.
 **Rollback.** The gateway model writes `provider_data` (signed thinking blocks) into the session rows.
 A rollback of the agent host to a build with Helikon core below 0.8 needs a database restore.
 
+### Token metrics and the cache-hit ratio
+
+The agent host adds the usage of each finished run to two counters. The counters carry no agent label.
+
+- `agent_host_input_tokens_total` has the labels `kind` (`uncached`, `cache_read`, `cache_write`) and `phase` (`run`). The three kinds add up to the input tokens of the run.
+- `agent_host_output_tokens_total` has the label `phase`.
+
+The cache-hit ratio is this PromQL expression. It is not a recording rule.
+
+```promql
+sum(rate(agent_host_input_tokens_total{kind="cache_read",phase="run"}[1h]))
+/
+sum(rate(agent_host_input_tokens_total{phase="run"}[1h]))
+```
+
+A failed run reports no usage. The ratio counts only runs that ended with usage.
+
 ### The fixed overhead of a run
 
 Each model call of a run carries a fixed overhead: the instructions, the tool definitions and the memory text of the run start.
