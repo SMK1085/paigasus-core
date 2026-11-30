@@ -215,3 +215,46 @@ describe('the gateway call', () => {
     expect((await route(post(GOOD))).status).toBe(504);
   });
 });
+
+describe('the API key field and the upstream error read', () => {
+  it('refuses an API key secret with leading spaces with 400 and never calls the gateway', async () => {
+    const { route, fetchTrace } = setup(() => new Response('{}'));
+    const response = await route(post({ ...GOOD, apiKey: '  pgs_sk_x' }));
+    expect(response.status).toBe(400);
+    expect(fetchTrace).not.toHaveBeenCalled();
+  });
+
+  it('sends the key ID trimmed', async () => {
+    const { route, fetchTrace } = setup(() => new Response('{}', { status: 200 }));
+    await route(post({ ...GOOD, apiKey: '  key-1 ' }));
+    expect(fetchTrace).toHaveBeenCalledWith('http://gateway.test', 'session-token', { ...GOOD, apiKey: 'key-1' }, CORRELATION, expect.any(AbortSignal));
+  });
+
+  it('answers the generic message after 5 seconds when the upstream error body never ends', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(new TextEncoder().encode('{"error":')),
+          // pull is never satisfied: the second read waits for ever.
+          pull: () => new Promise<void>(() => undefined),
+        }),
+        { status: 502, headers: { 'content-type': 'application/json' } },
+      );
+      const { route } = setup(() => stalled);
+      let settled = false;
+      const pending = route(post(GOOD)).then((response) => {
+        settled = true;
+        return response;
+      });
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      const response = await pending;
+      expect(response.status).toBe(502);
+      expect((await errorOf(response)).message).toBe('The gateway rejected the request.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

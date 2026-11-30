@@ -19,6 +19,8 @@ export const NOT_AVAILABLE_MESSAGE = 'The decision trace export is not available
 export const GATEWAY_REJECTED_MESSAGE = 'The gateway rejected the request.';
 const BODY_CAP_BYTES = 4_096;
 const ERROR_BODY_CAP_BYTES = 65_536;
+/** The longest wait for the whole upstream error body. A stalled body must not hold the response. */
+const ERROR_BODY_DEADLINE_MS = 5_000;
 
 export type DecisionTraceRouteDeps = {
   readonly publicOrigin: () => Promise<string>;
@@ -40,6 +42,7 @@ const TraceBody = z.strictObject({
   apiKey: z
     .string()
     .max(512)
+    .transform((value) => value.trim())
     .refine((value) => !value.startsWith('pgs_sk_'))
     .optional(),
 });
@@ -50,9 +53,13 @@ async function readErrorText(response: Response, max: number): Promise<string> {
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<{ done: true; value: undefined }>((resolve) => {
+    timer = setTimeout(() => resolve({ done: true, value: undefined }), ERROR_BODY_DEADLINE_MS);
+  });
   try {
     while (total < max) {
-      const { done, value } = await reader.read();
+      const { done, value } = await Promise.race([reader.read(), deadline]);
       if (done) break;
       chunks.push(value);
       total += value.byteLength;
@@ -60,7 +67,9 @@ async function readErrorText(response: Response, max: number): Promise<string> {
   } catch {
     // keep what was read
   } finally {
-    await reader.cancel().catch(() => undefined);
+    clearTimeout(timer);
+    // Not awaited: a cancel on a stalled read must not block the response.
+    void reader.cancel().catch(() => undefined);
   }
   const all = new Uint8Array(Math.min(total, max));
   let offset = 0;
