@@ -30,8 +30,7 @@ fn usage(u: &TokenUsage) -> RunUsage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
         cached_input_tokens: u.cached_input_tokens,
-        // The mapping of `TokenUsage.cache_creation_input_tokens` comes later in this branch.
-        cache_creation_input_tokens: 0,
+        cache_creation_input_tokens: u.cache_creation_input_tokens,
         reasoning_tokens: u.reasoning_tokens,
     }
 }
@@ -304,6 +303,7 @@ mod tests {
         usage.input_tokens = 7;
         usage.output_tokens = 3;
         usage.cached_input_tokens = 1;
+        usage.cache_creation_input_tokens = 5;
         usage.reasoning_tokens = 2;
         usage.total_tokens = 10;
         r.usage = usage;
@@ -312,7 +312,7 @@ mod tests {
             input_tokens: 7,
             output_tokens: 3,
             cached_input_tokens: 1,
-            cache_creation_input_tokens: 0,
+            cache_creation_input_tokens: 5,
             reasoning_tokens: 2,
         };
         assert_eq!(
@@ -322,6 +322,18 @@ mod tests {
                 usage: want
             }
         );
+    }
+
+    #[test]
+    fn the_usage_maps_the_cache_write_tokens() {
+        let mut u = TokenUsage::default();
+        u.input_tokens = 100;
+        u.cached_input_tokens = 60;
+        u.cache_creation_input_tokens = 30;
+        let got = super::usage(&u);
+        assert_eq!(got.input_tokens, 100);
+        assert_eq!(got.cached_input_tokens, 60);
+        assert_eq!(got.cache_creation_input_tokens, 30);
     }
 
     #[test]
