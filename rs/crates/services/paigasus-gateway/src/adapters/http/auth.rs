@@ -322,7 +322,9 @@ pub async fn authenticate_export_caller(iam: &dyn Iam, headers: &HeaderMap, dpop
 /// Render a refusal of the export route, with the DPoP challenge rules of [`dpop_challenge`].
 pub fn export_rejection(dpop_enabled: bool, headers: &HeaderMap, err: GatewayError) -> Response {
     let scheme = SchemeUsed::of(credentials(headers, dpop_enabled, false).as_ref());
-    reject(dpop_enabled, scheme, err)
+    // The export route takes Bearer only, so it never sends a DPoP challenge: a client that
+    // followed the challenge would get `DecisionExportDpopUnsupported`.
+    reject(false, scheme, err)
 }
 
 /// Steps 4-6 of the OIDC leg, shared by the Bearer and the DPoP scheme: the organization, the

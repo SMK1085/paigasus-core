@@ -523,3 +523,58 @@ mod http_body_util_free {
         s.next().await.map(|r| r.expect("chunk"))
     }
 }
+
+/// An IAM fake whose `authorize_audited` never returns while `hang` is set.
+struct HangingIam {
+    hang: AtomicBool,
+}
+
+#[async_trait]
+impl Iam for HangingIam {
+    async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+        unreachable!()
+    }
+    async fn is_authorized_self(&self, _c: &CallerCredential, _p: &str, _a: &str, _r: &str) -> Result<bool, IamError> {
+        unreachable!()
+    }
+    async fn introspect_token(&self, _t: &str, _d: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+        unreachable!()
+    }
+    async fn authorize_audited(&self, _c: &CallerCredential, _p: &str, _a: &str, _r: &str, _d: &BTreeMap<String, String>) -> Result<bool, IamError> {
+        if self.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(true)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_iam_call_ends_at_the_export_deadline_and_frees_the_slot() {
+    let source = FakeSource::events(two_events);
+    let iam = Arc::new(HangingIam { hang: AtomicBool::new(true) });
+    let (s, i): (Arc<dyn DecisionSource>, Arc<dyn Iam>) = (source.clone(), iam.clone());
+    let svc = Arc::new(DecisionTraceExport::new(
+        s,
+        i,
+        ExportLimits {
+            max_concurrent: 1,
+            timeout: Duration::from_secs(5),
+            ..limits()
+        },
+        Arc::new(now),
+    ));
+
+    let started = tokio::time::Instant::now();
+    // The outer limit makes a missing deadline fail the test at 6 s, not hang it.
+    let r = tokio::time::timeout(Duration::from_secs(6), svc.run(&caller(ORG), req()))
+        .await
+        .expect("the export ends at its own deadline");
+    assert!(matches!(r, Err(GatewayError::DecisionExportUnavailable)), "{r:?}");
+    assert_eq!(started.elapsed(), Duration::from_secs(5), "the IAM call ends at the export deadline");
+    assert_eq!(source.calls.load(Ordering::SeqCst), 0, "a timed-out authorization reads nothing");
+
+    // The timeout dropped the slot and the permit, so a second export of the org starts.
+    iam.hang.store(false, Ordering::SeqCst);
+    let again = svc.run(&caller(ORG), req()).await.expect("the slot and the permit are free");
+    assert_eq!(read_json(again).await["lines"], 2);
+}

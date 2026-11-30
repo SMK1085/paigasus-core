@@ -387,3 +387,13 @@ async fn the_service_errors_reach_the_wire_with_their_status() {
         assert!(json(resp).await["error"]["code"].is_string());
     }
 }
+
+#[tokio::test]
+async fn a_refused_export_sends_no_dpop_challenge_even_with_dpop_on() {
+    let iam = FakeIam::oidc();
+    for credential in [None, Some(bearer("not-a-known-token"))] {
+        let resp = send(&app_with(&iam, Some(empty_read()), true), get(QUERY, credential.as_deref())).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{credential:?}");
+        assert!(resp.headers().get(header::WWW_AUTHENTICATE).is_none(), "{credential:?}: the export route takes Bearer only");
+    }
+}

@@ -421,7 +421,7 @@ impl GatewayError {
                 "invalid_request_error",
                 Some("decision-export-too-large"),
                 None,
-                "The range holds too many decisions. Use a smaller range or a Principal or API key filter.",
+                "The range holds too many decisions. Use a smaller range.",
             ),
             GatewayError::DecisionExportUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -455,7 +455,7 @@ impl GatewayError {
                 ..
             } => format!("The range starts more than {retention_days} days ago. The decision stream keeps {retention_days} days."),
             GatewayError::DecisionExportTooLarge { max_events } => {
-                format!("The range holds more than {max_events} decisions. Use a smaller range or a Principal or API key filter.")
+                format!("The range holds more than {max_events} decisions. Use a smaller range.")
             }
             other => other.parts().4.to_owned(),
         }
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(msg(RangeRefusal::SinceInFuture), "since is in the future.");
         assert_eq!(
             GatewayError::DecisionExportTooLarge { max_events: 100_000 }.message(),
-            "The range holds more than 100000 decisions. Use a smaller range or a Principal or API key filter."
+            "The range holds more than 100000 decisions. Use a smaller range."
         );
     }
 

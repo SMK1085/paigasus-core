@@ -261,9 +261,15 @@ impl DecisionTraceExport {
             _permit: permit,
         };
 
-        // 3. The audited authorization.
+        // 3. The audited authorization. The time limit starts here, so a stalled IAM call ends
+        // with the same timeout as the read. The slot and the permit drop with this future.
+        let deadline = tokio::time::Instant::now() + self.limits.timeout;
         let org_prn = format!("prn:pgs:iam:::organization/{}", caller.org.hyphenated());
-        match self.iam.authorize_audited(&caller.credential, &caller.principal_prn, ACTION, &org_prn, &detail).await {
+        let authorized = match tokio::time::timeout_at(deadline, self.iam.authorize_audited(&caller.credential, &caller.principal_prn, ACTION, &org_prn, &detail)).await {
+            Ok(result) => result,
+            Err(_) => return Err(fail(GatewayError::DecisionExportUnavailable, "timeout")),
+        };
+        match authorized {
             Ok(true) => {}
             Ok(false) => return Err(fail(GatewayError::AuthzDenied, "denied")),
             Err(IamError::Connect(_)) => return Err(fail(GatewayError::IamUnavailable, "unavailable")),
@@ -331,7 +337,7 @@ impl DecisionTraceExport {
                 Ok(Err(Blocking::Json)) | Err(_) => Err(fail(GatewayError::DecisionExportUnavailable, "unavailable")),
             }
         };
-        match tokio::time::timeout(self.limits.timeout, work).await {
+        match tokio::time::timeout_at(deadline, work).await {
             Ok(result) => result,
             Err(_) => Err(fail(GatewayError::DecisionExportUnavailable, "timeout")),
         }
