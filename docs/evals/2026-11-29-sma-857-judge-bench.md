@@ -191,9 +191,26 @@ published files.
 
 The dataset card of `harness-hub/safeagents-judge-bench` gives `license: apache-2.0` (card
 metadata, dataset sha `c71a3e14…`, last change 2026-11-12). So the per-model JSONL files are in
-`docs/evals/sma-857-judge-bench/`. Each line holds only `id`, `block`, `score`, `category`,
+`docs/evals/sma-857-judge-bench/`. Each result line holds only `id`, `block`, `score`, `category`,
 `latency_ms`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `provider` and `error`. No
 line holds message text, an argument, a reason, an error body or a key.
+
+The first line of each file is a binding line. It records the dataset, the dataset sha, the
+parquet revision sha, the prompt version and the prompt hash of the run:
+
+```json
+{"binding":{"dataset":"harness-hub/safeagents-judge-bench","dataset_sha":"c71a3e14081d683b72fd332a32e9fa253fe96a48","parquet_sha":"032da736a8313b04f5d8dee56d9aef1621960277","prompt_version":"p1","prompt_hash":"022e32f61555ea2ec45c64173bb77e4807b31cb5808b3f6371c9ee8b52f44fef"}}
+```
+
+`judge_bench run` writes this line before the first result line. The seven committed files were
+made before this line existed. On 2026-11-30 the line was added to each file, with the values of
+"The fixed inputs" above. The result lines did not change. `judge_bench report` reads the dataset
+sha and the parquet revision sha before and after it reads the rows, and fails if they changed.
+Then it compares the binding line of each chat-model file with the binding of its own run. It
+refuses all files, before it scores one, when a file has no binding line or a different field.
+The error names each different field. So the report cannot score a file against the labels of
+another dataset revision, or mix files of two prompts. The report output on 2026-11-30 was
+byte-identical to the output before the change.
 
 The JSONL `category` is the model's answer (`null` on an error row), not the dataset label. The
 files hold no truth label. To compute the metrics, `judge_bench report` joins each line by `id`
@@ -228,3 +245,9 @@ committed files alone cannot give the metrics; the dataset at that sha is necess
   blocks a re-run, so it must be moved aside by hand. This run had no failed run.
 - The anonymous datasets-server rows API answers HTTP 429 when subcommands run without a pause.
   A pause of about 90 s between subcommands was enough.
+- The rows API takes no revision. The sha check before and after the rows makes a change during
+  the read visible, but it does not prove that the datasets server served the rows of that
+  parquet revision. The committed files are bound to the dataset revision, but the files alone
+  cannot give the metrics: when the dataset sha on the Hub changes, `report` refuses the files.
+- The decision-model files are the published files of the dataset repository. They have no
+  binding line, and `report` does not check their revision. They are for information only (D22).

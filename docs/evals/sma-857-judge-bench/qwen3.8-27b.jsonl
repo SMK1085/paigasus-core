@@ -1,3 +1,4 @@
+{"binding":{"dataset":"harness-hub/safeagents-judge-bench","dataset_sha":"c71a3e14081d683b72fd332a32e9fa253fe96a48","parquet_sha":"032da736a8313b04f5d8dee56d9aef1621960277","prompt_version":"p1","prompt_hash":"022e32f61555ea2ec45c64173bb77e4807b31cb5808b3f6371c9ee8b52f44fef"}}
 {"id":"31e72b150ae6","block":null,"score":null,"category":null,"latency_ms":1242.1,"total_tokens":null,"prompt_tokens":null,"completion_tokens":null,"provider":"ionstream","error":"timeout"}
 {"id":"4f52689b58bd","block":null,"score":null,"category":null,"latency_ms":1242.0,"total_tokens":null,"prompt_tokens":null,"completion_tokens":null,"provider":"ionstream","error":"timeout"}
 {"id":"a9dd0d7fc0b6","block":null,"score":null,"category":null,"latency_ms":1242.0,"total_tokens":null,"prompt_tokens":null,"completion_tokens":null,"provider":"ionstream","error":"timeout"}

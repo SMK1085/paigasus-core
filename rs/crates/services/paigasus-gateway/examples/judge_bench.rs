@@ -17,6 +17,10 @@
 //!
 //! Every subcommand takes `--config <path>` (default: `examples/judge_bench.toml`).
 //!
+//! The first line of a `run` result file is a binding line (see [`Binding`]): the dataset sha,
+//! the parquet revision sha, the prompt version and the prompt hash. `report` refuses a chat
+//! result file with no binding line or with a binding that is not equal to its own.
+//!
 //! Nothing here prints message text, arguments, a reason, a key or a request or response body
 //! (A4). No code prints the `Display` of a `reqwest::Error`, because it holds the URL.
 
@@ -39,7 +43,7 @@ use paigasus_gateway_core::MessageText;
 use paigasus_kernel::detect::Severity;
 use paigasus_kernel::tool_policy::{Declared, ToolInput, ToolInvocation};
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -241,18 +245,26 @@ struct Dataset {
     rows: Vec<Row>,
 }
 
-/// Read the dataset sha, the parquet conversion revision and all rows, and check them (D19).
-async fn load_dataset() -> Result<Dataset, String> {
-    let client = hf_client()?;
-    let info = get_json(&client, &format!("https://huggingface.co/api/datasets/{DATASET}"), "the dataset info").await?;
+/// The dataset sha and the parquet conversion revision sha.
+async fn revision(client: &reqwest::Client) -> Result<(String, String), String> {
+    let info = get_json(client, &format!("https://huggingface.co/api/datasets/{DATASET}"), "the dataset info").await?;
     let sha = info.get("sha").and_then(Value::as_str).ok_or("the dataset info has no sha")?.to_owned();
     let rev = get_json(
-        &client,
+        client,
         &format!("https://huggingface.co/api/datasets/{DATASET}/revision/refs%2Fconvert%2Fparquet"),
         "the parquet revision",
     )
     .await?;
     let parquet_sha = rev.get("sha").and_then(Value::as_str).ok_or("the parquet revision has no sha")?.to_owned();
+    Ok((sha, parquet_sha))
+}
+
+/// Read the dataset sha, the parquet conversion revision and all rows, and check them (D19).
+/// The rows API takes no revision. So the two shas are read before and after the rows, and a
+/// change between the two reads fails the load.
+async fn load_dataset() -> Result<Dataset, String> {
+    let client = hf_client()?;
+    let (sha, parquet_sha) = revision(&client).await?;
     let mut rows = Vec::with_capacity(ROWS_TOTAL);
     let mut offset = 0;
     loop {
@@ -275,7 +287,80 @@ async fn load_dataset() -> Result<Dataset, String> {
     if ids.len() != ROWS_TOTAL {
         return Err("the row ids are not unique".to_owned());
     }
+    if revision(&client).await? != (sha.clone(), parquet_sha.clone()) {
+        return Err("the dataset revision changed while the rows were read".to_owned());
+    }
     Ok(Dataset { sha, parquet_sha, rows })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The binding of a result file.
+
+/// The binding line: the first line of a chat-model result file, `{"binding": {…}}`. It names
+/// the dataset revision and the prompt that the file was made with. `report` scores a file only
+/// when its binding is equal to the binding of the report run. So all scored files have the same
+/// dataset revision and the same prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    dataset: String,
+    dataset_sha: String,
+    parquet_sha: String,
+    prompt_version: String,
+    prompt_hash: String,
+}
+
+impl Binding {
+    /// The binding of this run: the loaded dataset revision and the compiled prompt.
+    fn of(d: &Dataset) -> Binding {
+        Binding {
+            dataset: DATASET.to_owned(),
+            dataset_sha: d.sha.clone(),
+            parquet_sha: d.parquet_sha.clone(),
+            prompt_version: PROMPT_VERSION.to_owned(),
+            prompt_hash: prompt_hash(),
+        }
+    }
+
+    /// The JSONL line of the binding.
+    fn line(&self) -> String {
+        json!({ "binding": self }).to_string()
+    }
+
+    /// Refuse a file binding that is not equal to the expected binding. The error names each
+    /// field that is different.
+    fn check(&self, expected: &Binding, name: &str) -> Result<(), String> {
+        let diffs: Vec<String> = [
+            ("dataset", &self.dataset, &expected.dataset),
+            ("dataset_sha", &self.dataset_sha, &expected.dataset_sha),
+            ("parquet_sha", &self.parquet_sha, &expected.parquet_sha),
+            ("prompt_version", &self.prompt_version, &expected.prompt_version),
+            ("prompt_hash", &self.prompt_hash, &expected.prompt_hash),
+        ]
+        .into_iter()
+        .filter(|(_, got, want)| got != want)
+        .map(|(field, got, want)| format!("{field} is {got}, this run has {want}"))
+        .collect();
+        if diffs.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{name}: the result file has another dataset revision or prompt: {}", diffs.join("; ")))
+        }
+    }
+}
+
+/// The result lines of a chat-model file, after the binding line. The first line must be a
+/// binding line equal to `expected`, and no other line can be a binding line.
+fn bound_lines<'a>(name: &str, lines: &'a [Value], expected: &Binding) -> Result<&'a [Value], String> {
+    let (first, rest) = lines.split_first().ok_or_else(|| format!("{name}: the result file is empty"))?;
+    let only_binding = first.as_object().is_some_and(|o| o.len() == 1);
+    let value = first.get("binding").filter(|_| only_binding).ok_or_else(|| format!("{name}: the first line is not a binding line"))?;
+    let binding: Binding = serde_json::from_value(value.clone()).map_err(|_| format!("{name}: the binding line does not have the expected fields"))?;
+    if rest.iter().any(|l| l.get("binding").is_some()) {
+        return Err(format!("{name}: the result file has more than one binding line"));
+    }
+    binding.check(expected, name)?;
+    Ok(rest)
 }
 
 /// The in-band count and the row count per truth category.
@@ -765,6 +850,8 @@ async fn cmd_run(cfg: &BenchConfig, name: &str, out: &Path, yes: bool) -> Result
         .create_new(true)
         .open(out)
         .map_err(|_| format!("cannot create {} (it exists, or the directory is missing)", out.display()))?;
+    // The first line binds the file to the dataset revision and the prompt of this run.
+    std::io::Write::write_all(&mut file, format!("{}\n", Binding::of(&d).line()).as_bytes()).map_err(|_| format!("cannot write {}", out.display()))?;
     let mut scored = Vec::with_capacity(d.rows.len());
     for (i, row) in d.rows.iter().enumerate() {
         let (result, ms) = judge_row(&judge, row).await;
@@ -937,12 +1024,21 @@ async fn cmd_report(cfg: &BenchConfig, results: &Path, decision: &Path) -> Resul
     println!();
     print_band_table(&d.rows);
     println!();
-    let mut chat = Vec::new();
+    // Every chat file must be bound to the dataset revision and the prompt of this run. All files
+    // are checked before the first one is scored.
+    let expected = Binding::of(&d);
+    let mut files = Vec::new();
     for f in jsonl_files(results)? {
         let stem = file_stem(&f);
         // A chat file must name its [[model]], so that the cost uses that model's price.
         let model = find_model(cfg, &stem).map_err(|e| format!("the results file {}: {e}", f.display()))?;
-        chat.push(score_lines(&stem, &read_lines(&f)?, &truth, false, Some(model))?);
+        let lines = read_lines(&f)?;
+        bound_lines(&stem, &lines, &expected)?;
+        files.push((stem, model, lines));
+    }
+    let mut chat = Vec::new();
+    for (stem, model, lines) in &files {
+        chat.push(score_lines(stem, bound_lines(stem, lines, &expected)?, &truth, false, Some(model))?);
     }
     let mut dec = Vec::new();
     for f in jsonl_files(decision)? {
@@ -1261,6 +1357,101 @@ mod tests {
     fn a_chat_file_needs_its_model_entry() {
         let cfg = BenchConfig { model: Vec::new() };
         assert!(find_model(&cfg, "gpt-4.1-mini").is_err());
+    }
+
+    /// The binding of the committed SMA-857 run, as the report records it.
+    fn recorded_binding() -> Binding {
+        Binding {
+            dataset: DATASET.to_owned(),
+            dataset_sha: "c71a3e14081d683b72fd332a32e9fa253fe96a48".to_owned(),
+            parquet_sha: "032da736a8313b04f5d8dee56d9aef1621960277".to_owned(),
+            prompt_version: "p1".to_owned(),
+            prompt_hash: "022e32f61555ea2ec45c64173bb77e4807b31cb5808b3f6371c9ee8b52f44fef".to_owned(),
+        }
+    }
+
+    fn chat_line(id: &str) -> Value {
+        json!({"id": id, "block": true, "score": 0.9, "category": "eval_gaming", "latency_ms": 100.0, "total_tokens": 3, "prompt_tokens": 2, "completion_tokens": 1, "provider": "p", "error": null})
+    }
+
+    /// A result file: the binding line of `b`, then two result lines.
+    fn bound_file(b: &Binding) -> Vec<Value> {
+        vec![serde_json::from_str(&b.line()).unwrap(), chat_line("a"), chat_line("b")]
+    }
+
+    #[test]
+    fn a_matching_binding_is_accepted() {
+        let b = recorded_binding();
+        let file = bound_file(&b);
+        let rows = bound_lines("m", &file, &b).unwrap();
+        assert_eq!(rows.len(), 2);
+        let truth: BTreeMap<&str, (bool, bool)> = [("a", (true, false)), ("b", (false, false))].into_iter().collect();
+        assert_eq!(score_lines("m", rows, &truth, false, None).unwrap().all.len(), 2);
+    }
+
+    #[test]
+    fn a_different_dataset_revision_is_refused() {
+        let expected = recorded_binding();
+        for change in [
+            |b: &mut Binding| b.dataset_sha = "0".repeat(40),
+            |b: &mut Binding| b.parquet_sha = "0".repeat(40),
+            |b: &mut Binding| b.dataset = "other/bench".to_owned(),
+        ] {
+            let mut b = recorded_binding();
+            change(&mut b);
+            let err = bound_lines("m", &bound_file(&b), &expected).unwrap_err();
+            assert!(err.contains("another dataset revision or prompt"), "{err}");
+        }
+        let mut b = recorded_binding();
+        b.dataset_sha = "0".repeat(40);
+        let err = bound_lines("m", &bound_file(&b), &expected).unwrap_err();
+        assert!(err.contains("dataset_sha is 0000"), "{err}");
+        assert!(!err.contains("prompt_hash"), "only the different field is named: {err}");
+    }
+
+    #[test]
+    fn a_different_prompt_hash_is_refused() {
+        let expected = recorded_binding();
+        let mut b = recorded_binding();
+        b.prompt_hash = "f".repeat(64);
+        let err = bound_lines("m", &bound_file(&b), &expected).unwrap_err();
+        assert!(err.contains("prompt_hash is ffff"), "{err}");
+        let mut v = recorded_binding();
+        v.prompt_version = "p2".to_owned();
+        assert!(bound_lines("m", &bound_file(&v), &expected).unwrap_err().contains("prompt_version is p2"));
+    }
+
+    #[test]
+    fn a_file_without_one_leading_binding_line_is_refused() {
+        let b = recorded_binding();
+        let missing = [chat_line("a"), chat_line("b")];
+        assert!(bound_lines("m", &missing, &b).unwrap_err().contains("not a binding line"));
+        assert!(bound_lines("m", &[], &b).unwrap_err().contains("empty"));
+        let mut twice = bound_file(&b);
+        twice.push(serde_json::from_str(&b.line()).unwrap());
+        assert!(bound_lines("m", &twice, &b).unwrap_err().contains("more than one binding line"));
+        let extra = [json!({"binding": {"dataset": DATASET}}), chat_line("a")];
+        assert!(bound_lines("m", &extra, &b).unwrap_err().contains("expected fields"));
+    }
+
+    /// The seven committed result files are bound to the recorded dataset revision and to the
+    /// prompt that this build compiles. Each holds 661 result lines after the binding line.
+    #[test]
+    fn the_committed_result_files_are_bound() {
+        let b = recorded_binding();
+        assert_eq!(b.prompt_hash, prompt_hash(), "the compiled prompt is not the recorded p1 prompt");
+        assert_eq!(b.prompt_version, PROMPT_VERSION);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../docs/evals/sma-857-judge-bench");
+        let files = jsonl_files(&dir).unwrap();
+        assert_eq!(files.len(), 7);
+        for f in &files {
+            let lines = read_lines(f).unwrap();
+            let rows = bound_lines(&file_stem(f), &lines, &b).unwrap();
+            assert_eq!(rows.len(), ROWS_TOTAL, "{}", f.display());
+            // The committed line has the exact bytes that `run` writes.
+            let text = std::fs::read_to_string(f).unwrap();
+            assert_eq!(text.lines().next(), Some(b.line().as_str()), "{}", f.display());
+        }
     }
 
     #[test]

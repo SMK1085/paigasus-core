@@ -605,7 +605,9 @@ Sven chose a.
 
   **The output.** One JSONL file per model: the row id, `block`, `score`, `category`, the latency,
   the tokens, the provider, and the error class (a `JudgeFailure` member) if any. No message text,
-  no reason, no error body. A second mode reads the published `results/*.jsonl` of the decision
+  no reason, no error body. The first line of the file is a binding line: the dataset sha, the
+  parquet revision, the prompt version and the prompt hash of the run. The report refuses a file
+  whose binding is not equal to the binding of its own run. A second mode reads the published `results/*.jsonl` of the decision
   models and computes the same metrics from them.
 
   **Who runs it, and when:** the implementer runs the example after the adapter and the prompt
