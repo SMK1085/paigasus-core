@@ -13,7 +13,7 @@ ARG BASE_PATH
 # The builder is digest-pinned like rs/Dockerfile's builder, and the digest is the multi-platform
 # manifest-list (index) digest so the pin resolves on both images.yml legs (amd64 and arm64).
 # Refresh with: PROTO_REPORTER=text crane digest node:X.Y.Z-bookworm
-FROM node:26.13.1-bookworm@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49 AS builder
+FROM node:26.13.1-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255 AS builder
 ARG APP
 ARG BASE_PATH
 WORKDIR /build
