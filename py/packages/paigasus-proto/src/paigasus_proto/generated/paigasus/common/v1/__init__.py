@@ -102,6 +102,11 @@ class Capability(betterproto2.Enum):
     missing.
     """
 
+    GATEWAY_DECISION_TRACE = 8
+    """
+    "gateway.decision.trace" — the tenant decision trace export route is mounted (SMA-802).
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -113,6 +118,7 @@ class Capability(betterproto2.Enum):
             5: "CAPABILITY_IAM_DEADLETTERS",
             6: "CAPABILITY_IAM_AUTHN_GRANTS",
             7: "CAPABILITY_IAM_TOOL_POLICIES",
+            8: "CAPABILITY_GATEWAY_DECISION_TRACE",
         }
 
     @classmethod
@@ -126,6 +132,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_DEADLETTERS": 5,
             "CAPABILITY_IAM_AUTHN_GRANTS": 6,
             "CAPABILITY_IAM_TOOL_POLICIES": 7,
+            "CAPABILITY_GATEWAY_DECISION_TRACE": 8,
         }
 
 
@@ -617,6 +624,11 @@ class ErrorReason(betterproto2.Enum):
     more than 16 distinct names (SMA-856). The field is "webhooks". gRPC INVALID_ARGUMENT, HTTP 400.
     """
 
+    INVALID_AUDIT_DETAIL = 65
+    """
+    "invalid-audit-detail" — the `detail` map of an AuthorizeAudited call breaks the audit detail rules (SMA-802). gRPC INVALID_ARGUMENT.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -734,6 +746,31 @@ class ErrorReason(betterproto2.Enum):
     UPSTREAM_RESPONSE_TOO_LARGE = 319
     """
     "upstream-response-too-large" — a non-stream upstream answer passed the cap of its route (max_response_bytes, responses.max_held_bytes or messages.max_held_bytes), so the gateway stopped the read (502, OpenAI type "api_error", not retryable, SMA-759).
+    """
+
+    DECISION_RANGE_INVALID = 320
+    """
+    "decision-range-invalid" — the `from`/`to` range of a decision trace export is missing, malformed, reversed or too wide (SMA-802). HTTP 400.
+    """
+
+    DECISION_EXPORT_DPOP_UNSUPPORTED = 321
+    """
+    "decision-export-dpop-unsupported" — a decision trace export call carried a DPoP-bound token; the route takes Bearer only (SMA-802). HTTP 401.
+    """
+
+    DECISION_EXPORT_KEY_SCOPE = 322
+    """
+    "decision-export-key-scope" — the API key does not hold the scope for a decision trace export (SMA-802). HTTP 403.
+    """
+
+    DECISION_EXPORT_TOO_LARGE = 323
+    """
+    "decision-export-too-large" — the decision trace export holds more rows than the route can return (SMA-802). HTTP 413.
+    """
+
+    DECISION_EXPORT_UNAVAILABLE = 324
+    """
+    "decision-export-unavailable" — the decision trace store could not answer (SMA-802). HTTP 503.
     """
 
     INTERNAL = 900
@@ -953,6 +990,7 @@ class ErrorReason(betterproto2.Enum):
             62: "ERROR_REASON_TOOL_POLICY_HISTORY_UNSUPPORTED",
             63: "ERROR_REASON_TOOL_POLICY_HELD_NOT_ACCEPTABLE",
             64: "ERROR_REASON_INVALID_WEBHOOK_OPT_IN",
+            65: "ERROR_REASON_INVALID_AUDIT_DETAIL",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -973,6 +1011,11 @@ class ErrorReason(betterproto2.Enum):
             317: "ERROR_REASON_TOOL_POLICY_UNAVAILABLE",
             318: "ERROR_REASON_TOOL_RESULT_UNREPLACEABLE",
             319: "ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE",
+            320: "ERROR_REASON_DECISION_RANGE_INVALID",
+            321: "ERROR_REASON_DECISION_EXPORT_DPOP_UNSUPPORTED",
+            322: "ERROR_REASON_DECISION_EXPORT_KEY_SCOPE",
+            323: "ERROR_REASON_DECISION_EXPORT_TOO_LARGE",
+            324: "ERROR_REASON_DECISION_EXPORT_UNAVAILABLE",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -1062,6 +1105,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TOOL_POLICY_HISTORY_UNSUPPORTED": 62,
             "ERROR_REASON_TOOL_POLICY_HELD_NOT_ACCEPTABLE": 63,
             "ERROR_REASON_INVALID_WEBHOOK_OPT_IN": 64,
+            "ERROR_REASON_INVALID_AUDIT_DETAIL": 65,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,
@@ -1082,6 +1126,11 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TOOL_POLICY_UNAVAILABLE": 317,
             "ERROR_REASON_TOOL_RESULT_UNREPLACEABLE": 318,
             "ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE": 319,
+            "ERROR_REASON_DECISION_RANGE_INVALID": 320,
+            "ERROR_REASON_DECISION_EXPORT_DPOP_UNSUPPORTED": 321,
+            "ERROR_REASON_DECISION_EXPORT_KEY_SCOPE": 322,
+            "ERROR_REASON_DECISION_EXPORT_TOO_LARGE": 323,
+            "ERROR_REASON_DECISION_EXPORT_UNAVAILABLE": 324,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,
