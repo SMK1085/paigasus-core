@@ -4,7 +4,7 @@
 //!
 //! The Helikon enums are `#[non_exhaustive]`, so each match has a wildcard arm. The wildcard is
 //! transient: a transient end commits nothing, so an unknown error cannot write memory, and
-//! `max_attempts` still ends the retries. Every variant that Helikon core 0.8.4 has is named.
+//! `max_attempts` still ends the retries. Every variant that Helikon core 0.9.0 has is named.
 //!
 //! A gateway fault (a credential, a missing route, a rate limit, a budget or a failed link) is a
 //! host fault: the fault is not in the event, so the attempt goes back (SMA-851 part F).
@@ -30,7 +30,7 @@ fn usage(u: &TokenUsage) -> RunUsage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
         cached_input_tokens: u.cached_input_tokens,
-        // Task 3b maps `TokenUsage.cache_creation_input_tokens` after the Helikon release (SMA-883).
+        // The mapping of `TokenUsage.cache_creation_input_tokens` comes later in this branch.
         cache_creation_input_tokens: 0,
         reasoning_tokens: u.reasoning_tokens,
     }
@@ -85,7 +85,10 @@ fn agent_error(e: AgentError, text: String) -> RunEnd {
         | AgentError::Tool(_)
         | AgentError::InvalidInjection { .. }
         | AgentError::NotImplemented { .. }
-        | AgentError::Incomplete { .. } => deterministic(text, false),
+        | AgentError::Incomplete { .. }
+        // A model turn that was cut or malformed: the loop did not run its tool calls, or failed the run.
+        | AgentError::ToolCallsNotRun { .. }
+        | AgentError::MalformedModelTurn { .. } => deterministic(text, false),
         AgentError::Session(_) | AgentError::Other(_) => transient(text, None),
         _ => transient(text, None),
     }
