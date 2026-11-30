@@ -136,6 +136,18 @@ async fn connect_when_ready(opts: impl Into<ConnectOptions>) -> DatabaseConnecti
     }
 }
 
+/// The number of registered migrations after `keep`: `Migrator::down(&db, Some(n))` with this `n`
+/// reverts every later migration and leaves `keep` applied. A literal count breaks each time a
+/// migration is added (m0017 broke two tests that way).
+#[allow(dead_code)]
+pub fn steps_down_to(keep: &str) -> u32 {
+    use paigasus_iam::adapters::persistence::Migrator;
+    use sea_orm_migration::MigratorTrait;
+    let names: Vec<String> = Migrator::migrations().iter().map(|m| m.name().to_owned()).collect();
+    let idx = names.iter().position(|n| n == keep).unwrap_or_else(|| panic!("no migration named {keep}; have {names:?}"));
+    u32::try_from(names.len() - idx - 1).unwrap()
+}
+
 /// Starts a raw, ephemeral Postgres container WITHOUT running any migrations — same
 /// image/tag/CI-gating posture as [`start_migrated_postgres`], but stops short of
 /// `Migrator::up(&db, None)` so the caller can drive `Migrator::up`/`Migrator::down` step by

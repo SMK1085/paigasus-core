@@ -576,8 +576,10 @@ pub struct RetentionConfig {
     pub ahead_months: u32,
     /// Drop denied monthly leaves older than this. `0` = never drop denied.
     pub denied_months: u32,
-    /// Drop committed monthly leaves older than this. `0` = never auto-drop committed (default;
-    /// a non-zero value auto-deletes compliance rows and triggers a startup `warn`).
+    /// Drop committed monthly leaves older than this. The `allowed` leaves (the gateway tool
+    /// decision trace) use the same value: there is no separate key. `0` = never auto-drop
+    /// committed or allowed (default; a non-zero value auto-deletes compliance rows and triggers a
+    /// startup `warn`).
     pub committed_months: u32,
 }
 

@@ -12,6 +12,14 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Added
 
+- The tool policy settings hold the judge opt-in flag of the tenant. Migration m0018 adds the
+  column `judge` (boolean, default `false`) to `tool_policy_settings`. `ToolPolicySettings` has
+  the new field `judge`. `PutToolPolicySettingsRequest` has the new field `optional bool judge`.
+  When the field is absent, the flag does not change. In REST, an absent key and `null` keep the
+  flag. The audit detail has `judge_before` and `judge_after` only when the request carries
+  `judge`. The `iam.policy.tool_settings.changed` event carries `judge`. Rollback note: the down
+  migration drops the column. A tenant that opted in then loses the opt-in, and the gateway
+  stops sending its calls to the judge. Re-apply the flag by hand after the next `up` (SMA-857).
 - The tool policy settings hold a list of webhook providers that the tenant opts in to. Migration
   m0016 adds the column `webhooks` to `tool_policy_settings`. `ToolPolicySettings` has the new
   field `webhooks`. `PutToolPolicySettingsRequest` has the new field `WebhookOptIn webhooks`. When

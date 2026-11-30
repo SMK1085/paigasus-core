@@ -77,3 +77,12 @@ groups:
         for: 0m
         labels: { severity: warning }
         annotations: { summary: "Gateway tool interception dropped malformed upstream records", description: "The tool-call interceptor dropped malformed upstream SSE records in the last 15m. The metric has no endpoint label, so this covers every route with interception, not only /v1/messages. A new upstream event or block type is the usual cause. See RUNBOOK-anthropic-messages.md, section 5.", runbook_url: "docs/ops/RUNBOOK-anthropic-messages.md#5-malformed-records-alert" }
+      - alert: GatewayJudgeFailing
+        # SMA-857 D18: the judge failure outcomes are more than 20 % of the judge calls for 10 minutes.
+        # The verdict outcomes (block, allow, cache_block, cache_allow) are not failures. The series are primed at 0.
+        expr: >
+          sum(rate(gateway_tool_policy_judge_calls_total{outcome=~"timeout|deadline|transport|overloaded|status|shape|refused|no_text|not_configured|too_large|panicked"}[5m]))
+          / sum(rate(gateway_tool_policy_judge_calls_total[5m])) > 0.2
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway judge failures > 20% of judge calls", description: "More than 20 percent of the tool calls that the judge saw failed for 10m. Each failed call gets a detector_error finding with the judge failure_severity, so under a policy that blocks on it the calls are blocked. Read gateway_tool_policy_judge_calls_total by outcome. See RUNBOOK-observability.md, section \"GatewayJudgeFailing\".", runbook_url: "docs/ops/RUNBOOK-tool-policies.md#12-the-judge-model-sma-857" }
