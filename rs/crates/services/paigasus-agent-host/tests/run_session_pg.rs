@@ -30,7 +30,7 @@ use paigasus_helikon::core::{ContentPart, ConversationSnapshot, FinishReason, Mo
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, SqlErr, Statement, TransactionTrait};
 use serde_json::json;
 use support::inbox::migrated_postgres;
-use support::session::{Fixture, fixture};
+use support::session::{CutModel, Fixture, fixture};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -294,6 +294,11 @@ async fn the_memo_returns_the_same_events_on_every_call() {
     let second = bytes(&session.events(None).await.expect("second read"));
     assert_eq!(first, second, "a repeated read gives the same bytes");
     assert_eq!(texts(&session.events(None).await.expect("events")), ["m0", "m1", "b0"]);
+
+    // The memo holds the committed events only: an append after the first read is still seen.
+    session.append(&[buffered("b1")]).await.expect("append after the first read");
+    assert_eq!(texts(&session.events(None).await.expect("events after the append")), ["m0", "m1", "b0", "b1"]);
+    assert_eq!(session.history_len().await.expect("history_len after the append"), 2, "the buffer is not history");
 }
 
 /// An agent with the `memory` tool and the scripted model.
@@ -419,6 +424,72 @@ async fn a_max_turns_end_is_deterministic_with_no_session_rows() {
     let out = runner(&db, ScriptedModel::new(vec![view(), view()])).run(spec).await;
     assert!(matches!(out.end, RunEnd::Deterministic { close_thread: false, .. }), "{:?}", out.end);
     assert!(out.session.is_empty(), "{:?}", out.session);
+}
+
+/// The ends of a cut model turn, through the real runner. The error text shows that the run reached
+/// the variant that the case names. A stream with tool calls and no `Finish` event is a link fault
+/// (transient). A turn that the model ended with a bad reason is deterministic and does not close
+/// the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_model_turn_has_the_class_of_its_finish_reason() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let malformed = || FinishReason::MalformedOutput("malformed_tool_use".to_owned());
+    // (the case, the model, deterministic, a part of the error text)
+    let cases = [
+        (
+            "no finish",
+            CutModel::in_a_tool_call(None),
+            false,
+            "the model stream ended with no finish reason, so the tool calls were not run",
+        ),
+        (
+            "length",
+            CutModel::in_a_tool_call(Some(FinishReason::Length)),
+            true,
+            "the model turn ended with Length, so the tool calls were not run",
+        ),
+        (
+            "content filter",
+            CutModel::in_a_tool_call(Some(FinishReason::ContentFilter)),
+            true,
+            "the model turn ended with ContentFilter, so the tool calls were not run",
+        ),
+        (
+            "malformed output with a call",
+            CutModel::in_a_tool_call(Some(malformed())),
+            true,
+            "the model turn ended with MalformedOutput(\"malformed_tool_use\"), so the tool calls were not run",
+        ),
+        (
+            "malformed output with no call",
+            CutModel::in_the_text(malformed()),
+            true,
+            "the model turn ended with MalformedOutput(\"malformed_tool_use\") and held no complete tool call",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, model, deterministic, text) in cases {
+        let mut models = ModelRegistry::default();
+        models.register("scripted", SharedModel::new(model));
+        let (spec, workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+        let out = HelikonAgentRunner::new(db.clone(), Arc::new(models)).run(spec).await;
+        let (error, is_deterministic) = match &out.end {
+            RunEnd::Transient { error, retry_after: None } => (error.as_str(), false),
+            RunEnd::Deterministic { error, close_thread: false } => (error.as_str(), true),
+            other => panic!("{name}: {other:?}"),
+        };
+        assert!(error.contains(text), "{name}: {error}");
+        assert!(out.session.is_empty(), "{name}: {:?}", out.session);
+        assert_eq!(workspace.lock().await.take_changes().changes.len(), 1, "{name}: the first turn ran its memory create");
+        // Collected, so that one run shows every case that has the wrong class.
+        if is_deterministic != deterministic {
+            wrong.push((name, out.end));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong class: {wrong:?}");
 }
 
 #[tokio::test]

@@ -361,7 +361,16 @@ or `1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and t
 16000. On create, an absent field gets the default. On update, an absent `context` or an absent
 field keeps the stored value, so a partial update does not reset the policy. Every answer holds
 the full stored `context`. Another `prompt_cache` value is `invalid-request-schema`. A budget out
-of range is `invalid-agent-field` with the field `overhead_budget_tokens`.
+of range is `invalid-agent-field` with the field `overhead_budget_tokens`. A negative or non-integer
+budget is `invalid-request-schema`. A field that is `null` is an absent field. A `context` that is
+`null` is `invalid-request-schema`.
+
+The budget is for the instructions, the tool definitions and the memory text of the run start. It
+must be less than the input room of the model: `context_window_tokens` minus `max_output_tokens`.
+This rule also applies to the default budget. On a model with an input room of 16000 or less, a
+create with no budget is `invalid-agent-field` with the field `overhead_budget_tokens`, so the
+caller must set a smaller budget. An update with a stored budget that is too large for its model
+gets the same answer.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
 In a build with no model, every create fails with `unknown-model` until SMA-851 adds a model.
@@ -425,6 +434,51 @@ The shared codes `invalid-token` (401), `forbidden` (403), `iam-unavailable` (50
 `metadata` when the error has metadata.
 
 ### Rollback
+
+A binary does not start on a database that holds a migration that the binary does not know. The
+boot runs the migrations first. The migrator reads `agent_host_migrations` before it applies
+anything, and it stops with an error for each row that has no migration in the binary. So a
+rollback past a migration always needs a manual step.
+
+#### m0007: the context policy
+
+Migration `m0007_add_context_policy` adds the columns `prompt_cache` and `overhead_budget_tokens`
+to the table `agent`, and the column `cache_creation_input_tokens` to the table `run`.
+
+**Upgrade order.** Add `context_window_tokens` to every `[[models]]` table BEFORE you start the new
+image. The new binary does not start without it. The old binary ignores the key, so this order is
+safe. Then start the new image.
+
+During the rollout, an old pod that already runs continues to work. The new columns of `agent` have
+defaults, the new column of `run` is nullable, and the old statements name their columns. An old
+pod that RESTARTS after m0007 does not start. It stops with exit code 1 and this message:
+
+```text
+Error: migration failed under the advisory lock: Custom Error: Migration file of version 'm0007_add_context_policy' is missing, this migration has been applied but its file is missing
+```
+
+So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then do
+one of these steps:
+
+- Restore a backup that was made before the upgrade.
+- Or run these statements, and then start the old image. They delete the context policy of each
+  agent and the cache-write tokens of each run. Every other row stays. You can keep
+  `context_window_tokens` in the config.
+
+```sql
+BEGIN;
+ALTER TABLE run DROP COLUMN cache_creation_input_tokens;
+ALTER TABLE agent DROP COLUMN overhead_budget_tokens, DROP COLUMN prompt_cache;
+DELETE FROM agent_host_migrations WHERE version = 'm0007_add_context_policy';
+COMMIT;
+```
+
+A test in `tests/schema_pg.rs` runs the refusal and these statements against Postgres. No test runs
+an old binary.
+
+#### m0006: the agent table
 
 Migration `m0006_create_agent` makes the table `agent` and the foreign key `inbox_agent_fk`. An
 older binary (the build before SMA-852) does not start on a database that has m0006. It stops with

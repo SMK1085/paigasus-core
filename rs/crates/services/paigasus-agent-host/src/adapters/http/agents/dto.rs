@@ -259,6 +259,35 @@ mod tests {
         );
     }
 
+    /// A `null` field is an absent field. A `null` context is a schema error.
+    #[test]
+    fn a_null_field_is_absent_and_a_null_context_is_refused() {
+        let update = |context: Value| serde_json::from_value::<UpdateBody>(json!({ "version": 1, "name": "n", "model": "m", "instructions": "i", "tools": [], "context": context }));
+        let stored = ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 700,
+        };
+        for context in [
+            json!({ "overhead_budget_tokens": null }),
+            json!({ "prompt_cache": null }),
+            json!({ "prompt_cache": null, "overhead_budget_tokens": null }),
+        ] {
+            let patch = update(context.clone()).expect("parses").write().context;
+            assert_eq!(patch, ContextPolicyPatch::default(), "{context}");
+            assert_eq!(patch.apply_to(&stored), stored, "{context}: the stored value stays");
+            assert_eq!(
+                create(json!({ "context": context.clone() })).expect("parses").write().context,
+                ContextPolicyPatch::default(),
+                "{context}"
+            );
+        }
+        assert!(update(Value::Null).is_err());
+        assert!(create(json!({ "context": null })).is_err());
+        for budget in [json!(-1), json!(1.5), json!("8")] {
+            assert!(update(json!({ "overhead_budget_tokens": budget })).is_err(), "{budget}");
+        }
+    }
+
     #[test]
     fn an_unknown_context_key_is_refused() {
         assert!(create(json!({ "context": { "compaction": true } })).is_err());

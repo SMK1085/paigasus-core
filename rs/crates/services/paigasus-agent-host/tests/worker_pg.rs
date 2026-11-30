@@ -26,11 +26,13 @@ use paigasus_agent_host_core::memory::{Expected, MemoryCaps, MemoryChange, Memor
 use paigasus_agent_host_core::ports::{LeaseRepository, MemoryStore};
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
+use paigasus_helikon::core::{FinishReason, Model};
 use sea_orm::DatabaseConnection;
 use serde_json::json;
 use support::commit::{committer, scope_of};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
+use support::session::CutModel;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -71,13 +73,17 @@ async fn seed_instructions(db: &DatabaseConnection, f: &Fixture) {
     PgMemoryStore::new(db.clone()).apply(&set, &MemoryCaps::default()).await.expect("seed the memory");
 }
 
-/// A worker on the real adapters. The scripted model makes one memory create, then says `done`.
-fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>) -> RunWorker {
-    let model = ScriptedModel::new(vec![vec![(
+/// The scripted model makes one memory create, then says `done`.
+fn scripted() -> ScriptedModel {
+    ScriptedModel::new(vec![vec![(
         "c1".into(),
         "memory".into(),
         json!({"command": "create", "path": "/memories/tasks/t1.md", "file_text": "step 1 done"}),
-    )]]);
+    )]])
+}
+
+/// A worker on the real adapters, with `model` as the model `scripted`.
+fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, model: impl Model + 'static) -> RunWorker {
     let mut models = ModelRegistry::default();
     models.register("scripted", SharedModel::new(model));
     let ports = WorkerPorts {
@@ -117,14 +123,14 @@ fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>) -> RunWorker {
 }
 
 /// Take the lease of the inbox and serve it once.
-async fn serve_once(db: &DatabaseConnection, f: &Fixture) -> LeaseEnd {
+async fn serve_once(db: &DatabaseConnection, f: &Fixture, model: impl Model + 'static) -> LeaseEnd {
     let store = Arc::new(PgLeaseStore::new(db.clone(), Duration::from_millis(500)));
     let handle = store
         .acquire(&InboxId::new(f.org, f.inbox), "w1", Duration::from_secs(30))
         .await
         .expect("acquire")
         .expect("the lease is free");
-    worker(db, store).serve(handle, &CancellationToken::new()).await
+    worker(db, store, model).serve(handle, &CancellationToken::new()).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -136,7 +142,7 @@ async fn the_memory_text_never_reaches_session_event() {
     let f = fixture(&db).await;
     seed_instructions(&db, &f).await;
 
-    assert_eq!(serve_once(&db, &f).await, LeaseEnd::Released);
+    assert_eq!(serve_once(&db, &f, scripted()).await, LeaseEnd::Released);
 
     let done = support::scalar_bool(&db, &format!("SELECT status = 'done' AS v FROM inbox_event WHERE id = '{}'", f.event)).await;
     assert!(done, "the event is not done");
@@ -162,7 +168,7 @@ async fn a_full_spine_run_commits_once() {
     };
     let f = fixture(&db).await;
 
-    assert_eq!(serve_once(&db, &f).await, LeaseEnd::Released);
+    assert_eq!(serve_once(&db, &f, scripted()).await, LeaseEnd::Released);
 
     let runs = support::scalar_i64(&db, &format!("SELECT count(*) AS n FROM run WHERE inbox_id = '{}'", f.inbox)).await;
     assert_eq!(runs, 1);
@@ -180,4 +186,40 @@ async fn a_full_spine_run_commits_once() {
     )
     .await;
     assert!(file, "the memory file of the run is not stored");
+}
+
+/// The memory commit of a cut run. Both runs store one memory file in their first turn and are cut
+/// in a later tool call. With no `Finish` event the run is transient, and the file is not committed:
+/// the session of a failed run is dropped, so a retry would not know of the file. With `Length` the
+/// run is deterministic, and the file is committed. That run is the control of the first one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_with_no_finish_commits_no_memory() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping worker_pg: Docker unavailable");
+        return;
+    };
+    for (finish, class, files) in [(None, "transient", 0), (Some(FinishReason::Length), "deterministic", 1)] {
+        let f = fixture(&db).await;
+        serve_once(&db, &f, CutModel::in_a_tool_call(finish)).await;
+
+        let runs = support::scalar_i64(
+            &db,
+            &format!("SELECT count(*) AS n FROM run WHERE inbox_id = '{}' AND status = 'failed' AND error_class = '{class}'", f.inbox),
+        )
+        .await;
+        assert_eq!(runs, 1, "{class}: one failed run of this class");
+        let stored = support::scalar_i64(
+            &db,
+            &format!(
+                "SELECT count(*) AS n FROM memory_file WHERE org_id = '{}' AND agent_id = '{}' AND principal_id = '{}'",
+                f.org, f.agent, f.principal
+            ),
+        )
+        .await;
+        assert_eq!(stored, files, "{class}: the memory files");
+        let session = support::scalar_i64(&db, &format!("SELECT count(*) AS n FROM session_event WHERE inbox_id = '{}'", f.inbox)).await;
+        assert_eq!(session, 0, "{class}: a failed run stores no session");
+        let pending = support::scalar_bool(&db, &format!("SELECT status = 'pending' AND attempts = 1 AS v FROM inbox_event WHERE id = '{}'", f.event)).await;
+        assert!(pending, "{class}: the event waits for its next attempt");
+    }
 }

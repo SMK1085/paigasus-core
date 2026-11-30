@@ -520,3 +520,35 @@ async fn m0007_down_drops_the_three_columns() {
     assert!(support::scalar_bool(&db, "SELECT count(*) = 1 AS v FROM agent").await, "the agent row must stay");
     assert!(support::scalar_bool(&db, "SELECT count(*) = 1 AS v FROM run").await, "the run row must stay");
 }
+
+/// The README section about the rollback of m0007. A binary refuses a database that holds a
+/// migration it does not know: the row `m0008_unknown` stands for m0007 as an older binary sees it.
+/// After the manual statements of the README, m0007 is as if it was never applied: `up` applies it
+/// again.
+#[tokio::test]
+async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0008_unknown', 0)")
+        .await
+        .expect("insert the unknown migration");
+    let err = Migrator::up(&db, None).await.expect_err("an unknown applied migration must be refused");
+    assert!(err.to_string().contains("Migration file of version 'm0008_unknown' is missing"), "{err}");
+    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0008_unknown'")
+        .await
+        .expect("delete the unknown migration");
+
+    for sql in [
+        "ALTER TABLE run DROP COLUMN cache_creation_input_tokens",
+        "ALTER TABLE agent DROP COLUMN overhead_budget_tokens, DROP COLUMN prompt_cache",
+        "DELETE FROM agent_host_migrations WHERE version = 'm0007_add_context_policy'",
+    ] {
+        let done = db.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!sql.starts_with("DELETE") || done.rows_affected() == 1, "{sql}");
+    }
+    Migrator::up(&db, None).await.expect("up applies m0007 again");
+    let n = "SELECT count(*) AS n FROM information_schema.columns WHERE column_name IN ('prompt_cache', 'overhead_budget_tokens', 'cache_creation_input_tokens')";
+    assert_eq!(support::scalar_i64(&db, n).await, 3);
+}

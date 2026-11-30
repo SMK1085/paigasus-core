@@ -85,9 +85,14 @@ fn agent_error(e: AgentError, text: String) -> RunEnd {
         | AgentError::InvalidInjection { .. }
         | AgentError::NotImplemented { .. }
         | AgentError::Incomplete { .. }
-        // A model turn that was cut or malformed: the loop did not run its tool calls, or failed the run.
-        | AgentError::ToolCallsNotRun { .. }
+        // The model ended its turn with `Length`, `ContentFilter` or `MalformedOutput`. The loop did
+        // not run the tool calls of that turn, or it failed the run.
+        | AgentError::ToolCallsNotRun { finish_reason: Some(_), .. }
         | AgentError::MalformedModelTurn { .. } => deterministic(text, false),
+        // The stream ended with tool calls and no `Finish` event: the model did not end the turn, so
+        // the link cut it. A transient end commits no memory. A deterministic end would commit the
+        // memory changes of the earlier turns and drop the session that explains them.
+        AgentError::ToolCallsNotRun { finish_reason: None, .. } => transient(text, None),
         AgentError::Session(_) | AgentError::Other(_) => transient(text, None),
         _ => transient(text, None),
     }
@@ -202,6 +207,8 @@ mod tests {
         }
     }
 
+    /// `ToolCallsNotRun` and `MalformedModelTurn` are `#[non_exhaustive]`, so no code outside Helikon
+    /// can make them. `run_session_pg` and `worker_pg` reach them through the real runner.
     #[test]
     fn every_named_variant_has_its_class() {
         let cases: Vec<(Result<RunResult, RunError>, &str)> = vec![

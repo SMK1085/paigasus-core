@@ -1029,7 +1029,9 @@ async fn an_update_with_one_field_changes_only_that_field() {
 }
 
 /// Ruling A15: a field that one update set survives a later update that leaves it out. The merge
-/// base is the stored row at the time of the write, never a copy that the admin read before.
+/// base is the stored row at the time of the write, never a copy that the admin read before. This fake
+/// has no concurrent writer. The proof of the row lock is the Postgres test
+/// `an_update_merges_into_the_policy_that_a_concurrent_writer_committed` in `agent_registry_pg`.
 #[tokio::test]
 async fn a_field_changed_by_one_update_survives_a_second_update_that_leaves_it_out() {
     let h = harness(Answer::Grants(BOTH));

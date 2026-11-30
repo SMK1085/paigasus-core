@@ -21,8 +21,9 @@ use uuid::Uuid;
 /// The shortest time between two WARN lines about the same agent.
 pub const OVERHEAD_WARN_INTERVAL: Duration = Duration::from_secs(600);
 
-/// The number of agents that `OverheadWarnings` keeps before it drops the entries that are older
-/// than [`OVERHEAD_WARN_INTERVAL`].
+/// Above this number of agents, `OverheadWarnings` drops the entries that are older than
+/// [`OVERHEAD_WARN_INTERVAL`]. It is not a hard limit: newer entries stay, so the map can hold more
+/// agents than this.
 const OVERHEAD_WARN_MAX_AGENTS: usize = 1024;
 
 /// The phase of a model call that a token counter belongs to.

@@ -3,7 +3,8 @@
 //! m0007 — add the context policy of an agent and the cache-write tokens of a run (SMA-883).
 //!
 //! `agent.prompt_cache` is `off`, `5m` or `1h`. `agent.overhead_budget_tokens` is the token budget
-//! for the tools and the instructions. Both have a default, so an existing row keeps working.
+//! for the instructions, the tools and the memory text of the run start. Both have a default, so an
+//! existing row keeps working.
 //! `run.cache_creation_input_tokens` is nullable, like the other token columns of `run`: a failed
 //! run does not know its usage.
 
