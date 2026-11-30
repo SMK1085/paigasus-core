@@ -1216,6 +1216,9 @@ message ToolPolicySettings {
   // SMA-856: the webhook providers that this tenant opts in to, sorted, unique. The gateway
   // decides which of them may run for this org (the provider's `orgs`).
   repeated string webhooks = 5;
+  // SMA-857: the tenant opts in to the judge model. The gateway sends selected tool calls of
+  // this org to the judge only when this is true. The tenant pays for the judge tokens.
+  bool judge = 6;
 }
 
 message WebhookOptIn {
@@ -1240,6 +1243,8 @@ message PutToolPolicySettingsRequest {
   ToolPolicyFailMode fail_mode = 3;
   // SMA-856: absent keeps the current list; present replaces it; an empty list clears it.
   WebhookOptIn webhooks = 4;
+  // SMA-857: absent keeps the current value; present sets it.
+  optional bool judge = 5;
 }
 
 // starter_version is 0 when the write did not save the starter.

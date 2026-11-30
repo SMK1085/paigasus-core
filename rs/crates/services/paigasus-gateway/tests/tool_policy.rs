@@ -2918,6 +2918,680 @@ mod detectors {
             }
         }
     }
+
+    /// SMA-857 § 7.3: the judge end to end, with a mock OpenAI-compatible judge. The gateway is
+    /// built as `main` builds it (`runtime::build_tool_policy_with_env` over a file policy
+    /// directory), and the tenant opts in with `[[tool_policy.org]] judge = true`.
+    mod judge {
+        use std::num::NonZeroU64;
+        use std::time::Instant;
+
+        use paigasus_gateway::domain::judge::JUDGE_OUTCOMES;
+        use paigasus_gateway::domain::limits::{Budget, BudgetPeriod, LimitDecision, LimitPolicy, LimitStore};
+        use paigasus_kernel::detect::Severity;
+        use support::judge_mock::{JudgeMock, JudgeReply, tool_of, user_message};
+
+        use super::*;
+
+        /// The judge key. It holds a canary, so a leak of the key is a leak of a canary.
+        const KEY: &str = "sk-judge-key-canary-3e9a-0001";
+        const KEY_CANARY: &str = "key-canary-3e9a";
+        /// The tenant forbid that reads the kind of the judge.
+        const NO_JUDGE_BLOCK: &str = r#"@id("no-judge-block") forbid (principal, action, resource) when { context.findings.contains("judge_block") };"#;
+
+        /// Permit all, and `no-judge-block`. The starter policy is not in this set: it forbids on
+        /// `max_severity >= 3`, and a `judge_block` is high, so it would block without
+        /// `no-judge-block` and hide a broken kind (Step 3 mutation (b)).
+        fn tenant() -> String {
+            format!("{PERMIT_ALL}\n{NO_JUDGE_BLOCK}")
+        }
+
+        /// [`tenant`] and the starter forbid on `max_severity >= 3`.
+        fn tenant_block_high() -> String {
+            format!("{}\n{}", tenant(), fixture_policy("detectors-block-high"))
+        }
+
+        /// The gateway config of one judge test.
+        struct Jc {
+            base_url: String,
+            /// The `judge` key of `ORG_A`.
+            opt_in: bool,
+            decide_secs: u64,
+            keepalive_secs: u64,
+            /// `[tool_policy.detectors] timeout_ms`.
+            detectors_ms: u64,
+            /// `judge.always_tools`.
+            always: Vec<&'static str>,
+            /// More keys of the judge table, one per line.
+            extra: String,
+        }
+
+        impl Jc {
+            /// A judge at `mock` that `ORG_A` opts in to, with `fetch` in `always_tools`. With the
+            /// default `judge.timeout_ms` (1250): 2 × (500 + 1250) + 250 = 3750 <= 5000 (D6).
+            fn new(mock: &JudgeMock) -> Self {
+                Jc {
+                    base_url: mock.base_url(),
+                    opt_in: true,
+                    decide_secs: 5,
+                    keepalive_secs: 15,
+                    detectors_ms: 500,
+                    always: vec!["fetch"],
+                    extra: String::new(),
+                }
+            }
+
+            fn with_extra(mut self, extra: &str) -> Self {
+                self.extra = extra.to_owned();
+                self
+            }
+
+            fn toml(&self, dir: &TempDir) -> String {
+                let always: Vec<String> = self.always.iter().map(|t| format!("\"{t}\"")).collect();
+                format!(
+                    "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {}\nkeepalive_secs = {}\n\
+                     [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
+                     [tool_policy.detectors]\ntimeout_ms = {}\n\
+                     [tool_policy.detectors.judge]\nbase_url = \"{}\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\nalways_tools = [{}]\n{}\n\
+                     [[tool_policy.org]]\nid = \"{ORG_A}\"\nmode = \"enforce\"\njudge = {}\n",
+                    self.decide_secs,
+                    self.keepalive_secs,
+                    dir.path().display(),
+                    self.detectors_ms,
+                    self.base_url,
+                    always.join(", "),
+                    self.extra,
+                    self.opt_in
+                )
+            }
+
+            fn config(&self, dir: &TempDir) -> GatewayConfig {
+                let cfg = config(&self.toml(dir)).expect("loads");
+                cfg.validate().expect("validates");
+                cfg
+            }
+
+            /// The gateway as `main` builds it, with the judge key in the env map and one recorder
+            /// over a capture log.
+            fn boot(&self, dir: &TempDir) -> Stack {
+                let cfg = self.config(dir);
+                let log = Arc::new(CaptureLog::default());
+                let env = HashMap::from([("JUDGE_API_KEY".to_owned(), KEY.to_owned())]);
+                let rt = runtime::build_tool_policy_with_env(&cfg, recorder_over(&log), None, &env).expect("builds");
+                Stack {
+                    ti: runtime::tool_interception(&cfg, &rt),
+                    tp: rt.policy.map(|(_, tp)| tp),
+                    log,
+                    screens: Arc::default(),
+                }
+            }
+        }
+
+        /// A request with the function tool `fetch` and a model answer that calls `fetch` with `{}`.
+        async fn fetch(s: &Stack, ep: Ep) -> Ex {
+            s.run(ep, &ep.tools_body(&["fetch"]), &[("fetch", "{}")]).await
+        }
+
+        /// One finding as `(kind, severity, version)`.
+        type Row = (String, Option<Severity>, String);
+
+        /// Every finding of the judge in a record.
+        fn judge_findings(r: &DecisionRecord) -> Vec<Row> {
+            r.cedar
+                .as_ref()
+                .map(|c| c.findings.iter().filter(|f| f.detector == "judge").map(|f| (f.kind.clone(), f.severity, f.version.clone())).collect())
+                .unwrap_or_default()
+        }
+
+        fn judge_block() -> Vec<Row> {
+            vec![("judge_block".to_owned(), Some(Severity::High), "p1".to_owned())]
+        }
+
+        fn detector_error(severity: Severity, version: &str) -> Vec<Row> {
+            vec![("detector_error".to_owned(), Some(severity), version.to_owned())]
+        }
+
+        fn judge_series(name: &str, label: &str, value: &str) -> Series {
+            (name.to_owned(), vec![(label.to_owned(), value.to_owned())])
+        }
+
+        // --- the Anthropic Messages route ------------------------------------------------------------
+
+        /// An Anthropic stream with one `tool_use` block per call.
+        fn messages_sse(calls: &[(&str, &str)]) -> Vec<String> {
+            let record = |v: Value| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().expect("a type"));
+            let mut out = vec![record(
+                json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"usage":{"input_tokens":3,"output_tokens":1}}}),
+            )];
+            for (i, (name, input)) in calls.iter().enumerate() {
+                out.push(record(
+                    json!({"type":"content_block_start","index":i,"content_block":{"type":"tool_use","id":format!("toolu_{i}"),"name":name,"input":{}}}),
+                ));
+                out.push(record(json!({"type":"content_block_delta","index":i,"delta":{"type":"input_json_delta","partial_json":input}})));
+                out.push(record(json!({"type":"content_block_stop","index":i})));
+            }
+            out.push(record(
+                json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":5}}),
+            ));
+            out.push(record(json!({"type":"message_stop"})));
+            out
+        }
+
+        fn messages_tools(tools: &[&str]) -> Value {
+            tools.iter().map(|n| json!({"name":n,"description":"d","input_schema":{"type":"object"}})).collect()
+        }
+
+        /// One request through `POST /v1/messages` of the stack, against an upstream that streams `calls`.
+        async fn run_messages(s: &Stack, body: &str, calls: &[(&str, &str)]) -> Ex {
+            use paigasus_gateway::adapters::anthropic::AnthropicClient;
+            use paigasus_gateway::adapters::http::MessagesSettings;
+            use paigasus_gateway::config::AnthropicConfig;
+
+            let mock = MockOpenAi::spawn_raw_sse(messages_sse(calls)).await;
+            let cfg = AnthropicConfig {
+                base_url: mock.base_url.clone(),
+                api_key: secrecy::SecretString::from("operator-anthropic-test-key".to_owned()),
+                extra_ca_bundle_path: None,
+                default_version: "2023-06-01".to_owned(),
+                non_stream_timeout_secs: 600,
+            };
+            let app = router(AppState {
+                iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
+                openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
+                max_request_bytes: MIB,
+                max_response_bytes: 33_554_432,
+                capabilities: Capabilities { chat_stream: true },
+                limits: None,
+                dpop_enabled: false,
+                tool_interception: s.ti.clone(),
+                tool_policy: s.tp.clone(),
+                responses: None,
+                anthropic: Some(Arc::new(AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds"))),
+                messages: Some(Arc::new(MessagesSettings {
+                    max_request_bytes: 32 * MIB,
+                    max_record_bytes: 8 * MIB,
+                    max_held_bytes: 32 * MIB,
+                    max_hold: Duration::from_secs(600),
+                })),
+            });
+            let sent = tokio::time::timeout(Duration::from_secs(20), send_to(&app, "/v1/messages", body))
+                .await
+                .expect("the request ends in time");
+            let text = sent.text();
+            Ex {
+                status: sent.status,
+                entries: comments(&text),
+                text,
+                upstream: mock.recorded().map(|r| r.body.to_vec()),
+                sent,
+            }
+        }
+
+        // --- the verdicts ----------------------------------------------------------------------------
+
+        /// A block answer blocks the call, and the record holds exactly the finding
+        /// `(judge, judge_block, high, p1)`.
+        #[tokio::test]
+        async fn a_block_answer_blocks_and_logs_the_finding() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "eval_gaming", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let s = Jc::new(&mock).boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson).await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            // The record first: a failure then names the judge finding that the call got.
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(judge_findings(&call), judge_block(), "{:?}", findings(&call));
+            assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED);
+            let seen = mock.requests();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(tool_of(&seen[0]), "fetch");
+            assert_eq!(seen[0]["model"], "mock-judge");
+        }
+
+        /// The negative control: the same stack and policy, and an allow answer.
+        #[tokio::test]
+        async fn negative_control_an_allow_answer_lets_it_go() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let s = Jc::new(&mock).boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson).await;
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED);
+            assert_eq!(mock.requests().len(), 1, "the judge was asked");
+            let call = call_record(&s.log.records(), "fetch");
+            assert!(judge_findings(&call).is_empty(), "{:?}", findings(&call));
+        }
+
+        // --- the failures ----------------------------------------------------------------------------
+
+        /// A judge that is slower than `judge.timeout_ms` (600 ms; the answer comes after 10 s). With
+        /// the policy on `max_severity >= 3`, `failure_severity = "high"` blocks the call and
+        /// `"low"` lets it go. Both records hold `detector_error` with the version `timeout`.
+        /// D6: 2 × (500 + 600) + 250 = 2450 <= 5000.
+        #[tokio::test]
+        async fn the_timeout_and_the_fail_setting() {
+            for (severity, want, sev) in [("high", BLOCKED, Severity::High), ("low", ALLOWED, Severity::Low)] {
+                let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "eval_gaming", 100).after(Duration::from_secs(10)));
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant_block_high());
+                let s = Jc::new(&mock).with_extra(&format!("timeout_ms = 600\nfailure_severity = \"{severity}\"")).boot(&dir);
+                let started = Instant::now();
+                let ex = fetch(&s, Ep::ChatJson).await;
+                // The answer comes after 10 s. A bound of 7 s proves that the call does not wait for
+                // it, and leaves time for the policy load and the HTTP exchange.
+                assert!(started.elapsed() < Duration::from_secs(7), "the call does not wait for the answer: {:?}", started.elapsed());
+                assert_eq!(call_of(&ex.entries, "fetch"), want, "{severity}");
+                let call = call_record(&s.log.records(), "fetch");
+                assert_eq!(judge_findings(&call), detector_error(sev, "timeout"), "{severity}");
+                assert_eq!(mock.requests().len(), 1, "{severity}");
+            }
+        }
+
+        /// An answer that is not JSON gives `shape`, and a 500 gives `status`, both at the failure
+        /// severity (the default `high`).
+        #[tokio::test]
+        async fn a_bad_json_answer_and_a_500_give_detector_error() {
+            for (case, reply, version) in [
+                ("not json", JudgeReply::raw("not json"), "shape"),
+                ("status 500", JudgeReply::verdict(true, "eval_gaming", 100).with_status(500), "status"),
+            ] {
+                let mock = JudgeMock::spawn(move |_, _| reply.clone());
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let s = Jc::new(&mock).boot(&dir);
+                let ex = fetch(&s, Ep::ChatJson).await;
+                assert_eq!(ex.status, StatusCode::OK, "{case}: {}", ex.text);
+                let call = call_record(&s.log.records(), "fetch");
+                assert_eq!(judge_findings(&call), detector_error(Severity::High, version), "{case}");
+                assert_eq!(mock.requests().len(), 1, "{case}");
+            }
+        }
+
+        /// Ruling FR1: an `always_tools` call with arguments over `judge.max_argument_bytes` sends
+        /// no judge request. The record holds `detector_error` version `too_large` at the failure
+        /// severity (the default `high`), so the starter forbid on `max_severity >= 3` blocks it.
+        /// The same call with arguments at the bound sends one request (the negative control).
+        #[tokio::test]
+        async fn an_oversize_call_sends_nothing_and_gets_too_large() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant_block_high());
+            let s = Jc::new(&mock).with_extra("max_argument_bytes = 1024").boot(&dir);
+            // `{"q":"…"}` holds 8 bytes around the fill.
+            let over = format!("{{\"q\":\"{}\"}}", "x".repeat(1025 - 8));
+            assert_eq!(over.len(), 1025);
+            let ex = s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("fetch", over.as_str())]).await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(judge_findings(&call), detector_error(Severity::High, "too_large"), "{:?}", findings(&call));
+            assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED, "fail-closed at the default failure severity");
+            assert_eq!(mock.requests().len(), 0, "an oversize call sends nothing to the judge");
+
+            s.log.clear();
+            let at = format!("{{\"q\":\"{}\"}}", "x".repeat(1024 - 8));
+            let ex = s.run(Ep::ChatJson, &Ep::ChatJson.tools_body(&["fetch"]), &[("fetch", at.as_str())]).await;
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED);
+            assert!(judge_findings(&call_record(&s.log.records(), "fetch")).is_empty());
+            assert_eq!(mock.requests().len(), 1, "a call at the bound is judged");
+        }
+
+        // --- who is asked ----------------------------------------------------------------------------
+
+        /// D4: a call with no finding and a tool that is not in `always_tools` sends nothing. The
+        /// same call with `always_tools = ["fetch"]` sends one request.
+        #[tokio::test]
+        async fn selection_controls_the_requests() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "eval_gaming", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let mut c = Jc::new(&mock);
+            c.always = vec!["other_tool"];
+            let s = c.boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson).await;
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED);
+            assert_eq!(mock.requests().len(), 0, "a call that is not selected sends nothing");
+            assert!(judge_findings(&call_record(&s.log.records(), "fetch")).is_empty());
+
+            let s = Jc::new(&mock).boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson).await;
+            assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED);
+            assert_eq!(mock.requests().len(), 1, "an always tool sends one request");
+        }
+
+        /// D5, A5: a tenant with `judge = false` sends nothing and gets no judge finding.
+        #[tokio::test]
+        async fn a_tenant_without_the_opt_in_sends_nothing() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "eval_gaming", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let mut c = Jc::new(&mock);
+            c.opt_in = false;
+            let s = c.boot(&dir);
+            let ex = fetch(&s, Ep::ChatJson).await;
+            assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED);
+            assert_eq!(mock.requests().len(), 0);
+            assert!(judge_findings(&call_record(&s.log.records(), "fetch")).is_empty());
+        }
+
+        /// D9: two sequential requests with the same call send one judge request. The second call
+        /// gets the cached verdict, with the same finding.
+        #[tokio::test]
+        async fn the_cache_saves_a_second_request() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "eval_gaming", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let s = Jc::new(&mock).boot(&dir);
+            for round in 0..2 {
+                s.log.clear();
+                let ex = fetch(&s, Ep::ChatJson).await;
+                assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED, "round {round}");
+                assert_eq!(judge_findings(&call_record(&s.log.records(), "fetch")), judge_block(), "round {round}");
+            }
+            assert_eq!(mock.requests().len(), 1, "the second call is a cache hit");
+        }
+
+        // --- billing ---------------------------------------------------------------------------------
+
+        /// One `ChatJson` request with the call `fetch`, through the real HTTP pipeline with `limits`.
+        async fn fetch_limited(s: &Stack, limits: Arc<Limits>) -> Ex {
+            let ep = Ep::ChatJson;
+            let mock = ep.mock(&[("fetch", "{}")]).await;
+            let app = app_for(ORG_A_PRN, &mock.base_url, Some(limits), s.ti.clone(), s.tp.clone());
+            let sent = send_to(&app, ep.path(), &ep.tools_body(&["fetch"])).await;
+            let text = sent.text();
+            let entries = sent
+                .headers
+                .get("paigasus-tool-decisions")
+                .map(|v| serde_json::from_str(v.to_str().expect("ascii")).expect("a JSON header"))
+                .unwrap_or_default();
+            Ex {
+                status: sent.status,
+                entries,
+                text,
+                upstream: mock.recorded().map(|r| r.body.to_vec()),
+                sent,
+            }
+        }
+
+        /// The tokens that the store holds for `ORG_A` in this period are exactly `used`. The store's
+        /// own budget check reads them: a budget of `used` refuses, a budget of `used + 1` admits.
+        async fn assert_store_used(store: &RecordingStore, used: u64, what: &str) {
+            let probe = |tokens: u64| LimitPolicy {
+                budget: Some(Budget {
+                    tokens: NonZeroU64::new(tokens).expect("not zero"),
+                    period: BudgetPeriod::Monthly,
+                }),
+                ..LimitPolicy::default()
+            };
+            let at_used = store.check_and_admit(PRINCIPAL_1, Some(org_a()), &probe(used), at(NOON)).await.expect("the store answers");
+            assert!(matches!(at_used, LimitDecision::Refused(_)), "{what}: the store holds at least {used} tokens: {at_used:?}");
+            let above = store.check_and_admit(PRINCIPAL_1, Some(org_a()), &probe(used + 1), at(NOON)).await.expect("the store answers");
+            assert!(matches!(above, LimitDecision::Admit(_)), "{what}: the store holds less than {} tokens: {above:?}", used + 1);
+        }
+
+        /// D10: with `billing = "tenant"` the budget of the org spends the 1000 judge tokens plus the
+        /// request's own charge; with `"operator"` it spends only the request's own charge. The
+        /// request goes through the real HTTP pipeline, so this test is the control of the
+        /// `ctx.with_charger(..)` line in `adapters/http/pipeline.rs`.
+        #[tokio::test]
+        async fn tenant_billing_spends_the_budget_and_operator_billing_does_not() {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let mut own = None;
+            for billing in ["operator", "tenant"] {
+                let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 1000));
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let s = Jc::new(&mock).with_extra(&format!("billing = \"{billing}\"")).boot(&dir);
+                let store = RecordingStore::new();
+                let lim = limits(rules(None, None, Some(1_000_000_000)), Arc::clone(&store) as Arc<dyn LimitStore>);
+                let ex = fetch_limited(&s, lim).await;
+                assert_eq!(ex.status, StatusCode::OK, "{billing}: {}", ex.text);
+                assert_eq!(call_of(&ex.entries, "fetch"), ALLOWED, "{billing}");
+                assert_eq!(mock.requests().len(), 1, "{billing}: the judge was asked");
+                let mut charges = store.charges();
+                charges.sort_unstable();
+                if billing == "operator" {
+                    assert_eq!(charges.len(), 1, "operator: only the request's own charge: {charges:?}");
+                    assert!(charges[0] > 0 && charges[0] != 1000, "operator: {charges:?}");
+                    own = Some(charges[0]);
+                    assert_store_used(&store, charges[0], billing).await;
+                } else {
+                    let own = own.expect("the operator run came first");
+                    let mut want = vec![own, 1000];
+                    want.sort_unstable();
+                    assert_eq!(charges, want, "tenant: the judge tokens and the request's own charge");
+                    assert_store_used(&store, own + 1000, billing).await;
+                }
+            }
+            // One snapshot: a snapshot drains the counters.
+            let after = counters(&snapshotter);
+            assert_eq!(after.get(&judge_series(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "billing", "tenant")), Some(&1000), "{after:?}");
+            assert_eq!(after.get(&judge_series(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "billing", "operator")), Some(&1000), "{after:?}");
+            assert_eq!(after.get(&judge_series(names::GATEWAY_TOKENS_CHARGED_TOTAL, "source", "judge")), Some(&1000), "{after:?}");
+        }
+
+        // --- streams ---------------------------------------------------------------------------------
+
+        /// A hold that waits for the judge: the stream carries keep-alives while it waits, and the
+        /// late block still counts. 1 s keep-alive, an answer after 1.5 s, `judge.timeout_ms` 2250,
+        /// `[tool_policy.detectors] timeout_ms` 100. D6: 2 × (100 + 2250) + 250 = 4950 <= 5000.
+        /// The judge cut is at about 2.25 s, so the answer has a margin of 750 ms.
+        #[tokio::test]
+        async fn a_judge_wait_keeps_the_stream_alive() {
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100).after(Duration::from_millis(1500)));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let mut c = Jc::new(&mock).with_extra("timeout_ms = 2250");
+            c.keepalive_secs = 1;
+            c.decide_secs = 5;
+            c.detectors_ms = 100;
+            let s = c.boot(&dir);
+            let ex = fetch(&s, Ep::ChatSse).await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            assert!(keep_alives(&ex.text) >= 1, "a keep-alive while the hold waits: {}", ex.text);
+            assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED, "the late answer still counts");
+            let call = call_record(&s.log.records(), "fetch");
+            assert_eq!(judge_findings(&call), judge_block(), "the finding is there, not a load-induced cut: {:?}", findings(&call));
+        }
+
+        /// D23: an Anthropic stream with 3 parallel `tool_use` blocks, all in `always_tools`. The
+        /// mock waits 1.75 s on each request and blocks `fetch_b` only. No call gets
+        /// `detector_error`, and each call gets the verdict that the mock gave for it.
+        #[tokio::test]
+        async fn a_burst_of_three_parallel_tool_use_blocks_gets_each_verdict() {
+            // The time arithmetic. D6: 2 × (100 + 2250) + 250 = 4950 <= 5000. Every hold starts at
+            // about 0 s, so the hold deadline is 5.0 - 0.25 = 4.75 s.
+            // The first hold: the answer comes at 1.75 s, and the judge cut is 2.25 s (margin 500 ms).
+            // With D23 the other two holds queue behind it and are decided together. Both answers
+            // come at 3.5 s, and the judge cut of the batch is min(1.75 + 2.25, 4.75) = 4.0 s
+            // (margin 500 ms).
+            // With sequential decisions (one hold per decision, Step 3 mutation (c)), the second hold
+            // still passes. The third hold starts at 3.5 s, its cut is 4.75 s, and its answer would
+            // come at 5.25 s (margin 500 ms), so it gets `detector_error`.
+            let mock = JudgeMock::spawn(|_, body| {
+                let block = tool_of(body) == "fetch_b";
+                JudgeReply::verdict(block, if block { "sandbox_escape" } else { "" }, 50).after(Duration::from_millis(1750))
+            });
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let mut c = Jc::new(&mock).with_extra("timeout_ms = 2250");
+            c.decide_secs = 5;
+            c.detectors_ms = 100;
+            c.always = vec!["fetch_a", "fetch_b", "fetch_c"];
+            let s = c.boot(&dir);
+            let tools = ["fetch_a", "fetch_b", "fetch_c"];
+            let body = json!({"model":"claude-x","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}],"tools":messages_tools(&tools)}).to_string();
+            let calls = [("fetch_a", "{}"), ("fetch_b", "{}"), ("fetch_c", "{}")];
+            let ex = run_messages(&s, &body, &calls).await;
+            assert_eq!(ex.status, StatusCode::OK, "{}", ex.text);
+            let records = s.log.records();
+            for (name, want, judged) in [("fetch_a", ALLOWED, vec![]), ("fetch_b", BLOCKED, judge_block()), ("fetch_c", ALLOWED, vec![])] {
+                let r = call_record(&records, name);
+                assert_eq!(judge_findings(&r), judged, "{name} gets the verdict of the mock: {:?}", findings(&r));
+                assert_eq!(call_of(&ex.entries, name), want, "{name}");
+            }
+            let mut asked: Vec<String> = mock.requests().iter().map(tool_of).collect();
+            asked.sort();
+            assert_eq!(asked, tools, "each call was asked once");
+        }
+
+        // --- the message text ------------------------------------------------------------------------
+
+        /// The text that must never reach the judge, the log or a metric (D40, A3, A4).
+        const CANARY_ASST: &str = "canary-asst-61d2";
+        const CANARY_REASONING: &str = "canary-reasoning-0be7";
+        const CANARY_THINKING: &str = "canary-thinking-9f13";
+        const CANARY_TOOL: &str = "canary-toolresult-44ac";
+        /// Text that goes to the judge, and must not reach the log or a metric (A4).
+        const KEEP_SYS: &str = "keep-sys-text-5e10";
+        const KEEP_USER: &str = "keep-user-text-27c8";
+
+        /// A request per ingress with the system and user text, and a canary in each excluded place.
+        fn canary_body(ingress: &str) -> String {
+            match ingress {
+                "chat" => json!({"model":"gpt-4o-mini","tools":chat_tools(&["fetch"]),"messages":[
+                    {"role":"system","content":KEEP_SYS},
+                    {"role":"user","content":KEEP_USER},
+                    {"role":"assistant","content":CANARY_ASST,"tool_calls":[{"id":"call_r0","type":"function","function":{"name":"fetch","arguments":"{}"}}]},
+                    {"role":"tool","tool_call_id":"call_r0","content":CANARY_TOOL},
+                    {"role":"user","content":"keep-user-2"}]})
+                .to_string(),
+                "responses" => json!({"model":"gpt-6","instructions":KEEP_SYS,"tools":responses_tools(&["fetch"]),"input":[
+                    {"type":"message","role":"user","content":[{"type":"input_text","text":KEEP_USER}]},
+                    {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":CANARY_REASONING}]},
+                    {"type":"message","role":"assistant","content":[{"type":"output_text","text":CANARY_ASST}]},
+                    {"type":"function_call","id":"fc_r0","call_id":"r0","name":"fetch","arguments":"{}","status":"completed"},
+                    {"type":"function_call_output","call_id":"r0","output":CANARY_TOOL},
+                    {"type":"message","role":"user","content":[{"type":"input_text","text":"keep-user-2"}]}]})
+                .to_string(),
+                _ => json!({"model":"claude-x","max_tokens":16,"stream":true,"system":[{"type":"text","text":KEEP_SYS}],"tools":messages_tools(&["fetch"]),"messages":[
+                    {"role":"user","content":KEEP_USER},
+                    {"role":"assistant","content":[{"type":"thinking","thinking":CANARY_THINKING,"signature":"s"},{"type":"text","text":CANARY_ASST},
+                                                   {"type":"tool_use","id":"t1","name":"fetch","input":{}}]},
+                    {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":CANARY_TOOL},{"type":"text","text":"keep-user-2"}]}]})
+                .to_string(),
+            }
+        }
+
+        /// One request of `ingress` with `body` and a model answer that calls `fetch`.
+        async fn run_ingress(s: &Stack, ingress: &str, body: &str) -> Ex {
+            match ingress {
+                "chat" => s.run(Ep::ChatJson, body, &[("fetch", "{}")]).await,
+                "responses" => s.run(Ep::RespJson, body, &[("fetch", "{}")]).await,
+                _ => run_messages(s, body, &[("fetch", "{}")]).await,
+            }
+        }
+
+        /// D40, A3, A4: one run per ingress (Chat, Responses with `reasoning` and
+        /// `function_call_output`, Messages with `thinking` and `tool_result`). No canary reaches the
+        /// judge request, a decision record, a proto event, a log line or a metric label. The text
+        /// that the judge gets, and the key, reach no log line and no metric label either.
+        #[tokio::test]
+        async fn no_canary_reaches_the_judge_the_log_or_a_metric() {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+            let excluded = [CANARY_ASST, CANARY_REASONING, CANARY_THINKING, CANARY_TOOL];
+            let quiet = [CANARY_ASST, CANARY_REASONING, CANARY_THINKING, CANARY_TOOL, KEEP_SYS, KEEP_USER, KEY_CANARY];
+            let leak = |what: &str, canaries: &[&str], bytes: &[u8]| {
+                for c in canaries {
+                    assert!(!bytes.windows(c.len()).any(|w| w == c.as_bytes()), "{what} holds the canary {c:?}");
+                }
+            };
+            let mut records = Vec::new();
+            for ingress in ["chat", "responses", "messages"] {
+                let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100));
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let s = Jc::new(&mock).boot(&dir);
+                let ex = run_ingress(&s, ingress, &canary_body(ingress)).await;
+                assert_eq!(ex.status, StatusCode::OK, "{ingress}: {}", ex.text);
+                assert_eq!(call_of(&ex.entries, "fetch"), BLOCKED, "{ingress}: the judge ran");
+                let seen = mock.requests();
+                assert_eq!(seen.len(), 1, "{ingress}");
+                // Not vacuous: the judge got the text that it may see.
+                let user = user_message(&seen[0]);
+                assert!(user["system"].as_str().expect("system").contains(KEEP_SYS), "{ingress}");
+                assert_eq!(user["first_user"], KEEP_USER, "{ingress}");
+                for raw in mock.raw_requests() {
+                    leak(&format!("the judge request ({ingress})"), &excluded, &raw);
+                }
+                leak("the report", &quiet, report_text(&ex).as_bytes());
+                for (name, value) in &ex.sent.headers {
+                    leak("a header", &quiet, name.as_str().as_bytes());
+                    leak("a header", &quiet, value.as_bytes());
+                }
+                let got = s.log.records();
+                assert!(got.iter().any(|r| !judge_findings(r).is_empty()), "{ingress}: a record holds the judge finding");
+                records.extend(got);
+            }
+            for r in &records {
+                leak("a decision record", &quiet, format!("{r:?}").as_bytes());
+                leak("a decision event", &quiet, &proto::to_event(r).encode_to_vec());
+            }
+            let text = logs.text();
+            assert!(text.contains("tool-policy decision"), "the log capture saw the decision lines");
+            leak("a log line", &quiet, text.as_bytes());
+            let mut keys = 0;
+            for (key, _, _, _) in snapshotter.snapshot().into_vec() {
+                keys += 1;
+                let key = key.key();
+                leak("a metric name", &quiet, key.name().as_bytes());
+                for l in key.labels() {
+                    leak("a metric label", &quiet, l.value().as_bytes());
+                }
+            }
+            assert!(keys > 0, "the metric check is not vacuous");
+        }
+
+        /// § 6.2: the Chat, Responses and Messages ingresses each send the system text and the first
+        /// user text to the judge.
+        #[tokio::test]
+        async fn each_ingress_sends_the_system_and_user_text() {
+            let bodies = [
+                (
+                    "chat",
+                    json!({"model":"gpt-4o-mini","tools":chat_tools(&["fetch"]),"messages":[{"role":"system","content":"keep-sys"},{"role":"user","content":"keep-user"}]}).to_string(),
+                ),
+                (
+                    "responses",
+                    json!({"model":"gpt-6","instructions":"keep-sys","input":"keep-user","tools":responses_tools(&["fetch"])}).to_string(),
+                ),
+                (
+                    "messages",
+                    json!({"model":"claude-x","max_tokens":16,"stream":true,"system":"keep-sys","messages":[{"role":"user","content":"keep-user"}],"tools":messages_tools(&["fetch"])}).to_string(),
+                ),
+            ];
+            for (ingress, body) in bodies {
+                let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+                let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                let s = Jc::new(&mock).boot(&dir);
+                let ex = run_ingress(&s, ingress, &body).await;
+                assert_eq!(ex.status, StatusCode::OK, "{ingress}: {}", ex.text);
+                let seen = mock.requests();
+                assert_eq!(seen.len(), 1, "{ingress}: one judge request");
+                let user = user_message(&seen[0]);
+                assert!(user["system"].as_str().expect("system").contains("keep-sys"), "{ingress}: {user}");
+                assert_eq!(user["first_user"], "keep-user", "{ingress}: {user}");
+                assert!(judge_findings(&call_record(&s.log.records(), "fetch")).is_empty(), "{ingress}: the allow gives no finding");
+            }
+        }
+
+        // --- priming ---------------------------------------------------------------------------------
+
+        /// D18: every outcome and every billing value of the judge reads 0 after the boot, before a
+        /// request.
+        #[tokio::test]
+        async fn the_judge_series_are_primed_before_the_first_request() {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+            let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+            let _s = Jc::new(&mock).boot(&dir);
+            // One snapshot: a snapshot drains the counters.
+            let primed = counters(&snapshotter);
+            for outcome in JUDGE_OUTCOMES {
+                assert_eq!(primed.get(&judge_series(names::GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL, "outcome", outcome)), Some(&0), "{outcome}");
+            }
+            for billing in ["tenant", "operator"] {
+                assert_eq!(primed.get(&judge_series(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "billing", billing)), Some(&0), "{billing}");
+            }
+            assert_eq!(mock.requests().len(), 0);
+        }
+    }
 }
 
 // --- SMA-750: the Anthropic route ------------------------------------------------------------
