@@ -18,7 +18,7 @@
 - **D2 Model limits.** The plan uses PR A's names: `RunCapabilities::model_limits(&str) -> Option<ModelLimits>` and `ModelLimits::input_room()`. It does not add the spec's `context_window(model)`. PR A Task 4 already made `[[models]].context_window_tokens` required, so PR B has no config task (spec §9 "in PR B" is done by PR A).
 - **D3 Minimum cacheable prefix.** The cache simulator takes the minimum as a parameter, `CacheSimConfig.min_cacheable_tokens`, default `512`. Source: PR H Task 1 notes file `docs/superpowers/specs/2026-11-30-sma-791-anthropic-cache-notes.md` (in the `paigasus-helikon` repository; finding "minimum cacheable prefix"), which records 512 tokens for Opus 5.5 and Sonnet 5.5. Spec §5 says 1024/2048. If the notes file records another value, use that value as the default and cite it.
 - **D4 Context size.** The trigger reads `input_tokens` of `RunResult.last_call_usage` (PR H, H3). `classify` copies it into `RunOutput.last_call_usage: Option<RunUsage>`. `None` (no model call) never triggers.
-- **D5 Threshold rule and `off`.** The validation `overhead_budget_tokens + summary_max_tokens < threshold ≤ room` runs only when `compaction != off`, because `off` uses no threshold. A later update to `summarize` or `rotate` runs the rule again on the merged policy. PR A Task 5 tests that use the models `w10k` and `w2k` set `compaction: Some(Compaction::Off)` in their patches, so they keep their meaning (Task 1 changes them).
+- **D5 Threshold rule and `off`.** The validation `overhead_budget_tokens + summary_max_tokens < threshold ≤ room` runs only when `compaction != off`, because `off` uses no threshold. A later update to `summarize` or `rotate` runs the rule again on the merged policy. PR A Task 5 tests that use the models `w10k` and `w2k` set `compaction: Some(Compaction::Off)` and `summary_max_tokens: Some(256)` in their patches, so they keep their meaning (Task 1 changes them). `Off` skips only rule 5. Rule 4 still runs, and both models have `max_output_tokens = 1000`, below the default 4096.
 - **D6 The measured check of §13.6.** The worker reads the thread guard (`compaction_failures`, `compacted_at_tokens`, `open_deferral`, `closed`) after each `Completed` or `Stopped` run when `compaction != off`. One primary-key read per run. When `compacted_at_tokens` is set and the context is below the threshold, the compaction was effective: the worker clears the mark. When it is set and the context is in `[threshold, compacted_at_tokens + threshold / 5)`, the worker waits and counts `ineffective` on each such run (the spec counts the first run only; one count per waiting run is simpler and also visible). At or above the margin, it compacts again.
 - **D7 Three failures.** When a `failed` outcome makes `compaction_failures` reach 3, the worker rotates at once: one more flush, then `close_thread`. A failed flush in this forced rotate does not stop the close. The counter records `{policy="rotate", outcome="done"}` and a `WARN`.
 - **D8 Compaction time.** `serve` records `agent_host_run_duration_seconds` before the compaction starts. `run_claim` returns `Step::Next { compaction: Option<CompactionJob> }`, and `serve` runs the job after the histogram call.
@@ -65,7 +65,7 @@
 
 **Files:**
 - Modify: `CORE/src/context.rs`
-- Modify: `HOST/src/application/agents/tests.rs` (D5: the `w10k`/`w2k` tests set `compaction: Some(Compaction::Off)`)
+- Modify: `HOST/src/application/agents/tests.rs` (D5: the `w10k`/`w2k` tests set `compaction: Some(Compaction::Off)` and `summary_max_tokens: Some(256)`)
 
 **Interfaces:**
 - Consumes: PR A `ContextPolicy`, `ContextPolicyPatch`, `ModelLimits`, `validate`.
@@ -116,7 +116,7 @@ impl ContextPolicy {
 #[test] fn verbatim_runs_range()                            // 10 Ok, 11 Err("verbatim_runs"), 0 Ok
 #[test] fn summary_max_tokens_range()                       // 255 Err, 256 Ok; with limits max_output 4000: 4001 Err("summary_max_tokens")
 #[test] fn the_threshold_rule_on_the_effective_threshold()
-    // limits {1000, 41000} (room 40000, default t 24000), overhead 1000:
+    // limits {max_output 4096, window 44096} (room 40000, default t 24000), overhead 1000:
     //   summary 4096 → Ok; compact_at Some(5096) → Err("compact_at_tokens") (equal); Some(5097) → Ok;
     //   Some(40000) → Ok; Some(40001) → Err("compact_at_tokens")
 #[test] fn off_skips_the_threshold_rule()                   // Off, compact_at Some(1) → Ok
@@ -156,12 +156,12 @@ git commit -m "feat(rs): add the compaction fields to the agent context policy (
 **Interfaces:**
 - Consumes: Task 1.
 - Produces: migration `m0008_add_compaction`. `UP` statements:
-  - `agent`: `compaction text NOT NULL DEFAULT 'summarize'` with `CONSTRAINT agent_compaction_check CHECK (compaction IN ('summarize','rotate','off'))`; `compact_at_tokens integer` with `CONSTRAINT agent_compact_at_tokens_check CHECK (compact_at_tokens IS NULL OR compact_at_tokens > 0)`; `verbatim_runs integer NOT NULL DEFAULT 2` with `CHECK (verbatim_runs BETWEEN 0 AND 10)`; `summary_max_tokens integer NOT NULL DEFAULT 4096` with `CHECK (summary_max_tokens >= 256)`.
+  - `agent`: `compaction text NOT NULL DEFAULT 'summarize'` with `CONSTRAINT agent_compaction_check CHECK (compaction IN ('summarize','rotate','off'))`; `compact_at_tokens bigint` (rule 5 sets no upper limit for `off` or for a model without limits, so the value can be any `u32` above 0) with `CONSTRAINT agent_compact_at_tokens_check CHECK (compact_at_tokens IS NULL OR compact_at_tokens > 0)`; `verbatim_runs integer NOT NULL DEFAULT 2` with `CHECK (verbatim_runs BETWEEN 0 AND 10)`; `summary_max_tokens bigint NOT NULL DEFAULT 4096` (a model without limits sets no upper limit) with `CHECK (summary_max_tokens >= 256)`.
   - `thread`: `compaction_failures integer NOT NULL DEFAULT 0`, `compacted_at_tokens integer`.
   - `session_event`: `covers_through_sequence bigint` with `CONSTRAINT session_event_covers_check CHECK ((kind = 'compacted') = (covers_through_sequence IS NOT NULL))`.
   - `CREATE INDEX session_event_compacted_idx ON session_event (thread_id, sequence DESC) WHERE kind = 'compacted'`.
   - `DOWN` drops the index, then the columns (constraints go with them).
-- The registry writes the four agent columns; the row mapping reads them (`Compaction::parse`; unknown text → `RegistryError::Store`; `i32` → `u32` with `try_from`, error → `Store`). `RESOLVE_SQL` selects them (bad value → `RepositoryError::Store`).
+- The registry writes the four agent columns; the row mapping reads them (`Compaction::parse`; unknown text → `RegistryError::Store`; `i64` → `u32` for the two `bigint` columns and `i32` → `u32` for `verbatim_runs`, each with `try_from`, error → `Store`). `RESOLVE_SQL` selects them (bad value → `RepositoryError::Store`).
 
 - [ ] **Step 1: Write the failing schema tests** in `schema_pg.rs`:
 
@@ -178,7 +178,7 @@ async fn m0008_down_drops_the_columns_and_the_index()
 
 Raise each `Migrator::down` count that must pass through m0007 or lower by one (the PR A values plus one: `schema_pg.rs` four call sites, `memory_pg.rs` one). Name m0008 in each `expect` text.
 
-- [ ] **Step 2: Write the failing round-trip tests.** `agent_registry_pg.rs`: `a_created_agent_stores_its_compaction_policy` (`Rotate`, `Some(9000)`, `5`, `512` round-trip), `an_empty_compact_at_tokens_round_trips_as_none`. `agents_pg.rs`: `the_resolver_reads_the_compaction_policy` (set by SQL, read in `definition.context`).
+- [ ] **Step 2: Write the failing round-trip tests.** `agent_registry_pg.rs`: `a_created_agent_stores_its_compaction_policy` (`Rotate`, `Some(9000)`, `5`, `512` round-trip), `an_empty_compact_at_tokens_round_trips_as_none`, `the_largest_token_values_round_trip` (`Off`, `compact_at_tokens = Some(u32::MAX)`, `summary_max_tokens = u32::MAX`), `a_stored_value_above_u32_is_a_store_error` (set `compact_at_tokens = 4294967296` by SQL). `agents_pg.rs`: `the_resolver_reads_the_compaction_policy` (set by SQL, read in `definition.context`), `the_resolver_refuses_a_value_above_u32` (`RepositoryError::Store`).
 
 - [ ] **Step 3: Run them to see them fail.**
 
@@ -245,7 +245,7 @@ Expected: PASS; the generated files change.
 
 - [ ] **Step 2: Write the failing tests.**
   - Unit: `compact_at_tokens_zero_clears_and_absent_keeps`, `an_unknown_compaction_number_is_an_invalid_field` (`Some(9)`), `each_compaction_value_maps`.
-  - `agents_grpc.rs`: `create_without_context_answers_the_compaction_defaults` (`SUMMARIZE`, absent `compact_at_tokens`, 2, 4096); `update_with_compact_at_tokens_zero_clears_it` (create with 9000 on a model with limits, update with 0 → absent); `update_without_compact_at_tokens_keeps_it`; `a_threshold_at_the_overhead_plus_summary_is_invalid_argument` (the status names `compact_at_tokens`).
+  - `agents_grpc.rs`: `create_without_context_answers_the_compaction_defaults` (`SUMMARIZE`, absent `compact_at_tokens`, 2, 4096); `update_with_compact_at_tokens_zero_clears_it` (create with `overhead_budget_tokens` 2000, `summary_max_tokens` 256 and `compact_at_tokens` 9000 on a model with limits that accepts them, update with 0 → absent); `update_without_compact_at_tokens_keeps_it`; `a_threshold_at_the_overhead_plus_summary_is_invalid_argument` (the status names `compact_at_tokens`).
 
 - [ ] **Step 3: Run them to see them fail.**
 
@@ -470,7 +470,8 @@ pub trait SessionReader: Send + Sync {
 
 // session_store.rs
 pub struct SessionRead { pub summary: Option<String>, pub covers_through: Option<i64>, pub rows: Vec<(i64, Uuid, String, serde_json::Value)> }  // (sequence, run, kind, payload)
-/// `until`: read only rows with `sequence <= until` (the summary call).
+/// `until`: the history up to this sequence (the summary call). The rows have `sequence <= until`. The
+/// summary is the latest one with `covers_through_sequence <= until`; its own sequence can be higher.
 pub async fn read_session(db: &impl ConnectionTrait, thread: Uuid, until: Option<i64>) -> Result<SessionRead, DbErr>;
 
 // session.rs
@@ -480,7 +481,7 @@ impl PgRunSession {
 }
 ```
 
-- `read_session` SQL: one statement that finds the latest `compacted` row (`ORDER BY sequence DESC LIMIT 1`, uses `session_event_compacted_idx`), then selects `sequence, run_id, kind, payload::text` of the rows with `kind <> 'compacted' AND sequence > covers_through` (all rows when there is no summary), with the optional `sequence <= until`, `ORDER BY sequence`. For `until`, the latest summary is the latest one with `sequence <= until`. `summary` is the `summary` string of the `Compacted` payload.
+- `read_session` SQL: one statement that finds the latest `compacted` row (`ORDER BY sequence DESC LIMIT 1`, uses `session_event_compacted_idx`), then selects `sequence, run_id, kind, payload::text` of the rows with `kind <> 'compacted' AND sequence > covers_through` (all rows when there is no summary), with the optional `sequence <= until`, `ORDER BY sequence`. For `until`, the summary is the latest one with `covers_through_sequence <= until`. Do not compare the `sequence` of the summary with `until`: the summary is appended after the kept rows, so a later cut inside those rows is below it. The limit `sequence <= until` applies only to the uncovered rows. `summary` is the `summary` string of the `Compacted` payload.
 - `PgRunSession::committed()` returns the summary first as a `SessionEvent::UserMessage { content: [Text(summary)] }` (the stored bytes, unchanged), then the rows after. A `compacted` row never reaches Helikon `project` (it would make a system item). `history_len` counts the summary item.
 - `PgSessionReader { db: DatabaseConnection }` implements `SessionReader`: `read_guard` is `SELECT compaction_failures, compacted_at_tokens, open_deferral, closed FROM thread WHERE id = $1`; `read_tail` uses `read_session(.., None)` and builds `StoredRow` values with `SessionRow { kind, payload }`.
 
@@ -498,6 +499,9 @@ async fn two_snapshots_give_byte_identical_summary_items()      // two new sessi
                                                                 //   serde_json::to_vec of messages[0] identical (spec §14.2, unit level)
 async fn history_len_counts_the_summary_item()                  // summary + 2 rows → 3
 async fn a_bounded_session_reads_up_to_the_cut()                // bounded(.., 3) on the rows above, before the compacted row existed → r0..r3 only
+async fn a_bounded_session_of_a_second_compaction_uses_the_earlier_summary()
+    // r0..r5, then summary S1 at seq 6 that covers through 3. bounded(.., 5): S1's text, then r4 and r5; no r0..r3
+    // Then summary S2 at seq 7 that covers through 5. bounded(.., 4): S1's text and r4. Unbounded: only S2's text
 async fn the_reader_returns_the_guard_and_the_tail()            // set compaction_failures 2, compacted_at_tokens 7000, open_deferral true by SQL
 ```
 

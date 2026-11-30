@@ -52,9 +52,10 @@ manifest sets `publish = false`.
 ### Changed
 
 - **Breaking for a config with `[[models]]`:** each `[[models]]` entry needs the new key
-  `context_window_tokens`. It must be greater than `max_output_tokens` and at most 2000000. The
+  `context_window_tokens`. It must be at least `max_output_tokens` plus 2 and at most 2000000. The
   service does not start without it. An existing config must add the key before the new image
   starts. An older binary ignores the key.
 - A model turn that is cut or malformed has the Helikon core 0.9 classes. A stream with tool calls
   and no finish event is transient. A turn with tool calls that ends with a length limit, a content
-  filter or malformed output is deterministic.
+  filter or malformed output is deterministic. Malformed output with no tool call is also
+  deterministic.

@@ -377,7 +377,7 @@ fn model_usage_event_round_trips() {
 
 - [ ] **Step 2: Run to verify they fail.**
 
-Run: `cargo test -p paigasus-helikon-core last_call_usage model_usage`
+Run: `cargo test -p paigasus-helikon-core last_call_usage`, then `cargo test -p paigasus-helikon-core model_usage` (cargo takes one filter per call)
 Expected: FAIL to compile (`ModelUsage` not found).
 
 - [ ] **Step 3: Implement** the variant, the `transition` wrapper and the `RunResult` field as in the Interfaces block.
@@ -443,7 +443,7 @@ Integration test in `tests/prompt_caching.rs`: `cache_hint_reaches_the_wire` sen
 
 - [ ] **Step 2: Run to verify they fail.**
 
-Run: `cargo test -p paigasus-helikon-providers-anthropic hint after_message prefix_ends`
+Run: `cargo test -p paigasus-helikon-providers-anthropic` (the whole package: cargo takes one filter per call)
 Expected: FAIL to compile (`apply_cache_hint` not found).
 
 - [ ] **Step 3: Implement** `prefix_ends` in the translator, `apply_cache_hint` in `cache.rs`, and the choice in `build_body`. If the Task 1 Step 5 decision says a beta header is needed for `OneHour`, add it here with a header test. Update the README and the book page: the three breakpoints, the TTL, and "the hint replaces `CacheStrategy` for that request".
@@ -462,7 +462,7 @@ git commit -m "feat(providers-anthropic): SMA-H place cache breakpoints from the
 
 ---
 
-### Task 7: H0 live check — two runs with tool calls and thinking read the cache
+### Task 7: H0 live check — three runs with tool calls and thinking read the cache
 
 **Files:**
 - Modify: `crates/paigasus-helikon-providers-anthropic/tests/live.rs` (new `#[ignore]` test)
@@ -471,9 +471,19 @@ git commit -m "feat(providers-anthropic): SMA-H place cache breakpoints from the
 **Interfaces:**
 - Consumes: Tasks 4 and 6.
 
-- [ ] **Step 1: Ask the user for approval.** The test makes about 4 paid requests. Without a yes, write "not run: no approval" in N5 and go to Step 5.
+- [ ] **Step 1: Ask the user for approval.** The test makes about 6 paid requests. A reviewer reads the test before the paid run. Without a yes, write "not run: no approval" in N5 and go to Step 5.
 
-- [ ] **Step 2: Write the test** `live_cache_hint_reads_across_runs_with_tool_calls_and_thinking`. It no-ops without `ANTHROPIC_API_KEY`, as the other live tests do. Model `claude-sonnet-5-5`, `ExtendedThinking::Adaptive`, one tool, a system text of more than 2048 tokens (above every minimum in N1). Run A: user → tool call → tool result → final text, with the hint `system + last_message`, `FiveMinutes`. Run A's user message has two text parts: a memory part `"MEMORY: run A"` and the event text. Run B sends the stored form of run A, as the host does (§5 of the spec): the user message without the memory part, then the model items of run A. Then it adds a new user message. Run B uses the hint `system + after_message(last stored item) + last_message`. Assert: on the first call of run B, `cached_input_tokens > 0` and `cache_creation_input_tokens > 0`. Print every `Usage` event.
+- [ ] **Step 2: Write the test** `live_cache_hint_reads_across_runs_with_tool_calls_and_thinking`. It no-ops without `ANTHROPIC_API_KEY`, as the other live tests do. Model `claude-sonnet-5-5`, `ExtendedThinking::Adaptive`, one tool, a system text of more than 2048 tokens (above every minimum in N1). Run A: user → tool call → tool result → final text, with the hint `system + last_message`, `FiveMinutes`. The new user message of every run has two text parts: first a memory part (`"MEMORY: run A"`, `"MEMORY: run B"`, `"MEMORY: run C"`), then the event text. Runs B and C send the stored form of the earlier runs, as the host does (§5 of the spec): each earlier user message without its memory part, then the model items of that run. Then they add their new user message. Runs B and C use the hint `system + after_message(last stored item) + last_message`.
+
+  Run B's history starts with run A's user message without the memory part. So run B reads only the system and tools prefix, and it writes the stored history at its `after_message` marker. Run C's history starts with the same stored bytes, so run C reads the entry of run B's `after_message` marker. Run C cannot read an entry of run B's `last_message` markers: the memory part of run B is in that prefix, and it is not in run C's request.
+
+  Assert on the first call of each run:
+  - Run B: `cached_input_tokens > 0` (the system prefix) and `cache_creation_input_tokens > 0`.
+  - Run C: `cached_input_tokens` is greater than the `cached_input_tokens` of run B (the stored history).
+
+  The comparison with run B is necessary. A hit on the system prefix alone gives a value above 0, also when the history marker does not work.
+
+  Print every `Usage` event.
 
 - [ ] **Step 3: Run it.**
 
@@ -486,7 +496,7 @@ Expected: PASS. Copy the printed usage numbers into N5.
 
 ```bash
 git add crates/paigasus-helikon-providers-anthropic/tests/live.rs docs/superpowers/specs/2026-11-30-sma-791-anthropic-cache-notes.md
-git commit -m "test(providers-anthropic): SMA-H probe the cache across two runs with thinking"
+git commit -m "test(providers-anthropic): SMA-H probe the cache across three runs with thinking"
 ```
 
 ---

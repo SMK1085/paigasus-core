@@ -572,8 +572,10 @@ fn marked_body() -> String {
 /// The prompt cache of the caller works only when the provider gets each `cache_control` marker and
 /// its `ttl` unchanged. The body is byte-identical with interception and the policy off, with
 /// interception on, and with a policy that changes nothing (`off` and `log_only`). In enforce mode,
-/// only the denied definition and the result of the denied tool change; every marker keeps its
-/// bytes, also the marker of the replaced result.
+/// only the denied definition and the result of the denied tool change. Every other marker of this
+/// body keeps its bytes, also the marker ON the replaced result. A marker on the removed definition
+/// goes away with it. A marker on a block INSIDE the `content` of a replaced result also goes away;
+/// this body has no such marker.
 #[tokio::test]
 async fn cache_control_reaches_the_upstream_unchanged() {
     let dir = policy_dir();
