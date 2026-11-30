@@ -825,8 +825,8 @@ paigasus-gateway decisions export --org <uuid> --since <rfc3339> --until <rfc333
 signature of its action (F30). The trace has no tool arguments, so a tool with a required input
 argument replays as DENY ("nonconforming decision event"). The owner chose to ship with an exact
 warning in the export summary and a runbook step. Workaround: replay against a copy of the tenant
-schema in which every attribute under `context.input` is optional (`name?: Type`). SMA-815 plans
-the generator for that schema.
+schema in which every attribute under `context.input` is optional (`name?: Type`). SMA-815 adds
+the generator for that schema: see `docs/superpowers/specs/2026-11-29-sma-815-relaxed-replay-schema-design.md`.
 
 **Proof that Dogwood accepts the trace (A4).** Dogwood cannot join the `rs/` workspace (SMA-748),
 but `rs/tools/paigasus-policy-compiler` already pins it in its own workspace.
