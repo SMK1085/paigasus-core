@@ -285,8 +285,8 @@ WARNING: Dogwood 1.2 checks each replayed call against its action schema. The tr
   arguments, so with your real schema every call to a tool with a required argument replays as DENY.
   Replay against <path>. It is your schema with every context.input attribute and context.input_text
   optional and the temporal slot attributes removed. Do not deploy or validate against that file.
-  A forbid that reads an attribute of context.input (such as context.input.q) or context.input_text
-  fails on replay when it has no `has` check. Cedar skips it, so replay can ALLOW a blocked call.
+  A forbid whose evaluation reaches a missing attribute (such as context.input.q or
+  context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW a blocked call.
 ```
 Then, only when `undeclared > 0` and `replay_schema` is set:
 ```
@@ -490,7 +490,7 @@ Replace lines 2013-2023. Keep the heading. The new text, in STE, holds:
 - How to get the input: the `set.cedar_schema` field of `GET /v1/organizations/{id}/compiled-tool-policies`, or the whole response body. A body with `"cedar_schema": null` has no compiled version.
 - The two commands, as code blocks: `paigasus-gateway decisions export ... --out acme.log --policy-schema schema.json` (it writes `acme.log.replay.cedarschema`), and `paigasus-gateway decisions relax-schema --policy-schema schema.json --out acme.replay.cedarschema` (no NATS read).
 - The rule: "Validate against your real schema. Use the relaxed copy only for `dogwood replay`."
-- The residuals: a line whose action the schema does not declare replays as `DENY` (the summary counts them); a `forbid` that reads an attribute of `context.input` (such as `context.input.q`) or `context.input_text` with no `has` check fails on replay and Cedar skips it, so replay can `ALLOW` a call that the gateway blocked; a revision 1 schema has no `max_severity`, so every call replays as `DENY`; the replay omits the floor policy set.
+- The residuals: a line whose action the schema does not declare replays as `DENY` (the summary counts them); a `forbid` whose evaluation reaches an attribute that the trace does not have (such as `context.input.q` or `context.input_text`) gets an evaluation error and Cedar skips it, so replay can `ALLOW` a call that the gateway blocked; a revision 1 schema has no `max_severity`, so every call replays as `DENY`; the replay omits the floor policy set.
 - The manual step stays as the fallback: make every `context.input` attribute and `context.input_text` optional, and remove every top-level context attribute whose name ends in `__temporal_<digits>`, and `providers`.
 - Remove the sentence "SMA-815 plans a generator ... make the copy by hand." Point to the two fixtures `decision-trace.strict.cedarschema` and `decision-trace.cedarschema` as the example.
 
