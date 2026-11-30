@@ -175,9 +175,11 @@ impl CedarAuthorizer {
     }
 }
 
-#[async_trait]
-impl Authorizer for CedarAuthorizer {
-    async fn is_authorized(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+impl CedarAuthorizer {
+    /// The shared decide logic. `audit` is `true` for `is_authorized` and `false` for
+    /// `decide_unaudited`; it gates only the two `AuditSink` writes (the cache-hit deny and
+    /// the computed decision). The metric and the cache put do not change.
+    async fn decide_with(&self, req: &AccessRequest, audit: bool) -> Result<Decision, AuthzError> {
         // Step 1 (AC1): best-effort synchronous staleness reload. A reload error never fails
         // the decision — it just means this call evaluates against the last-known-good
         // snapshot rather than a fresher one.
@@ -208,7 +210,7 @@ impl Authorizer for CedarAuthorizer {
             // NOT re-audited here: the original miss that populated the cache already
             // recorded the one audit event for this exact question, and auditing it again
             // would just double-record the same decision.
-            if cached.effect == Effect::Deny {
+            if audit && cached.effect == Effect::Deny {
                 let event = AuthzDecisionEvent {
                     principal_prn: req.principal.canonical(),
                     action: req.action.as_wire().to_string(),
@@ -237,16 +239,19 @@ impl Authorizer for CedarAuthorizer {
             Err(err) => return Err(err),
         };
 
-        // Step 5: audit every decision this method actually computes (never on a cache hit).
-        let event = AuthzDecisionEvent {
-            principal_prn: req.principal.canonical(),
-            action: req.action.as_wire().to_string(),
-            resource_prn: req.resource.canonical(),
-            effect: decision.effect,
-            determining_policies: decision.determining_policies.clone(),
-            at: chrono::Utc::now(),
-        };
-        self.audit.record(&event).await;
+        // Step 5: audit every decision this method actually computes (never on a cache hit),
+        // unless the caller writes its own audit row (`decide_unaudited`).
+        if audit {
+            let event = AuthzDecisionEvent {
+                principal_prn: req.principal.canonical(),
+                action: req.action.as_wire().to_string(),
+                resource_prn: req.resource.canonical(),
+                effect: decision.effect,
+                determining_policies: decision.determining_policies.clone(),
+                at: chrono::Utc::now(),
+            };
+            self.audit.record(&event).await;
+        }
 
         // SMA-446 Task A9: record the compute-path decision-return site. `cache_key` (step 3)
         // distinguishes a genuine cache miss (a key was minted but `decisions.get` found
@@ -261,6 +266,17 @@ impl Authorizer for CedarAuthorizer {
         }
 
         Ok(decision)
+    }
+}
+
+#[async_trait]
+impl Authorizer for CedarAuthorizer {
+    async fn is_authorized(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.decide_with(req, true).await
+    }
+
+    async fn decide_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.decide_with(req, false).await
     }
 }
 
@@ -766,6 +782,51 @@ mod tests {
             2,
             "a cache-hit Deny must be re-audited for the full trail (D3/D8), even though the slice load was skipped"
         );
+    }
+
+    fn deny_authorizer(fx: &Fixture, audit: Arc<CapturingAuditSink>) -> impl std::future::Future<Output = CedarAuthorizer> + use<> {
+        let slice = fx.slice.clone();
+        async move {
+            let policies: Arc<dyn PolicyStore> = Arc::new(FakePolicyStore::new(starter_policies(), Generations::memory()));
+            let grants: Arc<dyn RoleGrantStore> = Arc::new(FakeRoleGrantStore::new(vec![]));
+            let snapshot = Arc::new(PolicySnapshot::new(policies, grants).await.expect("snapshot builds"));
+            CedarAuthorizer::new(
+                snapshot,
+                Arc::new(FixtureSliceLoader::new(slice)) as Arc<dyn EntitySliceLoader>,
+                Arc::new(MemoryDecisionCache::new()) as Arc<dyn DecisionCache>,
+                Arc::new(Generations::memory()) as Arc<dyn GenerationsReader>,
+                audit as Arc<dyn AuditSink>,
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn decide_unaudited_sends_nothing_to_the_sink_on_a_miss_or_a_cached_deny() {
+        let fx = fixture();
+        let audit = Arc::new(CapturingAuditSink::default());
+        let authorizer = deny_authorizer(&fx, audit.clone()).await;
+        let req = base_request(&fx, Action::GetProject);
+
+        let d1 = authorizer.decide_unaudited(&req).await.expect("miss decides");
+        let d2 = authorizer.decide_unaudited(&req).await.expect("cached deny decides");
+        assert_eq!(d1.effect, Effect::Deny);
+        assert_eq!(d2.effect, Effect::Deny);
+        assert_eq!(d1, d2);
+        assert!(audit.events.lock().unwrap().is_empty(), "decide_unaudited must not write to the sink");
+    }
+
+    #[tokio::test]
+    async fn is_authorized_still_audits_a_deny_after_decide_unaudited_cached_it() {
+        let fx = fixture();
+        let audit = Arc::new(CapturingAuditSink::default());
+        let authorizer = deny_authorizer(&fx, audit.clone()).await;
+        let req = base_request(&fx, Action::GetProject);
+
+        authorizer.decide_unaudited(&req).await.expect("miss decides and caches the deny");
+        assert!(audit.events.lock().unwrap().is_empty());
+        let d = authorizer.is_authorized(&req).await.expect("cache hit decides");
+        assert_eq!(d.effect, Effect::Deny);
+        assert_eq!(audit.events.lock().unwrap().len(), 1, "a plain is_authorized audits the cached deny");
     }
 
     /// Direct contrast of the two cache-hit audit branches (SMA-446, D3/D8): a cache-hit

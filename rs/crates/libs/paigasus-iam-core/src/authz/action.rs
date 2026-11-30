@@ -239,6 +239,13 @@ impl Action {
         Action::ALL.iter().copied().find(|a| a.as_wire() == s)
     }
 
+    /// `true` only for [`Action::ExportToolDecisions`]: the one action whose ALLOW the
+    /// `AuthorizeAudited` RPC must write to the audit trail (SMA-802). Every other action
+    /// audits a deny only.
+    pub fn audits_allow(self) -> bool {
+        matches!(self, Action::ExportToolDecisions)
+    }
+
     /// `true` for the three `Restore*` actions (`RestoreOrganization`/`RestoreTeam`/
     /// `RestoreProject`); `false` for everything else. Restores are writes (see
     /// [`Action::is_write`]) but are the one legitimate write on an archived resource — the
@@ -325,6 +332,12 @@ impl Action {
 #[cfg(test)]
 mod tests {
     use super::Action;
+    #[test]
+    fn only_export_tool_decisions_audits_an_allow() {
+        for a in Action::ALL {
+            assert_eq!(a.audits_allow(), *a == Action::ExportToolDecisions, "{a:?}");
+        }
+    }
     #[test]
     fn wire_roundtrip_all_variants() {
         for a in Action::ALL {

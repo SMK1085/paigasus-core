@@ -18,6 +18,14 @@ use uuid::Uuid;
 #[async_trait]
 pub trait Authorizer: Send + Sync {
     async fn is_authorized(&self, req: &AccessRequest) -> Result<Decision, AuthzError>;
+
+    /// Decides like [`Authorizer::is_authorized`] but writes nothing to the audit sink, on a
+    /// miss or on a cached deny (SMA-802). The `AuthorizeAudited` handler writes its own
+    /// audit row, so the adapter must not write a second one. The default body calls
+    /// `is_authorized`, so a fake with no audit sink needs no override.
+    async fn decide_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.is_authorized(req).await
+    }
 }
 
 /// Persistence port for authored Cedar policies/templates ([`PolicyDocument`]).
