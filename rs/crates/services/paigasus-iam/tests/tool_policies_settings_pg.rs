@@ -35,6 +35,7 @@ fn settings(mode: ToolPolicyMode, fail_mode: FailMode, by: &str) -> ToolPolicySe
         updated_by: Some(by.to_string()),
         first_enabled_at: None,
         webhooks: Vec::new(),
+        judge: false,
     }
 }
 
@@ -71,14 +72,14 @@ async fn upsert_inserts_then_updates_one_row() {
 
     let first = settings(ToolPolicyMode::LogOnly, FailMode::Closed, "alice");
     let tx = uow.begin().await.unwrap();
-    repo.upsert_settings_in(&*tx, org, &first, None).await.unwrap();
+    repo.upsert_settings_in(&*tx, org, &first, None, None).await.unwrap();
     tx.commit().await.unwrap();
     let got = repo.settings(org).await.unwrap().unwrap();
     assert_eq!((got.mode, got.fail_mode, got.updated_by.as_deref()), (ToolPolicyMode::LogOnly, FailMode::Closed, Some("alice")));
 
     let second = settings(ToolPolicyMode::Enforce, FailMode::Open, "bob");
     let tx = uow.begin().await.unwrap();
-    repo.upsert_settings_in(&*tx, org, &second, None).await.unwrap();
+    repo.upsert_settings_in(&*tx, org, &second, None, None).await.unwrap();
     tx.commit().await.unwrap();
     let got = repo.settings(org).await.unwrap().unwrap();
     assert_eq!((got.mode, got.fail_mode, got.updated_by.as_deref()), (ToolPolicyMode::Enforce, FailMode::Open, Some("bob")));
@@ -98,7 +99,7 @@ async fn first_enabled_at_round_trips_and_survives_a_later_write() {
         let (repo, uow) = (repo.clone(), uow.clone());
         async move {
             let tx = uow.begin().await.unwrap();
-            repo.upsert_settings_in(&*tx, org, &s, None).await.unwrap();
+            repo.upsert_settings_in(&*tx, org, &s, None, None).await.unwrap();
             tx.commit().await.unwrap();
         }
     };
@@ -155,7 +156,9 @@ async fn deleting_the_org_cascades_to_its_settings() {
     let repo = PgToolPolicies::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
     let tx = uow.begin().await.unwrap();
-    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Enforce, FailMode::Open, "alice"), None).await.unwrap();
+    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Enforce, FailMode::Open, "alice"), None, None)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(row_count(&db, org).await, 1);
     raw(&db, format!("DELETE FROM organization WHERE id = '{org}'")).await.unwrap();
@@ -200,7 +203,9 @@ async fn an_upsert_rolls_back_with_its_transaction() {
     let repo = PgToolPolicies::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
     let tx = uow.begin().await.unwrap();
-    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Enforce, FailMode::Open, "alice"), None).await.unwrap();
+    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Enforce, FailMode::Open, "alice"), None, None)
+        .await
+        .unwrap();
     drop(tx);
     assert_eq!(repo.settings(org).await.unwrap(), None);
 }
@@ -214,7 +219,7 @@ async fn an_upsert_without_actor_or_time_is_an_error() {
     let repo = PgToolPolicies::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
     let tx = uow.begin().await.unwrap();
-    let err = repo.upsert_settings_in(&*tx, org, &ToolPolicySettings::default_for_absent_row(), None).await.unwrap_err();
+    let err = repo.upsert_settings_in(&*tx, org, &ToolPolicySettings::default_for_absent_row(), None, None).await.unwrap_err();
     assert!(matches!(err, RepositoryError::Backend(_)), "{err:?}");
 }
 
@@ -222,7 +227,7 @@ async fn an_upsert_without_actor_or_time_is_an_error() {
 
 async fn write_with(repo: &PgToolPolicies, uow: &SeaOrmUnitOfWork, org: Uuid, s: &ToolPolicySettings, webhooks: Option<Vec<String>>) -> Vec<String> {
     let tx = uow.begin().await.unwrap();
-    let stored = repo.upsert_settings_in(&*tx, org, s, webhooks).await.unwrap();
+    let stored = repo.upsert_settings_in(&*tx, org, s, webhooks, None).await.unwrap().webhooks;
     tx.commit().await.unwrap();
     stored
 }
@@ -271,6 +276,7 @@ async fn an_absent_list_does_not_undo_a_concurrent_write() {
     // A stale struct (`webhooks` empty) with `None` must keep the stored list.
     let stale = ToolPolicySettings {
         webhooks: Vec::new(),
+        judge: false,
         ..settings(ToolPolicyMode::LogOnly, FailMode::Open, "bob")
     };
     let stored = write_with(&repo, &uow, org, &stale, None).await;
@@ -305,9 +311,8 @@ async fn the_down_migration_drops_the_column() {
     let uow = SeaOrmUnitOfWork::new(db.clone());
     write_with(&repo, &uow, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), list(&["a"])).await;
     // Revert m0016 and everything above it. Computed, so a new migration does not shift it.
-    Migrator::down(&db, Some(support::steps_down_to("m0015_tool_policy_held_versions")))
-        .await
-        .expect("m0016 down must succeed");
+    let steps = support::steps_down_to("m0015_tool_policy_held_versions");
+    Migrator::down(&db, Some(steps)).await.expect("m0016 and every later down must succeed");
     let columns = db
         .query_all_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -317,19 +322,103 @@ async fn the_down_migration_drops_the_column() {
         .unwrap();
     assert!(columns.is_empty(), "the column is gone");
     assert_eq!(row_count(&db, org).await, 1, "the row stays");
-    Migrator::up(&db, Some(1)).await.expect("m0016 must apply again");
+    Migrator::up(&db, Some(steps)).await.expect("m0016 and every later migration must apply again");
     assert_eq!(repo.settings(org).await.unwrap().unwrap().webhooks, Vec::<String>::new());
+}
+
+// ---- SMA-857: the judge opt-in flag ----
+
+async fn write_judge(repo: &PgToolPolicies, uow: &SeaOrmUnitOfWork, org: Uuid, s: &ToolPolicySettings, judge: Option<bool>) -> paigasus_iam_core::tool_policy::StoredOptIn {
+    let tx = uow.begin().await.unwrap();
+    let stored = repo.upsert_settings_in(&*tx, org, s, None, judge).await.unwrap();
+    tx.commit().await.unwrap();
+    stored
+}
+
+#[tokio::test]
+async fn the_judge_column_defaults_to_false() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolPolicies::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let stored = write_judge(&repo, &uow, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), None).await;
+    assert!(!stored.judge);
+    assert!(!repo.settings(org).await.unwrap().unwrap().judge);
+}
+
+#[tokio::test]
+async fn a_judge_flag_round_trips() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolPolicies::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let s = settings(ToolPolicyMode::Off, FailMode::Closed, "alice");
+    let stored = write_judge(&repo, &uow, org, &s, Some(true)).await;
+    assert!(stored.judge);
+    assert!(repo.settings(org).await.unwrap().unwrap().judge);
+    assert!(!write_judge(&repo, &uow, org, &s, Some(false)).await.judge);
+    assert!(!repo.settings(org).await.unwrap().unwrap().judge);
+}
+
+#[tokio::test]
+async fn an_absent_judge_does_not_undo_a_concurrent_write() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolPolicies::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    write_judge(&repo, &uow, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), Some(true)).await;
+    // A stale struct (`judge` false) with `None` must keep the stored flag.
+    let stale = ToolPolicySettings {
+        judge: false,
+        ..settings(ToolPolicyMode::LogOnly, FailMode::Open, "bob")
+    };
+    let stored = write_judge(&repo, &uow, org, &stale, None).await;
+    assert!(stored.judge);
+    assert!(repo.settings(org).await.unwrap().unwrap().judge);
+}
+
+#[tokio::test]
+async fn the_m0018_down_migration_drops_the_column() {
+    use paigasus_iam::adapters::persistence::Migrator;
+    use sea_orm_migration::MigratorTrait;
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolPolicies::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    write_judge(&repo, &uow, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), Some(true)).await;
+    // Revert m0018 and everything above it. Computed, so a new migration does not shift it.
+    let steps = support::steps_down_to("m0017_audit_log_allowed");
+    Migrator::down(&db, Some(steps)).await.expect("m0018 down must succeed");
+    let columns = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'tool_policy_settings' AND column_name = 'judge'".to_owned(),
+        ))
+        .await
+        .unwrap();
+    assert!(columns.is_empty(), "the column is gone");
+    assert_eq!(row_count(&db, org).await, 1, "the row stays");
+    Migrator::up(&db, Some(steps)).await.expect("m0018 must apply again");
+    assert!(!repo.settings(org).await.unwrap().unwrap().judge);
 }
 
 /// One settings write as `put_settings` does it: read the predecessor under the row lock, then
 /// replace the list. Returns the predecessor that the audit entry would record.
 async fn locked_write(repo: &PgToolPolicies, uow: &SeaOrmUnitOfWork, org: Uuid, new: &str, entered: Option<tokio::sync::oneshot::Sender<()>>) -> Vec<String> {
     let tx = uow.begin().await.unwrap();
-    let before = repo.webhooks_for_update_in(&*tx, org).await.unwrap();
+    let before = repo.opt_in_for_update_in(&*tx, org).await.unwrap().webhooks;
     if let Some(entered) = entered {
         let _ = entered.send(());
     }
-    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), list(&[new]))
+    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), list(&[new]), None)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -345,7 +434,7 @@ async fn an_absent_row_has_an_empty_locked_predecessor() {
     let repo = PgToolPolicies::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
     let tx = uow.begin().await.unwrap();
-    assert_eq!(repo.webhooks_for_update_in(&*tx, org).await.unwrap(), Vec::<String>::new());
+    assert_eq!(repo.opt_in_for_update_in(&*tx, org).await.unwrap().webhooks, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -360,7 +449,7 @@ async fn two_overlapping_settings_writes_record_a_chain_of_predecessors() {
 
     // The first writer holds the row lock from its read until its commit.
     let tx = uow.begin().await.unwrap();
-    assert_eq!(repo.webhooks_for_update_in(&*tx, org).await.unwrap(), ["a"]);
+    assert_eq!(repo.opt_in_for_update_in(&*tx, org).await.unwrap().webhooks, ["a"]);
     // The second writer starts now and must wait for the lock.
     let (entered_tx, mut entered_rx) = tokio::sync::oneshot::channel();
     let second = {
@@ -369,7 +458,7 @@ async fn two_overlapping_settings_writes_record_a_chain_of_predecessors() {
     };
     let waited = tokio::time::timeout(std::time::Duration::from_millis(1500), &mut entered_rx).await;
     assert!(waited.is_err(), "the second writer read the list while the first held the lock");
-    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), list(&["b"]))
+    repo.upsert_settings_in(&*tx, org, &settings(ToolPolicyMode::Off, FailMode::Closed, "alice"), list(&["b"]), None)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -392,7 +481,7 @@ async fn two_first_ever_settings_writes_record_a_chain_of_predecessors() {
 
     // The first writer has no row yet and holds the lock from its read until its commit.
     let tx = uow.begin().await.unwrap();
-    assert_eq!(repo.webhooks_for_update_in(&*tx, org).await.unwrap(), Vec::<String>::new());
+    assert_eq!(repo.opt_in_for_update_in(&*tx, org).await.unwrap().webhooks, Vec::<String>::new());
     let (entered_tx, mut entered_rx) = tokio::sync::oneshot::channel();
     let second = {
         let (repo, uow) = (repo.clone(), uow.clone());
@@ -405,7 +494,7 @@ async fn two_first_ever_settings_writes_record_a_chain_of_predecessors() {
     let mut s = settings(ToolPolicyMode::Enforce, FailMode::Open, "alice");
     // A fixed time with microsecond precision: Postgres keeps microseconds, and Linux clocks give nanoseconds.
     s.first_enabled_at = Some(chrono::DateTime::parse_from_rfc3339("2026-11-28T10:00:00.123456Z").unwrap().to_utc());
-    let stored = repo.upsert_settings_in(&*tx, org, &s, list(&["x"])).await.unwrap();
+    let stored = repo.upsert_settings_in(&*tx, org, &s, list(&["x"]), None).await.unwrap().webhooks;
     assert_eq!(stored, ["x"]);
     tx.commit().await.unwrap();
 

@@ -3,7 +3,7 @@
 //! Test helpers for the request side and the decider: an in-memory policy source, settings, chat
 //! request bodies and a metrics reader.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use metrics_util::debugging::{DebugValue, Snapshotter};
-use paigasus_gateway_core::{OnUnavailable, TenantMode};
+use paigasus_gateway_core::{OnUnavailable, TenantMode, TokenCharger};
 use paigasus_proto::paigasus::iam::v1 as pb;
 use pb::{history_condition, history_predicate, literal_value};
 use uuid::Uuid;
@@ -22,6 +22,7 @@ use crate::application::decision_log::DecisionRecorder;
 use crate::config::ToolPolicySettings;
 use crate::domain::decision_log::{MemoryDecisionLog, OsEntropy};
 use crate::domain::detectors::{BuiltInStage, DetectBatch, Detector, DetectorError, PipelineOutput, WebhookFailure, failure_finding};
+use crate::domain::judge::{JudgeError, JudgeInput, JudgeModel, Verdict};
 use crate::domain::limits::SystemClock;
 use crate::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
 use paigasus_kernel::detect::{Finding, Severity};
@@ -426,6 +427,90 @@ impl Detector for RecordingDetector {
         let n = batch.subjects.len();
         self.2.lock().unwrap().push(batch);
         Ok(vec![self.1.clone(); n])
+    }
+}
+
+/// A judge model that gives one scripted result per call, counts its calls and keeps its inputs
+/// (SMA-857, ruling C14). When the script has one result left, every later call gets that result.
+pub(crate) struct FakeModel {
+    /// The script and the inputs under one lock, so the input order is the script order.
+    state: Mutex<FakeState>,
+    calls: AtomicUsize,
+}
+
+/// The script of a [`FakeModel`] and the inputs it received.
+struct FakeState {
+    script: VecDeque<Result<Verdict, JudgeError>>,
+    inputs: Vec<JudgeInput>,
+}
+
+impl FakeModel {
+    /// The model id of the fake. It is part of the cache key.
+    pub(crate) const MODEL_ID: &'static str = "fake-model";
+
+    /// A model with this script.
+    ///
+    /// # Panics
+    /// When the script is empty.
+    pub(crate) fn new(script: Vec<Result<Verdict, JudgeError>>) -> Arc<Self> {
+        assert!(!script.is_empty(), "a FakeModel needs at least one result");
+        Arc::new(Self {
+            state: Mutex::new(FakeState {
+                script: script.into(),
+                inputs: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    /// The number of calls.
+    pub(crate) fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    /// The inputs of the calls, in call order.
+    pub(crate) fn inputs(&self) -> Vec<JudgeInput> {
+        self.state.lock().unwrap().inputs.clone()
+    }
+}
+
+#[async_trait]
+impl JudgeModel for FakeModel {
+    fn model_id(&self) -> &str {
+        Self::MODEL_ID
+    }
+
+    async fn judge(&self, input: &JudgeInput, _deadline: tokio::time::Instant) -> Result<Verdict, JudgeError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut state = self.state.lock().unwrap();
+        state.inputs.push(input.clone());
+        if state.script.len() > 1 { state.script.pop_front().expect("not empty") } else { state.script[0] }
+    }
+}
+
+/// A token charger that keeps its charges (SMA-857, ruling C14).
+#[derive(Debug, Default)]
+pub(crate) struct ProbeCharger(Mutex<Vec<u64>>);
+
+impl ProbeCharger {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// The sum of the charges.
+    pub(crate) fn total(&self) -> u64 {
+        self.0.lock().unwrap().iter().sum()
+    }
+
+    /// The charges, in order.
+    pub(crate) fn charges(&self) -> Vec<u64> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl TokenCharger for ProbeCharger {
+    fn charge(&self, tokens: u64) {
+        self.0.lock().unwrap().push(tokens);
     }
 }
 

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use paigasus_gateway_core::{MessageText, TokenCharger};
 use paigasus_kernel::detect::{Finding, HostSet, Severity};
 use paigasus_kernel::tool_policy::ToolInvocation;
 use serde_json::Value;
@@ -47,8 +48,9 @@ impl OrgScope {
     }
 }
 
-/// Who sent the request: the principal, the session and the webhook opt-in list of the org
-/// (SMA-856). `Debug` prints presence and a count only (A4).
+/// Who sent the request: the principal, the session, the webhook opt-in list of the org (SMA-856)
+/// and the judge opt-in of the org (SMA-857 D5). `Debug` prints presence, a count and the flag only
+/// (A4).
 #[derive(Clone)]
 pub struct Caller {
     /// The principal (a PRN). Empty when it is unknown.
@@ -57,6 +59,9 @@ pub struct Caller {
     pub session: Option<Uuid>,
     /// The names of the webhook providers that the org opted in to.
     pub opt_in: Arc<[String]>,
+    /// Whether the org opted in to the judge (SMA-857 D5). `false` when the tenant part of the
+    /// hold is unavailable.
+    pub judge: bool,
 }
 
 impl Caller {
@@ -67,6 +72,7 @@ impl Caller {
             principal: Arc::from(""),
             session: None,
             opt_in: Arc::from(Vec::<String>::new()),
+            judge: false,
         }
     }
 }
@@ -75,10 +81,11 @@ impl fmt::Debug for Caller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Caller {{ principal: {}, session: {}, opt_in: {} }}",
+            "Caller {{ principal: {}, session: {}, opt_in: {}, judge: {} }}",
             !self.principal.is_empty(),
             self.session.is_some(),
-            self.opt_in.len()
+            self.opt_in.len(),
+            self.judge
         )
     }
 }
@@ -158,6 +165,12 @@ pub struct DetectBatch {
     /// the pipeline builds it. A slot is `None` when the body of that call did not build: the webhook
     /// sends nothing for that call.
     pub webhook_bodies: Option<Arc<[Option<Bytes>]>>,
+    /// The bounded message text of the request, for the judge only (SMA-857 § 6.2). `new` sets
+    /// `None`. Only the judge batch gets it; the webhook batch keeps `None` (A4).
+    pub messages: Option<Arc<MessageText>>,
+    /// The port that charges the judge tokens to the budget of the request (SMA-857 D10). `new`
+    /// sets `None`. `None`: no `[limits]`, no budget, or the store is down; nothing is charged.
+    pub charger: Option<Arc<dyn TokenCharger>>,
 }
 
 impl DetectBatch {
@@ -174,6 +187,8 @@ impl DetectBatch {
             caller: Caller::none(),
             deadline: tokio::time::Instant::now(),
             webhook_bodies: None,
+            messages: None,
+            charger: None,
         }
     }
 
@@ -492,6 +507,39 @@ impl PipelineOutput {
     pub fn stage_of(&self, i: usize, j: usize) -> Stage {
         self.stages.get(i).and_then(|s| s.get(j)).copied().unwrap_or(Stage::BuiltIn)
     }
+
+    /// Split the output of one run over the calls of many holds back into one output per hold
+    /// (SMA-857 D23). `counts` holds the call count of each hold, in hold order. The first part
+    /// keeps `late_elapsed`, because the decider takes it out of the overhead once. The other
+    /// parts get zero. A `stages` vector that is shorter than `findings` (a built-in stage leaves
+    /// it empty) gives shorter parts, which [`Self::stage_of`] reads as built-in.
+    ///
+    /// # Panics
+    ///
+    /// When the counts do not sum to the subject count. That is a bug of the caller, not input.
+    #[must_use]
+    pub fn split(self, counts: &[usize]) -> Vec<PipelineOutput> {
+        let total: usize = counts.iter().sum();
+        assert!(
+            total == self.findings.len() && total == self.hosts.len(),
+            "the counts cover every subject: {total} against {} findings and {} hosts",
+            self.findings.len(),
+            self.hosts.len()
+        );
+        let mut findings = self.findings.into_iter();
+        let mut hosts = self.hosts.into_iter();
+        let mut stages = self.stages.into_iter();
+        counts
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| PipelineOutput {
+                findings: findings.by_ref().take(n).collect(),
+                hosts: hosts.by_ref().take(n).collect(),
+                stages: stages.by_ref().take(n).collect(),
+                late_elapsed: if i == 0 { self.late_elapsed } else { std::time::Duration::ZERO },
+            })
+            .collect()
+    }
 }
 
 impl fmt::Debug for PipelineOutput {
@@ -551,6 +599,44 @@ mod tests {
         assert!(!text.contains(CANARY));
     }
 
+    /// SMA-857 D23: the output of one batch run goes back to its holds by their call counts.
+    #[test]
+    fn split_cuts_each_vector_by_the_counts_and_the_first_part_keeps_the_late_time() {
+        let f = |kind: &str| Finding::new("d", kind, Severity::Low, "v1");
+        let mut host = HostSet::new();
+        host.insert("h.example");
+        let out = PipelineOutput {
+            findings: vec![vec![f("a")], vec![], vec![f("c"), f("c2")]],
+            hosts: vec![None, Some(host), None],
+            stages: vec![vec![Stage::BuiltIn], vec![], vec![Stage::Webhook, Stage::Judge]],
+            late_elapsed: std::time::Duration::from_millis(7),
+        };
+        let parts = out.split(&[1, 0, 2]);
+        assert_eq!(parts.len(), 3);
+        let kinds = |p: &PipelineOutput| p.findings.iter().map(|v| v.iter().map(|x| x.kind.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(kinds(&parts[0]), [vec!["a".to_owned()]]);
+        assert!(parts[1].findings.is_empty() && parts[1].hosts.is_empty() && parts[1].stages.is_empty());
+        assert_eq!(kinds(&parts[2]), [Vec::<String>::new(), vec!["c".to_owned(), "c2".to_owned()]]);
+        assert_eq!(parts[2].hosts.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(parts[2].stages, [vec![], vec![Stage::Webhook, Stage::Judge]]);
+        assert_eq!(parts[2].stage_of(1, 1), Stage::Judge);
+        assert_eq!(
+            parts.iter().map(|p| p.late_elapsed).collect::<Vec<_>>(),
+            [std::time::Duration::from_millis(7), std::time::Duration::ZERO, std::time::Duration::ZERO]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the counts cover every subject")]
+    fn split_panics_when_the_counts_do_not_sum_to_the_length() {
+        let out = PipelineOutput {
+            findings: vec![vec![], vec![]],
+            hosts: vec![None, None],
+            ..PipelineOutput::default()
+        };
+        let _ = out.split(&[1]);
+    }
+
     #[test]
     fn detector_errors_print_only_their_variant() {
         let all = [DetectorError::Failed, DetectorError::WrongShape, DetectorError::Timeout, DetectorError::Panicked];
@@ -574,14 +660,15 @@ mod tests {
 
     #[test]
     fn the_caller_debug_prints_presence_and_a_count() {
-        assert_eq!(format!("{:?}", Caller::none()), "Caller { principal: false, session: false, opt_in: 0 }");
+        assert_eq!(format!("{:?}", Caller::none()), "Caller { principal: false, session: false, opt_in: 0, judge: false }");
         let caller = Caller {
             principal: Arc::from(CANARY),
             session: Some(Uuid::nil()),
             opt_in: Arc::from(vec![CANARY.to_owned(), "b".to_owned()]),
+            judge: true,
         };
         let text = format!("{caller:?}");
-        assert_eq!(text, "Caller { principal: true, session: true, opt_in: 2 }");
+        assert_eq!(text, "Caller { principal: true, session: true, opt_in: 2, judge: true }");
         assert!(!text.contains(CANARY));
     }
 
@@ -591,9 +678,10 @@ mod tests {
             principal: Arc::from("prn:x"),
             session: None,
             opt_in: Arc::from(vec!["a".to_owned()]),
+            judge: true,
         };
         let b = DetectBatch::for_calls(None, None, Vec::new(), None, caller);
-        assert_eq!((b.side, b.caller.opt_in.len(), b.webhook_bodies.is_none()), (Side::Response, 1, true));
+        assert_eq!((b.side, b.caller.opt_in.len(), b.caller.judge, b.webhook_bodies.is_none()), (Side::Response, 1, true, true));
     }
 
     #[test]

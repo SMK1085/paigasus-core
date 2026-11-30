@@ -11,8 +11,8 @@ use crate::application::tenancy_nodes::TenancyNodes;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::tool_policy::{
-    CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredTool, ToolEntry, ToolPolicyRepository,
-    ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
+    CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn, StoredTool, ToolEntry,
+    ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
 };
 use paigasus_iam_core::{
     AccessRequest, Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, BulkReplayRequest, Clock, ConflictKind, DeadLetterEntry,
@@ -2331,11 +2331,21 @@ impl ToolPolicyRepository for InMemoryToolPolicies {
         Ok(read)
     }
 
-    async fn webhooks_for_update_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<Vec<String>, RepositoryError> {
-        Ok(self.data.lock().unwrap().settings.get(&org).map(|s| s.webhooks.clone()).unwrap_or_default())
+    async fn opt_in_for_update_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<StoredOptIn, RepositoryError> {
+        Ok(self
+            .data
+            .lock()
+            .unwrap()
+            .settings
+            .get(&org)
+            .map(|s| StoredOptIn {
+                webhooks: s.webhooks.clone(),
+                judge: s.judge,
+            })
+            .unwrap_or_default())
     }
 
-    async fn upsert_settings_in(&self, _tx: &dyn Transaction, org: Uuid, s: &ToolPolicySettings, webhooks: Option<Vec<String>>) -> Result<Vec<String>, RepositoryError> {
+    async fn upsert_settings_in(&self, _tx: &dyn Transaction, org: Uuid, s: &ToolPolicySettings, webhooks: Option<Vec<String>>, judge: Option<bool>) -> Result<StoredOptIn, RepositoryError> {
         if s.updated_at.is_none() || s.updated_by.is_none() {
             return Err(RepositoryError::Backend("upsert_settings_in needs updated_at and updated_by".into()));
         }
@@ -2346,7 +2356,11 @@ impl ToolPolicyRepository for InMemoryToolPolicies {
         row.first_enabled_at = kept.or(s.first_enabled_at);
         // `s.webhooks` is ignored: an absent list keeps the stored one, as in the Pg adapter.
         row.webhooks = webhooks.unwrap_or_else(|| data.settings.get(&org).map(|old| old.webhooks.clone()).unwrap_or_default());
-        let stored = row.webhooks.clone();
+        row.judge = judge.unwrap_or_else(|| data.settings.get(&org).map(|old| old.judge).unwrap_or(false));
+        let stored = StoredOptIn {
+            webhooks: row.webhooks.clone(),
+            judge: row.judge,
+        };
         data.settings.insert(org, row);
         drop(data);
         self.writes.fetch_add(1, Ordering::SeqCst);

@@ -75,6 +75,8 @@ tasks:
       - '/docs/tool-policies/detector-policies.cedar'
       # SMA-856: a unit test pins the worked example to this file.
       - '/docs/tool-policies/webhook-protocol.md'
+      # SMA-857: an example test reads the binding line of each committed judge bench result file.
+      - '/docs/evals/sma-857-judge-bench/**/*'
     # SMA-677 D22. This task now starts Redis containers. It shares one CI runner with the two
     # console e2e tasks, and SMA-718 showed that such overlap starves the browser, so it takes the
     # same mutex as paigasus-iam-rs:test.
