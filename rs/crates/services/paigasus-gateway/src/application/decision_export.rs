@@ -26,6 +26,28 @@ use crate::domain::parse_org_uuid;
 pub const DEFAULT_MAX_LAG: Duration = Duration::from_secs(3600);
 /// The default of `--max-events`.
 pub const DEFAULT_MAX_EVENTS: usize = 5_000_000;
+/// The memory budget of one export, 256 MiB.
+pub const EXPORT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+/// The most raw event bytes that one read holds.
+///
+/// Measured by `the_read_budget_keeps_one_export_under_256_mb`:
+/// - the largest event is 65 386 bytes (the stream refuses more than 65 536);
+/// - the largest line is 63 894 bytes;
+/// - the smallest valid event is 179 bytes (`MIN_EVENT_BYTES`);
+/// - the largest line-to-event ratio is 1.8222 (a small event: the fixed text of the line).
+///
+/// Formula: peak per raw byte = 1 (raw) + 2 (decoded record, conservative) + ratio (line) + 6 * ratio
+/// (JSON escape, worst case), so `derived = EXPORT_BUDGET_BYTES / (3 + 7 * ratio)` = 17 037 511 bytes.
+/// The constant is `derived` rounded down to a MiB: 16 MiB.
+pub const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
+/// The encoded size of the smallest valid event (measured, 179 bytes).
+pub const MIN_EVENT_BYTES: usize = 179;
+/// The default `max_events` of the console route. It is `MAX_ROUTE_MAX_EVENTS`: the 100 000 of the plan
+/// does not fit into `MAX_READ_BYTES` at `MIN_EVENT_BYTES` (P4).
+pub const DEFAULT_ROUTE_MAX_EVENTS: usize = MAX_ROUTE_MAX_EVENTS;
+/// The most `max_events` that the console route accepts: `MAX_READ_BYTES / MIN_EVENT_BYTES` (93 727), rounded
+/// down to a thousand.
+pub const MAX_ROUTE_MAX_EVENTS: usize = 93_000;
 /// The store delay that the summary counts, "10 min".
 const LATE_AFTER: Duration = Duration::from_secs(600);
 /// The most missing sequence numbers that the summary names for one instance.
@@ -56,16 +78,23 @@ impl Exit {
     }
 }
 
-/// The arguments of `decisions export`.
+/// What to export: the part of the arguments that the CLI and the console share.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportArgs {
+pub struct TraceQuery {
     pub org: Uuid,
     pub since: SystemTime,
     pub until: SystemTime,
+    /// The canonical PRN of the principal, when the export is filtered.
     pub principal: Option<String>,
     pub api_key: Option<String>,
     pub max_lag: Duration,
     pub max_events: usize,
+}
+
+/// The arguments of `decisions export`: the query and the CLI options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportArgs {
+    pub query: TraceQuery,
     pub out: Option<PathBuf>,
     pub report: Option<PathBuf>,
     pub nats_url_file: Option<PathBuf>,
@@ -73,10 +102,55 @@ pub struct ExportArgs {
     pub ca: Option<PathBuf>,
 }
 
-fn parse_time(flag: &str, value: &str) -> Result<SystemTime, String> {
+/// The longest `principal` or `api_key` filter, in bytes.
+pub const MAX_FILTER_BYTES: usize = 512;
+
+/// Parse an RFC 3339 time with an offset. The error names `name` and never shows the value.
+///
+/// # Errors
+///
+/// A text for the operator when the value is not an RFC 3339 time with an offset.
+pub fn parse_time(name: &str, value: &str) -> Result<SystemTime, String> {
     OffsetDateTime::parse(value, &Rfc3339)
         .map(SystemTime::from)
-        .map_err(|_| format!("{flag} must be an RFC 3339 time with an offset, for example 2026-11-01T00:00:00Z"))
+        .map_err(|_| format!("{name} must be an RFC 3339 time with an offset, for example 2026-11-01T00:00:00Z"))
+}
+
+/// The filters of one export, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filters {
+    /// The canonical PRN.
+    pub principal: Option<String>,
+    pub api_key: Option<String>,
+}
+
+/// Check the filters. A value is not empty and at most [`MAX_FILTER_BYTES`] bytes. The principal is a PRN
+/// and the result is its canonical form, so the filter matches the stored spelling.
+///
+/// # Errors
+///
+/// A text that names the field. It never shows the value.
+pub fn parse_filters(principal: Option<&str>, api_key: Option<&str>) -> Result<Filters, String> {
+    let check = |name: &str, v: &str| {
+        if v.is_empty() || v.len() > MAX_FILTER_BYTES {
+            Err(format!("{name} must have 1 to {MAX_FILTER_BYTES} bytes"))
+        } else {
+            Ok(())
+        }
+    };
+    let principal = principal
+        .map(|v| {
+            check("principal", v)?;
+            paigasus_kernel::Prn::parse(v).map(|p| p.canonical()).map_err(|_| "principal must be a PRN".to_owned())
+        })
+        .transpose()?;
+    let api_key = api_key
+        .map(|v| {
+            check("api_key", v)?;
+            Ok::<String, String>(v.to_owned())
+        })
+        .transpose()?;
+    Ok(Filters { principal, api_key })
 }
 
 fn parse_lag(value: &str) -> Result<Duration, String> {
@@ -148,14 +222,17 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     {
         return Err("--out and --report must be different files".to_owned());
     }
+    let filters = parse_filters(principal.as_deref(), api_key.as_deref()).map_err(|e| format!("--{}", e.replace("api_key", "api-key")))?;
     Ok(ExportArgs {
-        org,
-        since,
-        until,
-        principal,
-        api_key,
-        max_lag,
-        max_events,
+        query: TraceQuery {
+            org,
+            since,
+            until,
+            principal: filters.principal,
+            api_key: filters.api_key,
+            max_lag,
+            max_events,
+        },
         out,
         report,
         nats_url_file,
@@ -463,7 +540,7 @@ fn gaps_of(seqs: &BTreeSet<u64>) -> (u64, Vec<u64>) {
 /// # Errors
 ///
 /// [`ExportError`]: an event of another org, or too many events.
-pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> Result<Export, ExportError> {
+pub fn export(args: &TraceQuery, events: impl IntoIterator<Item = Exported>) -> Result<Export, ExportError> {
     let mut seen: HashSet<Uuid> = HashSet::new();
     let mut sequences: BTreeMap<Uuid, BTreeSet<u64>> = BTreeMap::new();
     let mut kept = Vec::new();
@@ -513,8 +590,8 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
     let mut skips: BTreeMap<usize, (SkipReason, usize)> = BTreeMap::new();
     let mut unregistered = 0usize;
     let mut severity_inferred = 0u64;
-    for record in &kept {
-        match encode(record) {
+    for record in kept.drain(..) {
+        match encode(&record) {
             Encoded::Line(line) => {
                 if record.cedar.as_ref().is_some_and(|c| c.action_group == ActionGroup::Unregistered) {
                     unregistered += 1;
@@ -576,12 +653,15 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
 
 #[cfg(test)]
 mod tests {
+    use paigasus_gateway_core::decision_log::MAX_FIELD_BYTES;
     use paigasus_gateway_core::decision_log::{CedarDetail, DecisionRecord, FindingRecord, RecordBasis, RecordHeader, ReportedCall, Side, build_response};
     use paigasus_gateway_core::{Basis, BlockCode, DecisionContext, ReportDecision, ReportEntry};
     use paigasus_kernel::CedarUid;
-    use paigasus_kernel::tool_policy::{Declared, Effect};
+    use paigasus_kernel::detect::Severity;
+    use paigasus_kernel::tool_policy::{Declared, Effect, PolicyOrigin, PolicyRef};
 
     use super::*;
+    use crate::adapters::decision_log::jetstream::MAX_MESSAGE_SIZE;
     use crate::adapters::decision_log::proto::to_event;
 
     const ORG: &str = "0190a100-0000-7000-8000-0000000000a1";
@@ -636,7 +716,7 @@ mod tests {
     fn lines_are_in_order_and_until_is_exclusive() {
         let args = args_of(&[]);
         let events = vec![plain(T0 + 7, 3, 3), plain(T0 + 10, 4, 4), plain(T0 + 3, 2, 2), plain(T0 - 1, 1, 1), plain(T0, 5, 5)];
-        let out = export(&args, events).expect("export");
+        let out = export(&args.query, events).expect("export");
         assert_eq!(out.lines.len(), 3, "since is inclusive, until is exclusive");
         assert!(out.lines[0].starts_with(&format!("@{T0} ")), "{}", out.lines[0]);
         assert!(out.lines[1].starts_with(&format!("@{} ", T0 + 3)));
@@ -648,13 +728,13 @@ mod tests {
     fn an_event_of_another_org_is_exit_3() {
         let args = args_of(&[]);
         let foreign = exported(&record(OTHER_ORG, T0 + 1, 1, 1, 1), 1);
-        let err = export(&args, vec![plain(T0 + 2, 2, 2), foreign]).unwrap_err();
+        let err = export(&args.query, vec![plain(T0 + 2, 2, 2), foreign]).unwrap_err();
         assert!(matches!(err, ExportError::WrongOrg(_)), "{err:?}");
         assert_eq!(err.exit(), Exit::WrongOrg);
         assert_eq!(err.exit().code(), 3);
         // An event outside the time range still stops the export: the org check comes first.
         let outside = exported(&record(OTHER_ORG, T0 + 500, 1, 1, 9), 1);
-        assert!(matches!(export(&args, vec![outside]), Err(ExportError::WrongOrg(_))));
+        assert!(matches!(export(&args.query, vec![outside]), Err(ExportError::WrongOrg(_))));
     }
 
     #[test]
@@ -662,7 +742,7 @@ mod tests {
         let args = args_of(&[]);
         let late = exported(&record(ORG, T0 + 1, 1, 1, 1), 11 * 60);
         let on_time = exported(&record(ORG, T0 + 2, 1, 2, 2), 10 * 60);
-        let out = export(&args, vec![late, on_time]).expect("export");
+        let out = export(&args.query, vec![late, on_time]).expect("export");
         assert_eq!(out.lines.len(), 2, "a late event is kept");
         assert_eq!(out.summary.late, 1, "exactly 10 min is not later than 10 min");
         assert!(out.summary.to_string().contains("1 decisions arrived later than 10 min"));
@@ -672,7 +752,7 @@ mod tests {
     fn duplicates_are_removed_and_counted() {
         let args = args_of(&[]);
         let a = plain(T0 + 1, 1, 1);
-        let out = export(&args, vec![a.clone(), plain(T0 + 2, 2, 2), a]).expect("export");
+        let out = export(&args.query, vec![a.clone(), plain(T0 + 2, 2, 2), a]).expect("export");
         assert_eq!(out.lines.len(), 2);
         assert_eq!(out.summary.duplicates, 1);
         assert!(out.summary.to_string().contains("removed 1 duplicates;"));
@@ -683,7 +763,7 @@ mod tests {
         let args = args_of(&[]);
         let a = |seq, id| exported(&record(ORG, T0 + 1, 1, seq, id), 1);
         let b = |seq, id| exported(&record(ORG, T0 + 1, 2, seq, id), 1);
-        let out = export(&args, vec![a(1, 1), a(2, 2), a(5, 5), b(1, 11), b(2, 12)]).expect("export");
+        let out = export(&args.query, vec![a(1, 1), a(2, 2), a(5, 5), b(1, 11), b(2, 12)]).expect("export");
         assert_eq!(out.summary.gaps.len(), 1, "only instance 1 has a gap");
         let text = out.summary.to_string();
         assert!(text.contains(&format!("sequence gaps: instance {}: 2 missing (3, 4)", Uuid::from_u128(1))), "{text}");
@@ -693,7 +773,7 @@ mod tests {
     #[test]
     fn a_huge_gap_is_counted_without_a_loop_and_listed_in_part() {
         let args = args_of(&[]);
-        let out = export(&args, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 1_000_000_000_000, 2)]).expect("export");
+        let out = export(&args.query, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 1_000_000_000_000, 2)]).expect("export");
         assert_eq!(out.summary.gaps[0].missing, 999_999_999_998);
         assert_eq!(out.summary.gaps[0].listed.len(), MAX_LISTED_GAPS);
         assert!(out.summary.to_string().contains(", ...)"));
@@ -702,8 +782,8 @@ mod tests {
     #[test]
     fn more_than_max_events_is_exit_4() {
         let args = args_of(&["--max-events", "2"]);
-        assert!(export(&args, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).is_ok(), "exactly the limit is allowed");
-        let err = export(&args, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2), plain(T0 + 3, 3, 3)]).unwrap_err();
+        assert!(export(&args.query, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).is_ok(), "exactly the limit is allowed");
+        let err = export(&args.query, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2), plain(T0 + 3, 3, 3)]).unwrap_err();
         assert_eq!(err, ExportError::TooMany);
         assert_eq!(err.exit().code(), 4);
     }
@@ -738,7 +818,7 @@ mod tests {
             .into_iter()
             .map(|r| exported(r, 1))
             .collect();
-        let out = export(&args, events).expect("export");
+        let out = export(&args.query, events).expect("export");
         let expected = format!(
             "exported 3 decisions for org {ORG} from 2023-11-14T22:13:20Z to 2023-11-14T22:13:30Z (until exclusive)\n\
 skipped 4: 2 request side, 1 truncated, 1 unsafe action id\n\
@@ -863,7 +943,7 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
                 bytes: Bytes::from(e.encode_to_vec()),
             }
         };
-        let out = export(&args_of(&[]), vec![old(1, 1), old(2, 2), plain(T0 + 3, 3, 3)]).expect("export");
+        let out = export(&args_of(&[]).query, vec![old(1, 1), old(2, 2), plain(T0 + 3, 3, 3)]).expect("export");
         assert_eq!(out.summary.severity_inferred, 2);
         assert!(out.lines[0].contains("max_severity: 3,"), "{}", out.lines[0]);
         let text = out.summary.to_string();
@@ -873,17 +953,19 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
 
     #[test]
     fn principal_and_api_key_filters_select_one_history() {
+        const PA: &str = "prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c3";
+        const PB: &str = "prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c4";
         let mk = |principal: &str, key: Option<&str>, seq: u64, id: u128| {
             let mut r = record(ORG, T0 + seq, 1, seq, id);
             r.principal_prn = principal.to_owned();
             r.api_key_id = key.map(ToOwned::to_owned);
             exported(&r, 1)
         };
-        let all = || vec![mk("prn:a", Some("k1"), 1, 1), mk("prn:b", Some("k2"), 2, 2), mk("prn:a", Some("k2"), 3, 3), mk("prn:b", None, 4, 4)];
-        assert_eq!(export(&args_of(&[]), all()).unwrap().lines.len(), 4);
-        assert_eq!(export(&args_of(&["--principal", "prn:a"]), all()).unwrap().lines.len(), 2);
-        assert_eq!(export(&args_of(&["--api-key", "k2"]), all()).unwrap().lines.len(), 2);
-        let both = export(&args_of(&["--principal", "prn:a", "--api-key", "k2"]), all()).unwrap();
+        let all = || vec![mk(PA, Some("k1"), 1, 1), mk(PB, Some("k2"), 2, 2), mk(PA, Some("k2"), 3, 3), mk(PB, None, 4, 4)];
+        assert_eq!(export(&args_of(&[]).query, all()).unwrap().lines.len(), 4);
+        assert_eq!(export(&args_of(&["--principal", PA]).query, all()).unwrap().lines.len(), 2);
+        assert_eq!(export(&args_of(&["--api-key", "k2"]).query, all()).unwrap().lines.len(), 2);
+        let both = export(&args_of(&["--principal", PA, "--api-key", "k2"]).query, all()).unwrap();
         assert_eq!(both.lines.len(), 1);
         assert!(both.lines[0].starts_with(&format!("@{} ", T0 + 3)));
         // A filter does not make a sequence gap: the gaps are those of the whole org in the range.
@@ -897,7 +979,7 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         // Field 999, varint 1: the tag (999 << 3) is 7992, as a varint 0xB8 0x3E.
         raw.extend_from_slice(&[0xB8, 0x3E, 0x01]);
         ev.bytes = Bytes::from(raw);
-        let out = export(&args_of(&[]), vec![ev]).expect("an unknown field is not an error");
+        let out = export(&args_of(&[]).query, vec![ev]).expect("an unknown field is not an error");
         assert_eq!(out.lines.len(), 1);
     }
 
@@ -907,7 +989,7 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
             stored_at: at(T0),
             bytes: Bytes::from_static(b"\xff\xff\xff"),
         };
-        let out = export(&args_of(&[]), vec![bad, plain(T0 + 1, 1, 1)]).expect("a bad event does not stop the export");
+        let out = export(&args_of(&[]).query, vec![bad, plain(T0 + 1, 1, 1)]).expect("a bad event does not stop the export");
         assert_eq!(out.lines.len(), 1);
         assert_eq!(out.summary.unmapped, 1);
     }
@@ -924,19 +1006,19 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
 
     #[test]
     fn an_unmappable_event_is_skipped_and_counted_with_a_warning() {
-        let out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1), unknown_enum(ORG, 2), plain(T0 + 3, 3, 3)]).expect("export");
+        let out = export(&args_of(&[]).query, vec![plain(T0 + 1, 1, 1), unknown_enum(ORG, 2), plain(T0 + 3, 3, 3)]).expect("export");
         assert_eq!(out.lines.len(), 2, "the other events are exported");
         assert_eq!(out.summary.unmapped, 1);
         let text = out.summary.to_string();
         assert!(text.contains("1 events could not be mapped (a newer gateway or a forged entry); they are not in the trace\n"), "{text}");
         assert!(text.contains("WARNING: the trace misses 1 events"), "{text}");
-        let none = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        let none = export(&args_of(&[]).query, vec![plain(T0 + 1, 1, 1)]).expect("export");
         assert!(!none.summary.to_string().contains("could not be mapped"));
     }
 
     #[test]
     fn an_unmappable_event_of_another_org_is_still_exit_3() {
-        let err = export(&args_of(&[]), vec![unknown_enum(OTHER_ORG, 2)]).unwrap_err();
+        let err = export(&args_of(&[]).query, vec![unknown_enum(OTHER_ORG, 2)]).unwrap_err();
         assert_eq!(err.exit(), Exit::WrongOrg);
     }
 
@@ -965,7 +1047,7 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         assert!(err.contains("--since") && err.contains("offset"), "{err}");
         let ok = parse_args(base(&["--since", "2026-01-01T00:00:00+02:00", "--until", "2026-01-02T00:00:00Z"])).unwrap();
         // 2026-01-01T00:00:00Z is 1767225600, and +02:00 is two hours earlier.
-        assert_eq!(ok.since, at(1_767_225_600 - 7200));
+        assert_eq!(ok.query.since, at(1_767_225_600 - 7200));
     }
 
     #[test]
@@ -975,9 +1057,9 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
             .map(ToString::to_string)
             .collect();
         let a = parse_args(v).unwrap();
-        assert_eq!(a.org.to_string(), ORG);
-        assert_eq!(a.max_lag, Duration::from_secs(3600));
-        assert_eq!(a.max_events, 5_000_000);
+        assert_eq!(a.query.org.to_string(), ORG);
+        assert_eq!(a.query.max_lag, Duration::from_secs(3600));
+        assert_eq!(a.query.max_events, 5_000_000);
         // A brace form is refused by `parse_org_uuid`.
         let braces: Vec<String> = ["--org", "{0190a100-0000-7000-8000-0000000000a1}", "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z"]
             .iter()
@@ -997,7 +1079,7 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
     /// R13: the summary warns when the read stopped at `until + max_lag`, and only then.
     #[test]
     fn the_summary_warns_when_the_read_stopped_at_the_bound() {
-        let mut out = export(&args_of(&[]), Vec::new()).expect("export");
+        let mut out = export(&args_of(&[]).query, Vec::new()).expect("export");
         assert!(!out.summary.to_string().contains("the read stopped at"));
         out.summary.read_stopped_at = Some(at(T0 + 3600));
         let text = out.summary.to_string();
@@ -1099,7 +1181,7 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         let mut flags: Vec<&str> = range.to_vec();
         flags.extend(["--max-lag", "90m", "--out", "t.log", "--report", "r.txt", "--creds", "c", "--ca", "ca", "--nats-url-file", "u"]);
         let a = parse_args(base(&flags)).unwrap();
-        assert_eq!(a.max_lag, Duration::from_secs(5400));
+        assert_eq!(a.query.max_lag, Duration::from_secs(5400));
         assert_eq!(a.out.as_deref(), Some(std::path::Path::new("t.log")));
         assert_eq!(a.report.as_deref(), Some(std::path::Path::new("r.txt")));
         assert!(a.creds.is_some() && a.ca.is_some() && a.nats_url_file.is_some());
@@ -1110,5 +1192,162 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         }
         assert!(parse_args(base(&["--since", "2026-01-01T00:00:00Z"])).is_err(), "--until is required");
         assert!(parse_args(vec!["--since".to_owned()]).unwrap_err().contains("missing value"));
+    }
+
+    #[test]
+    fn a_principal_filter_is_canonical() {
+        let upper = "prn:pgs:iam:::user/0190A100-0000-7000-8000-0000000000C3";
+        let canonical = "prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c3";
+        let f = parse_filters(Some(upper), None).unwrap();
+        assert_eq!(f.principal.as_deref(), Some(canonical));
+        let mk = |principal: &str, seq: u64, id: u128| {
+            let mut r = record(ORG, T0 + seq, 1, seq, id);
+            r.principal_prn = principal.to_owned();
+            exported(&r, 1)
+        };
+        let events = || vec![mk(canonical, 1, 1), mk("prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c4", 2, 2), mk(canonical, 3, 3)];
+        let mut with_upper = args_of(&[]).query;
+        with_upper.principal = f.principal;
+        let mut with_canonical = args_of(&[]).query;
+        with_canonical.principal = parse_filters(Some(canonical), None).unwrap().principal;
+        let a = export(&with_upper, events()).unwrap();
+        let b = export(&with_canonical, events()).unwrap();
+        assert_eq!(a.lines.len(), 2, "the filter keeps the two lines of the principal");
+        assert_eq!(a.lines, b.lines);
+        // The CLI flag takes the same path.
+        assert_eq!(args_of(&["--principal", upper]).query.principal.as_deref(), Some(canonical));
+    }
+
+    #[test]
+    fn a_filter_over_512_bytes_or_empty_or_not_a_prn_is_refused_without_its_value() {
+        let long = "k".repeat(513);
+        assert!(parse_filters(None, Some(&long)).unwrap_err().contains("api_key"));
+        assert!(parse_filters(None, Some(&"k".repeat(512))).is_ok());
+        assert!(parse_filters(Some(""), None).unwrap_err().contains("principal"));
+        assert!(parse_filters(None, Some("")).is_err());
+        let err = parse_filters(Some("not a prn"), None).unwrap_err();
+        assert!(err.contains("principal") && !err.contains("not a prn"), "{err}");
+        let err = parse_filters(None, Some(&long)).unwrap_err();
+        assert!(!err.contains(&long));
+        // A principal over the limit is refused before it is parsed, and its value is not echoed.
+        let big = format!("prn:pgs:iam:::user/{}", "a".repeat(600));
+        assert!(!parse_filters(Some(&big), None).unwrap_err().contains(&big));
+        // The CLI: a value that is not a PRN is a usage error (exit 1), and the text does not hold the value.
+        let mut v = base(&["--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z"]);
+        v.extend(["--principal".to_owned(), "secret-value".to_owned()]);
+        let err = parse_args(v).unwrap_err();
+        assert!(err.contains("--principal") && !err.contains("secret-value"), "{err}");
+    }
+
+    #[test]
+    fn parse_time_accepts_an_offset_and_refuses_none() {
+        assert_eq!(parse_time("since", "2026-01-01T02:00:00+02:00").unwrap(), parse_time("since", "2026-01-01T00:00:00Z").unwrap());
+        let err = parse_time("since", "2026-01-01T00:00:00").unwrap_err();
+        assert!(err.contains("since") && !err.contains("2026-01-01T00"), "{err}");
+    }
+
+    /// A record with every capped field at `MAX_FIELD_BYTES`.
+    fn full_record(id: u128) -> DecisionRecord {
+        let cap = "x".repeat(MAX_FIELD_BYTES);
+        let mut r = record(ORG, T0 + 1, 1, 1, id);
+        r.principal = Some(CedarUid {
+            entity_type: "Pgs::Iam::User".into(),
+            entity_id: cap.clone(),
+        });
+        r.scope_prn = cap.clone();
+        r.request_id = Some(cap.clone());
+        r.api_key_id = Some(cap.clone());
+        r.session = paigasus_kernel::tool_policy::SessionInfo::new(cap.clone(), 7);
+        r.ingress = cap.clone();
+        r.model = cap.clone();
+        r.tool.name = cap.clone();
+        r.tool.namespace = cap.clone();
+        r.tool.action_id = cap.clone();
+        r.tool.kind = cap.clone();
+        r.tool.call_id = cap;
+        r
+    }
+
+    /// Add one item at a time with `add` until the event passes `MAX_MESSAGE_SIZE`, then remove the last item.
+    fn filled(mut r: DecisionRecord, add: impl Fn(&mut CedarDetail, usize), remove: impl Fn(&mut CedarDetail)) -> Exported {
+        r.cedar = Some(CedarDetail::new(
+            Effect::Deny,
+            vec![],
+            vec![],
+            false,
+            Vec::new(),
+            None,
+            Declared::Unknown,
+            ActionGroup::Unregistered,
+            Duration::ZERO,
+        ));
+        for i in 0.. {
+            add(r.cedar.as_mut().unwrap(), i);
+            if to_event(&r).encode_to_vec().len() > MAX_MESSAGE_SIZE as usize {
+                remove(r.cedar.as_mut().unwrap());
+                break;
+            }
+        }
+        exported(&r, 1)
+    }
+
+    #[test]
+    fn the_read_budget_keeps_one_export_under_256_mb() {
+        let q = args_of(&[]).query;
+        let wide = "k".repeat(MAX_FIELD_BYTES);
+        // Shape 1, the longest line per event byte: findings that differ in their kind only. The line lists each kind.
+        let kinds = filled(
+            full_record(1),
+            |c, i| c.findings.push(FindingRecord::new(format!("{i:x>w$}", w = MAX_FIELD_BYTES), Some(Severity::Low), "", "")),
+            |c| {
+                c.findings.pop();
+            },
+        );
+        // Shape 2, the largest event: findings with every field full, and policies.
+        let full = filled(
+            full_record(2),
+            |c, i| {
+                c.findings
+                    .push(FindingRecord::new(format!("{i:x>w$}", w = MAX_FIELD_BYTES), Some(Severity::High), wide.clone(), wide.clone()));
+                c.determining.push(PolicyRef::new(PolicyOrigin::Tenant, format!("{i:p>w$}", w = MAX_FIELD_BYTES)));
+            },
+            |c| {
+                c.determining.pop();
+                c.findings.pop();
+            },
+        );
+        let mut ratio = 0f64;
+        let mut largest_event = 0usize;
+        let mut largest_line = 0usize;
+        for ev in [kinds, full, plain(T0 + 1, 1, 3)] {
+            let event_bytes = ev.bytes.len();
+            assert!(event_bytes <= MAX_MESSAGE_SIZE as usize, "{event_bytes}");
+            let line_bytes = export(&q, vec![ev]).unwrap().lines.first().expect("the event gives a line").len();
+            ratio = ratio.max(line_bytes as f64 / event_bytes as f64);
+            largest_event = largest_event.max(event_bytes);
+            largest_line = largest_line.max(line_bytes);
+        }
+        // A shape that did not fill the event would make the measurement worthless.
+        assert!(largest_event > MAX_MESSAGE_SIZE as usize - 2_000, "the largest event is {largest_event} bytes");
+        // The smallest valid event: every optional field empty.
+        let mut small = record(ORG, T0 + 1, 1, 1, 4);
+        small.request_id = None;
+        small.scope_prn = String::new();
+        small.ingress = String::new();
+        small.model = String::new();
+        small.principal_prn = String::new();
+        small.tool.name = "a".into();
+        small.tool.action_id = "a".into();
+        let min_event = to_event(&small).encode_to_vec().len();
+        assert!(export(&q, vec![exported(&small, 1)]).unwrap().lines.len() == 1, "the smallest event is valid");
+        // peak per raw byte: 1 (raw) + 2 (decoded record, conservative) + ratio (line) + 6 * ratio (JSON escape, worst case)
+        let derived = (EXPORT_BUDGET_BYTES as f64 / (3.0 + 7.0 * ratio)) as usize;
+        eprintln!("MEASURED largest_event={largest_event} largest_line={largest_line} ratio={ratio} derived={derived} min_event={min_event}");
+        assert!(MAX_READ_BYTES <= derived, "MAX_READ_BYTES {MAX_READ_BYTES} > derived {derived}; measured ratio {ratio}");
+        assert!(derived - MAX_READ_BYTES < 1024 * 1024, "MAX_READ_BYTES is `derived` rounded down to a MiB");
+        assert_eq!(MIN_EVENT_BYTES, min_event, "MIN_EVENT_BYTES pins the smallest valid event");
+        const { assert!(MAX_ROUTE_MAX_EVENTS <= MAX_READ_BYTES / MIN_EVENT_BYTES) };
+        assert_eq!(MAX_ROUTE_MAX_EVENTS, MAX_READ_BYTES / MIN_EVENT_BYTES / 1000 * 1000);
+        const { assert!(DEFAULT_ROUTE_MAX_EVENTS <= MAX_ROUTE_MAX_EVENTS) };
     }
 }

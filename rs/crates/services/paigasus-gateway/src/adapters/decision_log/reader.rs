@@ -96,7 +96,7 @@ pub struct ReadResult {
     pub stopped_at: Option<SystemTime>,
 }
 
-/// Read the events of `args.org` that JetStream stored from `since - max_lag` on, in stream order. The end of
+/// Read the events of `args.query.org` that JetStream stored from `since - max_lag` on, in stream order. The end of
 /// the read is the first of three limits (P-13):
 /// - the `num_pending` of the consumer at its creation;
 /// - the first message that JetStream stored after `until + max_lag` (symmetric to the start at
@@ -120,8 +120,8 @@ pub async fn read_bounded(args: &ExportArgs) -> Result<ReadResult, ReaderError> 
     let url = nats_url(args)?;
     let client = connect(args, &url).await?;
     let js = jetstream::new(client);
-    let subject = subject_for(&args.org.to_string()).ok_or_else(|| ReaderError::Nats("the org has no subject".to_owned()))?;
-    let start = args.since.checked_sub(args.max_lag).unwrap_or(SystemTime::UNIX_EPOCH);
+    let subject = subject_for(&args.query.org.to_string()).ok_or_else(|| ReaderError::Nats("the org has no subject".to_owned()))?;
+    let start = args.query.since.checked_sub(args.query.max_lag).unwrap_or(SystemTime::UNIX_EPOCH);
     let stream = js.get_stream_no_info(STREAM).await.map_err(|e| nats("get stream", e.kind()))?;
     let consumer = stream
         .create_consumer(OrderedConfig {
@@ -139,9 +139,9 @@ pub async fn read_bounded(args: &ExportArgs) -> Result<ReadResult, ReaderError> 
         return Ok(ReadResult { events: out, stopped_at: None });
     }
     let mut messages = consumer.messages().await.map_err(|e| nats("start read", e.kind()))?;
-    let cap = args.max_events.saturating_mul(2);
+    let cap = args.query.max_events.saturating_mul(2);
     // `None` when the bound does not fit into a `SystemTime`: then there is no time bound.
-    let stop_after = args.until.checked_add(args.max_lag);
+    let stop_after = args.query.until.checked_add(args.query.max_lag);
     while (out.len() as u64) < pending {
         let next = tokio::time::timeout(IDLE_TIMEOUT, messages.next())
             .await
@@ -195,7 +195,7 @@ pub async fn run(args: Vec<String>) -> Exit {
             return e.exit();
         }
     };
-    let mut result = match export(&args, read.events) {
+    let mut result = match export(&args.query, read.events) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");
