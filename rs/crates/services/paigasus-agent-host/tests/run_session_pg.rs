@@ -28,30 +28,10 @@ use paigasus_agent_host_core::run::SessionRow;
 use paigasus_helikon::core::{ContentPart, ConversationSnapshot, SequenceId, Session, SessionError, SessionEvent};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, SqlErr, Statement, TransactionTrait};
 use serde_json::json;
-use support::inbox::{insert_inbox, migrated_postgres};
+use support::inbox::migrated_postgres;
+use support::session::{Fixture, fixture};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-/// One inbox, one thread and one `running` run of that thread, all with fresh ids.
-struct Fixture {
-    inbox: Uuid,
-    thread: Uuid,
-    run: Uuid,
-}
-
-async fn fixture(db: &DatabaseConnection) -> Fixture {
-    let (inbox, thread, run) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    insert_inbox(db, Uuid::new_v4(), inbox, Uuid::new_v4(), Uuid::new_v4()).await;
-    db.execute_unprepared(&format!("INSERT INTO thread (id, inbox_id) VALUES ('{thread}', '{inbox}')"))
-        .await
-        .expect("insert thread");
-    db.execute_unprepared(&format!(
-        "INSERT INTO run (id, inbox_id, thread_id, lease_token, status) VALUES ('{run}', '{inbox}', '{thread}', 1, 'running')"
-    ))
-    .await
-    .expect("insert run");
-    Fixture { inbox, thread, run }
-}
 
 fn row(n: usize) -> SessionRow {
     SessionRow {
@@ -261,6 +241,58 @@ async fn the_buffer_follows_the_committed_events() {
 
     assert_eq!(texts(&session.take_buffer()), ["b0", "b1"]);
     assert_eq!(texts(&session.events(None).await.expect("events after take")), ["m0", "m1"]);
+}
+
+/// `history_len` counts the projected items and reads the committed events once: the session
+/// keeps that read, so a row that a later transaction commits is not seen by the same session.
+#[tokio::test]
+async fn history_len_counts_the_projected_rows_and_reads_once() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let txn = db.begin().await.expect("begin");
+    write_session(&txn, fx.inbox, fx.thread, fx.run, "N", &[row(0), row(1)]).await.expect("write");
+    txn.commit().await.expect("commit");
+
+    let session = PgRunSession::new(db.clone(), ThreadId::from_uuid(fx.thread), false);
+    assert_eq!(session.history_len().await.expect("history_len"), 2);
+
+    let txn = db.begin().await.expect("begin");
+    write_session(&txn, fx.inbox, fx.thread, fx.run, "N", &[row(2)]).await.expect("write third");
+    txn.commit().await.expect("commit third");
+
+    assert_eq!(session.history_len().await.expect("history_len again"), 2, "the read is kept");
+    assert_eq!(session.snapshot().await.expect("snapshot").messages.len(), 2, "snapshot reuses the read");
+    assert_eq!(texts(&session.events(None).await.expect("events")), ["m0", "m1"], "events reuse the read");
+
+    let fresh = PgRunSession::new(db, ThreadId::from_uuid(fx.thread), false);
+    assert_eq!(fresh.history_len().await.expect("history_len, new session"), 3);
+    assert_eq!(texts(&fresh.events(None).await.expect("events, new session")), ["m0", "m1", "m2"]);
+}
+
+/// The memo changes nothing that the session returns: the same events in the same order with
+/// the same bytes, before and after the first read, and the buffer still follows the committed events.
+#[tokio::test]
+async fn the_memo_returns_the_same_events_on_every_call() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let txn = db.begin().await.expect("begin");
+    write_session(&txn, fx.inbox, fx.thread, fx.run, "N", &[row(0), row(1)]).await.expect("write");
+    txn.commit().await.expect("commit");
+
+    let session = PgRunSession::new(db, ThreadId::from_uuid(fx.thread), false);
+    session.append(&[buffered("b0")]).await.expect("append");
+    let bytes = |events: &[SessionEvent]| serde_json::to_vec(events).expect("serialize");
+    let first = bytes(&session.events(None).await.expect("first read"));
+    assert_eq!(session.history_len().await.expect("history_len"), 2);
+    let second = bytes(&session.events(None).await.expect("second read"));
+    assert_eq!(first, second, "a repeated read gives the same bytes");
+    assert_eq!(texts(&session.events(None).await.expect("events")), ["m0", "m1", "b0"]);
 }
 
 /// An agent with the `memory` tool and the scripted model.
