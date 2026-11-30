@@ -20,6 +20,7 @@ use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
 use paigasus_agent_host::application::worker::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
+use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, ThreadId};
 use paigasus_agent_host_core::memory::conformance::fresh_scope;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
@@ -270,6 +271,7 @@ fn scripted_agent() -> AgentDefinition {
         model_id: "scripted".to_owned(),
         instructions: "Use the memory tool.".to_owned(),
         tool_names: vec!["memory".to_owned()],
+        context: ContextPolicy::default(),
     }
 }
 

@@ -5,6 +5,7 @@
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
+use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, InboxRecord};
 use paigasus_kernel::resource_name::Prn;
 use serde::Deserialize;
@@ -83,6 +84,7 @@ fn fields(name: &str, model: &str, instructions: &str, tools: &[String]) -> Agen
         model_id: model.to_owned(),
         instructions: instructions.to_owned(),
         tool_names: tools.to_vec(),
+        context: ContextPolicy::default(),
     }
 }
 

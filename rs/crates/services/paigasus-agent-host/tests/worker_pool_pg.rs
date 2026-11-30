@@ -29,6 +29,7 @@ use paigasus_agent_host::application::worker::pool::{PoolSettings, run_worker_po
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host_core::claim::ClaimConfig;
+use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::{EventId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::NewInboxEvent;
@@ -479,6 +480,7 @@ async fn an_agent_created_while_the_pool_runs_is_served_without_a_restart() {
         model_id: "scripted".to_owned(),
         instructions: "Be brief.".to_owned(),
         tool_names: Vec::new(),
+        context: ContextPolicy::default(),
     };
     let agent = admin.create(&caller, org, fields).await.expect("create the agent");
     let inbox = admin

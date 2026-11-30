@@ -98,8 +98,11 @@ impl AgentAdmin {
     }
 
     /// Replace the fields of an agent. `version` is the version that the caller read.
-    pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, fields: AgentFields) -> Result<AgentRecord, AdminError> {
+    pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, mut fields: AgentFields) -> Result<AgentRecord, AdminError> {
         let row = self.authorized_agent(caller, agent, MANAGE_AGENTS_ACTION).await?;
+        // The transports send no policy yet, so an update keeps the stored one. Task 5 replaces
+        // this with a patch.
+        fields.context = row.definition.context;
         self.check_fields(&fields)?;
         let record = self.registry.update(&row.definition.id, version, &fields, self.gateway.rule_for(&fields.model_id)).await?;
         log_agent_write("UpdateAgent", caller, &record);

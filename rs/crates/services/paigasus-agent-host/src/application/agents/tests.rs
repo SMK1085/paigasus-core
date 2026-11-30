@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::agent::AgentDefinition;
+use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::inbox::Inbox;
 use paigasus_agent_host_core::registry::{Page, RegistryError};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -140,6 +141,7 @@ impl MemRegistry {
                 model_id: "m1".to_owned(),
                 instructions: "Be brief.".to_owned(),
                 tool_names: vec![],
+                context: ContextPolicy::default(),
             },
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
@@ -199,6 +201,7 @@ impl AgentRegistry for MemRegistry {
                 model_id: fields.model_id.clone(),
                 instructions: fields.instructions.clone(),
                 tool_names: fields.tool_names.clone(),
+                context: fields.context,
             },
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
@@ -381,6 +384,7 @@ fn fields() -> AgentFields {
         model_id: "m1".to_owned(),
         instructions: "Be brief.".to_owned(),
         tool_names: vec!["memory".to_owned()],
+        context: ContextPolicy::default(),
     }
 }
 

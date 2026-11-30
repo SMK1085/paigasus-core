@@ -41,9 +41,9 @@ use crate::adapters::persistence::session_store::write_session;
 const STORE_ATTEMPTS: u32 = 3;
 
 /// `$1` = run, `$2` = token, `$3` = status, `$4` = final output, `$5` = error (the stop reason),
-/// `$6`..`$9` = the token usage. No row means "already committed or lease lost".
+/// `$6`..`$10` = the token usage. No row means "already committed or lease lost".
 const RUN_DONE_SQL: &str = "UPDATE run SET status = $3, finished_at = now(), final_output = $4, error = $5, \
-     input_tokens = $6, output_tokens = $7, cached_input_tokens = $8, reasoning_tokens = $9 \
+     input_tokens = $6, output_tokens = $7, cached_input_tokens = $8, reasoning_tokens = $9, cache_creation_input_tokens = $10 \
      WHERE id = $1 AND status = 'running' AND lease_token = $2 RETURNING thread_id";
 
 /// `$1` = run, `$2` = token, `$3` = error. The token columns stay null: the usage of a failed run
@@ -221,6 +221,7 @@ fn run_done(run: Uuid, token: i64, status: &str, output: Option<String>, reason:
             big(usage.output_tokens).into(),
             big(usage.cached_input_tokens).into(),
             big(usage.reasoning_tokens).into(),
+            big(usage.cache_creation_input_tokens).into(),
         ],
     )
 }

@@ -8,6 +8,7 @@ mod support;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::persistence::agent_registry::{GATEWAY_ORG_LOCK_KEY, PgAgentRegistry};
+use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::AgentRegistry;
 use paigasus_agent_host_core::registry::{AgentFields, GatewayModels, PageRequest, RegistryError};
@@ -30,6 +31,7 @@ fn fields(name: &str) -> AgentFields {
         model_id: "scripted".to_string(),
         instructions: "be brief".to_string(),
         tool_names: vec!["a".to_string(), "b".to_string()],
+        context: ContextPolicy::default(),
     }
 }
 
@@ -492,4 +494,34 @@ async fn a_refused_gateway_update_changes_nothing_and_a_rule_free_write_is_not_c
     );
     // The same org passes.
     reg.update(&in_org(1, 10), 1, &on_gateway("a2"), Some(&gateway())).await.expect("the same org");
+}
+
+#[tokio::test]
+async fn a_created_agent_stores_and_returns_its_policy() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db);
+    let policy = ContextPolicy {
+        prompt_cache: PromptCache::OneHour,
+        overhead_budget_tokens: 900,
+    };
+    let created = reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
+    assert_eq!(created.definition.context, policy);
+    let got = reg.get(u(10)).await.expect("get").expect("row");
+    assert_eq!(got.definition.context, policy);
+}
+
+#[tokio::test]
+async fn an_update_replaces_the_policy() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db);
+    reg.create(&agent_id(10), &fields("one"), None).await.expect("create");
+    let policy = ContextPolicy {
+        prompt_cache: PromptCache::Off,
+        overhead_budget_tokens: 5,
+    };
+    let updated = reg.update(&agent_id(10), 1, &AgentFields { context: policy, ..fields("one") }, None).await.expect("update");
+    assert_eq!(updated.version, 2);
+    let got = reg.get(u(10)).await.expect("get").expect("row");
+    assert_eq!(got.definition.context, policy);
+    assert_eq!(got.version, 2);
 }

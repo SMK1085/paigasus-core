@@ -30,6 +30,8 @@ fn usage(u: &TokenUsage) -> RunUsage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
         cached_input_tokens: u.cached_input_tokens,
+        // Task 3b maps `TokenUsage.cache_creation_input_tokens` after the Helikon release (SMA-883).
+        cache_creation_input_tokens: 0,
         reasoning_tokens: u.reasoning_tokens,
     }
 }
@@ -307,6 +309,7 @@ mod tests {
             input_tokens: 7,
             output_tokens: 3,
             cached_input_tokens: 1,
+            cache_creation_input_tokens: 0,
             reasoning_tokens: 2,
         };
         assert_eq!(

@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::agent::AgentDefinition;
+use crate::context::ContextPolicy;
 use crate::ids::InboxId;
 use crate::inbox::Inbox;
 
@@ -25,6 +26,8 @@ pub struct AgentFields {
     pub model_id: String,
     pub instructions: String,
     pub tool_names: Vec<String>,
+    /// The full context policy that the registry stores. A write replaces the stored policy.
+    pub context: ContextPolicy,
 }
 
 /// A stored agent with its version and its times.

@@ -55,6 +55,7 @@ mod tests {
     use std::sync::Arc;
 
     use paigasus_agent_host_core::agent::AgentDefinition;
+    use paigasus_agent_host_core::context::ContextPolicy;
     use paigasus_agent_host_core::ids::AgentId;
     use paigasus_agent_host_core::memory::conformance::fresh_scope;
     use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
@@ -74,6 +75,7 @@ mod tests {
             model_id: "m".to_owned(),
             instructions: "Be brief.".to_owned(),
             tool_names: tool_names.iter().map(|t| (*t).to_owned()).collect(),
+            context: ContextPolicy::default(),
         }
     }
 

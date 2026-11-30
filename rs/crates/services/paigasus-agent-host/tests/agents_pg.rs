@@ -6,6 +6,7 @@ mod support;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host_core::agent::AgentDefinition;
+use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentResolver, RepositoryError};
 use sea_orm::ConnectionTrait;
@@ -30,6 +31,7 @@ async fn an_inbox_of_an_active_agent_resolves_to_its_row() {
             model_id: "scripted".to_owned(),
             instructions: "Be brief.".to_owned(),
             tool_names: vec!["memory".to_owned()],
+            context: ContextPolicy::default(),
         }
     );
     assert_eq!(resolved.principal, PrincipalId::from_uuid(u(4)));
@@ -60,4 +62,22 @@ async fn an_unknown_inbox_is_not_found() {
     insert_agent(&db, u(1), u(3), "scripted", "test", &[]).await;
     let resolver = PgAgentResolver::new(db);
     assert_eq!(resolver.resolve(&InboxId::new(u(1), u(99))).await, Err(RepositoryError::NotFound));
+}
+
+#[tokio::test]
+async fn the_resolver_reads_the_policy() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_agent(&db, u(1), u(3), "scripted", "Be brief.", &[]).await;
+    insert_inbox(&db, u(1), u(2), u(3), u(4)).await;
+    db.execute_unprepared(&format!("UPDATE agent SET prompt_cache = '1h', overhead_budget_tokens = 7 WHERE id = '{}'", u(3)))
+        .await
+        .expect("set the policy");
+    let resolved = PgAgentResolver::new(db).resolve(&InboxId::new(u(1), u(2))).await.expect("resolves");
+    assert_eq!(
+        resolved.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 7,
+        }
+    );
 }
