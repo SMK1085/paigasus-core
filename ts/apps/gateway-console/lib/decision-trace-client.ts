@@ -17,7 +17,9 @@ export function fetchDecisionTrace(baseUrl: string, bearer: string, query: Trace
   const headers: Record<string, string> = { authorization: `Bearer ${bearer}`, 'paigasus-org': query.org };
   if (correlationId !== null) headers['paigasus-correlation-id'] = correlationId;
   // The timeout bounds the wait for the response HEAD only. The timer is cleared when the head
-  // arrives, so a slow body (a large export) is bounded by the caller's `signal` alone.
+  // arrives, so a slow body (a large export) is bounded by the caller's `signal` alone. After the
+  // head, a stalled body has two bounds: the browser's `request.signal` (the caller passes it as
+  // `signal`) and the gateway's own `timeout_secs`, which ends the export on its side.
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new DOMException('The gateway did not answer in time.', 'TimeoutError')), DECISION_TRACE_HEADER_TIMEOUT_MS);
   return fetch(url, { method: 'GET', headers, signal: AbortSignal.any([signal, timeout.signal]), cache: 'no-store' }).finally(() => clearTimeout(timer));
