@@ -270,6 +270,10 @@ pub trait RunCapabilities: Send + Sync {
     fn has_tool(&self, tool: &str) -> bool;
     /// The ids of every model that the host serves.
     fn model_ids(&self) -> Vec<String>;
+    /// The token limits of a model. A model with no known limits (a test model) returns `None`.
+    fn model_limits(&self, _model: &str) -> Option<crate::context::ModelLimits> {
+        None
+    }
 }
 
 /// The committer of a run outcome. Owner: SMA-790.
