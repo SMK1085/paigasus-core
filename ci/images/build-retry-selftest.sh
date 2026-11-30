@@ -83,7 +83,7 @@ say_fail() {
 
 # --- loader ------------------------------------------------------------------------------------
 extract_fn() {
-  awk -v want="$1() {" '$0 == want { on = 1 } on { print } on && $0 == "}" { on = 0 }' "$RUN_SH"
+  want="$1() {" awk 'BEGIN { want = ENVIRON["want"] } $0 == want { on = 1 } on { print } on && $0 == "}" { on = 0 }' "$RUN_SH"
 }
 
 [ -d "$FX" ] || infra "no fixture directory ${FX}"
@@ -176,7 +176,7 @@ run_retry() {
   calls="$(cat "$T/calls")"
   sleeps="$(join_lines "$T/sleeps")"
   n_argv="$(awk 'END { print NR + 0 }' "$T/argv")"
-  n_bad="$(awk -v want="$ARGV_WANT" '$0 != want { n++ } END { print n + 0 }' "$T/argv")"
+  n_bad="$(want="$ARGV_WANT" awk 'BEGIN { want = ENVIRON["want"] } $0 != want { n++ } END { print n + 0 }' "$T/argv")"
   if [ "$rc" -ne "$want_rc" ]; then
     say_fail "$row" "rc ${rc}, expected ${want_rc}" "$T/$row.out"
   elif [ "$calls" != "$want_calls" ]; then
@@ -244,12 +244,15 @@ row_R6d() { classify_row R6d F-dpkgtest 1; }
 row_R6e() { classify_row R6e F-ok 1; }
 
 # --- whole-line pins ---------------------------------------------------------------------------
+# Each awk in this file reads its wanted text from ENVIRON, not from `-v`. awk applies escape
+# processing to a `-v` value, and gawk and busybox awk drop a trailing backslash, so the pin on
+# 'build_rs_with_retry "$build_log" \' found 0 copies on the arm64 runner, which uses gawk.
 count_line() {
-  awk -v want="$2" '{ l = $0; sub(/^[[:space:]]+/, "", l); if (l == want) n++ } END { print n + 0 }' "$1"
+  want="$2" awk 'BEGIN { want = ENVIRON["want"] } { l = $0; sub(/^[[:space:]]+/, "", l); if (l == want) n++ } END { print n + 0 }' "$1"
 }
 
 drop_line() {
-  awk -v want="$2" '{ l = $0; sub(/^[[:space:]]+/, "", l); if (l != want) print }' "$1"
+  want="$2" awk 'BEGIN { want = ENVIRON["want"] } { l = $0; sub(/^[[:space:]]+/, "", l); if (l != want) print }' "$1"
 }
 
 # pin_rows <row> <fn-file> <line> — the pin on the real text, then on a copy without the line.
