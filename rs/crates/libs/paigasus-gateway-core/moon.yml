@@ -37,3 +37,5 @@ tasks:
       - '/rs/tools/paigasus-policy-compiler/tests/fixtures/decision-trace*'
       # SMA-753 P15: `tests/history_parity.rs` replays every case of the decision corpus.
       - '/rs/tools/paigasus-policy-compiler/corpus/**/*'
+      # SMA-815: `tests/replay_schema.rs` relaxes the golden tenant schema.
+      - '/rs/tools/paigasus-policy-compiler/tests/golden/tenant_schema.json'

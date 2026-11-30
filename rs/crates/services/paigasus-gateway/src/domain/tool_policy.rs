@@ -40,6 +40,9 @@ pub struct TenantSettings {
     /// The webhook providers that the tenant opted in to, sorted and unique. Empty from a source
     /// with no opt-in list.
     pub webhooks: Arc<[String]>,
+    /// Whether the tenant opted in to the judge model (SMA-857 § 6.6). `false` from a source with
+    /// no judge opt-in.
+    pub judge: bool,
 }
 
 /// The policy text, the tool catalog and the version of one tenant.

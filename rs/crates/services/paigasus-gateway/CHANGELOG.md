@@ -29,6 +29,37 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - Rollout note: add a provider to every gateway pod before a tenant opts in. Roll out the new IAM
   before the new gateway. An older IAM ignores the `webhooks` setting and gives every tenant an
   empty list. Then no provider runs, and no finding shows it (SMA-856).
+- The judge model. An operator configures one OpenAI-compatible model in
+  `[tool_policy.detectors.judge]`. The pipeline sends a tool call to the judge when its highest
+  earlier severity is in `[min_severity, max_severity]` (default `low` to `medium`), or when its
+  tool is in `always_tools`. A block verdict gives the finding `judge_block` (detector `judge`,
+  severity `high`, version `p1`). A failure gives `detector_error` with detector `judge`, the
+  configured `failure_severity` (default `high`) and the failure as its version. A bounded cache
+  keeps the verdicts. The tokens are charged to the tenant budget by default (`billing =
+  "tenant"`), also in mode `log_only`. No default model ships: no tested chat model passed the
+  benchmark rule (`docs/evals/2026-11-29-sma-857-judge-bench.md`). See
+  `docs/ops/RUNBOOK-tool-policies.md` section 12 (SMA-857).
+- `judge.max_argument_bytes` (default 65536, 1024 to 1048576) bounds the call arguments that go
+  to the judge. The gateway does not cut the arguments. A call with larger arguments sends no
+  request and gets `detector_error` version `too_large` at the `failure_severity` (SMA-857).
+- The judge opt-in. A tenant opts in with the new IAM setting `judge` (gRPC
+  `PutToolPolicySettingsRequest.judge`, REST `judge`). With the file policy source, an
+  `[[tool_policy.org]]` entry sets `judge = true`. The flag is part of the version token of the
+  policy cache (SMA-857).
+- New metrics: `gateway_tool_policy_judge_calls_total{outcome}` (15 fixed outcomes) and
+  `gateway_tool_policy_judge_tokens_total{billing}`. `gateway_tokens_charged_total` gets the new
+  `source="judge"`. `gateway_tool_policy_detector_seconds{stage="judge"}` measures the judge
+  stage. With a judge, `gateway_tool_policy_findings_total` primes four more judge triples
+  (SMA-857).
+- A new alert, `GatewayJudgeFailing`: the judge failure outcomes are more than 20 % of the judge
+  calls for 10 minutes (SMA-857).
+- The holds that queue behind a decision are now decided together in one batch, in completion
+  order. A hold waits for at most one decision before its own decision starts. A hold that a
+  timeout ruled on during the batch is skipped (SMA-857).
+- Rollout note: roll out the new IAM and the new gateway to every gateway pod before a tenant
+  opts in to the judge. An old gateway reads no `judge` field, so it ignores the opt-in and gives
+  no `not_configured` finding. A rollback of
+  migration m0018 drops every judge opt-in, and no finding shows it (SMA-857).
 - The key `max_response_bytes` (default 33554432, env `GATEWAY_MAX_RESPONSE_BYTES`, minimum 1). It
   caps the non-stream upstream read of chat, with tool interception on or off. Responses and messages use their own `max_held_bytes`.
 - The error code `upstream-response-too-large`: a 502 of type `api_error`. It is not retryable, and
@@ -36,6 +67,13 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Changed
 
+- `[tool_policy.detectors] timeout_ms` now bounds only the built-in and webhook stages. The judge
+  has its own budget, `judge.timeout_ms` (default 1250). With `[tool_policy] enabled = true`, the
+  boot checks `2 × (detectors.timeout_ms + judge.timeout_ms) + history_ms + 250 <=
+  decide_timeout_secs × 1000` (SMA-857).
+- **Breaking for a webhook configuration:** `judge_block` is now a reserved finding kind. A
+  webhook provider that returns `judge_block` now gets a `check` failure for that call, and a
+  webhook that declares `judge_block` in `kinds` fails at boot (SMA-857 D13).
 - The gateway now caps the non-stream upstream body. A body over the cap gives a 502
   `upstream-response-too-large`. Three deployments change with no config change (SMA-759):
   1. Chat with interception off: an answer over 32 MiB changes from 200 to 502.

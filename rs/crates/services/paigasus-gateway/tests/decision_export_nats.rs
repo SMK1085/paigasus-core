@@ -181,6 +181,27 @@ async fn the_reader_and_the_binary_export_one_org() {
     assert!(!stderr.contains("the read stopped at"), "the read reached the end of the stream: {stderr}");
     assert_eq!(std::fs::read_to_string(&report).unwrap(), stderr, "the report is the stderr summary");
 
+    // `--policy-schema`: the relaxed copy is written beside the trace, and the summary names it. The records name
+    // `Get_Weather`, which the schema does not declare, so the summary counts the four lines as undeclared.
+    let schema_text = "namespace Pgs::Iam { entity Principal; entity Organization; entity User; }\n\
+namespace Pgs::Gateway { action search appliesTo { principal: [Pgs::Iam::User], resource: [Pgs::Iam::Organization], context: { input: { q: String } } }; }\n";
+    let schema = dir.path().join("schema.cedarschema");
+    std::fs::write(&schema, schema_text).unwrap();
+    let (out_b, report_b) = (dir.path().join("trace2.log"), dir.path().join("report2.txt"));
+    let mut extra_b = range(t0);
+    extra_b.extend(["--policy-schema".to_owned(), schema.display().to_string()]);
+    let (url3, out3, report3) = (stack.url.clone(), out_b.clone(), report_b.clone());
+    let output_b = tokio::task::spawn_blocking(move || run_cli(&url3, &extra_b, &out3, &report3)).await.unwrap();
+    let stderr_b = String::from_utf8_lossy(&output_b.stderr).to_string();
+    assert_eq!(output_b.status.code(), Some(0), "stderr: {stderr_b}");
+    let relaxed_file = dir.path().join("trace2.log.replay.cedarschema");
+    assert_eq!(
+        std::fs::read_to_string(&relaxed_file).unwrap(),
+        paigasus_gateway_core::decision_log::replay_schema::relax(schema_text).unwrap()
+    );
+    assert!(stderr_b.contains(&format!("Replay against {}.", relaxed_file.display())), "{stderr_b}");
+    assert!(stderr_b.contains("WARNING: 4 lines name an action that"), "{stderr_b}");
+
     // A URL on argv is refused at the CLI boundary. The command is complete otherwise (a valid range and a URL in
     // the environment), so only `--nats-url` can make it fail. The error names the flag and never prints its value.
     let bad = std::process::Command::new(env!("CARGO_BIN_EXE_paigasus-gateway"))

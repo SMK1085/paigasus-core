@@ -10,18 +10,21 @@ use uuid::Uuid;
 pub enum AuditOutcome {
     Committed,
     Denied,
+    Allowed,
 }
 impl AuditOutcome {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Committed => "committed",
             Self::Denied => "denied",
+            Self::Allowed => "allowed",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "committed" => Some(Self::Committed),
             "denied" => Some(Self::Denied),
+            "allowed" => Some(Self::Allowed),
             _ => None,
         }
     }
@@ -63,9 +66,10 @@ mod tests {
     use super::*;
     #[test]
     fn outcome_roundtrips_through_wire_strings() {
-        for o in [AuditOutcome::Committed, AuditOutcome::Denied] {
+        for o in [AuditOutcome::Committed, AuditOutcome::Denied, AuditOutcome::Allowed] {
             assert_eq!(AuditOutcome::parse(o.as_str()), Some(o));
         }
+        assert_eq!(AuditOutcome::parse("allowed"), Some(AuditOutcome::Allowed));
         assert_eq!(AuditOutcome::parse("nope"), None);
     }
     #[test]

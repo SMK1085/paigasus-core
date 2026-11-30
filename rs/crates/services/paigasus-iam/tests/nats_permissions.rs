@@ -98,6 +98,7 @@ struct Fixture {
     provisioner: Identity,
     gw_publisher: Identity,
     gw_reader: Identity,
+    gw_exporter: Identity,
     gw_provisioner: Identity,
 }
 
@@ -116,6 +117,7 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
     let provisioner = mint(dir.path(), "iam-provisioner");
     let gw_publisher = mint(dir.path(), "gateway-decision-publisher");
     let gw_reader = mint(dir.path(), "gateway-decision-reader");
+    let gw_exporter = mint(dir.path(), "gateway-decision-exporter");
     let gw_provisioner = mint(dir.path(), "gateway-decision-provisioner");
     let sys = mint(dir.path(), "sys");
 
@@ -132,6 +134,7 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
         .replace("{{PROVISIONER_NKEY}}", &provisioner.public_key)
         .replace("{{GW_DEC_PUBLISHER_NKEY}}", &gw_publisher.public_key)
         .replace("{{GW_DEC_READER_NKEY}}", &gw_reader.public_key)
+        .replace("{{GW_DEC_EXPORTER_NKEY}}", &gw_exporter.public_key)
         .replace("{{GW_DEC_PROVISIONER_NKEY}}", &gw_provisioner.public_key);
 
     // Named, not inlined: `server_conf` varies per caller (the TLS fixture picks a different file),
@@ -161,6 +164,7 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
         provisioner,
         gw_publisher,
         gw_reader,
+        gw_exporter,
         gw_provisioner,
     })
 }
@@ -961,6 +965,7 @@ async fn a_rotated_credential_restores_a_denied_publish_without_a_restart() {
 const GW_STREAM: &str = "GATEWAY_DECISIONS";
 const GW_PUBLISHER_INBOX: &str = "_INBOX_GW_DEC";
 const GW_READER_INBOX: &str = "_INBOX_GW_RD";
+const GW_EXPORTER_INBOX: &str = "_INBOX_GW_EXP";
 const GW_PROVISIONER_INBOX: &str = "_INBOX_GW_PROV";
 
 /// The stream config of `ops/nats/subjects.env`, except `max_bytes`: the fixture account holds
@@ -1146,6 +1151,74 @@ async fn the_decision_reader_cannot_publish_or_purge() {
     expect_publish_denied(&client, &mut events, "gateway.decision.x").await;
     expect_publish_denied(&client, &mut events, "$JS.API.STREAM.PURGE.GATEWAY_DECISIONS").await;
     expect_publish_denied(&client, &mut events, "$JS.API.STREAM.CREATE.X").await;
+}
+
+#[tokio::test]
+async fn the_decision_exporter_reads_with_a_pull_consumer_and_deletes_it() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (pclient, _pevents) = client_for(&fixture, &fixture.gw_provisioner, GW_PROVISIONER_INBOX).await;
+    jetstream::new(pclient)
+        .get_or_create_stream(gw_stream_config())
+        .await
+        .expect("the provisioner grant must cover stream creation");
+    let (wclient, _wevents) = client_for(&fixture, &fixture.gw_publisher, GW_PUBLISHER_INBOX).await;
+    let wjs = jetstream::new(wclient);
+    let subject = format!("gateway.decision.{}", Uuid::from_u128(9));
+    gw_publish(&wjs, &subject, "decision-1").await;
+    gw_publish(&wjs, &subject, "decision-2").await;
+
+    let (client, _events) = client_for(&fixture, &fixture.gw_exporter, GW_EXPORTER_INBOX).await;
+    let stream = jetstream::new(client).get_stream_no_info(GW_STREAM).await.expect("get_stream_no_info makes no network call");
+    let consumer = stream
+        .create_consumer(jetstream::consumer::pull::Config {
+            filter_subject: subject.clone(),
+            ack_policy: jetstream::consumer::AckPolicy::None,
+            deliver_policy: jetstream::consumer::DeliverPolicy::All,
+            inactive_threshold: Duration::from_secs(5),
+            ..Default::default()
+        })
+        .await
+        .expect("the exporter grants must cover an unnamed pull consumer create");
+    let name = consumer.cached_info().name.clone();
+    let mut batch = consumer.fetch().max_messages(2).expires(Duration::from_secs(10)).messages().await.expect("start the read");
+    let mut read = Vec::new();
+    while let Some(msg) = tokio::time::timeout(Duration::from_secs(10), batch.next()).await.expect("a published event must be delivered") {
+        let msg = msg.expect("message is Ok");
+        assert_eq!(msg.subject.as_str(), subject);
+        read.push(msg);
+    }
+    assert_eq!(read.len(), 2);
+    stream.delete_consumer(&name).await.expect("the exporter grant must cover CONSUMER.DELETE on its own consumer");
+
+    // The provisioner reads the stream info, because the exporter has no STREAM.INFO grant.
+    let (pclient, _pevents) = client_for(&fixture, &fixture.gw_provisioner, GW_PROVISIONER_INBOX).await;
+    let gw_stream = jetstream::new(pclient).get_stream(GW_STREAM).await.expect("get the stream");
+    assert_eq!(gw_stream.cached_info().state.consumer_count, 0);
+}
+
+#[tokio::test]
+async fn the_decision_exporter_cannot_publish_or_purge() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.gw_exporter, GW_EXPORTER_INBOX).await;
+    for subject in [
+        "gateway.decision.x",
+        "$JS.API.STREAM.PURGE.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.CREATE.X",
+        "$JS.API.STREAM.DELETE.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.UPDATE.GATEWAY_DECISIONS",
+    ] {
+        expect_publish_denied(&client, &mut events, subject).await;
+    }
+}
+
+#[tokio::test]
+async fn the_decision_exporter_cannot_use_the_reader_inbox() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.gw_exporter, GW_READER_INBOX).await;
+    // The subscribe is accepted locally; the broker answers with a permissions violation.
+    let _subscribed = client.subscribe(format!("{GW_READER_INBOX}.>")).await;
+    client.flush().await.expect("flush");
+    expect_permissions_violation(&mut events, &format!("{GW_READER_INBOX}.>")).await;
 }
 
 #[tokio::test]
