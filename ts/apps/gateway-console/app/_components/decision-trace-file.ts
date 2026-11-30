@@ -21,7 +21,10 @@ export function fromUtcInput(value: string): string {
   return /T\d{2}:\d{2}$/.test(value) ? `${value}:00Z` : `${value}Z`;
 }
 
-/** Saves the Blob as a file through an `<a download>` and releases the object URL. */
+/** How long the object URL stays valid after the click. Safari can cancel a download that loses its URL at once. */
+export const REVOKE_DELAY_MS = 1000;
+
+/** Saves the Blob as a file through an `<a download>` and releases the object URL after a delay. */
 export function saveBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -31,5 +34,5 @@ export function saveBlob(blob: Blob, fileName: string): void {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
 }
