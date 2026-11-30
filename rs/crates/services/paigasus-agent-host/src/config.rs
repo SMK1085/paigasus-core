@@ -573,8 +573,8 @@ pub struct ModelConfig {
     pub model: String,
     /// The limit of output tokens of one call. Required. Range 1 to 128000.
     pub max_output_tokens: u32,
-    /// The context window of the model, in tokens. Required. It is greater than
-    /// `max_output_tokens` and at most 2000000.
+    /// The context window of the model, in tokens. Required. It is at least
+    /// `max_output_tokens` plus 2 and at most 2000000. A smaller room admits no overhead budget.
     pub context_window_tokens: u32,
 }
 
@@ -1234,7 +1234,8 @@ impl Config {
                     max,
                 });
             }
-            let (value, min, max) = (u64::from(model.context_window_tokens), u64::from(model.max_output_tokens) + 1, 2_000_000);
+            // An overhead budget is at least 1 and less than the room, so the room is at least 2.
+            let (value, min, max) = (u64::from(model.context_window_tokens), u64::from(model.max_output_tokens) + 2, 2_000_000);
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange {
                     key: "models.context_window_tokens",
@@ -1274,6 +1275,8 @@ impl Config {
 #[cfg(test)]
 #[allow(clippy::result_large_err)]
 mod tests {
+    use paigasus_agent_host_core::context::{ContextPolicy, ModelLimits, OVERHEAD_BUDGET_TOKENS_MIN};
+
     use super::*;
 
     fn with_url() -> Config {
@@ -2644,7 +2647,7 @@ mod tests {
     }
 
     #[test]
-    fn context_window_tokens_is_required_and_above_the_output_limit() {
+    fn context_window_tokens_is_required_and_leaves_room_for_a_budget() {
         figment::Jail::expect_with(|jail| {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             let without = MODEL.replace("context_window_tokens = 200000\n", "");
@@ -2657,13 +2660,28 @@ mod tests {
         let err = |value| ConfigError::ValueOutOfRange {
             key: "models.context_window_tokens",
             value,
-            min: 16_001,
+            min: 16_002,
             max: 2_000_000,
         };
         assert_eq!(with(16_000), Err(err(16_000)));
-        assert_eq!(with(16_001), Ok(()));
+        assert_eq!(with(16_001), Err(err(16_001)));
+        assert_eq!(with(16_002), Ok(()));
         assert_eq!(with(2_000_000), Ok(()));
         assert_eq!(with(2_000_001), Err(err(2_000_001)));
+        // The smallest window that the config accepts admits the smallest budget. One less does not.
+        let admits = |context_window_tokens| {
+            let limits = ModelLimits {
+                max_output_tokens: 16_000,
+                context_window_tokens,
+            };
+            let policy = ContextPolicy {
+                overhead_budget_tokens: OVERHEAD_BUDGET_TOKENS_MIN,
+                ..ContextPolicy::default()
+            };
+            policy.validate(Some(limits)).is_ok()
+        };
+        assert!(admits(16_002));
+        assert!(!admits(16_001));
     }
 
     #[test]

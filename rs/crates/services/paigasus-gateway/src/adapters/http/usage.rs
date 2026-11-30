@@ -299,13 +299,15 @@ impl UsageScanner {
         }
         if has_usage_object(&self.data)
             && let Some(value) = serde_json::from_slice::<Value>(&self.data).ok()
-            && let Some(total) = value.pointer("/usage/total_tokens").and_then(Value::as_u64)
         {
-            self.reported = Some(total);
+            // The cache count does not need a usable total. The last count replaces an earlier one.
             if let Some(read) = chat_cache_read(&value) {
                 self.cache_read = Some(read);
             }
-            return;
+            if let Some(total) = value.pointer("/usage/total_tokens").and_then(Value::as_u64) {
+                self.reported = Some(total);
+                return;
+            }
         }
         self.records = self.records.saturating_add(1);
     }
@@ -558,6 +560,30 @@ mod tests {
             reader.feed(std::slice::from_ref(byte));
         }
         assert_eq!(reader.cache_tokens().read, Some(3));
+    }
+
+    /// The cache count does not need a usable total. The completion fallback does not change.
+    #[test]
+    fn the_chat_stream_reads_the_cache_without_a_usable_total() {
+        let details = |cached: u64| format!("\"prompt_tokens_details\":{{\"cached_tokens\":{cached}}}");
+        for total in ["", "\"total_tokens\":null,", "\"total_tokens\":\"many\",", "\"total_tokens\":-1,"] {
+            let record = format!("data: {{\"choices\":[],\"usage\":{{{total}{}}}}}\n\n", details(4));
+            let scanner = scan(&[record.as_str()]);
+            assert_eq!(scanner.cache_tokens(), CacheTokens { read: Some(4), write: None }, "{total:?}");
+            assert_eq!((scanner.completion_records(), scanner.reported_total()), (1, None), "the fallback counts the record: {total:?}");
+        }
+        // The last count replaces the earlier one, with or without a total. Nothing is added.
+        let no_total = |cached: u64| format!("data: {{\"usage\":{{{}}}}}\n\n", details(cached));
+        for (stream, read, records, total) in [
+            (format!("{}{}", no_total(4), no_total(6)), 6, 2, None),
+            (format!("{}{}", usage_chunk_cached(10, 3), no_total(5)), 5, 1, Some(10)),
+            (format!("{}{}", no_total(5), usage_chunk_cached(10, 3)), 3, 1, Some(10)),
+            (format!("{}{}", no_total(5), usage_chunk(7)), 5, 1, Some(7)),
+        ] {
+            let scanner = scan(&[stream.as_str()]);
+            let got = (scanner.cache_tokens().read, scanner.completion_records(), scanner.reported_total());
+            assert_eq!(got, (Some(read), records, total), "{stream}");
+        }
     }
 
     #[test]
