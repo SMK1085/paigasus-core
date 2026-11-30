@@ -118,7 +118,7 @@ export function DecisionTraceForm({ orgId }: { readonly orgId: string }): ReactE
         <Input id="decision-trace-until" type="datetime-local" value={until} onChange={(event) => setUntil(event.target.value)} />
         <Label htmlFor="decision-trace-principal">Principal (optional)</Label>
         <Input id="decision-trace-principal" value={principal} onChange={(event) => setPrincipal(event.target.value)} />
-        <Label htmlFor="decision-trace-api-key">API key (optional)</Label>
+        <Label htmlFor="decision-trace-api-key">API key ID (optional)</Label>
         <Input id="decision-trace-api-key" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
         <div className="flex gap-2">
           <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={running || since === '' || until === ''}>

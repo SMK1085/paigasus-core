@@ -98,6 +98,7 @@ describe('the local checks, in order', () => {
     ['an unknown key', { ...GOOD, extra: 1 }],
     ['a missing until', { org: ORG, since: SINCE }],
     ['a principal over 512 characters', { ...GOOD, principal: 'p'.repeat(513) }],
+    ['an API key secret in the key ID field', { ...GOOD, apiKey: 'pgs_sk_abc123_topsecretvalue' }],
   ])('refuses %s with 400 and never calls the gateway', async (_name, body) => {
     const { route, fetchTrace } = setup(() => new Response('{}'));
     const response = await route(post(body));

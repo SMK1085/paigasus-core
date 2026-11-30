@@ -78,6 +78,12 @@ describe('DecisionTraceForm', () => {
     expect(JSON.parse(init?.body as string)).toEqual({ org: ORG, since: '2026-11-01T00:00:00Z', until: '2026-11-08T00:00:00Z', principal: 'alice' });
   });
 
+  it('labels the key filter as an API key ID', () => {
+    render(<DecisionTraceForm orgId={ORG} />);
+    expect(screen.getByLabelText('API key ID (optional)')).toBeTruthy();
+    expect(screen.queryByLabelText('API key (optional)')).toBeNull();
+  });
+
   it('an_empty_trace_saves_an_empty_file', async () => {
     vi.stubGlobal('fetch', () => Promise.resolve(ok({ lines: 0, skipped: {}, summary: [], warnings: [], trace: '' })));
     render(<DecisionTraceForm orgId={ORG} />);

@@ -109,6 +109,9 @@ pub struct ExportArgs {
 /// The longest `principal` or `api_key` filter, in bytes.
 pub const MAX_FILTER_BYTES: usize = 512;
 
+/// The start of an API key secret (`pgs_sk_<keyid>_<secret>`). The `api_key` filter takes the key ID only.
+const API_KEY_SECRET_PREFIX: &str = "pgs_sk_";
+
 /// Parse an RFC 3339 time with an offset. The error names `name` and never shows the value.
 ///
 /// # Errors
@@ -151,6 +154,10 @@ pub fn parse_filters(principal: Option<&str>, api_key: Option<&str>) -> Result<F
     let api_key = api_key
         .map(|v| {
             check("api_key", v)?;
+            // The filter matches the key ID. A pasted secret would reach the query string and the audit row.
+            if v.starts_with(API_KEY_SECRET_PREFIX) {
+                return Err("api_key must be an API key ID, not an API key secret".to_owned());
+            }
             Ok::<String, String>(v.to_owned())
         })
         .transpose()?;
@@ -1219,6 +1226,18 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         assert_eq!(a.lines, b.lines);
         // The CLI flag takes the same path.
         assert_eq!(args_of(&["--principal", upper]).query.principal.as_deref(), Some(canonical));
+    }
+
+    #[test]
+    fn an_api_key_filter_that_looks_like_a_secret_is_refused_without_its_value() {
+        let secret = "pgs_sk_abc123_topsecretvalue";
+        let err = parse_filters(None, Some(secret)).unwrap_err();
+        assert!(err.contains("api_key") && !err.contains("topsecretvalue") && !err.contains(secret), "{err}");
+        assert!(parse_filters(None, Some("abc123")).is_ok());
+        let mut argv: Vec<String> = ["--org", ORG].iter().chain(RANGE.iter()).map(ToString::to_string).collect();
+        argv.extend(["--api-key".to_owned(), secret.to_owned()]);
+        let err = parse_args(argv).unwrap_err();
+        assert!(err.contains("--api-key") && !err.contains("topsecretvalue"), "{err}");
     }
 
     #[test]

@@ -36,7 +36,12 @@ const TraceBody = z.strictObject({
   since: rfc3339Z,
   until: rfc3339Z,
   principal: z.string().max(512).optional(),
-  apiKey: z.string().max(512).optional(),
+  // The filter matches the key ID. A pasted secret (`pgs_sk_...`) must not reach a URL or the audit row.
+  apiKey: z
+    .string()
+    .max(512)
+    .refine((value) => !value.startsWith('pgs_sk_'))
+    .optional(),
 });
 
 /** At most `max` bytes of the error body as text. A failed read gives an empty string. */
