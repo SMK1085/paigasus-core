@@ -554,3 +554,30 @@ Expected: the five versions of Step 2. Also check that the "report release gaps"
 git add docs/superpowers/plans/2026-11-30-sma-791-pr-h-helikon.md
 git commit -m "docs(rs): record the Helikon release that PR A pins"
 ```
+
+---
+
+## Release record
+
+Date: 2026-11-30. PR 424 merged as squash commit `cc657531`. Release PR 426 merged as `3eccd481`.
+
+| Crate | crates.io version |
+|---|---|
+| `paigasus-helikon` | 0.12.0 |
+| `paigasus-helikon-core` | 0.9.0 |
+| `paigasus-helikon-providers-anthropic` | 0.5.0 |
+| `paigasus-helikon-sessions-testkit` | 0.4.0 |
+| `paigasus-helikon-runtime-tokio` | 0.4.0 |
+
+Pins for `rs/crates/services/paigasus-agent-host/Cargo.toml`:
+
+| Crate | Old pin | New pin |
+|---|---|---|
+| `paigasus-helikon` | `=0.10.0` | `=0.12.0` |
+| `paigasus-helikon-providers-anthropic` | `=0.4.0` | `=0.5.0` |
+| `paigasus-helikon-sessions-testkit` (dev) | `=0.3.3` | `=0.4.0` |
+
+Contract changes that PR A must handle:
+
+- The `RunUsage` input now includes the cached tokens.
+- `TokenUsage.cache_creation_input_tokens` and `RunResult.last_call_usage` exist.
