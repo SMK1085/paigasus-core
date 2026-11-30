@@ -188,9 +188,11 @@ fields.
 - Each PR adds its own columns in its own migration (`m0007`, `m0008`). The columns are `NOT NULL`
   with the defaults above, except `compact_at_tokens`, which is nullable.
 - **Model window.** `[[models]]` config gets a required `context_window_tokens` (greater than
-  `max_output_tokens`) in PR B. `RunCapabilities` gets `context_window(model) -> Option<u32>`. A
-  model without a window (a test model, `HOST/src/adapters/helikon/model_registry.rs:53-57`)
-  never compacts.
+  `max_output_tokens`) in PR A, not in PR B. `RunCapabilities` gets
+  `model_limits(model) -> Option<ModelLimits>`. `ModelLimits` holds `max_output_tokens` and
+  `context_window_tokens`. Its `input_room()` is the window minus `max_output_tokens`. A model
+  without limits (a test model, `HOST/src/adapters/helikon/model_registry.rs:53-57`) never
+  compacts.
 - **Input room.** `room = context_window_tokens − max_output_tokens`. This is the largest input
   that Anthropic accepts (H0 confirms).
 - **Threshold.** The effective threshold is `compact_at_tokens`, or `0.6 × room` when it is
@@ -470,7 +472,8 @@ fields.
 - The overhead is an estimate (characters / 4), not a count call. The default budget is 16000
   tokens.
 - The trigger uses the last model call's input. The default threshold is 60% of the input room
-  (window − `max_output_tokens`). `context_window_tokens` becomes a required `[[models]]` key.
+  (window − `max_output_tokens`). `context_window_tokens` becomes a required `[[models]]` key in PR A. The port method is
+  `RunCapabilities::model_limits(model) -> Option<ModelLimits>`.
 - `summary_max_tokens` (default 4096) is separate from the model's `max_output_tokens`.
 - `compaction = off` exists, as a kill switch and for the negative control.
 - An update with an absent policy field keeps the stored value.

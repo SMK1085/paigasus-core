@@ -25,7 +25,7 @@ fn write_config(dir: &std::path::Path, addr: &str, key_file: &std::path::Path) {
         dir.join("agent-host.toml"),
         format!(
             "[gateway]\nbase_url = \"http://{addr}\"\napi_key_file = \"{key}\"\nread_timeout_ms = 5000\n\n\
-             [[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\n\n\
+             [[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n\n\
              [worker]\nconcurrency = 1\npoll_interval_ms = 200\n",
             key = key_file.display(),
         ),

@@ -29,8 +29,9 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.ca_file` | `AGENT_HOST_GATEWAY__CA_FILE` | none | PEM file of trust anchors. The file REPLACES the platform roots. It must hold every root that the gateway chain needs. |
 | `gateway.connect_timeout_ms` | `AGENT_HOST_GATEWAY__CONNECT_TIMEOUT_MS` | `5000` | Time limit to make the connection. Range 100 to 60000. It counts in the run budget rule of `gateway.read_timeout_ms`. |
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
-| `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model` and `max_output_tokens`. |
+| `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
 | `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
+| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be greater than `models.max_output_tokens` and at most 2000000. |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -133,6 +134,7 @@ Each `[[models]]` table has these keys:
 - `provider`: the only value is `anthropic`.
 - `model`: the model id that the gateway gets. It is not empty.
 - `max_output_tokens`: required. Range 1 to 128000.
+- `context_window_tokens`: required. It must be greater than `max_output_tokens` and at most 2000000.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
 The agent host sends no `cache_control` and no native tool types. A model call has 3 attempts: the first call and 2 retries.

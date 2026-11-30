@@ -52,6 +52,7 @@
 # provider = "anthropic"
 # model = "claude-sonnet-5-5"   # the model id that the gateway gets
 # max_output_tokens = 4096      # required. Range 1 to 128000
+# context_window_tokens = 200000 # required. Greater than max_output_tokens, at most 2000000
 
 # [lease]
 # ttl_secs = 30             # 3 to 600, and at least 3 x heartbeat_interval_secs

@@ -78,6 +78,7 @@ fn register_on(addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegist
         provider: ModelProvider::Anthropic,
         model: "claude-sonnet-5-5".to_owned(),
         max_output_tokens: 16000,
+        context_window_tokens: 200_000,
     }];
     let mut models = ModelRegistry::default();
     let probe = register(&mut models, &gateway, &entries).expect("register the gateway model");

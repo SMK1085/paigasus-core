@@ -14,6 +14,8 @@ manifest sets `publish = false`.
 
 - The gateway model. An agent can name a `[[models]]` entry. The agent host calls Claude
   through the gateway route `POST /v1/messages`, with the `[gateway]` and `[[models]]` config sections.
+- The config key `models.context_window_tokens`. It is required for each `[[models]]` entry. It must be
+  greater than `max_output_tokens` and at most 2000000.
 - The host-fault class. A fault of the host or of the gateway link gives the attempt back and never
   moves an event to `dead`. The run row has `error_class = 'host_fault'`.
 - The config keys `worker.host_fault_pause_after` and `worker.host_fault_pause_secs`. The worker

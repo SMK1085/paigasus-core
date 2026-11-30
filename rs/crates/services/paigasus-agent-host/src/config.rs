@@ -573,6 +573,9 @@ pub struct ModelConfig {
     pub model: String,
     /// The limit of output tokens of one call. Required. Range 1 to 128000.
     pub max_output_tokens: u32,
+    /// The context window of the model, in tokens. Required. It is greater than
+    /// `max_output_tokens` and at most 2000000.
+    pub context_window_tokens: u32,
 }
 
 /// The provider of a `[[models]]` entry. `anthropic` is the only value.
@@ -1226,6 +1229,15 @@ impl Config {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange {
                     key: "models.max_output_tokens",
+                    value,
+                    min,
+                    max,
+                });
+            }
+            let (value, min, max) = (u64::from(model.context_window_tokens), u64::from(model.max_output_tokens) + 1, 2_000_000);
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::ValueOutOfRange {
+                    key: "models.context_window_tokens",
                     value,
                     min,
                     max,
@@ -2427,7 +2439,7 @@ mod tests {
     }
 
     const GATEWAY: &str = "[gateway]\nbase_url = \"https://gw.example/prefix\"\napi_key_file = \"/run/secrets/k\"\n";
-    const MODEL: &str = "[[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\n";
+    const MODEL: &str = "[[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n";
 
     /// Load `toml` as `agent-host.toml`. The load must succeed. `validate` is the caller's job.
     fn gateway_cfg(toml: &str) -> Config {
@@ -2629,6 +2641,29 @@ mod tests {
         assert_eq!(with(128_001), Err(err(128_001)));
         assert_eq!(with(1), Ok(()));
         assert_eq!(with(128_000), Ok(()));
+    }
+
+    #[test]
+    fn context_window_tokens_is_required_and_above_the_output_limit() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let without = MODEL.replace("context_window_tokens = 200000\n", "");
+            jail.create_file("agent-host.toml", &format!("{GATEWAY}{without}"))?;
+            let err = Config::load().expect_err("context_window_tokens is required");
+            assert!(err.to_string().contains("context_window_tokens"), "{err}");
+            Ok(())
+        });
+        let with = |n: u32| gateway_cfg(&format!("{GATEWAY}{}", MODEL.replace("200000", &n.to_string()))).validate();
+        let err = |value| ConfigError::ValueOutOfRange {
+            key: "models.context_window_tokens",
+            value,
+            min: 16_001,
+            max: 2_000_000,
+        };
+        assert_eq!(with(16_000), Err(err(16_000)));
+        assert_eq!(with(16_001), Ok(()));
+        assert_eq!(with(2_000_000), Ok(()));
+        assert_eq!(with(2_000_001), Err(err(2_000_001)));
     }
 
     #[test]
