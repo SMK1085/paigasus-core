@@ -47,7 +47,7 @@ impl FileIdentity {
 /// Write `bytes` to `path`, with no protected identity. See [`write_guarded_ids`]. Tests use it.
 #[cfg(test)]
 pub(crate) fn write_guarded(path: &Path, protected: &[&Path], bytes: &[u8]) -> Result<(), WriteError> {
-    write_guarded_ids(path, protected, &[], bytes)
+    write_guarded_ids(path, protected, &[], bytes).map(|_| ())
 }
 
 /// Write `bytes` to `path`. The file opens with no truncation. On unix the opened file is compared (device and
@@ -56,7 +56,10 @@ pub(crate) fn write_guarded(path: &Path, protected: &[&Path], bytes: &[u8]) -> R
 /// identity does not depend on a path, so a protected file that was renamed after the read stays protected. A
 /// protected path that does not exist is skipped. If the identity of the opened file cannot be read, the write
 /// fails before the truncation. On other systems the check compares the paths only.
-pub(crate) fn write_guarded_ids(path: &Path, protected: &[&Path], identities: &[FileIdentity], bytes: &[u8]) -> Result<(), WriteError> {
+///
+/// On success the function returns the identity of the file that it wrote. A caller keeps it to protect this
+/// output from a later write, even if another process renames the file in between.
+pub(crate) fn write_guarded_ids(path: &Path, protected: &[&Path], identities: &[FileIdentity], bytes: &[u8]) -> Result<FileIdentity, WriteError> {
     #[cfg(not(unix))]
     let _ = identities;
     #[cfg(not(unix))]
@@ -64,10 +67,10 @@ pub(crate) fn write_guarded_ids(path: &Path, protected: &[&Path], identities: &[
         return Err(WriteError::Alias);
     }
     let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).map_err(WriteError::Io)?;
+    let opened = FileIdentity::of(&file).map_err(WriteError::Io)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let opened = FileIdentity::of(&file).map_err(WriteError::Io)?;
         if identities.contains(&opened) {
             return Err(WriteError::Alias);
         }
@@ -82,7 +85,8 @@ pub(crate) fn write_guarded_ids(path: &Path, protected: &[&Path], identities: &[
     }
     file.set_len(0).map_err(WriteError::Io)?;
     file.write_all(bytes).map_err(WriteError::Io)?;
-    file.flush().map_err(WriteError::Io)
+    file.flush().map_err(WriteError::Io)?;
+    Ok(opened)
 }
 
 #[cfg(all(test, unix))]
@@ -116,5 +120,26 @@ mod tests {
         std::fs::hard_link(&protected, &out).unwrap();
         assert!(matches!(write_guarded(&out, &[&protected], b"new"), Err(WriteError::Alias)));
         assert_eq!(std::fs::read_to_string(&protected).unwrap(), "keep");
+    }
+
+    #[test]
+    fn the_returned_identity_is_the_identity_of_the_written_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("o.txt");
+        let written = write_guarded_ids(&out, &[], &[], b"x").unwrap();
+        assert_eq!(written, FileIdentity::of(&std::fs::File::open(&out).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn a_hard_link_of_a_renamed_earlier_output_is_refused_by_the_returned_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, moved, second) = (dir.path().join("first.txt"), dir.path().join("moved.txt"), dir.path().join("second.txt"));
+        let identity = write_guarded_ids(&first, &[], &[], b"first").unwrap();
+        std::fs::rename(&first, &moved).unwrap();
+        std::fs::hard_link(&moved, &second).unwrap();
+        // The old path does not exist now. Only the identity can find the alias.
+        let result = write_guarded_ids(&second, &[&first], &[identity], b"second");
+        assert!(matches!(result, Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "first");
     }
 }

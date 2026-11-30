@@ -67,7 +67,7 @@ pub fn run_relax_schema(args: Vec<String>) -> Exit {
         }
     };
     match write_guarded_ids(&parsed.out, &[parsed.policy_schema.as_path()], &[input.identity], relaxed.as_bytes()) {
-        Ok(()) => {}
+        Ok(_) => {}
         Err(WriteError::Alias) => {
             eprintln!("error: --out must not be the same file as --policy-schema");
             return Exit::BadArgs;

@@ -170,14 +170,15 @@ pub async fn read_bounded(args: &ExportArgs) -> Result<ReadResult, ReaderError> 
     Ok(ReadResult { events: out, stopped_at: None })
 }
 
-fn write_all(args: &ExportArgs, protected: &[&Path], identities: &[FileIdentity], lines: &[String]) -> Result<(), WriteError> {
+/// Write the trace. The result holds the identity of the `--out` file, or nothing when the trace goes to stdout.
+fn write_all(args: &ExportArgs, protected: &[&Path], identities: &[FileIdentity], lines: &[String]) -> Result<Option<FileIdentity>, WriteError> {
     let mut text = lines.join("\n");
     if !text.is_empty() {
         text.push('\n');
     }
     match &args.out {
-        Some(path) => write_guarded_ids(path, protected, identities, text.as_bytes()),
-        None => std::io::stdout().lock().write_all(text.as_bytes()).map_err(WriteError::Io),
+        Some(path) => write_guarded_ids(path, protected, identities, text.as_bytes()).map(Some),
+        None => std::io::stdout().lock().write_all(text.as_bytes()).map(|()| None).map_err(WriteError::Io),
     }
 }
 
@@ -241,8 +242,8 @@ pub async fn run(args: Vec<String>) -> Exit {
     let trace_protected: Vec<&Path> = args.policy_schema.iter().chain(args.report.iter()).map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
     // The identity of the opened schema does not depend on its path after the read.
     let schema_ids: Vec<FileIdentity> = relaxed.iter().map(|(_, _, identity)| *identity).collect();
-    match write_all(&args, &trace_protected, &schema_ids, &result.lines) {
-        Ok(()) => {}
+    let trace_id = match write_all(&args, &trace_protected, &schema_ids, &result.lines) {
+        Ok(identity) => identity,
         Err(WriteError::Alias) => {
             eprintln!("error: --out must not be the same file as --policy-schema, --report or the relaxed schema file");
             return Exit::BadArgs;
@@ -251,11 +252,13 @@ pub async fn run(args: Vec<String>) -> Exit {
             eprintln!("error: the trace could not be written: {e}");
             return Exit::Nats;
         }
-    }
+    };
+    // A finished output stays protected by its identity, even if another process renames it later.
+    let mut done_ids: Vec<FileIdentity> = schema_ids.iter().copied().chain(trace_id).collect();
     if let (Some((text, _, _)), Some(path)) = (&relaxed, &relaxed_file) {
         let others: Vec<&Path> = args.out.iter().chain(args.report.iter()).chain(args.policy_schema.iter()).map(PathBuf::as_path).collect();
-        match write_guarded_ids(path, &others, &schema_ids, text.as_bytes()) {
-            Ok(()) => {}
+        match write_guarded_ids(path, &others, &done_ids, text.as_bytes()) {
+            Ok(identity) => done_ids.push(identity),
             Err(WriteError::Alias) => {
                 eprintln!("error: the relaxed schema file must not be the same file as --out, --report or --policy-schema");
                 return Exit::BadArgs;
@@ -269,8 +272,8 @@ pub async fn run(args: Vec<String>) -> Exit {
     eprint!("{summary}");
     if let Some(path) = &args.report {
         let others: Vec<&Path> = args.out.iter().chain(args.policy_schema.iter()).map(PathBuf::as_path).chain(relaxed_file.as_deref()).collect();
-        match write_guarded_ids(path, &others, &schema_ids, summary.as_bytes()) {
-            Ok(()) => {}
+        match write_guarded_ids(path, &others, &done_ids, summary.as_bytes()) {
+            Ok(_) => {}
             Err(WriteError::Alias) => {
                 eprintln!("error: {}", report_alias_text(relaxed_file.is_some()));
                 return Exit::BadArgs;
@@ -439,6 +442,50 @@ mod tests {
     fn the_report_alias_text_names_the_relaxed_file_only_when_there_is_one() {
         assert_eq!(report_alias_text(false), "--out and --report must be different files");
         assert_eq!(report_alias_text(true), "--report must be a different file from --out and the relaxed schema file");
+    }
+
+    #[test]
+    fn a_relaxed_file_hard_linked_to_a_renamed_trace_is_refused_by_the_trace_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, moved, relaxed) = (dir.path().join("trace.dw"), dir.path().join("moved.dw"), dir.path().join("trace.dw.replay.cedarschema"));
+        let trace_id = write_guarded_ids(&out, &[], &[], b"trace").unwrap();
+        std::fs::rename(&out, &moved).unwrap();
+        std::fs::hard_link(&moved, &relaxed).unwrap();
+        // The `--out` path does not exist now, so only the identity can find the alias.
+        let result = write_guarded_ids(&relaxed, &[&out], &[trace_id], b"relaxed");
+        assert!(matches!(result, Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "trace");
+    }
+
+    #[test]
+    fn a_report_hard_linked_to_a_renamed_relaxed_file_is_refused_by_the_relaxed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, relaxed, moved, report) = (
+            dir.path().join("trace.dw"),
+            dir.path().join("trace.dw.replay.cedarschema"),
+            dir.path().join("moved.cedarschema"),
+            dir.path().join("report.txt"),
+        );
+        let trace_id = write_guarded_ids(&out, &[], &[], b"trace").unwrap();
+        let relaxed_id = write_guarded_ids(&relaxed, &[&out], &[trace_id], b"relaxed").unwrap();
+        std::fs::rename(&relaxed, &moved).unwrap();
+        std::fs::hard_link(&moved, &report).unwrap();
+        let result = write_guarded_ids(&report, &[&out, &relaxed], &[trace_id, relaxed_id], b"summary");
+        assert!(matches!(result, Err(WriteError::Alias)));
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "relaxed");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
+    }
+
+    #[test]
+    fn distinct_outputs_are_all_written_with_the_kept_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, relaxed, report) = (dir.path().join("trace.dw"), dir.path().join("trace.dw.replay.cedarschema"), dir.path().join("report.txt"));
+        let trace_id = write_guarded_ids(&out, &[&relaxed, &report], &[], b"trace").unwrap();
+        let relaxed_id = write_guarded_ids(&relaxed, &[&out, &report], &[trace_id], b"relaxed").unwrap();
+        write_guarded_ids(&report, &[&out, &relaxed], &[trace_id, relaxed_id], b"summary").unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "trace");
+        assert_eq!(std::fs::read_to_string(&relaxed).unwrap(), "relaxed");
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "summary");
     }
 
     #[test]
