@@ -10,7 +10,7 @@ ARG BIN
 # Builder glibc MUST be <= runtime glibc (bookworm 2.36 <= noble 2.39). Inverting this produces
 # `GLIBC_2.4x not found` at CONTAINER START, not at build time — invisible on a PR, since the
 # image workflow is not a required check.
-FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS builder
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS builder
 # `rust-toolchain.toml` is inside the build context, so rustup would honour it over this image's
 # own toolchain and could fetch a DIFFERENT channel over the network — the `FROM` pin above
 # would be decorative. Pin explicitly (SMA-500 D3); ci/images/run.sh asserts the two agree.
@@ -49,7 +49,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
       && cp tools/paigasus-policy-compiler/target/release/paigasus-policy-compiler /out/extra/; \
     fi
 
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 AS rootfs
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS rootfs
 ARG CHISEL_VERSION=v1.4.2
 # One pinned checksum PER ARCHITECTURE: the release publishes a distinct tarball and a distinct
 # sha384 per arch, so a single checksum would either break arm64 or silently drop the check.
