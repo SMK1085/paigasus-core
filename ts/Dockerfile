@@ -13,7 +13,7 @@ ARG BASE_PATH
 # The builder is digest-pinned like rs/Dockerfile's builder, and the digest is the multi-platform
 # manifest-list (index) digest so the pin resolves on both images.yml legs (amd64 and arm64).
 # Refresh with: PROTO_REPORTER=text crane digest node:X.Y.Z-bookworm
-FROM node:26.13.1-bookworm@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49 AS builder
+FROM node:26.13.1-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255 AS builder
 ARG APP
 ARG BASE_PATH
 WORKDIR /build
@@ -72,7 +72,7 @@ RUN printf "// SPDX-License-Identifier: Apache-2.0\nawait import('./apps/%s/serv
 # connection and never answers. assert_console_pins holds the signal below the --timeout.
 RUN printf '// SPDX-License-Identifier: Apache-2.0\nconst r = await fetch(`http://127.0.0.1:${process.env.PORT ?? 3000}%s/healthz`, { signal: AbortSignal.timeout(2500) });\nprocess.exit(r.ok ? 0 : 1);\n' "$BASE_PATH" > /app/healthcheck.mjs
 
-FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:ffa8a7545403036c94ec76674b5dbac2d425af2d679147cdf3e30180071487b7
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c
 COPY --from=builder /app /app
 ENV PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production
 EXPOSE 3000
