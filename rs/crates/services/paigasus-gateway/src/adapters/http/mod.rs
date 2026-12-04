@@ -15,6 +15,7 @@ pub mod anthropic_usage;
 pub mod auth;
 pub(crate) mod bytes;
 pub mod chat;
+pub mod decision_trace;
 pub mod dto;
 pub(crate) mod duplicates;
 pub mod error;
@@ -94,6 +95,9 @@ pub struct AppState {
     /// SMA-750 D4: the `/v1/messages` route group, or `None` when `[messages] enabled = false`.
     /// [`router`] mounts the group only when this is `Some`.
     pub messages: Option<Arc<MessagesSettings>>,
+    /// SMA-802: the tenant export of the decision trace, or `None` when `[decision_log.export]` is
+    /// absent. [`router`] mounts `GET /v1/decisions/trace` only when this is `Some`.
+    pub decision_trace: Option<Arc<crate::application::decision_trace::DecisionTraceExport>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -230,6 +234,18 @@ pub fn router(state: AppState) -> Router {
     let discovery_auth = axum::middleware::from_fn_with_state(auth_state, require_authenticated);
     let discovery = Router::new().route(paigasus_service_info::ROUTE, get(service_info::get_service_info)).route_layer(discovery_auth);
 
+    // SMA-802: the export route authenticates in its handler (spec 5.7 step 1: no `InvokeModel`, and the
+    // order of the refusals is the handler's own), so it has no auth layer. A GET has no body limit.
+    let decision_trace = match &state.decision_trace {
+        // axum answers a HEAD with the GET handler and drops the body, so an explicit `head` refuses it
+        // before any IAM call: a HEAD must not write an allowed audit row or hold an org slot.
+        Some(_) => Router::new().route(
+            decision_trace::ROUTE,
+            get(decision_trace::get_decision_trace).head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }),
+        ),
+        None => Router::new(),
+    };
+
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
@@ -238,6 +254,7 @@ pub fn router(state: AppState) -> Router {
         .merge(messages)
         .merge(models)
         .merge(discovery)
+        .merge(decision_trace)
         .layer(paigasus_observability::http_metrics_layer("gateway"))
         // SMA-504 D10: mirrors IAM's placement exactly — outermost, so an auth rejection is
         // attributable. Note this router DOES include /healthz and /readyz (unlike IAM's, which
@@ -327,6 +344,17 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("this route must never call IAM")
         }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("this route never exports")
+        }
+
         async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
             unreachable!("this route must never call IAM")
         }
@@ -365,6 +393,17 @@ mod tests {
                 Probe::UnreachableConnect => Err(IamError::Connect("channel build failed".to_string())),
             }
         }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("this route never exports")
+        }
+
         async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
             unreachable!("the readiness probe never authorizes")
         }
@@ -387,11 +426,15 @@ mod tests {
     /// A test `AppState` over the given IAM port (the OpenAI client is never called by these routes).
     fn state_with_iam(iam: Arc<dyn Iam>) -> AppState {
         AppState {
+            decision_trace: None,
             iam,
             openai: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,
             max_response_bytes: 33_554_432,
-            capabilities: crate::service_info::Capabilities { chat_stream: true },
+            capabilities: crate::service_info::Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
             limits: None,
             dpop_enabled: false,
             tool_interception: None,

@@ -61,6 +61,12 @@ impl Authorize {
         self.authorizer.is_authorized(req).await
     }
 
+    /// Like [`Authorize::decide`], but the adapter writes no audit event (SMA-802). The
+    /// `AuthorizeAudited` handler records the decision itself.
+    pub async fn decide_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.authorizer.decide_unaudited(req).await
+    }
+
     /// The `IsAuthorized` self/admin exposure rule (spec §9.2, SMA-444 Task 18/19), shared by
     /// every transport so they can never diverge: `actor` may always ask about themselves
     /// (`req.principal == actor`) and gets back the raw `Decision`. Asking about a DIFFERENT

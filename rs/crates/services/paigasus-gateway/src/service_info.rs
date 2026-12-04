@@ -20,17 +20,29 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Capabilities {
     /// `stream_enabled` -> `gateway.chat.stream`.
     pub chat_stream: bool,
+    /// `decision_log.export` present -> `gateway.decision.trace`.
+    pub decision_trace_export: bool,
 }
 
 impl Capabilities {
     #[must_use]
     pub fn from_config(cfg: &GatewayConfig) -> Self {
-        Capabilities { chat_stream: cfg.stream_enabled }
+        Capabilities {
+            chat_stream: cfg.stream_enabled,
+            decision_trace_export: cfg.decision_log.export.is_some(),
+        }
     }
 
     #[must_use]
     pub fn enabled(&self) -> Vec<Capability> {
-        if self.chat_stream { vec![Capability::GatewayChatStream] } else { Vec::new() }
+        let mut out = Vec::new();
+        if self.chat_stream {
+            out.push(Capability::GatewayChatStream);
+        }
+        if self.decision_trace_export {
+            out.push(Capability::GatewayDecisionTrace);
+        }
+        out
     }
 
     #[must_use]
@@ -46,22 +58,44 @@ mod tests {
 
     #[test]
     fn streaming_enabled_advertises_the_capability() {
-        assert_eq!(Capabilities { chat_stream: true }.enabled(), vec![Capability::GatewayChatStream]);
+        assert_eq!(
+            Capabilities {
+                chat_stream: true,
+                decision_trace_export: false
+            }
+            .enabled(),
+            vec![Capability::GatewayChatStream]
+        );
     }
 
     /// AC 3 for the gateway: the flag off removes the key, and the descriptor still serializes
     /// the field as an empty array rather than dropping it.
     #[test]
     fn streaming_disabled_advertises_nothing() {
-        assert!(Capabilities { chat_stream: false }.enabled().is_empty());
-        let info = Capabilities { chat_stream: false }.descriptor();
+        assert!(
+            Capabilities {
+                chat_stream: false,
+                decision_trace_export: false
+            }
+            .enabled()
+            .is_empty()
+        );
+        let info = Capabilities {
+            chat_stream: false,
+            decision_trace_export: false,
+        }
+        .descriptor();
         assert!(info.capabilities.is_empty());
         assert_eq!(info.service, "gateway");
     }
 
     #[test]
     fn the_descriptor_names_this_crates_build_version() {
-        let info = Capabilities { chat_stream: true }.descriptor();
+        let info = Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        }
+        .descriptor();
         // `env!` expanded HERE, not read back from the module's `VERSION` const — see the
         // identical assertion in paigasus-iam's `service_info` tests for why that distinction
         // is what gives this test content.
@@ -78,7 +112,13 @@ mod tests {
 
     #[test]
     fn every_advertised_string_is_a_registered_capability_key() {
-        for key in &(Capabilities { chat_stream: true }).descriptor().capabilities {
+        for key in &(Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        })
+        .descriptor()
+        .capabilities
+        {
             assert!(Capability::from_wire_key(key).is_some(), "{key} is not in the registry");
         }
     }
@@ -125,5 +165,32 @@ mod tests {
 
         assert!(Capabilities::from_config(&cfg(true)).chat_stream, "true must track true");
         assert!(!Capabilities::from_config(&cfg(false)).chat_stream, "false must track false");
+
+        let mut with_export = cfg(false);
+        assert!(!Capabilities::from_config(&with_export).decision_trace_export, "no table, no flag");
+        with_export.decision_log.export = Some(crate::config::DecisionExportConfig {
+            url: secrecy::SecretString::from("nats://n:4222".to_string()),
+            creds_file: "c".to_string(),
+            ca_file: None,
+            max_events: 1,
+            max_range_days: 1,
+            max_concurrent: 1,
+            timeout_secs: 1,
+        });
+        assert!(Capabilities::from_config(&with_export).decision_trace_export, "a table sets the flag");
+    }
+
+    #[test]
+    fn the_export_flag_advertises_gateway_decision_trace() {
+        let caps = Capabilities {
+            chat_stream: false,
+            decision_trace_export: true,
+        };
+        assert_eq!(caps.enabled(), vec![Capability::GatewayDecisionTrace]);
+        let both = Capabilities {
+            chat_stream: true,
+            decision_trace_export: true,
+        };
+        assert_eq!(both.enabled(), vec![Capability::GatewayChatStream, Capability::GatewayDecisionTrace]);
     }
 }

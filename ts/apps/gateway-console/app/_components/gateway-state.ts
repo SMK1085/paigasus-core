@@ -12,6 +12,9 @@ import type { ServiceState } from '@paigasus/discovery/types';
 /** The gateway's only capability (rs/crates/services/paigasus-gateway/src/service_info.rs:19-33). */
 export const STREAM_CAPABILITY = 'gateway.chat.stream';
 
+/** The tenant decision trace export (SMA-802). Counts only when the service is AVAILABLE, like streaming. */
+export const DECISION_TRACE_CAPABILITY = 'gateway.decision.trace';
+
 export type GatewayView = {
   readonly state: ServiceState['state'];
   /** Why it is degraded, or null in every other state. */
@@ -19,15 +22,17 @@ export type GatewayView = {
   readonly version: string | null;
   readonly capabilities: readonly string[];
   readonly streaming: boolean;
+  readonly decisionTrace: boolean;
 };
 
 export function gatewayView(state: ServiceState): GatewayView {
-  if (state.state === 'absent') return { state: 'absent', reason: null, version: null, capabilities: [], streaming: false };
+  if (state.state === 'absent') return { state: 'absent', reason: null, version: null, capabilities: [], streaming: false, decisionTrace: false };
   return {
     state: state.state,
     reason: state.state === 'degraded' ? state.reason : null,
     version: state.descriptor?.version ?? null,
     capabilities: state.capabilities,
     streaming: state.state === 'available' && state.capabilities.includes(STREAM_CAPABILITY),
+    decisionTrace: state.state === 'available' && state.capabilities.includes(DECISION_TRACE_CAPABILITY),
   };
 }

@@ -73,6 +73,17 @@ impl Iam for ScopedIam {
         })
     }
 
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         Ok(true)
     }
@@ -230,11 +241,15 @@ fn build(
     tool_policy: Option<Arc<RequestToolPolicy>>,
 ) -> Router {
     router(AppState {
+        decision_trace: None,
         iam,
         openai: Arc::new(openai(base_url, first_byte)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream },
+        capabilities: Capabilities {
+            chat_stream,
+            decision_trace_export: false,
+        },
         limits,
         dpop_enabled: false,
         tool_interception,

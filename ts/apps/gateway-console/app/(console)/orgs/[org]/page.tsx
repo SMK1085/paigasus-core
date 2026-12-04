@@ -55,6 +55,10 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
         <ZoneLink prefetch={false} href={`${path}/playground`} className="hover:underline" data-testid="playground-link">
           Playground
         </ZoneLink>
+        {' · '}
+        <ZoneLink prefetch={false} href={`${path}/decision-trace`} className="hover:underline" data-testid="decision-trace-link">
+          Decision trace
+        </ZoneLink>
       </p>
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'organization', ownerPrn: data.orgPrn, path })}
       {await peopleModelAccessBlock({ view: data.people })}

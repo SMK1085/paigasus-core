@@ -26,6 +26,32 @@ use crate::domain::parse_org_uuid;
 pub const DEFAULT_MAX_LAG: Duration = Duration::from_secs(3600);
 /// The default of `--max-events`.
 pub const DEFAULT_MAX_EVENTS: usize = 5_000_000;
+/// The memory budget of one export, 256 MiB.
+pub const EXPORT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+/// The most raw event bytes that one read holds: 11 MiB.
+///
+/// `tests/export_budget.rs` measures the peak of the live bytes with a counting allocator. Each scenario holds
+/// the raw events, runs `export()`, joins the lines, and builds the JSON body, with the lines, the joined trace
+/// and the body live together. The limit is 90 % of `EXPORT_BUDGET_BYTES` (241 591 905 bytes).
+/// - A: `MAX_ROUTE_MAX_EVENTS` smallest events (179 bytes each).
+/// - B: maximum-size events (about 65 KiB each) up to `MAX_READ_BYTES`, in two shapes (the longest line, and the
+///   widest decoded record).
+/// - C: as B, with every capped field full of `\u{1}`, which is the worst case of the escape.
+///
+/// Measured peaks at 11 MiB and 64 000 events: A 115 MB, B 54 MB (longest line) and 14 MB (widest record),
+/// C 209 MB. At 12 MiB and 70 000 events C reaches 319 MB and fails, so the peak does not grow in a line
+/// with the raw bytes (the buffers double). At 16 MiB and 93 000 events: A 196 MB, C 359 MB. 11 MiB is the
+/// largest MiB for which A, B and C pass. The older per-raw-byte formula did not hold: the fixed cost of one
+/// record does not grow with the raw bytes.
+pub const MAX_READ_BYTES: usize = 11 * 1024 * 1024;
+/// The encoded size of the smallest valid event (measured, 179 bytes).
+pub const MIN_EVENT_BYTES: usize = 179;
+/// The default `max_events` of the console route. It is `MAX_ROUTE_MAX_EVENTS`: the 100 000 of the plan
+/// does not fit into `MAX_READ_BYTES` at `MIN_EVENT_BYTES` (P4).
+pub const DEFAULT_ROUTE_MAX_EVENTS: usize = MAX_ROUTE_MAX_EVENTS;
+/// The most `max_events` that the console route accepts: `MAX_READ_BYTES / MIN_EVENT_BYTES` (64 437), rounded
+/// down to a thousand.
+pub const MAX_ROUTE_MAX_EVENTS: usize = 64_000;
 /// The store delay that the summary counts, "10 min".
 const LATE_AFTER: Duration = Duration::from_secs(600);
 /// The most missing sequence numbers that the summary names for one instance.
@@ -57,16 +83,23 @@ impl Exit {
     }
 }
 
-/// The arguments of `decisions export`.
+/// What to export: the part of the arguments that the CLI and the console share.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportArgs {
+pub struct TraceQuery {
     pub org: Uuid,
     pub since: SystemTime,
     pub until: SystemTime,
+    /// The canonical PRN of the principal, when the export is filtered.
     pub principal: Option<String>,
     pub api_key: Option<String>,
     pub max_lag: Duration,
     pub max_events: usize,
+}
+
+/// The arguments of `decisions export`: the query and the CLI options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportArgs {
+    pub query: TraceQuery,
     pub out: Option<PathBuf>,
     pub report: Option<PathBuf>,
     pub policy_schema: Option<PathBuf>,
@@ -75,10 +108,62 @@ pub struct ExportArgs {
     pub ca: Option<PathBuf>,
 }
 
-fn parse_time(flag: &str, value: &str) -> Result<SystemTime, String> {
+/// The longest `principal` or `api_key` filter, in bytes.
+pub const MAX_FILTER_BYTES: usize = 512;
+
+/// The start of an API key secret (`pgs_sk_<keyid>_<secret>`). The `api_key` filter takes the key ID only.
+const API_KEY_SECRET_PREFIX: &str = "pgs_sk_";
+
+/// Parse an RFC 3339 time with an offset. The error names `name` and never shows the value.
+///
+/// # Errors
+///
+/// A text for the operator when the value is not an RFC 3339 time with an offset.
+pub fn parse_time(name: &str, value: &str) -> Result<SystemTime, String> {
     OffsetDateTime::parse(value, &Rfc3339)
         .map(SystemTime::from)
-        .map_err(|_| format!("{flag} must be an RFC 3339 time with an offset, for example 2026-11-01T00:00:00Z"))
+        .map_err(|_| format!("{name} must be an RFC 3339 time with an offset, for example 2026-11-01T00:00:00Z"))
+}
+
+/// The filters of one export, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filters {
+    /// The canonical PRN.
+    pub principal: Option<String>,
+    pub api_key: Option<String>,
+}
+
+/// Check the filters. A value is not empty and at most [`MAX_FILTER_BYTES`] bytes. The principal is a PRN
+/// and the result is its canonical form, so the filter matches the stored spelling.
+///
+/// # Errors
+///
+/// A text that names the field. It never shows the value.
+pub fn parse_filters(principal: Option<&str>, api_key: Option<&str>) -> Result<Filters, String> {
+    let check = |name: &str, v: &str| {
+        if v.is_empty() || v.len() > MAX_FILTER_BYTES {
+            Err(format!("{name} must have 1 to {MAX_FILTER_BYTES} bytes"))
+        } else {
+            Ok(())
+        }
+    };
+    let principal = principal
+        .map(|v| {
+            check("principal", v)?;
+            paigasus_kernel::Prn::parse(v).map(|p| p.canonical()).map_err(|_| "principal must be a PRN".to_owned())
+        })
+        .transpose()?;
+    let api_key = api_key
+        .map(|v| {
+            check("api_key", v)?;
+            // The filter matches the key ID. A pasted secret would reach the query string and the audit row.
+            if v.contains(API_KEY_SECRET_PREFIX) {
+                return Err("api_key must be an API key ID, not an API key secret".to_owned());
+            }
+            Ok::<String, String>(v.to_owned())
+        })
+        .transpose()?;
+    Ok(Filters { principal, api_key })
 }
 
 fn parse_lag(value: &str) -> Result<Duration, String> {
@@ -151,6 +236,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     {
         return Err("--out and --report must be different files".to_owned());
     }
+    // Each flag is checked on its own, so the error names the flag and not the field.
+    let principal = parse_filters(principal.as_deref(), None).map_err(|e| format!("--principal: {e}"))?.principal;
+    let api_key = parse_filters(None, api_key.as_deref()).map_err(|e| format!("--api-key: {e}"))?.api_key;
     if let Some(schema) = &policy_schema {
         let out = out.as_deref().ok_or("--policy-schema needs --out")?;
         let relaxed = relaxed_path(out);
@@ -175,13 +263,15 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
         }
     }
     Ok(ExportArgs {
-        org,
-        since,
-        until,
-        principal,
-        api_key,
-        max_lag,
-        max_events,
+        query: TraceQuery {
+            org,
+            since,
+            until,
+            principal,
+            api_key,
+            max_lag,
+            max_events,
+        },
         out,
         report,
         policy_schema,
@@ -372,36 +462,87 @@ fn rfc3339(t: SystemTime) -> String {
     OffsetDateTime::from(t).format(&Rfc3339).unwrap_or_else(|_| "?".to_owned())
 }
 
-impl fmt::Display for Summary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "exported {} decisions for org {} from {} to {} (until exclusive)",
-            self.exported,
-            self.org,
-            rfc3339(self.since),
-            rfc3339(self.until)
-        )?;
+/// Who reads the report. The CLI text names flags. The console text names fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    Cli,
+    Console,
+}
+
+/// The kind of one report item: a count, or a warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    Count,
+    Warning,
+}
+
+/// One item of the report. The first line starts the item. Each further line continues it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportItem {
+    pub kind: ItemKind,
+    pub lines: Vec<String>,
+}
+
+fn item(kind: ItemKind, lines: &[String]) -> ReportItem {
+    ReportItem { kind, lines: lines.to_vec() }
+}
+
+fn one(kind: ItemKind, line: String) -> ReportItem {
+    ReportItem { kind, lines: vec![line] }
+}
+
+impl Summary {
+    /// The report as ordered items, for the CLI and for the console.
+    pub fn items(&self, audience: Audience) -> Vec<ReportItem> {
+        use ItemKind::{Count, Warning};
+        let cli = audience == Audience::Cli;
+        let mut items = vec![one(
+            Count,
+            format!(
+                "exported {} decisions for org {} from {} to {} (until exclusive)",
+                self.exported,
+                self.org,
+                rfc3339(self.since),
+                rfc3339(self.until)
+            ),
+        )];
         let total: usize = self.skipped.iter().map(|(_, n)| n).sum();
         if total == 0 {
-            writeln!(f, "skipped 0")?;
+            items.push(one(Count, "skipped 0".to_owned()));
         } else {
             let parts: Vec<String> = self.skipped.iter().map(|(reason, n)| format!("{n} {}", reason.as_str())).collect();
-            writeln!(f, "skipped {total}: {}", parts.join(", "))?;
+            items.push(one(Count, format!("skipped {total}: {}", parts.join(", "))));
         }
         if self.unmapped > 0 {
-            writeln!(f, "{} events could not be mapped (a newer gateway or a forged entry); they are not in the trace", self.unmapped)?;
-            writeln!(f, "WARNING: the trace misses {} events that this tool could not read.", self.unmapped)?;
+            items.push(one(
+                Count,
+                format!("{} events could not be mapped (a newer gateway or a forged entry); they are not in the trace", self.unmapped),
+            ));
+            items.push(one(Warning, format!("WARNING: the trace misses {} events that this tool could not read.", self.unmapped)));
         }
         if let Some(bound) = self.read_stopped_at {
-            writeln!(f, "WARNING: the read stopped at {}, which is --until plus --max-lag. The stream holds later", rfc3339(bound))?;
-            writeln!(f, "  messages. A decision of the range that JetStream stored after that time (for example after a long")?;
-            writeln!(f, "  NATS outage) is not in the trace. Run the export again with a larger --max-lag to include it.")?;
+            let lines = if cli {
+                [
+                    format!("WARNING: the read stopped at {}, which is --until plus --max-lag. The stream holds later", rfc3339(bound)),
+                    "messages. A decision of the range that JetStream stored after that time (for example after a long".to_owned(),
+                    "NATS outage) is not in the trace. Run the export again with a larger --max-lag to include it.".to_owned(),
+                ]
+            } else {
+                [
+                    format!(
+                        "WARNING: the read stopped at {}, which is the end of the range plus the maximum lag. The stream holds later",
+                        rfc3339(bound)
+                    ),
+                    "messages. A decision of the range that JetStream stored after that time (for example after a long".to_owned(),
+                    "NATS outage) is not in the trace. Ask an operator to run the export with a larger max lag to include it.".to_owned(),
+                ]
+            };
+            items.push(item(Warning, &lines));
         }
-        writeln!(f, "removed {} duplicates; {} decisions arrived later than 10 min", self.duplicates, self.late)?;
-        writeln!(f, "{} lines share a second with another line", self.shared_second)?;
+        items.push(one(Count, format!("removed {} duplicates; {} decisions arrived later than 10 min", self.duplicates, self.late)));
+        items.push(one(Count, format!("{} lines share a second with another line", self.shared_second)));
         if self.gaps.is_empty() {
-            writeln!(f, "sequence gaps: none (gaps inside the range only)")?;
+            items.push(one(Count, "sequence gaps: none (gaps inside the range only)".to_owned()));
         } else {
             let parts: Vec<String> = self
                 .gaps
@@ -414,46 +555,103 @@ impl fmt::Display for Summary {
                     format!("instance {}: {} missing ({})", g.instance, g.missing, numbers.join(", "))
                 })
                 .collect();
-            writeln!(f, "sequence gaps: {} (gaps inside the range only)", parts.join("; "))?;
+            items.push(one(Count, format!("sequence gaps: {} (gaps inside the range only)", parts.join("; "))));
         }
-        writeln!(f, "WARNING: the trace holds no tool arguments and no tool results.")?;
-        writeln!(f, "  A policy that reads context.input or context.input_text gets an evaluation error on replay.")?;
-        writeln!(f, "  A policy that uses a `response` or `error` event in a temporal block never matches.")?;
+        items.push(item(
+            Warning,
+            &[
+                "WARNING: the trace holds no tool arguments and no tool results.".to_owned(),
+                "A policy that reads context.input or context.input_text gets an evaluation error on replay.".to_owned(),
+                "A policy that uses a `response` or `error` event in a temporal block never matches.".to_owned(),
+            ],
+        ));
         if self.severity_inferred > 0 {
-            writeln!(f, "severity inferred: {} (events of before the detectors: max_severity comes from the kinds)", self.severity_inferred)?;
+            items.push(one(
+                Count,
+                format!("severity inferred: {} (events of before the detectors: max_severity comes from the kinds)", self.severity_inferred),
+            ));
         }
-        writeln!(f, "A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].")?;
-        writeln!(f, "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool")?;
+        items.push(one(Warning, "A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].".to_owned()));
+        let head = "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool".to_owned();
         if let Some(path) = &self.replay_schema {
             let path = path.display();
-            writeln!(f, "  arguments, so with your real schema every call to a tool with a required argument replays as DENY.")?;
-            writeln!(f, "  Replay against {path}. It is your schema with every context.input attribute and context.input_text")?;
-            writeln!(f, "  optional and the temporal slot attributes removed. Do not deploy or validate against that file.")?;
-            writeln!(f, "  A forbid whose evaluation reaches a missing attribute (such as context.input.q or")?;
-            writeln!(f, "  context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW a blocked call.")?;
+            items.push(item(
+                Warning,
+                &[
+                    head,
+                    "arguments, so with your real schema every call to a tool with a required argument replays as DENY.".to_owned(),
+                    format!("Replay against {path}. It is your schema with every context.input attribute and context.input_text"),
+                    "optional and the temporal slot attributes removed. Do not deploy or validate against that file.".to_owned(),
+                    "A forbid whose evaluation reaches a missing attribute (such as context.input.q or".to_owned(),
+                    "context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW a blocked call.".to_owned(),
+                ],
+            ));
             if self.undeclared > 0 {
-                writeln!(f, "WARNING: {} lines name an action that {path} does not declare. Dogwood 1.2 denies them", self.undeclared)?;
-                writeln!(f, "  (\"nonconforming decision event\"), whatever the policy says.")?;
+                items.push(item(
+                    Warning,
+                    &[
+                        format!("WARNING: {} lines name an action that {path} does not declare. Dogwood 1.2 denies them", self.undeclared),
+                        "(\"nonconforming decision event\"), whatever the policy says.".to_owned(),
+                    ],
+                ));
             }
         } else {
-            writeln!(f, "  arguments, so a tool with a required argument (context.input) or a Custom tool (context.input_text)")?;
-            writeln!(f, "  replays as DENY (\"nonconforming decision event\" or \"nonconforming request\").")?;
-            writeln!(f, "  Run the export again with --out <file> --policy-schema <file> to write a relaxed copy for replay,")?;
-            writeln!(f, "  or run `paigasus-gateway decisions relax-schema`.")?;
+            let mut lines = vec![
+                head,
+                "arguments, so a tool with a required argument (context.input) or a Custom tool (context.input_text)".to_owned(),
+                "replays as DENY (\"nonconforming decision event\" or \"nonconforming request\").".to_owned(),
+            ];
+            if cli {
+                lines.push("Run the export again with --out <file> --policy-schema <file> to write a relaxed copy for replay,".to_owned());
+                lines.push("or run `paigasus-gateway decisions relax-schema`.".to_owned());
+            } else {
+                lines.extend(
+                    [
+                        "Make a relaxed copy of your schema with `paigasus-gateway decisions relax-schema` and replay against",
+                        "it. Do not deploy or validate against that copy. A forbid whose evaluation reaches a missing",
+                        "attribute (such as context.input.q or context.input_text) gets an error on replay. Cedar skips it,",
+                        "so replay can ALLOW a blocked call.",
+                    ]
+                    .map(str::to_owned),
+                );
+            }
+            items.push(item(Warning, &lines));
         }
         if self.unregistered > 0 {
-            writeln!(
-                f,
-                "WARNING: {} lines are tools that the live gateway put under Unregistered. If your schema does not",
-                self.unregistered
-            )?;
-            writeln!(f, "  declare the action, Dogwood 1.2 denies the line (\"nonconforming decision event\"), whatever the")?;
-            writeln!(f, "  policy says. If it declares the action, replay takes the action groups from your schema, so")?;
-            writeln!(f, "  `action in Unregistered` can decide differently.")?;
+            items.push(item(
+                Warning,
+                &[
+                    format!("WARNING: {} lines are tools that the live gateway put under Unregistered. If your schema does not", self.unregistered),
+                    "declare the action, Dogwood 1.2 denies the line (\"nonconforming decision event\"), whatever the".to_owned(),
+                    "policy says. If it declares the action, replay takes the action groups from your schema, so".to_owned(),
+                    "`action in Unregistered` can decide differently.".to_owned(),
+                ],
+            ));
         }
-        writeln!(f, "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or")?;
-        writeln!(f, "  @scope(\"key\") replays against the wrong history unless you filter with --principal or")?;
-        writeln!(f, "  --api-key. Session ids are empty until SMA-753.")
+        let scope = if cli {
+            [
+                "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or",
+                "@scope(\"key\") replays against the wrong history unless you filter with --principal or",
+                "--api-key. Session ids are empty until SMA-753.",
+            ]
+        } else {
+            [
+                "WARNING: the trace is one history for the org. A policy with @scope(\"session\") or",
+                "@scope(\"key\") replays against the wrong history unless you filter with the Principal field or",
+                "the API key field. Session ids are empty until SMA-753.",
+            ]
+        };
+        items.push(item(Warning, &scope.map(str::to_owned)));
+        items
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for item in self.items(Audience::Cli) {
+            writeln!(f, "{}", item.lines.join("\n  "))?;
+        }
+        Ok(())
     }
 }
 
@@ -481,7 +679,7 @@ fn gaps_of(seqs: &BTreeSet<u64>) -> (u64, Vec<u64>) {
 /// # Errors
 ///
 /// [`ExportError`]: an event of another org, or too many events.
-pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> Result<Export, ExportError> {
+pub fn export(args: &TraceQuery, events: impl IntoIterator<Item = Exported>) -> Result<Export, ExportError> {
     let mut seen: HashSet<Uuid> = HashSet::new();
     let mut sequences: BTreeMap<Uuid, BTreeSet<u64>> = BTreeMap::new();
     let mut kept = Vec::new();
@@ -495,7 +693,7 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
             continue;
         };
         if Uuid::try_parse(&event.org_id).is_ok_and(|o| o != args.org) {
-            return Err(ExportError::WrongOrg(format!("decision {} has another org", event.decision_id)));
+            return Err(ExportError::WrongOrg(format!("decision {} has org {}", event.decision_id, event.org_id)));
         }
         let Ok(record) = from_event(event) else {
             unmapped += 1;
@@ -532,8 +730,8 @@ pub fn export(args: &ExportArgs, events: impl IntoIterator<Item = Exported>) -> 
     let mut skips: BTreeMap<usize, (SkipReason, usize)> = BTreeMap::new();
     let mut unregistered = 0usize;
     let mut severity_inferred = 0u64;
-    for record in &kept {
-        match encode(record) {
+    for record in kept.drain(..) {
+        match encode(&record) {
             Encoded::Line(line) => {
                 if record.cedar.as_ref().is_some_and(|c| c.action_group == ActionGroup::Unregistered) {
                     unregistered += 1;
@@ -659,7 +857,7 @@ mod tests {
     fn lines_are_in_order_and_until_is_exclusive() {
         let args = args_of(&[]);
         let events = vec![plain(T0 + 7, 3, 3), plain(T0 + 10, 4, 4), plain(T0 + 3, 2, 2), plain(T0 - 1, 1, 1), plain(T0, 5, 5)];
-        let out = export(&args, events).expect("export");
+        let out = export(&args.query, events).expect("export");
         assert_eq!(out.lines.len(), 3, "since is inclusive, until is exclusive");
         assert!(out.lines[0].starts_with(&format!("@{T0} ")), "{}", out.lines[0]);
         assert!(out.lines[1].starts_with(&format!("@{} ", T0 + 3)));
@@ -671,13 +869,13 @@ mod tests {
     fn an_event_of_another_org_is_exit_3() {
         let args = args_of(&[]);
         let foreign = exported(&record(OTHER_ORG, T0 + 1, 1, 1, 1), 1);
-        let err = export(&args, vec![plain(T0 + 2, 2, 2), foreign]).unwrap_err();
+        let err = export(&args.query, vec![plain(T0 + 2, 2, 2), foreign]).unwrap_err();
         assert!(matches!(err, ExportError::WrongOrg(_)), "{err:?}");
         assert_eq!(err.exit(), Exit::WrongOrg);
         assert_eq!(err.exit().code(), 3);
         // An event outside the time range still stops the export: the org check comes first.
         let outside = exported(&record(OTHER_ORG, T0 + 500, 1, 1, 9), 1);
-        assert!(matches!(export(&args, vec![outside]), Err(ExportError::WrongOrg(_))));
+        assert!(matches!(export(&args.query, vec![outside]), Err(ExportError::WrongOrg(_))));
     }
 
     #[test]
@@ -685,7 +883,7 @@ mod tests {
         let args = args_of(&[]);
         let late = exported(&record(ORG, T0 + 1, 1, 1, 1), 11 * 60);
         let on_time = exported(&record(ORG, T0 + 2, 1, 2, 2), 10 * 60);
-        let out = export(&args, vec![late, on_time]).expect("export");
+        let out = export(&args.query, vec![late, on_time]).expect("export");
         assert_eq!(out.lines.len(), 2, "a late event is kept");
         assert_eq!(out.summary.late, 1, "exactly 10 min is not later than 10 min");
         assert!(out.summary.to_string().contains("1 decisions arrived later than 10 min"));
@@ -695,7 +893,7 @@ mod tests {
     fn duplicates_are_removed_and_counted() {
         let args = args_of(&[]);
         let a = plain(T0 + 1, 1, 1);
-        let out = export(&args, vec![a.clone(), plain(T0 + 2, 2, 2), a]).expect("export");
+        let out = export(&args.query, vec![a.clone(), plain(T0 + 2, 2, 2), a]).expect("export");
         assert_eq!(out.lines.len(), 2);
         assert_eq!(out.summary.duplicates, 1);
         assert!(out.summary.to_string().contains("removed 1 duplicates;"));
@@ -706,7 +904,7 @@ mod tests {
         let args = args_of(&[]);
         let a = |seq, id| exported(&record(ORG, T0 + 1, 1, seq, id), 1);
         let b = |seq, id| exported(&record(ORG, T0 + 1, 2, seq, id), 1);
-        let out = export(&args, vec![a(1, 1), a(2, 2), a(5, 5), b(1, 11), b(2, 12)]).expect("export");
+        let out = export(&args.query, vec![a(1, 1), a(2, 2), a(5, 5), b(1, 11), b(2, 12)]).expect("export");
         assert_eq!(out.summary.gaps.len(), 1, "only instance 1 has a gap");
         let text = out.summary.to_string();
         assert!(text.contains(&format!("sequence gaps: instance {}: 2 missing (3, 4)", Uuid::from_u128(1))), "{text}");
@@ -716,7 +914,7 @@ mod tests {
     #[test]
     fn a_huge_gap_is_counted_without_a_loop_and_listed_in_part() {
         let args = args_of(&[]);
-        let out = export(&args, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 1_000_000_000_000, 2)]).expect("export");
+        let out = export(&args.query, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 1_000_000_000_000, 2)]).expect("export");
         assert_eq!(out.summary.gaps[0].missing, 999_999_999_998);
         assert_eq!(out.summary.gaps[0].listed.len(), MAX_LISTED_GAPS);
         assert!(out.summary.to_string().contains(", ...)"));
@@ -725,8 +923,8 @@ mod tests {
     #[test]
     fn more_than_max_events_is_exit_4() {
         let args = args_of(&["--max-events", "2"]);
-        assert!(export(&args, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).is_ok(), "exactly the limit is allowed");
-        let err = export(&args, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2), plain(T0 + 3, 3, 3)]).unwrap_err();
+        assert!(export(&args.query, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).is_ok(), "exactly the limit is allowed");
+        let err = export(&args.query, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2), plain(T0 + 3, 3, 3)]).unwrap_err();
         assert_eq!(err, ExportError::TooMany);
         assert_eq!(err.exit().code(), 4);
     }
@@ -761,7 +959,7 @@ mod tests {
             .into_iter()
             .map(|r| exported(r, 1))
             .collect();
-        let out = export(&args, events).expect("export");
+        let out = export(&args.query, events).expect("export");
         let expected = format!(
             "exported 3 decisions for org {ORG} from 2023-11-14T22:13:20Z to 2023-11-14T22:13:30Z (until exclusive)\n\
 skipped 4: 2 request side, 1 truncated, 1 unsafe action id\n\
@@ -788,6 +986,112 @@ WARNING: the trace is one history for the org. A policy with @scope(\"session\")
         assert_eq!(out.summary.to_string(), expected);
     }
 
+    fn summary_with_every_line() -> Summary {
+        Summary {
+            org: ORG.parse().expect("uuid"),
+            since: at(T0),
+            until: at(T0 + 10),
+            exported: 3,
+            skipped: vec![(SkipReason::RequestSide, 2), (SkipReason::Truncated, 1)],
+            duplicates: 4,
+            late: 5,
+            shared_second: 6,
+            gaps: vec![InstanceGaps {
+                instance: Uuid::from_u128(1),
+                missing: 5,
+                listed: vec![2, 3],
+            }],
+            unregistered: 1,
+            severity_inferred: 2,
+            unmapped: 1,
+            read_stopped_at: Some(at(T0 + 3610)),
+            replay_schema: None,
+            undeclared: 0,
+        }
+    }
+
+    #[test]
+    fn the_summary_has_every_conditional_line() {
+        let expected = format!(
+            "exported 3 decisions for org {ORG} from 2023-11-14T22:13:20Z to 2023-11-14T22:13:30Z (until exclusive)\n\
+skipped 3: 2 request side, 1 truncated\n\
+1 events could not be mapped (a newer gateway or a forged entry); they are not in the trace\n\
+WARNING: the trace misses 1 events that this tool could not read.\n\
+WARNING: the read stopped at 2023-11-14T23:13:30Z, which is --until plus --max-lag. The stream holds later\n  \
+messages. A decision of the range that JetStream stored after that time (for example after a long\n  \
+NATS outage) is not in the trace. Run the export again with a larger --max-lag to include it.\n\
+removed 4 duplicates; 5 decisions arrived later than 10 min\n\
+6 lines share a second with another line\n\
+sequence gaps: instance 00000000-0000-0000-0000-000000000001: 5 missing (2, 3, ...) (gaps inside the range only)\n\
+WARNING: the trace holds no tool arguments and no tool results.\n  \
+A policy that reads context.input or context.input_text gets an evaluation error on replay.\n  \
+A policy that uses a `response` or `error` event in a temporal block never matches.\n\
+severity inferred: 2 (events of before the detectors: max_severity comes from the kinds)\n\
+A policy that reads context.call.hosts does not replay correctly: the trace holds hosts: [].\n\
+WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool\n  \
+arguments, so a tool with a required argument (context.input) or a Custom tool (context.input_text)\n  \
+replays as DENY (\"nonconforming decision event\" or \"nonconforming request\").\n  \
+Run the export again with --out <file> --policy-schema <file> to write a relaxed copy for replay,\n  \
+or run `paigasus-gateway decisions relax-schema`.\n\
+WARNING: 1 lines are tools that the live gateway put under Unregistered. If your schema does not\n  \
+declare the action, Dogwood 1.2 denies the line (\"nonconforming decision event\"), whatever the\n  \
+policy says. If it declares the action, replay takes the action groups from your schema, so\n  \
+`action in Unregistered` can decide differently.\n\
+WARNING: the trace is one history for the org. A policy with @scope(\"session\") or\n  \
+@scope(\"key\") replays against the wrong history unless you filter with --principal or\n  \
+--api-key. Session ids are empty until SMA-753.\n"
+        );
+        assert_eq!(summary_with_every_line().to_string(), expected);
+    }
+
+    #[test]
+    fn display_is_the_cli_items_joined() {
+        let s = summary_with_every_line();
+        let joined: String = s.items(Audience::Cli).iter().map(|i| format!("{}\n", i.lines.join("\n  "))).collect();
+        assert_eq!(s.to_string(), joined);
+    }
+
+    #[test]
+    fn the_console_items_name_fields_not_flags() {
+        let text: Vec<String> = summary_with_every_line().items(Audience::Console).into_iter().flat_map(|i| i.lines).collect();
+        let flags = ["--max-lag", "--principal", "--api-key", "--policy-schema", "--out"];
+        assert!(text.iter().all(|l| flags.iter().all(|f| !l.contains(f))), "{text:?}");
+        assert!(text.iter().any(|l| l.contains("the Principal field")));
+        assert!(text.iter().any(|l| l.contains("Ask an operator")));
+        assert!(text.iter().any(|l| l.contains("`paigasus-gateway decisions relax-schema`")), "{text:?}");
+        assert!(text.iter().any(|l| l.contains("Do not deploy or validate against that copy.")), "{text:?}");
+        assert!(text.iter().any(|l| l.contains("so replay can ALLOW a blocked call.")), "{text:?}");
+        // The CLI text of the same summary names the flags, so the test can see a leak.
+        let cli: Vec<String> = summary_with_every_line().items(Audience::Cli).into_iter().flat_map(|i| i.lines).collect();
+        assert!(cli.iter().any(|l| l.contains("--policy-schema")));
+    }
+
+    #[test]
+    fn the_schema_and_unregistered_lines_are_warnings() {
+        let mut s = summary_with_every_line();
+        for audience in [Audience::Cli, Audience::Console] {
+            let items = s.items(audience);
+            let kind_of = |needle: &str| items.iter().find(|i| i.lines[0].contains(needle)).map(|i| i.kind);
+            assert_eq!(kind_of("Dogwood 1.2 checks"), Some(ItemKind::Warning));
+            assert_eq!(kind_of("Unregistered"), Some(ItemKind::Warning));
+        }
+        s.replay_schema = Some("/tmp/acme.log.replay.cedarschema".into());
+        s.undeclared = 2;
+        let items = s.items(Audience::Cli);
+        let kind_of = |needle: &str| items.iter().find(|i| i.lines[0].contains(needle)).map(|i| i.kind);
+        assert_eq!(kind_of("lines name an action"), Some(ItemKind::Warning));
+    }
+
+    #[test]
+    fn the_hosts_line_is_a_warning_and_the_counts_are_counts() {
+        let items = summary_with_every_line().items(Audience::Console);
+        let kind_of = |needle: &str| items.iter().find(|i| i.lines[0].contains(needle)).map(|i| i.kind);
+        assert_eq!(kind_of("context.call.hosts"), Some(ItemKind::Warning));
+        assert_eq!(kind_of("removed "), Some(ItemKind::Count));
+        assert_eq!(kind_of("could not be mapped"), Some(ItemKind::Count));
+        assert_eq!(kind_of("the trace misses"), Some(ItemKind::Warning));
+    }
+
     const WITH_FLAG: &str = "WARNING: Dogwood 1.2 checks each replayed call against its action schema. The trace has no tool\n  \
 arguments, so with your real schema every call to a tool with a required argument replays as DENY.\n  \
 Replay against /tmp/acme.log.replay.cedarschema. It is your schema with every context.input attribute and context.input_text\n  \
@@ -797,7 +1101,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
 
     #[test]
     fn the_summary_names_the_relaxed_file() {
-        let mut out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        let mut out = export(&args_of(&[]).query, vec![plain(T0 + 1, 1, 1)]).expect("export");
         out.summary.replay_schema = Some("/tmp/acme.log.replay.cedarschema".into());
         out.summary.undeclared = 0;
         let text = out.summary.to_string();
@@ -808,7 +1112,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
 
     #[test]
     fn the_summary_counts_undeclared_lines() {
-        let mut out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        let mut out = export(&args_of(&[]).query, vec![plain(T0 + 1, 1, 1)]).expect("export");
         out.summary.replay_schema = Some("/tmp/acme.log.replay.cedarschema".into());
         out.summary.undeclared = 2;
         let text = out.summary.to_string();
@@ -828,7 +1132,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
 
     #[test]
     fn the_export_lists_the_action_of_each_line() {
-        let out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).expect("export");
+        let out = export(&args_of(&[]).query, vec![plain(T0 + 1, 1, 1), plain(T0 + 2, 2, 2)]).expect("export");
         assert_eq!(out.actions.len(), out.lines.len());
         assert!(!out.lines.is_empty());
         for (line, action) in out.lines.iter().zip(&out.actions) {
@@ -861,7 +1165,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
                 bytes: Bytes::from(e.encode_to_vec()),
             }
         };
-        let out = export(&args_of(&[]), vec![old(1, 1), old(2, 2), plain(T0 + 3, 3, 3)]).expect("export");
+        let out = export(&args_of(&[]).query, vec![old(1, 1), old(2, 2), plain(T0 + 3, 3, 3)]).expect("export");
         assert_eq!(out.summary.severity_inferred, 2);
         assert!(out.lines[0].contains("max_severity: 3,"), "{}", out.lines[0]);
         let text = out.summary.to_string();
@@ -871,17 +1175,19 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
 
     #[test]
     fn principal_and_api_key_filters_select_one_history() {
+        const PA: &str = "prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c3";
+        const PB: &str = "prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c4";
         let mk = |principal: &str, key: Option<&str>, seq: u64, id: u128| {
             let mut r = record(ORG, T0 + seq, 1, seq, id);
             r.principal_prn = principal.to_owned();
             r.api_key_id = key.map(ToOwned::to_owned);
             exported(&r, 1)
         };
-        let all = || vec![mk("prn:a", Some("k1"), 1, 1), mk("prn:b", Some("k2"), 2, 2), mk("prn:a", Some("k2"), 3, 3), mk("prn:b", None, 4, 4)];
-        assert_eq!(export(&args_of(&[]), all()).unwrap().lines.len(), 4);
-        assert_eq!(export(&args_of(&["--principal", "prn:a"]), all()).unwrap().lines.len(), 2);
-        assert_eq!(export(&args_of(&["--api-key", "k2"]), all()).unwrap().lines.len(), 2);
-        let both = export(&args_of(&["--principal", "prn:a", "--api-key", "k2"]), all()).unwrap();
+        let all = || vec![mk(PA, Some("k1"), 1, 1), mk(PB, Some("k2"), 2, 2), mk(PA, Some("k2"), 3, 3), mk(PB, None, 4, 4)];
+        assert_eq!(export(&args_of(&[]).query, all()).unwrap().lines.len(), 4);
+        assert_eq!(export(&args_of(&["--principal", PA]).query, all()).unwrap().lines.len(), 2);
+        assert_eq!(export(&args_of(&["--api-key", "k2"]).query, all()).unwrap().lines.len(), 2);
+        let both = export(&args_of(&["--principal", PA, "--api-key", "k2"]).query, all()).unwrap();
         assert_eq!(both.lines.len(), 1);
         assert!(both.lines[0].starts_with(&format!("@{} ", T0 + 3)));
         // A filter does not make a sequence gap: the gaps are those of the whole org in the range.
@@ -895,7 +1201,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
         // Field 999, varint 1: the tag (999 << 3) is 7992, as a varint 0xB8 0x3E.
         raw.extend_from_slice(&[0xB8, 0x3E, 0x01]);
         ev.bytes = Bytes::from(raw);
-        let out = export(&args_of(&[]), vec![ev]).expect("an unknown field is not an error");
+        let out = export(&args_of(&[]).query, vec![ev]).expect("an unknown field is not an error");
         assert_eq!(out.lines.len(), 1);
     }
 
@@ -905,7 +1211,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
             stored_at: at(T0),
             bytes: Bytes::from_static(b"\xff\xff\xff"),
         };
-        let out = export(&args_of(&[]), vec![bad, plain(T0 + 1, 1, 1)]).expect("a bad event does not stop the export");
+        let out = export(&args_of(&[]).query, vec![bad, plain(T0 + 1, 1, 1)]).expect("a bad event does not stop the export");
         assert_eq!(out.lines.len(), 1);
         assert_eq!(out.summary.unmapped, 1);
     }
@@ -922,19 +1228,19 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
 
     #[test]
     fn an_unmappable_event_is_skipped_and_counted_with_a_warning() {
-        let out = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1), unknown_enum(ORG, 2), plain(T0 + 3, 3, 3)]).expect("export");
+        let out = export(&args_of(&[]).query, vec![plain(T0 + 1, 1, 1), unknown_enum(ORG, 2), plain(T0 + 3, 3, 3)]).expect("export");
         assert_eq!(out.lines.len(), 2, "the other events are exported");
         assert_eq!(out.summary.unmapped, 1);
         let text = out.summary.to_string();
         assert!(text.contains("1 events could not be mapped (a newer gateway or a forged entry); they are not in the trace\n"), "{text}");
         assert!(text.contains("WARNING: the trace misses 1 events"), "{text}");
-        let none = export(&args_of(&[]), vec![plain(T0 + 1, 1, 1)]).expect("export");
+        let none = export(&args_of(&[]).query, vec![plain(T0 + 1, 1, 1)]).expect("export");
         assert!(!none.summary.to_string().contains("could not be mapped"));
     }
 
     #[test]
     fn an_unmappable_event_of_another_org_is_still_exit_3() {
-        let err = export(&args_of(&[]), vec![unknown_enum(OTHER_ORG, 2)]).unwrap_err();
+        let err = export(&args_of(&[]).query, vec![unknown_enum(OTHER_ORG, 2)]).unwrap_err();
         assert_eq!(err.exit(), Exit::WrongOrg);
     }
 
@@ -963,7 +1269,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
         assert!(err.contains("--since") && err.contains("offset"), "{err}");
         let ok = parse_args(base(&["--since", "2026-01-01T00:00:00+02:00", "--until", "2026-01-02T00:00:00Z"])).unwrap();
         // 2026-01-01T00:00:00Z is 1767225600, and +02:00 is two hours earlier.
-        assert_eq!(ok.since, at(1_767_225_600 - 7200));
+        assert_eq!(ok.query.since, at(1_767_225_600 - 7200));
     }
 
     #[test]
@@ -973,9 +1279,9 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
             .map(ToString::to_string)
             .collect();
         let a = parse_args(v).unwrap();
-        assert_eq!(a.org.to_string(), ORG);
-        assert_eq!(a.max_lag, Duration::from_secs(3600));
-        assert_eq!(a.max_events, 5_000_000);
+        assert_eq!(a.query.org.to_string(), ORG);
+        assert_eq!(a.query.max_lag, Duration::from_secs(3600));
+        assert_eq!(a.query.max_events, 5_000_000);
         // A brace form is refused by `parse_org_uuid`.
         let braces: Vec<String> = ["--org", "{0190a100-0000-7000-8000-0000000000a1}", "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z"]
             .iter()
@@ -995,7 +1301,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
     /// R13: the summary warns when the read stopped at `until + max_lag`, and only then.
     #[test]
     fn the_summary_warns_when_the_read_stopped_at_the_bound() {
-        let mut out = export(&args_of(&[]), Vec::new()).expect("export");
+        let mut out = export(&args_of(&[]).query, Vec::new()).expect("export");
         assert!(!out.summary.to_string().contains("the read stopped at"));
         out.summary.read_stopped_at = Some(at(T0 + 3600));
         let text = out.summary.to_string();
@@ -1150,7 +1456,7 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
         let mut flags: Vec<&str> = range.to_vec();
         flags.extend(["--max-lag", "90m", "--out", "t.log", "--report", "r.txt", "--creds", "c", "--ca", "ca", "--nats-url-file", "u"]);
         let a = parse_args(base(&flags)).unwrap();
-        assert_eq!(a.max_lag, Duration::from_secs(5400));
+        assert_eq!(a.query.max_lag, Duration::from_secs(5400));
         assert_eq!(a.out.as_deref(), Some(std::path::Path::new("t.log")));
         assert_eq!(a.report.as_deref(), Some(std::path::Path::new("r.txt")));
         assert!(a.creds.is_some() && a.ca.is_some() && a.nats_url_file.is_some());
@@ -1161,6 +1467,95 @@ context.input_text) gets an error on replay. Cedar skips it, so replay can ALLOW
         }
         assert!(parse_args(base(&["--since", "2026-01-01T00:00:00Z"])).is_err(), "--until is required");
         assert!(parse_args(vec!["--since".to_owned()]).unwrap_err().contains("missing value"));
+    }
+
+    #[test]
+    fn a_principal_filter_is_canonical() {
+        let upper = "prn:pgs:iam:::user/0190A100-0000-7000-8000-0000000000C3";
+        let canonical = "prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c3";
+        let f = parse_filters(Some(upper), None).unwrap();
+        assert_eq!(f.principal.as_deref(), Some(canonical));
+        let mk = |principal: &str, seq: u64, id: u128| {
+            let mut r = record(ORG, T0 + seq, 1, seq, id);
+            r.principal_prn = principal.to_owned();
+            exported(&r, 1)
+        };
+        let events = || vec![mk(canonical, 1, 1), mk("prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000c4", 2, 2), mk(canonical, 3, 3)];
+        let mut with_upper = args_of(&[]).query;
+        with_upper.principal = f.principal;
+        let mut with_canonical = args_of(&[]).query;
+        with_canonical.principal = parse_filters(Some(canonical), None).unwrap().principal;
+        let a = export(&with_upper, events()).unwrap();
+        let b = export(&with_canonical, events()).unwrap();
+        assert_eq!(a.lines.len(), 2, "the filter keeps the two lines of the principal");
+        assert_eq!(a.lines, b.lines);
+        // The CLI flag takes the same path.
+        assert_eq!(args_of(&["--principal", upper]).query.principal.as_deref(), Some(canonical));
+    }
+
+    #[test]
+    fn an_api_key_filter_that_looks_like_a_secret_is_refused_without_its_value() {
+        let secret = "pgs_sk_abc123_topsecretvalue";
+        let err = parse_filters(None, Some(secret)).unwrap_err();
+        assert!(err.contains("api_key") && !err.contains("topsecretvalue") && !err.contains(secret), "{err}");
+        assert!(parse_filters(None, Some("abc123")).is_ok());
+        // A leading space (a copy-paste) must not let the secret through (CodeRabbit, PR 565).
+        let spaced = format!(" {secret}");
+        let err = parse_filters(None, Some(&spaced)).unwrap_err();
+        assert!(err.contains("api_key") && !err.contains("topsecretvalue"), "{err}");
+        let mut argv: Vec<String> = ["--org", ORG].iter().chain(RANGE.iter()).map(ToString::to_string).collect();
+        argv.extend(["--api-key".to_owned(), secret.to_owned()]);
+        let err = parse_args(argv).unwrap_err();
+        assert!(err.contains("--api-key") && !err.contains("topsecretvalue"), "{err}");
+    }
+
+    #[test]
+    fn a_filter_over_512_bytes_or_empty_or_not_a_prn_is_refused_without_its_value() {
+        let long = "k".repeat(513);
+        assert!(parse_filters(None, Some(&long)).unwrap_err().contains("api_key"));
+        assert!(parse_filters(None, Some(&"k".repeat(512))).is_ok());
+        assert!(parse_filters(Some(""), None).unwrap_err().contains("principal"));
+        assert!(parse_filters(None, Some("")).is_err());
+        let err = parse_filters(Some("not a prn"), None).unwrap_err();
+        assert!(err.contains("principal") && !err.contains("not a prn"), "{err}");
+        let err = parse_filters(None, Some(&long)).unwrap_err();
+        assert!(!err.contains(&long));
+        // A principal over the limit is refused before it is parsed, and its value is not echoed.
+        let big = format!("prn:pgs:iam:::user/{}", "a".repeat(600));
+        assert!(!parse_filters(Some(&big), None).unwrap_err().contains(&big));
+        // The CLI: a value that is not a PRN is a usage error (exit 1), and the text does not hold the value.
+        let mut v = base(&["--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z"]);
+        v.extend(["--principal".to_owned(), "secret-value".to_owned()]);
+        let err = parse_args(v).unwrap_err();
+        assert!(err.contains("--principal") && !err.contains("secret-value"), "{err}");
+    }
+
+    #[test]
+    fn parse_time_accepts_an_offset_and_refuses_none() {
+        assert_eq!(parse_time("since", "2026-01-01T02:00:00+02:00").unwrap(), parse_time("since", "2026-01-01T00:00:00Z").unwrap());
+        let err = parse_time("since", "2026-01-01T00:00:00").unwrap_err();
+        assert!(err.contains("since") && !err.contains("2026-01-01T00"), "{err}");
+    }
+
+    #[test]
+    fn the_route_caps_are_consistent_with_the_smallest_event() {
+        let q = args_of(&[]).query;
+        // The smallest valid event: every optional field empty.
+        let mut small = record(ORG, T0 + 1, 1, 1, 4);
+        small.request_id = None;
+        small.scope_prn = String::new();
+        small.ingress = String::new();
+        small.model = String::new();
+        small.principal_prn = String::new();
+        small.tool.name = "a".into();
+        small.tool.action_id = "a".into();
+        let min_event = to_event(&small).encode_to_vec().len();
+        assert_eq!(export(&q, vec![exported(&small, 1)]).unwrap().lines.len(), 1, "the smallest event is valid");
+        assert_eq!(MIN_EVENT_BYTES, min_event, "MIN_EVENT_BYTES pins the smallest valid event");
+        // `tests/export_budget.rs` measures the memory peak of these limits.
+        const { assert!(MAX_ROUTE_MAX_EVENTS <= MAX_READ_BYTES / MIN_EVENT_BYTES) };
+        assert_eq!(MAX_ROUTE_MAX_EVENTS, MAX_READ_BYTES / MIN_EVENT_BYTES / 1000 * 1000);
+        const { assert!(DEFAULT_ROUTE_MAX_EVENTS <= MAX_ROUTE_MAX_EVENTS) };
     }
 
     fn strs(v: &[&str]) -> Vec<String> {

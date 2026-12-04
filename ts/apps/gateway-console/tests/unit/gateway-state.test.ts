@@ -33,6 +33,20 @@ describe('gatewayView', () => {
   });
 
   it('reports nothing at all for an absent service', () => {
-    expect(gatewayView(absent('gateway'))).toEqual({ state: 'absent', reason: null, version: null, capabilities: [], streaming: false });
+    expect(gatewayView(absent('gateway'))).toEqual({ state: 'absent', reason: null, version: null, capabilities: [], streaming: false, decisionTrace: false });
+  });
+
+  it('sets decisionTrace only for an available gateway with the key', () => {
+    expect(gatewayView(available('gateway', ['gateway.decision.trace'])).decisionTrace).toBe(true);
+    expect(gatewayView(available('gateway', ['gateway.chat.stream'])).decisionTrace).toBe(false);
+    const degraded: ServiceState = {
+      state: 'degraded',
+      service: 'gateway',
+      reason: 'timeout',
+      descriptor: { service: 'gateway', version: '1.2.3', capabilities: ['gateway.decision.trace'] },
+      capabilities: ['gateway.decision.trace'],
+    };
+    expect(gatewayView(degraded).decisionTrace).toBe(false);
+    expect(gatewayView(absent('gateway')).decisionTrace).toBe(false);
   });
 });

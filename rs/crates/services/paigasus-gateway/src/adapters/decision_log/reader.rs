@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use super::guarded_write::{FileIdentity, WriteError, write_guarded_ids};
 use super::jetstream::{STREAM, subject_for};
 use super::replay_schema::read_policy_schema;
-use crate::application::decision_export::{Exit, ExportArgs, Exported, USAGE, count_undeclared, export, parse_args, relaxed_path, same_existing_file};
+use crate::application::decision_export::{Exit, ExportArgs, Exported, TraceQuery, USAGE, count_undeclared, export, parse_args, relaxed_path, same_existing_file};
 use paigasus_gateway_core::decision_log::replay_schema::{gateway_actions, relax};
 
 /// The inbox prefix of `gateway-decision-reader` (P-13).
@@ -24,6 +24,8 @@ pub const READER_INBOX_PREFIX: &str = "_INBOX_GW_RD";
 const CLIENT_NAME: &str = "paigasus-gateway-decision-export";
 /// How long the reader waits for the next message of the stream.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The CLI reader has no byte cap, only the count cap.
+const CLI_MAX_READ_BYTES: usize = usize::MAX;
 /// The environment variable of the NATS URL.
 pub const URL_ENV: &str = "PAIGASUS_NATS_URL";
 
@@ -36,6 +38,10 @@ pub enum ReaderError {
     /// The raw message count passed `2 x --max-events` before the end of the read. Exit 4.
     #[error("more than twice --max-events messages in the read window: use a smaller range")]
     TooMany,
+    /// JetStream refused a new consumer: the stream is at its consumer limit (code 10026). The console route
+    /// turns this into 429.
+    #[error("the decision stream has no free consumer")]
+    ConsumerLimit,
     /// A file could not be read. The text names the path, never the content.
     #[error("{what} {path} could not be read")]
     File { what: &'static str, path: String },
@@ -49,12 +55,12 @@ impl ReaderError {
         match self {
             ReaderError::NoUrl => Exit::BadArgs,
             ReaderError::TooMany => Exit::TooMany,
-            ReaderError::File { .. } | ReaderError::Nats(_) => Exit::Nats,
+            ReaderError::File { .. } | ReaderError::Nats(_) | ReaderError::ConsumerLimit => Exit::Nats,
         }
     }
 }
 
-fn nats(step: &str, kind: impl std::fmt::Debug) -> ReaderError {
+pub(super) fn nats(step: &str, kind: impl std::fmt::Debug) -> ReaderError {
     ReaderError::Nats(format!("{step}: {kind:?}"))
 }
 
@@ -70,8 +76,14 @@ fn nats_url(args: &ExportArgs) -> Result<String, ReaderError> {
     if url.is_empty() { Err(ReaderError::NoUrl) } else { Ok(url) }
 }
 
-async fn connect(args: &ExportArgs, url: &str) -> Result<async_nats::Client, ReaderError> {
-    let mut opts = match &args.creds {
+/// The connect options that the CLI reader and the export source share: the creds callback (a rotation-safe
+/// re-read of the file), the client name, the inbox prefix and the CA bundle. The caller adds what is its own.
+///
+/// # Errors
+///
+/// [`ReaderError::File`] when the creds file is unreadable or is no credentials file.
+pub(super) async fn connect_options(creds: Option<&std::path::Path>, ca: Option<&std::path::Path>, name: &str, inbox_prefix: &str) -> Result<async_nats::ConnectOptions, ReaderError> {
+    let mut opts = match creds {
         Some(path) => {
             let path = path.display().to_string();
             let raw = tokio::fs::read_to_string(&path).await.map_err(|_| ReaderError::File { what: "--creds", path: path.clone() })?;
@@ -83,10 +95,15 @@ async fn connect(args: &ExportArgs, url: &str) -> Result<async_nats::Client, Rea
         }
         None => async_nats::ConnectOptions::new(),
     };
-    opts = opts.name(CLIENT_NAME).custom_inbox_prefix(READER_INBOX_PREFIX);
-    if let Some(ca) = &args.ca {
+    opts = opts.name(name).custom_inbox_prefix(inbox_prefix);
+    if let Some(ca) = ca {
         opts = opts.add_root_certificates(PathBuf::from(ca));
     }
+    Ok(opts)
+}
+
+async fn connect(args: &ExportArgs, url: &str) -> Result<async_nats::Client, ReaderError> {
+    let opts = connect_options(args.creds.as_deref(), args.ca.as_deref(), CLIENT_NAME, READER_INBOX_PREFIX).await?;
     opts.connect(url).await.map_err(|e| nats("connect", e.kind()))
 }
 
@@ -99,7 +116,7 @@ pub struct ReadResult {
     pub stopped_at: Option<SystemTime>,
 }
 
-/// Read the events of `args.org` that JetStream stored from `since - max_lag` on, in stream order. The end of
+/// Read the events of `args.query.org` that JetStream stored from `since - max_lag` on, in stream order. The end of
 /// the read is the first of three limits (P-13):
 /// - the `num_pending` of the consumer at its creation;
 /// - the first message that JetStream stored after `until + max_lag` (symmetric to the start at
@@ -123,8 +140,8 @@ pub async fn read_bounded(args: &ExportArgs) -> Result<ReadResult, ReaderError> 
     let url = nats_url(args)?;
     let client = connect(args, &url).await?;
     let js = jetstream::new(client);
-    let subject = subject_for(&args.org.to_string()).ok_or_else(|| ReaderError::Nats("the org has no subject".to_owned()))?;
-    let start = args.since.checked_sub(args.max_lag).unwrap_or(SystemTime::UNIX_EPOCH);
+    let subject = subject_for(&args.query.org.to_string()).ok_or_else(|| ReaderError::Nats("the org has no subject".to_owned()))?;
+    let start = args.query.since.checked_sub(args.query.max_lag).unwrap_or(SystemTime::UNIX_EPOCH);
     let stream = js.get_stream_no_info(STREAM).await.map_err(|e| nats("get stream", e.kind()))?;
     let consumer = stream
         .create_consumer(OrderedConfig {
@@ -137,27 +154,44 @@ pub async fn read_bounded(args: &ExportArgs) -> Result<ReadResult, ReaderError> 
         .await
         .map_err(|e| nats("create consumer", e.kind()))?;
     let pending = consumer.cached_info().num_pending;
-    let mut out = Vec::new();
     if pending == 0 {
-        return Ok(ReadResult { events: out, stopped_at: None });
+        return Ok(ReadResult { events: Vec::new(), stopped_at: None });
     }
-    let mut messages = consumer.messages().await.map_err(|e| nats("start read", e.kind()))?;
-    let cap = args.max_events.saturating_mul(2);
+    let messages = consumer.messages().await.map_err(|e| nats("start read", e.kind()))?;
+    read_loop(messages.map(|m| m.map_err(|e| nats("read", e.kind()))), pending, &args.query, CLI_MAX_READ_BYTES).await
+}
+
+/// The read loop of both readers. It reads messages until the first of four limits (P-13):
+/// the `pending` count, the first message stored after `until + max_lag`, the raw count `2 x max_events`, and
+/// `max_bytes` raw bytes. The byte limit stops BEFORE it admits a message that would pass it, so a read never
+/// holds more than `max_bytes`; it fails with `TooMany`, not with a cut trace. A gap of 30 s with no message is
+/// an error.
+pub(super) async fn read_loop<S>(mut messages: S, pending: u64, query: &TraceQuery, max_bytes: usize) -> Result<ReadResult, ReaderError>
+where
+    S: futures::Stream<Item = Result<jetstream::Message, ReaderError>> + Unpin,
+{
+    let mut out: Vec<Exported> = Vec::new();
+    let mut bytes = 0usize;
+    let cap = query.max_events.saturating_mul(2);
     // `None` when the bound does not fit into a `SystemTime`: then there is no time bound.
-    let stop_after = args.until.checked_add(args.max_lag);
+    let stop_after = query.until.checked_add(query.max_lag);
     while (out.len() as u64) < pending {
         let next = tokio::time::timeout(IDLE_TIMEOUT, messages.next())
             .await
             .map_err(|_| ReaderError::Nats("read: no message for 30 s".to_owned()))?;
         let msg = match next {
             Some(Ok(msg)) => msg,
-            Some(Err(e)) => return Err(nats("read", e.kind())),
+            Some(Err(e)) => return Err(e),
             None => return Err(ReaderError::Nats("read: the stream ended".to_owned())),
         };
         let info = msg.info().map_err(|e| ReaderError::Nats(format!("read: bad message info: {e}")))?;
         let stored_at = SystemTime::from(info.published);
         if let Some(bound) = stop_after.filter(|bound| stored_at > *bound) {
             return Ok(ReadResult { events: out, stopped_at: Some(bound) });
+        }
+        bytes = bytes.saturating_add(msg.message.payload.len());
+        if bytes > max_bytes {
+            return Err(ReaderError::TooMany);
         }
         out.push(Exported {
             stored_at,
@@ -217,7 +251,7 @@ pub async fn run(args: Vec<String>) -> Exit {
             return e.exit();
         }
     };
-    let mut result = match export(&args, read.events) {
+    let mut result = match export(&args.query, read.events) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");

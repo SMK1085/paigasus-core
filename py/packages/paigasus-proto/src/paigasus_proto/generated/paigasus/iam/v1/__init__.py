@@ -22,6 +22,8 @@ __all__ = (
     "AuditServiceStub",
     "AuthnServiceStub",
     "AuthorizationServiceStub",
+    "AuthorizeAuditedRequest",
+    "AuthorizeAuditedResponse",
     "BulkReplayDeadLettersRequest",
     "BulkReplayDeadLettersResponse",
     "CatalogWriteAccepted",
@@ -968,6 +970,44 @@ class AuditEntry(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.iam.v1", "AuditEntry", AuditEntry)
+
+
+@dataclass(eq=False, repr=False)
+class AuthorizeAuditedRequest(betterproto2.Message):
+    principal_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    action: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    resource_prn: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    detail: "dict[str, str]" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MAP,
+        map_meta=betterproto2.map_meta(
+            betterproto2.TYPE_STRING, betterproto2.TYPE_STRING
+        ),
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "AuthorizeAuditedRequest", AuthorizeAuditedRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class AuthorizeAuditedResponse(betterproto2.Message):
+    allowed: "bool" = betterproto2.field(1, betterproto2.TYPE_BOOL)
+
+    determining_policies: "list[str]" = betterproto2.field(
+        2, betterproto2.TYPE_STRING, repeated=True
+    )
+
+    reason: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "AuthorizeAuditedResponse", AuthorizeAuditedResponse
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -4153,6 +4193,28 @@ class AuthorizationServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.AuthorizationService/IsAuthorized",
             message,
             IsAuthorizedResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def authorize_audited(
+        self,
+        message: "AuthorizeAuditedRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "AuthorizeAuditedResponse":
+        """
+        Self only. Decides and writes one audit row (allowed or denied) per call. Only for actions
+        with `audits_allow`. Bearer only: no DPoP follow-up. No HTTP twin (SMA-802).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.AuthorizationService/AuthorizeAudited",
+            message,
+            AuthorizeAuditedResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

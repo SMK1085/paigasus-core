@@ -46,6 +46,17 @@ impl Iam for UnusedIam {
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         unreachable!("these tests never drive the protected route")
     }
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         unreachable!("these tests never drive the protected route")
     }
@@ -70,6 +81,17 @@ impl Iam for AllowedIam {
             role_grants: Vec::new(),
             scope_prn: CALLER_SCOPE.to_owned(),
         })
+    }
+
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
     }
 
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
@@ -101,11 +123,15 @@ fn unused_openai() -> OpenAiClient {
 
 fn unused_state() -> AppState {
     AppState {
+        decision_trace: None,
         iam: Arc::new(UnusedIam),
         openai: Arc::new(unused_openai()),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,
@@ -161,11 +187,15 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
 
     let handle = paigasus_observability::init("test-gateway-proxy-metrics");
     let state = AppState {
+        decision_trace: None,
         iam: Arc::new(AllowedIam),
         openai: Arc::new(openai),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,
@@ -208,6 +238,17 @@ impl Iam for UserIam {
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         Err(IamError::Rpc(Status::unauthenticated("not an API key")))
     }
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         Ok(true)
     }
@@ -241,11 +282,15 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
     let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
     let handle = paigasus_observability::init("test-gateway-oidc-metrics");
     let state = AppState {
+        decision_trace: None,
         iam: Arc::new(UserIam),
         openai: Arc::new(openai),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,
@@ -297,11 +342,15 @@ async fn the_upstream_counter_carries_the_endpoint() {
     let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
     let handle = paigasus_observability::init("test-gateway-endpoint-label");
     let state = AppState {
+        decision_trace: None,
         iam: Arc::new(AllowedIam),
         openai: Arc::new(openai),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,

@@ -64,6 +64,7 @@ async-trait = { workspace = true }
 # (`GatewayConfig` derives both for log/`readyz` dumps, mirroring iam's `RawPepper` posture).
 # NOT a workspace-pinned dep yet (root Cargo.toml carries no `secrecy` entry) — this crate is
 # its first consumer; see the task report for the new-dep note (G9 may add a deny.toml note).
+percent-encoding = "2"
 secrecy = { version = "0.10", features = ["serde"] }
 # `adapters::openai::client::OpenAiClient` — the outbound OpenAI egress adapter (G6). The
 # workspace pins reqwest WITHOUT `stream`; `features = ["stream"]` adds `Response::bytes_stream()`

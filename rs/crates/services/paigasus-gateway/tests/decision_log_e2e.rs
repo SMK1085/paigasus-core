@@ -193,11 +193,15 @@ fn app(base_url: &str, cfg: &GatewayConfig, recorder: &Arc<paigasus_gateway::app
     let ti = runtime::tool_interception(cfg, &rt);
     let tp = rt.policy.map(|(_, tp)| tp);
     router(AppState {
+        decision_trace: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: ti,

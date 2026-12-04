@@ -22,17 +22,19 @@
 //! the SAME function `adapters::http::authz::is_authorized` calls, so the two transports
 //! can never diverge (SMA-444 Task 19 brief). See that function's doc for the rule itself.
 
-use std::time::Instant;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use paigasus_iam_core::authz::model::{ContextValue, PolicyKind};
-use paigasus_iam_core::{AccessRequest, Action, AuthnError, Effect, PolicyDocument, ProofDefect, RequestContext};
+use paigasus_iam_core::{AccessRequest, Action, AuditEntry, AuditOutcome, AuthnError, Effect, IdGenerator, PolicyDocument, ProofDefect, RequestContext};
 use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::AuthorizationService;
 use paigasus_proto::paigasus::iam::v1::{
-    DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest, ListPoliciesResponse, ListRoleGrantsRequest,
-    ListRoleGrantsResponse, PutPolicyRequest, PutPolicyResponse, RetireSystemPolicyRequest, RetireSystemPolicyResponse, RevokeRoleRequest, RevokeRoleResponse,
+    AuthorizeAuditedRequest, AuthorizeAuditedResponse, DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest,
+    ListPoliciesResponse, ListRoleGrantsRequest, ListRoleGrantsResponse, PutPolicyRequest, PutPolicyResponse, RetireSystemPolicyRequest, RetireSystemPolicyResponse, RevokeRoleRequest,
+    RevokeRoleResponse,
 };
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -41,6 +43,7 @@ use super::convert;
 use crate::adapters::auth::AuthContext;
 use crate::adapters::auth::DpopFollowUp;
 use crate::adapters::http::AppState;
+use crate::adapters::id::KernelIdGenerator;
 use crate::application::error::TenancyError;
 use crate::application::roles::ListRoleGrantsInput;
 
@@ -91,6 +94,27 @@ fn require_authz_admin(state: &AppState) -> Result<(), Status> {
     }
 }
 
+/// SMA-802: the longest wait for the audit insert of an `AuthorizeAudited` call.
+const AUDIT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// SMA-802: the audit detail limits (spec section 5.3).
+const MAX_DETAIL_KEYS: usize = 8;
+const MAX_DETAIL_KEY_BYTES: usize = 64;
+const MAX_DETAIL_VALUE_BYTES: usize = 512;
+
+/// Checks the `detail` map of an `AuthorizeAudited` call against the three limits.
+fn check_detail(detail: &HashMap<String, String>) -> Result<(), Status> {
+    if detail.len() > MAX_DETAIL_KEYS {
+        return Err(convert::invalid_audit_detail(format!("detail has more than {MAX_DETAIL_KEYS} keys")));
+    }
+    if detail.keys().any(|k| k.len() > MAX_DETAIL_KEY_BYTES) {
+        return Err(convert::invalid_audit_detail(format!("a detail key is longer than {MAX_DETAIL_KEY_BYTES} bytes")));
+    }
+    if detail.values().any(|v| v.len() > MAX_DETAIL_VALUE_BYTES) {
+        return Err(convert::invalid_audit_detail(format!("a detail value is longer than {MAX_DETAIL_VALUE_BYTES} bytes")));
+    }
+    Ok(())
+}
+
 /// SMA-700 § 4.8: a DPoP follow-up answers only a self-query. The gateway always self-queries,
 /// so this costs nothing; it binds the one-time ticket to the question.
 fn follow_up_self_query(is_follow_up: bool, actor: &Prn, principal: &Prn) -> Result<(), Status> {
@@ -102,6 +126,75 @@ fn follow_up_self_query(is_follow_up: bool, actor: &Prn, principal: &Prn) -> Res
 
 #[tonic::async_trait]
 impl AuthorizationService for AuthzGrpc {
+    /// `AuthorizeAudited` (SMA-802): a self-only decision that writes exactly one audit row per
+    /// call. The handler calls `decide_unaudited`, so a deny does not also reach the denial
+    /// buffer. An allow whose row cannot be written is never returned (fail closed).
+    async fn authorize_audited(&self, request: Request<AuthorizeAuditedRequest>) -> Result<Response<AuthorizeAuditedResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<AuthorizeAuditedResponse>, Status> = async {
+            let actor = actor_context(&request)?.principal_id.prn().clone();
+            let req = request.into_inner();
+
+            let action = Action::parse(&req.action)
+                .filter(|a| a.audits_allow())
+                .ok_or_else(|| convert::status_to_grpc(TenancyError::InvalidAction(req.action.clone())))?;
+            let principal = parse_prn(&req.principal_prn).map_err(|_| convert::status_to_grpc(TenancyError::Forbidden))?;
+            if principal.canonical() != actor.canonical() {
+                return Err(convert::status_to_grpc(TenancyError::Forbidden));
+            }
+            let resource = parse_prn(&req.resource_prn).map_err(convert::status_to_grpc)?;
+            if resource.resource_type() != "organization" {
+                return Err(convert::status_to_grpc(TenancyError::InvalidScope(resource.canonical())));
+            }
+            check_detail(&req.detail)?;
+
+            let access_req = AccessRequest {
+                principal,
+                action,
+                resource: resource.clone(),
+                context: RequestContext::default(),
+            };
+            let decision = self.state.authorize.decide_unaudited(&access_req).await.map_err(|e| convert::status_to_grpc(e.into()))?;
+            let allowed = decision.effect == Effect::Allow;
+
+            let detail: serde_json::Map<String, serde_json::Value> = req.detail.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
+            let ids = KernelIdGenerator;
+            let entry = AuditEntry {
+                id: ids.new_audit_id(),
+                occurred_at: Utc::now(),
+                actor_prn: Some(actor.canonical()),
+                action: action.as_wire().to_string(),
+                resource_prn: Some(resource.canonical()),
+                outcome: if allowed { AuditOutcome::Allowed } else { AuditOutcome::Denied },
+                determining_policies: decision.determining_policies.clone(),
+                detail: serde_json::Value::Object(detail),
+                correlation_id: Some(ids.new_correlation_id()),
+            };
+            let write = tokio::time::timeout(AUDIT_WRITE_TIMEOUT, self.state.audit_sink().record_out_of_band(&entry)).await;
+            let cause = match write {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(_elapsed) => Some("timeout".to_owned()),
+            };
+            if let Some(cause) = cause {
+                if allowed {
+                    tracing::error!(error = %cause, "AuthorizeAudited: the audit write failed or timed out; the allow is not returned");
+                    return Err(convert::audit_store_unavailable());
+                }
+                tracing::warn!(error = %cause, "AuthorizeAudited: the audit write for a deny failed or timed out; the deny is returned");
+            }
+
+            Ok(Response::new(AuthorizeAuditedResponse {
+                allowed,
+                determining_policies: decision.determining_policies,
+                reason: if allowed { "allowed" } else { "denied" }.to_string(),
+            }))
+        }
+        .await;
+        record_grpc("Authorization", "AuthorizeAudited", started, &result);
+        result
+    }
+
     /// `IsAuthorized`: see the module docs for the self/admin exposure rule.
     async fn is_authorized(&self, request: Request<IsAuthorizedRequest>) -> Result<Response<IsAuthorizedResponse>, Status> {
         let started = Instant::now();

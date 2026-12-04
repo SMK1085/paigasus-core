@@ -103,6 +103,17 @@ impl Iam for FakeIam {
         }
     }
 
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         match self.authz {
             AuthzOutcome::Unreachable => panic!("discovery must never call is_authorized_self — it performs no authorization"),
@@ -154,11 +165,15 @@ fn unused_openai() -> OpenAiClient {
 
 fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
     let state = AppState {
+        decision_trace: None,
         iam: Arc::new(fake),
         openai: Arc::new(unused_openai()),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
-        capabilities: paigasus_gateway::service_info::Capabilities { chat_stream: stream_enabled },
+        capabilities: paigasus_gateway::service_info::Capabilities {
+            chat_stream: stream_enabled,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,

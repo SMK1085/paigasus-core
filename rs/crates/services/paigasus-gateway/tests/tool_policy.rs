@@ -196,11 +196,15 @@ fn cedar() -> Option<Arc<ToolInterception>> {
 /// A router with every option this file needs, for a caller with `scope`.
 fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<RequestToolPolicy>>) -> Router {
     router(AppState {
+        decision_trace: None,
         iam: ScopedIam::arc(PRINCIPAL_1, scope),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits,
         dpop_enabled: false,
         tool_interception: ti,
@@ -3096,11 +3100,15 @@ mod detectors {
                 non_stream_timeout_secs: 600,
             };
             let app = router(AppState {
+                decision_trace: None,
                 iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
                 openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
                 max_request_bytes: MIB,
                 max_response_bytes: 33_554_432,
-                capabilities: Capabilities { chat_stream: true },
+                capabilities: Capabilities {
+                    chat_stream: true,
+                    decision_trace_export: false,
+                },
                 limits: None,
                 dpop_enabled: false,
                 tool_interception: s.ti.clone(),
@@ -3656,11 +3664,15 @@ async fn the_anthropic_route_applies_the_request_policy() {
         non_stream_timeout_secs: 600,
     };
     let app = router(AppState {
+        decision_trace: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: cedar(),
