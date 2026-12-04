@@ -187,7 +187,8 @@ export const AgentSchema: GenMessage<Agent> = /*@__PURE__*/
 
 /**
  * The context policy of an agent. In a request, an absent field (or UNSPECIFIED) gets the
- * default on create and keeps the stored value on update. In an `Agent`, every field is set.
+ * default on create and keeps the stored value on update. In an `Agent`, every field except
+ * `compact_at_tokens` is set.
  *
  * @generated from message paigasus.agents.v1.ContextPolicy
  */
