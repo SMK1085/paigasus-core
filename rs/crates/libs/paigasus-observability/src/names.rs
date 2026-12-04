@@ -156,7 +156,7 @@ pub const AGENT_HOST_INBOX_EVENTS_INSERTED_TOTAL: &str = "agent_host_inbox_event
 pub const AGENT_HOST_INBOX_EVENTS_DUPLICATE_TOTAL: &str = "agent_host_inbox_events_duplicate_total";
 /// Duplicates whose type or data differ from the stored row.
 pub const AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL: &str = "agent_host_inbox_events_payload_mismatch_total";
-/// Lease losses of the agent host. The label `operation` is `heartbeat`, `claim`, `complete` or `deadline`.
+/// Lease losses of the agent host. The label `operation` is `heartbeat`, `claim`, `complete` or `deadline`. The compaction writes add `flush`, `compaction`, `close_thread` and `compaction_guard`.
 pub const AGENT_HOST_LEASE_LOST_TOTAL: &str = "agent_host_lease_lost_total";
 /// Claims that committed with at least one event. Each claim opens one run.
 pub const AGENT_HOST_CLAIMS_TOTAL: &str = "agent_host_claims_total";

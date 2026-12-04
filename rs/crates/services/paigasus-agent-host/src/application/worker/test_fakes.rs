@@ -20,7 +20,7 @@ use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, M
 use paigasus_agent_host_core::ports::{
     AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCommitter, StoreError,
 };
-use paigasus_agent_host_core::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult};
+use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
 use paigasus_agent_host_core::screen::{EventScreen, ScreenError, ScreenVerdict};
 use tokio::sync::{Notify, Semaphore};
 
@@ -115,6 +115,10 @@ pub(crate) enum CommitterCall {
     BackOff(BackOff),
     HostFault(BackOff),
     ReleaseAfterShutdown,
+    Flush(FlushRecord),
+    Compaction(CompactionRecord),
+    CloseThread(CloseThread),
+    Guard(GuardUpdate),
 }
 
 /// The committer. It records every call. `commit` takes its results from a queue (an empty queue
@@ -126,6 +130,9 @@ pub(crate) struct FakeCommitter {
     pub commit_results: StdMutex<VecDeque<Result<Committed, CommitError>>>,
     pub screen_out_result: Option<Result<ScreenResult, CommitError>>,
     pub host_fault_result: Option<Result<(), CommitError>>,
+    /// The results of the next compaction writes (flush, compaction, close, guard), in call order.
+    /// An empty queue gives `Ok`; a guard write then gives a count of 0.
+    pub compaction_results: StdMutex<VecDeque<Result<u32, CommitError>>>,
     pub gate: Option<Semaphore>,
     pub entered: Notify,
 }
@@ -144,6 +151,19 @@ impl FakeCommitter {
             gate: Some(Semaphore::new(0)),
             ..Self::default()
         }
+    }
+
+    #[allow(dead_code, reason = "the compaction loop tests of SMA-884 use it")]
+    /// A committer whose compaction writes take their results from this queue, in call order.
+    pub fn with_compaction_results(results: Vec<Result<u32, CommitError>>) -> Self {
+        Self {
+            compaction_results: StdMutex::new(results.into()),
+            ..Self::default()
+        }
+    }
+
+    fn next_compaction_result(&self) -> Result<u32, CommitError> {
+        lock(&self.compaction_results).pop_front().unwrap_or(Ok(0))
     }
 
     pub fn open_gate(&self) {
@@ -231,6 +251,26 @@ impl RunCommitter for FakeCommitter {
     async fn release_after_shutdown(&self, _h: LeaseHandle) -> Result<(), CommitError> {
         self.record(CommitterCall::ReleaseAfterShutdown);
         Ok(())
+    }
+
+    async fn commit_flush(&self, _h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        self.record(CommitterCall::Flush(r));
+        self.next_compaction_result().map(|_| ())
+    }
+
+    async fn commit_compaction(&self, _h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
+        self.record(CommitterCall::Compaction(r));
+        self.next_compaction_result().map(|_| ())
+    }
+
+    async fn close_thread(&self, _h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError> {
+        self.record(CommitterCall::CloseThread(r));
+        self.next_compaction_result().map(|_| ())
+    }
+
+    async fn update_compaction_guard(&self, _h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
+        self.record(CommitterCall::Guard(r));
+        self.next_compaction_result()
     }
 }
 

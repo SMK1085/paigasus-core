@@ -9,6 +9,7 @@
 
 mod back_off;
 mod commit;
+mod compaction;
 mod host_fault;
 mod screen;
 mod shutdown;
@@ -21,7 +22,9 @@ use paigasus_agent_host_core::ids::RunId;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::RunCommitter;
-use paigasus_agent_host_core::run::{BackOff, CommitError, Committed, EventDelay, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX};
+use paigasus_agent_host_core::run::{
+    BackOff, CloseThread, CommitError, Committed, CompactionRecord, EventDelay, FlushRecord, GuardUpdate, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX,
+};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, RuntimeErr, Statement, Value};
 use uuid::Uuid;
 
@@ -75,6 +78,22 @@ impl RunCommitter for PgRunCommitter {
 
     async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError> {
         self.release_shutdown(h).await
+    }
+
+    async fn commit_flush(&self, h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        self.flush_memory(h, r).await
+    }
+
+    async fn commit_compaction(&self, h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
+        self.compact_thread(h, r).await
+    }
+
+    async fn close_thread(&self, h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError> {
+        self.close_thread_of(h, r).await
+    }
+
+    async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
+        self.write_guard(h, r).await
     }
 }
 

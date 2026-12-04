@@ -21,7 +21,7 @@ use crate::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use crate::memory::{CapError, MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
 use crate::outbox::OutboxMessage;
 use crate::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError};
-use crate::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult, StoredRow, ThreadGuard};
+use crate::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult, StoredRow, ThreadGuard};
 pub use crate::screen::EventScreen;
 use crate::timer::{TimerOrigin, TimerView};
 
@@ -326,6 +326,15 @@ pub trait RunCommitter: Send + Sync {
     async fn host_fault(&self, h: &mut LeaseHandle, b: BackOff) -> Result<(), CommitError>;
     /// Release the lease after a shutdown.
     async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError>;
+    /// Write the memory changes of a flush turn in one fenced transaction. The run commit already
+    /// finished the claim.
+    async fn commit_flush(&self, h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError>;
+    /// Write the summary row of a compaction and set the guard, in one fenced transaction.
+    async fn commit_compaction(&self, h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError>;
+    /// Close the thread of a rotation, in one fenced transaction.
+    async fn close_thread(&self, h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError>;
+    /// `Failed` returns the new failure count. `ClearMark` returns the unchanged count.
+    async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError>;
 }
 
 /// The time zone name is not in the time zone database.

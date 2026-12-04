@@ -37,7 +37,9 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::{Expected, MemoryCaps, MemoryChange, MemoryChangeSet, MemoryCommitSet, MemoryPath};
 use paigasus_agent_host_core::ports::{ClaimRepository, LeaseRepository, RunCommitter};
 use paigasus_agent_host_core::retry::RetryPolicy;
-use paigasus_agent_host_core::run::{BackOff, CommitError, Committed, LeaseToken, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
+use paigasus_agent_host_core::run::{
+    BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, LeaseToken, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow,
+};
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
@@ -219,6 +221,22 @@ impl RunCommitter for RecordingCommitter {
 
     async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError> {
         self.inner.release_after_shutdown(h).await
+    }
+
+    async fn commit_flush(&self, h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        self.inner.commit_flush(h, r).await
+    }
+
+    async fn commit_compaction(&self, h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
+        self.inner.commit_compaction(h, r).await
+    }
+
+    async fn close_thread(&self, h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError> {
+        self.inner.close_thread(h, r).await
+    }
+
+    async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
+        self.inner.update_compaction_guard(h, r).await
     }
 }
 

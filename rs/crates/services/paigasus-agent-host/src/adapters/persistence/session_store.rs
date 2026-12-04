@@ -2,8 +2,9 @@
 
 //! The `session_event` store (spec §6.4 and §6.6).
 //!
-//! `write_session` is the only function that inserts into `session_event`. The run commit calls
-//! it inside its transaction. It takes no lock: the primary key `(thread_id, sequence)` makes a
+//! `write_session` and `append_compacted` are the only inserts into `session_event`. The run
+//! commit calls `write_session` inside its transaction. The compaction commit calls
+//! `append_compacted`. Neither takes a lock: the primary key `(thread_id, sequence)` makes a
 //! second writer of the same number fail, and its transaction rolls back.
 
 use paigasus_agent_host_core::run::{SessionRow, replace_nul};
@@ -86,6 +87,28 @@ pub async fn write_session(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid,
         txn.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, INSERT_SQL, values)).await?;
     }
     Ok(prepared.len())
+}
+
+const INSERT_COMPACTED_SQL: &str = "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload, covers_through_sequence) VALUES ($1, $2, $3, $4, 'compacted', $5::jsonb, $6)";
+
+/// Append one `compacted` row to `thread` with the next sequence. It covers the rows up to
+/// `covers_through`. Returns the sequence of the new row.
+pub async fn append_compacted(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid, run: Uuid, covers_through: i64, payload: &serde_json::Value) -> Result<i64, DbErr> {
+    let next_row = txn
+        .query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, NEXT_SQL, [thread.into()]))
+        .await?
+        .ok_or_else(|| DbErr::Custom("the next sequence query returned no row".to_string()))?;
+    let next: i64 = next_row.try_get("", "next")?;
+    let values: Vec<Value> = vec![
+        inbox.into(),
+        thread.into(),
+        next.into(),
+        run.into(),
+        without_nul(payload.clone()).to_string().into(),
+        covers_through.into(),
+    ];
+    txn.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, INSERT_COMPACTED_SQL, values)).await?;
+    Ok(next)
 }
 
 /// What `read_session` returns.
