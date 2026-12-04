@@ -314,31 +314,111 @@ async fn summaries(db: &DatabaseConnection, thread: Uuid) -> Vec<String> {
         .collect()
 }
 
+/// The settings of a [`Rig`]. The rest is as in the soak: the `memory` tool, instructions of
+/// [`INSTRUCTION_CHARS`], `compact_at_tokens = COMPACT_AT_TOKENS`, `summary_max_tokens = 512` and
+/// `overhead_budget_tokens = 6000`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+#[derive(Debug, Clone, Copy)]
+pub struct RigOptions {
+    pub prompt_cache: PromptCache,
+    pub compaction: Compaction,
+    pub verbatim_runs: u32,
+}
+
+/// One agent, one inbox and one thread on a real Postgres, served by the real worker against the
+/// cache simulator. The soak runs it 100 times; the tests of `compaction_pg.rs` drive it by hand.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub struct Rig {
+    pub db: DatabaseConnection,
+    pub sim: CacheSim,
+    pub org: Uuid,
+    pub inbox: Uuid,
+    pub agent: Uuid,
+    /// The thread that [`Rig::start`] inserted.
+    pub thread: Uuid,
+    store: Arc<PgLeaseStore>,
+    models: Arc<paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry>,
+    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _probe: paigasus_agent_host::adapters::helikon::gateway_model::GatewayProbe,
+    _dir: tempfile::TempDir,
+}
+
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+impl Rig {
+    /// `None` when Docker is not available and the skip policy allows it. `make_script` gets the
+    /// database, so that the script can read it.
+    pub async fn start(options: RigOptions, make_script: impl FnOnce(&DatabaseConnection) -> Script) -> Option<Self> {
+        let (node, _url, db) = migrated_postgres().await?;
+        // reqwest 0.13 panics when it builds a `Client` with no installed CryptoProvider (SMA-809).
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let sim = CacheSim::start(CacheSimConfig::default(), make_script(&db)).await;
+        let (models, probe, dir) = register_on(sim.addr, 30_000);
+        let models = Arc::new(models);
+
+        let (org, inbox, agent, principal, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        insert_agent(&db, org, agent, "claude", &instructions(), &["memory"]).await;
+        db.execute_unprepared(&format!(
+            "UPDATE agent SET prompt_cache = '{}', compaction = '{}', compact_at_tokens = {COMPACT_AT_TOKENS}, verbatim_runs = {}, \
+             overhead_budget_tokens = 6000, summary_max_tokens = 512 WHERE id = '{agent}'",
+            options.prompt_cache.as_str(),
+            options.compaction.as_str(),
+            options.verbatim_runs
+        ))
+        .await
+        .expect("set the context policy");
+        insert_inbox(&db, org, inbox, agent, principal).await;
+        insert_thread(&db, inbox, thread).await;
+        let store = Arc::new(PgLeaseStore::new(db.clone(), Duration::from_millis(500)));
+        Some(Self {
+            db,
+            sim,
+            org,
+            inbox,
+            agent,
+            thread,
+            store,
+            models,
+            _node: node,
+            _probe: probe,
+            _dir: dir,
+        })
+    }
+
+    /// One pending event with `text`, addressed to `thread`, due now.
+    pub async fn event(&self, thread: Uuid, text: &str) {
+        insert_event(&self.db, self.inbox, thread, text).await;
+    }
+
+    /// Acquire the lease and serve it until the worker ends. It gives the end and the calls that
+    /// the worker made to the model (run, flush and summary calls, in order).
+    pub async fn serve(&self) -> (LeaseEnd, Vec<CallRecord>) {
+        let before = self.sim.calls().len();
+        let handle = self
+            .store
+            .acquire(&InboxId::new(self.org, self.inbox), "soak", Duration::from_secs(30))
+            .await
+            .expect("acquire")
+            .expect("the lease is free");
+        let end = worker(&self.db, self.store.clone(), self.models.clone()).serve(handle, &CancellationToken::new()).await;
+        (end, self.sim.calls()[before..].to_vec())
+    }
+}
+
 /// Run the soak. `None` when Docker is not available and the skip policy allows it.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub async fn soak(settings: SoakSettings) -> Option<SoakResult> {
-    let (_node, _url, db) = migrated_postgres().await?;
-    // reqwest 0.13 panics when it builds a `Client` with no installed CryptoProvider (SMA-809).
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let fact_at_summary = Arc::new(Mutex::new(Vec::new()));
-    let sim = CacheSim::start(CacheSimConfig::default(), script(db.clone(), fact_at_summary.clone())).await;
-    let (models, _probe, _dir) = register_on(sim.addr, 30_000);
-    let models = Arc::new(models);
+    let rig = Rig::start(
+        RigOptions {
+            prompt_cache: settings.prompt_cache,
+            compaction: settings.compaction,
+            verbatim_runs: 2,
+        },
+        |db| script(db.clone(), fact_at_summary.clone()),
+    )
+    .await?;
+    let (db, inbox, thread) = (rig.db.clone(), rig.inbox, rig.thread);
 
-    let (org, inbox, agent, principal, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    insert_agent(&db, org, agent, "claude", &instructions(), &["memory"]).await;
-    db.execute_unprepared(&format!(
-        "UPDATE agent SET prompt_cache = '{}', compaction = '{}', compact_at_tokens = {COMPACT_AT_TOKENS}, verbatim_runs = 2, \
-         overhead_budget_tokens = 6000, summary_max_tokens = 512 WHERE id = '{agent}'",
-        settings.prompt_cache.as_str(),
-        settings.compaction.as_str()
-    ))
-    .await
-    .expect("set the context policy");
-    insert_inbox(&db, org, inbox, agent, principal).await;
-    insert_thread(&db, inbox, thread).await;
-
-    let store = Arc::new(PgLeaseStore::new(db.clone(), Duration::from_millis(500)));
     let mut runs = Vec::new();
     let mut compactions = Vec::new();
     let mut rows_before = 0;
@@ -346,16 +426,9 @@ pub async fn soak(settings: SoakSettings) -> Option<SoakResult> {
         if settings.rewrite_summary_nonce {
             rewrite_summary_nonce(&db, thread).await;
         }
-        insert_event(&db, inbox, thread, &event_text(n)).await;
-        let before = sim.calls().len();
-        let handle = store
-            .acquire(&InboxId::new(org, inbox), "soak", Duration::from_secs(30))
-            .await
-            .expect("acquire")
-            .expect("the lease is free");
-        let end = worker(&db, store.clone(), models.clone()).serve(handle, &CancellationToken::new()).await;
+        rig.event(thread, &event_text(n)).await;
+        let (end, calls) = rig.serve().await;
         assert_eq!(end, LeaseEnd::Released, "run {n}");
-        let calls = sim.calls()[before..].to_vec();
         assert!(
             calls.first().is_some_and(|c| c.kind == CallKind::Run),
             "run {n} made no run call first: {:?}",
@@ -367,7 +440,7 @@ pub async fn soak(settings: SoakSettings) -> Option<SoakResult> {
         }
         rows_before = rows;
         runs.push(RunCalls { run: n, calls, compacted_rows: rows });
-        sim.advance(BETWEEN_RUNS);
+        rig.sim.advance(BETWEEN_RUNS);
     }
     let completed = super::scalar_i64(&db, &format!("SELECT count(*) AS n FROM run WHERE inbox_id = '{inbox}' AND status = 'completed'")).await;
     assert_eq!(completed, i64::from(settings.runs), "every run completes");

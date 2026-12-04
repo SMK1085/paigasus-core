@@ -109,7 +109,16 @@ pub struct CallRecord {
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub enum SimReply {
     Text(String),
-    ToolUse { id: String, name: String, input: Value },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    /// An HTTP error with `body` as its JSON body. The call is recorded, and the output is 0.
+    Error {
+        status: u16,
+        body: String,
+    },
 }
 
 /// Decides the reply of a call. It sees the record with `output` still 0.
@@ -402,6 +411,13 @@ async fn messages(State(inner): State<Arc<Inner>>, body: Bytes) -> Response {
     let (sse, output) = match &reply {
         SimReply::Text(text) => (text_sse(text), tokens(text.chars().count())),
         SimReply::ToolUse { id, name, input } => (tool_use_sse(id, name, input), tokens(input.to_string().chars().count())),
+        SimReply::Error { status, body } => {
+            return Response::builder()
+                .status(StatusCode::from_u16(*status).expect("an HTTP status"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.clone()))
+                .expect("response");
+        }
     };
     inner.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).calls[index].output = output;
     let uncached = record.input.saturating_sub(record.cache_read).saturating_sub(record.cache_write);
