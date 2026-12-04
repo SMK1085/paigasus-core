@@ -942,7 +942,7 @@ mod tests {
         }
     }
 
-    const META_VALUES: [&str; 9] = ["\"s\"", "0", "0.0", "-0", "1.0", "7", "null", "[]", "{}"];
+    const META_VALUES: [&str; 10] = ["\"s\"", "\"t\"", "0", "0.0", "-0", "1.0", "7", "null", "[]", "{}"];
     const META_RECORD_KEYS: [&str; 6] = ["id", "created", "model", "system_fingerprint", "object", "choices"];
 
     /// A top-level object with a random subset of the meta keys plus `object` and `choices`, in a
