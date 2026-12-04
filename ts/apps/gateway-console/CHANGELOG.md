@@ -10,6 +10,15 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+### Added
+
+- A new page, "Decision trace", lets a user export the tool decision trace of an organization as a
+  file. The gateway checks the permission. The page filters by time range and by API key ID. It refuses an API key
+  secret (`pgs_sk_`) in the filter. A new route, `POST /api/decision-trace`, sends the request to
+  the gateway. The page needs the gateway capability `gateway.decision.trace` (SMA-802).
+
 ## [0.3.0] - 2026-11-20
 
 ### Added

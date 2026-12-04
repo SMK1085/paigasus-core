@@ -10,6 +10,8 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - The tool policy settings hold the judge opt-in flag of the tenant. Migration m0018 adds the
@@ -29,6 +31,16 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   audit detail and the `iam.policy.tool_settings.changed` event carry the list.
 - Rollout note: a down migration, or an older IAM, gives every tenant an empty list. An older IAM
   ignores the REST key `webhooks` and answers 200 without it stored (SMA-856).
+- A new setting, `[tool_policies] history_conditions` (`IAM_TOOL_POLICIES__HISTORY_CONDITIONS`),
+  lets a tool policy set hold a history rule (`count_within`, `sum_within` or `formerly`). It is
+  `false` by default. Then IAM refuses such a save with `tool-policy-history-unsupported`. Turn it
+  on only when the gateway evaluates history conditions (SMA-753).
+- A new read action, `ExportToolDecisions`, lets the `org_admin` role export the tool decision
+  trace of its own organization from the gateway. A new gRPC call, `AuthorizeAudited`, lets the
+  gateway check the action and write one audit row for each call. The audit log gets the outcome
+  `allowed`. Migration `m0017_audit_log_allowed` adds a monthly partition for it. IAM prunes the
+  `allowed` partitions with the same `committed_months` value as the other committed partitions
+  (SMA-802).
 
 ### Fixed
 
