@@ -77,6 +77,17 @@ impl Iam for RecordingIam {
         })
     }
 
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         Ok(true)
     }
@@ -137,11 +148,15 @@ impl Default for Opts {
 /// The router over one mock: OpenAI and Anthropic both point at it.
 fn app(base_url: &str, o: Opts) -> Router {
     router(AppState {
+        decision_trace: None,
         iam: o.iam,
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
-        capabilities: Capabilities { chat_stream: o.chat_stream },
+        capabilities: Capabilities {
+            chat_stream: o.chat_stream,
+            decision_trace_export: false,
+        },
         limits: o.limits,
         dpop_enabled: o.dpop,
         tool_interception: o.ti,

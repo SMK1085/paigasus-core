@@ -85,6 +85,11 @@ jetstream: { store_dir: "/tmp/js", max_file_store: 1073741824 }
 "#;
 
 async fn stack(what: &str) -> Option<Stack> {
+    stack_with(what, None).await
+}
+
+/// `stack`, with a `max_consumers` limit on the stream when given (P8: the plain stack has no accounts).
+async fn stack_with(what: &str, max_consumers: Option<i32>) -> Option<Stack> {
     let image = Nats::default()
         .with_cmd(["-c", "/etc/nats-test.conf"])
         .with_copy_to("/etc/nats-test.conf", STORE_CONF.as_bytes().to_vec());
@@ -92,7 +97,11 @@ async fn stack(what: &str) -> Option<Stack> {
     let port = paigasus_test_docker::mapped_port(&node, 4222, what).await;
     let url = format!("nats://127.0.0.1:{port}");
     let js = jetstream::new(async_nats::connect(&url).await.expect("the test client connects"));
-    js.create_stream(dl_js::stream_config(STREAM_BYTES)).await.expect("the stream is made");
+    let mut config = dl_js::stream_config(STREAM_BYTES);
+    if let Some(n) = max_consumers {
+        config.max_consumers = n;
+    }
+    js.create_stream(config).await.expect("the stream is made");
     Some(Stack { _node: node, url, js })
 }
 
@@ -291,4 +300,173 @@ async fn the_reader_stops_with_too_many_above_twice_max_events() {
     let output = tokio::task::spawn_blocking(move || run_cli(&url, &two, &out2, &report2)).await.unwrap();
     assert_eq!(output.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&output.stderr));
     assert!(!out.exists(), "a failed export writes no trace");
+}
+
+// ---- Task 12: the export source (SMA-802) ----
+
+use paigasus_gateway::adapters::decision_log::export_source::{ExportConnection, NatsDecisionSource};
+use paigasus_gateway::application::decision_export::TraceQuery;
+use paigasus_gateway::application::decision_source::DecisionSource;
+use secrecy::SecretString;
+
+fn trace_query(t0: u64, org: &str) -> TraceQuery {
+    TraceQuery {
+        org: Uuid::try_parse(org).unwrap(),
+        since: SystemTime::UNIX_EPOCH + Duration::from_secs(t0 - 10),
+        until: SystemTime::UNIX_EPOCH + Duration::from_secs(t0 + 60),
+        principal: None,
+        api_key: None,
+        max_lag: Duration::from_secs(1),
+        max_events: 1_000_000,
+    }
+}
+
+async fn source(url: &str, max_read_bytes: usize) -> NatsDecisionSource {
+    let conn = ExportConnection {
+        url: SecretString::from(url.to_owned()),
+        creds_file: None,
+        ca_file: None,
+    };
+    NatsDecisionSource::connect(conn, max_read_bytes).await.expect("the source connects")
+}
+
+async fn consumer_count(js: &jetstream::Context) -> usize {
+    js.get_stream(dl_js::STREAM).await.expect("the stream").cached_info().state.consumer_count
+}
+
+/// Poll until the consumer count is `want`, for at most `limit`. Returns the time it took, or the last count.
+async fn wait_consumers(js: &jetstream::Context, want: usize, limit: Duration) -> Result<Duration, usize> {
+    let start = std::time::Instant::now();
+    loop {
+        let n = consumer_count(js).await;
+        if n == want {
+            return Ok(start.elapsed());
+        }
+        if start.elapsed() > limit {
+            return Err(n);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_export_source_reads_only_its_org() {
+    let Some(stack) = stack("decision_export_nats").await else {
+        return;
+    };
+    let t0 = now_secs();
+    for r in [
+        record(ORG_A, t0 + 1, 1, 1),
+        record(ORG_B, t0 + 1, 1, 2),
+        record(ORG_A, t0 + 2, 2, 3),
+        record(ORG_B, t0 + 2, 2, 4),
+        record(ORG_A, t0 + 3, 3, 5),
+    ] {
+        publish(&stack.js, &r).await;
+    }
+    let src = source(&stack.url, 1 << 20).await;
+    let read = src.read(&trace_query(t0, ORG_A)).await.expect("the source reads");
+    assert_eq!(ids(&read.events), vec![1, 3, 5]);
+    assert!(read.stopped_at.is_none());
+    let took = wait_consumers(&stack.js, 0, Duration::from_secs(2)).await.expect("the consumer is deleted after a read");
+    eprintln!("consumer gone {took:?} after a finished read");
+}
+
+#[tokio::test]
+async fn a_dropped_read_deletes_its_consumer() {
+    let Some(stack) = stack("decision_export_nats").await else {
+        return;
+    };
+    let t0 = now_secs();
+    let bytes = Bytes::from(to_event(&record(ORG_A, t0 + 1, 1, 1)).encode_to_vec());
+    let subject = dl_js::subject_for(ORG_A).unwrap();
+    // Many events, so that the read is still running when the test drops it.
+    for _ in 0..40 {
+        let mut acks = Vec::new();
+        for _ in 0..500 {
+            acks.push(stack.js.publish(subject.clone(), bytes.clone()).await.expect("publish"));
+        }
+        for ack in acks {
+            ack.await.expect("the PubAck");
+        }
+    }
+    let src = source(&stack.url, 1 << 30).await;
+    let query = trace_query(t0, ORG_A);
+    let task = tokio::spawn(async move { src.read(&query).await });
+    wait_consumers(&stack.js, 1, Duration::from_secs(5)).await.expect("the read made its consumer");
+    assert!(!task.is_finished(), "the read must still run when it is dropped, or the test proves nothing");
+    task.abort();
+    let _ = task.await;
+    let took = wait_consumers(&stack.js, 0, Duration::from_secs(2)).await.expect("the dropped read deleted its consumer");
+    eprintln!("consumer gone {took:?} after a dropped read");
+}
+
+#[tokio::test]
+async fn the_export_source_refuses_more_raw_bytes_than_its_budget() {
+    let Some(stack) = stack("decision_export_nats").await else {
+        return;
+    };
+    let t0 = now_secs();
+    for n in 1..=20u64 {
+        publish(&stack.js, &record(ORG_A, t0 + 1, n, u128::from(n))).await;
+    }
+    let src = source(&stack.url, 1024).await;
+    let err = src.read(&trace_query(t0, ORG_A)).await.expect_err("20 events are above 1 KiB");
+    assert!(matches!(err, ReaderError::TooMany), "{err}");
+    wait_consumers(&stack.js, 0, Duration::from_secs(2)).await.expect("the consumer is deleted after the error");
+}
+
+#[tokio::test]
+async fn the_export_source_refuses_more_raw_events_than_twice_max_events() {
+    let Some(stack) = stack("decision_export_nats").await else {
+        return;
+    };
+    let t0 = now_secs();
+    for n in 1..=6u64 {
+        publish(&stack.js, &record(ORG_A, t0 + 1, n, u128::from(n))).await;
+    }
+    let mut q = trace_query(t0, ORG_A);
+    q.max_events = 2;
+    let err = source(&stack.url, 1 << 20).await.read(&q).await.expect_err("6 raw events are above the cap of 2 x 2");
+    assert!(matches!(err, ReaderError::TooMany), "{err}");
+    q.max_events = 3;
+    assert_eq!(source(&stack.url, 1 << 20).await.read(&q).await.expect("6 raw events equal the cap of 2 x 3").events.len(), 6);
+    wait_consumers(&stack.js, 0, Duration::from_secs(2)).await.expect("the consumer is deleted after the error");
+}
+
+#[tokio::test]
+async fn the_byte_cap_admits_a_total_that_equals_it() {
+    let Some(stack) = stack("decision_export_nats").await else {
+        return;
+    };
+    let t0 = now_secs();
+    let r = record(ORG_A, t0 + 1, 1, 1);
+    let one = to_event(&r).encode_to_vec().len();
+    publish(&stack.js, &r).await;
+    publish(&stack.js, &record(ORG_A, t0 + 1, 2, 2)).await;
+    let q = trace_query(t0, ORG_A);
+    let two = to_event(&record(ORG_A, t0 + 1, 2, 2)).encode_to_vec().len();
+    assert_eq!(source(&stack.url, one + two).await.read(&q).await.expect("equal to the cap is inside").events.len(), 2);
+    let err = source(&stack.url, one + two - 1).await.read(&q).await.expect_err("one byte above the cap");
+    assert!(matches!(err, ReaderError::TooMany), "{err}");
+}
+
+#[tokio::test]
+async fn a_full_consumer_budget_is_consumer_limit() {
+    let Some(stack) = stack_with("decision_export_nats", Some(1)).await else {
+        return;
+    };
+    let t0 = now_secs();
+    publish(&stack.js, &record(ORG_A, t0 + 1, 1, 1)).await;
+    let stream = stack.js.get_stream(dl_js::STREAM).await.unwrap();
+    stream
+        .create_consumer(async_nats::jetstream::consumer::pull::Config {
+            durable_name: Some("holder".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("the one allowed consumer");
+    let src = source(&stack.url, 1 << 20).await;
+    let err = src.read(&trace_query(t0, ORG_A)).await.expect_err("no free consumer");
+    assert!(matches!(err, ReaderError::ConsumerLimit), "{err}");
 }

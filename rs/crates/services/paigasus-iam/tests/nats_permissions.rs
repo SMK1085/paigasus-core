@@ -1196,6 +1196,51 @@ async fn the_decision_exporter_reads_with_a_pull_consumer_and_deletes_it() {
     assert_eq!(gw_stream.cached_info().state.consumer_count, 0);
 }
 
+/// The exact calls of `NatsDecisionSource::read` under the production exporter grants: a NAMED, filtered
+/// create with `memory_storage: true`, a `messages()` read, and a delete by name. Keep the config shape in
+/// step with `paigasus-gateway/src/adapters/decision_log/export_source.rs` (the iam test crate does not
+/// depend on the gateway crate). The deliver policy is `All` here, because the test needs no start time.
+#[tokio::test]
+async fn the_decision_exporter_runs_the_gateway_read_calls_under_production_grants() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (pclient, _pevents) = client_for(&fixture, &fixture.gw_provisioner, GW_PROVISIONER_INBOX).await;
+    jetstream::new(pclient)
+        .get_or_create_stream(gw_stream_config())
+        .await
+        .expect("the provisioner grant must cover stream creation");
+    let (wclient, _wevents) = client_for(&fixture, &fixture.gw_publisher, GW_PUBLISHER_INBOX).await;
+    let wjs = jetstream::new(wclient);
+    let subject = format!("gateway.decision.{}", Uuid::from_u128(11));
+    gw_publish(&wjs, &subject, "decision-1").await;
+
+    let (client, _events) = client_for(&fixture, &fixture.gw_exporter, GW_EXPORTER_INBOX).await;
+    let stream = jetstream::new(client).get_stream_no_info(GW_STREAM).await.expect("get_stream_no_info makes no network call");
+    let name = format!("gwexp-{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos());
+    let consumer = stream
+        .create_consumer(jetstream::consumer::pull::Config {
+            name: Some(name.clone()),
+            filter_subject: subject.clone(),
+            deliver_policy: jetstream::consumer::DeliverPolicy::All,
+            ack_policy: jetstream::consumer::AckPolicy::None,
+            inactive_threshold: Duration::from_secs(5),
+            memory_storage: true,
+            ..Default::default()
+        })
+        .await
+        .expect("the exporter grants must cover a named, filtered, memory-storage pull consumer create");
+    assert_eq!(consumer.cached_info().name, name);
+    assert!(consumer.cached_info().num_pending >= 1, "the published event is pending");
+    let mut messages = consumer.messages().await.expect("the exporter grants must cover the messages() read");
+    let msg = tokio::time::timeout(Duration::from_secs(10), messages.next())
+        .await
+        .expect("a published event must be delivered")
+        .expect("the stream has a message")
+        .expect("message is Ok");
+    assert_eq!(msg.subject.as_str(), subject);
+    drop(messages);
+    stream.delete_consumer(&name).await.expect("the exporter grant must cover CONSUMER.DELETE by name");
+}
+
 #[tokio::test]
 async fn the_decision_exporter_cannot_publish_or_purge() {
     let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };

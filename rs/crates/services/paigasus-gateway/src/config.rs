@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+use crate::application::decision_export::{DEFAULT_ROUTE_MAX_EVENTS, MAX_ROUTE_MAX_EVENTS};
 use crate::application::decision_log::DigestKey;
 use crate::application::detectors::pipeline::BUILT_IN_NAMES;
 use crate::application::tool_policy::FINDING_KINDS;
@@ -1686,6 +1687,9 @@ pub struct DecisionLogConfig {
     pub digest_key: Option<SecretString>,
     pub digest_key_id: String,
     pub nats: Option<DecisionLogNatsConfig>,
+    /// SMA-802: the read side for the tenant export route. Absent: the route is off. It does not need
+    /// `enabled = true`, because it reads the stream through a NATS consumer and never writes.
+    pub export: Option<DecisionExportConfig>,
 }
 
 impl Default for DecisionLogConfig {
@@ -1699,7 +1703,87 @@ impl Default for DecisionLogConfig {
             digest_key: None,
             digest_key_id: String::new(),
             nats: None,
+            export: None,
         }
+    }
+}
+
+/// `[decision_log.export]` (SMA-802 section 5.8): the connection and the limits of the tenant export route.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionExportConfig {
+    /// The URL can hold credentials: skipped on `Serialize`, redacted on `Debug` (the `limits.redis_url` pattern).
+    #[serde(skip_serializing)]
+    pub url: SecretString,
+    /// The `gateway-decision-exporter` creds.
+    pub creds_file: String,
+    /// A PEM bundle that REPLACES the system trust store (absent: the native system roots).
+    pub ca_file: Option<String>,
+    /// The cap of events for one export, 1 to `MAX_ROUTE_MAX_EVENTS` (64 000). The default is `DEFAULT_ROUTE_MAX_EVENTS` (64 000).
+    #[serde(default = "default_export_max_events")]
+    pub max_events: usize,
+    /// The longest time range of one export, in days, 1 to 30.
+    #[serde(default = "default_export_max_range_days")]
+    pub max_range_days: u32,
+    /// The number of exports that run at the same time, 1 to `MAX_EXPORT_CONCURRENT` (64).
+    #[serde(default = "default_export_max_concurrent")]
+    pub max_concurrent: usize,
+    /// The time limit of one export, in seconds, 1 to `MAX_EXPORT_TIMEOUT_SECS` (3600).
+    #[serde(default = "default_export_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+/// The most exports that can run at the same time. An unbounded value could exceed `Semaphore::MAX_PERMITS` and panic.
+const MAX_EXPORT_CONCURRENT: usize = 64;
+/// The longest time limit of one export, in seconds. An unbounded value could overflow `Instant::now() + timeout`.
+const MAX_EXPORT_TIMEOUT_SECS: u64 = 3600;
+
+const fn default_export_max_events() -> usize {
+    DEFAULT_ROUTE_MAX_EVENTS
+}
+const fn default_export_max_range_days() -> u32 {
+    30
+}
+const fn default_export_max_concurrent() -> usize {
+    2
+}
+const fn default_export_timeout_secs() -> u64 {
+    60
+}
+
+impl DecisionExportConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self.url.expose_secret().trim().is_empty() {
+            return Err("decision_log.export.url must not be empty (omit the [decision_log.export] table to turn the export off)".to_string());
+        }
+        if self.creds_file.trim().is_empty() {
+            return Err("decision_log.export.creds_file must not be empty".to_string());
+        }
+        if self.ca_file.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            return Err("decision_log.export.ca_file must not be empty (omit the key to use the system roots)".to_string());
+        }
+        // async-nats 0.53: `add_root_certificates` implies `require_tls(true)`, so a CA file with a plain
+        // `nats://` url fails at every connect. Refuse it at boot, as `[tool_policy.nats]` does.
+        if self.ca_file.is_some() {
+            let url = self.url.expose_secret().trim();
+            let scheme_is_tls = url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tls"));
+            if !scheme_is_tls {
+                return Err("decision_log.export.ca_file requires a tls:// url — async-nats 0.53 makes a named CA file imply require_tls(true), so a plain nats:// broker would fail to connect; remove ca_file or use a tls:// url".to_string());
+            }
+        }
+        if !(1..=MAX_ROUTE_MAX_EVENTS).contains(&self.max_events) {
+            return Err(format!("decision_log.export.max_events must be from 1 to {MAX_ROUTE_MAX_EVENTS}, got {}", self.max_events));
+        }
+        if !(1..=30).contains(&self.max_range_days) {
+            return Err(format!("decision_log.export.max_range_days must be from 1 to 30, got {}", self.max_range_days));
+        }
+        if !(1..=MAX_EXPORT_CONCURRENT).contains(&self.max_concurrent) {
+            return Err(format!("decision_log.export.max_concurrent must be from 1 to {MAX_EXPORT_CONCURRENT}, got {}", self.max_concurrent));
+        }
+        if !(1..=MAX_EXPORT_TIMEOUT_SECS).contains(&self.timeout_secs) {
+            return Err(format!("decision_log.export.timeout_secs must be from 1 to {MAX_EXPORT_TIMEOUT_SECS}, got {}", self.timeout_secs));
+        }
+        Ok(())
     }
 }
 
@@ -1744,6 +1828,9 @@ impl DecisionLogConfig {
                     return Err(format!("{key} must not be empty (omit the key to use none)"));
                 }
             }
+        }
+        if let Some(export) = &self.export {
+            export.validate()?;
         }
         if let Some(key) = &self.digest_key
             && let Err(e) = DigestKey::new(self.digest_key_id.clone(), SecretString::from(key.expose_secret().to_owned()))
@@ -4046,5 +4133,120 @@ mod tests {
                 assert!(!text.contains(secret), "{secret} leaked: {text}");
             }
         }
+    }
+
+    // --- SMA-802 `[decision_log.export]` ---------------------------------------------------------
+
+    const EXPORT_BODY: &str = "[decision_log.export]\nurl = \"nats://:exportpw@export.internal:4222\"\ncreds_file = \"/etc/x.creds\"\n";
+
+    #[test]
+    fn the_export_table_is_off_by_default() {
+        assert!(DecisionLogConfig::default().export.is_none());
+        assert!(tp_load(valid_toml()).expect("loads").decision_log.export.is_none());
+    }
+
+    #[test]
+    fn the_export_table_has_the_documented_defaults() {
+        let cfg = tp_load(&dl_toml(EXPORT_BODY)).expect("loads");
+        let e = cfg.decision_log.export.expect("present");
+        assert_eq!(e.max_events, DEFAULT_ROUTE_MAX_EVENTS);
+        assert_eq!((e.max_range_days, e.max_concurrent, e.timeout_secs), (30, 2, 60));
+        assert!(e.ca_file.is_none());
+    }
+
+    #[test]
+    fn the_export_table_validates_each_limit() {
+        let over = MAX_ROUTE_MAX_EVENTS + 1;
+        let base = "url = \"nats://n:4222\"\ncreds_file = \"c\"";
+        let rows: Vec<(String, &str)> = vec![
+            ("url = \"\"\ncreds_file = \"c\"".to_string(), "decision_log.export.url"),
+            ("url = \"nats://n:4222\"\ncreds_file = \"\"".to_string(), "decision_log.export.creds_file"),
+            (format!("{base}\nca_file = \"\""), "decision_log.export.ca_file"),
+            (format!("{base}\nmax_events = 0"), "decision_log.export.max_events"),
+            (format!("{base}\nmax_events = {over}"), "decision_log.export.max_events"),
+            (format!("{base}\nmax_range_days = 0"), "decision_log.export.max_range_days"),
+            (format!("{base}\nmax_range_days = 31"), "decision_log.export.max_range_days"),
+            (format!("{base}\nmax_concurrent = 0"), "decision_log.export.max_concurrent"),
+            (format!("{base}\nmax_concurrent = 65"), "decision_log.export.max_concurrent"),
+            (format!("{base}\nmax_concurrent = 9223372036854775807"), "decision_log.export.max_concurrent"),
+            (format!("{base}\ntimeout_secs = 0"), "decision_log.export.timeout_secs"),
+            (format!("{base}\ntimeout_secs = 3601"), "decision_log.export.timeout_secs"),
+            (format!("{base}\ntimeout_secs = 9223372036854775807"), "decision_log.export.timeout_secs"),
+        ];
+        for (body, want) in rows {
+            let err = dl_validate(&format!("[decision_log.export]\n{body}")).expect_err(&body);
+            assert!(err.contains(want), "{body}: {err}");
+        }
+        let ok = format!("[decision_log.export]\n{base}\nmax_events = {MAX_ROUTE_MAX_EVENTS}\nmax_range_days = 30");
+        assert!(dl_validate(&ok).is_ok());
+        for limits in ["max_concurrent = 1\ntimeout_secs = 1", "max_concurrent = 64\ntimeout_secs = 3600"] {
+            let ok = format!("[decision_log.export]\n{base}\n{limits}");
+            assert!(dl_validate(&ok).is_ok(), "{limits}");
+        }
+    }
+
+    #[test]
+    fn the_example_export_block_parses_and_validates() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("# [decision_log.export]").expect("the example holds the export block");
+        let block: Vec<String> = example[start..]
+            .lines()
+            .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty() || l.trim() == "#")
+            .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+            .collect();
+        let cfg = tp_load(&format!("{}\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let e = cfg.decision_log.export.expect("the table");
+        assert_eq!((e.max_concurrent, e.timeout_secs), (2, 60));
+    }
+
+    #[test]
+    fn an_export_ca_file_with_a_plaintext_nats_url_is_rejected() {
+        let body = "[decision_log.export]\nurl = \"nats://n:4222\"\ncreds_file = \"c\"\nca_file = \"/ca\"";
+        let err = dl_validate(body).expect_err("ca_file implies require_tls");
+        assert!(err.contains("decision_log.export.ca_file requires a tls:// url"), "{err}");
+        let tls = "[decision_log.export]\nurl = \"tls://n:4222\"\ncreds_file = \"c\"\nca_file = \"/ca\"";
+        assert!(dl_validate(tls).is_ok());
+        let plain = "[decision_log.export]\nurl = \"nats://n:4222\"\ncreds_file = \"c\"";
+        assert!(dl_validate(plain).is_ok(), "a plaintext url without a ca_file stays valid");
+    }
+
+    #[test]
+    fn the_export_table_works_with_the_decision_log_off() {
+        let cfg = tp_load(&dl_toml(&format!("enabled = false\n{EXPORT_BODY}"))).expect("loads");
+        assert!(!cfg.decision_log.enabled && cfg.decision_log.export.is_some());
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn a_misspelt_export_key_fails_extraction() {
+        assert!(tp_load(&dl_toml(&format!("{EXPORT_BODY}credentials_file = \"x\""))).is_err());
+        assert!(tp_load(&dl_toml("[decision_log.export]\ncreds_file = \"c\"")).is_err(), "url is required");
+    }
+
+    #[test]
+    fn the_export_url_does_not_serialize_and_debug_is_redacted() {
+        let cfg = tp_load(&dl_toml(EXPORT_BODY)).expect("loads");
+        let serialized = serde_json::to_string(&cfg).expect("serializes");
+        let debug = format!("{cfg:?}");
+        for text in [&serialized, &debug] {
+            for secret in ["exportpw", "export.internal"] {
+                assert!(!text.contains(secret), "{secret} leaked: {text}");
+            }
+        }
+        assert!(serialized.contains("/etc/x.creds"), "the non-secret keys still serialize");
+    }
+
+    #[test]
+    fn an_env_override_reaches_the_export_table() {
+        let mut got = 0;
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &dl_toml(EXPORT_BODY))?;
+            jail.set_env("GATEWAY_DECISION_LOG__EXPORT__MAX_CONCURRENT", "3");
+            let cfg = GatewayConfig::figment().extract::<GatewayConfig>().map_err(|e| e.to_string())?;
+            got = cfg.decision_log.export.expect("present").max_concurrent;
+            Ok(())
+        });
+        assert_eq!(got, 3);
     }
 }

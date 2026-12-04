@@ -5,7 +5,14 @@ import { describe, expect, it } from 'vitest';
 import type { GatewayView } from '../../app/_components/gateway-state';
 import { GATEWAY_UNAVAILABLE_TEXT, STREAMING_OFF_TEXT, composerNotice } from '../../app/_components/playground-notice';
 
-const view = (state: GatewayView['state'], streaming: boolean): GatewayView => ({ state, reason: null, version: null, capabilities: streaming ? ['gateway.chat.stream'] : [], streaming });
+const view = (state: GatewayView['state'], streaming: boolean): GatewayView => ({
+  state,
+  reason: null,
+  version: null,
+  capabilities: streaming ? ['gateway.chat.stream'] : [],
+  streaming,
+  decisionTrace: false,
+});
 
 describe('composerNotice', () => {
   it('enables the composer when the gateway is available with the stream capability', () => {

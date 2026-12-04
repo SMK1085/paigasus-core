@@ -19,7 +19,8 @@ import 'server-only';
 import { z } from 'zod';
 import { createTerminalFrameParser, type ChatClient } from '@paigasus/sdk/chat';
 import { ErrorReason, mapError, type PaigasusError } from '@paigasus/sdk/errors';
-import { isUuid, neverReachedIam, sessionExpired } from '@paigasus/console-core';
+import { isUuid, sessionExpired } from '@paigasus/console-core';
+import { errorResponse, localError, mediaTypeOf, originOf, readBounded, scrub, withCorrelation } from './route-checks';
 
 /** Longer than the gateway's 30 s first-byte wait (config.rs:188) plus its three IAM RPCs. */
 export const CHAT_HEADER_TIMEOUT_MS = 35_000;
@@ -30,7 +31,7 @@ export const UPSTREAM_REJECTED_MESSAGE = 'The model provider rejected the reques
 /** Used for every injected `paigasus-error` event on an already-started stream: the gateway's own terminal frame and a source-stream failure alike. Never the upstream's text. */
 export const STREAM_FAILED_MESSAGE = 'The answer stream failed.';
 
-const CORRELATION_HEADER = 'paigasus-correlation-id';
+const CORRELATION_HEADER = 'paigasus-correlation-id'; // the success arm sets it; the shared error helpers know it too
 
 export type ChatRouteDeps = {
   readonly publicOrigin: () => Promise<string>;
@@ -46,74 +47,6 @@ const ChatBody = z.strictObject({
   model: z.string().min(1),
   messages: z.array(z.strictObject({ role: z.enum(['system', 'user', 'assistant']), content: z.string() })).min(1),
 });
-
-function localError(
-  status: number,
-  presentation: PaigasusError['presentation'],
-  message: string,
-  correlationId: string | null,
-  reason: ErrorReason | null = null,
-  rawReason: string | null = null,
-): PaigasusError {
-  return { ...neverReachedIam({ presentation, message, transport: { kind: 'http', status } }), reason, rawReason, correlationId };
-}
-
-function errorResponse(status: number, error: PaigasusError, correlationId: string | null): Response {
-  const headers = new Headers({ 'cache-control': 'no-store' });
-  if (correlationId !== null) headers.set(CORRELATION_HEADER, correlationId);
-  return Response.json({ error }, { status, headers });
-}
-
-function originOf(value: string | null): string | null {
-  if (value === null || !URL.canParse(value)) return null;
-  return new URL(value).origin;
-}
-
-function mediaTypeOf(request: Request): string {
-  return (request.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-}
-
-type BodyRead = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly tooLarge: boolean };
-
-/** Reads at most `max` bytes. A declared or a counted size over it is 413; a read failure is not. */
-async function readBounded(request: Request, max: number): Promise<BodyRead> {
-  const declared = request.headers.get('content-length');
-  if (declared !== null && Number(declared) > max) return { ok: false, tooLarge: true };
-  if (request.body === null) return { ok: true, text: '' };
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > max) {
-        await reader.cancel();
-        return { ok: false, tooLarge: true };
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return { ok: false, tooLarge: false };
-  }
-  const all = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    all.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, text: new TextDecoder().decode(all) };
-}
-
-/** An HTTP error whose body was not a Paigasus envelope keeps its id but loses the upstream text. */
-function scrub(error: PaigasusError): PaigasusError {
-  return error.transport.kind === 'http' && error.reason === null ? { ...error, message: UPSTREAM_REJECTED_MESSAGE } : error;
-}
-
-function withCorrelation(error: PaigasusError, correlationId: string | null): PaigasusError {
-  return error.correlationId === null ? { ...error, correlationId } : error;
-}
 
 function statusOf(error: PaigasusError): number {
   if (error.transport.kind === 'http') return error.transport.status;
@@ -212,7 +145,7 @@ export function createChatRoute(deps: ChatRouteDeps): (request: Request) => Prom
 
     switch (result.kind) {
       case 'error':
-        return fail(statusOf(result.error), withCorrelation(scrub(result.error), correlationId));
+        return fail(statusOf(result.error), withCorrelation(scrub(result.error, UPSTREAM_REJECTED_MESSAGE), correlationId));
       case 'json':
         return fail(502, localError(502, 'degraded', 'The gateway answered without a stream.', correlationId));
       case 'stream': {

@@ -87,11 +87,15 @@ fn app(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolIntercept
 /// [`app`] with an optional request-side tool policy.
 fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolInterception>>, tool_policy: Option<Arc<RequestToolPolicy>>) -> Router {
     router(AppState {
+        decision_trace: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,
         max_response_bytes: CHAT_CAP,
-        capabilities: Capabilities { chat_stream: true },
+        capabilities: Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits,
         dpop_enabled: false,
         tool_interception: ti,

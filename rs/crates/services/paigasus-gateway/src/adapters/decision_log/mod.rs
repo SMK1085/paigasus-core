@@ -4,6 +4,7 @@
 //! the proto, encodes it and puts it into a bounded queue. The writer task (`writer`) moves the queue into a
 //! Redis stream. The connect loop (`redis_conn`) makes the Redis connection without a block of the boot.
 
+pub mod export_source;
 pub mod gen_kv;
 pub mod gen_redis;
 pub mod generation;

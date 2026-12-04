@@ -10,7 +10,6 @@ pub mod tenancy_service_client {
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
-    ///
     #[derive(Debug, Clone)]
     pub struct TenancyServiceClient<T> {
         inner: tonic::client::Grpc<T>,
@@ -91,7 +90,6 @@ pub mod tenancy_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
-        ///
         pub async fn create_organization(
             &mut self,
             request: impl tonic::IntoRequest<super::CreateOrganizationRequest>,
@@ -121,7 +119,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn get_organization(
             &mut self,
             request: impl tonic::IntoRequest<super::GetOrganizationRequest>,
@@ -148,7 +145,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn list_organizations(
             &mut self,
             request: impl tonic::IntoRequest<super::ListOrganizationsRequest>,
@@ -178,7 +174,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn rename_organization(
             &mut self,
             request: impl tonic::IntoRequest<super::RenameOrganizationRequest>,
@@ -208,7 +203,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn archive_organization(
             &mut self,
             request: impl tonic::IntoRequest<super::ArchiveOrganizationRequest>,
@@ -238,7 +232,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn restore_organization(
             &mut self,
             request: impl tonic::IntoRequest<super::RestoreOrganizationRequest>,
@@ -268,7 +261,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn create_team(
             &mut self,
             request: impl tonic::IntoRequest<super::CreateTeamRequest>,
@@ -293,7 +285,6 @@ pub mod tenancy_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.TenancyService", "CreateTeam"));
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn get_team(
             &mut self,
             request: impl tonic::IntoRequest<super::GetTeamRequest>,
@@ -318,7 +309,6 @@ pub mod tenancy_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.TenancyService", "GetTeam"));
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn list_teams(
             &mut self,
             request: impl tonic::IntoRequest<super::ListTeamsRequest>,
@@ -343,7 +333,6 @@ pub mod tenancy_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.TenancyService", "ListTeams"));
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn rename_team(
             &mut self,
             request: impl tonic::IntoRequest<super::RenameTeamRequest>,
@@ -368,7 +357,6 @@ pub mod tenancy_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.TenancyService", "RenameTeam"));
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn archive_team(
             &mut self,
             request: impl tonic::IntoRequest<super::ArchiveTeamRequest>,
@@ -395,7 +383,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn restore_team(
             &mut self,
             request: impl tonic::IntoRequest<super::RestoreTeamRequest>,
@@ -422,7 +409,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn create_project(
             &mut self,
             request: impl tonic::IntoRequest<super::CreateProjectRequest>,
@@ -449,7 +435,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn get_project(
             &mut self,
             request: impl tonic::IntoRequest<super::GetProjectRequest>,
@@ -474,7 +459,6 @@ pub mod tenancy_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.TenancyService", "GetProject"));
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn list_projects(
             &mut self,
             request: impl tonic::IntoRequest<super::ListProjectsRequest>,
@@ -501,7 +485,6 @@ pub mod tenancy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn rename_project(
             &mut self,
             request: impl tonic::IntoRequest<super::RenameProjectRequest>,
@@ -673,7 +656,6 @@ pub mod tenancy_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with TenancyServiceServer.
     #[async_trait]
     pub trait TenancyService: std::marker::Send + std::marker::Sync + 'static {
-        ///
         async fn create_organization(
             &self,
             request: tonic::Request<super::CreateOrganizationRequest>,
@@ -681,7 +663,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::CreateOrganizationResponse>,
             tonic::Status,
         >;
-        ///
         async fn get_organization(
             &self,
             request: tonic::Request<super::GetOrganizationRequest>,
@@ -689,7 +670,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::GetOrganizationResponse>,
             tonic::Status,
         >;
-        ///
         async fn list_organizations(
             &self,
             request: tonic::Request<super::ListOrganizationsRequest>,
@@ -697,7 +677,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::ListOrganizationsResponse>,
             tonic::Status,
         >;
-        ///
         async fn rename_organization(
             &self,
             request: tonic::Request<super::RenameOrganizationRequest>,
@@ -705,7 +684,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::RenameOrganizationResponse>,
             tonic::Status,
         >;
-        ///
         async fn archive_organization(
             &self,
             request: tonic::Request<super::ArchiveOrganizationRequest>,
@@ -713,7 +691,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::ArchiveOrganizationResponse>,
             tonic::Status,
         >;
-        ///
         async fn restore_organization(
             &self,
             request: tonic::Request<super::RestoreOrganizationRequest>,
@@ -721,7 +698,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::RestoreOrganizationResponse>,
             tonic::Status,
         >;
-        ///
         async fn create_team(
             &self,
             request: tonic::Request<super::CreateTeamRequest>,
@@ -729,12 +705,10 @@ pub mod tenancy_service_server {
             tonic::Response<super::CreateTeamResponse>,
             tonic::Status,
         >;
-        ///
         async fn get_team(
             &self,
             request: tonic::Request<super::GetTeamRequest>,
         ) -> std::result::Result<tonic::Response<super::GetTeamResponse>, tonic::Status>;
-        ///
         async fn list_teams(
             &self,
             request: tonic::Request<super::ListTeamsRequest>,
@@ -742,7 +716,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::ListTeamsResponse>,
             tonic::Status,
         >;
-        ///
         async fn rename_team(
             &self,
             request: tonic::Request<super::RenameTeamRequest>,
@@ -750,7 +723,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::RenameTeamResponse>,
             tonic::Status,
         >;
-        ///
         async fn archive_team(
             &self,
             request: tonic::Request<super::ArchiveTeamRequest>,
@@ -758,7 +730,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::ArchiveTeamResponse>,
             tonic::Status,
         >;
-        ///
         async fn restore_team(
             &self,
             request: tonic::Request<super::RestoreTeamRequest>,
@@ -766,7 +737,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::RestoreTeamResponse>,
             tonic::Status,
         >;
-        ///
         async fn create_project(
             &self,
             request: tonic::Request<super::CreateProjectRequest>,
@@ -774,7 +744,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::CreateProjectResponse>,
             tonic::Status,
         >;
-        ///
         async fn get_project(
             &self,
             request: tonic::Request<super::GetProjectRequest>,
@@ -782,7 +751,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::GetProjectResponse>,
             tonic::Status,
         >;
-        ///
         async fn list_projects(
             &self,
             request: tonic::Request<super::ListProjectsRequest>,
@@ -790,7 +758,6 @@ pub mod tenancy_service_server {
             tonic::Response<super::ListProjectsResponse>,
             tonic::Status,
         >;
-        ///
         async fn rename_project(
             &self,
             request: tonic::Request<super::RenameProjectRequest>,
@@ -834,7 +801,6 @@ pub mod tenancy_service_server {
             tonic::Status,
         >;
     }
-    ///
     #[derive(Debug)]
     pub struct TenancyServiceServer<T> {
         inner: Arc<T>,
@@ -2475,6 +2441,35 @@ pub mod authorization_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn authorize_audited(
+            &mut self,
+            request: impl tonic::IntoRequest<super::AuthorizeAuditedRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AuthorizeAuditedResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.AuthorizationService/AuthorizeAudited",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.AuthorizationService",
+                        "AuthorizeAudited",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         pub async fn put_policy(
             &mut self,
             request: impl tonic::IntoRequest<super::PutPolicyRequest>,
@@ -2691,6 +2686,13 @@ pub mod authorization_service_server {
             tonic::Response<super::IsAuthorizedResponse>,
             tonic::Status,
         >;
+        async fn authorize_audited(
+            &self,
+            request: tonic::Request<super::AuthorizeAuditedRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AuthorizeAuditedResponse>,
+            tonic::Status,
+        >;
         async fn put_policy(
             &self,
             request: tonic::Request<super::PutPolicyRequest>,
@@ -2849,6 +2851,55 @@ pub mod authorization_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = IsAuthorizedSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.AuthorizationService/AuthorizeAudited" => {
+                    #[allow(non_camel_case_types)]
+                    struct AuthorizeAuditedSvc<T: AuthorizationService>(pub Arc<T>);
+                    impl<
+                        T: AuthorizationService,
+                    > tonic::server::UnaryService<super::AuthorizeAuditedRequest>
+                    for AuthorizeAuditedSvc<T> {
+                        type Response = super::AuthorizeAuditedResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::AuthorizeAuditedRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AuthorizationService>::authorize_audited(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = AuthorizeAuditedSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

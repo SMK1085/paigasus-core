@@ -49,13 +49,20 @@ function forwarded(res: Response, name: string): string | null {
 }
 
 describe('proxy', () => {
-  it.each(['/gateway', '/gateway/healthz', '/gateway/readyz', '/gateway/auth/login', '/gateway/auth/callback', '/gateway/auth/logout', '/gateway/auth/logout/callback', '/gateway/api/chat'])(
-    'lets %s through with no cookie',
-    (path) => {
-      const res = proxy(request(path));
-      expect(res.headers.get('location')).toBeNull();
-    },
-  );
+  it.each([
+    '/gateway',
+    '/gateway/healthz',
+    '/gateway/readyz',
+    '/gateway/auth/login',
+    '/gateway/auth/callback',
+    '/gateway/auth/logout',
+    '/gateway/auth/logout/callback',
+    '/gateway/api/chat',
+    '/gateway/api/decision-trace',
+  ])('lets %s through with no cookie', (path) => {
+    const res = proxy(request(path));
+    expect(res.headers.get('location')).toBeNull();
+  });
 
   // publicPaths is an EXACT-match set (@paigasus/auth middleware.ts), so opening /api/chat opens
   // no other path.

@@ -42,6 +42,11 @@ use crate::application::pagination::Page;
 static MISSING_AUTH_CONTEXT: LazyLock<String> = LazyLock::new(|| ErrorReason::MissingAuthContext.as_wire_reason().expect("a declared reason is never the sentinel"));
 static CAPABILITY_DISABLED: LazyLock<String> = LazyLock::new(|| ErrorReason::CapabilityDisabled.as_wire_reason().expect("a declared reason is never the sentinel"));
 
+/// SMA-802: the `AuthorizeAudited` refusals that have no `TenancyError` variant. Same
+/// registry-derived pattern as the statics above.
+static INVALID_AUDIT_DETAIL: LazyLock<String> = LazyLock::new(|| ErrorReason::InvalidAuditDetail.as_wire_reason().expect("a declared reason is never the sentinel"));
+static STORE_UNAVAILABLE: LazyLock<String> = LazyLock::new(|| ErrorReason::StoreUnavailable.as_wire_reason().expect("a declared reason is never the sentinel"));
+
 /// `authn_status`'s reasons, same registry-derived pattern as the two statics above
 /// (D8): every one of these already exists in the registry (spec §6.3), so — per the human's
 /// ruling on review finding #2 — they are derived, not hardcoded, even though the brief handed
@@ -101,6 +106,17 @@ fn iam_status_with_retry(code: Code, reason: &str, message: impl Into<String>, r
 /// retrying the identical request cannot resolve it.
 pub fn missing_auth_context() -> Status {
     iam_status(Code::Unauthenticated, &MISSING_AUTH_CONTEXT, "missing authentication context", Retryable::No, &[])
+}
+
+/// SMA-802: the `detail` map of an `AuthorizeAudited` call breaks the audit detail limits.
+pub fn invalid_audit_detail(message: impl Into<String>) -> Status {
+    iam_status(Code::InvalidArgument, &INVALID_AUDIT_DETAIL, message, Retryable::No, &[])
+}
+
+/// SMA-802: the audit row of an allow could not be written, so the allow is not returned.
+/// Retryable: the caller may ask again.
+pub fn audit_store_unavailable() -> Status {
+    iam_status(Code::Unavailable, &STORE_UNAVAILABLE, "the audit record could not be written", Retryable::Yes, &[])
 }
 
 /// An RPC belonging to a capability this deployment has switched off. The capability NAME rides

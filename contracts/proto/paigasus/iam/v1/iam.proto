@@ -362,6 +362,17 @@ message IsAuthorizedResponse {
   repeated string determining_policies = 2;
   string reason = 3;
 }
+message AuthorizeAuditedRequest {
+  string principal_prn = 1;
+  string action = 2;
+  string resource_prn = 3;
+  map<string, string> detail = 4;
+}
+message AuthorizeAuditedResponse {
+  bool allowed = 1;
+  repeated string determining_policies = 2;
+  string reason = 3;
+}
 message Policy {
   string policy_id = 1;
   string kind = 2;
@@ -428,6 +439,9 @@ service AuthorizationService {
   // plus `dpop: <proof>`, with the same token and the same proof bytes. IAM accepts it once,
   // only as a self-query (principal_prn is the caller), and only before the ticket deadline.
   rpc IsAuthorized(IsAuthorizedRequest) returns (IsAuthorizedResponse);
+  // Self only. Decides and writes one audit row (allowed or denied) per call. Only for actions
+  // with `audits_allow`. Bearer only: no DPoP follow-up. No HTTP twin (SMA-802).
+  rpc AuthorizeAudited(AuthorizeAuditedRequest) returns (AuthorizeAuditedResponse);
   rpc PutPolicy(PutPolicyRequest) returns (PutPolicyResponse);
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse);
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse);

@@ -16,7 +16,9 @@
 use async_trait::async_trait;
 use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
-use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest};
+use std::collections::BTreeMap;
+
+use paigasus_proto::paigasus::iam::v1::{AuthorizeAuditedRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest};
 
 pub use paigasus_proto::paigasus::iam::v1::DpopContext;
 use tonic::Request;
@@ -96,6 +98,13 @@ pub trait Iam: Send + Sync {
     /// user's own session (ADR-0020 D4), and since SMA-635 the chat path accepts an OIDC caller
     /// too (it then authorizes the user against one organization).
     async fn introspect_token(&self, token: &str, dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError>;
+
+    /// The self-query `AuthorizeAudited` (SMA-802): like [`Iam::is_authorized_self`], but IAM also
+    /// writes one audit row with `detail` for the allowed or denied decision. The caller's own
+    /// credential rides as the `authorization` metadata. A gRPC failure is preserved whole in
+    /// [`IamError::Rpc`], so the route can tell `InvalidArgument`, `Unavailable` and
+    /// `Unimplemented` (an old IAM) apart. There is NO default body: each fake states its answer.
+    async fn authorize_audited(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str, detail: &BTreeMap<String, String>) -> Result<bool, IamError>;
 }
 
 /// The real IAM adapter: one lazily-connected `tonic` [`Channel`] shared by both generated
@@ -140,6 +149,12 @@ impl Iam for IamClient {
     async fn introspect_token(&self, token: &str, dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
         let resp = self.authn.clone().introspect(token_introspect_request(token, dpop)).await?;
         Ok(resp.into_inner())
+    }
+
+    async fn authorize_audited(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str, detail: &BTreeMap<String, String>) -> Result<bool, IamError> {
+        let req = audited_request(caller, principal_prn, action, resource_prn, detail)?;
+        let resp = self.authz.clone().authorize_audited(req).await?;
+        Ok(resp.into_inner().allowed)
     }
 }
 
@@ -188,6 +203,26 @@ fn self_authorize_request(caller: &CallerCredential, principal_prn: &str, action
         resource_prn: resource_prn.to_owned(),
         context: Default::default(),
     }));
+    attach_credential(&mut req, caller)?;
+    Ok(req)
+}
+
+/// Build the self-query `AuthorizeAudited` request (SMA-802). The caller's credential rides in
+/// the metadata exactly as in [`self_authorize_request`]; `detail` is the audit detail map.
+fn audited_request(caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str, detail: &BTreeMap<String, String>) -> Result<Request<AuthorizeAuditedRequest>, IamError> {
+    let mut req = with_correlation(Request::new(AuthorizeAuditedRequest {
+        principal_prn: principal_prn.to_owned(),
+        action: action.to_owned(),
+        resource_prn: resource_prn.to_owned(),
+        detail: detail.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+    }));
+    attach_credential(&mut req, caller)?;
+    Ok(req)
+}
+
+/// Put the caller's own credential in the `authorization` metadata (and the `dpop` proof for a
+/// DPoP caller). Shared by every request that acts as the caller.
+fn attach_credential<T>(req: &mut Request<T>, caller: &CallerCredential) -> Result<(), IamError> {
     let (authorization, proof) = match caller {
         CallerCredential::ApiKey(secret) | CallerCredential::Bearer(secret) => (format!("Bearer {secret}"), None),
         CallerCredential::Dpop { token, proof } => (format!("DPoP {token}"), Some(proof)),
@@ -199,7 +234,7 @@ fn self_authorize_request(caller: &CallerCredential, principal_prn: &str, action
         let proof = MetadataValue::try_from(proof.as_str()).map_err(|e| IamError::Connect(format!("the DPoP proof is not a valid `dpop` metadata value: {e}")))?;
         req.metadata_mut().insert("dpop", proof);
     }
-    Ok(req)
+    Ok(())
 }
 
 /// Build the shared tonic [`Channel`] from config. `connect_lazy` defers the TCP handshake to the
@@ -274,6 +309,31 @@ fn build_tls_config(ca_cert_path: &Option<String>, client_cert_path: &Option<Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_audited_request_carries_the_caller_credential_and_the_detail() {
+        let detail = BTreeMap::from([("since".to_owned(), "2026-11-01T00:00:00Z".to_owned())]);
+        let req = audited_request(&CallerCredential::Bearer("tok".into()), "prn:p", "ExportToolDecisions", "prn:o", &detail).unwrap();
+        assert_eq!(req.metadata().get("authorization").unwrap(), "Bearer tok");
+        assert_eq!(req.get_ref().detail["since"], "2026-11-01T00:00:00Z");
+        assert_eq!(req.get_ref().action, "ExportToolDecisions");
+        assert_eq!(req.get_ref().principal_prn, "prn:p");
+        assert_eq!(req.get_ref().resource_prn, "prn:o");
+    }
+
+    #[test]
+    fn the_audited_request_sends_a_dpop_proof_and_rejects_a_bad_credential() {
+        let detail = BTreeMap::new();
+        let dpop = CallerCredential::Dpop {
+            token: "t".into(),
+            proof: "pr".into(),
+        };
+        let req = audited_request(&dpop, "p", "ExportToolDecisions", "o", &detail).unwrap();
+        assert_eq!(req.metadata().get("authorization").unwrap(), "DPoP t");
+        assert_eq!(req.metadata().get("dpop").unwrap(), "pr");
+        let bad = CallerCredential::Bearer("a\nb".into());
+        assert!(matches!(audited_request(&bad, "p", "a", "o", &detail), Err(IamError::Connect(_))));
+    }
+
     use super::*;
 
     // ---- request-builder unit tests (no live IAM server; that's G7's mock) -------------------

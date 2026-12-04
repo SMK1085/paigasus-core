@@ -122,6 +122,32 @@ pub(crate) fn org_of(raw: &str) -> Option<Uuid> {
     }
 }
 
+/// What an API key's scope allows for the tenant export (SMA-802 spec 5.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyScope {
+    /// The scope is exactly one organization.
+    Org(Uuid),
+    /// The scope is a team or a project inside an org: narrower than the export needs.
+    Narrower,
+    /// The scope names no org (a Root key, or a PRN of another service).
+    NoOrg,
+}
+
+/// Classify the scope PRN of an API key for the export route.
+pub(crate) fn key_scope_of(scope_prn: &str) -> KeyScope {
+    let Ok(prn) = Prn::parse(scope_prn) else {
+        return KeyScope::NoOrg;
+    };
+    if prn.service() != IAM_SERVICE {
+        return KeyScope::NoOrg;
+    }
+    match prn.resource_type() {
+        ORGANIZATION => KeyScope::Org(prn.resource_id()),
+        "team" | "project" if prn.org().is_some() => KeyScope::Narrower,
+        _ => KeyScope::NoOrg,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

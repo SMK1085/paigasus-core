@@ -104,6 +104,17 @@ impl Iam for FakeIam {
         }
     }
 
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
         Ok(self.allow)
     }
@@ -162,11 +173,15 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
     };
     let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
     let state = AppState {
+        decision_trace: None,
         iam: Arc::new(fake),
         openai: Arc::new(openai),
         max_request_bytes,
         max_response_bytes: 33_554_432,
-        capabilities: paigasus_gateway::service_info::Capabilities { chat_stream: stream_enabled },
+        capabilities: paigasus_gateway::service_info::Capabilities {
+            chat_stream: stream_enabled,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: false,
         tool_interception: None,
@@ -646,6 +661,17 @@ impl Iam for DpopIam {
         panic!("D15: the DPoP scheme skips the API-key leg")
     }
 
+    async fn authorize_audited(
+        &self,
+        _caller: &CallerCredential,
+        _principal_prn: &str,
+        _action: &str,
+        _resource_prn: &str,
+        _detail: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IamError> {
+        unreachable!("this route never exports")
+    }
+
     async fn is_authorized_self(&self, caller: &CallerCredential, principal_prn: &str, _action: &str, resource_prn: &str) -> Result<bool, IamError> {
         let caller = match caller {
             CallerCredential::Dpop { token, proof } => format!("dpop {token} {proof}"),
@@ -687,11 +713,15 @@ async fn one_dpop_request_end_to_end() {
     };
     let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
     let app = router(AppState {
+        decision_trace: None,
         iam: Arc::new(iam),
         openai: Arc::new(openai),
         max_request_bytes: ONE_MIB,
         max_response_bytes: 33_554_432,
-        capabilities: paigasus_gateway::service_info::Capabilities { chat_stream: true },
+        capabilities: paigasus_gateway::service_info::Capabilities {
+            chat_stream: true,
+            decision_trace_export: false,
+        },
         limits: None,
         dpop_enabled: true,
         tool_interception: None,

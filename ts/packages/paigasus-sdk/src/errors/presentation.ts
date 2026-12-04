@@ -136,6 +136,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.TOOL_POLICY_HISTORY_UNSUPPORTED]: 'from-transport',
   [ErrorReason.TOOL_POLICY_HELD_NOT_ACCEPTABLE]: 'from-transport',
   [ErrorReason.INVALID_WEBHOOK_OPT_IN]: 'from-transport',
+  [ErrorReason.INVALID_AUDIT_DETAIL]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',
@@ -144,6 +145,11 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   // SMA-776. The only tool-decision reason that is an HTTP error: the gateway refuses a request
   // with a blocked computer_call_output. A 400, so the transport table's answer applies.
   [ErrorReason.TOOL_RESULT_UNREPLACEABLE]: 'from-transport',
+  [ErrorReason.DECISION_RANGE_INVALID]: 'from-transport',
+  [ErrorReason.DECISION_EXPORT_DPOP_UNSUPPORTED]: 'from-transport',
+  [ErrorReason.DECISION_EXPORT_KEY_SCOPE]: 'from-transport',
+  [ErrorReason.DECISION_EXPORT_TOO_LARGE]: 'from-transport',
+  [ErrorReason.DECISION_EXPORT_UNAVAILABLE]: 'from-transport',
 };
 
 /**

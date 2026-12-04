@@ -277,6 +277,8 @@ enum ErrorReason {
   // "invalid-webhook-opt-in" — a webhook opt-in name breaks [a-z0-9_]{1,64}, or the list holds
   // more than 16 distinct names (SMA-856). The field is "webhooks". gRPC INVALID_ARGUMENT, HTTP 400.
   ERROR_REASON_INVALID_WEBHOOK_OPT_IN = 64;
+  // "invalid-audit-detail" — the `detail` map of an AuthorizeAudited call breaks the audit detail rules (SMA-802). gRPC INVALID_ARGUMENT.
+  ERROR_REASON_INVALID_AUDIT_DETAIL = 65;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and
@@ -339,6 +341,16 @@ enum ErrorReason {
   ERROR_REASON_TOOL_RESULT_UNREPLACEABLE = 318;
   // "upstream-response-too-large" — a non-stream upstream answer passed the cap of its route (max_response_bytes, responses.max_held_bytes or messages.max_held_bytes), so the gateway stopped the read (502, OpenAI type "api_error", not retryable, SMA-759).
   ERROR_REASON_UPSTREAM_RESPONSE_TOO_LARGE = 319;
+  // "decision-range-invalid" — the `from`/`to` range of a decision trace export is missing, malformed, reversed or too wide (SMA-802). HTTP 400.
+  ERROR_REASON_DECISION_RANGE_INVALID = 320;
+  // "decision-export-dpop-unsupported" — a decision trace export call carried a DPoP-bound token; the route takes Bearer only (SMA-802). HTTP 401.
+  ERROR_REASON_DECISION_EXPORT_DPOP_UNSUPPORTED = 321;
+  // "decision-export-key-scope" — the API key does not hold the scope for a decision trace export (SMA-802). HTTP 403.
+  ERROR_REASON_DECISION_EXPORT_KEY_SCOPE = 322;
+  // "decision-export-too-large" — the decision trace export holds more rows than the route can return (SMA-802). HTTP 413.
+  ERROR_REASON_DECISION_EXPORT_TOO_LARGE = 323;
+  // "decision-export-unavailable" — the decision trace store could not answer (SMA-802). HTTP 503.
+  ERROR_REASON_DECISION_EXPORT_UNAVAILABLE = 324;
 
   // ---- Shared (900-999) ----------------------------------------------------
   // Any domain may emit these; `domain` is what distinguishes them.

@@ -40,14 +40,15 @@ struct Inner<'a> {
 /// The Anthropic error `type` for a gateway error (§ 6.1).
 pub fn anthropic_type(err: GatewayError) -> &'static str {
     match err {
-        GatewayError::MissingBearer | GatewayError::InvalidCredential | GatewayError::InvalidDpopProof => "authentication_error",
-        GatewayError::AuthzDenied => "permission_error",
-        GatewayError::RequestTooLarge => "request_too_large",
+        GatewayError::MissingBearer | GatewayError::InvalidCredential | GatewayError::InvalidDpopProof | GatewayError::DecisionExportDpopUnsupported => "authentication_error",
+        GatewayError::AuthzDenied | GatewayError::DecisionExportKeyScope => "permission_error",
+        GatewayError::RequestTooLarge | GatewayError::DecisionExportTooLarge { .. } => "request_too_large",
         GatewayError::RateLimited { .. } => "rate_limit_error",
         GatewayError::BudgetExhausted { .. } => "billing_error",
         GatewayError::UpstreamTimeout => "timeout_error",
         GatewayError::MissingScope
         | GatewayError::IamUnavailable
+        | GatewayError::DecisionExportUnavailable
         | GatewayError::Internal
         | GatewayError::UpstreamUnavailable
         | GatewayError::UpstreamRedirected
@@ -59,7 +60,9 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::InvalidOrgHeader
         | GatewayError::OrgRequired
         | GatewayError::ResponsesStatefulNotSupported { .. }
-        | GatewayError::ToolResultUnreplaceable => "invalid_request_error",
+        | GatewayError::ToolResultUnreplaceable
+        | GatewayError::DecisionRangeInvalid { .. }
+        | GatewayError::DecisionExportRootKey => "invalid_request_error",
     }
 }
 

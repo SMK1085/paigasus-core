@@ -231,6 +231,17 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("the handler never calls IAM")
         }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("this route never exports")
+        }
+
         async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
             unreachable!("the handler never calls IAM")
         }
@@ -274,11 +285,15 @@ mod tests {
             extra_ca_bundle_path: None,
         };
         let state = AppState {
+            decision_trace: None,
             iam: Arc::new(UnusedIam),
             openai: Arc::new(OpenAiClient::new(&openai, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")),
             max_request_bytes: 1_048_576,
             max_response_bytes: 33_554_432,
-            capabilities: crate::service_info::Capabilities { chat_stream: true },
+            capabilities: crate::service_info::Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
             limits: None,
             dpop_enabled: false,
             tool_interception: None,

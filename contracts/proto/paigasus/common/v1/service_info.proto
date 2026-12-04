@@ -157,6 +157,9 @@ enum Capability {
   // (ToolPolicyService). Absent when tool_policies.enabled is false or the compiler binary is
   // missing.
   CAPABILITY_IAM_TOOL_POLICIES = 7;
+
+  // "gateway.decision.trace" — the tenant decision trace export route is mounted (SMA-802).
+  CAPABILITY_GATEWAY_DECISION_TRACE = 8;
 }
 
 message GetServiceInfoRequest {}
