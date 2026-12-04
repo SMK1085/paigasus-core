@@ -5,7 +5,8 @@
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
-use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, InboxRecord};
+use paigasus_agent_host_core::context::{ContextPolicyPatch, PromptCache};
+use paigasus_agent_host_core::registry::{AgentRecord, AgentWrite, InboxRecord};
 use paigasus_kernel::resource_name::Prn;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -26,12 +27,14 @@ pub struct CreateBody {
     pub model: String,
     pub instructions: String,
     pub tools: Vec<String>,
+    #[serde(default)]
+    pub context: ContextBody,
 }
 
 impl CreateBody {
     /// The fields that the caller sets.
-    pub fn fields(&self) -> AgentFields {
-        fields(&self.name, &self.model, &self.instructions, &self.tools)
+    pub fn write(&self) -> AgentWrite {
+        write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
     }
 }
 
@@ -44,12 +47,44 @@ pub struct UpdateBody {
     pub model: String,
     pub instructions: String,
     pub tools: Vec<String>,
+    #[serde(default)]
+    pub context: ContextBody,
 }
 
 impl UpdateBody {
     /// The fields that the caller sets.
-    pub fn fields(&self) -> AgentFields {
-        fields(&self.name, &self.model, &self.instructions, &self.tools)
+    pub fn write(&self) -> AgentWrite {
+        write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
+    }
+}
+
+/// The context policy in a body. An absent object or an absent field keeps the stored value on an
+/// update and gets the default on a create.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextBody {
+    pub prompt_cache: Option<PromptCacheBody>,
+    pub overhead_budget_tokens: Option<u32>,
+}
+
+/// The prompt cache values of the REST API. Another value fails the body parse.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub enum PromptCacheBody {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl From<PromptCacheBody> for PromptCache {
+    fn from(body: PromptCacheBody) -> Self {
+        match body {
+            PromptCacheBody::Off => PromptCache::Off,
+            PromptCacheBody::FiveMinutes => PromptCache::FiveMinutes,
+            PromptCacheBody::OneHour => PromptCache::OneHour,
+        }
     }
 }
 
@@ -77,12 +112,16 @@ pub struct PageQuery {
     pub page_token: Option<String>,
 }
 
-fn fields(name: &str, model: &str, instructions: &str, tools: &[String]) -> AgentFields {
-    AgentFields {
+fn write(name: &str, model: &str, instructions: &str, tools: &[String], context: &ContextBody) -> AgentWrite {
+    AgentWrite {
         name: name.to_owned(),
         model_id: model.to_owned(),
         instructions: instructions.to_owned(),
         tool_names: tools.to_vec(),
+        context: ContextPolicyPatch {
+            prompt_cache: context.prompt_cache.map(PromptCache::from),
+            overhead_budget_tokens: context.overhead_budget_tokens,
+        },
     }
 }
 
@@ -148,6 +187,10 @@ pub fn agent_json(record: &AgentRecord) -> Value {
         "model": def.model_id,
         "instructions": def.instructions,
         "tools": def.tool_names,
+        "context": {
+            "prompt_cache": def.context.prompt_cache.as_str(),
+            "overhead_budget_tokens": def.context.overhead_budget_tokens,
+        },
         "version": record.version,
         "created_at": record.created_at.to_string(),
         "updated_at": record.updated_at.to_string(),
@@ -170,4 +213,106 @@ pub fn inbox_json(record: &InboxRecord) -> Value {
 /// A page: `{"items":[…],"next_page_token":"…"|null}`.
 pub fn page_json(items: Vec<Value>, next: Option<String>) -> Value {
     json!({ "items": items, "next_page_token": next })
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_agent_host_core::agent::AgentDefinition;
+    use paigasus_agent_host_core::context::ContextPolicy;
+    use paigasus_agent_host_core::ids::AgentId;
+
+    use super::*;
+
+    fn create(extra: Value) -> Result<CreateBody, serde_json::Error> {
+        let mut body = json!({ "org": "o", "name": "n", "model": "m", "instructions": "i", "tools": [] });
+        if let (Some(map), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            map.extend(extra.clone());
+        }
+        serde_json::from_value(body)
+    }
+
+    #[test]
+    fn an_absent_context_is_an_empty_patch() {
+        let write = create(json!({})).expect("parses").write();
+        assert_eq!(write.context, ContextPolicyPatch::default());
+        let write = create(json!({ "context": {} })).expect("parses").write();
+        assert_eq!(write.context, ContextPolicyPatch::default());
+    }
+
+    #[test]
+    fn a_context_with_one_field_sets_only_that_field() {
+        let write = create(json!({ "context": { "prompt_cache": "1h" } })).expect("parses").write();
+        assert_eq!(
+            write.context,
+            ContextPolicyPatch {
+                prompt_cache: Some(PromptCache::OneHour),
+                overhead_budget_tokens: None
+            }
+        );
+        let write = create(json!({ "context": { "overhead_budget_tokens": 800 } })).expect("parses").write();
+        assert_eq!(
+            write.context,
+            ContextPolicyPatch {
+                prompt_cache: None,
+                overhead_budget_tokens: Some(800)
+            }
+        );
+    }
+
+    /// A `null` field is an absent field. A `null` context is a schema error.
+    #[test]
+    fn a_null_field_is_absent_and_a_null_context_is_refused() {
+        let update = |context: Value| serde_json::from_value::<UpdateBody>(json!({ "version": 1, "name": "n", "model": "m", "instructions": "i", "tools": [], "context": context }));
+        let stored = ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 700,
+        };
+        for context in [
+            json!({ "overhead_budget_tokens": null }),
+            json!({ "prompt_cache": null }),
+            json!({ "prompt_cache": null, "overhead_budget_tokens": null }),
+        ] {
+            let patch = update(context.clone()).expect("parses").write().context;
+            assert_eq!(patch, ContextPolicyPatch::default(), "{context}");
+            assert_eq!(patch.apply_to(&stored), stored, "{context}: the stored value stays");
+            assert_eq!(
+                create(json!({ "context": context.clone() })).expect("parses").write().context,
+                ContextPolicyPatch::default(),
+                "{context}"
+            );
+        }
+        assert!(update(Value::Null).is_err());
+        assert!(create(json!({ "context": null })).is_err());
+        for budget in [json!(-1), json!(1.5), json!("8")] {
+            assert!(update(json!({ "overhead_budget_tokens": budget })).is_err(), "{budget}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_context_key_is_refused() {
+        assert!(create(json!({ "context": { "compaction": true } })).is_err());
+        assert!(create(json!({ "context": { "prompt_cache": "10m" } })).is_err());
+    }
+
+    #[test]
+    fn the_agent_json_holds_the_context() {
+        let record = AgentRecord {
+            definition: AgentDefinition {
+                id: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
+                name: "n".into(),
+                model_id: "m".into(),
+                instructions: "i".into(),
+                tool_names: Vec::new(),
+                context: ContextPolicy {
+                    prompt_cache: PromptCache::Off,
+                    overhead_budget_tokens: 700,
+                },
+            },
+            version: 1,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+            updated_at: jiff::Timestamp::UNIX_EPOCH,
+            archived_at: None,
+        };
+        assert_eq!(agent_json(&record)["context"], json!({ "prompt_cache": "off", "overhead_budget_tokens": 700 }));
+    }
 }

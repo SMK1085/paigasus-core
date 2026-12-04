@@ -18,6 +18,7 @@ use reqwest::header::HeaderValue;
 use super::classify::GatewayBackOff;
 use super::model_registry::{ModelRegistry, SharedModel};
 use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS, ModelConfig};
+use paigasus_agent_host_core::context::ModelLimits;
 
 /// The longest `retry-after` that a run waits for. A longer value ends the run with a host fault.
 pub const IN_RUN_RETRY_AFTER_MAX: Duration = Duration::from_secs(5);
@@ -183,7 +184,11 @@ pub fn register(models: &mut ModelRegistry, gateway: &GatewayConfig, entries: &[
             .base_delay(Duration::from_millis(500))
             .max_delay(Duration::from_secs(5));
         let shared = SharedModel::new(RetryingModel::new(RetryAfterCap(model), policy));
-        models.register_with_limit(&entry.name, shared, entry.max_output_tokens);
+        let limits = ModelLimits {
+            max_output_tokens: entry.max_output_tokens,
+            context_window_tokens: entry.context_window_tokens,
+        };
+        models.register_with_limits(&entry.name, shared, limits);
     }
     Ok(GatewayProbe {
         client,
@@ -289,7 +294,7 @@ mod tests {
     }
 
     fn entry(name: &str, limit: u32) -> ModelConfig {
-        serde_json::from_value(serde_json::json!({"name": name, "provider": "anthropic", "model": "claude-x", "max_output_tokens": limit})).unwrap()
+        serde_json::from_value(serde_json::json!({"name": name, "provider": "anthropic", "model": "claude-x", "max_output_tokens": limit, "context_window_tokens": 200000})).unwrap()
     }
 
     #[test]
@@ -361,8 +366,14 @@ mod tests {
         assert!(models.model("a").is_some());
         assert!(models.model("b").is_some());
         assert!(models.model("c").is_none());
-        assert_eq!(models.max_output_tokens("a"), Some(16000));
-        assert_eq!(models.max_output_tokens("b"), Some(800));
+        let both = |max_output_tokens| {
+            Some(ModelLimits {
+                max_output_tokens,
+                context_window_tokens: 200_000,
+            })
+        };
+        assert_eq!(models.limits("a"), both(16000));
+        assert_eq!(models.limits("b"), both(800));
         let shared = models.model("a").unwrap();
         assert_eq!(shared.provider(), "anthropic");
         assert_eq!(shared.model(), "claude-x");

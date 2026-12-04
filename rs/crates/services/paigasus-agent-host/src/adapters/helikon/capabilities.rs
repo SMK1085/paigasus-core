@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::ports::RunCapabilities;
 
 use super::MEMORY_TOOL_NAME;
@@ -38,6 +39,10 @@ impl RunCapabilities for HelikonCapabilities {
     fn model_ids(&self) -> Vec<String> {
         self.models.ids()
     }
+
+    fn model_limits(&self, model: &str) -> Option<ModelLimits> {
+        self.models.limits(model)
+    }
 }
 
 #[cfg(test)]
@@ -68,6 +73,21 @@ mod tests {
         assert!(caps.has_tool("memory"));
         assert!(!caps.has_tool("shell"));
         assert!(!caps.has_tool("Memory"));
+    }
+
+    #[test]
+    fn model_limits_come_from_the_registry() {
+        let limits = ModelLimits {
+            max_output_tokens: 512,
+            context_window_tokens: 8192,
+        };
+        let mut models = ModelRegistry::default();
+        models.register_with_limits("m", SharedModel::new(ScriptedModel::new(vec![])), limits);
+        models.register("plain", SharedModel::new(ScriptedModel::new(vec![])));
+        let caps = HelikonCapabilities::new(Arc::new(models));
+        assert_eq!(caps.model_limits("m"), Some(limits));
+        assert_eq!(caps.model_limits("plain"), None);
+        assert_eq!(caps.model_limits("unknown"), None);
     }
 
     #[test]

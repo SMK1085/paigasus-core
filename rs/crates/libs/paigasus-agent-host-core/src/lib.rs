@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod claim;
+pub mod context;
 pub mod deferral;
 pub mod error;
 pub mod fault;

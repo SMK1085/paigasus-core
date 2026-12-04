@@ -24,9 +24,12 @@ pub mod page_token;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
-use paigasus_agent_host_core::registry::{AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest};
+use paigasus_agent_host_core::registry::{
+    AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, AgentWrite, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest, RegistryError,
+};
 use uuid::Uuid;
 
 pub use self::error::AdminError;
@@ -72,8 +75,9 @@ impl AgentAdmin {
     }
 
     /// Create an agent in `org`.
-    pub async fn create(&self, caller: &Caller, org: Uuid, fields: AgentFields) -> Result<AgentRecord, AdminError> {
+    pub async fn create(&self, caller: &Caller, org: Uuid, write: AgentWrite) -> Result<AgentRecord, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
+        let fields = write.resolve(&ContextPolicy::default());
         self.check_fields(&fields)?;
         let id = AgentId::new(org, self.ids.new_uuid());
         let record = self.registry.create(&id, &fields, self.gateway.rule_for(&fields.model_id)).await?;
@@ -97,11 +101,15 @@ impl AgentAdmin {
         Ok((page.items, next))
     }
 
-    /// Replace the fields of an agent. `version` is the version that the caller read.
-    pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, fields: AgentFields) -> Result<AgentRecord, AdminError> {
+    /// Replace the fields of an agent. `version` is the version that the caller read. A policy
+    /// field that the caller leaves out keeps its stored value. The registry merges the policy
+    /// in the transaction of the write, under a row lock, and runs the policy rule on the merged
+    /// result before the commit (ruling A15). This method never reads the policy to merge it.
+    pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, write: AgentWrite) -> Result<AgentRecord, AdminError> {
         let row = self.authorized_agent(caller, agent, MANAGE_AGENTS_ACTION).await?;
-        self.check_fields(&fields)?;
-        let record = self.registry.update(&row.definition.id, version, &fields, self.gateway.rule_for(&fields.model_id)).await?;
+        self.check_text_fields(&write.name, &write.model_id, &write.instructions, &write.tool_names)?;
+        let policy_rule = |fields: &AgentFields| self.check_policy(fields).map_err(RegistryError::Invalid);
+        let record = self.registry.update(&row.definition.id, version, &write, self.gateway.rule_for(&write.model_id), &policy_rule).await?;
         log_agent_write("UpdateAgent", caller, &record);
         Ok(record)
     }
@@ -167,26 +175,36 @@ impl AgentAdmin {
     /// The field rules, then the model, then the tools (spec §6.7). The error names the field,
     /// the model or the tool, never the rest of the caller's value.
     fn check_fields(&self, fields: &AgentFields) -> Result<(), AdminError> {
-        let name = &fields.name;
+        self.check_text_fields(&fields.name, &fields.model_id, &fields.instructions, &fields.tool_names)?;
+        self.check_policy(fields).map_err(AdminError::InvalidField)
+    }
+
+    /// The rules of the name, the instructions, the model and the tools.
+    fn check_text_fields(&self, name: &str, model_id: &str, instructions: &str, tool_names: &[String]) -> Result<(), AdminError> {
         let name_chars = name.chars().count();
         if !(1..=AGENT_NAME_MAX_CHARS).contains(&name_chars) || name.chars().any(char::is_control) || name.trim() != name {
             return Err(AdminError::InvalidField("name"));
         }
-        let instructions = &fields.instructions;
         if !(1..=INSTRUCTIONS_MAX_BYTES).contains(&instructions.len()) || instructions.contains('\0') {
             return Err(AdminError::InvalidField("instructions"));
         }
-        let mut seen = HashSet::with_capacity(fields.tool_names.len());
-        if !fields.tool_names.iter().all(|t| seen.insert(t.as_str())) {
+        let mut seen = HashSet::with_capacity(tool_names.len());
+        if !tool_names.iter().all(|t| seen.insert(t.as_str())) {
             return Err(AdminError::InvalidField("tools"));
         }
-        if !self.capabilities.has_model(&fields.model_id) {
-            return Err(AdminError::UnknownModel(fields.model_id.clone()));
+        if !self.capabilities.has_model(model_id) {
+            return Err(AdminError::UnknownModel(model_id.to_owned()));
         }
-        if let Some(tool) = fields.tool_names.iter().find(|t| !self.capabilities.has_tool(t)) {
+        if let Some(tool) = tool_names.iter().find(|t| !self.capabilities.has_tool(t)) {
             return Err(AdminError::UnknownTool(tool.clone()));
         }
         Ok(())
+    }
+
+    /// The policy rule: the range of the budget, and the room of the model of `fields`. It runs
+    /// last. On an update it runs in the registry, on the merged fields.
+    fn check_policy(&self, fields: &AgentFields) -> Result<(), &'static str> {
+        fields.context.validate(self.capabilities.model_limits(&fields.model_id))
     }
 }
 

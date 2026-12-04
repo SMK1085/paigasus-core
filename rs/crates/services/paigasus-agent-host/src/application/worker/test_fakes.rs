@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host_core::agent::{AgentDefinition, ResolvedAgent};
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
+use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
@@ -408,6 +409,7 @@ pub(crate) fn resolved_agent(agent: AgentId, principal: PrincipalId) -> Resolved
             model_id: "scripted".into(),
             instructions: "Be brief.".into(),
             tool_names: Vec::new(),
+            context: ContextPolicy::default(),
         },
         principal,
     }

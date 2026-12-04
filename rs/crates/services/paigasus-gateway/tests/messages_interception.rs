@@ -457,9 +457,13 @@ fn policy_dir() -> TempDir {
 }
 
 fn tool_policy(dir: &TempDir) -> Option<Arc<RequestToolPolicy>> {
+    tool_policy_in(dir, TenantMode::Enforce)
+}
+
+fn tool_policy_in(dir: &TempDir, mode: TenantMode) -> Option<Arc<RequestToolPolicy>> {
     let settings = ToolPolicySettings {
         enabled: true,
-        default_mode: TenantMode::Enforce,
+        default_mode: mode,
         on_policy_unavailable: OnUnavailable::Closed,
         refresh: Duration::from_secs(30),
         max_stale: Duration::from_secs(300),
@@ -548,4 +552,67 @@ async fn a_denied_tool_definition_is_removed_from_the_upstream_body() {
     // The same key order and bytes: the rewrite does not re-serialize the other fields.
     let text = String::from_utf8(mock.recorded().expect("recorded").body.to_vec()).expect("utf8");
     assert_eq!(text, expected.to_string(), "the upstream body is the original without the denied definition");
+}
+
+// --- prompt caching ------------------------------------------------------------------------------
+
+/// A body with a `cache_control` marker, each with a `ttl`, on a system block, a tool, a message
+/// text block, a `tool_use` block and two `tool_result` blocks. The markers have different spellings
+/// and key orders, so a parse and a new serialization would change the bytes.
+/// `blocked_rm` is the tool that the policy of [`policy_dir`] denies.
+fn marked_body() -> String {
+    [
+        r#"{ "model":"claude-x", "max_tokens":16,"#,
+        r#" "system":[{"type":"text","text":"Be brief.","cache_control": { "ttl":"1h", "type":"ephemeral" }}],"#,
+        r#" "tools":[{"name":"blocked_rm","description":"d","input_schema":{"type":"object"}},{"name":"read_file","description":"d","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"5m"}}],"#,
+        r#" "messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral" , "ttl":"1h"}}]},"#,
+        r#"{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"blocked_rm","input":{}},{"type":"tool_use","id":"toolu_2","name":"read_file","input":{},"cache_control":{"ttl":"5m","type":"ephemeral"}}]},"#,
+        r#"{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"out 1","is_error":false,"cache_control":{ "type":"ephemeral","ttl":"1h"}},"#,
+        r#"{"type":"tool_result","tool_use_id":"toolu_2","content":"out 2","cache_control":{"type":"ephemeral","ttl" : "1h"}}]}]}"#,
+    ]
+    .concat()
+}
+
+/// The prompt cache of the caller works only when the provider gets each `cache_control` marker and
+/// its `ttl` unchanged. The body is byte-identical with interception and the policy off, with
+/// interception on, and with a policy that changes nothing (`off` and `log_only`). In enforce mode,
+/// only the denied definition and the result of the denied tool change. Every other marker of this
+/// body keeps its bytes, also the marker ON the replaced result. A marker on the removed definition
+/// goes away with it. A marker on a block INSIDE the `content` of a replaced result also goes away;
+/// this body has no such marker.
+#[tokio::test]
+async fn cache_control_reaches_the_upstream_unchanged() {
+    let dir = policy_dir();
+    let body = marked_body();
+    let unchanged = [
+        ("nothing on", None, None),
+        ("interception", ti(Arc::new(AllowAll)), None),
+        ("policy off", cedar(), tool_policy_in(&dir, TenantMode::Off)),
+        ("policy log_only", cedar(), tool_policy_in(&dir, TenantMode::LogOnly)),
+    ];
+    for (name, ti, tp) in unchanged {
+        let mock = MockOpenAi::spawn_json(StatusCode::OK, OK_BODY).await;
+        let sent = message(&app(&mock.base_url, ti, tp), &body).await;
+        assert_eq!(sent.status, StatusCode::OK, "{name}: {}", sent.text());
+        let up = String::from_utf8(mock.recorded().expect("recorded").body.to_vec()).expect("utf8");
+        assert_eq!(up, body, "{name}");
+    }
+
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, OK_BODY).await;
+    let sent = message(&app(&mock.base_url, cedar(), tool_policy(&dir)), &body).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let up = String::from_utf8(mock.recorded().expect("recorded").body.to_vec()).expect("utf8");
+    let mut want = body.clone();
+    for (from, to) in [
+        (r#"{"name":"blocked_rm","description":"d","input_schema":{"type":"object"}},"#, ""),
+        (
+            r#""content":"out 1","is_error":false"#,
+            r#""content":"[paigasus] tool result for \"blocked_rm\" was replaced (tool-result-blocked).","is_error":true"#,
+        ),
+    ] {
+        assert_eq!(want.matches(from).count(), 1, "{from}");
+        want = want.replace(from, to);
+    }
+    assert_eq!(up, want, "enforce: only the denied definition and its result change");
+    assert_eq!(up.matches("cache_control").count(), 6, "every marker is there");
 }

@@ -160,6 +160,7 @@ async fn a_full_commit_writes_the_run_the_session_the_memory_and_done() {
             input_tokens: 7,
             output_tokens: 3,
             cached_input_tokens: 1,
+            cache_creation_input_tokens: 4,
             reasoning_tokens: 2,
         },
     };
@@ -172,7 +173,7 @@ async fn a_full_commit_writes_the_run_the_session_the_memory_and_done() {
             &s.db,
             &format!(
                 "SELECT count(*) AS n FROM run WHERE id = '{run}' AND status = 'completed' AND finished_at IS NOT NULL AND final_output = 'ok' \
-                 AND input_tokens = 7 AND output_tokens = 3 AND cached_input_tokens = 1 AND reasoning_tokens = 2"
+                 AND input_tokens = 7 AND output_tokens = 3 AND cached_input_tokens = 1 AND reasoning_tokens = 2 AND cache_creation_input_tokens = 4"
             )
         )
         .await,
@@ -242,7 +243,8 @@ async fn a_failure_commit_writes_memory_and_back_off_and_no_session() {
             &s.db,
             &format!(
                 "SELECT count(*) AS n FROM run WHERE id = '{run}' AND status = 'failed' AND error_class = 'deterministic' AND error = 'timed out' \
-                 AND input_tokens IS NULL AND output_tokens IS NULL AND cached_input_tokens IS NULL AND reasoning_tokens IS NULL"
+                 AND input_tokens IS NULL AND output_tokens IS NULL AND cached_input_tokens IS NULL AND reasoning_tokens IS NULL \
+                 AND cache_creation_input_tokens IS NULL"
             )
         )
         .await,

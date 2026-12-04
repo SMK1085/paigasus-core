@@ -53,6 +53,9 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   (SMA-857).
 - A new alert, `GatewayJudgeFailing`: the judge failure outcomes are more than 20 % of the judge
   calls for 10 minutes (SMA-857).
+- The counter `gateway_cache_tokens_total{route, kind}`. It counts the cached input tokens that the
+  upstream reported. The kind is `read` or `write`, and the OpenAI routes report only `read`. The
+  gateway counts them only with a `[limits]` table.
 - The holds that queue behind a decision are now decided together in one batch, in completion
   order. A hold waits for at most one decision before its own decision starts. A hold that a
   timeout ruled on during the batch is skipped (SMA-857).

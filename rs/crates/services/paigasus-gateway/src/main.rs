@@ -344,6 +344,10 @@ fn describe_gateway_metrics() {
         names::GATEWAY_TOKENS_CHARGED_TOTAL,
         "Tokens the charge guard sent to the limit store, labeled by source (reported, estimated)."
     );
+    describe_counter!(
+        names::GATEWAY_CACHE_TOKENS_TOTAL,
+        "Cached input tokens that an upstream reported, labeled by route and kind (read, write). The charge guard records it, so it exists only with [limits]."
+    );
     describe_counter!(names::GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL, "Chat requests whose scope names no organization. Expected 0.");
     describe_counter!(
         names::GATEWAY_LIMIT_STORE_UNAVAILABLE_TOTAL,

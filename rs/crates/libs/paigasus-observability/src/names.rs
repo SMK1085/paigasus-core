@@ -17,6 +17,10 @@ pub const GATEWAY_UPSTREAM_REQUEST_DURATION_SECONDS: &str = "gateway_upstream_re
 pub const GATEWAY_LIMIT_REFUSALS_TOTAL: &str = "gateway_limit_refusals_total";
 /// Tokens the charge guard sent to the limit store; `source` = `reported` | `estimated`.
 pub const GATEWAY_TOKENS_CHARGED_TOTAL: &str = "gateway_tokens_charged_total";
+/// Cached input tokens that an upstream reported. Labels: `route` (`chat_completions`,
+/// `responses`, `messages`) and `kind` (`read`, `write`; the OpenAI routes report only `read`).
+/// The charge guard records it, so it exists only with `[limits]`.
+pub const GATEWAY_CACHE_TOKENS_TOTAL: &str = "gateway_cache_tokens_total";
 /// Chat requests whose scope PRN names no organization (D2). Expected 0.
 pub const GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL: &str = "gateway_limit_unscoped_requests_total";
 /// Limit-store calls that failed or met an open breaker; `op` = `check` | `charge`, `kind` = `io` |
@@ -214,6 +218,17 @@ pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
 pub const AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL: &str = "agent_host_memory_s3_skipped_objects_total";
 /// S3 memory change sets that were partly applied. The store may hold part of the set. No label.
 pub const AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL: &str = "agent_host_memory_s3_partial_applies_total";
+// Agent host context window: the token counters and the fixed overhead of a run. No label holds an agent.
+/// Input tokens of agent model calls. Labels: `kind` (`uncached`, `cache_read`, `cache_write`),
+/// `phase` (`run`).
+pub const AGENT_HOST_INPUT_TOKENS_TOTAL: &str = "agent_host_input_tokens_total";
+/// Output tokens of agent model calls. Label: `phase`.
+pub const AGENT_HOST_OUTPUT_TOKENS_TOTAL: &str = "agent_host_output_tokens_total";
+/// The estimated fixed overhead of one run, in tokens: the instructions, the tool definitions and
+/// the memory text of the run start. A histogram. No label.
+pub const AGENT_HOST_RUN_OVERHEAD_TOKENS: &str = "agent_host_run_overhead_tokens";
+/// Runs whose fixed overhead is above the overhead budget of the agent. No label.
+pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead_budget_breaches_total";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -486,6 +501,10 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
+    AGENT_HOST_INPUT_TOKENS_TOTAL,
+    AGENT_HOST_OUTPUT_TOKENS_TOTAL,
+    AGENT_HOST_RUN_OVERHEAD_TOKENS,
+    AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -495,6 +514,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_UPSTREAM_REQUEST_DURATION_SECONDS,
     GATEWAY_LIMIT_REFUSALS_TOTAL,
     GATEWAY_TOKENS_CHARGED_TOTAL,
+    GATEWAY_CACHE_TOKENS_TOTAL,
     GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL,
     GATEWAY_LIMIT_STORE_UNAVAILABLE_TOTAL,
     GATEWAY_LIMIT_CHARGES_DROPPED_TOTAL,
@@ -586,6 +606,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_agent_host_context_families_are_registered() {
+        for name in [
+            AGENT_HOST_INPUT_TOKENS_TOTAL,
+            AGENT_HOST_OUTPUT_TOKENS_TOTAL,
+            AGENT_HOST_RUN_OVERHEAD_TOKENS,
+            AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
+        ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
     fn the_agent_host_timer_families_are_registered() {
         for name in [
             AGENT_HOST_TIMER_FIRED_TOTAL,
@@ -630,6 +662,7 @@ mod tests {
         for name in [
             GATEWAY_LIMIT_REFUSALS_TOTAL,
             GATEWAY_TOKENS_CHARGED_TOTAL,
+            GATEWAY_CACHE_TOKENS_TOTAL,
             GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL,
             GATEWAY_LIMIT_STORE_UNAVAILABLE_TOTAL,
             GATEWAY_LIMIT_CHARGES_DROPPED_TOTAL,

@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::agent::AgentDefinition;
+use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch, ModelLimits, PromptCache};
 use paigasus_agent_host_core::inbox::Inbox;
-use paigasus_agent_host_core::registry::{Page, RegistryError};
+use paigasus_agent_host_core::registry::{FieldsCheck, Page, RegistryError};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use tonic::Status;
 
@@ -140,6 +141,7 @@ impl MemRegistry {
                 model_id: "m1".to_owned(),
                 instructions: "Be brief.".to_owned(),
                 tool_names: vec![],
+                context: ContextPolicy::default(),
             },
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
@@ -199,6 +201,7 @@ impl AgentRegistry for MemRegistry {
                 model_id: fields.model_id.clone(),
                 instructions: fields.instructions.clone(),
                 tool_names: fields.tool_names.clone(),
+                context: fields.context,
             },
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
@@ -227,7 +230,7 @@ impl AgentRegistry for MemRegistry {
         Ok(page_of(rows, page, |a| a.definition.id.uuid()))
     }
 
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError> {
         self.call("update");
         let mut agents = self.agents.lock().unwrap();
         let row = agents.iter_mut().find(|a| &a.definition.id == id).ok_or(RegistryError::NotFound)?;
@@ -237,6 +240,9 @@ impl AgentRegistry for MemRegistry {
         if row.version != version {
             return Err(RegistryError::VersionMismatch { current: row.version });
         }
+        // The merge and the check run under the lock, as the Postgres registry runs them under a row lock.
+        let fields = write.clone().resolve(&row.definition.context);
+        check(&fields)?;
         let me = row.definition.id.clone();
         if agents
             .iter()
@@ -254,6 +260,7 @@ impl AgentRegistry for MemRegistry {
         row.definition.model_id = fields.model_id.clone();
         row.definition.instructions = fields.instructions.clone();
         row.definition.tool_names = fields.tool_names.clone();
+        row.definition.context = fields.context;
         row.version += 1;
         Ok(row.clone())
     }
@@ -302,7 +309,22 @@ struct FakeCapabilities;
 
 impl RunCapabilities for FakeCapabilities {
     fn has_model(&self, model: &str) -> bool {
-        matches!(model, "m1" | "g1" | "g2")
+        matches!(model, "m1" | "g1" | "g2" | "w10k" | "w2k")
+    }
+
+    fn model_limits(&self, model: &str) -> Option<ModelLimits> {
+        match model {
+            // The room is the window minus the largest output: 10000 and 2000.
+            "w10k" => Some(ModelLimits {
+                max_output_tokens: 1_000,
+                context_window_tokens: 11_000,
+            }),
+            "w2k" => Some(ModelLimits {
+                max_output_tokens: 1_000,
+                context_window_tokens: 3_000,
+            }),
+            _ => None,
+        }
     }
 
     fn has_tool(&self, tool: &str) -> bool {
@@ -375,17 +397,18 @@ fn bearer() -> CallerCredential {
     CallerCredential::Bearer(TOKEN.to_owned())
 }
 
-fn fields() -> AgentFields {
-    AgentFields {
+fn fields() -> AgentWrite {
+    AgentWrite {
         name: "triage".to_owned(),
         model_id: "m1".to_owned(),
         instructions: "Be brief.".to_owned(),
         tool_names: vec!["memory".to_owned()],
+        context: ContextPolicyPatch::default(),
     }
 }
 
-fn named(name: &str) -> AgentFields {
-    AgentFields { name: name.to_owned(), ..fields() }
+fn named(name: &str) -> AgentWrite {
+    AgentWrite { name: name.to_owned(), ..fields() }
 }
 
 fn key(id: Uuid) -> ResourceKey {
@@ -606,11 +629,11 @@ async fn a_refused_caller_gets_forbidden_also_for_invalid_fields() {
     let agent = h.registry.seed_agent(org(), u(0x2000), "a");
     let bad = [
         named(""),
-        AgentFields {
+        AgentWrite {
             model_id: "nope".to_owned(),
             ..fields()
         },
-        AgentFields {
+        AgentWrite {
             tool_names: vec!["shell".to_owned()],
             ..fields()
         },
@@ -660,14 +683,14 @@ async fn the_name_limits_are_inclusive() {
 #[tokio::test]
 async fn instructions_over_32768_bytes_or_empty_or_with_nul_are_invalid() {
     let h = harness(Answer::Grants(BOTH));
-    let with = |instructions: String| AgentFields { instructions, ..fields() };
+    let with = |instructions: String| AgentWrite { instructions, ..fields() };
     // 16385 two-byte chars are 32770 bytes: the limit counts bytes, not chars.
     for instructions in [String::new(), "a".repeat(32_769), "é".repeat(16_385), "a\0b".to_owned()] {
         let len = instructions.len();
         assert_eq!(h.admin.create(&user(), org(), with(instructions)).await, Err(AdminError::InvalidField("instructions")), "{len} bytes");
     }
     for (i, instructions) in ["a".repeat(32_768), "é".repeat(16_384), "x".to_owned()].into_iter().enumerate() {
-        let f = AgentFields {
+        let f = AgentWrite {
             name: format!("n{i}"),
             ..with(instructions)
         };
@@ -679,30 +702,30 @@ async fn instructions_over_32768_bytes_or_empty_or_with_nul_are_invalid() {
 async fn a_duplicate_tool_is_invalid_field_tools() {
     let h = harness(Answer::Grants(BOTH));
     for tools in [vec!["memory", "memory"], vec!["shell", "shell"]] {
-        let f = AgentFields {
+        let f = AgentWrite {
             tool_names: tools.iter().map(|t| (*t).to_owned()).collect(),
             ..fields()
         };
         assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::InvalidField("tools")), "{tools:?}");
     }
     // No tool at all is allowed.
-    let f = AgentFields { tool_names: vec![], ..fields() };
+    let f = AgentWrite { tool_names: vec![], ..fields() };
     assert!(h.admin.create(&user(), org(), f).await.is_ok());
 }
 
 #[tokio::test]
 async fn an_unknown_model_is_unknown_model_with_the_name() {
     let h = harness(Answer::Grants(BOTH));
-    let f = AgentFields {
+    let f = AgentWrite {
         model_id: "gpt-x".to_owned(),
         ..fields()
     };
     assert_eq!(h.admin.create(&user(), org(), f.clone()).await, Err(AdminError::UnknownModel("gpt-x".to_owned())));
     // The field rules come first.
-    let f = AgentFields { name: String::new(), ..f };
+    let f = AgentWrite { name: String::new(), ..f };
     assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::InvalidField("name")));
     let agent = h.registry.seed_agent(org(), u(0x2000), "a");
-    let f = AgentFields {
+    let f = AgentWrite {
         model_id: "gpt-x".to_owned(),
         ..fields()
     };
@@ -713,7 +736,7 @@ async fn an_unknown_model_is_unknown_model_with_the_name() {
 #[tokio::test]
 async fn an_unknown_tool_is_unknown_tool_with_the_name() {
     let h = harness(Answer::Grants(BOTH));
-    let f = AgentFields {
+    let f = AgentWrite {
         tool_names: vec!["memory".to_owned(), "shell".to_owned(), "web".to_owned()],
         ..fields()
     };
@@ -723,7 +746,7 @@ async fn an_unknown_tool_is_unknown_tool_with_the_name() {
         "the first unknown tool"
     );
     // The model comes before the tools.
-    let f = AgentFields { model_id: "gpt-x".to_owned(), ..f };
+    let f = AgentWrite { model_id: "gpt-x".to_owned(), ..f };
     assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::UnknownModel("gpt-x".to_owned())));
     assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
 }
@@ -780,7 +803,7 @@ async fn a_rename_to_the_name_of_another_active_agent_is_name_taken() {
     let h = harness(Answer::Grants(BOTH));
     h.registry.seed_agent(org(), u(0x2000), "taken");
     let other = h.registry.seed_agent(org(), u(0x2001), "other");
-    let result = h.admin.update(&user(), key(other.uuid()), 1, AgentFields { name: "taken".to_owned(), ..fields() }).await;
+    let result = h.admin.update(&user(), key(other.uuid()), 1, AgentWrite { name: "taken".to_owned(), ..fields() }).await;
     assert_eq!(result, Err(AdminError::NameTaken));
 }
 
@@ -860,8 +883,8 @@ async fn the_writes_pass_the_registry_refusals_through() {
 
 // ---- the one-organization rule of the gateway (SMA-851 D3) ------------------------------------
 
-fn on(model: &str, name: &str) -> AgentFields {
-    AgentFields {
+fn on(model: &str, name: &str) -> AgentWrite {
+    AgentWrite {
         model_id: model.to_owned(),
         ..named(name)
     }
@@ -928,4 +951,162 @@ async fn an_archived_gateway_agent_does_not_hold_the_gateway() {
     let first = h.admin.create(&user(), org(), on("g1", "a")).await.expect("the first org");
     h.admin.archive(&user(), key(first.definition.id.uuid())).await.expect("archived");
     h.admin.create(&user(), other_org(), on("g1", "b")).await.expect("no active gateway agent in another org");
+}
+
+// ---- the context policy (SMA-883) -------------------------------------------------------------
+
+fn with_policy(model: &str, prompt_cache: Option<PromptCache>, overhead_budget_tokens: Option<u32>) -> AgentWrite {
+    AgentWrite {
+        model_id: model.to_owned(),
+        context: ContextPolicyPatch { prompt_cache, overhead_budget_tokens },
+        ..fields()
+    }
+}
+
+fn stored(h: &Harness, id: Uuid) -> AgentRecord {
+    h.registry.agents.lock().unwrap().iter().find(|a| a.definition.id.uuid() == id).cloned().expect("a row")
+}
+
+#[tokio::test]
+async fn a_create_without_context_stores_the_defaults() {
+    let h = harness(Answer::Grants(BOTH));
+    let record = h.admin.create(&user(), org(), fields()).await.expect("created");
+    assert_eq!(record.definition.context, ContextPolicy::default());
+}
+
+#[tokio::test]
+async fn the_default_budget_above_the_room_is_invalid() {
+    let h = harness(Answer::Grants(BOTH));
+    // The default budget 16000 is not below the room 10000.
+    assert_eq!(
+        h.admin.create(&user(), org(), with_policy("w10k", None, None)).await,
+        Err(AdminError::InvalidField("overhead_budget_tokens"))
+    );
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn a_create_with_context_stores_it() {
+    let h = harness(Answer::Grants(BOTH));
+    let record = h.admin.create(&user(), org(), with_policy("m1", Some(PromptCache::OneHour), Some(900))).await.expect("created");
+    assert_eq!(
+        record.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 900
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_update_without_context_keeps_the_stored_policy() {
+    let h = harness(Answer::Grants(BOTH));
+    let created = h.admin.create(&user(), org(), with_policy("m1", Some(PromptCache::Off), Some(900))).await.expect("created");
+    let id = key(created.definition.id.uuid());
+    let updated = h.admin.update(&user(), id, 1, named("renamed")).await.expect("updated");
+    assert_eq!(
+        updated.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::Off,
+            overhead_budget_tokens: 900
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_update_with_one_field_changes_only_that_field() {
+    let h = harness(Answer::Grants(BOTH));
+    let created = h.admin.create(&user(), org(), with_policy("m1", Some(PromptCache::Off), Some(900))).await.expect("created");
+    let id = key(created.definition.id.uuid());
+    let updated = h.admin.update(&user(), id, 1, with_policy("m1", Some(PromptCache::OneHour), None)).await.expect("updated");
+    assert_eq!(
+        updated.definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 900
+        }
+    );
+}
+
+/// Ruling A15: a field that one update set survives a later update that leaves it out. The merge
+/// base is the stored row at the time of the write, never a copy that the admin read before. This fake
+/// has no concurrent writer. The proof of the row lock is the Postgres test
+/// `an_update_merges_into_the_policy_that_a_concurrent_writer_committed` in `agent_registry_pg`.
+#[tokio::test]
+async fn a_field_changed_by_one_update_survives_a_second_update_that_leaves_it_out() {
+    let h = harness(Answer::Grants(BOTH));
+    let created = h.admin.create(&user(), org(), fields()).await.expect("created");
+    let id = key(created.definition.id.uuid());
+    h.admin.update(&user(), id, 1, with_policy("m1", Some(PromptCache::OneHour), None)).await.expect("first");
+    h.admin.update(&user(), id, 2, with_policy("m1", None, Some(900))).await.expect("second");
+    assert_eq!(
+        stored(&h, id.id).definition.context,
+        ContextPolicy {
+            prompt_cache: PromptCache::OneHour,
+            overhead_budget_tokens: 900
+        }
+    );
+    // A stale version still fails, and it changes nothing.
+    assert_eq!(
+        h.admin.update(&user(), id, 1, with_policy("m1", Some(PromptCache::Off), None)).await,
+        Err(AdminError::VersionMismatch { current: 3 })
+    );
+    assert_eq!(stored(&h, id.id).definition.context.prompt_cache, PromptCache::OneHour);
+}
+
+#[tokio::test]
+async fn an_out_of_range_budget_is_invalid() {
+    let h = harness(Answer::Grants(BOTH));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    for budget in [0, 200_001] {
+        assert_eq!(
+            h.admin.create(&user(), org(), with_policy("m1", None, Some(budget))).await,
+            Err(AdminError::InvalidField("overhead_budget_tokens")),
+            "{budget}"
+        );
+        assert_eq!(
+            h.admin.update(&user(), key(agent.uuid()), 1, with_policy("m1", None, Some(budget))).await,
+            Err(AdminError::InvalidField("overhead_budget_tokens")),
+            "{budget}"
+        );
+    }
+    assert!(!h.registry.writes().contains(&"create"), "{:?}", h.registry.calls());
+    let row = stored(&h, agent.uuid());
+    assert_eq!((row.version, row.definition.context), (1, ContextPolicy::default()));
+}
+
+#[tokio::test]
+async fn a_budget_at_the_room_of_the_model_is_invalid() {
+    let h = harness(Answer::Grants(BOTH));
+    assert_eq!(
+        h.admin.create(&user(), org(), with_policy("w10k", None, Some(10_000))).await,
+        Err(AdminError::InvalidField("overhead_budget_tokens"))
+    );
+    h.admin.create(&user(), org(), with_policy("w10k", None, Some(9_999))).await.expect("below the room");
+}
+
+#[tokio::test]
+async fn a_model_change_checks_the_stored_budget_against_the_new_room() {
+    let h = harness(Answer::Grants(BOTH));
+    let created = h.admin.create(&user(), org(), with_policy("w10k", None, Some(5_000))).await.expect("created");
+    let id = key(created.definition.id.uuid());
+    // The update names no context. The stored budget 5000 is above the room 2000 of `w2k`.
+    assert_eq!(
+        h.admin.update(&user(), id, 1, with_policy("w2k", None, None)).await,
+        Err(AdminError::InvalidField("overhead_budget_tokens"))
+    );
+    let row = stored(&h, id.id);
+    assert_eq!((row.version, row.definition.model_id.as_str(), row.definition.context.overhead_budget_tokens), (1, "w10k", 5_000));
+    // A budget below the new room passes.
+    h.admin.update(&user(), id, 1, with_policy("w2k", None, Some(1_999))).await.expect("updated");
+}
+
+#[tokio::test]
+async fn a_caller_without_the_right_gets_forbidden_for_a_bad_budget() {
+    let h = harness(Answer::Grants(READ_ONLY));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    let bad = with_policy("m1", None, Some(0));
+    assert_eq!(h.admin.create(&user(), org(), bad.clone()).await, Err(AdminError::Forbidden));
+    assert_eq!(h.admin.update(&user(), key(agent.uuid()), 1, bad).await, Err(AdminError::Forbidden));
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
 }

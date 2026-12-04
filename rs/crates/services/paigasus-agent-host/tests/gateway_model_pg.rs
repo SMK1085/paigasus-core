@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
-use paigasus_agent_host::adapters::helikon::gateway_model::{GatewayProbe, ProbeOutcome, register};
+use paigasus_agent_host::adapters::helikon::gateway_model::ProbeOutcome;
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
@@ -22,7 +22,6 @@ use paigasus_agent_host::application::lease_keeper::KeeperTiming;
 use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{LeaseEnd, RunWorker, WorkerPorts, WorkerSettings};
-use paigasus_agent_host::config::{GatewayConfig, ModelConfig, ModelProvider};
 use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::InboxId;
@@ -36,12 +35,11 @@ use support::commit::committer;
 use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TEXT_STREAM, counting_listener, error_body, text_sse, tool_use_sse, with_stop_reason};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
+use support::session::{KEY, register_on};
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-const KEY: &str = "sk-gw-test-0123456789";
 
 struct Fixture {
     org: Uuid,
@@ -59,29 +57,6 @@ struct Rig {
     models: ModelRegistry,
     _node: ContainerAsync<Postgres>,
     _dir: tempfile::TempDir,
-}
-
-/// A key file, a gateway config on `addr` and the registry with the model `claude`.
-fn register_on(addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegistry, GatewayProbe, tempfile::TempDir) {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let key_file = dir.path().join("gateway.key");
-    std::fs::write(&key_file, KEY).expect("write the key file");
-    let gateway = GatewayConfig {
-        base_url: format!("http://{addr}"),
-        api_key_file: key_file.to_str().expect("utf-8 path").to_owned(),
-        ca_file: None,
-        connect_timeout_ms: 1000,
-        read_timeout_ms,
-    };
-    let entries = [ModelConfig {
-        name: "claude".to_owned(),
-        provider: ModelProvider::Anthropic,
-        model: "claude-sonnet-5-5".to_owned(),
-        max_output_tokens: 16000,
-    }];
-    let mut models = ModelRegistry::default();
-    let probe = register(&mut models, &gateway, &entries).expect("register the gateway model");
-    (models, probe, dir)
 }
 
 async fn rig(replies: Vec<Reply>) -> Option<Rig> {
@@ -285,7 +260,8 @@ async fn the_request_has_the_key_the_version_the_model_and_the_limit() {
     assert!(first.headers.get("authorization").is_none(), "an authorization header was sent");
     assert_eq!(first.body["model"], "claude-sonnet-5-5");
     assert_eq!(first.body["max_tokens"], 16000);
-    assert!(!first.body.to_string().contains("cache_control"), "the request has cache_control");
+    // The default policy (5m) on a fresh thread: the system prompt and the last message.
+    assert_eq!(first.body.to_string().matches("cache_control").count(), 2, "{}", first.body);
     assert_eq!(first.body["tools"][0]["name"], "memory");
     assert!(first.body["tools"][0]["input_schema"].is_object(), "the tool has no input_schema object");
     assert_eq!(got.final_output.as_deref(), Some("Hello, it's nice to meet you!"));

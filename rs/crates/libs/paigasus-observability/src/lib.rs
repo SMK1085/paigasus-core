@@ -17,12 +17,25 @@ pub use http::http_metrics_layer;
 use std::sync::OnceLock;
 
 use axum::{Router, http::header, response::IntoResponse, routing::get};
-use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 
 /// Default latency histogram buckets (seconds) for every `*_seconds` family.
 const LATENCY_BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
 
+/// Buckets of the token histograms (tokens, not seconds).
+const TOKEN_BUCKETS: &[f64] = &[500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0, 32_000.0, 64_000.0, 128_000.0];
+
 static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
+
+/// The builder that `init` installs: the latency buckets for every family, and the token buckets
+/// for the token histograms. A test builds a recorder from it, so a lost bucket reds the test.
+fn configured_builder() -> PrometheusBuilder {
+    PrometheusBuilder::new()
+        .set_buckets(LATENCY_BUCKETS)
+        .expect("static non-empty buckets")
+        .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_OVERHEAD_TOKENS.to_owned()), TOKEN_BUCKETS)
+        .expect("static non-empty buckets")
+}
 
 /// Install the global Prometheus recorder for `service` (once per process) and return the render
 /// handle. A second in-process call returns a clone of the cached first handle — never a freshly
@@ -31,11 +44,7 @@ static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 pub fn init(service: &str) -> PrometheusHandle {
     HANDLE
         .get_or_init(|| {
-            let handle = PrometheusBuilder::new()
-                .set_buckets(LATENCY_BUCKETS)
-                .expect("static non-empty buckets")
-                .install_recorder()
-                .expect("global metrics recorder installs once");
+            let handle = configured_builder().install_recorder().expect("global metrics recorder installs once");
             tracing::info!(service, "metrics recorder installed");
             handle
         })
@@ -66,6 +75,19 @@ mod tests {
         // Second call must NOT return a disconnected, empty handle (the install_recorder foot-gun).
         let h2 = init("test-svc");
         assert!(h2.render().contains("obs_test_init_counter"), "second handle still reflects the global recorder");
+    }
+
+    #[test]
+    fn the_overhead_histogram_has_token_buckets() {
+        let recorder = configured_builder().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(names::AGENT_HOST_RUN_OVERHEAD_TOKENS).record(3000.0);
+        });
+        let text = handle.render();
+        assert!(text.contains("agent_host_run_overhead_tokens_bucket{le=\"4000\"} 1"), "{text}");
+        assert!(text.contains("agent_host_run_overhead_tokens_bucket{le=\"2000\"} 0"), "{text}");
+        assert!(!text.contains("agent_host_run_overhead_tokens_bucket{le=\"0.005\"}"), "{text}");
     }
 
     #[tokio::test]

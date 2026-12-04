@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::agent::AgentDefinition;
+use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::Inbox;
 use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
-use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, GatewayModels, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
+use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, PAGE_SIZE_DEFAULT, Page, PageRequest, RegistryError};
 use uuid::Uuid;
 
 /// An `AgentRegistry` over two vectors. It records the name of each call.
@@ -46,6 +47,7 @@ impl MemoryRegistry {
                 model_id: "m1".to_owned(),
                 instructions: "Be brief.".to_owned(),
                 tool_names: vec![],
+                context: ContextPolicy::default(),
             },
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
@@ -107,6 +109,7 @@ impl AgentRegistry for MemoryRegistry {
                 model_id: fields.model_id.clone(),
                 instructions: fields.instructions.clone(),
                 tool_names: fields.tool_names.clone(),
+                context: fields.context,
             },
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
@@ -135,7 +138,7 @@ impl AgentRegistry for MemoryRegistry {
         Ok(page_of(rows, page, |a| a.definition.id.uuid()))
     }
 
-    async fn update(&self, id: &AgentId, version: u64, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError> {
         self.call("update");
         let mut agents = self.agents.lock().unwrap();
         let row = agents.iter_mut().find(|a| &a.definition.id == id).ok_or(RegistryError::NotFound)?;
@@ -145,6 +148,8 @@ impl AgentRegistry for MemoryRegistry {
         if row.version != version {
             return Err(RegistryError::VersionMismatch { current: row.version });
         }
+        let fields = write.clone().resolve(&row.definition.context);
+        check(&fields)?;
         let me = row.definition.id.clone();
         let org = me.org();
         if agents
@@ -163,6 +168,7 @@ impl AgentRegistry for MemoryRegistry {
         row.definition.model_id = fields.model_id.clone();
         row.definition.instructions = fields.instructions.clone();
         row.definition.tool_names = fields.tool_names.clone();
+        row.definition.context = fields.context;
         row.version += 1;
         Ok(row.clone())
     }
@@ -227,7 +233,7 @@ impl AgentRegistry for UnreachableRegistry {
     async fn list(&self, _: Uuid, _: bool, _: PageRequest) -> Result<Page<AgentRecord>, RegistryError> {
         panic!("the registry must not be called: list");
     }
-    async fn update(&self, _: &AgentId, _: u64, _: &AgentFields, _: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
+    async fn update(&self, _: &AgentId, _: u64, _: &AgentWrite, _: Option<&GatewayModels>, _: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError> {
         panic!("the registry must not be called: update");
     }
     async fn archive(&self, _: &AgentId) -> Result<AgentRecord, RegistryError> {

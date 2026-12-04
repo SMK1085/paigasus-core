@@ -8,6 +8,7 @@ __all__ = (
     "AgentServiceStub",
     "ArchiveAgentRequest",
     "ArchiveAgentResponse",
+    "ContextPolicy",
     "CreateAgentRequest",
     "CreateAgentResponse",
     "CreateInboxRequest",
@@ -22,6 +23,7 @@ __all__ = (
     "ListInboxesRequest",
     "ListInboxesResponse",
     "OutboxMessage",
+    "PromptCache",
     "TimerFired",
     "TimerKind",
     "TimerOrigin",
@@ -44,6 +46,38 @@ if TYPE_CHECKING:
 
 _COMPILER_VERSION = "0.10.1"
 betterproto2.check_compiler_version(_COMPILER_VERSION)
+
+
+class PromptCache(betterproto2.Enum):
+    """
+    The prompt cache setting of an agent.
+    """
+
+    UNSPECIFIED = 0
+
+    OFF = 1
+
+    FIVE_MINUTES = 2
+
+    ONE_HOUR = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "PROMPT_CACHE_UNSPECIFIED",
+            1: "PROMPT_CACHE_OFF",
+            2: "PROMPT_CACHE_FIVE_MINUTES",
+            3: "PROMPT_CACHE_ONE_HOUR",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "PROMPT_CACHE_UNSPECIFIED": 0,
+            "PROMPT_CACHE_OFF": 1,
+            "PROMPT_CACHE_FIVE_MINUTES": 2,
+            "PROMPT_CACHE_ONE_HOUR": 3,
+        }
 
 
 class TimerKind(betterproto2.Enum):
@@ -161,6 +195,13 @@ class Agent(betterproto2.Message):
     Not set while the agent is active.
     """
 
+    context: "ContextPolicy | None" = betterproto2.field(
+        11, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    The context policy. Every field is set.
+    """
+
 
 default_message_pool.register_message("paigasus.agents.v1", "Agent", Agent)
 
@@ -188,6 +229,27 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ContextPolicy(betterproto2.Message):
+    """
+    The context policy of an agent. In a request, an absent field (or UNSPECIFIED) gets the
+    default on create and keeps the stored value on update. In an `Agent`, every field is set.
+    """
+
+    prompt_cache: "PromptCache | None" = betterproto2.field(
+        1, betterproto2.TYPE_ENUM, optional=True
+    )
+
+    overhead_budget_tokens: "int | None" = betterproto2.field(
+        2, betterproto2.TYPE_UINT32, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ContextPolicy", ContextPolicy
+)
+
+
+@dataclass(eq=False, repr=False)
 class CreateAgentRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -198,6 +260,13 @@ class CreateAgentRequest(betterproto2.Message):
     instructions: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
 
     tools: "list[str]" = betterproto2.field(5, betterproto2.TYPE_STRING, repeated=True)
+
+    context: "ContextPolicy | None" = betterproto2.field(
+        6, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    An absent field gets the default.
+    """
 
 
 default_message_pool.register_message(
@@ -468,6 +537,13 @@ class UpdateAgentRequest(betterproto2.Message):
     instructions: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
 
     tools: "list[str]" = betterproto2.field(6, betterproto2.TYPE_STRING, repeated=True)
+
+    context: "ContextPolicy | None" = betterproto2.field(
+        7, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    An absent field keeps the stored value.
+    """
 
 
 default_message_pool.register_message(

@@ -14,6 +14,14 @@ manifest sets `publish = false`.
 
 - The gateway model. An agent can name a `[[models]]` entry. The agent host calls Claude
   through the gateway route `POST /v1/messages`, with the `[gateway]` and `[[models]]` config sections.
+- The context policy of an agent: `prompt_cache` (`off`, `5m` or `1h`) and `overhead_budget_tokens`.
+  The REST and gRPC agent APIs read and write it as the optional `context`. The defaults are `5m` and
+  16000. The migration `m0007_add_context_policy` stores it. An older binary does not start on a
+  database that has m0007. See "Rollback" in the README.
+- The prompt cache. With `5m` or `1h`, a request of a gateway model has up to three `cache_control`
+  breakpoints. The run row gets `cache_creation_input_tokens`.
+- The metrics `agent_host_input_tokens_total{kind, phase}`, `agent_host_output_tokens_total{phase}`,
+  `agent_host_run_overhead_tokens` and `agent_host_overhead_budget_breaches_total`.
 - The host-fault class. A fault of the host or of the gateway link gives the attempt back and never
   moves an event to `dead`. The run row has `error_class = 'host_fault'`.
 - The config keys `worker.host_fault_pause_after` and `worker.host_fault_pause_secs`. The worker
@@ -40,3 +48,14 @@ manifest sets `publish = false`.
   Nothing registers them for a run before SMA-790.
 - The `[timers]` config section, with the creation budget.
 - The event type `agents.timer.fired`.
+
+### Changed
+
+- **Breaking for a config with `[[models]]`:** each `[[models]]` entry needs the new key
+  `context_window_tokens`. It must be at least `max_output_tokens` plus 2 and at most 2000000. The
+  service does not start without it. An existing config must add the key before the new image
+  starts. An older binary ignores the key.
+- A model turn that is cut or malformed has the Helikon core 0.9 classes. A stream with tool calls
+  and no finish event is transient. A turn with tool calls that ends with a length limit, a content
+  filter or malformed output is deterministic. Malformed output with no tool call is also
+  deterministic.

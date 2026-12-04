@@ -2,13 +2,14 @@
 
 //! The model registry (spec §6.2). In production it holds the models of the `[[models]]` list,
 //! which `gateway_model::register` adds (SMA-851). A test registers a scripted model. A model
-//! can have an output token limit, which `build_agent` sets as the `max_output_tokens` setting.
+//! can have token limits. `build_agent` sets the output limit as the `max_output_tokens` setting.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
+use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_helikon::core::{CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest};
 
 /// A shared model. `LlmAgent` needs a sized model type, so this wrapper holds the trait object
@@ -46,27 +47,27 @@ impl Model for SharedModel {
 #[derive(Clone, Default)]
 pub struct ModelRegistry {
     models: HashMap<String, SharedModel>,
-    max_output_tokens: HashMap<String, u32>,
+    limits: HashMap<String, ModelLimits>,
 }
 
 impl ModelRegistry {
     pub fn register(&mut self, id: impl Into<String>, model: SharedModel) {
         let id = id.into();
-        self.max_output_tokens.remove(&id);
+        self.limits.remove(&id);
         self.models.insert(id, model);
     }
 
-    /// Register a model with the limit of output tokens of one call.
-    pub fn register_with_limit(&mut self, id: impl Into<String>, model: SharedModel, max_output_tokens: u32) {
+    /// Register a model with its token limits.
+    pub fn register_with_limits(&mut self, id: impl Into<String>, model: SharedModel, limits: ModelLimits) {
         let id = id.into();
-        self.max_output_tokens.insert(id.clone(), max_output_tokens);
+        self.limits.insert(id.clone(), limits);
         self.models.insert(id, model);
     }
 
-    /// The output token limit of a model. `None` when `register` added it.
+    /// The token limits of a model. `None` when `register` added it.
     #[must_use]
-    pub fn max_output_tokens(&self, id: &str) -> Option<u32> {
-        self.max_output_tokens.get(id).copied()
+    pub fn limits(&self, id: &str) -> Option<ModelLimits> {
+        self.limits.get(id).copied()
     }
 
     #[must_use]
@@ -125,21 +126,29 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_is_stored_per_model() {
+    fn limits_are_stored_per_model() {
         let mut registry = ModelRegistry::default();
-        registry.register_with_limit("m", SharedModel::new(Counting(Arc::new(AtomicUsize::new(0)))), 512);
+        let limits = ModelLimits {
+            max_output_tokens: 512,
+            context_window_tokens: 8192,
+        };
+        registry.register_with_limits("m", SharedModel::new(Counting(Arc::new(AtomicUsize::new(0)))), limits);
         registry.register("n", SharedModel::new(Counting(Arc::new(AtomicUsize::new(0)))));
-        assert_eq!(registry.max_output_tokens("m"), Some(512));
-        assert_eq!(registry.max_output_tokens("n"), None);
+        assert_eq!(registry.limits("m"), Some(limits));
+        assert_eq!(registry.limits("n"), None);
         assert!(registry.model("m").is_some());
     }
 
     #[test]
     fn register_removes_the_limit_of_a_replaced_model() {
         let mut registry = ModelRegistry::default();
-        registry.register_with_limit("m", SharedModel::new(Counting(Arc::new(AtomicUsize::new(0)))), 512);
+        let limits = ModelLimits {
+            max_output_tokens: 512,
+            context_window_tokens: 8192,
+        };
+        registry.register_with_limits("m", SharedModel::new(Counting(Arc::new(AtomicUsize::new(0)))), limits);
         registry.register("m", SharedModel::new(Counting(Arc::new(AtomicUsize::new(0)))));
-        assert_eq!(registry.max_output_tokens("m"), None);
+        assert_eq!(registry.limits("m"), None);
         assert!(registry.model("m").is_some());
     }
 

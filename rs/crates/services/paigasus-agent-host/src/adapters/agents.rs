@@ -5,6 +5,7 @@
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::{AgentDefinition, ResolvedAgent};
+use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentResolver, RepositoryError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -12,7 +13,7 @@ use uuid::Uuid;
 
 /// The inbox, joined to the active agent of the same org. The join holds the org, so the same
 /// UUID in another org is another agent.
-const RESOLVE_SQL: &str = "SELECT a.id AS agent_id, a.name, a.model, a.instructions, a.tools, i.principal_id \
+const RESOLVE_SQL: &str = "SELECT a.id AS agent_id, a.name, a.model, a.instructions, a.tools, a.prompt_cache, a.overhead_budget_tokens, i.principal_id \
      FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id AND a.archived_at IS NULL \
      WHERE i.id = $1 AND i.org_id = $2";
 
@@ -39,6 +40,8 @@ impl AgentResolver for PgAgentResolver {
         let row = self.db.query_one_raw(stmt).await.map_err(store)?.ok_or(RepositoryError::NotFound)?;
         let agent: Uuid = row.try_get("", "agent_id").map_err(store)?;
         let principal: Uuid = row.try_get("", "principal_id").map_err(store)?;
+        let prompt_cache: String = row.try_get("", "prompt_cache").map_err(store)?;
+        let budget: i32 = row.try_get("", "overhead_budget_tokens").map_err(store)?;
         Ok(ResolvedAgent {
             definition: AgentDefinition {
                 id: AgentId::new(inbox.org(), agent),
@@ -46,6 +49,10 @@ impl AgentResolver for PgAgentResolver {
                 model_id: row.try_get("", "model").map_err(store)?,
                 instructions: row.try_get("", "instructions").map_err(store)?,
                 tool_names: row.try_get("", "tools").map_err(store)?,
+                context: ContextPolicy {
+                    prompt_cache: PromptCache::parse(&prompt_cache).ok_or_else(|| RepositoryError::Store(format!("unknown prompt_cache: {prompt_cache}")))?,
+                    overhead_budget_tokens: u32::try_from(budget).map_err(|_| RepositoryError::Store(format!("overhead_budget_tokens out of range: {budget}")))?,
+                },
             },
             principal: PrincipalId::from_uuid(principal),
         })

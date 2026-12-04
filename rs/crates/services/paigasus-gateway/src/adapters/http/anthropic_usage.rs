@@ -7,6 +7,7 @@
 use serde_json::Value;
 
 use super::usage::{BodyUsage, FALLBACK_REQUEST_CAP, MAX_RECORD_BYTES, NON_TEXT_PART_TOKENS, bytes_to_tokens};
+use crate::application::charge_guard::CacheTokens;
 
 /// The three D10 input fields. `output_tokens` is the fourth.
 const INPUT_FIELDS: [&str; 3] = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
@@ -26,6 +27,15 @@ impl Counts {
 
     fn sum(&self) -> u64 {
         self.input_sum().saturating_add(self.output)
+    }
+
+    /// The cache read (`cache_read_input_tokens`) and write (`cache_creation_input_tokens`)
+    /// counts, by the position in [`INPUT_FIELDS`].
+    fn cache(&self) -> CacheTokens {
+        CacheTokens {
+            read: Some(self.input[2]),
+            write: Some(self.input[1]),
+        }
     }
 
     /// Each field present in `usage` replaces the earlier value.
@@ -164,6 +174,12 @@ impl AnthropicUsageScanner {
         Some(self.counts.input_sum().saturating_add(self.counts.output.max(self.records)))
     }
 
+    /// The cached tokens of `message_start`, replaced by a `message_delta` that carries them.
+    /// The default before `message_start`.
+    pub fn cache_tokens(&self) -> CacheTokens {
+        if self.started { self.counts.cache() } else { CacheTokens::default() }
+    }
+
     fn end_line(&mut self) {
         self.line_head.clear();
         if self.line_len == 0 {
@@ -256,6 +272,19 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
         }
     }
     BodyUsage::Completion(bytes_to_tokens(bytes))
+}
+
+/// § 7.1: the cache read and write counts of a non-stream body. A field that is absent, `null` or
+/// not a number is `None`.
+pub fn non_stream_cache(body: &[u8]) -> CacheTokens {
+    let Some(value) = serde_json::from_slice::<Value>(body).ok() else {
+        return CacheTokens::default();
+    };
+    let field = |key: &str| value.get("usage").and_then(|u| u.get(key)).and_then(Value::as_u64);
+    CacheTokens {
+        read: field("cache_read_input_tokens"),
+        write: field("cache_creation_input_tokens"),
+    }
 }
 
 fn compact_len(v: &Value) -> usize {
@@ -495,6 +524,31 @@ mod tests {
         assert_eq!(request_tokens_estimate(&json!({"messages":[]}), 10_000_000), 32_768);
         assert_eq!(request_tokens_estimate(&json!({"messages":["x"]}), 400), 100);
         assert_eq!(request_tokens_estimate(&json!({"messages":[{"role":"user","content":7}]}), 400), 100);
+    }
+
+    #[test]
+    fn the_anthropic_body_reports_read_and_write() {
+        let body = json!({"usage":{"input_tokens":1,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":4}});
+        assert_eq!(non_stream_cache(body.to_string().as_bytes()), CacheTokens { read: Some(3), write: Some(2) });
+        let one = json!({"usage":{"cache_read_input_tokens":5,"cache_creation_input_tokens":null}});
+        assert_eq!(non_stream_cache(one.to_string().as_bytes()), CacheTokens { read: Some(5), write: None });
+        assert_eq!(non_stream_cache(br#"{"usage":{"input_tokens":1}}"#), CacheTokens::default());
+        assert_eq!(non_stream_cache(b"nope"), CacheTokens::default());
+    }
+
+    #[test]
+    fn the_anthropic_stream_reports_read_and_write() {
+        let s = format!("{}{}{}", start(10, 2, 3, 1), content(), delta(json!({"output_tokens":7})));
+        assert_eq!(scan(&s).cache_tokens(), CacheTokens { read: Some(3), write: Some(2) });
+        // A delta that carries the field replaces it.
+        let s = format!("{}{}", start(10, 2, 3, 1), delta(json!({"cache_read_input_tokens":9,"output_tokens":7})));
+        assert_eq!(scan(&s).cache_tokens(), CacheTokens { read: Some(9), write: Some(2) });
+        assert_eq!(
+            scan(&format!("{}{}", content(), delta(json!({"output_tokens":7})))).cache_tokens(),
+            CacheTokens::default(),
+            "no message_start"
+        );
+        assert_eq!(scan("").cache_tokens(), CacheTokens::default());
     }
 
     /// SMA-760: the Debug output shows counts, never the buffered stream bytes.

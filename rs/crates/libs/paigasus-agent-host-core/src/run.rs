@@ -56,6 +56,8 @@ pub struct RunUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
+    /// The tokens that the provider wrote to its prompt cache.
+    pub cache_creation_input_tokens: u64,
     pub reasoning_tokens: u64,
 }
 

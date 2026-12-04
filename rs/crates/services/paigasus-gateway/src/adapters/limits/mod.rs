@@ -13,6 +13,7 @@ use std::sync::Arc;
 use secrecy::ExposeSecret;
 use tokio_util::task::TaskTracker;
 
+use crate::adapters::http::usage::prime_cache_metrics;
 use crate::application::limits::{Limits, StoreBackend, prime_metrics};
 use crate::config::{LimitsBackend, LimitsConfig};
 use crate::domain::limits::SystemClock;
@@ -47,6 +48,7 @@ pub async fn build_limits(config: Option<&LimitsConfig>) -> anyhow::Result<Limit
         LimitsBackend::Redis => StoreBackend::Redis,
     };
     prime_metrics(backend);
+    prime_cache_metrics();
     let rules = config.rules();
     if rules.every_policy_is_empty() {
         tracing::info!(backend = ?config.backend, "[limits] is set, but no limit is configured: no store is built and no limit applies");

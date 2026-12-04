@@ -2,6 +2,7 @@
 
 //! The agent definition and the resolved agent.
 
+use crate::context::ContextPolicy;
 use crate::ids::{AgentId, PrincipalId};
 
 /// The stored definition of an agent.
@@ -12,6 +13,8 @@ pub struct AgentDefinition {
     pub model_id: String,
     pub instructions: String,
     pub tool_names: Vec<String>,
+    /// The context policy: prompt caching and the overhead budget.
+    pub context: ContextPolicy,
 }
 
 /// An agent definition together with the principal that the agent acts as.

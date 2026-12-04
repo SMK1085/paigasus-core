@@ -3479,9 +3479,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6686eec131c00da0fc96e98d831d6b4dec199530f3f5a8a4480949632d704e39"
+checksum = "a71bfcf240e79428ef8b83d821758ebdb0483e32fc47b076a082fe925fe83e41"
 dependencies = [
  "paigasus-helikon-core",
  "paigasus-helikon-runtime-tokio",
@@ -3489,9 +3489,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-core"
-version = "0.8.4"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4d523cdecd96bc39637ebc7abe939496e239e086b6e3567dbbccd392cdb94a4"
+checksum = "426f10fbf8864c1815104da4c55ce3281352cd93698091aa95c8dff96a4f9a18"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3511,9 +3511,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-anthropic"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1cd117787b65e3bca4bdd2176d355f657f914963a70e98063b21bd7f51f2c1e"
+checksum = "8133c3b1448eec3e7a5ae4d76e4c5801faf8604338d91a52acdf5f4c646e73a6"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3534,9 +3534,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-runtime-tokio"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a4009138fae636105036d8f9a0c510578d47b73f9f7d91964dbe646720b0b3"
+checksum = "e23473a393b61e0e7fd9666e03d831165a5a69d0df371a981bb88af3855ae8ba"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3552,9 +3552,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-sessions-testkit"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3ba2b2ec4e73a687e937f07f5fe2262171e178f45bd924d556abe706d6803d1"
+checksum = "d0c93fd13e42fa3fb234fc5a7fa31d1f3bb081ccc7fdf22a8af43d3e53314508"
 dependencies = [
  "jiff 1.0.3",
  "paigasus-helikon-core",

@@ -61,7 +61,7 @@ fn key(id: uuid::Uuid) -> ResourceKey {
 
 async fn create(State(admin): Admin, Extension(caller): Extension<Caller>, JsonBody(body): JsonBody<CreateBody>) -> Answer {
     let org = parse_org_prn(&body.org)?;
-    let record = admin.create(&caller, org, body.fields()).await.map_err(AgentApiError)?;
+    let record = admin.create(&caller, org, body.write()).await.map_err(AgentApiError)?;
     Ok((StatusCode::CREATED, Json(agent_json(&record))))
 }
 
@@ -79,7 +79,7 @@ async fn get_agent(State(admin): Admin, Extension(caller): Extension<Caller>, Uu
 }
 
 async fn update(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, JsonBody(body): JsonBody<UpdateBody>) -> Answer {
-    let record = admin.update(&caller, key(id), body.version, body.fields()).await.map_err(AgentApiError)?;
+    let record = admin.update(&caller, key(id), body.version, body.write()).await.map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(agent_json(&record))))
 }
 

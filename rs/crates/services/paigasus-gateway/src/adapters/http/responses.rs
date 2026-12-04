@@ -64,6 +64,7 @@ pub static RESPONSES: Endpoint = Endpoint {
     parse: parse_responses,
     strict_with_policy: false,
     non_stream_usage: responses_usage::non_stream_usage,
+    non_stream_cache: responses_usage::non_stream_cache,
     stream_usage: || StreamUsage::Responses(ResponsesUsageScanner::new()),
     terminal: RESPONSES_TERMINAL_SSE_ERROR,
     limits: responses_limits,

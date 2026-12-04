@@ -4,7 +4,7 @@
 //!
 //! The Helikon enums are `#[non_exhaustive]`, so each match has a wildcard arm. The wildcard is
 //! transient: a transient end commits nothing, so an unknown error cannot write memory, and
-//! `max_attempts` still ends the retries. Every variant that Helikon core 0.8.4 has is named.
+//! `max_attempts` still ends the retries. Every variant that Helikon core 0.9.0 has is named.
 //!
 //! A gateway fault (a credential, a missing route, a rate limit, a budget or a failed link) is a
 //! host fault: the fault is not in the event, so the attempt goes back (SMA-851 part F).
@@ -30,6 +30,7 @@ fn usage(u: &TokenUsage) -> RunUsage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
         cached_input_tokens: u.cached_input_tokens,
+        cache_creation_input_tokens: u.cache_creation_input_tokens,
         reasoning_tokens: u.reasoning_tokens,
     }
 }
@@ -83,7 +84,15 @@ fn agent_error(e: AgentError, text: String) -> RunEnd {
         | AgentError::Tool(_)
         | AgentError::InvalidInjection { .. }
         | AgentError::NotImplemented { .. }
-        | AgentError::Incomplete { .. } => deterministic(text, false),
+        | AgentError::Incomplete { .. }
+        // The model ended its turn with `Length`, `ContentFilter` or `MalformedOutput`. The loop did
+        // not run the tool calls of that turn, or it failed the run.
+        | AgentError::ToolCallsNotRun { finish_reason: Some(_), .. }
+        | AgentError::MalformedModelTurn { .. } => deterministic(text, false),
+        // The stream ended with tool calls and no `Finish` event: the model did not end the turn, so
+        // the link cut it. A transient end commits no memory. A deterministic end would commit the
+        // memory changes of the earlier turns and drop the session that explains them.
+        AgentError::ToolCallsNotRun { finish_reason: None, .. } => transient(text, None),
         AgentError::Session(_) | AgentError::Other(_) => transient(text, None),
         _ => transient(text, None),
     }
@@ -198,6 +207,8 @@ mod tests {
         }
     }
 
+    /// `ToolCallsNotRun` and `MalformedModelTurn` are `#[non_exhaustive]`, so no code outside Helikon
+    /// can make them. `run_session_pg` and `worker_pg` reach them through the real runner.
     #[test]
     fn every_named_variant_has_its_class() {
         let cases: Vec<(Result<RunResult, RunError>, &str)> = vec![
@@ -299,6 +310,7 @@ mod tests {
         usage.input_tokens = 7;
         usage.output_tokens = 3;
         usage.cached_input_tokens = 1;
+        usage.cache_creation_input_tokens = 5;
         usage.reasoning_tokens = 2;
         usage.total_tokens = 10;
         r.usage = usage;
@@ -307,6 +319,7 @@ mod tests {
             input_tokens: 7,
             output_tokens: 3,
             cached_input_tokens: 1,
+            cache_creation_input_tokens: 5,
             reasoning_tokens: 2,
         };
         assert_eq!(
@@ -316,6 +329,18 @@ mod tests {
                 usage: want
             }
         );
+    }
+
+    #[test]
+    fn the_usage_maps_the_cache_write_tokens() {
+        let mut u = TokenUsage::default();
+        u.input_tokens = 100;
+        u.cached_input_tokens = 60;
+        u.cache_creation_input_tokens = 30;
+        let got = super::usage(&u);
+        assert_eq!(got.input_tokens, 100);
+        assert_eq!(got.cached_input_tokens, 60);
+        assert_eq!(got.cache_creation_input_tokens, 30);
     }
 
     #[test]

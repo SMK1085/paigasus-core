@@ -3,15 +3,17 @@
 //! `HelikonAgentRunner`: the `AgentRunner` port over `TokioRunner` (spec §6.5).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::run::{SessionRow, replace_nul};
-use paigasus_helikon::core::{AgentInput, ContentPart, HookRegistry, Item, RunConfig, RunContext, Runner, Session, SessionEvent, TracerHandle};
+use paigasus_helikon::core::{AgentInput, ContentPart, HookRegistry, Item, RunConfig, RunContext, Runner, Session, SessionEvent, ToolDef, TracerHandle};
 use paigasus_helikon::runtime_tokio::TokioRunner;
 use sea_orm::DatabaseConnection;
 
 use super::build_agent;
 use super::classify::classify;
+use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
 use super::model_registry::ModelRegistry;
 use super::session::{PgRunSession, to_session_row};
 use crate::application::worker::ports::{AgentRunner, RunEnd, RunOutput, RunSpec, UserTurn};
@@ -23,12 +25,17 @@ pub const MODEL_NOT_REGISTERED: &str = "the model of the agent is not registered
 pub struct HelikonAgentRunner {
     db: DatabaseConnection,
     models: Arc<ModelRegistry>,
+    overhead: OverheadWarnings,
 }
 
 impl HelikonAgentRunner {
     #[must_use]
     pub fn new(db: DatabaseConnection, models: Arc<ModelRegistry>) -> Self {
-        Self { db, models }
+        Self {
+            db,
+            models,
+            overhead: OverheadWarnings::default(),
+        }
     }
 }
 
@@ -54,15 +61,37 @@ impl AgentRunner for HelikonAgentRunner {
                 session: Vec::new(),
             };
         };
-        let agent = build_agent(&spec.agent, model, self.models.max_output_tokens(&spec.agent.model_id), spec.workspace);
+        // The session reads the committed events here, before the run, so that the cache hint
+        // knows where the stored history ends. The run reuses the same read.
         let session = Arc::new(PgRunSession::new(self.db.clone(), spec.thread, spec.fresh_thread));
+        let history_len = match session.history_len().await {
+            Ok(n) => n,
+            Err(e) => {
+                return RunOutput {
+                    end: RunEnd::Transient {
+                        error: replace_nul(&format!("the session of the thread cannot be read: {e}")),
+                        retry_after: None,
+                    },
+                    session: Vec::new(),
+                };
+            }
+        };
+        let agent = build_agent(&spec.agent, model, self.models.limits(&spec.agent.model_id).map(|l| l.max_output_tokens), history_len, spec.workspace);
+        let tool_defs: Vec<ToolDef> = agent.tools.iter().map(|t| ToolDef::from_tool::<(), _>(t.as_ref())).collect();
+        let overhead = estimate_overhead(&spec.agent.instructions, &tool_defs, spec.turn.memory.as_deref());
+        check_overhead(&spec.agent, overhead, &self.overhead, Instant::now());
         let ctx = RunContext::new(Arc::new(()), session.clone() as Arc<dyn Session>, HookRegistry::new(), TracerHandle::default(), spec.cancel).with_deferred_tool_calls(false);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(spec.turn)];
         let mut config = RunConfig::new().with_timeout(spec.limits.timeout);
         config.max_turns = spec.limits.max_turns;
 
-        let end = classify(TokioRunner.run(&agent, ctx, input, config).await);
+        let result = TokioRunner.run(&agent, ctx, input, config).await;
+        // A failed run reports no usage.
+        if let Ok(r) = &result {
+            record_usage(UsagePhase::Run, &r.usage);
+        }
+        let end = classify(result);
         finish(end, &session.take_buffer(), to_session_row)
     }
 }

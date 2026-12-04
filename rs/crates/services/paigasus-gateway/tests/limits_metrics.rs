@@ -10,7 +10,7 @@ use paigasus_gateway::adapters::limits::MemoryLimitStore;
 use paigasus_gateway::domain::limits::UnavailableKind;
 use std::sync::Arc;
 use support::MockOpenAi;
-use support::limits::{FailingStore, NON_STREAM_BODY, ORG_A_PRN, PRINCIPAL_1, ScopedIam, UNSCOPED, USAGE_BODY, app, limits, rules, sample, send};
+use support::limits::{FailingStore, NON_STREAM_BODY, ORG_A_PRN, PRINCIPAL_1, STREAM_BODY, ScopedIam, UNSCOPED, USAGE_BODY, app, chunk, limits, rules, sample, send};
 
 fn read(name: &str, labels: &[(&str, &str)]) -> f64 {
     sample(&paigasus_observability::init("test-gateway-limits-metrics").render(), name, labels).unwrap_or(0.0)
@@ -67,4 +67,34 @@ async fn an_unscoped_request_adds_one_unscoped_request() {
     let before = read("gateway_limit_unscoped_requests_total", &[]);
     assert_eq!(send(&app, NON_STREAM_BODY).await.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(read("gateway_limit_unscoped_requests_total", &[]) - before, 1.0);
+}
+
+/// The answer's cached tokens reach `gateway_cache_tokens_total`, on the non-stream path and on the
+/// stream path. One test, so that the two deltas of the process-global series do not overlap.
+#[tokio::test]
+async fn a_chat_answer_adds_its_cached_tokens() {
+    const CACHED_BODY: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3,"total_tokens":23,"prompt_tokens_details":{"cached_tokens":16}}}"#;
+    let labels = [("route", "chat_completions"), ("kind", "read")];
+    let store = || Arc::new(MemoryLimitStore::new());
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, CACHED_BODY).await;
+    let app_json = app(ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN), &mock.base_url, Some(limits(rules(None, None, Some(1_000)), store())));
+    let before = read("gateway_cache_tokens_total", &labels);
+    assert_eq!(send(&app_json, NON_STREAM_BODY).await.status, StatusCode::OK);
+    assert_eq!(read("gateway_cache_tokens_total", &labels) - before, 16.0, "the non-stream body");
+
+    let usage =
+        "data: {\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":3,\"total_tokens\":23,\"prompt_tokens_details\":{\"cached_tokens\":9}}}\n\n".to_owned();
+    let mock = MockOpenAi::spawn_raw_sse(vec![chunk("hi", true), usage, "data: [DONE]\n\n".to_owned()]).await;
+    let app_sse = app(ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN), &mock.base_url, Some(limits(rules(None, None, Some(1_000)), store())));
+    let before = read("gateway_cache_tokens_total", &labels);
+    assert_eq!(send(&app_sse, STREAM_BODY).await.status, StatusCode::OK);
+    assert_eq!(read("gateway_cache_tokens_total", &labels) - before, 9.0, "the stream");
+
+    // The last record has no blank line after it: only the end-of-stream read sees it.
+    let unterminated = "data: {\"choices\":[],\"usage\":{\"total_tokens\":23,\"prompt_tokens_details\":{\"cached_tokens\":4}}}".to_owned();
+    let mock = MockOpenAi::spawn_raw_sse(vec![chunk("hi", true), unterminated]).await;
+    let app_cut = app(ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN), &mock.base_url, Some(limits(rules(None, None, Some(1_000)), store())));
+    let before = read("gateway_cache_tokens_total", &labels);
+    assert_eq!(send(&app_cut, STREAM_BODY).await.status, StatusCode::OK);
+    assert_eq!(read("gateway_cache_tokens_total", &labels) - before, 4.0, "the unterminated last record");
 }

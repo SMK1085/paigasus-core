@@ -67,6 +67,8 @@ pub enum ModelsReply {
 pub struct Recorded {
     pub headers: axum::http::HeaderMap,
     pub body: serde_json::Value,
+    /// The request body as it came in, byte for byte.
+    pub raw: Vec<u8>,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -133,7 +135,11 @@ async fn messages(State(state): State<Arc<Inner>>, headers: HeaderMap, body: Byt
     let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let index = {
         let mut requests = state.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        requests.push(Recorded { headers, body: parsed });
+        requests.push(Recorded {
+            headers,
+            body: parsed,
+            raw: body.to_vec(),
+        });
         requests.len() - 1
     };
     match state.replies[index.min(state.replies.len() - 1)].clone() {

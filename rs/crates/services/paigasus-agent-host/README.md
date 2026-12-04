@@ -29,8 +29,9 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.ca_file` | `AGENT_HOST_GATEWAY__CA_FILE` | none | PEM file of trust anchors. The file REPLACES the platform roots. It must hold every root that the gateway chain needs. |
 | `gateway.connect_timeout_ms` | `AGENT_HOST_GATEWAY__CONNECT_TIMEOUT_MS` | `5000` | Time limit to make the connection. Range 100 to 60000. It counts in the run budget rule of `gateway.read_timeout_ms`. |
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
-| `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model` and `max_output_tokens`. |
+| `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
 | `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
+| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -133,9 +134,13 @@ Each `[[models]]` table has these keys:
 - `provider`: the only value is `anthropic`.
 - `model`: the model id that the gateway gets. It is not empty.
 - `max_output_tokens`: required. Range 1 to 128000.
+- `context_window_tokens`: required. It must be at least `max_output_tokens` plus 2 and at most 2000000.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
-The agent host sends no `cache_control` and no native tool types. A model call has 3 attempts: the first call and 2 retries.
+The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
+With `5m` or `1h`, a request has up to three `cache_control` breakpoints: the end of the system prompt, the end of the stored history and the end of the last message.
+A fresh thread has no stored history, so it has two breakpoints. With `off`, a request has no `cache_control`.
+A model call has 3 attempts: the first call and 2 retries.
 A retry obeys `retry_after_ms` when the gateway sends it.
 When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fault. The event then waits at least `retry_after`.
 
@@ -173,6 +178,36 @@ Revoke the old key only after every host runs with the new key.
 
 **Rollback.** The gateway model writes `provider_data` (signed thinking blocks) into the session rows.
 A rollback of the agent host to a build with Helikon core below 0.8 needs a database restore.
+
+### Token metrics and the cache-hit ratio
+
+The agent host adds the usage of each finished run to two counters. The counters carry no agent label.
+
+- `agent_host_input_tokens_total` has the labels `kind` (`uncached`, `cache_read`, `cache_write`) and `phase` (`run`). The three kinds add up to the input tokens of the run.
+- `agent_host_output_tokens_total` has the label `phase`.
+
+The cache-hit ratio is this PromQL expression. It is not a recording rule.
+
+```promql
+sum(rate(agent_host_input_tokens_total{kind="cache_read",phase="run"}[1h]))
+/
+sum(rate(agent_host_input_tokens_total{phase="run"}[1h]))
+```
+
+A failed run reports no usage. The ratio counts only runs that ended with usage.
+On an idle host the expression divides 0 by 0, so its value is NaN.
+
+### The fixed overhead of a run
+
+Each model call of a run carries a fixed overhead: the instructions, the tool definitions and the memory text of the run start.
+The agent host estimates it once at the start of a run, as the number of characters divided by 4.
+The metrics carry no agent label.
+
+- `agent_host_run_overhead_tokens` is a histogram of the estimate of each run. Its buckets run from 500 to 128000 tokens.
+- `agent_host_overhead_budget_breaches_total` counts the runs with an estimate above `context.overhead_budget_tokens` of the agent.
+
+A breach also writes one WARN line with the PRN of the agent and the three parts of the estimate.
+The host writes at most one such line for one agent in 10 minutes. The counter counts every breach.
 
 ### Host faults
 
@@ -289,7 +324,7 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 | `POST /v1/agents` | `CreateAgent` | Make an agent. Answer 201. |
 | `GET /v1/agents?org=<org PRN>` | `ListAgents` | List the agents of an organization. Optional `include_archived`, `page_size` (1 to 100), `page_token`. |
 | `GET /v1/agents/{agent}` | `GetAgent` | Read one agent. |
-| `PATCH /v1/agents/{agent}` | `UpdateAgent` | Replace `name`, `model`, `instructions` and `tools`. The body needs the current `version`. |
+| `PATCH /v1/agents/{agent}` | `UpdateAgent` | Replace `name`, `model`, `instructions` and `tools`. The body needs the current `version`. The optional `context` changes only the fields that it holds. |
 | `DELETE /v1/agents/{agent}` | `ArchiveAgent` | Archive the agent. It keeps the row and frees the name. |
 | `POST /v1/agents/{agent}/inboxes` | `CreateInbox` | Bind the agent to a principal. Answer 201. |
 | `GET /v1/agents/{agent}/inboxes` | `ListInboxes` | List the inboxes of an agent. |
@@ -311,7 +346,8 @@ transport that was called. A negative `version` is `invalid-agent-field` over gR
 AGENT=$(curl -sS -X POST http://localhost:8086/v1/agents \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"org":"<org PRN>","name":"support","model":"<model id>",
-       "instructions":"Answer the customer.","tools":[]}' | jq -r '.agent | split("/") | last')
+       "instructions":"Answer the customer.","tools":[],
+       "context":{"prompt_cache":"1h","overhead_budget_tokens":8000}}' | jq -r '.agent | split("/") | last')
 
 # Bind the agent to a principal. The answer holds the PRN of the inbox in "inbox".
 # Use the same extraction for GET /v1/inboxes/{inbox}.
@@ -319,6 +355,22 @@ curl -sS -X POST "http://localhost:8086/v1/agents/$AGENT/inboxes" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"principal":"<principal PRN>"}' | jq -r '.inbox | split("/") | last'
 ```
+
+The optional `context` object is the context policy of the agent. `prompt_cache` is `off`, `5m`
+or `1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and the default is
+16000. On create, an absent field gets the default. On update, an absent `context` or an absent
+field keeps the stored value, so a partial update does not reset the policy. Every answer holds
+the full stored `context`. Another `prompt_cache` value is `invalid-request-schema`. A budget out
+of range is `invalid-agent-field` with the field `overhead_budget_tokens`. A negative or non-integer
+budget is `invalid-request-schema`. A field that is `null` is an absent field. A `context` that is
+`null` is `invalid-request-schema`.
+
+The budget is for the instructions, the tool definitions and the memory text of the run start. It
+must be less than the input room of the model: `context_window_tokens` minus `max_output_tokens`.
+This rule also applies to the default budget. On a model with an input room of 16000 or less, a
+create with no budget is `invalid-agent-field` with the field `overhead_budget_tokens`, so the
+caller must set a smaller budget. An update with a stored budget that is too large for its model
+gets the same answer.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
 In a build with no model, every create fails with `unknown-model` until SMA-851 adds a model.
@@ -382,6 +434,53 @@ The shared codes `invalid-token` (401), `forbidden` (403), `iam-unavailable` (50
 `metadata` when the error has metadata.
 
 ### Rollback
+
+A binary does not start on a database that holds a migration that the binary does not know. The
+boot runs the migrations first. The migrator reads `agent_host_migrations` before it applies
+anything, and it stops with an error for each row that has no migration in the binary. So a
+rollback past a migration always needs a manual step.
+
+#### m0007: the context policy
+
+Migration `m0007_add_context_policy` adds the columns `prompt_cache` and `overhead_budget_tokens`
+to the table `agent`, and the column `cache_creation_input_tokens` to the table `run`.
+
+**Upgrade order.** Add `context_window_tokens` to every `[[models]]` table BEFORE you start the new
+image. The new binary does not start without it. The old binary ignores the key, so this order is
+safe. Then start the new image.
+
+During the rollout, an old pod that already runs continues to work. The new columns of `agent` have
+defaults, the new column of `run` is nullable, and the old statements name their columns. An old
+pod that RESTARTS after m0007 does not start. It stops with exit code 1 and this message:
+
+```text
+Error: migration failed under the advisory lock: Custom Error: Migration file of version 'm0007_add_context_policy' is missing, this migration has been applied but its file is missing
+```
+
+So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then do
+one of these steps:
+
+- Restore a backup that was made before the upgrade.
+- Or run these statements, and then start the old image. They delete the context policy of each
+  agent and the cache-write tokens of each run. Every other row stays. You can keep
+  `context_window_tokens` in the config.
+
+```sql
+BEGIN;
+ALTER TABLE run DROP COLUMN cache_creation_input_tokens;
+ALTER TABLE agent DROP COLUMN overhead_budget_tokens, DROP COLUMN prompt_cache;
+DELETE FROM agent_host_migrations WHERE version = 'm0007_add_context_policy';
+COMMIT;
+```
+
+A test in `tests/schema_pg.rs` runs the refusal and these statements against Postgres. No test runs
+an old binary.
+
+#### m0006: the agent table
+
+If the database also has m0007, do the rollback steps of m0007 first.
 
 Migration `m0006_create_agent` makes the table `agent` and the foreign key `inbox_agent_fk`. An
 older binary (the build before SMA-852) does not start on a database that has m0006. It stops with

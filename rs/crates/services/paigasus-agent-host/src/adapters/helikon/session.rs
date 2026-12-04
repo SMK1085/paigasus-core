@@ -13,6 +13,7 @@ use paigasus_agent_host_core::ids::ThreadId;
 use paigasus_agent_host_core::run::SessionRow;
 use paigasus_helikon::core::{ConversationSnapshot, SequenceId, Session, SessionError, SessionEvent, project};
 use sea_orm::DatabaseConnection;
+use tokio::sync::OnceCell;
 
 use crate::adapters::persistence::session_store::read_session;
 
@@ -22,6 +23,8 @@ pub struct PgRunSession {
     thread: ThreadId,
     /// A fresh thread has no committed events, so the read is skipped.
     fresh: bool,
+    /// The committed events, read once. `events`, `snapshot` and `history_len` share this read.
+    committed: OnceCell<Vec<SessionEvent>>,
     buffer: Mutex<Vec<SessionEvent>>,
 }
 
@@ -31,6 +34,7 @@ impl PgRunSession {
             db,
             thread,
             fresh: fresh_thread,
+            committed: OnceCell::new(),
             buffer: Mutex::new(Vec::new()),
         }
     }
@@ -46,12 +50,30 @@ impl PgRunSession {
         self.buffer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn committed(&self) -> Result<Vec<SessionEvent>, SessionError> {
-        if self.fresh {
-            return Ok(Vec::new());
-        }
-        let payloads = read_session(&self.db, self.thread.uuid()).await.map_err(SessionError::backend)?;
-        payloads.into_iter().map(|p| serde_json::from_value::<SessionEvent>(p).map_err(SessionError::backend)).collect()
+    /// The committed events. The first call reads them; a later call returns the same list.
+    /// A failed read is not kept, so the next call tries again.
+    async fn committed(&self) -> Result<&[SessionEvent], SessionError> {
+        let events = self
+            .committed
+            .get_or_try_init(|| async {
+                if self.fresh {
+                    return Ok(Vec::new());
+                }
+                let payloads = read_session(&self.db, self.thread.uuid()).await.map_err(SessionError::backend)?;
+                payloads.into_iter().map(|p| serde_json::from_value::<SessionEvent>(p).map_err(SessionError::backend)).collect()
+            })
+            .await?;
+        Ok(events)
+    }
+
+    /// The number of items that `project` makes from the committed events. It reads the
+    /// committed events once; `events` and `snapshot` reuse that read.
+    ///
+    /// Call it BEFORE the run starts (before `build_agent`). The value is the length of the
+    /// stored history only: the run appends to the buffer, and the buffer is not counted. The
+    /// cache hint of the run uses it to mark the end of the stored history.
+    pub async fn history_len(&self) -> Result<usize, SessionError> {
+        Ok(project(self.committed().await?).messages.len())
     }
 }
 
@@ -65,7 +87,7 @@ impl Session for PgRunSession {
     /// The committed events, then the buffer. Positions start at 0 over the combined list, and
     /// `since` is exclusive.
     async fn events(&self, since: Option<SequenceId>) -> Result<Vec<SessionEvent>, SessionError> {
-        let mut all = self.committed().await?;
+        let mut all = self.committed().await?.to_vec();
         all.extend(self.lock().iter().cloned());
         let skip = match since {
             None => 0,
