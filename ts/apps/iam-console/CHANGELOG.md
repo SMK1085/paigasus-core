@@ -10,6 +10,14 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+### Fixed
+
+- The build and test tasks of the console no longer run at the same time as the `next-env.d.ts`
+  drift check of the repository. This is a change of the build order only. The console has no
+  other change in this version (SMA-841).
+
 ## [0.3.0] - 2026-11-20
 
 ### Added

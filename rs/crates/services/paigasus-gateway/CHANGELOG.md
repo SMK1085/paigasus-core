@@ -10,6 +10,8 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - Three routes for the Anthropic Messages API: `POST /v1/messages`, `POST /v1/messages/count_tokens`
@@ -67,6 +69,28 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   caps the non-stream upstream read of chat, with tool interception on or off. Responses and messages use their own `max_held_bytes`.
 - The error code `upstream-response-too-large`: a 502 of type `api_error`. It is not retryable, and
   the answer has `x-should-retry: false` (SMA-759).
+- A new table, `[tool_history]`, keeps the history of tool calls for each session. A tool policy can
+  then use history conditions (`count_within`, `sum_within`, `formerly`). It is off unless the table
+  exists. `backend` is `memory` (one replica, default) or `redis` (shared across replicas). With
+  `redis`, set `GATEWAY_TOOL_HISTORY__REDIS_URL`. `deadline` limits one store call and must be
+  shorter than `tool_interception.decide_timeout_secs`. The gateway also links the requests of one
+  session. The history body is in the sorted-set member, to meet the p99 limit. IAM must set
+  `[tool_policies] history_conditions = true` before a tenant saves a history rule
+  (SMA-753, SMA-867).
+- Tool-call detectors with a finding and a severity. The table `[tool_policy.detectors]` is
+  optional and has the keys `enabled`, `timeout_ms` and `max_scan_bytes`. The built-in detectors
+  run on each tool call, and a policy can read their findings (SMA-855).
+- A new route, `GET /v1/decisions/trace`, lets a tenant export the tool decision trace of its own
+  organization. It is on when the table `[decision_log.export]` is present, and the gateway then
+  advertises the capability `gateway.decision.trace`. The settings are `url`, `creds_file`,
+  `ca_file`, `max_events` (1 to 64000), `max_range_days` (1 to 30), `max_concurrent` (1 to 64) and
+  `timeout_secs` (1 to 3600). The route takes a Bearer credential only. `HEAD` is 405. The gateway
+  asks IAM through `AuthorizeAudited` first. It needs the NATS identity `gateway-decision-exporter`.
+  `max_concurrent` has a maximum of 32 consumers of the NATS budget (SMA-802).
+- The decision log writes a relaxed replay schema for the decision trace, and the export command
+  reads it (SMA-815).
+- The decision log keeps a generation record. The gateway detects a Redis reset and a restore of the
+  decision log with it (SMA-821).
 
 ### Changed
 
@@ -100,6 +124,13 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - `gateway_tool_policy_overhead_seconds` no longer includes the wait time of the late stages (the
   webhook providers and the judge). `gateway_tool_policy_detector_seconds{stage="webhook"}`
   measures the webhook time (SMA-856).
+
+### Fixed
+
+- The gateway keeps tool arguments and raw content out of its `Debug` output (SMA-760).
+- The gateway reads the host of the IAM address from the URI authority. The check for a loopback
+  address no longer reads a loopback address from the path or from the user information of the
+  address (SMA-787).
 
 ## [0.3.0] - 2026-11-20
 
