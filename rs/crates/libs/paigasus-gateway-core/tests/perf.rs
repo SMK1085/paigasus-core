@@ -15,22 +15,37 @@ use paigasus_gateway_core::{Action, Format, Interceptor, Limits};
 
 const MIB: usize = 1 << 20;
 
+/// Hands the bytes of every `Action::Emit` to `on_emit`. Panics on an `Action::Count`.
+fn drain(name: &str, actions: Vec<Action>, mut on_emit: impl FnMut(&[u8])) {
+    for a in actions {
+        match a {
+            Action::Emit(b) => on_emit(&b),
+            other @ Action::Count(_) => {
+                panic!("{name}: a text-only body produced {other:?}")
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One untimed pass: push every chunk, then finish. Returns the emitted bytes, concatenated.
+fn collect_output(format: Format, name: &str, chunks: &[&[u8]]) -> Vec<u8> {
+    let now = Instant::now();
+    let mut i = Interceptor::new(format, Limits::defaults(), Bytes::new(), now);
+    let mut out = Vec::new();
+    for c in chunks {
+        drain(name, i.push(c, now), |b| out.extend_from_slice(b));
+    }
+    drain(name, i.finish(now), |b| out.extend_from_slice(b));
+    out
+}
+
 /// One pass: push every chunk, then finish. Returns the emitted byte count and the push time.
 fn pass(format: Format, name: &str, chunks: &[&[u8]]) -> (usize, std::time::Duration) {
     let now = Instant::now();
     let mut i = Interceptor::new(format, Limits::defaults(), Bytes::new(), now);
     let mut emitted = 0usize;
-    let mut count = |actions: Vec<Action>| {
-        for a in actions {
-            match a {
-                Action::Emit(b) => emitted += b.len(),
-                other @ Action::Count(_) => {
-                    panic!("{name}: a text-only body produced {other:?}")
-                }
-                _ => {}
-            }
-        }
-    };
+    let mut count = |actions: Vec<Action>| drain(name, actions, |b| emitted += b.len());
     let t = Instant::now();
     for c in chunks {
         count(i.push(c, now));
@@ -62,6 +77,9 @@ fn measure(format: Format, name: &str, body: &str) {
         on,
         on.as_secs_f64() / off.as_secs_f64().max(1e-9)
     );
+
+    let out = collect_output(format, name, &chunks);
+    assert_eq!(out, body.as_bytes(), "{name}: the output bytes differ from the input");
 
     for _ in 0..3 {
         pass(format, name, &chunks);
