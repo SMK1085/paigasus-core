@@ -131,11 +131,31 @@ pub fn to_session_row(event: &SessionEvent) -> Result<SessionRow, serde_json::Er
     })
 }
 
+/// The `compacted` row of a rendered summary (SMA-884): a Helikon `SessionEvent::Compacted` in its
+/// stored form. The composition root gives this function to the worker as
+/// `WorkerPorts::compacted_row`, so the application layer names no adapter.
+#[must_use]
+pub fn compacted_row(summary: String, original_count: u64) -> SessionRow {
+    // A `Compacted` event holds a string, an integer and a timestamp, so it always serializes.
+    to_session_row(&SessionEvent::compacted(summary, original_count)).expect("a compacted event always serializes")
+}
+
 #[cfg(test)]
 mod tests {
     use paigasus_helikon::core::SessionEvent;
 
-    use super::to_session_row;
+    use super::{compacted_row, to_session_row};
+
+    #[test]
+    fn a_compacted_row_holds_the_summary_and_the_count() {
+        let row = compacted_row("<summary-N>text</summary-N>".to_owned(), 7);
+        assert_eq!(row.kind, "compacted");
+        assert_eq!(row.payload["type"], "compacted");
+        assert_eq!(row.payload["summary"], "<summary-N>text</summary-N>");
+        assert_eq!(row.payload["original_count"], 7);
+        let event: SessionEvent = serde_json::from_value(row.payload).expect("the row reads back as an event");
+        assert!(matches!(event, SessionEvent::Compacted { original_count: 7, .. }), "{event:?}");
+    }
 
     /// A row that Helikon core 0.6.0 wrote (SMA-851 Task 1 Step 1). The new core must read it
     /// unchanged.

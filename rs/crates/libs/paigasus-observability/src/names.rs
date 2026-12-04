@@ -229,6 +229,9 @@ pub const AGENT_HOST_OUTPUT_TOKENS_TOTAL: &str = "agent_host_output_tokens_total
 pub const AGENT_HOST_RUN_OVERHEAD_TOKENS: &str = "agent_host_run_overhead_tokens";
 /// Runs whose fixed overhead is above the overhead budget of the agent. No label.
 pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead_budget_breaches_total";
+/// Compactions of agent threads. Labels: `policy` (`summarize`, `rotate`), `outcome` (`done`,
+/// `failed`, `ineffective`, `context_exceeded`, `no_memory_tool`). No label holds an agent.
+pub const AGENT_HOST_COMPACTIONS_TOTAL: &str = "agent_host_compactions_total";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -505,6 +508,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_OUTPUT_TOKENS_TOTAL,
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
     AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
+    AGENT_HOST_COMPACTIONS_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -612,6 +616,7 @@ mod tests {
             AGENT_HOST_OUTPUT_TOKENS_TOTAL,
             AGENT_HOST_RUN_OVERHEAD_TOKENS,
             AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
+            AGENT_HOST_COMPACTIONS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

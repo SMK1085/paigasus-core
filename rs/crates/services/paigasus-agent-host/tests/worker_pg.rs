@@ -9,12 +9,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
+use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
+use paigasus_agent_host::adapters::helikon::session::compacted_row;
+use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::application::lease_keeper::KeeperTiming;
 use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::ports::RunLimits;
@@ -86,16 +90,21 @@ fn scripted() -> ScriptedModel {
 fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, model: impl Model + 'static) -> RunWorker {
     let mut models = ModelRegistry::default();
     models.register("scripted", SharedModel::new(model));
+    let models = Arc::new(models);
     let ports = WorkerPorts {
         leases: store.clone(),
         claims: store,
         committer: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::new(models))),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
         memory: Arc::new(PgMemoryStore::new(db.clone())),
         faults: Arc::new(NoFaults),
         nonce: run_nonce,
+        sessions: Arc::new(PgSessionReader { db: db.clone() }),
+        summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
+        capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
+        compacted_row,
     };
     let settings = WorkerSettings {
         claim: ClaimConfig {

@@ -12,7 +12,7 @@ use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryScope, MemoryWorkspace};
-use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, RunCommitter};
+use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, ScreenOut, ScreenResult, SessionRow};
@@ -23,7 +23,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::breaker::{HostFaultBreaker, HostFaultSettings};
-use super::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, UserTurn};
+use super::compaction::{CompactionJob, CompactionStep};
+use super::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
 
 /// The longest delay of a host fault, `retry_after` included.
@@ -57,6 +58,17 @@ pub struct WorkerPorts {
     /// The source of the random run nonce (spec §6.4). The composition root passes
     /// `adapters::helikon::memory_tool::run_nonce`, so the application layer names no adapter.
     pub nonce: fn() -> String,
+    /// The guard and the tail of a thread, for the compaction after a run (SMA-884).
+    pub sessions: Arc<dyn SessionReader>,
+    /// The summary call of a compaction.
+    pub summarizer: Arc<dyn Summarizer>,
+    /// The token limits of the models, for the compaction trigger.
+    pub capabilities: Arc<dyn RunCapabilities>,
+    /// The `compacted` session row of a rendered summary. The composition root passes
+    /// `adapters::helikon::session::compacted_row`, which builds a Helikon
+    /// `SessionEvent::compacted(summary, original_count)` in its stored form, so the application
+    /// layer names no adapter (the pattern of `nonce`).
+    pub compacted_row: fn(String, u64) -> SessionRow,
 }
 
 /// How the worker ended one lease.
@@ -76,8 +88,8 @@ pub enum LeaseEnd {
 
 /// Serves one lease at a time.
 pub struct RunWorker {
-    ports: WorkerPorts,
-    settings: WorkerSettings,
+    pub(super) ports: WorkerPorts,
+    pub(super) settings: WorkerSettings,
     breaker: HostFaultBreaker,
 }
 
@@ -123,8 +135,8 @@ impl RunWorker {
                     return LeaseEnd::Dropped;
                 }
             };
-            match self.run_claim(&keeper, &inbox, &claim, shutdown, started).await {
-                Step::Next => {}
+            let compaction = match self.run_claim(&keeper, &inbox, &claim, shutdown, started).await {
+                Step::Next { compaction } => compaction,
                 Step::Drop => return LeaseEnd::Dropped,
                 Step::Shutdown => {
                     if let Err(e) = keeper.release_after_shutdown().await {
@@ -132,9 +144,18 @@ impl RunWorker {
                     }
                     return LeaseEnd::Shutdown;
                 }
-            }
+            };
             runs += 1;
+            // D8: the run duration ends here, so the compaction time is not in it.
             metrics::histogram!(names::AGENT_HOST_RUN_DURATION_SECONDS).record(started.elapsed().as_secs_f64());
+            if let Some(job) = compaction {
+                match self.compact(&keeper, *job, shutdown).await {
+                    CompactionStep::Next => {}
+                    CompactionStep::Drop => return LeaseEnd::Dropped,
+                    // The run commit finished the claim, so no claim is open: a plain release.
+                    CompactionStep::Shutdown => return release(keeper, &inbox, LeaseEnd::Shutdown).await,
+                }
+            }
             if shutdown.is_cancelled() || runs >= self.settings.max_runs_per_lease {
                 return release(keeper, &inbox, LeaseEnd::Released).await;
             }
@@ -171,7 +192,7 @@ impl RunWorker {
             match keeper.screen_out(out).await {
                 Ok(ScreenResult::AllScreened) => {
                     count_run("screened");
-                    return Step::Next;
+                    return Step::NEXT;
                 }
                 Ok(ScreenResult::Continue) => {}
                 Err(CommitError::LeaseLost | CommitError::OutcomeUnknown) => return Step::Drop,
@@ -206,6 +227,8 @@ impl RunWorker {
         }
 
         let cancel = keeper.cancellation();
+        // What the compaction after a full commit needs. The run takes the definition.
+        let definition = agent.definition.clone();
         let spec = RunSpec {
             agent: agent.definition,
             thread: claim.thread,
@@ -242,6 +265,15 @@ impl RunWorker {
 
         let ids = passed.iter().map(|e| e.id).collect::<Vec<_>>();
         let memory = ws.lock().await.take_changes();
+        let job = CompactionJob {
+            run: claim.run.clone(),
+            token: claim.lease_token,
+            thread: claim.thread,
+            agent: definition,
+            principal: agent.principal,
+            context_tokens: out.last_call_usage.as_ref().map(|u| u.input_tokens),
+            overhead_tokens: out.overhead_tokens,
+        };
         let (class, session, close_thread) = match out.end {
             RunEnd::Cancelled => return self.transient(keeper, claim, &passed, "the run was cancelled".to_owned(), None).await,
             RunEnd::Transient { error, retry_after } => return self.transient(keeper, claim, &passed, error, retry_after).await,
@@ -262,6 +294,8 @@ impl RunWorker {
         let fallback = full.then(|| memory.clone());
         let full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory);
         match self.commit(keeper, full_record).await {
+            // Only an `Ok` commit of `Completed` or `Stopped` leads to a compaction (spec §13.2).
+            Committed::Yes(Step::Next { .. }) if full => Step::Next { compaction: Some(Box::new(job)) },
             Committed::Yes(step) => step,
             Committed::No(e) if e.is_unencodable() => match fallback {
                 Some(memory) => {
@@ -298,7 +332,7 @@ impl RunWorker {
                     self.breaker.record_completed();
                 }
                 self.ports.faults.reach(FaultStage::AfterCommit).await;
-                Committed::Yes(Step::Next)
+                Committed::Yes(Step::NEXT)
             }
             Err(CommitError::LeaseLost) => {
                 count_run("discarded");
@@ -325,7 +359,7 @@ impl RunWorker {
         match keeper.back_off(back_off).await {
             Ok(()) => {
                 count_run("transient");
-                Step::Next
+                Step::NEXT
             }
             Err(e) => {
                 tracing::warn!(run = %claim.run.uuid(), error = %e, "a back-off failed; the worker drops the lease");
@@ -348,7 +382,7 @@ impl RunWorker {
                 count_run("host_fault");
                 tracing::error!(run = %claim.run.uuid(), %error, "a host fault ended the run; the attempt is given back");
                 self.breaker.record_host_fault(run_started, Instant::now());
-                Step::Next
+                Step::NEXT
             }
             Err(e) => {
                 tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
@@ -388,12 +422,17 @@ impl RunWorker {
 
 /// What the worker does after one claim.
 enum Step {
-    /// Go to the next claim.
-    Next,
+    /// Go to the next claim, after the compaction of the thread when it is set.
+    Next { compaction: Option<Box<CompactionJob>> },
     /// Drop the keeper with no release.
     Drop,
     /// Release the lease after a shutdown.
     Shutdown,
+}
+
+impl Step {
+    /// Go to the next claim with no compaction.
+    const NEXT: Step = Step::Next { compaction: None };
 }
 
 /// The result of one commit attempt.
@@ -449,17 +488,21 @@ mod tests {
     use paigasus_agent_host_core::ports::{MemoryApplyError, MemoryStore, RepositoryError};
     use paigasus_agent_host_core::render;
     use paigasus_agent_host_core::retry::RetryPolicy;
-    use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunClass, RunUsage, SessionRow, UNENCODABLE_PREFIX};
+    use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunClass, RunUsage, SessionRow, ThreadGuard, UNENCODABLE_PREFIX};
     use paigasus_observability::names;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
     use super::{LeaseEnd, RunWorker, WorkerPorts, WorkerSettings};
+    use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
     use crate::application::worker::breaker::HostFaultSettings;
-    use crate::application::worker::ports::{RunEnd, RunLimits, RunOutput};
-    use crate::application::worker::test_fakes::{CommitterCall, Counters, FakeClaims, FakeCommitter, FakeLeases, FakeResolver, FakeRunner, FakeScreen, TestMemoryStore, counter, resolved_agent};
+    use crate::application::worker::ports::{RunEnd, RunLimits, RunOutput, SummaryEnd};
+    use crate::application::worker::test_fakes::{
+        CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore, counter,
+        empty_tail, resolved_agent,
+    };
 
     const NONCE: &str = "N1";
 
@@ -608,6 +651,10 @@ mod tests {
             memory: memory.clone(),
             faults: Arc::new(NoFaults),
             nonce,
+            sessions: Arc::new(FakeSessionReader::new(ThreadGuard::default(), empty_tail())),
+            summarizer: Arc::new(FakeSummarizer::new(vec![SummaryEnd::Failed { error: "not used".into() }])),
+            capabilities: Arc::new(FakeCapabilities(None)),
+            compacted_row,
         };
         Rig {
             leases,

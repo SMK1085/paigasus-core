@@ -4,27 +4,28 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host_core::agent::{AgentDefinition, ResolvedAgent};
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
-use paigasus_agent_host_core::context::ContextPolicy;
-use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId};
+use paigasus_agent_host_core::context::{ContextPolicy, ModelLimits};
+use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId};
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope};
 use paigasus_agent_host_core::ports::{
-    AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCommitter, StoreError,
+    AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCapabilities, RunCommitter,
+    SessionReader, SessionTail, StoreError,
 };
-use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
+use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult, ThreadGuard};
 use paigasus_agent_host_core::screen::{EventScreen, ScreenError, ScreenVerdict};
 use tokio::sync::{Notify, Semaphore};
 
-use super::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
+use super::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, RunOutput, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -135,12 +136,25 @@ pub(crate) struct FakeCommitter {
     pub compaction_results: StdMutex<VecDeque<Result<u32, CommitError>>>,
     pub gate: Option<Semaphore>,
     pub entered: Notify,
+    /// When set, `commit` applies the memory changes of the record to this store, as the real
+    /// commit does.
+    pub memory_sink: Option<Arc<TestMemoryStore>>,
 }
 
 impl FakeCommitter {
     pub fn with_commit_results(results: Vec<Result<Committed, CommitError>>) -> Self {
         Self {
             commit_results: StdMutex::new(results.into()),
+            ..Self::default()
+        }
+    }
+
+    /// A committer whose compaction writes give `results` in order, and whose `commit` applies the
+    /// run memory to `memory_sink` when it is set.
+    pub fn for_compaction(results: Vec<Result<u32, CommitError>>, memory_sink: Option<Arc<TestMemoryStore>>) -> Self {
+        Self {
+            compaction_results: StdMutex::new(results.into()),
+            memory_sink,
             ..Self::default()
         }
     }
@@ -215,6 +229,9 @@ impl RunCommitter for FakeCommitter {
     async fn commit(&self, _h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError> {
         let run = r.run.clone();
         let done = r.passed.clone();
+        if let Some(sink) = &self.memory_sink {
+            sink.apply(&r.memory, &MemoryCaps::default()).await.expect("the memory sink applies the run memory");
+        }
         self.record(CommitterCall::Commit(Box::new(r)));
         if let Some(gate) = &self.gate {
             self.entered.notify_one();
@@ -318,13 +335,20 @@ pub(crate) struct FakeRunner {
     /// The memory write of each flush turn.
     flush_write: Option<(&'static str, &'static str)>,
     flushes: StdMutex<Vec<FlushSummary>>,
+    /// A delay of each flush turn, after its write.
+    flush_delay: Option<Duration>,
+    /// Each flush turn waits for its cancel token, then ends as its end says (a cancelled turn can
+    /// end as `Done`, as runtime-tokio can).
+    flush_waits_for_cancel: bool,
 }
 
-/// What a test reads of a flush call: the agent and the user turn.
+/// What a test reads of a flush call: the agent, the user turn and the limits. The real runner
+/// does not read `turn.events`, so a test must not treat it as what the model saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlushSummary {
     pub agent: AgentId,
     pub turn: UserTurn,
+    pub limits: RunLimits,
 }
 
 impl FakeRunner {
@@ -341,7 +365,21 @@ impl FakeRunner {
             flush_ends: StdMutex::new(VecDeque::new()),
             flush_write: None,
             flushes: StdMutex::new(Vec::new()),
+            flush_delay: None,
+            flush_waits_for_cancel: false,
         }
+    }
+
+    /// The same runner, but each flush turn takes `delay`.
+    pub fn with_flush_delay(mut self, delay: Duration) -> Self {
+        self.flush_delay = Some(delay);
+        self
+    }
+
+    /// The same runner, but each flush turn waits for its cancel token.
+    pub fn with_flush_waiting_for_cancel(mut self) -> Self {
+        self.flush_waits_for_cancel = true;
+        self
     }
 
     /// The same runner, but its flush turns end with these ends in order. The last end repeats.
@@ -429,10 +467,17 @@ impl AgentRunner for FakeRunner {
         lock(&self.flushes).push(FlushSummary {
             agent: spec.agent.id,
             turn: spec.turn.clone(),
+            limits: spec.limits,
         });
         if let Some((path, content)) = self.flush_write {
             let path = MemoryPath::parse(path).expect("a test path");
             spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");
+        }
+        if let Some(delay) = self.flush_delay {
+            tokio::time::sleep(delay).await;
+        }
+        if self.flush_waits_for_cancel {
+            spec.cancel.cancelled().await;
         }
         let mut ends = lock(&self.flush_ends);
         match ends.len() {
@@ -527,6 +572,15 @@ impl Counters {
         Self(counters)
     }
 
+    /// The sum of the series of a counter that have every label of `labels`.
+    pub fn series(&self, name: &str, labels: &[(&str, &str)]) -> u64 {
+        self.0
+            .iter()
+            .filter(|c| c.name == name && labels.iter().all(|(k, want)| c.labels.iter().any(|(lk, lv)| lk == k && lv == want)))
+            .map(|c| c.value)
+            .sum()
+    }
+
     /// The sum of a counter, with one label value or with any label.
     pub fn get(&self, name: &str, label: Option<(&str, &str)>) -> u64 {
         self.0
@@ -556,6 +610,11 @@ pub(crate) fn gauge(recorder: &DebuggingRecorder, name: &str) -> Option<f64> {
 pub(crate) struct FakeSummarizer {
     ends: StdMutex<VecDeque<SummaryEnd>>,
     calls: StdMutex<Vec<i64>>,
+    /// When set, each call keeps the number of committer calls before it, so that a test can put
+    /// the summary call in order with the writes.
+    pub committer: Option<Arc<FakeCommitter>>,
+    writes_before: StdMutex<Vec<usize>>,
+    max_tokens: StdMutex<Vec<u32>>,
 }
 
 impl FakeSummarizer {
@@ -564,7 +623,20 @@ impl FakeSummarizer {
         Self {
             ends: StdMutex::new(ends.into()),
             calls: StdMutex::new(Vec::new()),
+            committer: None,
+            writes_before: StdMutex::new(Vec::new()),
+            max_tokens: StdMutex::new(Vec::new()),
         }
+    }
+
+    /// The number of committer calls before each summary call, in call order.
+    pub fn writes_before(&self) -> Vec<usize> {
+        lock(&self.writes_before).clone()
+    }
+
+    /// The `max_tokens` value of each call, in call order.
+    pub fn max_tokens(&self) -> Vec<u32> {
+        lock(&self.max_tokens).clone()
     }
 
     /// The `covers_through` value of each call, in call order.
@@ -577,8 +649,79 @@ impl FakeSummarizer {
 impl Summarizer for FakeSummarizer {
     async fn summarize(&self, spec: SummarySpec) -> SummaryEnd {
         lock(&self.calls).push(spec.covers_through);
+        lock(&self.max_tokens).push(spec.max_tokens);
+        if let Some(committer) = &self.committer {
+            lock(&self.writes_before).push(committer.calls().len());
+        }
         let mut ends = lock(&self.ends);
         if ends.len() > 1 { ends.pop_front().expect("a non-empty queue") } else { ends[0].clone() }
+    }
+}
+
+/// The session reader: one fixed guard and one fixed tail. It counts the reads of each.
+pub(crate) struct FakeSessionReader {
+    guard: ThreadGuard,
+    tail: SessionTail,
+    guard_reads: AtomicUsize,
+    tail_reads: AtomicUsize,
+}
+
+impl FakeSessionReader {
+    pub fn new(guard: ThreadGuard, tail: SessionTail) -> Self {
+        Self {
+            guard,
+            tail,
+            guard_reads: AtomicUsize::new(0),
+            tail_reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// The number of `read_guard` calls and of `read_tail` calls.
+    pub fn reads(&self) -> (usize, usize) {
+        (self.guard_reads.load(Ordering::SeqCst), self.tail_reads.load(Ordering::SeqCst))
+    }
+}
+
+#[async_trait]
+impl SessionReader for FakeSessionReader {
+    async fn read_guard(&self, _thread: &ThreadId) -> Result<ThreadGuard, StoreError> {
+        self.guard_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.guard)
+    }
+
+    async fn read_tail(&self, _thread: &ThreadId) -> Result<SessionTail, StoreError> {
+        self.tail_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.tail.clone())
+    }
+}
+
+/// The capabilities: every model has these limits (`None`: no known limits).
+pub(crate) struct FakeCapabilities(pub Option<ModelLimits>);
+
+impl RunCapabilities for FakeCapabilities {
+    fn has_model(&self, _model: &str) -> bool {
+        true
+    }
+
+    fn has_tool(&self, _tool: &str) -> bool {
+        true
+    }
+
+    fn model_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn model_limits(&self, _model: &str) -> Option<ModelLimits> {
+        self.0
+    }
+}
+
+/// An empty tail: no summary and no rows.
+pub(crate) fn empty_tail() -> SessionTail {
+    SessionTail {
+        summary: None,
+        covers_through: None,
+        rows: Vec::new(),
     }
 }
 

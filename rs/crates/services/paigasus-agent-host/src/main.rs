@@ -28,6 +28,8 @@ use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
+use paigasus_agent_host::adapters::helikon::session::compacted_row;
+use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
 use paigasus_agent_host::adapters::iam::{Iam, IamClient};
 use paigasus_agent_host::adapters::id::MintIds;
@@ -40,8 +42,10 @@ use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lo
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
+use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
@@ -115,6 +119,7 @@ async fn serve() -> anyhow::Result<()> {
         describe_agent_host_metrics();
         prime_context_metrics();
         prime_lost_metrics();
+        prime_compaction_metrics();
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
@@ -366,10 +371,14 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
         committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
         resolver: Arc::new(resolver),
         screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), models)),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
         memory: memory.store(),
         faults,
         nonce: run_nonce,
+        sessions: Arc::new(PgSessionReader { db: db.clone() }),
+        summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
+        capabilities: Arc::new(HelikonCapabilities::new(models)),
+        compacted_row,
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -618,11 +627,11 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_INPUT_TOKENS_TOTAL,
-        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run). A failed run reports no usage."
+        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run, flush or summary). A failed run reports no usage."
     );
     describe_counter!(
         names::AGENT_HOST_OUTPUT_TOKENS_TOTAL,
-        "Output tokens of agent model calls, labeled by phase (run). A failed run reports no usage."
+        "Output tokens of agent model calls, labeled by phase (run, flush or summary). A failed run reports no usage."
     );
     describe_histogram!(
         names::AGENT_HOST_RUN_OVERHEAD_TOKENS,
@@ -631,6 +640,10 @@ fn describe_agent_host_metrics() {
     describe_counter!(
         names::AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
         "Runs whose estimated fixed overhead is above the overhead budget of the agent."
+    );
+    describe_counter!(
+        names::AGENT_HOST_COMPACTIONS_TOTAL,
+        "Compactions of agent threads after a run, labeled by policy (summarize or rotate, the mode that ran) and outcome (done, failed, ineffective, context_exceeded or no_memory_tool)."
     );
     // The name is provisional until SMA-798 moves it to `names::`.
     describe_counter!(
