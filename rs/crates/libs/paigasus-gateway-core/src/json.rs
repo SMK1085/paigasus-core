@@ -7,7 +7,6 @@
 //! case-insensitively. JavaScript gives `__proto__` meaning. Rejecting all of these costs nothing
 //! on a conforming upstream.
 
-use std::collections::HashSet;
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -241,7 +240,6 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut out = Map::new();
-        let mut seen = HashSet::new();
         while let Some(k) = map.next_key::<String>()? {
             let child = match self.0 {
                 Mode::Envelope => {
@@ -278,11 +276,10 @@ impl<'de> Visitor<'de> for StrictVisitor {
                     Mode::ResponsesEnvelope
                 }
             };
-            if !seen.insert(k.clone()) {
+            let v = map.next_value_seed(Strict(child))?;
+            if out.insert(k, v).is_some() {
                 return Err(de::Error::custom("duplicate key"));
             }
-            let v = map.next_value_seed(Strict(child))?;
-            out.insert(k, v);
         }
         Ok(Value::Object(out))
     }
@@ -584,5 +581,13 @@ mod tests {
     fn the_chat_key_rules_do_not_change() {
         assert_eq!(parse_strict(br#"{"tools":[{"input_examples":[{"Name":1}]}]}"#), Err(Malformed("json")));
         assert!(parse_strict(br#"{"output_format":{"schema":{"Name":1}}}"#).is_err());
+    }
+
+    #[test]
+    fn an_escaped_duplicate_that_comes_first_is_malformed() {
+        assert!(parse_strict(br#"{"\u0061":1,"a":2}"#).is_err());
+        assert!(parse_value_strict(br#"{"\u0061":1,"a":2}"#).is_err());
+        assert!(parse_value_strict(br#"{"x":{"\u0061":1,"a":2}}"#).is_err());
+        assert!(parse_strict_responses(br#"{"type":"x","\u0061":1,"a":2}"#, ResponsesDoc::Event).is_err());
     }
 }
