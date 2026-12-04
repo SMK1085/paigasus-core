@@ -6,7 +6,7 @@ mod support;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
+use paigasus_agent_host_core::context::{Compaction, ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentResolver, RepositoryError};
 use sea_orm::ConnectionTrait;
@@ -81,4 +81,39 @@ async fn the_resolver_reads_the_policy() {
             ..ContextPolicy::default()
         }
     );
+}
+
+#[tokio::test]
+async fn the_resolver_reads_the_compaction_policy() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_agent(&db, u(1), u(3), "scripted", "Be brief.", &[]).await;
+    insert_inbox(&db, u(1), u(2), u(3), u(4)).await;
+    db.execute_unprepared(&format!(
+        "UPDATE agent SET compaction = 'rotate', compact_at_tokens = 4294967295, verbatim_runs = 4, summary_max_tokens = 300 WHERE id = '{}'",
+        u(3)
+    ))
+    .await
+    .expect("set the policy");
+    let resolved = PgAgentResolver::new(db).resolve(&InboxId::new(u(1), u(2))).await.expect("resolves");
+    assert_eq!(
+        resolved.definition.context,
+        ContextPolicy {
+            compaction: Compaction::Rotate,
+            compact_at_tokens: Some(u32::MAX),
+            verbatim_runs: 4,
+            summary_max_tokens: 300,
+            ..ContextPolicy::default()
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_resolver_refuses_a_value_above_u32() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_agent(&db, u(1), u(3), "scripted", "Be brief.", &[]).await;
+    insert_inbox(&db, u(1), u(2), u(3), u(4)).await;
+    db.execute_unprepared(&format!("UPDATE agent SET summary_max_tokens = 4294967296 WHERE id = '{}'", u(3)))
+        .await
+        .expect("set");
+    assert!(matches!(PgAgentResolver::new(db).resolve(&InboxId::new(u(1), u(2))).await, Err(RepositoryError::Store(_))));
 }
