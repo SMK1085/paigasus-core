@@ -9,6 +9,7 @@ pub mod context_metrics;
 pub mod gateway_model;
 pub mod memory_tool;
 pub mod model_registry;
+pub mod refused_tool;
 pub mod runner;
 pub mod scripted;
 pub mod session;
@@ -18,11 +19,12 @@ use std::sync::Arc;
 
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::memory::MemoryWorkspace;
-use paigasus_helikon::core::{LlmAgent, ModelSettings};
+use paigasus_helikon::core::{LlmAgent, ModelSettings, Tool};
 use tokio::sync::Mutex;
 
 use self::memory_tool::MemoryTool;
 use self::model_registry::SharedModel;
+use self::refused_tool::RefusedTool;
 
 /// The tool name that gives an agent the `memory` tool. The core crate owns the value.
 pub use paigasus_agent_host_core::memory::MEMORY_TOOL_NAME;
@@ -53,23 +55,51 @@ pub fn build_agent(def: &AgentDefinition, model: SharedModel, max_output_tokens:
     builder.build()
 }
 
+/// Keep the `memory` tool and replace every other tool by a [`RefusedTool`] with the same
+/// definition, in the same order. The flush request then has the same tool array as the run
+/// request, so the cache of the tools stays valid, and no other tool can run in the flush turn.
+#[must_use]
+pub fn refuse_all_but_memory(tools: Vec<Arc<dyn Tool<()>>>) -> Vec<Arc<dyn Tool<()>>> {
+    tools
+        .into_iter()
+        .map(|tool| {
+            if tool.name() == MEMORY_TOOL_NAME {
+                tool
+            } else {
+                Arc::new(RefusedTool::like(tool.as_ref())) as Arc<dyn Tool<()>>
+            }
+        })
+        .collect()
+}
+
+/// The agent of the flush turn: [`build_agent`] with every tool but `memory` refused. The model
+/// settings, with the cache hint, are those of the run, for the same `history_len`. The caller
+/// passes the length of the stored history that the flush turn reads, which includes the last run.
+pub fn build_flush_agent(def: &AgentDefinition, model: SharedModel, max_output_tokens: Option<u32>, history_len: usize, ws: Arc<Mutex<MemoryWorkspace>>) -> LlmAgent<(), SharedModel, String> {
+    let mut agent = build_agent(def, model, max_output_tokens, history_len, ws);
+    agent.tools = refuse_all_but_memory(agent.tools);
+    agent
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use async_trait::async_trait;
     use paigasus_agent_host_core::agent::AgentDefinition;
     use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
     use paigasus_agent_host_core::ids::AgentId;
     use paigasus_agent_host_core::memory::conformance::fresh_scope;
     use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
     use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
-    use paigasus_helikon::core::{Agent, CancellationToken, HookRegistry, MemorySession, RunContext, TracerHandle};
+    use paigasus_helikon::core::{Agent, CancellationToken, HookRegistry, MemorySession, ProviderToolType, RunContext, Tool, ToolContext, ToolDef, ToolError, ToolOutput, TracerHandle};
+    use serde_json::{Value, json};
     use tokio::sync::Mutex;
 
-    use super::build_agent;
     use super::cache::cache_hint;
     use super::model_registry::SharedModel;
     use super::scripted::ScriptedModel;
+    use super::{build_agent, build_flush_agent, refuse_all_but_memory};
 
     fn def(tool_names: &[&str]) -> AgentDefinition {
         let id = AgentId::parse("prn:pgs:agents::00000000-0000-0000-0000-000000000001:agent/00000000-0000-0000-0000-000000000002").expect("the PRN is canonical");
@@ -130,5 +160,79 @@ mod tests {
         let agent = build_agent(&def(&["memory"]), model(), None, 0, workspace());
         let names: Vec<&str> = agent.tools.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["memory"]);
+    }
+
+    /// A second tool, with a provider type, to see that the refusal keeps the whole definition.
+    struct Second {
+        schema: Value,
+        provider_types: Vec<ProviderToolType>,
+    }
+
+    impl Second {
+        fn new() -> Self {
+            Self {
+                schema: json!({"type": "object", "properties": {"z": {"type": "string"}, "a": {"type": "integer"}}}),
+                provider_types: vec![ProviderToolType::new("anthropic", "second_20260101")],
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Tool<()> for Second {
+        fn name(&self) -> &str {
+            "second"
+        }
+        fn description(&self) -> &str {
+            "The second tool."
+        }
+        fn schema(&self) -> &Value {
+            &self.schema
+        }
+        fn provider_types(&self) -> &[ProviderToolType] {
+            &self.provider_types
+        }
+        async fn invoke(&self, _ctx: &ToolContext<()>, _args: Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::new(Value::String("ran".to_owned())))
+        }
+    }
+
+    fn defs(tools: &[Arc<dyn Tool<()>>]) -> Vec<ToolDef> {
+        tools.iter().map(|t| ToolDef::from_tool::<(), _>(t.as_ref())).collect()
+    }
+
+    #[test]
+    fn the_flush_agent_keeps_the_memory_tool_and_the_tool_order() {
+        let run = build_agent(&def(&["memory"]), model(), None, 2, workspace());
+        let flush = build_flush_agent(&def(&["memory"]), model(), None, 2, workspace());
+        let names: Vec<&str> = flush.tools.iter().map(|t| t.name()).collect();
+        assert_eq!(names, ["memory"]);
+        assert_eq!(serde_json::to_vec(&defs(&run.tools)).expect("json"), serde_json::to_vec(&defs(&flush.tools)).expect("json"));
+    }
+
+    #[test]
+    fn refuse_all_but_memory_keeps_the_order_the_names_and_the_definitions() {
+        let ws = workspace();
+        let tools: Vec<Arc<dyn Tool<()>>> = vec![Arc::new(Second::new()), Arc::new(super::MemoryTool::new(ws.clone())), Arc::new(Second::new())];
+        let before = defs(&tools);
+        let after_tools = refuse_all_but_memory(tools);
+        let names: Vec<&str> = after_tools.iter().map(|t| t.name()).collect();
+        assert_eq!(names, ["second", "memory", "second"]);
+        let after = defs(&after_tools);
+        assert_eq!(serde_json::to_vec(&before).expect("json"), serde_json::to_vec(&after).expect("json"), "the tool array bytes are equal");
+        assert_eq!(after[0].provider_types, vec![ProviderToolType::new("anthropic", "second_20260101")]);
+    }
+
+    #[test]
+    fn the_flush_agent_sets_the_run_cache_hint() {
+        for policy in [PromptCache::FiveMinutes, PromptCache::OneHour, PromptCache::Off] {
+            let mut d = def(&["memory"]);
+            d.context.prompt_cache = policy;
+            let run = build_agent(&d, model(), Some(100), 3, workspace());
+            let flush = build_flush_agent(&d, model(), Some(100), 3, workspace());
+            assert_eq!(flush.model_settings.cache, run.model_settings.cache, "{policy:?}");
+            assert_eq!(flush.model_settings.max_output_tokens, Some(100));
+        }
+        let flush = build_flush_agent(&def(&["memory"]), model(), None, 3, workspace());
+        assert_eq!(flush.model_settings.cache.and_then(|h| h.breakpoints.after_message), Some(3));
     }
 }

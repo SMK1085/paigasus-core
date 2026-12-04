@@ -31,18 +31,21 @@ const OVERHEAD_WARN_MAX_AGENTS: usize = 1024;
 pub enum UsagePhase {
     /// The model calls of the run itself.
     Run,
+    /// The model turn that runs before a compaction and can only write memory.
+    Flush,
 }
 
 impl UsagePhase {
     /// Every phase. A new phase must be added here so that `prime_context_metrics` primes it. The
     /// prime test counts the series.
-    pub const ALL: [UsagePhase; 1] = [UsagePhase::Run];
+    pub const ALL: [UsagePhase; 2] = [UsagePhase::Run, UsagePhase::Flush];
 
     /// The value of the `phase` label.
     #[must_use]
     pub fn as_label(self) -> &'static str {
         match self {
             UsagePhase::Run => "run",
+            UsagePhase::Flush => "flush",
         }
     }
 }
@@ -245,8 +248,10 @@ mod tests {
             }
         }
         assert_eq!(counters.get(&format!("{OUT}{{phase=run}}")), Some(&0));
+        assert_eq!(counters.get(&format!("{OUT}{{phase=flush}}")), Some(&0));
+        assert_eq!(counters.get(&format!("{IN}{{kind=cache_read,phase=flush}}")), Some(&0));
         assert_eq!(counters.get(&format!("{BREACHES}{{}}")), Some(&0));
-        assert_eq!(counters.len(), 5);
+        assert_eq!(counters.len(), 9);
     }
 
     #[test]
@@ -258,6 +263,16 @@ mod tests {
         assert_eq!(counters.get(&format!("{IN}{{kind=cache_read,phase=run}}")), Some(&600));
         assert_eq!(counters.get(&format!("{IN}{{kind=cache_write,phase=run}}")), Some(&300));
         assert_eq!(counters.get(&format!("{OUT}{{phase=run}}")), Some(&50));
+    }
+
+    #[test]
+    fn record_usage_of_the_flush_phase_has_its_own_series() {
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, || record_usage(UsagePhase::Flush, &usage(10, 4, 2, 3)));
+        let counters = read_labeled(&recorder);
+        assert_eq!(counters.get(&format!("{IN}{{kind=uncached,phase=flush}}")), Some(&4));
+        assert_eq!(counters.get(&format!("{OUT}{{phase=flush}}")), Some(&3));
+        assert!(counters.keys().all(|k| k.contains("phase=flush")), "{counters:?}");
     }
 
     #[test]

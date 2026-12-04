@@ -85,10 +85,56 @@ pub enum RunEnd {
 pub struct RunOutput {
     pub end: RunEnd,
     pub session: Vec<SessionRow>,
+    /// The usage of the LAST model call of the run, or `None` when no model call finished. Its
+    /// `input_tokens` is the size of the context of that call (the compaction trigger reads it).
+    pub last_call_usage: Option<RunUsage>,
+    /// The estimated fixed overhead of the run: the instructions, the tools and the memory text.
+    /// It is 0 when the run ended before the estimate.
+    pub overhead_tokens: u64,
+}
+
+impl RunOutput {
+    /// An output with no rows, no usage and no overhead.
+    #[must_use]
+    pub fn of_end(end: RunEnd) -> Self {
+        Self {
+            end,
+            session: Vec::new(),
+            last_call_usage: None,
+            overhead_tokens: 0,
+        }
+    }
+}
+
+/// Everything that one flush turn needs (spec §6.4): one model turn that can only write memory,
+/// before the host removes older context.
+pub struct FlushSpec {
+    pub agent: AgentDefinition,
+    pub thread: ThreadId,
+    /// The memory text of the flush message. `turn.events` is not read: the runner puts the fixed
+    /// host text `FLUSH_REQUEST` in its place, so that no event text reaches the flush turn.
+    pub turn: UserTurn,
+    pub workspace: Arc<Mutex<MemoryWorkspace>>,
+    pub cancel: CancellationToken,
+    /// `max_turns` is the number of model calls that the flush turn may make.
+    pub limits: RunLimits,
+}
+
+/// How a flush turn ended. The flush stores no session rows, so its end only decides what the
+/// worker does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlushEnd {
+    Done,
+    Failed { error: String },
+    ContextExceeded,
+    Cancelled,
 }
 
 /// Run one agent turn.
 #[async_trait]
 pub trait AgentRunner: Send + Sync {
     async fn run(&self, spec: RunSpec) -> RunOutput;
+
+    /// Run the flush turn: a memory-only model turn over the stored history of the thread.
+    async fn flush(&self, spec: FlushSpec) -> FlushEnd;
 }

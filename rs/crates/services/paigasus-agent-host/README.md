@@ -183,7 +183,7 @@ A rollback of the agent host to a build with Helikon core below 0.8 needs a data
 
 The agent host adds the usage of each finished run to two counters. The counters carry no agent label.
 
-- `agent_host_input_tokens_total` has the labels `kind` (`uncached`, `cache_read`, `cache_write`) and `phase` (`run`). The three kinds add up to the input tokens of the run.
+- `agent_host_input_tokens_total` has the labels `kind` (`uncached`, `cache_read`, `cache_write`) and `phase` (`run`, `flush`). The three kinds add up to the input tokens of the phase.
 - `agent_host_output_tokens_total` has the label `phase`.
 
 The cache-hit ratio is this PromQL expression. It is not a recording rule.

@@ -172,6 +172,7 @@ pub fn register(models: &mut ModelRegistry, gateway: &GatewayConfig, entries: &[
     for entry in entries {
         // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
         // rule, no timeouts and no CA file.
+        // No `ExtendedThinking`: A31, compaction + stored-history memory strip + `drop_block`.
         let model = AnthropicModel::messages(&entry.model)
             .base_url(&gateway.base_url)
             .api_key(key.as_str())

@@ -653,6 +653,8 @@ mod tests {
         let mut runner = FakeRunner::new(RunOutput {
             end: completed(),
             session: vec![session_row()],
+            last_call_usage: None,
+            overhead_tokens: 0,
         });
         runner.write = Some(("/tasks/t1.md", "step 1 done"));
         let r = rig(Parts { runner, ..Parts::default() });
@@ -795,6 +797,8 @@ mod tests {
                 close_thread: false,
             },
             session: vec![session_row()],
+            last_call_usage: None,
+            overhead_tokens: 0,
         });
         runner.write = Some(("/tasks/t1.md", "progress"));
         let r = rig(Parts { runner, ..Parts::default() });
@@ -958,6 +962,8 @@ mod tests {
         let mut runner = FakeRunner::new(RunOutput {
             end: completed(),
             session: vec![session_row()],
+            last_call_usage: None,
+            overhead_tokens: 0,
         });
         runner.write = Some(("/tasks/t1.md", "progress"));
         let r = rig(Parts {
@@ -1076,6 +1082,8 @@ mod tests {
         let mut runner = FakeRunner::new(RunOutput {
             end: completed(),
             session: vec![session_row()],
+            last_call_usage: None,
+            overhead_tokens: 0,
         });
         runner.wait_for_cancel = true;
         let r = rig(Parts {

@@ -24,7 +24,7 @@ use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed
 use paigasus_agent_host_core::screen::{EventScreen, ScreenError, ScreenVerdict};
 use tokio::sync::{Notify, Semaphore};
 
-use super::ports::{AgentRunner, RunEnd, RunOutput, RunSpec, UserTurn};
+use super::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, UserTurn};
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -313,6 +313,18 @@ pub(crate) struct FakeRunner {
     sequence: StdMutex<VecDeque<RunOutput>>,
     /// A delay of the first call, which starts after the call took its output.
     first_call_delay: StdMutex<Option<Duration>>,
+    /// The ends of the next flush turns, in order. The last one repeats. Empty: `Done`.
+    flush_ends: StdMutex<VecDeque<FlushEnd>>,
+    /// The memory write of each flush turn.
+    flush_write: Option<(&'static str, &'static str)>,
+    flushes: StdMutex<Vec<FlushSummary>>,
+}
+
+/// What a test reads of a flush call: the agent and the user turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlushSummary {
+    pub agent: AgentId,
+    pub turn: UserTurn,
 }
 
 impl FakeRunner {
@@ -326,7 +338,27 @@ impl FakeRunner {
             panic_next: AtomicBool::new(false),
             sequence: StdMutex::new(VecDeque::new()),
             first_call_delay: StdMutex::new(None),
+            flush_ends: StdMutex::new(VecDeque::new()),
+            flush_write: None,
+            flushes: StdMutex::new(Vec::new()),
         }
+    }
+
+    /// The same runner, but its flush turns end with these ends in order. The last end repeats.
+    pub fn with_flush_ends(self, ends: Vec<FlushEnd>) -> Self {
+        *lock(&self.flush_ends) = ends.into();
+        self
+    }
+
+    /// The same runner, but each flush turn writes `text` to `path` of the workspace first.
+    pub fn with_flush_write(mut self, path: &'static str, text: &'static str) -> Self {
+        self.flush_write = Some((path, text));
+        self
+    }
+
+    /// The flush calls so far, in order.
+    pub fn flush_specs(&self) -> Vec<FlushSummary> {
+        lock(&self.flushes).clone()
     }
 
     /// The same runner, but the first call ends after `delay`. The call takes its output first.
@@ -337,7 +369,7 @@ impl FakeRunner {
 
     /// A runner that ends with these ends in order, with no session rows. The last end repeats.
     pub fn sequence(ends: Vec<RunEnd>) -> Self {
-        let outputs: VecDeque<RunOutput> = ends.into_iter().map(|end| RunOutput { end, session: Vec::new() }).collect();
+        let outputs: VecDeque<RunOutput> = ends.into_iter().map(RunOutput::of_end).collect();
         let first = outputs.front().expect("a sequence has at least one end").clone();
         let runner = Self::new(first);
         *lock(&runner.sequence) = outputs;
@@ -352,7 +384,7 @@ impl FakeRunner {
 
     /// A runner that ends with `end` and no session rows.
     pub fn ending(end: RunEnd) -> Self {
-        Self::new(RunOutput { end, session: Vec::new() })
+        Self::new(RunOutput::of_end(end))
     }
 
     pub fn calls(&self) -> usize {
@@ -391,6 +423,23 @@ impl AgentRunner for FakeRunner {
             tokio::time::sleep(delay).await;
         }
         output
+    }
+
+    async fn flush(&self, spec: FlushSpec) -> FlushEnd {
+        lock(&self.flushes).push(FlushSummary {
+            agent: spec.agent.id,
+            turn: spec.turn.clone(),
+        });
+        if let Some((path, content)) = self.flush_write {
+            let path = MemoryPath::parse(path).expect("a test path");
+            spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");
+        }
+        let mut ends = lock(&self.flush_ends);
+        match ends.len() {
+            0 => FlushEnd::Done,
+            1 => ends[0].clone(),
+            _ => ends.pop_front().expect("a non-empty queue"),
+        }
     }
 }
 
@@ -500,4 +549,64 @@ pub(crate) fn gauge(recorder: &DebuggingRecorder, name: &str) -> Option<f64> {
         DebugValue::Gauge(g) if key.key().name() == name => Some(g.into_inner()),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use paigasus_agent_host_core::ids::ThreadId;
+    use paigasus_agent_host_core::memory::conformance::fresh_scope;
+    use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
+    use tokio::sync::Mutex;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{FakeRunner, resolved_agent};
+    use crate::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, UserTurn};
+    use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
+    use uuid::Uuid;
+
+    fn flush_spec() -> FlushSpec {
+        let agent = resolved_agent(AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)), PrincipalId::from_uuid(Uuid::from_u128(3))).definition;
+        FlushSpec {
+            agent,
+            thread: ThreadId::from_uuid(Uuid::from_u128(5)),
+            turn: UserTurn {
+                memory: Some("m".to_owned()),
+                events: "host".to_owned(),
+            },
+            workspace: Arc::new(Mutex::new(MemoryWorkspace::new(
+                Arc::new(paigasus_agent_host_core::memory::fake::InMemoryMemoryStore::default()),
+                fresh_scope(),
+                MemoryCaps::default(),
+            ))),
+            cancel: CancellationToken::new(),
+            limits: RunLimits {
+                max_turns: 5,
+                timeout: Duration::from_secs(1),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fake_flush_gives_its_ends_in_order_and_repeats_the_last() {
+        let runner = FakeRunner::ending(RunEnd::Cancelled).with_flush_ends(vec![FlushEnd::ContextExceeded, FlushEnd::Done]);
+        assert_eq!(runner.flush(flush_spec()).await, FlushEnd::ContextExceeded);
+        assert_eq!(runner.flush(flush_spec()).await, FlushEnd::Done);
+        assert_eq!(runner.flush(flush_spec()).await, FlushEnd::Done);
+        assert_eq!(FakeRunner::ending(RunEnd::Cancelled).flush(flush_spec()).await, FlushEnd::Done, "the default is Done");
+    }
+
+    #[tokio::test]
+    async fn the_fake_flush_keeps_the_calls_and_writes_to_the_workspace() {
+        let runner = FakeRunner::ending(RunEnd::Cancelled).with_flush_write("/notes/a.md", "kept");
+        let spec = flush_spec();
+        let ws = spec.workspace.clone();
+        runner.flush(spec).await;
+        let calls = runner.flush_specs();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].turn.events, "host");
+        assert_eq!(ws.lock().await.take_changes().changes.len(), 1);
+    }
 }
