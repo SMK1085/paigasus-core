@@ -153,15 +153,6 @@ impl FakeCommitter {
         }
     }
 
-    #[allow(dead_code, reason = "the compaction loop tests of SMA-884 use it")]
-    /// A committer whose compaction writes take their results from this queue, in call order.
-    pub fn with_compaction_results(results: Vec<Result<u32, CommitError>>) -> Self {
-        Self {
-            compaction_results: StdMutex::new(results.into()),
-            ..Self::default()
-        }
-    }
-
     fn next_compaction_result(&self) -> Result<u32, CommitError> {
         lock(&self.compaction_results).pop_front().unwrap_or(Ok(0))
     }

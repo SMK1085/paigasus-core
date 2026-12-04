@@ -14,6 +14,7 @@ mod host_fault;
 mod screen;
 mod shutdown;
 
+pub use compaction::{LOST_OPERATIONS, prime_lost_metrics};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -164,6 +165,28 @@ fn db_err(err: DbErr) -> CommitError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prime_sets_every_lost_series_to_zero() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, prime_lost_metrics);
+        let series: Vec<(String, u64)> = recorder
+            .snapshotter()
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _, _, value)| match value {
+                DebugValue::Counter(n) => Some((format!("{}{:?}", key.key().name(), key.key().labels().map(|l| l.value().to_owned()).collect::<Vec<_>>()), n)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(series.len(), 4, "{series:?}");
+        for operation in LOST_OPERATIONS {
+            let key = format!("{}[\"{operation}\"]", paigasus_observability::names::AGENT_HOST_LEASE_LOST_TOTAL);
+            assert!(series.contains(&(key.clone(), 0)), "{key} in {series:?}");
+        }
+    }
 
     #[test]
     fn an_error_with_no_sqlstate_is_a_plain_store_error() {
