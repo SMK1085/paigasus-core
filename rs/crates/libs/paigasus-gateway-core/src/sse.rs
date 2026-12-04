@@ -574,7 +574,15 @@ mod tests {
         const HEADS: [&[u8]; 9] = [b"data:", b"data: ", b"data", b"event:", b":comment", b"id:", b"retry: 5", b"x-unknown: v", b""];
         const VALUE: &[u8] = b"abcdefghijklmnopqrstuvwxyz :{}\"";
         const ENDS: [&[u8]; 3] = [b"\r", b"\n", b"\r\n"];
-        let line = (0..HEADS.len(), prop::collection::vec(prop::sample::select(VALUE), 0..=20), 0..ENDS.len());
+        // A line is (bytes before the line end, line end). The second arm is a blank line alone, so
+        // blank lines, and "oversized, blank line, new record", come often.
+        let field = (0..HEADS.len(), prop::collection::vec(prop::sample::select(VALUE), 0..=20), 0..ENDS.len()).prop_map(|(head, value, end)| {
+            let mut body = HEADS[head].to_vec();
+            body.extend_from_slice(&value);
+            (body, end)
+        });
+        let blank = (0..ENDS.len()).prop_map(|end| (Vec::new(), end));
+        let line = prop_oneof![3 => field, 1 => blank];
         (0usize..4, prop::collection::vec(line, 0..=12), any::<bool>()).prop_map(|(bom, lines, open_tail)| {
             let mut out = match bom {
                 0 => Vec::new(),
@@ -582,9 +590,8 @@ mod tests {
                 n => BOM[..n - 1].to_vec(),
             };
             let last = lines.len().saturating_sub(1);
-            for (i, (head, value, end)) in lines.into_iter().enumerate() {
-                out.extend_from_slice(HEADS[head]);
-                out.extend_from_slice(&value);
+            for (i, (body, end)) in lines.into_iter().enumerate() {
+                out.extend_from_slice(&body);
                 if !(open_tail && i == last) {
                     out.extend_from_slice(ENDS[end]);
                 }
@@ -649,6 +656,21 @@ mod tests {
     #[test]
     fn the_cap_is_reached_inside_a_comment_line() {
         let items = same_as_old(&[b": 0123456789ab\ndata: x\n\n"], 10);
-        assert_eq!(items.first(), Some(&SseItem::Oversized));
+        // The comment passes the cap at its 11th byte. `data: x` belongs to the skipped record.
+        assert_eq!(items, vec![SseItem::Oversized]);
+    }
+
+    #[test]
+    fn a_crlf_split_across_chunks_ends_one_line() {
+        // The LF that starts the second chunk ends no line: one record `a\nb`, not `a` and `b`.
+        let items = same_as_old(&[b"data: a\r", b"\ndata: b\n\n"], 1024);
+        assert_eq!(records(items), vec![(None, "a\nb".into())]);
+    }
+
+    #[test]
+    fn an_empty_chunk_keeps_the_cr_state() {
+        // The empty chunk does not clear `after_cr`, so the LF after it is still skipped.
+        let items = same_as_old(&[b"data: a\r", b"", b"\ndata: b\n\n"], 1024);
+        assert_eq!(records(items), vec![(None, "a\nb".into())]);
     }
 }
