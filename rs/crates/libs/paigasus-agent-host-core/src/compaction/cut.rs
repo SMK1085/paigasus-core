@@ -90,7 +90,7 @@ pub fn plan_cut(summary: Option<&StoredRow>, rows: &[StoredRow], verbatim_runs: 
         return Err(Ineffective::NothingToSummarize);
     }
     let tail_tokens = estimate_tokens(&rows[b..]);
-    if overhead_tokens + u64::from(summary_max_tokens) + tail_tokens >= u64::from(threshold) {
+    if overhead_tokens.saturating_add(u64::from(summary_max_tokens)).saturating_add(tail_tokens) >= u64::from(threshold) {
         return Err(Ineffective::StillOverThreshold);
     }
     Ok(Cut {
@@ -253,11 +253,16 @@ mod tests {
         r.row.payload = serde_json::json!("abcdefg"); // 9 chars
         assert_eq!(estimate_tokens(std::slice::from_ref(&r)), 3);
         assert_eq!(estimate_tokens(&[]), 0);
+        // Multi-byte characters count once: "éééé" is 6 chars with quotes (2 tokens) and 10 bytes (3 tokens).
+        r.row.payload = serde_json::json!("éééé");
+        assert_eq!(estimate_tokens(std::slice::from_ref(&r)), 2);
+        r.row.payload = serde_json::json!("日本語日本語日本語日本語");
+        assert_eq!(estimate_tokens(std::slice::from_ref(&r)), 4);
     }
 
     fn arb_rows() -> impl Strategy<Value = Vec<StoredRow>> {
         // A run holds 1..4 rows. A row is a plain row, a call or a result with a call id of 0..4.
-        let one = (0u8..3, 0u8..4, 0usize..400);
+        let one = (0u8..4, 0u8..4, 0usize..400);
         proptest::collection::vec(proptest::collection::vec(one, 1..4), 0..8).prop_map(|runs| {
             let mut out = Vec::new();
             for (ri, run) in runs.iter().enumerate() {
@@ -265,6 +270,7 @@ mod tests {
                     let (kind, call) = match kind {
                         0 => ("user", None),
                         1 => ("tool_called", Some(format!("c{id}"))),
+                        2 => ("tool_deferred", Some(format!("c{id}"))),
                         _ => ("tool_returned", Some(format!("c{id}"))),
                     };
                     out.push(row(out.len() as i64, ri as u128 + 1, kind, call.as_deref(), *pad));
@@ -304,7 +310,10 @@ mod tests {
         #[test]
         fn prop_kept_runs_never_exceed_the_number_of_runs(r in arb_rows(), v in 0u32..10, t in 100u32..5000) {
             if let Ok(cut) = plan_cut(None, &r, v, t, 0, 1) {
-                prop_assert!(cut.kept_runs as usize <= run_starts(&r).len());
+                let starts = run_starts(&r);
+                prop_assert!(cut.kept_runs as usize <= starts.len());
+                let b = before_cut(&r, &cut);
+                prop_assert_eq!(cut.kept_runs as usize, starts.iter().filter(|&&s| s >= b).count());
                 prop_assert_eq!(cut.original_count as usize, before_cut(&r, &cut));
             }
         }

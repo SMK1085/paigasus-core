@@ -212,4 +212,18 @@ mod tests {
         };
         assert_eq!(run(&p, limits(10_000), Some(6000), two), compact(Mode::Summarize, 6000, false));
     }
+
+    #[test]
+    fn three_failures_outrank_the_mark_margin() {
+        let p = policy(Compaction::Summarize, None);
+        let g = ThreadGuard {
+            failures: 3,
+            compacted_at_tokens: Some(6500),
+            ..ThreadGuard::default()
+        };
+        // 7000 is in the Wait zone (below 7700) but at the threshold: rule 3 wins.
+        assert_eq!(run(&p, limits(10_000), Some(7000), g), compact(Mode::Rotate, 6000, false));
+        // Below the threshold the mark is cleared, as without failures.
+        assert_eq!(run(&p, limits(10_000), Some(5000), g), Decision::ClearMark);
+    }
 }
