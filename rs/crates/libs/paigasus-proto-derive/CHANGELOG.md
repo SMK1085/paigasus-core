@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.8.0...paigasus-proto-derive-v0.9.0) - 2026-12-04
+
+### Added
+
+- *(rs)* [**breaking**] SMA-883 add Anthropic prompt caching and an overhead budget to the agent host ([#568](https://github.com/SMK1085/paigasus-core/pull/568))
+- *(rs)* tenant self-service export of the tool decision trace (SMA-802) ([#565](https://github.com/SMK1085/paigasus-core/pull/565))
+- *(rs)* add an optional judge model for suspicious tool calls (SMA-857) ([#550](https://github.com/SMK1085/paigasus-core/pull/550))
+- *(rs)* cap the non-stream upstream body while it is read (SMA-759) ([#548](https://github.com/SMK1085/paigasus-core/pull/548))
+- *(rs)* add a real model provider to the agent host through the AI Gateway (SMA-851) ([#539](https://github.com/SMK1085/paigasus-core/pull/539))
+- *(rs)* add the signed webhook detector for external finding providers (SMA-856) ([#538](https://github.com/SMK1085/paigasus-core/pull/538))
+- *(rs)* add the agent-definition registry to the agent host (SMA-852) ([#537](https://github.com/SMK1085/paigasus-core/pull/537))
+- *(rs)* evaluate tool-policy history conditions in the gateway (SMA-753) ([#536](https://github.com/SMK1085/paigasus-core/pull/536))
+- *(rs)* add tool-call detector findings with severity and the built-in detectors (SMA-855) ([#534](https://github.com/SMK1085/paigasus-core/pull/534))
+- *(rs)* add agent-host timers, follow-ups, schedules and the scheduler loop (SMA-788) ([#525](https://github.com/SMK1085/paigasus-core/pull/525))
+- *(rs)* add the event inbox of the agent host (SMA-787) ([#518](https://github.com/SMK1085/paigasus-core/pull/518))
+
+### Other
+
+- *(contracts)* name prnParse as the TS/JS read path of the actor resource type (SMA-742) ([#547](https://github.com/SMK1085/paigasus-core/pull/547))
+
 ## [0.8.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.7.0...paigasus-proto-derive-v0.8.0) - 2026-11-20
 
 ### Added
