@@ -91,19 +91,13 @@ impl SseSplitter {
             if buf.len() < BOM.len() && BOM.starts_with(buf) {
                 return out;
             }
-            let mut head = std::mem::take(buf);
+            let head = std::mem::take(buf);
             self.bom = BomState::Done;
-            if head.starts_with(BOM) {
-                head.drain(..BOM.len());
-            }
-            for &b in &head {
-                self.byte(b, &mut out);
-            }
+            let start = if head.starts_with(BOM) { BOM.len() } else { 0 };
+            self.scan(&head[start..], &mut out);
             return out;
         }
-        for &b in chunk {
-            self.byte(b, &mut out);
-        }
+        self.scan(chunk, &mut out);
         out
     }
 
@@ -113,9 +107,7 @@ impl SseSplitter {
         if let BomState::Pending(buf) = &mut self.bom {
             let head = std::mem::take(buf);
             self.bom = BomState::Done;
-            for &b in &head {
-                self.byte(b, &mut out);
-            }
+            self.scan(&head, &mut out);
         }
         if self.line_bytes > 0 {
             self.end_line(&mut out);
@@ -130,41 +122,62 @@ impl SseSplitter {
         out
     }
 
-    fn byte(&mut self, b: u8, out: &mut Vec<SseItem>) {
+    /// Splits `bytes` at each CR, LF and CRLF (SMA-761: `memchr2`, not one byte at a time). A CR
+    /// at the end of `bytes` sets `after_cr`, so an LF at the start of the next chunk is skipped.
+    fn scan(&mut self, mut bytes: &[u8], out: &mut Vec<SseItem>) {
         if self.after_cr {
+            let Some(&first) = bytes.first() else { return };
             self.after_cr = false;
-            if b == b'\n' {
-                return;
+            if first == b'\n' {
+                bytes = &bytes[1..];
             }
         }
-        match b {
-            b'\r' => {
-                self.after_cr = true;
-                self.end_line(out);
-            }
-            b'\n' => self.end_line(out),
-            _ => {
-                self.line_bytes += 1;
-                self.record_bytes += 1;
-                if self.skipping {
-                    return;
+        while let Some(i) = memchr::memchr2(b'\r', b'\n', bytes) {
+            self.run(&bytes[..i], out);
+            let end = bytes[i];
+            self.end_line(out);
+            bytes = &bytes[i + 1..];
+            if end == b'\r' {
+                match bytes.first() {
+                    Some(b'\n') => bytes = &bytes[1..],
+                    Some(_) => {}
+                    None => self.after_cr = true,
                 }
-                if self.record_bytes > self.max_record_bytes {
-                    self.skipping = true;
-                    self.line.clear();
-                    self.reset_record();
-                    out.push(SseItem::Oversized);
-                    return;
-                }
-                self.line.push(b);
             }
         }
+        self.run(bytes, out);
+    }
+
+    /// Bytes of one line with no CR or LF. Every byte counts toward `line_bytes` and
+    /// `record_bytes`, also on a line that is dropped later. The cap check finds the exact byte at
+    /// which `record_bytes` passes `max_record_bytes`, as the byte-wise splitter did.
+    fn run(&mut self, run: &[u8], out: &mut Vec<SseItem>) {
+        if run.is_empty() {
+            return;
+        }
+        self.line_bytes += run.len();
+        if self.skipping {
+            self.record_bytes += run.len();
+            return;
+        }
+        // While not skipping, `record_bytes <= max_record_bytes`.
+        let room = self.max_record_bytes - self.record_bytes;
+        if run.len() > room {
+            // The byte at `room` passes the cap. The bytes after it count from a reset record.
+            self.skipping = true;
+            self.line.clear();
+            self.reset_record();
+            self.record_bytes = run.len() - room - 1;
+            out.push(SseItem::Oversized);
+            return;
+        }
+        self.record_bytes += run.len();
+        self.line.extend_from_slice(run);
     }
 
     fn end_line(&mut self, out: &mut Vec<SseItem>) {
         let blank = self.line_bytes == 0;
         self.line_bytes = 0;
-        let line = std::mem::take(&mut self.line);
         if blank {
             if self.skipping {
                 self.skipping = false;
@@ -175,15 +188,18 @@ impl SseSplitter {
             return;
         }
         if !self.skipping {
-            self.field(&line);
+            self.field();
         }
+        self.line.clear();
     }
 
-    fn field(&mut self, line: &[u8]) {
+    /// Handles the completed line in `self.line`.
+    fn field(&mut self) {
+        let line = &self.line[..];
         if line.first() == Some(&b':') {
             return; // a comment (dropped, D3)
         }
-        let (name, value) = match line.iter().position(|&b| b == b':') {
+        let (name, value) = match memchr::memchr(b':', line) {
             Some(i) => {
                 let v = &line[i + 1..];
                 (&line[..i], v.strip_prefix(b" ").unwrap_or(v))
@@ -192,6 +208,7 @@ impl SseSplitter {
         };
         match name {
             b"data" => {
+                self.data.reserve(value.len() + 1);
                 self.data.extend_from_slice(value);
                 self.data.push(b'\n');
                 self.has_data = true;
@@ -203,6 +220,7 @@ impl SseSplitter {
 
     fn dispatch(&mut self, out: &mut Vec<SseItem>) {
         if self.has_data {
+            // The record owns its bytes, so `data` moves out (one allocation per record).
             let mut data = std::mem::take(&mut self.data);
             data.pop();
             if !data.is_empty() {
@@ -217,6 +235,12 @@ impl SseSplitter {
         self.has_data = false;
         self.event = None;
         self.record_bytes = 0;
+    }
+
+    /// The length of the pending line, for the oracle's bound check (SMA-761).
+    #[cfg(test)]
+    pub(super) fn line_len(&self) -> usize {
+        self.line.len()
     }
 }
 
@@ -251,6 +275,183 @@ mod tests {
 
     // Holds raw content: a Debug must redact it (SMA-760).
     assert_no_debug!(SseSplitter, BomState);
+
+    /// A verbatim copy of the byte-wise splitter before SMA-761, the oracle for the `memchr` one.
+    mod oracle {
+        use super::super::{BOM, Record, SseItem};
+
+        enum BomState {
+            /// Bytes seen so far that could still be a BOM.
+            Pending(Vec<u8>),
+            Done,
+        }
+
+        pub(super) struct OldSplitter {
+            max_record_bytes: usize,
+            bom: BomState,
+            line: Vec<u8>,
+            /// Bytes in the current line, counted even while skipping.
+            line_bytes: usize,
+            after_cr: bool,
+            record_bytes: usize,
+            data: Vec<u8>,
+            has_data: bool,
+            event: Option<String>,
+            skipping: bool,
+        }
+
+        impl OldSplitter {
+            pub(super) fn new(max_record_bytes: usize) -> Self {
+                OldSplitter {
+                    max_record_bytes,
+                    bom: BomState::Pending(Vec::with_capacity(BOM.len())),
+                    line: Vec::new(),
+                    line_bytes: 0,
+                    after_cr: false,
+                    record_bytes: 0,
+                    data: Vec::new(),
+                    has_data: false,
+                    event: None,
+                    skipping: false,
+                }
+            }
+
+            pub(super) fn push(&mut self, chunk: &[u8]) -> Vec<SseItem> {
+                let mut out = Vec::new();
+                if let BomState::Pending(buf) = &mut self.bom {
+                    buf.extend_from_slice(chunk);
+                    if buf.len() < BOM.len() && BOM.starts_with(buf) {
+                        return out;
+                    }
+                    let mut head = std::mem::take(buf);
+                    self.bom = BomState::Done;
+                    if head.starts_with(BOM) {
+                        head.drain(..BOM.len());
+                    }
+                    for &b in &head {
+                        self.byte(b, &mut out);
+                    }
+                    return out;
+                }
+                for &b in chunk {
+                    self.byte(b, &mut out);
+                }
+                out
+            }
+
+            /// The upstream ended: close the pending line, then dispatch the pending record (D4).
+            pub(super) fn finish(&mut self) -> Vec<SseItem> {
+                let mut out = Vec::new();
+                if let BomState::Pending(buf) = &mut self.bom {
+                    let head = std::mem::take(buf);
+                    self.bom = BomState::Done;
+                    for &b in &head {
+                        self.byte(b, &mut out);
+                    }
+                }
+                if self.line_bytes > 0 {
+                    self.end_line(&mut out);
+                }
+                self.after_cr = false;
+                if self.skipping {
+                    self.skipping = false;
+                    self.reset_record();
+                } else {
+                    self.dispatch(&mut out);
+                }
+                out
+            }
+
+            fn byte(&mut self, b: u8, out: &mut Vec<SseItem>) {
+                if self.after_cr {
+                    self.after_cr = false;
+                    if b == b'\n' {
+                        return;
+                    }
+                }
+                match b {
+                    b'\r' => {
+                        self.after_cr = true;
+                        self.end_line(out);
+                    }
+                    b'\n' => self.end_line(out),
+                    _ => {
+                        self.line_bytes += 1;
+                        self.record_bytes += 1;
+                        if self.skipping {
+                            return;
+                        }
+                        if self.record_bytes > self.max_record_bytes {
+                            self.skipping = true;
+                            self.line.clear();
+                            self.reset_record();
+                            out.push(SseItem::Oversized);
+                            return;
+                        }
+                        self.line.push(b);
+                    }
+                }
+            }
+
+            fn end_line(&mut self, out: &mut Vec<SseItem>) {
+                let blank = self.line_bytes == 0;
+                self.line_bytes = 0;
+                let line = std::mem::take(&mut self.line);
+                if blank {
+                    if self.skipping {
+                        self.skipping = false;
+                        self.reset_record();
+                    } else {
+                        self.dispatch(out);
+                    }
+                    return;
+                }
+                if !self.skipping {
+                    self.field(&line);
+                }
+            }
+
+            fn field(&mut self, line: &[u8]) {
+                if line.first() == Some(&b':') {
+                    return; // a comment (dropped, D3)
+                }
+                let (name, value) = match line.iter().position(|&b| b == b':') {
+                    Some(i) => {
+                        let v = &line[i + 1..];
+                        (&line[..i], v.strip_prefix(b" ").unwrap_or(v))
+                    }
+                    None => (line, &b""[..]),
+                };
+                match name {
+                    b"data" => {
+                        self.data.extend_from_slice(value);
+                        self.data.push(b'\n');
+                        self.has_data = true;
+                    }
+                    b"event" => self.event = Some(String::from_utf8_lossy(value).into_owned()),
+                    _ => {} // `id`, `retry` and unknown fields are dropped (D3)
+                }
+            }
+
+            fn dispatch(&mut self, out: &mut Vec<SseItem>) {
+                if self.has_data {
+                    let mut data = std::mem::take(&mut self.data);
+                    data.pop();
+                    if !data.is_empty() {
+                        out.push(SseItem::Record(Record { event: self.event.take(), data }));
+                    }
+                }
+                self.reset_record();
+            }
+
+            fn reset_record(&mut self) {
+                self.data.clear();
+                self.has_data = false;
+                self.event = None;
+                self.record_bytes = 0;
+            }
+        }
+    }
 
     fn records(items: Vec<SseItem>) -> Vec<(Option<String>, String)> {
         items
@@ -363,5 +564,91 @@ mod tests {
         assert_eq!(len, 24);
         let item = SseItem::Record(r);
         assert!(!format!("{item:#?}").contains("CANARY"));
+    }
+
+    use oracle::OldSplitter;
+    use proptest::prelude::*;
+
+    /// SSE-shaped bytes (spec 7.1): an optional BOM (whole or partial), then 0 to 12 lines.
+    fn sse_grammar() -> impl Strategy<Value = Vec<u8>> {
+        const HEADS: [&[u8]; 9] = [b"data:", b"data: ", b"data", b"event:", b":comment", b"id:", b"retry: 5", b"x-unknown: v", b""];
+        const VALUE: &[u8] = b"abcdefghijklmnopqrstuvwxyz :{}\"";
+        const ENDS: [&[u8]; 3] = [b"\r", b"\n", b"\r\n"];
+        let line = (0..HEADS.len(), prop::collection::vec(prop::sample::select(VALUE), 0..=20), 0..ENDS.len());
+        (0usize..4, prop::collection::vec(line, 0..=12), any::<bool>()).prop_map(|(bom, lines, open_tail)| {
+            let mut out = match bom {
+                0 => Vec::new(),
+                1 => BOM.to_vec(),
+                n => BOM[..n - 1].to_vec(),
+            };
+            let last = lines.len().saturating_sub(1);
+            for (i, (head, value, end)) in lines.into_iter().enumerate() {
+                out.extend_from_slice(HEADS[head]);
+                out.extend_from_slice(&value);
+                if !(open_tail && i == last) {
+                    out.extend_from_slice(ENDS[end]);
+                }
+            }
+            out
+        })
+    }
+
+    /// Pushes `chunks` into both splitters and asserts equal items per call, then for `finish`.
+    fn same_as_old(chunks: &[&[u8]], max: usize) -> Vec<SseItem> {
+        let mut new = SseSplitter::new(max);
+        let mut old = OldSplitter::new(max);
+        let mut all = Vec::new();
+        for (n, chunk) in chunks.iter().enumerate() {
+            let items = new.push(chunk);
+            assert_eq!(items, old.push(chunk), "push {n}");
+            assert!(new.line_len() <= max, "line {} > max {max} after push {n}", new.line_len());
+            all.extend(items);
+        }
+        let items = new.finish();
+        assert_eq!(items, old.finish(), "finish");
+        all.extend(items);
+        all
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 4096, ..ProptestConfig::default() })]
+        #[test]
+        fn the_new_splitter_matches_the_old_one_at_every_push(
+            input in sse_grammar(),
+            cuts in prop::collection::vec(any::<prop::sample::Index>(), 1..=8),
+            max in 0usize..=64,
+        ) {
+            let mut at: Vec<usize> = cuts.iter().map(|c| c.index(input.len() + 1)).collect();
+            at.push(0);
+            at.push(input.len());
+            at.sort_unstable();
+            at.dedup();
+            let chunks: Vec<&[u8]> = at.windows(2).map(|w| &input[w[0]..w[1]]).collect();
+            let mut new = SseSplitter::new(max);
+            let mut old = OldSplitter::new(max);
+            for (n, chunk) in chunks.iter().enumerate() {
+                prop_assert_eq!(new.push(chunk), old.push(chunk), "push {}", n);
+                prop_assert!(new.line_len() <= max, "line {} > max {} after push {}", new.line_len(), max, n);
+            }
+            prop_assert_eq!(new.finish(), old.finish());
+        }
+    }
+
+    #[test]
+    fn a_lone_cr_at_a_chunk_end_ends_one_line() {
+        let items = same_as_old(&[b"data: a\r", b"data: b\n\n"], 1024);
+        assert_eq!(records(items), vec![(None, "a\nb".into())]);
+    }
+
+    #[test]
+    fn a_bom_split_into_single_bytes_is_stripped() {
+        let items = same_as_old(&[b"\xEF", b"\xBB", b"\xBF", b"data: x\n\n"], 1024);
+        assert_eq!(records(items), vec![(None, "x".into())]);
+    }
+
+    #[test]
+    fn the_cap_is_reached_inside_a_comment_line() {
+        let items = same_as_old(&[b": 0123456789ab\ndata: x\n\n"], 10);
+        assert_eq!(items.first(), Some(&SseItem::Oversized));
     }
 }
