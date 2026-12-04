@@ -335,7 +335,7 @@ async fn create_is_201_with_the_record_and_bind_is_201_with_the_inbox() {
             "model": "m1",
             "instructions": "Be brief.",
             "tools": ["memory"],
-            "context": { "prompt_cache": "5m", "overhead_budget_tokens": 16000 },
+            "context": { "prompt_cache": "5m", "overhead_budget_tokens": 16000, "compaction": "summarize", "compact_at_tokens": null, "verbatim_runs": 2, "summary_max_tokens": 4096 },
             "version": 1,
             "created_at": "1970-01-01T00:00:00Z",
             "updated_at": "1970-01-01T00:00:00Z",
@@ -420,16 +420,25 @@ fn agent_path(answer: &Value) -> String {
 #[tokio::test]
 async fn a_create_answers_the_default_context() {
     let (_, answer) = created_with(None).await;
-    assert_eq!(answer["context"], json!({ "prompt_cache": "5m", "overhead_budget_tokens": 16000 }));
+    assert_eq!(
+        answer["context"],
+        json!({ "prompt_cache": "5m", "overhead_budget_tokens": 16000, "compaction": "summarize", "compact_at_tokens": null, "verbatim_runs": 2, "summary_max_tokens": 4096 })
+    );
 }
 
 #[tokio::test]
 async fn a_patch_without_context_keeps_the_stored_policy() {
     let (app, created) = created_with(Some(json!({ "prompt_cache": "1h", "overhead_budget_tokens": 800 }))).await;
-    assert_eq!(created["context"], json!({ "prompt_cache": "1h", "overhead_budget_tokens": 800 }));
+    assert_eq!(
+        created["context"],
+        json!({ "prompt_cache": "1h", "overhead_budget_tokens": 800, "compaction": "summarize", "compact_at_tokens": null, "verbatim_runs": 2, "summary_max_tokens": 4096 })
+    );
     let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch_body(1, None)), Some(TOKEN)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["context"], json!({ "prompt_cache": "1h", "overhead_budget_tokens": 800 }));
+    assert_eq!(
+        answer["context"],
+        json!({ "prompt_cache": "1h", "overhead_budget_tokens": 800, "compaction": "summarize", "compact_at_tokens": null, "verbatim_runs": 2, "summary_max_tokens": 4096 })
+    );
 }
 
 #[tokio::test]
@@ -438,7 +447,10 @@ async fn a_patch_with_prompt_cache_off_changes_only_it() {
     let patch = patch_body(1, Some(json!({ "prompt_cache": "off" })));
     let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["context"], json!({ "prompt_cache": "off", "overhead_budget_tokens": 800 }));
+    assert_eq!(
+        answer["context"],
+        json!({ "prompt_cache": "off", "overhead_budget_tokens": 800, "compaction": "summarize", "compact_at_tokens": null, "verbatim_runs": 2, "summary_max_tokens": 4096 })
+    );
     let (status, read) = send(&app, Method::GET, &agent_path(&created), None, Some(TOKEN)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(read["context"], answer["context"]);
@@ -469,6 +481,69 @@ async fn overhead_budget_tokens_0_is_invalid_field() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(code(&answer), "invalid-agent-field");
     assert_eq!(answer["error"]["metadata"], json!({ "field": "overhead_budget_tokens" }));
+}
+
+#[tokio::test]
+async fn a_create_answers_the_compaction_defaults() {
+    let (_, answer) = created_with(Some(json!({}))).await;
+    assert_eq!(answer["context"]["compaction"], "summarize");
+    assert_eq!(answer["context"]["compact_at_tokens"], Value::Null);
+    assert_eq!(answer["context"]["verbatim_runs"], 2);
+    assert_eq!(answer["context"]["summary_max_tokens"], 4096);
+}
+
+#[tokio::test]
+async fn a_patch_with_null_compact_at_tokens_clears_it() {
+    let (app, created) = created_with(Some(json!({ "compact_at_tokens": 50000, "compaction": "rotate" }))).await;
+    assert_eq!(created["context"]["compact_at_tokens"], 50000);
+    let patch = patch_body(1, Some(json!({ "compact_at_tokens": null })));
+    let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["context"]["compact_at_tokens"], Value::Null);
+    assert_eq!(answer["context"]["compaction"], "rotate", "the other fields stay");
+    let (_, read) = send(&app, Method::GET, &agent_path(&created), None, Some(TOKEN)).await;
+    assert_eq!(read["context"], answer["context"]);
+}
+
+#[tokio::test]
+async fn a_patch_without_compact_at_tokens_keeps_it() {
+    let (app, created) = created_with(Some(json!({ "compact_at_tokens": 50000 }))).await;
+    let patch = patch_body(1, Some(json!({ "verbatim_runs": 4 })));
+    let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["context"]["compact_at_tokens"], 50000);
+    assert_eq!(answer["context"]["verbatim_runs"], 4);
+    let patch = patch_body(2, Some(json!({ "compact_at_tokens": 60000 })));
+    let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["context"]["compact_at_tokens"], 60000);
+}
+
+#[tokio::test]
+async fn compaction_none_is_invalid_request_schema() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let app = router(Arc::new(MemoryRegistry::default()), &iam, true);
+    let body = json!({
+        "org": org_prn(org()), "name": "helper", "model": "m1", "instructions": "i", "tools": [],
+        "context": { "compaction": "none" },
+    });
+    let (status, answer) = send(&app, Method::POST, "/v1/agents", Some(&body), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&answer), "invalid-request-schema");
+}
+
+#[tokio::test]
+async fn verbatim_runs_11_is_invalid_field() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let app = router(Arc::new(MemoryRegistry::default()), &iam, true);
+    let body = json!({
+        "org": org_prn(org()), "name": "helper", "model": "m1", "instructions": "i", "tools": [],
+        "context": { "verbatim_runs": 11 },
+    });
+    let (status, answer) = send(&app, Method::POST, "/v1/agents", Some(&body), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&answer), "invalid-agent-field");
+    assert_eq!(answer["error"]["metadata"], json!({ "field": "verbatim_runs" }));
 }
 
 #[tokio::test]

@@ -1124,6 +1124,32 @@ async fn a_model_change_checks_the_stored_budget_against_the_new_room() {
     h.admin.update(&user(), id, 1, with_budget_only("w2k", Some(1_999))).await.expect("updated");
 }
 
+/// A write with the default compaction (`summarize`, threshold unset) and a budget and summary size that fit `w10k`.
+fn with_default_threshold(model: &str) -> AgentWrite {
+    AgentWrite {
+        model_id: model.to_owned(),
+        context: ContextPolicyPatch {
+            overhead_budget_tokens: Some(1_000),
+            summary_max_tokens: Some(256),
+            ..ContextPolicyPatch::default()
+        },
+        ..fields()
+    }
+}
+
+#[tokio::test]
+async fn a_model_change_checks_the_default_threshold_against_the_new_room() {
+    let h = harness(Answer::Grants(BOTH));
+    // The room 10000 gives the default threshold 6000, which is above 1000 + 256.
+    let created = h.admin.create(&user(), org(), with_default_threshold("w10k")).await.expect("created");
+    assert_eq!(created.definition.context.compaction, Compaction::Summarize);
+    let id = key(created.definition.id.uuid());
+    // The room 2000 gives the default threshold 1200, which is not above 1000 + 256 = 1256.
+    assert_eq!(h.admin.update(&user(), id, 1, with_default_threshold("w2k")).await, Err(AdminError::InvalidField("compact_at_tokens")));
+    let row = stored(&h, id.id);
+    assert_eq!((row.version, row.definition.model_id.as_str()), (1, "w10k"));
+}
+
 #[tokio::test]
 async fn a_caller_without_the_right_gets_forbidden_for_a_bad_budget() {
     let h = harness(Answer::Grants(READ_ONLY));

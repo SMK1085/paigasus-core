@@ -347,7 +347,8 @@ AGENT=$(curl -sS -X POST http://localhost:8086/v1/agents \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"org":"<org PRN>","name":"support","model":"<model id>",
        "instructions":"Answer the customer.","tools":[],
-       "context":{"prompt_cache":"1h","overhead_budget_tokens":8000}}' | jq -r '.agent | split("/") | last')
+       "context":{"prompt_cache":"1h","overhead_budget_tokens":8000,"compaction":"summarize",
+                  "compact_at_tokens":90000,"verbatim_runs":2,"summary_max_tokens":4096}}' | jq -r '.agent | split("/") | last')
 
 # Bind the agent to a principal. The answer holds the PRN of the inbox in "inbox".
 # Use the same extraction for GET /v1/inboxes/{inbox}.
@@ -371,6 +372,13 @@ This rule also applies to the default budget. On a model with an input room of 1
 create with no budget is `invalid-agent-field` with the field `overhead_budget_tokens`, so the
 caller must set a smaller budget. An update with a stored budget that is too large for its model
 gets the same answer.
+
+The `context` object also holds the compaction policy:
+`{"compaction":"summarize","compact_at_tokens":90000,"verbatim_runs":2,"summary_max_tokens":4096}`.
+`compaction` is `summarize`, `rotate` or `off`. An absent `compact_at_tokens` keeps the stored value.
+A `compact_at_tokens` of `null` clears it, and the threshold is then three fifths of the input room.
+This differs from `prompt_cache`, where `null` is an absent field. `verbatim_runs` is 0 to 10.
+Another `compaction` value is `invalid-request-schema`.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
 In a build with no model, every create fails with `unknown-model` until SMA-851 adds a model.
