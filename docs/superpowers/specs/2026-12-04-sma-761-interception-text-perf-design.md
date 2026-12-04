@@ -84,8 +84,9 @@ Anthropic, Responses), not Chat only.
 Replace the loop over each byte with a scan for line ends:
 
 - Find the next `\r` or `\n` with `memchr::memchr2`. Handle the bytes before it as one run.
-- Append the run to `self.line` with one `extend_from_slice`. `self.line` and `self.data` keep
-  their capacity between lines and records: clear them, do not replace them with `mem::take`.
+- Append the run to `self.line` with one `extend_from_slice`. `self.line` keeps its capacity
+  between lines. `self.data` is cleared in place by `reset_record`, but `dispatch` moves it out
+  with `std::mem::take`, because the emitted `Record` owns its bytes (one allocation per record).
   Then `field()` handles the completed line as today. Before the data append, call
   `reserve(value.len() + 1)`, so that the push of `'\n'` does not reallocate.
 - The cap check runs on each run, and finds the exact byte at which `record_bytes` passes
