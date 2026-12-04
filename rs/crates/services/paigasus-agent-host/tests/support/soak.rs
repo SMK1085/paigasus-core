@@ -41,13 +41,30 @@ use super::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use super::lease::insert_thread;
 use super::session::register_on;
 
-/// The fact in the event of run 5.
+/// The fact in the event of [`FACT_RUN`].
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const FACT: &str = "FACT-7Q2 the warehouse code is 7Q2";
 
-/// The run that holds the fact.
+/// The run that holds the fact. Spec §14.2 puts the first compaction after the fact run +
+/// `verbatim_runs`, so the fact run is the newest run that the first summary covers. With the
+/// threshold of [`COMPACT_AT_TOKENS`] the first compaction is after run 9, so the fact is in run 7
+/// (spec §14.2 names run 5 for its first compaction after run 7).
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-pub const FACT_RUN: u32 = 5;
+pub const FACT_RUN: u32 = 7;
+
+/// The run after which the first compaction occurs: [`FACT_RUN`] + `verbatim_runs` (2).
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const FIRST_COMPACTION: u32 = FACT_RUN + 2;
+
+/// The measured length of every whole cycle, in runs (spec §14.2: 5 to 10).
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const CYCLE_RUNS: u32 = 7;
+
+/// The measured lookback positions that one normal run adds to the stored history: its user
+/// message (the events) and its assistant text. A flush turn or a memory block that leaks into the
+/// stored history adds more.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const RUN_POSITIONS: i64 = 2;
 
 /// The memory path of the flush write, as the tool sees it (R24).
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -70,14 +87,14 @@ pub const EVENT_CHARS: usize = 2000;
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const INSTRUCTION_CHARS: usize = 14_000;
 
-/// The threshold of the soak. MEASURED (SMA-884, Task 12) with `compaction = off`: the model call
-/// of run 6 has `input` 7515 tokens and the one of run 7 has 8075 tokens. Each run adds about 560
-/// tokens. The value is just below run 7, so run 7 is the first run at or above it. A value just
-/// above run 6 would give cycles of 4 runs, below the 5 of spec §14.2. With this value every cycle
-/// is 5 runs: after a compaction the thread holds the summary and runs n-1 and n, and it needs four
-/// more runs to reach the threshold again.
+/// The threshold of the soak. MEASURED (SMA-884, Task 12, fix round 1). Each run adds about 560
+/// tokens. Before the first compaction, run 8 has `input` 8635 tokens and run 9 has 9195. In each
+/// later cycle, the runs after a compaction have 5984, 6544, ..., 8783, then 9343 tokens. The two
+/// grids overlap only in (8783, 9195], and 8990 is its middle: the margins are 355 and 205 tokens
+/// at the first compaction, and 207 and 353 tokens in each cycle. So the first compaction is after
+/// run 9 and every cycle is 7 runs.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-pub const COMPACT_AT_TOKENS: u32 = 8_050;
+pub const COMPACT_AT_TOKENS: u32 = 8_990;
 
 /// The simulated time between two runs: below the 5-minute TTL.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -468,18 +485,13 @@ fn positions(kinds: &[BlockKind]) -> usize {
     kinds.iter().enumerate().filter(|&(i, k)| i == 0 || *k == BlockKind::Plain || kinds[i - 1] != *k).count()
 }
 
-/// M7 (R24): the most lookback positions that one normal run adds to the stored history, over
-/// each pair of runs with no compaction between them. The first run call of each run counts.
+/// M7 (R24): the lookback positions that each normal run adds to the stored history, as
+/// `(run, positions)`. A pair counts when no compaction is between the two runs: `run` is the
+/// later run, and the first run call of each run counts. The count can be negative when the
+/// history shrinks, so it is an `i64`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[must_use]
-pub fn max_added_positions(r: &SoakResult) -> usize {
-    r.runs
-        .windows(2)
-        .filter(|w| !r.compacted(w[0].run))
-        .map(|w| {
-            let (a, b) = (positions(&history_kinds(&w[0].calls[0].body)), positions(&history_kinds(&w[1].calls[0].body)));
-            b.saturating_sub(a)
-        })
-        .max()
-        .unwrap_or(0)
+pub fn added_positions(r: &SoakResult) -> Vec<(u32, i64)> {
+    let count = |run: &RunCalls| i64::try_from(positions(&history_kinds(&run.calls[0].body))).expect("a position count");
+    r.runs.windows(2).filter(|w| !r.compacted(w[0].run)).map(|w| (w[1].run, count(&w[1]) - count(&w[0]))).collect()
 }

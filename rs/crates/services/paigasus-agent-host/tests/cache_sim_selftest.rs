@@ -320,6 +320,36 @@ async fn the_call_kind_follows_the_last_user_message() {
     assert_eq!(call(&sim, with("something else")).await.kind, CallKind::Run);
 }
 
+/// A user message that holds only `tool_result` blocks answers a tool call. The kind comes from
+/// the user message before it, so the second call of a flush turn is still a `Flush`.
+#[tokio::test]
+async fn a_message_of_only_tool_results_does_not_set_the_call_kind() {
+    let sim = sim().await;
+    let tool_use = json!({"type": "tool_use", "id": "toolu_1", "name": "memory", "input": {"command": "view", "path": "/memories"}});
+    let tool_result = json!({"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"});
+    let after_a_tool_call = |request: &str, last: Vec<Value>| {
+        body(
+            vec![],
+            vec![
+                message("user", vec![block("hello", None)]),
+                message("assistant", vec![block("a", None)]),
+                message("user", vec![block(request, None)]),
+                message("assistant", vec![tool_use.clone()]),
+                message("user", last),
+            ],
+        )
+    };
+    // The second call of a flush turn: the last user message holds only the tool result.
+    let flush = call(&sim, after_a_tool_call(FLUSH_REQUEST, vec![tool_result.clone()])).await;
+    assert_eq!(flush.kind, CallKind::Flush);
+    // A summary request after a tool result, in the same user message: that message sets the kind.
+    let summary = call(&sim, after_a_tool_call("something else", vec![tool_result.clone(), block(SUMMARY_REQUEST, None)])).await;
+    assert_eq!(summary.kind, CallKind::Summary);
+    // Control: only tool results after a run message give a `Run`.
+    let run = call(&sim, after_a_tool_call("something else", vec![tool_result.clone()])).await;
+    assert_eq!(run.kind, CallKind::Run);
+}
+
 #[tokio::test]
 async fn the_reply_carries_the_usage_and_the_script_text() {
     let sim = CacheSim::start(

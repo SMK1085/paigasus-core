@@ -194,7 +194,7 @@ retries = 0
 
 [[profile.default.overrides]]
 # SMA-884 Task 12: the compaction soak runs 100 runs per soak, and its longest test runs two soaks.
-# MEASURED on the development Mac: 12 s for that test and 12 to 13 s for the binary. The period gives room
+# MEASURED on the development Mac: 7 to 12 s for that test and for the binary. The period gives room
 # for a loaded CI runner; a soak that hangs is stopped after 4 periods (8 minutes). This block sets
 # only `slow-timeout`, so `retries = 2` and `test-group` still come from the block below.
 filter = 'package(=paigasus-agent-host) and binary(compaction_soak_pg)'
