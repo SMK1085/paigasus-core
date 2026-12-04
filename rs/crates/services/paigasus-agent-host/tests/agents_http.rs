@@ -533,6 +533,31 @@ async fn compaction_none_is_invalid_request_schema() {
 }
 
 #[tokio::test]
+async fn compact_at_tokens_0_is_invalid_field_and_keeps_the_stored_value() {
+    let (app, created) = created_with(Some(json!({ "compact_at_tokens": 50000 }))).await;
+    let patch = patch_body(1, Some(json!({ "compact_at_tokens": 0 })));
+    let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(code(&answer), "invalid-agent-field");
+    assert_eq!(answer["error"]["metadata"], json!({ "field": "compact_at_tokens" }));
+    let (_, read) = send(&app, Method::GET, &agent_path(&created), None, Some(TOKEN)).await;
+    assert_eq!(read["context"]["compact_at_tokens"], 50000);
+    assert_eq!(read["version"], 1);
+}
+
+#[tokio::test]
+async fn summary_max_tokens_is_set_on_create_and_patch() {
+    let (app, created) = created_with(Some(json!({ "summary_max_tokens": 512 }))).await;
+    assert_eq!(created["context"]["summary_max_tokens"], 512);
+    let patch = patch_body(1, Some(json!({ "summary_max_tokens": 1024 })));
+    let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["context"]["summary_max_tokens"], 1024);
+    let (_, read) = send(&app, Method::GET, &agent_path(&created), None, Some(TOKEN)).await;
+    assert_eq!(read["context"]["summary_max_tokens"], 1024);
+}
+
+#[tokio::test]
 async fn verbatim_runs_11_is_invalid_field() {
     let iam = Arc::new(key_iam().granting(org(), BOTH));
     let app = router(Arc::new(MemoryRegistry::default()), &iam, true);
