@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use jiff::Timestamp;
-use paigasus_agent_host_core::context::{ContextPolicyPatch, PromptCache};
+use paigasus_agent_host_core::context::{Compaction, ContextPolicyPatch, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::registry::{AgentRecord, AgentWrite, InboxRecord};
 use paigasus_proto::paigasus::agents::v1 as pb;
@@ -117,9 +117,32 @@ fn context_patch(policy: Option<pb::ContextPolicy>) -> Result<ContextPolicyPatch
     Ok(ContextPolicyPatch {
         prompt_cache: policy.prompt_cache.map(prompt_cache_of).transpose()?.flatten(),
         overhead_budget_tokens: policy.overhead_budget_tokens,
-        // Task 3 maps the compaction fields.
-        ..ContextPolicyPatch::default()
+        compaction: policy.compaction.map(compaction_of).transpose()?.flatten(),
+        // 0 clears the stored value.
+        compact_at_tokens: policy.compact_at_tokens.map(|n| (n != 0).then_some(n)),
+        verbatim_runs: policy.verbatim_runs,
+        summary_max_tokens: policy.summary_max_tokens,
     })
+}
+
+/// The compaction mode of a request value. `UNSPECIFIED` is absent. A number outside the enum is an
+/// invalid field.
+fn compaction_of(number: i32) -> Result<Option<Compaction>, AdminError> {
+    match pb::Compaction::try_from(number) {
+        Ok(pb::Compaction::Unspecified) => Ok(None),
+        Ok(pb::Compaction::Summarize) => Ok(Some(Compaction::Summarize)),
+        Ok(pb::Compaction::Rotate) => Ok(Some(Compaction::Rotate)),
+        Ok(pb::Compaction::Off) => Ok(Some(Compaction::Off)),
+        Err(_) => Err(invalid("context.compaction")),
+    }
+}
+
+fn compaction_number(mode: Compaction) -> pb::Compaction {
+    match mode {
+        Compaction::Summarize => pb::Compaction::Summarize,
+        Compaction::Rotate => pb::Compaction::Rotate,
+        Compaction::Off => pb::Compaction::Off,
+    }
 }
 
 fn prompt_cache_number(cache: PromptCache) -> pb::PromptCache {
@@ -169,6 +192,10 @@ fn agent_message(record: &AgentRecord) -> Agent {
         context: Some(pb::ContextPolicy {
             prompt_cache: Some(prompt_cache_number(def.context.prompt_cache).into()),
             overhead_budget_tokens: Some(def.context.overhead_budget_tokens),
+            compaction: Some(compaction_number(def.context.compaction).into()),
+            compact_at_tokens: def.context.compact_at_tokens,
+            verbatim_runs: Some(def.context.verbatim_runs),
+            summary_max_tokens: Some(def.context.summary_max_tokens),
         }),
     };
     set_time!(agent.create_time, record.created_at);
@@ -287,6 +314,7 @@ mod tests {
         Some(pb::ContextPolicy {
             prompt_cache,
             overhead_budget_tokens: None,
+            ..Default::default()
         })
     }
 
@@ -318,8 +346,53 @@ mod tests {
         let patch = context_patch(Some(pb::ContextPolicy {
             prompt_cache: None,
             overhead_budget_tokens: Some(800),
+            ..Default::default()
         }))
         .unwrap();
         assert_eq!(patch.overhead_budget_tokens, Some(800));
+    }
+
+    fn compaction_policy(compaction: Option<i32>, compact_at_tokens: Option<u32>) -> Option<pb::ContextPolicy> {
+        Some(pb::ContextPolicy {
+            compaction,
+            compact_at_tokens,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn compact_at_tokens_zero_clears_and_absent_keeps() {
+        assert_eq!(context_patch(compaction_policy(None, None)).unwrap().compact_at_tokens, None);
+        assert_eq!(context_patch(compaction_policy(None, Some(0))).unwrap().compact_at_tokens, Some(None));
+        assert_eq!(context_patch(compaction_policy(None, Some(9000))).unwrap().compact_at_tokens, Some(Some(9000)));
+    }
+
+    #[test]
+    fn an_unknown_compaction_number_is_an_invalid_field() {
+        assert_eq!(context_patch(compaction_policy(Some(9), None)).unwrap_err(), AdminError::InvalidField("context.compaction"));
+        assert_eq!(context_patch(compaction_policy(Some(-1), None)).unwrap_err(), AdminError::InvalidField("context.compaction"));
+    }
+
+    #[test]
+    fn each_compaction_value_maps() {
+        assert_eq!(context_patch(compaction_policy(None, None)).unwrap().compaction, None);
+        assert_eq!(context_patch(compaction_policy(Some(0), None)).unwrap().compaction, None);
+        assert_eq!(context_patch(compaction_policy(Some(1), None)).unwrap().compaction, Some(Compaction::Summarize));
+        assert_eq!(context_patch(compaction_policy(Some(2), None)).unwrap().compaction, Some(Compaction::Rotate));
+        assert_eq!(context_patch(compaction_policy(Some(3), None)).unwrap().compaction, Some(Compaction::Off));
+        for c in Compaction::ALL {
+            assert_eq!(compaction_of(compaction_number(c) as i32).unwrap(), Some(c));
+        }
+    }
+
+    #[test]
+    fn the_two_counts_pass_through() {
+        let patch = context_patch(Some(pb::ContextPolicy {
+            verbatim_runs: Some(5),
+            summary_max_tokens: Some(512),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert_eq!((patch.verbatim_runs, patch.summary_max_tokens), (Some(5), Some(512)));
     }
 }

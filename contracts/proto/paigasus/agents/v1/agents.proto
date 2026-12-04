@@ -105,11 +105,26 @@ enum PromptCache {
   PROMPT_CACHE_ONE_HOUR = 3;
 }
 
+// How an agent keeps a long thread small.
+enum Compaction {
+  COMPACTION_UNSPECIFIED = 0;
+  COMPACTION_SUMMARIZE = 1;
+  COMPACTION_ROTATE = 2;
+  COMPACTION_OFF = 3;
+}
+
 // The context policy of an agent. In a request, an absent field (or UNSPECIFIED) gets the
 // default on create and keeps the stored value on update. In an `Agent`, every field is set.
 message ContextPolicy {
   optional PromptCache prompt_cache = 1;
   optional uint32 overhead_budget_tokens = 2;
+  optional Compaction compaction = 3;
+  // The context size that starts a compaction. In a request: absent keeps the stored value,
+  // 0 clears it (the host then uses 60% of the input room), another value sets it.
+  // In an Agent: absent when no value is stored.
+  optional uint32 compact_at_tokens = 4;
+  optional uint32 verbatim_runs = 5;
+  optional uint32 summary_max_tokens = 6;
 }
 
 // The inbox of one principal at one agent.
