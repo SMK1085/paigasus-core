@@ -139,11 +139,6 @@ retries = 0
 test-group = 'docker-containers'
 
 [[profile.default.overrides]]
-# SMA-761: the core timing probes run alone, so one probe never slows another.
-filter = 'package(=paigasus-gateway-core) and binary(perf)'
-threads-required = 'num-test-threads'
-
-[[profile.default.overrides]]
 # SMA-677 D22: the gateway's Redis-backed binaries, named one by one so the crate's pure unit
 # tests keep retries = 0. Same retry budget and container cap as paigasus-iam's suites. SMA-752
 # Task 18 adds the NATS-backed `tool_policy_nats`. SMA-753 adds the history store binary
