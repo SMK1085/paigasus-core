@@ -1725,13 +1725,18 @@ pub struct DecisionExportConfig {
     /// The longest time range of one export, in days, 1 to 30.
     #[serde(default = "default_export_max_range_days")]
     pub max_range_days: u32,
-    /// The number of exports that run at the same time, at least 1.
+    /// The number of exports that run at the same time, 1 to `MAX_EXPORT_CONCURRENT` (64).
     #[serde(default = "default_export_max_concurrent")]
     pub max_concurrent: usize,
-    /// The time limit of one export, in seconds, at least 1.
+    /// The time limit of one export, in seconds, 1 to `MAX_EXPORT_TIMEOUT_SECS` (3600).
     #[serde(default = "default_export_timeout_secs")]
     pub timeout_secs: u64,
 }
+
+/// The most exports that can run at the same time. An unbounded value could exceed `Semaphore::MAX_PERMITS` and panic.
+const MAX_EXPORT_CONCURRENT: usize = 64;
+/// The longest time limit of one export, in seconds. An unbounded value could overflow `Instant::now() + timeout`.
+const MAX_EXPORT_TIMEOUT_SECS: u64 = 3600;
 
 const fn default_export_max_events() -> usize {
     DEFAULT_ROUTE_MAX_EVENTS
@@ -1772,11 +1777,11 @@ impl DecisionExportConfig {
         if !(1..=30).contains(&self.max_range_days) {
             return Err(format!("decision_log.export.max_range_days must be from 1 to 30, got {}", self.max_range_days));
         }
-        if self.max_concurrent == 0 {
-            return Err("decision_log.export.max_concurrent must be at least 1".to_string());
+        if !(1..=MAX_EXPORT_CONCURRENT).contains(&self.max_concurrent) {
+            return Err(format!("decision_log.export.max_concurrent must be from 1 to {MAX_EXPORT_CONCURRENT}, got {}", self.max_concurrent));
         }
-        if self.timeout_secs == 0 {
-            return Err("decision_log.export.timeout_secs must be at least 1".to_string());
+        if !(1..=MAX_EXPORT_TIMEOUT_SECS).contains(&self.timeout_secs) {
+            return Err(format!("decision_log.export.timeout_secs must be from 1 to {MAX_EXPORT_TIMEOUT_SECS}, got {}", self.timeout_secs));
         }
         Ok(())
     }
@@ -4162,7 +4167,11 @@ mod tests {
             (format!("{base}\nmax_range_days = 0"), "decision_log.export.max_range_days"),
             (format!("{base}\nmax_range_days = 31"), "decision_log.export.max_range_days"),
             (format!("{base}\nmax_concurrent = 0"), "decision_log.export.max_concurrent"),
+            (format!("{base}\nmax_concurrent = 65"), "decision_log.export.max_concurrent"),
+            (format!("{base}\nmax_concurrent = 9223372036854775807"), "decision_log.export.max_concurrent"),
             (format!("{base}\ntimeout_secs = 0"), "decision_log.export.timeout_secs"),
+            (format!("{base}\ntimeout_secs = 3601"), "decision_log.export.timeout_secs"),
+            (format!("{base}\ntimeout_secs = 9223372036854775807"), "decision_log.export.timeout_secs"),
         ];
         for (body, want) in rows {
             let err = dl_validate(&format!("[decision_log.export]\n{body}")).expect_err(&body);
@@ -4170,6 +4179,25 @@ mod tests {
         }
         let ok = format!("[decision_log.export]\n{base}\nmax_events = {MAX_ROUTE_MAX_EVENTS}\nmax_range_days = 30");
         assert!(dl_validate(&ok).is_ok());
+        for limits in ["max_concurrent = 1\ntimeout_secs = 1", "max_concurrent = 64\ntimeout_secs = 3600"] {
+            let ok = format!("[decision_log.export]\n{base}\n{limits}");
+            assert!(dl_validate(&ok).is_ok(), "{limits}");
+        }
+    }
+
+    #[test]
+    fn the_example_export_block_parses_and_validates() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("# [decision_log.export]").expect("the example holds the export block");
+        let block: Vec<String> = example[start..]
+            .lines()
+            .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty() || l.trim() == "#")
+            .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+            .collect();
+        let cfg = tp_load(&format!("{}\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let e = cfg.decision_log.export.expect("the table");
+        assert_eq!((e.max_concurrent, e.timeout_secs), (2, 60));
     }
 
     #[test]
