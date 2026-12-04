@@ -1,6 +1,6 @@
 # SMA-761: faster tool interception on text-only streams — design
 
-Status: draft for approval, revised after the spec challenge (see section 9).
+Status: approved by Sven on 2026-12-04, after the spec challenge (see section 9).
 Linear: SMA-761 (parent SMA-747, follows SMA-749).
 
 ## 1. Intent
@@ -251,11 +251,11 @@ All tests of `paigasus-gateway-core` (unit, fixtures, goldens, properties, oracl
 `paigasus-gateway-rs:test` pass with no change to a test file or a golden file, except the
 additions above. Then the full gate graph from the root `CLAUDE.md` runs before the push.
 
-## 8. Open question for Sven
+## 8. Decision: a gain below the G1 rule
 
-- If the Chat gain is real but below the G1 rule (for example 10% to 25% less time), what then?
-  My proposal: open the PR anyway with the numbers, and you decide at the review-loop gate
-  whether it merges or approach C follows.
+If the Chat gain is real but below the G1 rule (for example 10% to 25% less time), the PR
+opens anyway with the numbers. Sven decides at the review-loop gate whether it merges or
+approach C follows. (Sven, 2026-12-04.)
 
 ## 9. Spec challenge, 2026-12-04 (verdict: approve with changes)
 
@@ -282,6 +282,6 @@ Answered:
 - The source of the stage table, and the 2.6 ms difference → section 2.
 - The build that gave the issue's numbers is unknown → section 2. The PR records both.
 
-Open: the 10%-25% case → section 8.
+Decided: the 10%-25% case → section 8.
 
 Rejected: none.
