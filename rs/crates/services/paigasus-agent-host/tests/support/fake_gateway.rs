@@ -221,7 +221,7 @@ pub fn error_body(error_type: &str, message: &str) -> String {
 
 /// The frames of an SSE text as `(event name, data JSON)`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-fn frames(sse: &str) -> Vec<(String, Value)> {
+pub fn frames(sse: &str) -> Vec<(String, Value)> {
     sse.split("\n\n")
         .filter(|block| !block.trim().is_empty())
         .map(|block| {
@@ -240,7 +240,7 @@ fn frames(sse: &str) -> Vec<(String, Value)> {
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-fn render(frames: &[(String, Value)]) -> String {
+pub fn render(frames: &[(String, Value)]) -> String {
     frames.iter().map(|(event, data)| format!("event: {event}\ndata: {data}\n\n")).collect()
 }
 
