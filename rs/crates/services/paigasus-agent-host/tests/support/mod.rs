@@ -233,6 +233,7 @@ pub mod inbox;
 pub mod lease;
 pub mod memory_registry;
 pub mod session;
+pub mod soak;
 pub mod stub_iam;
 pub mod timer;
 pub mod wire;

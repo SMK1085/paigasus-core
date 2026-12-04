@@ -346,8 +346,16 @@ fn apply(blocks: &[Block], model: &str, min: u64, now: Duration, cfg: &CacheSimC
     }
 }
 
+/// True when every block of a message is a `tool_result`: the message only answers a tool call.
+fn only_tool_results(message: &WireMessage) -> bool {
+    let blocks = raw_blocks(&message.content);
+    !blocks.is_empty() && blocks.iter().all(|b| serde_json::from_str::<Value>(b).is_ok_and(|v| v["type"] == "tool_result"))
+}
+
+/// The kind of a call, from the last user message that is not only tool results. So the second
+/// call of a flush turn (after a `memory` tool call) is still a `Flush`.
 fn kind_of(body: &WireBody) -> CallKind {
-    let Some(last) = body.messages.iter().rev().find(|m| m.role == "user") else {
+    let Some(last) = body.messages.iter().rev().find(|m| m.role == "user" && !only_tool_results(m)) else {
         return CallKind::Run;
     };
     let text = last.content.get();
