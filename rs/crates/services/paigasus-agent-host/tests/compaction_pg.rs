@@ -194,6 +194,16 @@ fn kinds(calls: &[CallRecord]) -> Vec<CallKind> {
     calls.iter().map(|c| c.kind).collect()
 }
 
+/// The raw number of summary calls, before `shape()` collapses them.
+fn summary_calls(calls: &[CallRecord]) -> usize {
+    calls.iter().filter(|c| c.kind == CallKind::Summary).count()
+}
+
+/// The summary calls of one failed attempt: the first call and two retries. MEASURED: the model
+/// layer retries an HTTP 500 (`ModelError::Unavailable`) twice. A second compaction attempt in
+/// one run, or another retry count, changes this number.
+const SUMMARY_CALLS_PER_FAILED_ATTEMPT: usize = 3;
+
 /// The kinds of the calls, with each run of summary calls as one. The model layer retries a
 /// summary call that fails with HTTP 500 (MEASURED: 3 calls), so a failing summary shows 3 calls.
 fn shape(calls: &[CallRecord]) -> Vec<CallKind> {
@@ -309,6 +319,7 @@ async fn a_summary_that_always_fails_rotates_after_three_failures() {
     for (run, want) in [(9, 1), (10, 2)] {
         let calls = run_with(&rig, thread, &event_text(run)).await;
         assert_eq!(shape(&calls), vec![CallKind::Run, CallKind::Flush, CallKind::Flush, CallKind::Summary], "the calls of run {run}");
+        assert_eq!(summary_calls(&calls), SUMMARY_CALLS_PER_FAILED_ATTEMPT, "the raw summary calls of run {run}");
         assert_eq!(failures(&rig, thread).await, want, "compaction_failures after run {run}");
         assert!(!closed(&rig, thread).await, "the thread stays open after failure {want}");
         assert_eq!(compacted_rows(&rig, thread).await, 0, "a failed summary writes no row");
@@ -321,6 +332,7 @@ async fn a_summary_that_always_fails_rotates_after_three_failures() {
         vec![CallKind::Run, CallKind::Flush, CallKind::Flush, CallKind::Summary, CallKind::Flush, CallKind::Flush],
         "the calls of run 11: the failed summary, then the flush of the forced rotate"
     );
+    assert_eq!(summary_calls(&calls), SUMMARY_CALLS_PER_FAILED_ATTEMPT, "the raw summary calls of run 11");
     assert_eq!(failures(&rig, thread).await, 3, "compaction_failures after the third failure");
     assert!(closed(&rig, thread).await, "the third failure closes the thread");
     assert_eq!(compacted_rows(&rig, thread).await, 0, "no summary row at all");
