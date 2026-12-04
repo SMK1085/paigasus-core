@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01G8e6NrXvBdwJnxmo9ebL1L",
+  "agent_id": "a7a3c44088ce9f0eb",
+  "subagent_type": "general-purpose",
+  "task_description": "Bump four images to 0.4.0",
+  "token_usage": {
+    "input_tokens": 64,
+    "cache_creation_tokens": 139332,
+    "cache_read_tokens": 3465983,
+    "output_tokens": 17478,
+    "api_call_count": 32
+  },
+  "started_at": "2026-12-04T16:55:46.834049+01:00",
+  "completed_at": "2026-12-04T16:59:31.058005+01:00"
+}

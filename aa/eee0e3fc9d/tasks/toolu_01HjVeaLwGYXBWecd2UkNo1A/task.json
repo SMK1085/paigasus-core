@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01HjVeaLwGYXBWecd2UkNo1A",
+  "agent_id": "a80df2aed9933d5bc",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix yanked crate and npm advisories",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 78997,
+    "cache_read_tokens": 365545,
+    "output_tokens": 2834,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-04T15:16:47.117597+01:00",
+  "completed_at": "2026-12-04T15:17:32.413107+01:00"
+}

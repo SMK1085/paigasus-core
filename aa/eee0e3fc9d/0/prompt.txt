@@ -1,0 +1,183 @@
+check why the release PR is red
+
+---
+
+<agent-message from="a1395a53195e2f7a5">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  CI triage for PR #523 (moon ci, run 47340628165, job 145067269460). Read-only. Nothing edited, pushed, or re-run.
+  
+  FAILED TARGETS (measured, from moon-diagnostics ciReport.json of this run):
+  1. repo:deny. exit 1. Command: `cargo deny --locked --manifest-path rs/Cargo.toml check`
+  2. repo:osv. exit 1. Command: `ci/osv/run.sh`
+  Overall job exit: 1 (`##[error]Process completed with exit code 1.`). No other action failed.
+  
+  KEY ERROR LINES (verbatim from the job log, prefixes trimmed):
+  repo:deny:
+    error[yanked]: detected yanked crate (try `cargo update -p pin-project-lite`)
+    rs/Cargo.lock:302  pin-project-lite 0.2.17
+    warning[advisory-not-detected]: advisory was not encountered  (RUSTSEC-2023-0071)
+    warning[advisory-not-detected]: advisory was not encountered  (RUSTSEC-2026-0387)
+    advisories FAILED, bans ok, licenses ok, sources ok
+  repo:osv:
+    osv gate: vulnerabilities found.
+    npm cross-spawn@7.0.6 (severity 9.2), ids GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, fixed 6.0.7, 7.1.0
+    npm glob@14.0.4 (severity 6.3), ids GHSA-qxr8-q827-836c, fixed 14.0.6
+    npm minimatch@11.0.5 (severity 8.7), ids GHSA-c859-jr93-m5j4, GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, fixed 11.0.7, 11.0.8
+    in ts/pnpm-lock.yaml
+    osv gate: summary: osv-scanner: vulnerabilities found; shipped-path guard: pass.
+  Other (not failing): repo:affected-smoke and repo:release-parity-py show FAIL rows in the log, but those tasks are not in the failed list. The log also has many `iam.call_failed` JSON lines from console-core tests. These are expected test output.
+  
+  MAIN STATE (measured):
+  - Latest main ci.yml runs: 005b8944 (run 47340436419) = success, 13:05Z. 98827ffe (run 47333469151) = FAILURE, 12:21Z. 99cac68f, e192151e, 7070cb66 = success.
+  - Run 47333469151 failed on repo:deny with the same `error[yanked]` on pin-project-lite 0.2.17 and the same two advisory-not-detected warnings (its log was read via gh run view --log-failed; I did not check whether repo:osv failed there).
+  - Run 47340436419 passed, but moon buffer-only-failure hides passing output, so I could not confirm deny or osv output in that run. Only the job conclusion is measured.
+  - So the deny failure is on main too, at least once, and it predates PR #523.
+  
+  BRANCH STATE (measured):
+  - `git fetch origin` showed the branch was force-updated: ae6bac00 -> 35e75719.
+  - `git log -3 origin/release-plz-2026-11-21T15-42-26Z`: 35e75719 chore(rs): stamp the lockstep manifests to the release version; e9e22d35 chore: release; 005b8944 fix(rs): limit the export concurrency... (#569).
+  - `merge-base --is-ancestor origin/main <branch>` exit 0. Commits on main missing from branch: 0. The branch is NOT behind main. It is 2 commits ahead.
+  - The PR diff vs main touches rs/Cargo.lock (only paigasus-* crate versions 0.3.0->0.4.0, 0.8.0->0.9.0 etc.), py/uv.lock (3 lines), and changelogs/Cargo.toml version bumps. ts/pnpm-lock.yaml is NOT changed by the PR.
+  
+  BEST READING OF THE CAUSE (inference, not measured):
+  - repo:deny: the failure is not caused by the release diff. pin-project-lite 0.2.17 in rs/Cargo.lock is now yanked on the registry, and the same yank error appears on main run 47333469151. The PR did not change that package version. Fix path per the tool's own hint: `cargo update -p pin-project-lite` (needs a lockfile change, so a separate PR or a main fix). The two advisory-not-detected lines are warnings only.
+  - repo:osv: the three npm findings are in ts/pnpm-lock.yaml, which the PR does not touch. New advisories on unchanged dependencies usually come from the advisory database changing over time. This is an inference from the file list, not from a re-scan. The shipped-path guard passed.
+  - Both failures look like external state (yank, new advisories), not a defect in the release diff. This is inference. I did not re-run either gate.
+  
+  NOT DONE: I did not read the per-task stdout.log/stderr.log files in diag/states/ (the failure text was enough, from the job log). I did not run cargo deny or osv locally.
+  
+  Artifacts (paths):
+  - Log: /private/tmp/claude-501/s/528685152871/scratchpad/moonci.log
+  - Diagnostics: /private/tmp/claude-501/s/528685152871/scratchpad/diag/ciReport.json
+  - Main failed log: /private/tmp/claude-501/s/528685152871/scratchpad/main_fail.log
+</agent-message>
+
+---
+
+yes
+
+---
+
+<agent-message from="a80df2aed9933d5bc">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Both gates pass locally. I made one commit, af94a2a07fb544597225cc0bc647c0a440504eab (author Sven Maschek, signed with no 1Password error). I did not push or open a PR.
+  
+  Resolved versions:
+  - pin-project-lite: 0.2.17 -> 0.2.19 (`cargo update -p pin-project-lite`). The Cargo.lock diff has only that package's version and checksum lines.
+  - cross-spawn: 7.0.6 -> 7.1.2
+  - glob: 14.0.4 -> 14.0.7
+  - minimatch: 11.0.5 -> 11.0.10 (3.1.5 and 5.1.9 are unchanged)
+  
+  Overrides: none needed. I ran `pnpm -C ts update --recursive --depth Infinity cross-spawn glob minimatch`. That resolved the fixed versions inside the existing ranges. The existing `overrides:` lines for glob and minimatch in `ts/pnpm-workspace.yaml` were not touched. `ts/pnpm-workspace.yaml` is not modified, so no catalog entry was dropped. The minimum-release-age setting did not block anything.
+  
+  `git diff --stat`:
+  ```
+   rs/Cargo.lock     |  4 ++--
+   ts/pnpm-lock.yaml | 36 ++++++++++++++++++------------------
+   2 files changed, 20 insertions(+), 20 deletions(-)
+  ```
+  
+  Verification:
+  - `cargo deny --locked --manifest-path rs/Cargo.toml check` printed "advisories ok, bans ok, licenses ok, sources ok". The one warning was a "no crate matched advisory criteria" warning for RUSTSEC-2026-0387; I did not look at the other `advisory-not-detected` warning you mentioned. I did not capture the exit code. The shell pipeline lost it, so I am going by the printed result.
+  - `bash ci/osv/run.sh` printed "no known vulnerabilities in the npm or Python lockfiles" and "shipped-path guard: pass". Exit code not captured, same reason.
+  - `pnpm -C ts install --frozen-lockfile` finished with "Done" and no error (exit code not captured).
+  - `moon run repo:deny repo:osv` exited 0 ("Tasks: 2 completed").
+  - The commit-msg hook (commitlint) passed.
+  
+  Not run: `moon ci :deny :osv :build :test --base origin/main --include-relations`, and the other CI gates.
+  
+  One side effect of the fresh worktree: `pnpm install` printed a warning "could not replace the hook: can't rename commit-msg to commit-msg.old - file already exists". The commit hook still ran and passed.
+</agent-message>
+
+---
+
+<agent-message from="a7a3c44088ce9f0eb">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  SMA-890 is done. One commit, ff5c0036, on feature/sma-890-bump-images-0-4-0 in /Users/smaschek/dev/paigasus/paigasus-core/.claude/worktrees/sma-890. The commit hook ran commitlint and it passed. The author is Sven Maschek, from the repo git config. I did not push. Signing worked.
+  
+  ## Diff stat (15 files, 82 insertions, 22 deletions)
+  - charts/paigasus/tests/golden: iam-and-gateway-httproute.yaml (6), iam-and-gateway.yaml (6), iam-dpop.yaml (4), iam-history-conditions.yaml (4), iam-only.yaml (4)
+  - charts/paigasus/values.yaml: 8 lines, four tags to "0.4.0". Chart.yaml is not changed.
+  - rs/Cargo.lock: 4 lines, only the two version lines for paigasus-iam and paigasus-gateway.
+  - paigasus-gateway: CHANGELOG.md +31, Cargo.toml 1 line.
+  - paigasus-iam: CHANGELOG.md +12, Cargo.toml 1 line.
+  - gateway-console: CHANGELOG.md +9, package.json 1 line.
+  - iam-console: CHANGELOG.md +8, package.json 1 line.
+  - ts/pnpm-lock.yaml needed no change. The 0.3.0 commit did not change it either.
+  
+  Goldens: I ran `bash charts/paigasus/tests/render.sh --update`. It also changed iam-history-conditions.yaml, which did not exist when c09cec28 was made. The golden diffs contain only the 0.3.0 to 0.4.0 tag lines.
+  
+  ## Verification (exit codes read without a pipe)
+  - `bash ci/release-plan/run.sh --assert`: rc=0. The repo wrapper runs release_plan.py through the python-env.
+  - `moon run repo:helm-render --force`: rc=0, "all checks passed".
+  - `moon run repo:version-lockstep --force`: rc=0.
+  - `cd rs && cargo build -p paigasus-iam -p paigasus-gateway --locked`: rc=0. It built v0.4.0 of both crates.
+  - `moon run ts:fmt --force`: rc=0.
+  - `cargo update -w --offline`: rc=0. This changed only the two version lines.
+  - `pnpm exec prettier --check` on the rs CHANGELOG.md files and the two console app directories: rc=1, only for rs/crates/services/paigasus-gateway/CHANGELOG.md. The same file at HEAD also fails, so this was already so before my change. ts:fmt does not cover rs/*.md. I did not run `prettier --write` on it, because it rewrapped and broke old lines.
+  
+  I did not run:
+  - `repo:actionlint`. You said it is too heavy on this Mac. Its check 11 is the release-plan `--assert`, which I ran directly.
+  - The full `moon ci` graph, `repo:affected-smoke`, and the tests of the crates and consoles. Only the build and the gates above ran.
+  
+  ## Judgement calls to check
+  - **Changelog scope.** Entries under `[Unreleased]` stayed, as in the 0.3.0 commit, and now sit under the new 0.4.0 heading. `[Unreleased]` is empty. I added entries only for commits that did not appear in the changelog yet. Several are described from commit messages and diffs only, so please read them:
+    - paigasus-iam: `history_conditions`, `ExportToolDecisions`, `AuthorizeAudited` and the `allowed` audit outcome with migration m0017.
+    - paigasus-gateway: `[tool_history]`, the detectors table, `GET /v1/decisions/trace` with `[decision_log.export]`, the replay schema, the generation record, the Debug-output fix and the loopback host fix.
+  - **Skipped commits.** I did not list SMA-883 (98827ffe) beyond the existing `gateway_cache_tokens_total` entry. Its `!` marks the agent host, not the gateway. I also left out SMA-855 changes on the IAM side. I could not state them without guessing.
+  - **Breaking.** The only breaking marker is the existing one, "Breaking for a webhook configuration" (`judge_block`).
+  - **iam-console.** Its only commit is #521. It changed comments in moon.yml and nothing in the app. The 0.4.0 section is a short "Fixed" entry about build-task ordering, and it says the console has no other change.
+  - **gateway-console.** It has one "Added" entry, the "Decision trace" export page and the route `POST /api/decision-trace` (SMA-802). One line of that entry is longer than 100 characters. The SMA-753 console commit only touched moon.yml and has no entry.
+  
+  ## Changelog sections
+  The four 0.4.0 sections are in the files below. They are exact in the commit.
+  - /Users/smaschek/dev/paigasus/paigasus-core/.claude/worktrees/sma-890/rs/crates/services/paigasus-iam/CHANGELOG.md
+  - /Users/smaschek/dev/paigasus/paigasus-core/.claude/worktrees/sma-890/rs/crates/services/paigasus-gateway/CHANGELOG.md
+  - /Users/smaschek/dev/paigasus/paigasus-core/.claude/worktrees/sma-890/ts/apps/iam-console/CHANGELOG.md
+  - /Users/smaschek/dev/paigasus/paigasus-core/.claude/worktrees/sma-890/ts/apps/gateway-console/CHANGELOG.md
+  
+  The iam and gateway sections are long, because they hold the old Unreleased text. The text I added is below.
+  
+  **iam, new "Added" bullets** (after the existing judge and webhooks bullets; the "Fixed" bullet is the existing SMA-787 follow-up):
+  - `[tool_policies] history_conditions` (`IAM_TOOL_POLICIES__HISTORY_CONDITIONS`) lets a tool policy set hold a history rule. It is `false` by default. Then IAM refuses such a save with `tool-policy-history-unsupported` (SMA-753).
+  - The read action `ExportToolDecisions` for `org_admin`, the gRPC call `AuthorizeAudited`, the audit outcome `allowed`, and migration `m0017_audit_log_allowed`. IAM prunes the `allowed` partitions with the same `committed_months` value (SMA-802).
+  
+  **gateway, new "Added" bullets** (after the existing SMA-750, 856, 857 and 759 bullets):
+  - `[tool_history]` with `backend` memory or redis, `GATEWAY_TOOL_HISTORY__REDIS_URL` and `deadline`. IAM must set `history_conditions = true` first (SMA-753, SMA-867).
+  - Tool-call detectors with a finding and a severity, and the optional table `[tool_policy.detectors]` (SMA-855).
+  - `GET /v1/decisions/trace`, on when `[decision_log.export]` exists, with the capability `gateway.decision.trace`. The settings and limits are listed, `HEAD` is 405, and `max_concurrent` has a maximum of 32 NATS consumers (SMA-802).
+  - A relaxed replay schema for the decision trace (SMA-815).
+  - A generation record that detects a Redis reset of the decision log (SMA-821).
+  
+  **gateway, new "Fixed"** (the existing "Changed" section has no new entries):
+  - The gateway keeps tool arguments and raw content out of its `Debug` output (SMA-760).
+  - The gateway reads the host of the IAM address from the URI authority. The loopback check no longer reads a loopback address from the path or the user information (SMA-787).
+  
+  **iam-console:**
+  ```
+  ## [0.4.0] - 2026-12-04
+  
+  ### Fixed
+  
+  - The build and test tasks of the console no longer run at the same time as the `next-env.d.ts`
+    drift check of the repository. This is a change of the build order only. The console has no
+    other change in this version (SMA-841).
+  ```
+  
+  **gateway-console:**
+  ```
+  ## [0.4.0] - 2026-12-04
+  
+  ### Added
+  
+  - A new page, "Decision trace", lets a user export the tool decision trace of an organization as a
+    file. The gateway checks the permission. The page filters by time range and by API key ID. It refuses an API key
+    secret (`pgs_sk_`) in the filter. A new route, `POST /api/decision-trace`, sends the request to
+    the gateway. The page needs the gateway capability `gateway.decision.trace` (SMA-802).
+  ```
+  
+  ## Commit
+  - sha: ff5c0036
+  - message: `chore(release): bump the iam, gateway and console images to 0.4.0 (SMA-890)`. The body is a short paragraph with lines of 100 characters or fewer. It ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+  - The worktree is clean. I did not use amend, reset or `--no-verify`.
+</agent-message>
