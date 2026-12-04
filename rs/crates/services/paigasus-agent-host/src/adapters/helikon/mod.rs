@@ -13,6 +13,7 @@ pub mod refused_tool;
 pub mod runner;
 pub mod scripted;
 pub mod session;
+pub mod summarizer;
 pub mod timer_tools;
 
 use std::sync::Arc;

@@ -138,3 +138,42 @@ pub trait AgentRunner: Send + Sync {
     /// Run the flush turn: a memory-only model turn over the stored history of the thread.
     async fn flush(&self, spec: FlushSpec) -> FlushEnd;
 }
+
+/// Everything that one summary call needs (spec §6.4, D10): one model call over the stored
+/// history up to and with `covers_through`, then the host message `SUMMARY_REQUEST`.
+pub struct SummarySpec {
+    pub agent: AgentDefinition,
+    pub thread: ThreadId,
+    /// The last session sequence that the summary covers. The call reads no row after it.
+    pub covers_through: i64,
+    /// The output limit of the call (`max_tokens`).
+    pub max_tokens: u32,
+    pub cancel: CancellationToken,
+    /// The time limit of the whole call.
+    pub timeout: Duration,
+}
+
+/// How a summary call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SummaryEnd {
+    /// The model sent a `Finish` event and wrote text. A `Length` finish is also `Done`: the text
+    /// is used as it is.
+    Done {
+        text: String,
+    },
+    /// Any other end: a model error, a timeout, no `Finish` event or an empty text.
+    Failed {
+        error: String,
+    },
+    ContextExceeded,
+    /// The cancel token of the spec fired. The runtime can end a cancelled call in another way, so
+    /// the caller must also check its own cancel token (the lease and the shutdown token) and not
+    /// rely on this variant alone.
+    Cancelled,
+}
+
+/// Write the summary of a part of the history of a thread.
+#[async_trait]
+pub trait Summarizer: Send + Sync {
+    async fn summarize(&self, spec: SummarySpec) -> SummaryEnd;
+}

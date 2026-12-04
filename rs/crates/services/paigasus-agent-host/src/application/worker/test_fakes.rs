@@ -24,7 +24,7 @@ use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed
 use paigasus_agent_host_core::screen::{EventScreen, ScreenError, ScreenVerdict};
 use tokio::sync::{Notify, Semaphore};
 
-use super::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, UserTurn};
+use super::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -551,6 +551,37 @@ pub(crate) fn gauge(recorder: &DebuggingRecorder, name: &str) -> Option<f64> {
     })
 }
 
+/// The summarizer. It gives its ends in order and the last one repeats. It keeps the
+/// `covers_through` value of each call.
+pub(crate) struct FakeSummarizer {
+    ends: StdMutex<VecDeque<SummaryEnd>>,
+    calls: StdMutex<Vec<i64>>,
+}
+
+impl FakeSummarizer {
+    pub fn new(ends: Vec<SummaryEnd>) -> Self {
+        assert!(!ends.is_empty(), "a fake summarizer has at least one end");
+        Self {
+            ends: StdMutex::new(ends.into()),
+            calls: StdMutex::new(Vec::new()),
+        }
+    }
+
+    /// The `covers_through` value of each call, in call order.
+    pub fn calls(&self) -> Vec<i64> {
+        lock(&self.calls).clone()
+    }
+}
+
+#[async_trait]
+impl Summarizer for FakeSummarizer {
+    async fn summarize(&self, spec: SummarySpec) -> SummaryEnd {
+        lock(&self.calls).push(spec.covers_through);
+        let mut ends = lock(&self.ends);
+        if ends.len() > 1 { ends.pop_front().expect("a non-empty queue") } else { ends[0].clone() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -562,8 +593,8 @@ mod tests {
     use tokio::sync::Mutex;
     use tokio_util::sync::CancellationToken;
 
-    use super::{FakeRunner, resolved_agent};
-    use crate::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, UserTurn};
+    use super::{FakeRunner, FakeSummarizer, resolved_agent};
+    use crate::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, Summarizer, SummaryEnd, SummarySpec, UserTurn};
     use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
     use uuid::Uuid;
 
@@ -608,5 +639,22 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].turn.events, "host");
         assert_eq!(ws.lock().await.take_changes().changes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_fake_summarizer_gives_its_ends_in_order_and_keeps_the_cuts() {
+        let fake = FakeSummarizer::new(vec![SummaryEnd::ContextExceeded, SummaryEnd::Done { text: "s".to_owned() }]);
+        let spec = |covers_through| SummarySpec {
+            agent: resolved_agent(AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)), PrincipalId::from_uuid(Uuid::from_u128(3))).definition,
+            thread: ThreadId::from_uuid(Uuid::from_u128(5)),
+            covers_through,
+            max_tokens: 10,
+            cancel: CancellationToken::new(),
+            timeout: Duration::from_secs(1),
+        };
+        assert_eq!(fake.summarize(spec(7)).await, SummaryEnd::ContextExceeded);
+        assert_eq!(fake.summarize(spec(9)).await, SummaryEnd::Done { text: "s".to_owned() });
+        assert_eq!(fake.summarize(spec(11)).await, SummaryEnd::Done { text: "s".to_owned() });
+        assert_eq!(fake.calls(), [7, 9, 11]);
     }
 }

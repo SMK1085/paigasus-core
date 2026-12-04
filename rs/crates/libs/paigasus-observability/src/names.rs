@@ -220,7 +220,7 @@ pub const AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL: &str = "agent_host_memory_
 pub const AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL: &str = "agent_host_memory_s3_partial_applies_total";
 // Agent host context window: the token counters and the fixed overhead of a run. No label holds an agent.
 /// Input tokens of agent model calls. Labels: `kind` (`uncached`, `cache_read`, `cache_write`),
-/// `phase` (`run`, `flush`).
+/// `phase` (`run`, `flush`, `summary`).
 pub const AGENT_HOST_INPUT_TOKENS_TOTAL: &str = "agent_host_input_tokens_total";
 /// Output tokens of agent model calls. Label: `phase`.
 pub const AGENT_HOST_OUTPUT_TOKENS_TOTAL: &str = "agent_host_output_tokens_total";
