@@ -544,6 +544,12 @@ async fn m0008_adds_the_compaction_columns_with_their_defaults_and_checks() {
         let err = db.execute_unprepared(&format!("UPDATE agent SET {set} WHERE id = '{agent}'")).await.expect_err(set);
         assert!(err.to_string().contains(name), "{set}: {err}");
     }
+    // The accepted boundaries.
+    for set in ["verbatim_runs = 0", "verbatim_runs = 10", "summary_max_tokens = 256"] {
+        db.execute_unprepared(&format!("UPDATE agent SET {set} WHERE id = '{agent}'"))
+            .await
+            .unwrap_or_else(|e| panic!("{set}: {e}"));
+    }
     // The largest u32 values fit the bigint columns.
     db.execute_unprepared(&format!("UPDATE agent SET compact_at_tokens = 4294967295, summary_max_tokens = 4294967295 WHERE id = '{agent}'"))
         .await
@@ -583,6 +589,12 @@ async fn m0008_down_drops_the_columns_and_the_index() {
     };
     insert_inbox(&db, id(100), id(1), id(10), id(20)).await;
     insert_thread(&db, id(500), id(1)).await;
+    assert!(
+        support::scalar_bool(&db, "SELECT to_regclass('session_event_compacted_idx') IS NOT NULL AS v").await,
+        "the index must exist after up"
+    );
+    let partial = "SELECT indpred IS NOT NULL AS v FROM pg_index WHERE indexrelid = 'session_event_compacted_idx'::regclass";
+    assert!(support::scalar_bool(&db, partial).await, "the index must be partial");
     Migrator::down(&db, Some(1)).await.expect("down of m0008");
     for (table, col) in [
         ("agent", "compaction"),
@@ -605,7 +617,7 @@ async fn m0008_down_drops_the_columns_and_the_index() {
 }
 
 /// The README section about the rollback of m0007. A binary refuses a database that holds a
-/// migration it does not know: the row `m0008_unknown` stands for m0007 as an older binary sees it.
+/// migration it does not know: the row `m0009_unknown` stands for a migration after m0008 that this binary does not know.
 /// After the manual statements of the README, m0007 is as if it was never applied: `up` applies it
 /// again.
 #[tokio::test]
@@ -614,12 +626,12 @@ async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0008_unknown', 0)")
+    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0009_unknown', 0)")
         .await
         .expect("insert the unknown migration");
     let err = Migrator::up(&db, None).await.expect_err("an unknown applied migration must be refused");
-    assert!(err.to_string().contains("Migration file of version 'm0008_unknown' is missing"), "{err}");
-    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0008_unknown'")
+    assert!(err.to_string().contains("Migration file of version 'm0009_unknown' is missing"), "{err}");
+    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0009_unknown'")
         .await
         .expect("delete the unknown migration");
 
