@@ -117,6 +117,8 @@ fn context_patch(policy: Option<pb::ContextPolicy>) -> Result<ContextPolicyPatch
     Ok(ContextPolicyPatch {
         prompt_cache: policy.prompt_cache.map(prompt_cache_of).transpose()?.flatten(),
         overhead_budget_tokens: policy.overhead_budget_tokens,
+        // Task 3 maps the compaction fields.
+        ..ContextPolicyPatch::default()
     })
 }
 

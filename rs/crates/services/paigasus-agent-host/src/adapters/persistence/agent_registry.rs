@@ -186,6 +186,8 @@ fn row_to_agent(row: &QueryResult) -> Result<AgentRecord, RegistryError> {
             context: ContextPolicy {
                 prompt_cache: PromptCache::parse(&prompt_cache).ok_or_else(|| RegistryError::Store(format!("unknown prompt_cache: {prompt_cache}")))?,
                 overhead_budget_tokens: u32::try_from(budget).map_err(|_| RegistryError::Store(format!("overhead_budget_tokens out of range: {budget}")))?,
+                // Task 2 reads the stored compaction columns.
+                ..ContextPolicy::default()
             },
         },
         version: u64::try_from(version).map_err(|_| RegistryError::Store(format!("version out of range: {version}")))?,

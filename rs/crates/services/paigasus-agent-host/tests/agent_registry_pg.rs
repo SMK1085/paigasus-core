@@ -525,6 +525,7 @@ async fn a_created_agent_stores_and_returns_its_policy() {
     let policy = ContextPolicy {
         prompt_cache: PromptCache::OneHour,
         overhead_budget_tokens: 900,
+        ..ContextPolicy::default()
     };
     let created = reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
     assert_eq!(created.definition.context, policy);
@@ -539,10 +540,15 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
     let policy = ContextPolicy {
         prompt_cache: PromptCache::Off,
         overhead_budget_tokens: 900,
+        ..ContextPolicy::default()
     };
     reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
     let patch = |prompt_cache, overhead_budget_tokens| AgentWrite {
-        context: ContextPolicyPatch { prompt_cache, overhead_budget_tokens },
+        context: ContextPolicyPatch {
+            prompt_cache,
+            overhead_budget_tokens,
+            ..ContextPolicyPatch::default()
+        },
         ..write("one")
     };
     // The cache field only: the budget stays.
@@ -551,7 +557,8 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 900
+            overhead_budget_tokens: 900,
+            ..ContextPolicy::default()
         }
     );
     // The budget only: the field that the first update set survives the second update.
@@ -560,7 +567,8 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 5
+            overhead_budget_tokens: 5,
+            ..ContextPolicy::default()
         }
     );
     // No policy field: both stay.
@@ -569,7 +577,8 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 5
+            overhead_budget_tokens: 5,
+            ..ContextPolicy::default()
         }
     );
     let got = reg.get(u(10)).await.expect("get").expect("row");
@@ -595,6 +604,7 @@ async fn an_update_merges_into_the_policy_that_a_concurrent_writer_committed() {
         context: ContextPolicyPatch {
             prompt_cache: Some(PromptCache::OneHour),
             overhead_budget_tokens: None,
+            ..ContextPolicyPatch::default()
         },
         ..write("one")
     };
@@ -611,7 +621,8 @@ async fn an_update_merges_into_the_policy_that_a_concurrent_writer_committed() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 777
+            overhead_budget_tokens: 777,
+            ..ContextPolicy::default()
         }
     );
     assert_eq!(updated.version, 3);
@@ -627,6 +638,7 @@ async fn a_refusal_of_the_check_rolls_the_update_back() {
         context: ContextPolicyPatch {
             prompt_cache: None,
             overhead_budget_tokens: Some(42),
+            ..ContextPolicyPatch::default()
         },
         ..write("two")
     };
@@ -636,7 +648,8 @@ async fn a_refusal_of_the_check_rolls_the_update_back() {
             f.context,
             ContextPolicy {
                 prompt_cache: PromptCache::default(),
-                overhead_budget_tokens: 42
+                overhead_budget_tokens: 42,
+                ..ContextPolicy::default()
             }
         );
         Err(RegistryError::Invalid("overhead_budget_tokens"))

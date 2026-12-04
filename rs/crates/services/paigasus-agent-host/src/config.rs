@@ -1275,7 +1275,7 @@ impl Config {
 #[cfg(test)]
 #[allow(clippy::result_large_err)]
 mod tests {
-    use paigasus_agent_host_core::context::{ContextPolicy, ModelLimits, OVERHEAD_BUDGET_TOKENS_MIN};
+    use paigasus_agent_host_core::context::{Compaction, ContextPolicy, ModelLimits, OVERHEAD_BUDGET_TOKENS_MIN};
 
     use super::*;
 
@@ -2676,6 +2676,8 @@ mod tests {
             };
             let policy = ContextPolicy {
                 overhead_budget_tokens: OVERHEAD_BUDGET_TOKENS_MIN,
+                // `Off` keeps the compaction threshold rule out of this budget check.
+                compaction: Compaction::Off,
                 ..ContextPolicy::default()
             };
             policy.validate(Some(limits)).is_ok()

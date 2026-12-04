@@ -52,6 +52,8 @@ impl AgentResolver for PgAgentResolver {
                 context: ContextPolicy {
                     prompt_cache: PromptCache::parse(&prompt_cache).ok_or_else(|| RepositoryError::Store(format!("unknown prompt_cache: {prompt_cache}")))?,
                     overhead_budget_tokens: u32::try_from(budget).map_err(|_| RepositoryError::Store(format!("overhead_budget_tokens out of range: {budget}")))?,
+                    // Task 2 reads the stored compaction columns.
+                    ..ContextPolicy::default()
                 },
             },
             principal: PrincipalId::from_uuid(principal),

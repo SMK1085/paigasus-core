@@ -121,6 +121,8 @@ fn write(name: &str, model: &str, instructions: &str, tools: &[String], context:
         context: ContextPolicyPatch {
             prompt_cache: context.prompt_cache.map(PromptCache::from),
             overhead_budget_tokens: context.overhead_budget_tokens,
+            // Task 4 maps the compaction fields.
+            ..ContextPolicyPatch::default()
         },
     }
 }
@@ -246,7 +248,8 @@ mod tests {
             write.context,
             ContextPolicyPatch {
                 prompt_cache: Some(PromptCache::OneHour),
-                overhead_budget_tokens: None
+                overhead_budget_tokens: None,
+                ..ContextPolicyPatch::default()
             }
         );
         let write = create(json!({ "context": { "overhead_budget_tokens": 800 } })).expect("parses").write();
@@ -254,7 +257,8 @@ mod tests {
             write.context,
             ContextPolicyPatch {
                 prompt_cache: None,
-                overhead_budget_tokens: Some(800)
+                overhead_budget_tokens: Some(800),
+                ..ContextPolicyPatch::default()
             }
         );
     }
@@ -266,6 +270,7 @@ mod tests {
         let stored = ContextPolicy {
             prompt_cache: PromptCache::OneHour,
             overhead_budget_tokens: 700,
+            ..ContextPolicy::default()
         };
         for context in [
             json!({ "overhead_budget_tokens": null }),
@@ -306,6 +311,7 @@ mod tests {
                 context: ContextPolicy {
                     prompt_cache: PromptCache::Off,
                     overhead_budget_tokens: 700,
+                    ..ContextPolicy::default()
                 },
             },
             version: 1,

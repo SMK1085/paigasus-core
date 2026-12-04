@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch, ModelLimits, PromptCache};
+use paigasus_agent_host_core::context::{Compaction, ContextPolicy, ContextPolicyPatch, ModelLimits, PromptCache};
 use paigasus_agent_host_core::inbox::Inbox;
 use paigasus_agent_host_core::registry::{FieldsCheck, Page, RegistryError};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -958,7 +958,26 @@ async fn an_archived_gateway_agent_does_not_hold_the_gateway() {
 fn with_policy(model: &str, prompt_cache: Option<PromptCache>, overhead_budget_tokens: Option<u32>) -> AgentWrite {
     AgentWrite {
         model_id: model.to_owned(),
-        context: ContextPolicyPatch { prompt_cache, overhead_budget_tokens },
+        context: ContextPolicyPatch {
+            prompt_cache,
+            overhead_budget_tokens,
+            ..ContextPolicyPatch::default()
+        },
+        ..fields()
+    }
+}
+
+/// A write that sets only the budget and turns compaction off. `w10k` and `w2k` have a `max_output_tokens`
+/// of 1000, so the default summary size 4096 is invalid on them, and the threshold rule does not apply to `off`.
+fn with_budget_only(model: &str, overhead_budget_tokens: Option<u32>) -> AgentWrite {
+    AgentWrite {
+        model_id: model.to_owned(),
+        context: ContextPolicyPatch {
+            overhead_budget_tokens,
+            compaction: Some(Compaction::Off),
+            summary_max_tokens: Some(256),
+            ..ContextPolicyPatch::default()
+        },
         ..fields()
     }
 }
@@ -993,7 +1012,8 @@ async fn a_create_with_context_stores_it() {
         record.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 900
+            overhead_budget_tokens: 900,
+            ..ContextPolicy::default()
         }
     );
 }
@@ -1008,7 +1028,8 @@ async fn an_update_without_context_keeps_the_stored_policy() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::Off,
-            overhead_budget_tokens: 900
+            overhead_budget_tokens: 900,
+            ..ContextPolicy::default()
         }
     );
 }
@@ -1023,7 +1044,8 @@ async fn an_update_with_one_field_changes_only_that_field() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 900
+            overhead_budget_tokens: 900,
+            ..ContextPolicy::default()
         }
     );
 }
@@ -1043,7 +1065,8 @@ async fn a_field_changed_by_one_update_survives_a_second_update_that_leaves_it_o
         stored(&h, id.id).definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 900
+            overhead_budget_tokens: 900,
+            ..ContextPolicy::default()
         }
     );
     // A stale version still fails, and it changes nothing.
@@ -1079,26 +1102,26 @@ async fn an_out_of_range_budget_is_invalid() {
 async fn a_budget_at_the_room_of_the_model_is_invalid() {
     let h = harness(Answer::Grants(BOTH));
     assert_eq!(
-        h.admin.create(&user(), org(), with_policy("w10k", None, Some(10_000))).await,
+        h.admin.create(&user(), org(), with_budget_only("w10k", Some(10_000))).await,
         Err(AdminError::InvalidField("overhead_budget_tokens"))
     );
-    h.admin.create(&user(), org(), with_policy("w10k", None, Some(9_999))).await.expect("below the room");
+    h.admin.create(&user(), org(), with_budget_only("w10k", Some(9_999))).await.expect("below the room");
 }
 
 #[tokio::test]
 async fn a_model_change_checks_the_stored_budget_against_the_new_room() {
     let h = harness(Answer::Grants(BOTH));
-    let created = h.admin.create(&user(), org(), with_policy("w10k", None, Some(5_000))).await.expect("created");
+    let created = h.admin.create(&user(), org(), with_budget_only("w10k", Some(5_000))).await.expect("created");
     let id = key(created.definition.id.uuid());
     // The update names no context. The stored budget 5000 is above the room 2000 of `w2k`.
     assert_eq!(
-        h.admin.update(&user(), id, 1, with_policy("w2k", None, None)).await,
+        h.admin.update(&user(), id, 1, with_budget_only("w2k", None)).await,
         Err(AdminError::InvalidField("overhead_budget_tokens"))
     );
     let row = stored(&h, id.id);
     assert_eq!((row.version, row.definition.model_id.as_str(), row.definition.context.overhead_budget_tokens), (1, "w10k", 5_000));
     // A budget below the new room passes.
-    h.admin.update(&user(), id, 1, with_policy("w2k", None, Some(1_999))).await.expect("updated");
+    h.admin.update(&user(), id, 1, with_budget_only("w2k", Some(1_999))).await.expect("updated");
 }
 
 #[tokio::test]

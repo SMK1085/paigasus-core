@@ -78,6 +78,7 @@ async fn the_resolver_reads_the_policy() {
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
             overhead_budget_tokens: 7,
+            ..ContextPolicy::default()
         }
     );
 }
