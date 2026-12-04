@@ -31,8 +31,9 @@ use crate::report::notice_line;
 use crate::sse::{self, Record};
 use crate::types::HoldKey;
 
-/// The upstream fields a notice chunk copies, in upstream order. `object` is not copied: a notice
-/// chunk always says `chat.completion.chunk`, or openai-python would skip it.
+/// The upstream fields a notice chunk copies. `object` is not copied: a notice chunk always says
+/// `chat.completion.chunk`, or openai-python would skip it. The stream meta keeps the order in
+/// which each key is first seen, and each record adds its keys in the order of this list.
 const META_KEYS: [&str; 4] = ["id", "created", "model", "system_fingerprint"];
 
 #[derive(Default)]
@@ -81,6 +82,24 @@ fn meta_of(v: &Value) -> Map<String, Value> {
         }
     }
     m
+}
+
+/// Updates the stream meta in place with the scalar `META_KEYS` fields of an accepted record.
+/// Same result as inserting every field of `meta_of(v)`, without a new map and without a copy of
+/// a string that did not change. A key is never removed (`Map::remove` would change the order),
+/// and a number is always written, because `0.0 == -0.0` but the two print differently.
+fn update_meta(meta: &mut Map<String, Value>, v: &Value) {
+    let Value::Object(top) = v else { return };
+    for k in META_KEYS {
+        let Some(x @ (Value::String(_) | Value::Number(_))) = top.get(k) else { continue };
+        match meta.get_mut(k) {
+            Some(Value::String(old)) if matches!(x, Value::String(new) if new == old) => {}
+            Some(slot) => *slot = x.clone(),
+            None => {
+                meta.insert(k.to_owned(), x.clone());
+            }
+        }
+    }
 }
 
 fn notice_chunk(meta: &Map<String, Value>, choice: u32, text: &str) -> Bytes {
@@ -200,9 +219,7 @@ impl Protocol for OpenAiStream {
             planned.push(after);
         }
         // Phase 2 applies the checked record. Only an accepted record updates the notice meta.
-        for (k, v) in meta_of(&value) {
-            self.meta.insert(k, v);
-        }
+        update_meta(&mut self.meta, &value);
         let (mut touches, mut opened, mut completed) = (Vec::new(), Vec::new(), Vec::new());
         for (cv, after) in choices.into_iter().zip(planned) {
             let key = HoldKey::Choice(cv.index);
@@ -372,6 +389,7 @@ mod tests {
     use crate::protocol::{Protocol, Step, Verdict, Verdicts, per_call};
     use crate::sse::Record;
     use crate::types::{BlockCode, Decision, HoldKey};
+    use proptest::prelude::*;
     use serde_json::{Value, json};
 
     fn rec(s: &str) -> Record {
@@ -916,5 +934,64 @@ mod tests {
             acts.extend(i.push(c.as_bytes(), t0));
         }
         assert!(acts.contains(&crate::interceptor::Action::Count(crate::interceptor::Metric::OnFailure("malformed"))), "{acts:?}");
+    }
+
+    fn old_update(meta: &mut Map<String, Value>, v: &Value) {
+        for (k, x) in meta_of(v) {
+            meta.insert(k, x);
+        }
+    }
+
+    const META_VALUES: [&str; 9] = ["\"s\"", "0", "0.0", "-0", "1.0", "7", "null", "[]", "{}"];
+    const META_RECORD_KEYS: [&str; 6] = ["id", "created", "model", "system_fingerprint", "object", "choices"];
+
+    /// A top-level object with a random subset of the meta keys plus `object` and `choices`, in a
+    /// random order, with scalar and non-scalar values. One record in ten is a non-object.
+    fn meta_record() -> impl Strategy<Value = Value> {
+        let object = prop::collection::vec((0..META_RECORD_KEYS.len(), 0..META_VALUES.len()), 0..9).prop_map(|pairs| {
+            let body: Vec<String> = pairs.iter().map(|(k, v)| format!("\"{}\":{}", META_RECORD_KEYS[*k], META_VALUES[*v])).collect();
+            serde_json::from_str::<Value>(&format!("{{{}}}", body.join(","))).unwrap()
+        });
+        prop_oneof![9 => object, 1 => Just(json!([]))]
+    }
+
+    proptest! {
+        #[test]
+        fn update_meta_matches_the_old_loop(records in prop::collection::vec(meta_record(), 1..12)) {
+            let (mut a, mut b) = (Map::new(), Map::new());
+            for r in &records {
+                old_update(&mut a, r);
+                update_meta(&mut b, r);
+                prop_assert_eq!(serde_json::to_vec(&a).unwrap(), serde_json::to_vec(&b).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn a_negative_zero_meta_number_is_written() {
+        let open = chunk(json!([{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"rm","arguments":"{"}}]}}])).replace("\"created\":1", "\"created\":0.0");
+        let next = chunk(json!([{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}])).replace("\"created\":1", "\"created\":-0");
+        let mut p = OpenAiStream::default();
+        let mut v = Verdicts::new();
+        p.step(rec(&open), &v).ok().unwrap();
+        p.step(rec(&next), &v).ok().unwrap();
+        v.insert(HoldKey::Choice(0), Verdict::BlockAll(BlockCode::Truncated));
+        let closing = String::from_utf8(p.closing(&v).concat()).unwrap();
+        assert!(closing.contains("\"created\":-0.0"), "{closing}");
+    }
+
+    #[test]
+    fn release_uses_the_meta_of_its_own_frame() {
+        let a = chunk(json!([{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"rm","arguments":"{}"}}]},"finish_reason":"tool_calls"}]))
+            .replace("chatcmpl-1", "a");
+        let b = chunk(json!([{"index":0,"delta":{"content":"x"}}])).replace("chatcmpl-1", "b");
+        let mut p = OpenAiStream::default();
+        let mut v = Verdicts::new();
+        let Step::Frame { frame, .. } = p.step(rec(&a), &v).ok().unwrap() else { panic!("a frame") };
+        p.step(rec(&b), &v).ok().unwrap();
+        v.insert(HoldKey::Choice(0), Verdict::BlockAll(BlockCode::Policy));
+        let out = String::from_utf8(p.release(frame, &v).concat()).unwrap();
+        assert_eq!(out.matches("\"id\":\"a\"").count(), 2, "the notice and the frame both say a: {out}");
+        assert!(!out.contains("\"id\":\"b\""), "{out}");
     }
 }
