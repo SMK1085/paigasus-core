@@ -347,5 +347,5 @@
 # ca_file         = "/etc/paigasus/nats/ca.pem"  # optional; REPLACES the system trust store (absent: system roots)
 # max_events      = 64000                        # default shown; 1 to 64000
 # max_range_days  = 30                           # default shown; 1 to 30
-# max_concurrent  = 2                            # default shown; 1 to 64
+# max_concurrent  = 2                            # default shown; 1 to 32
 # timeout_secs    = 60                           # default shown; 1 to 3600

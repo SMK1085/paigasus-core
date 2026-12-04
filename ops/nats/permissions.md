@@ -313,7 +313,8 @@ four identities are in `subjects.env` (`GW_DEC_*`). This table renders that file
   `js-consumer` is 32. The export deletes its consumer on every exit path. A consumer that a crash leaves
   goes away after its `inactive_threshold` of 5 s. A NATS "maximum consumers" error gives the tenant a 429.
   To size `max_concurrent` before a rollout, use `max_concurrent ≤ (32 − CLI headroom) / replicas`. For example,
-  4 replicas and a CLI headroom of 4 give `max_concurrent ≤ 7`.
+  4 replicas and a CLI headroom of 4 give `max_concurrent ≤ 7`. The gateway config refuses a
+  `max_concurrent` above 32, because one replica cannot use more consumers than `js-consumer`.
 - The provisioner makes the stream (P-15). The `nats` CLI calls `$JS.API.INFO` at start. The
   provisioner also has `$JS.API.STREAM.>`, which the publisher does not have. It is an operator
   artifact, as `iam-provisioner` is (§9).

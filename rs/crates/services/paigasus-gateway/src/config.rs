@@ -1725,7 +1725,7 @@ pub struct DecisionExportConfig {
     /// The longest time range of one export, in days, 1 to 30.
     #[serde(default = "default_export_max_range_days")]
     pub max_range_days: u32,
-    /// The number of exports that run at the same time, 1 to `MAX_EXPORT_CONCURRENT` (64).
+    /// The number of exports that run at the same time, 1 to `MAX_EXPORT_CONCURRENT` (32).
     #[serde(default = "default_export_max_concurrent")]
     pub max_concurrent: usize,
     /// The time limit of one export, in seconds, 1 to `MAX_EXPORT_TIMEOUT_SECS` (3600).
@@ -1733,8 +1733,10 @@ pub struct DecisionExportConfig {
     pub timeout_secs: u64,
 }
 
-/// The most exports that can run at the same time. An unbounded value could exceed `Semaphore::MAX_PERMITS` and panic.
-const MAX_EXPORT_CONCURRENT: usize = 64;
+/// The most exports that can run at the same time in one replica. Each export uses one NATS consumer,
+/// and the `js-consumer` limit is 32 (`ops/nats/permissions.md`), so a larger value cannot fit. The
+/// bound also keeps the value below `Semaphore::MAX_PERMITS`, which would panic.
+const MAX_EXPORT_CONCURRENT: usize = 32;
 /// The longest time limit of one export, in seconds. An unbounded value could overflow `Instant::now() + timeout`.
 const MAX_EXPORT_TIMEOUT_SECS: u64 = 3600;
 
@@ -4167,7 +4169,7 @@ mod tests {
             (format!("{base}\nmax_range_days = 0"), "decision_log.export.max_range_days"),
             (format!("{base}\nmax_range_days = 31"), "decision_log.export.max_range_days"),
             (format!("{base}\nmax_concurrent = 0"), "decision_log.export.max_concurrent"),
-            (format!("{base}\nmax_concurrent = 65"), "decision_log.export.max_concurrent"),
+            (format!("{base}\nmax_concurrent = 33"), "decision_log.export.max_concurrent"),
             (format!("{base}\nmax_concurrent = 9223372036854775807"), "decision_log.export.max_concurrent"),
             (format!("{base}\ntimeout_secs = 0"), "decision_log.export.timeout_secs"),
             (format!("{base}\ntimeout_secs = 3601"), "decision_log.export.timeout_secs"),
@@ -4179,7 +4181,7 @@ mod tests {
         }
         let ok = format!("[decision_log.export]\n{base}\nmax_events = {MAX_ROUTE_MAX_EVENTS}\nmax_range_days = 30");
         assert!(dl_validate(&ok).is_ok());
-        for limits in ["max_concurrent = 1\ntimeout_secs = 1", "max_concurrent = 64\ntimeout_secs = 3600"] {
+        for limits in ["max_concurrent = 1\ntimeout_secs = 1", "max_concurrent = 32\ntimeout_secs = 3600"] {
             let ok = format!("[decision_log.export]\n{base}\n{limits}");
             assert!(dl_validate(&ok).is_ok(), "{limits}");
         }
