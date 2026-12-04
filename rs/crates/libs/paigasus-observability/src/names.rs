@@ -195,7 +195,8 @@ pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_secon
 pub const AGENT_HOST_EVENTS_SCREENED_TOTAL: &str = "agent_host_events_screened_total";
 /// Run commits that the memory store refused with a version conflict. No label.
 pub const AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL: &str = "agent_host_commit_memory_conflicts_total";
-/// Run commits whose COMMIT statement failed, so the outcome is unknown. No label.
+/// Run commits and compaction writes whose COMMIT statement failed, so the outcome is unknown.
+/// No label.
 pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_outcome_unknown_total";
 /// Restarts of a worker of the pool. No label.
 pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";

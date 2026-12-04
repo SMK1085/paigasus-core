@@ -105,13 +105,29 @@ enum Flushed {
     ContextExceeded,
 }
 
-/// Sorts an error of a fenced write. A lost lease and an unknown outcome drop the keeper, as for a
-/// run commit. `NotCompactable` (an open deferral, a closed thread or a newer summary) ends the
-/// compaction with no count: the thread changed under the compaction, and nothing is wrong. Any
-/// other error goes back to the caller, which counts a failure.
-fn sort_error(job: &CompactionJob, e: CommitError) -> Flow<CommitError> {
+/// The names of the fenced writes in a log line. They are the `operation` labels of a lost lease
+/// in the persistence adapter.
+const WRITE_FLUSH: &str = "flush";
+const WRITE_COMPACTION: &str = "compaction";
+const WRITE_CLOSE: &str = "close_thread";
+const WRITE_GUARD: &str = "compaction_guard";
+
+/// Sorts an error of the fenced write `write`. A lost lease and an unknown outcome drop the
+/// keeper, as for a run commit: a WARN names the write, and an unknown outcome also counts in
+/// `agent_host_commit_outcome_unknown_total`. `NotCompactable` (an open deferral, a closed thread
+/// or a newer summary) ends the compaction with no count: the thread changed under the compaction,
+/// and nothing is wrong. Any other error goes back to the caller, which counts a failure.
+fn sort_error(job: &CompactionJob, write: &'static str, e: CommitError) -> Flow<CommitError> {
     match e {
-        CommitError::LeaseLost | CommitError::OutcomeUnknown => Err(CompactionStep::Drop),
+        CommitError::LeaseLost => {
+            tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), write, outcome = "lease_lost", "a compaction write lost the lease; the worker drops the lease");
+            Err(CompactionStep::Drop)
+        }
+        CommitError::OutcomeUnknown => {
+            metrics::counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL).increment(1);
+            tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), write, outcome = "outcome_unknown", "the outcome of a compaction write is unknown; the worker drops the lease");
+            Err(CompactionStep::Drop)
+        }
         CommitError::NotCompactable => {
             tracing::debug!(run = %job.run.uuid(), thread = %job.thread.uuid(), "the thread cannot be compacted now; the compaction stops");
             Err(CompactionStep::Next)
@@ -196,7 +212,7 @@ impl RunWorker {
             Decision::ClearMark => match keeper.update_compaction_guard(guard_update(job, GuardWrite::ClearMark)).await {
                 Ok(_) => Ok(()),
                 Err(e) => {
-                    let e = sort_error(job, e)?;
+                    let e = sort_error(job, WRITE_GUARD, e)?;
                     tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), error = %e, "the compaction mark cannot be cleared");
                     Ok(())
                 }
@@ -338,7 +354,7 @@ impl RunWorker {
         match keeper.commit_flush(record).await {
             Ok(()) => Ok(Flushed::Done),
             // `MemoryRejected` keeps only its `Display` text, never the path (spec §6.8).
-            Err(e) => Ok(Flushed::Failed(sort_error(job, e)?.to_string())),
+            Err(e) => Ok(Flushed::Failed(sort_error(job, WRITE_FLUSH, e)?.to_string())),
         }
     }
 
@@ -388,7 +404,7 @@ impl RunWorker {
                 Ok(())
             }
             Err(e) => {
-                let e = sort_error(job, e)?;
+                let e = sort_error(job, WRITE_COMPACTION, e)?;
                 self.failed(keeper, job, Mode::Summarize, e.to_string(), shutdown).await
             }
         }
@@ -402,7 +418,7 @@ impl RunWorker {
                 Ok(())
             }
             Err(e) => {
-                let e = sort_error(job, e)?;
+                let e = sort_error(job, WRITE_CLOSE, e)?;
                 self.failed(keeper, job, mode, e.to_string(), shutdown).await
             }
         }
@@ -417,7 +433,7 @@ impl RunWorker {
         let failures = match keeper.update_compaction_guard(guard_update(job, GuardWrite::Failed)).await {
             Ok(failures) => failures,
             Err(e) => {
-                let e = sort_error(job, e)?;
+                let e = sort_error(job, WRITE_GUARD, e)?;
                 tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), error = %e, "the compaction failure cannot be counted on the thread");
                 return Ok(());
             }
@@ -441,7 +457,7 @@ impl RunWorker {
                 );
             }
             Err(e) => {
-                let e = sort_error(job, e)?;
+                let e = sort_error(job, WRITE_CLOSE, e)?;
                 tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), error = %e, "the forced rotate cannot close the thread");
             }
         }

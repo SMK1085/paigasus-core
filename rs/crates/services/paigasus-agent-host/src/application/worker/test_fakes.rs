@@ -613,6 +613,9 @@ pub(crate) struct FakeSummarizer {
     /// When set, each call keeps the number of committer calls before it, so that a test can put
     /// the summary call in order with the writes.
     pub committer: Option<Arc<FakeCommitter>>,
+    /// Each call waits for its cancel token, then gives its end (a cancelled call can end as
+    /// `Done`, as the runtime can).
+    pub waits_for_cancel: bool,
     writes_before: StdMutex<Vec<usize>>,
     max_tokens: StdMutex<Vec<u32>>,
 }
@@ -624,6 +627,7 @@ impl FakeSummarizer {
             ends: StdMutex::new(ends.into()),
             calls: StdMutex::new(Vec::new()),
             committer: None,
+            waits_for_cancel: false,
             writes_before: StdMutex::new(Vec::new()),
             max_tokens: StdMutex::new(Vec::new()),
         }
@@ -650,6 +654,9 @@ impl Summarizer for FakeSummarizer {
     async fn summarize(&self, spec: SummarySpec) -> SummaryEnd {
         lock(&self.calls).push(spec.covers_through);
         lock(&self.max_tokens).push(spec.max_tokens);
+        if self.waits_for_cancel {
+            spec.cancel.cancelled().await;
+        }
         if let Some(committer) = &self.committer {
             lock(&self.writes_before).push(committer.calls().len());
         }

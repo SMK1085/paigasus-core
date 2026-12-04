@@ -12,7 +12,7 @@ use paigasus_agent_host_core::context::{Compaction, ContextPolicy, ModelLimits};
 use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::inbox::{EventStatus, InboxEvent};
-use paigasus_agent_host_core::lease::LeaseHandle;
+use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::memory::{MEMORY_TOOL_NAME, MemoryCaps, MemoryPath};
 use paigasus_agent_host_core::ports::{MemoryApplyError, SessionTail};
 use paigasus_agent_host_core::retry::RetryPolicy;
@@ -158,6 +158,8 @@ struct Parts {
     summary: Vec<SummaryEnd>,
     compaction_results: Vec<Result<u32, CommitError>>,
     memory_sink: bool,
+    summary_waits: bool,
+    heartbeat: Result<(), HeartbeatError>,
 }
 
 impl Default for Parts {
@@ -171,6 +173,8 @@ impl Default for Parts {
             summary: vec![SummaryEnd::Done { text: SUMMARY.to_owned() }],
             compaction_results: Vec::new(),
             memory_sink: false,
+            summary_waits: false,
+            heartbeat: Ok(()),
         }
     }
 }
@@ -185,11 +189,12 @@ struct Rig {
 }
 
 fn rig(parts: Parts) -> Rig {
-    let leases = Arc::new(FakeLeases::new(Ok(())));
+    let leases = Arc::new(FakeLeases::new(parts.heartbeat));
     let memory = Arc::new(TestMemoryStore::default());
     let committer = Arc::new(FakeCommitter::for_compaction(parts.compaction_results, parts.memory_sink.then(|| memory.clone())));
     let mut summarizer = FakeSummarizer::new(parts.summary);
     summarizer.committer = Some(committer.clone());
+    summarizer.waits_for_cancel = parts.summary_waits;
     let summarizer = Arc::new(summarizer);
     let runner = Arc::new(parts.runner);
     let sessions = Arc::new(FakeSessionReader::new(parts.guard, parts.tail));
@@ -721,4 +726,79 @@ fn prime_sets_every_compaction_series_to_zero() {
     }
     want.sort();
     assert_eq!(series, want);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_outcome_in_a_write_drops_the_lease_and_counts_it() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (logs, _log_guard) = paigasus_logging::test_support::capture_logs();
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_write("/notes/index.md", "kept"),
+        compaction_results: vec![Err(CommitError::OutcomeUnknown)],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Dropped);
+    assert_eq!(r.calls(), ["Commit", "Flush"], "no write follows an unknown outcome");
+    assert!(r.summarizer.calls().is_empty());
+    assert_eq!(r.leases.releases(), 0);
+    let counters = Counters::take(&recorder);
+    assert_eq!(counters.get(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, None), 1);
+    assert_eq!(total_compactions(&counters), 0);
+    let text = logs.text();
+    let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN") && l.contains("outcome_unknown")).collect();
+    assert_eq!(warns.len(), 1, "{text}");
+    assert!(warns[0].contains("flush"), "{}", warns[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_lease_in_a_write_is_logged_with_the_write() {
+    let (logs, _log_guard) = paigasus_logging::test_support::capture_logs();
+    let r = rig(Parts {
+        compaction_results: vec![Err(CommitError::LeaseLost)],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Dropped);
+    let text = logs.text();
+    let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN") && l.contains("lease_lost")).collect();
+    assert_eq!(warns.len(), 1, "{text}");
+    assert!(warns[0].contains("write=\"compaction\"") || warns[0].contains("write=compaction"), "{}", warns[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_the_summary_commits_no_summary() {
+    // The fake summary call ends as `Done` after its cancel, as the runtime can.
+    let r = rig(Parts {
+        summary_waits: true,
+        ..Parts::default()
+    });
+    let shutdown = CancellationToken::new();
+    let (end, ()) = tokio::time::timeout(Duration::from_secs(3600), async {
+        tokio::join!(r.worker.serve(handle(), &shutdown), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            shutdown.cancel();
+        })
+    })
+    .await
+    .expect("serve ends within one hour of test time");
+    assert_eq!(end, LeaseEnd::Shutdown);
+    assert_eq!(r.summarizer.calls().len(), 1);
+    assert_eq!(r.calls(), ["Commit"], "a cancelled summary call commits nothing");
+    assert_eq!(r.leases.releases(), 1, "the lease is released");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_lease_during_the_summary_commits_no_summary() {
+    // The heartbeat finds the lease lost while the summary call waits. The call then ends as
+    // `Done`, as the runtime can.
+    let r = rig(Parts {
+        summary_waits: true,
+        heartbeat: Err(HeartbeatError::LeaseLost),
+        ..Parts::default()
+    });
+    let end = tokio::time::timeout(Duration::from_secs(3600), r.serve()).await.expect("serve ends within one hour of test time");
+    assert_eq!(end, LeaseEnd::Dropped);
+    assert_eq!(r.summarizer.calls().len(), 1);
+    assert_eq!(r.calls(), ["Commit"], "a lost lease commits no summary");
+    assert_eq!(r.leases.releases(), 0);
 }
