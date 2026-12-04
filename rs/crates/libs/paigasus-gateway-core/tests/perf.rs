@@ -74,10 +74,7 @@ fn measure(format: Format, name: &str, body: &str) {
         })
         .collect();
     ms.sort_by(|a, b| a.total_cmp(b));
-    println!(
-        "T-perf {name} warm: median {:.3} ms/MiB, min {:.3}, max {:.3} (15 passes)",
-        ms[7], ms[0], ms[14]
-    );
+    println!("T-perf {name} warm: median {:.3} ms/MiB, min {:.3}, max {:.3} (15 passes)", ms[7], ms[0], ms[14]);
 }
 
 fn sse(event: &str, data: &str) -> String {
@@ -98,14 +95,23 @@ fn one_mib_of_text() {
 #[ignore = "a measurement, not a gate"]
 fn one_mib_of_anthropic_text() {
     let mut body = String::new();
-    body += &sse("message_start", r#"{"type":"message_start","message":{"id":"msg_fx","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}"#);
+    body += &sse(
+        "message_start",
+        r#"{"type":"message_start","message":{"id":"msg_fx","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+    );
     body += &sse("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#);
-    let delta = sse("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lorem ipsum dolor "}}"#);
+    let delta = sse(
+        "content_block_delta",
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lorem ipsum dolor "}}"#,
+    );
     while body.len() < MIB {
         body += &delta;
     }
     body += &sse("content_block_stop", r#"{"type":"content_block_stop","index":0}"#);
-    body += &sse("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":7}}"#);
+    body += &sse(
+        "message_delta",
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":7}}"#,
+    );
     body += &sse("message_stop", r#"{"type":"message_stop"}"#);
     measure(Format::AnthropicMessages, "anthropic", &body);
 }
@@ -114,16 +120,40 @@ fn one_mib_of_anthropic_text() {
 #[ignore = "a measurement, not a gate"]
 fn one_mib_of_responses_text() {
     let mut body = String::new();
-    body += &sse("response.created", r#"{"type":"response.created","response":{"id":"resp_1","object":"response","status":"in_progress","output":[]}}"#);
-    body += &sse("response.output_item.added", r#"{"type":"response.output_item.added","item":{"type":"message","id":"msg_0","status":"in_progress","content":[],"role":"assistant"},"output_index":0}"#);
-    body += &sse("response.content_part.added", r#"{"type":"response.content_part.added","content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""},"item_id":"msg_0","output_index":0}"#);
-    let delta = sse("response.output_text.delta", r#"{"type":"response.output_text.delta","content_index":0,"delta":"lorem ipsum dolor ","logprobs":[],"item_id":"msg_0","output_index":0,"obfuscation":"ob"}"#);
+    body += &sse(
+        "response.created",
+        r#"{"type":"response.created","response":{"id":"resp_1","object":"response","status":"in_progress","output":[]}}"#,
+    );
+    body += &sse(
+        "response.output_item.added",
+        r#"{"type":"response.output_item.added","item":{"type":"message","id":"msg_0","status":"in_progress","content":[],"role":"assistant"},"output_index":0}"#,
+    );
+    body += &sse(
+        "response.content_part.added",
+        r#"{"type":"response.content_part.added","content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""},"item_id":"msg_0","output_index":0}"#,
+    );
+    let delta = sse(
+        "response.output_text.delta",
+        r#"{"type":"response.output_text.delta","content_index":0,"delta":"lorem ipsum dolor ","logprobs":[],"item_id":"msg_0","output_index":0,"obfuscation":"ob"}"#,
+    );
     while body.len() < MIB {
         body += &delta;
     }
-    body += &sse("response.output_text.done", r#"{"type":"response.output_text.done","content_index":0,"logprobs":[],"text":"lorem","item_id":"msg_0","output_index":0}"#);
-    body += &sse("response.content_part.done", r#"{"type":"response.content_part.done","content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":"lorem"},"item_id":"msg_0","output_index":0}"#);
-    body += &sse("response.output_item.done", r#"{"type":"response.output_item.done","item":{"type":"message","id":"msg_0","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"lorem"}],"role":"assistant"},"output_index":0}"#);
-    body += &sse("response.completed", r#"{"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message","id":"msg_0","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"lorem"}],"role":"assistant"}],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}}"#);
+    body += &sse(
+        "response.output_text.done",
+        r#"{"type":"response.output_text.done","content_index":0,"logprobs":[],"text":"lorem","item_id":"msg_0","output_index":0}"#,
+    );
+    body += &sse(
+        "response.content_part.done",
+        r#"{"type":"response.content_part.done","content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":"lorem"},"item_id":"msg_0","output_index":0}"#,
+    );
+    body += &sse(
+        "response.output_item.done",
+        r#"{"type":"response.output_item.done","item":{"type":"message","id":"msg_0","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"lorem"}],"role":"assistant"},"output_index":0}"#,
+    );
+    body += &sse(
+        "response.completed",
+        r#"{"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message","id":"msg_0","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"lorem"}],"role":"assistant"}],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}}"#,
+    );
     measure(Format::OpenAiResponses, "responses", &body);
 }
