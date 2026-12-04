@@ -15,8 +15,24 @@ const NEXT_SQL: &str = "SELECT COALESCE(max(sequence), -1) + 1 AS next FROM sess
 
 const INSERT_SQL: &str = "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload) VALUES ($1, $2, $3, $4, $5, $6::jsonb)";
 
+/// One statement: the latest `compacted` row (with `$2` as an upper bound for its
+/// `covers_through_sequence`) and the other rows after its cover, `sequence <= $2` when `$2` is set.
 /// The payload crosses the boundary as JSON text, so an integer keeps all its digits.
-const READ_SQL: &str = "SELECT payload::text AS payload FROM session_event WHERE thread_id = $1 ORDER BY sequence";
+const READ_SQL: &str = "\
+WITH s AS (
+    SELECT sequence, run_id, kind, payload, covers_through_sequence
+    FROM session_event
+    WHERE thread_id = $1 AND kind = 'compacted' AND ($2::bigint IS NULL OR covers_through_sequence <= $2::bigint)
+    ORDER BY sequence DESC LIMIT 1
+)
+SELECT true AS is_summary, sequence, run_id, kind, payload::text AS payload, covers_through_sequence AS covers FROM s
+UNION ALL
+SELECT false, e.sequence, e.run_id, e.kind, e.payload::text, NULL::bigint
+FROM session_event e
+WHERE e.thread_id = $1 AND e.kind <> 'compacted'
+  AND e.sequence > COALESCE((SELECT covers_through_sequence FROM s), -1)
+  AND ($2::bigint IS NULL OR e.sequence <= $2::bigint)
+ORDER BY is_summary DESC, sequence";
 
 /// The rows as they are stored (spec §6.4 and §6.6).
 ///
@@ -72,15 +88,53 @@ pub async fn write_session(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid,
     Ok(prepared.len())
 }
 
-/// The committed payloads of `thread`, ordered by `sequence`.
-pub async fn read_session(db: &impl ConnectionTrait, thread: Uuid) -> Result<Vec<serde_json::Value>, DbErr> {
-    let rows = db.query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, READ_SQL, [thread.into()])).await?;
-    rows.iter()
-        .map(|r| {
-            let text: String = r.try_get("", "payload")?;
-            serde_json::from_str(&text).map_err(|e| DbErr::Custom(format!("a session_event payload is not JSON: {e}")))
-        })
-        .collect()
+/// What `read_session` returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionRead {
+    /// The `summary` string of the latest `compacted` row.
+    pub summary: Option<String>,
+    /// That row as stored: `(sequence, run, kind, payload)`.
+    pub summary_row: Option<(i64, Uuid, String, serde_json::Value)>,
+    pub covers_through: Option<i64>,
+    /// The rows that the summary does not cover: `(sequence, run, kind, payload)`.
+    pub rows: Vec<(i64, Uuid, String, serde_json::Value)>,
+}
+
+/// The history of `thread` that the model sees: the latest summary and the rows after its cover.
+///
+/// `until`: the history up to this sequence (the summary call). The rows have `sequence <= until`.
+/// The summary is the latest one with `covers_through_sequence <= until`; its own sequence can be
+/// higher, because a summary is appended after the rows that it keeps. The limit applies only to
+/// the uncovered rows.
+pub async fn read_session(db: &impl ConnectionTrait, thread: Uuid, until: Option<i64>) -> Result<SessionRead, DbErr> {
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, READ_SQL, [thread.into(), until.into()]))
+        .await?;
+    let mut out = SessionRead {
+        summary: None,
+        summary_row: None,
+        covers_through: None,
+        rows: Vec::with_capacity(rows.len()),
+    };
+    for r in &rows {
+        let sequence: i64 = r.try_get("", "sequence")?;
+        let run: Uuid = r.try_get("", "run_id")?;
+        let kind: String = r.try_get("", "kind")?;
+        let text: String = r.try_get("", "payload")?;
+        let payload: serde_json::Value = serde_json::from_str(&text).map_err(|e| DbErr::Custom(format!("a session_event payload is not JSON: {e}")))?;
+        if r.try_get::<bool>("", "is_summary")? {
+            let summary = payload
+                .get("summary")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| DbErr::Custom("a compacted row has no summary text".to_string()))?;
+            out.summary = Some(summary.to_owned());
+            out.covers_through = r.try_get("", "covers")?;
+            out.summary_row = Some((sequence, run, kind, payload));
+        } else {
+            out.rows.push((sequence, run, kind, payload));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

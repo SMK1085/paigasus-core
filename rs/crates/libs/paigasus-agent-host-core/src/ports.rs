@@ -15,13 +15,13 @@ use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
 pub use crate::fault::FaultPoint;
-use crate::ids::{AgentId, EventId, InboxId, OutboxMessageId, PrincipalId, TimerId};
+use crate::ids::{AgentId, EventId, InboxId, OutboxMessageId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
 use crate::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use crate::memory::{CapError, MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
 use crate::outbox::OutboxMessage;
 use crate::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError};
-use crate::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult};
+use crate::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult, StoredRow, ThreadGuard};
 pub use crate::screen::EventScreen;
 use crate::timer::{TimerOrigin, TimerView};
 
@@ -59,6 +59,27 @@ pub enum InsertOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("store error: {0}")]
 pub struct StoreError(pub String);
+
+/// The session of a thread as the compaction reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionTail {
+    /// The latest `compacted` row.
+    pub summary: Option<StoredRow>,
+    /// The `covers_through_sequence` of that row.
+    pub covers_through: Option<i64>,
+    /// The rows that the summary does not cover, in order. No row is of kind `compacted`.
+    pub rows: Vec<StoredRow>,
+}
+
+/// The read side of the session for compaction. Owner: SMA-791.
+/// Provisional: the owner may change the methods, not the responsibility.
+#[async_trait]
+pub trait SessionReader: Send + Sync {
+    /// The guard columns of the thread. Owner: SMA-791.
+    async fn read_guard(&self, thread: &ThreadId) -> Result<ThreadGuard, StoreError>;
+    /// The latest `compacted` row and the non-compacted rows after its `covers_through_sequence`.
+    async fn read_tail(&self, thread: &ThreadId) -> Result<SessionTail, StoreError>;
+}
 
 /// The store of inboxes and their events. Owner: SMA-787.
 /// Used outside a run: by ingress and the console.

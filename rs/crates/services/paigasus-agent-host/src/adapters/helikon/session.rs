@@ -23,6 +23,8 @@ pub struct PgRunSession {
     thread: ThreadId,
     /// A fresh thread has no committed events, so the read is skipped.
     fresh: bool,
+    /// The history up to and with this sequence (the summary call), or all of it.
+    until: Option<i64>,
     /// The committed events, read once. `events`, `snapshot` and `history_len` share this read.
     committed: OnceCell<Vec<SessionEvent>>,
     buffer: Mutex<Vec<SessionEvent>>,
@@ -34,8 +36,17 @@ impl PgRunSession {
             db,
             thread,
             fresh: fresh_thread,
+            until: None,
             committed: OnceCell::new(),
             buffer: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A session over the history up to and with `covers_through` (the summary call).
+    pub fn bounded(db: DatabaseConnection, thread: ThreadId, covers_through: i64) -> Self {
+        Self {
+            until: Some(covers_through),
+            ..Self::new(db, thread, false)
         }
     }
 
@@ -57,10 +68,21 @@ impl PgRunSession {
             .committed
             .get_or_try_init(|| async {
                 if self.fresh {
-                    return Ok(Vec::new());
+                    return Ok::<_, SessionError>(Vec::new());
                 }
-                let payloads = read_session(&self.db, self.thread.uuid()).await.map_err(SessionError::backend)?;
-                payloads.into_iter().map(|p| serde_json::from_value::<SessionEvent>(p).map_err(SessionError::backend)).collect()
+                let read = read_session(&self.db, self.thread.uuid(), self.until).await.map_err(SessionError::backend)?;
+                // The summary is one user message, first. A `compacted` row never goes to `project`:
+                // it would make a system item.
+                let mut events = Vec::with_capacity(read.rows.len() + 1);
+                if let (Some(text), Some((_, _, _, payload))) = (&read.summary, &read.summary_row) {
+                    let ts = payload.get("ts").cloned().unwrap_or(serde_json::Value::Null);
+                    let event = serde_json::json!({"type": "user_message", "content": [{"type": "text", "text": text}], "ts": ts});
+                    events.push(serde_json::from_value::<SessionEvent>(event).map_err(SessionError::backend)?);
+                }
+                for (_, _, _, payload) in read.rows {
+                    events.push(serde_json::from_value::<SessionEvent>(payload).map_err(SessionError::backend)?);
+                }
+                Ok(events)
             })
             .await?;
         Ok(events)
