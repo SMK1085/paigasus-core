@@ -68,6 +68,27 @@ pub struct SessionRow {
     pub payload: serde_json::Value,
 }
 
+/// One committed session row as the reader returns it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredRow {
+    pub sequence: i64,
+    pub run: RunId,
+    pub row: SessionRow,
+}
+
+/// The compaction state of a thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThreadGuard {
+    /// The number of failed compactions in a row.
+    pub failures: u32,
+    /// The context size at the last compaction that is done, when a mark is set.
+    pub compacted_at_tokens: Option<u32>,
+    /// True when the thread has an open deferral.
+    pub open_deferral: bool,
+    /// True when the thread is closed.
+    pub closed: bool,
+}
+
 /// An event that returns to the inbox after a delay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventDelay {

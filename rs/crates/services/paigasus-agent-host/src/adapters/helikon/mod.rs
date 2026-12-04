@@ -24,8 +24,8 @@ use tokio::sync::Mutex;
 use self::memory_tool::MemoryTool;
 use self::model_registry::SharedModel;
 
-/// The tool name that gives an agent the `memory` tool.
-pub const MEMORY_TOOL_NAME: &str = "memory";
+/// The tool name that gives an agent the `memory` tool. The core crate owns the value.
+pub use paigasus_agent_host_core::memory::MEMORY_TOOL_NAME;
 
 /// Build the Helikon agent for a stored agent definition.
 ///
