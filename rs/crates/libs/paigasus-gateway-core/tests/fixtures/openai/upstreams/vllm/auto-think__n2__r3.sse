@@ -1,0 +1,248 @@
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"Here"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"Thinking"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"'s a thinking process"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" Process:\n1"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":":\n\n1."},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":".  Identify"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"  **Analyze"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" the user's request"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" User Input:**\n"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":": Get"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"   - Question"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" the"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":": \"What is"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" current weather in Paris"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" the weather in Paris"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":".\n2."},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" now?\"\n  "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"  Identify the specific"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" - Constraint"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" parameter"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":": \"Use unit"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":": Unit should"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" c.\" (C"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" be Celsius ('"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"elsius)\n  "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"c').\n3"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" - City: Paris"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":".  Check available"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"\n   - Unit"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" tools"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":": c"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":": `get"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" (Celsius)"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"_weather(city"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"\n\n2. "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":", unit)` is"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" **Identify Required"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" available.\n4"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" Tool:**\n  "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":".  Extract parameters"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" - The `get"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":": `city`"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"_weather` function"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" = \"Paris\","},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" is appropriate"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" `unit` ="},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":".\n   -"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" \"c\".\n"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" Parameters needed: `"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"5.  Construct"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"city` (string"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" the tool call:"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"), `unit`"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" `get_weather(city"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" (string, enum"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"=\"Paris\", unit"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":": \"c\""},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"=\"c\")`."},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" or \"f\")"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"\n6. "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"\n\n3. "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":" Execute the tool call"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" **Check"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":".✅"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" Parameters:**\n  "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"reasoning":"\n"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" - `city`:"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" \"Paris\"\n"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"   - `unit"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"tool_calls":[{"id":"chatcmpl-tool-8d0fd40d56920d72","type":"function","index":0,"function":{"name":"get_weather"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"`: \"c\""},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\": \"Paris"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" (matches the"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" constraint"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":")\n\n4."},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\", \"unit\": \"c"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"  **Construct Tool"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" Call:**\n  "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" - Function"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":1,"delta":{},"logprobs":null,"finish_reason":"tool_calls","stop_reason":null,"token_ids":null,"weight_versions":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":": `get_weather"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"`\n   -"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" Arguments: `{\""},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"city\": \"Paris"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"\", \"unit\":"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" \"c\"}`"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"\n\n5. "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" **Execute Tool Call"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":":** (Mental"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" simulation/actual"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" call)\n  "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" - I will call"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" the function"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" with the specified"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" parameters.\n\n  "},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" *"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"Self-Correction"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"/Verification during thought"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":":*\n   -"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" Check function"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" schema"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":": `get"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"_weather(city:"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" string, unit:"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" string)`"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" with"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" unit enum"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" [\"c\", \""},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":"f\"]."},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" All"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" good"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":".\n   -"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":" Proceed"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"reasoning":".✅\n"},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"tool_calls":[{"id":"chatcmpl-tool-8b7fda2ff9597ab2","type":"function","index":0,"function":{"name":"get_weather"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\": \"Paris"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\", \"unit\": \"c"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls","stop_reason":null,"token_ids":null,"weight_versions":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-804f148980979bfc","object":"chat.completion.chunk","created":1796466549,"model":"nvidia/Qwen3.6-35B-A3B-NVFP4","choices":[],"usage":{"prompt_tokens":358,"total_tokens":801,"completion_tokens":443,"completion_tokens_details":{"reasoning_tokens":363}},"system_fingerprint":"vllm-0.34.0-1b995cb3"}
+
+data: [DONE]
+

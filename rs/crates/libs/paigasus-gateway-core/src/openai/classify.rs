@@ -22,7 +22,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::json::{MAX_OPENAI_INDEX, Malformed, index_of, opt_obj, opt_str};
+use crate::json::{MAX_OPENAI_INDEX, Malformed, ToolKey, carries_tool_signs, index_of, opt_obj, opt_str};
 
 pub(crate) enum Chunk {
     /// `keyed` is whether the chunk has a `choices` key at all (`"choices":[]` is keyed).
@@ -219,6 +219,16 @@ pub(crate) fn name_args(f: &Map<String, Value>, args_key: &'static str) -> Resul
     })
 }
 
+/// The keys that carry OpenAI tool data in a chunk, with any value.
+pub(crate) const TOOL_KEYS: [ToolKey; 2] = [ToolKey { key: b"tool_calls", values: &[] }, ToolKey { key: b"function_call", values: &[] }];
+
+/// Whether a record that failed classification carries OpenAI tool data (SMA-762 § 5.6): a
+/// `tool_calls` or `function_call` key (see [`carries_tool_signs`]). A string value such as
+/// `"finish_reason":"tool_calls"` is not a key, so it is not tool data.
+pub(crate) fn carries_tool_data(data: &[u8]) -> bool {
+    carries_tool_signs(data, &TOOL_KEYS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,7 +236,7 @@ mod tests {
 
     // Holds raw content: a Debug must redact it (SMA-760).
     assert_no_debug!(Fragment, NameArgs);
-    use crate::json::parse_strict;
+    use crate::json::{parse_strict, scan_tool_signs};
 
     /// Classify `s`, adding `"object":"chat.completion.chunk"` when it is an object without one.
     fn c(s: &str) -> Result<Chunk, Malformed> {
@@ -392,6 +402,50 @@ mod tests {
             r#"{"object":"","choices":[]}"#,
         ] {
             assert!(raw(ok).is_ok(), "{ok}");
+        }
+    }
+
+    // Review Focus 1.
+    #[test]
+    fn tool_data_scan_sees_case_folded_and_nested_keys() {
+        for s in [
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[]}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"Tool_Calls":[]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"__proto__":{"tool_calls":[]}}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"function_call" :{}}}],"x":NaN}"#,
+            r#"{"x":NaN,"FUNCTION_CALL":{}}"#,
+        ] {
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn tool_data_walk_sees_an_escaped_key() {
+        // The raw bytes hold no `tool_calls` key; only the parsed key does. A duplicate key makes
+        // each record malformed for the classifier, and `serde_json` still parses it.
+        // `u` is the JSON escape of `_`: a backslash, then `u005f` (or `u005F`).
+        let (u, upper) = (concat!("\\", "u005f"), concat!("\\", "u005F"));
+        for s in [
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"tool{u}calls":[]}}}}],"a":1,"a":2}}"#),
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"Tool{upper}Calls":[]}}}}],"a":1,"a":2}}"#),
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"function{u}call":{{}}}}}}],"a":1,"a":2}}"#),
+        ] {
+            assert!(s.contains(r"\u005"), "{s}");
+            assert!(parse_strict(s.as_bytes()).is_err(), "{s}");
+            assert!(!scan_tool_signs(s.as_bytes(), &TOOL_KEYS), "{s}");
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    // Review Focus 2.
+    #[test]
+    fn a_tool_calls_value_or_text_is_not_tool_data() {
+        for s in [
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"x":NaN}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"say \"tool_calls\": now"}}],"a":1,"a":1}"#,
+            r#"{"choices":NaN}"#,
+        ] {
+            assert!(!carries_tool_data(s.as_bytes()), "{s}");
         }
     }
 }

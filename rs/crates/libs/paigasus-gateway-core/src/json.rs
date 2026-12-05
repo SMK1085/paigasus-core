@@ -352,6 +352,62 @@ pub(crate) fn index_of(v: Option<&Value>, max: u64) -> Result<u32, Malformed> {
     }
 }
 
+/// A sign of tool data in a raw record (SMA-762 § 5.6): a key, and the string values it must hold
+/// (empty: any value).
+pub(crate) struct ToolKey {
+    pub key: &'static [u8],
+    pub values: &'static [&'static [u8]],
+}
+
+/// Whether a record that failed classification holds one of `signs`. A raw check: the classifier
+/// is what failed, so it cannot answer.
+///
+/// The scan finds a key (a quoted name, then optional whitespace, then `:`, and for a sign with
+/// values a quoted value after optional whitespace) also when the record is not valid JSON (a
+/// `NaN`, a cut record). A walk of the parsed value finds an escaped key or value, at any depth.
+/// Both compare ASCII-case-insensitively. Text that merely holds the words is not a key: its
+/// quotes are escaped.
+pub(crate) fn carries_tool_signs(data: &[u8], signs: &[ToolKey]) -> bool {
+    scan_tool_signs(data, signs) || serde_json::from_slice::<Value>(data).is_ok_and(|v| walk_tool_signs(&v, signs))
+}
+
+/// After a quoted `word` at `at`: the index just past its closing quote.
+fn quoted_at(data: &[u8], at: usize, word: &[u8]) -> Option<usize> {
+    let end = at + 1 + word.len();
+    (data.get(at) == Some(&b'"') && data.get(at + 1..end).is_some_and(|w| w.eq_ignore_ascii_case(word)) && data.get(end) == Some(&b'"')).then_some(end + 1)
+}
+
+fn skip_space(data: &[u8], from: usize) -> usize {
+    from + data[from..].iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')).count()
+}
+
+pub(crate) fn scan_tool_signs(data: &[u8], signs: &[ToolKey]) -> bool {
+    data.iter().enumerate().filter(|(_, b)| **b == b'"').any(|(at, _)| {
+        signs.iter().any(|s| {
+            let Some(after) = quoted_at(data, at, s.key) else { return false };
+            let colon = skip_space(data, after);
+            if data.get(colon) != Some(&b':') {
+                return false;
+            }
+            let value = skip_space(data, colon + 1);
+            s.values.is_empty() || s.values.iter().any(|v| quoted_at(data, value, v).is_some())
+        })
+    })
+}
+
+fn walk_tool_signs(v: &Value, signs: &[ToolKey]) -> bool {
+    let holds = |k: &str, v: &Value| {
+        signs
+            .iter()
+            .any(|s| k.as_bytes().eq_ignore_ascii_case(s.key) && (s.values.is_empty() || v.as_str().is_some_and(|t| s.values.iter().any(|w| t.as_bytes().eq_ignore_ascii_case(w)))))
+    };
+    match v {
+        Value::Object(m) => m.iter().any(|(k, v)| holds(k, v) || walk_tool_signs(v, signs)),
+        Value::Array(a) => a.iter().any(|v| walk_tool_signs(v, signs)),
+        _ => false,
+    }
+}
+
 pub(crate) fn opt_str(v: Option<&Value>, what: &'static str) -> Result<Option<String>, Malformed> {
     match v {
         None | Some(Value::Null) => Ok(None),

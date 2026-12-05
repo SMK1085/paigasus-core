@@ -10,6 +10,47 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+### Added
+
+- Tool-call interception logs a warn event `tool interception: an upstream record broke a rule`
+  for each rule that fires. The fields are `rule`, `class` and `record`. The event holds no
+  record content. At most 256 events are logged for one stream. See
+  `docs/ops/RUNBOOK-tool-policies.md` section 13 (SMA-762).
+
+### Changed
+
+- Tool-call interception no longer removes an OpenAI chat record that holds tool data without a
+  notice. Before, a malformed record that held a `tool_calls` or `function_call` key was removed
+  when nothing was held, and the client got no call and no notice. Now such a record fails the
+  stream. With `on_failure = "block"` the client gets the `(malformed)` notice. With
+  `on_failure = "allow"` the record that fails the stream (malformed or deviating) now reaches the
+  client as received, after the switch comment `: paigasus-interception pass-through`. Before, it
+  was removed, which could change the arguments of a call. An oversized record is still removed.
+  The `records_dropped` counter counts the same records as before (SMA-762).
+- The same rule now applies to the Anthropic Messages stream. Before, a malformed record that
+  held a `tool_use` block or an `input_json_delta` was removed when nothing was held, with no
+  notice. Now it fails the stream. With `on_failure = "block"` the client gets the `(malformed)`
+  notice in a text block. With `on_failure = "allow"` the record reaches the client as received,
+  after the switch comment (SMA-762). A malformed `input_json_delta` of an open server-tool block
+  (for example `server_tool_use`) is not client tool data. It does not make a notice block, so the
+  next block of the provider (for example `web_search_tool_result`) keeps its index and reaches
+  the client (SMA-762).
+- The same rule now applies to the OpenAI Responses stream. Before, a malformed record that held
+  a client-run call item (for example a `function_call`) or its arguments was removed when nothing
+  was held, with no notice. Now it fails the stream. With `on_failure = "block"` the client gets
+  the `(malformed)` notice in a message item, before `response.completed`. With
+  `on_failure = "allow"` the record reaches the client as received, after the switch comment
+  (SMA-762). The upstream `response.completed` may leave out the index of the notice item. The
+  gateway then inserts the notice item into `output` at that index. Before, it rejected that
+  terminal event, and the client got no `response.completed`. The notice item also gets its
+  `response.output_item.done` before a later item starts (SMA-762).
+- A deviating record that holds tool data now also gives the notice, in all three stream
+  formats. Before, such a record was removed with no notice when no hold was open. Examples are a
+  call id over 1024 bytes, a call in choice 1 of an `n = 2` stream, and one Ollama record that
+  holds a whole call with incomplete arguments. With `on_failure = "block"` the client now gets
+  the `(malformed)` notice, which names the call `unknown`. With `on_failure = "allow"` nothing
+  changes: the record reaches the client as received, after the switch comment (SMA-762).
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

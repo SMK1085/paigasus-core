@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-DFVLNOB4ESF3IBQRQAVTAZ3657","object":"chat.completion.chunk","created":1796466629,"model":"qwen3.6:35b-a3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"id":"call_k8vk790l","index":0,"type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\",\"unit\":\"c\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-DFVLNOB4ESF3IBQRQAVTAZ3657","object":"chat.completion.chunk","created":1796466629,"model":"qwen3.6:35b-a3b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-DFVLNOB4ESF3IBQRQAVTAZ3657","object":"chat.completion.chunk","created":1796466629,"model":"qwen3.6:35b-a3b","system_fingerprint":"fp_ollama","choices":[],"usage":{"prompt_tokens":359,"prompt_tokens_details":{"cached_tokens":355},"completion_tokens":38,"total_tokens":397},"timings":{"prompt_n":359,"prompt_ms":44,"prompt_per_token_ms":0.12256267409470752,"prompt_per_second":8159.090909090909,"predicted_n":38,"predicted_ms":310,"predicted_per_token_ms":8.157894736842104,"predicted_per_second":122.58064516129032}}
+
+data: [DONE]
+

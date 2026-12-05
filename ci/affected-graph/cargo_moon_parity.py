@@ -599,7 +599,7 @@ UPSTREAM_INPUT_TASKS = ("build", "test", "lint")
 
 # Consumer -> upstream pairs deliberately declared in `fileGroups.upstreams` WITHOUT being in the
 # crate's Moon closure. A6 is strict-equality (SMA-429's default-deny model), so an intentional
-# over-approximation needs an entry here with a non-empty reason. Three entries today (SMA-787 twice, SMA-851).
+# over-approximation needs an entry here with a non-empty reason. Four entries today (SMA-787 twice, SMA-851, SMA-762).
 #
 # MIND THE KEY SHAPE: it is (moon id, upstream SOURCE DIR) — e.g.
 # ("paigasus-iam-rs", "rs/crates/libs/paigasus-kernel") — NOT the (moon id, moon id) shape
@@ -623,6 +623,11 @@ ALLOW_OVER_APPROXIMATION = {
     # `paigasus-gateway` (`tests/fixtures/`, not `src/`) with `include_str!`.
     ("paigasus-agent-host-rs", "rs/crates/services/paigasus-gateway"): (
         "the gateway model tests read the SMA-750 Anthropic fixtures with include_str!"
+    ),
+    # SMA-762: the gateway's tool_interception.rs test reads the vLLM n2 body capture of
+    # `paigasus-gateway-core` (`tests/fixtures/`, not `src/`) with `include_bytes!`.
+    ("paigasus-gateway-rs", "rs/crates/libs/paigasus-gateway-core"): (
+        "the tool_interception.rs test reads the SMA-762 vLLM n2 body capture of paigasus-gateway-core with include_bytes!"
     ),
 }
 
