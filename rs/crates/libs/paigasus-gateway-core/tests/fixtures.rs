@@ -254,17 +254,27 @@ fn malformed_shapes_follow_section_6() {
             &[],
             true,
         ),
+        // SMA-762 final review: the deviating `tool_use` start now gives the notice block, so
+        // `content_block` is no longer absent; the `tool_use` block still is.
         row(
             "prefilled_input",
-            &["event: message_start", "event: message_stop"],
-            &["content_block", "blocked_hidden"],
+            &["event: message_start", "event: message_stop", "(malformed)"],
+            &["blocked_hidden", "\"type\":\"tool_use\""],
             &[PASS_THROUGH],
             &[],
             true,
         ),
         row("index_reuse", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
-        // The deviating `message_start` itself is dropped; the stream still ends.
-        row("prefilled_message", &["event: message_stop"], &["message_start", "blocked_hidden"], &[PASS_THROUGH], &[], true),
+        // The deviating `message_start` itself is dropped; the stream still ends. It holds a
+        // `tool_use` block, so it gives the notice too (SMA-762 final review).
+        row(
+            "prefilled_message",
+            &["event: message_stop", "(malformed)"],
+            &["message_start", "blocked_hidden", "\"type\":\"tool_use\""],
+            &[PASS_THROUGH],
+            &[],
+            true,
+        ),
     ];
     for (format, rel, table) in [(Format::OpenAiChat, "openai/malformed", openai), (Format::AnthropicMessages, "anthropic/malformed", anthropic)] {
         let all = files(rel);
@@ -489,6 +499,8 @@ fn responses_every_split_point_gives_the_same_output() {
 #[test]
 fn responses_malformed_shapes_follow_section_6() {
     let m: &[&str] = &["(malformed)"];
+    let mu: &[&str] = &["(malformed)", r#"tool call \"unknown\" was blocked (malformed)"#];
+    let mu0: &[&str] = &["(malformed)", r#"tool call \"unknown\" was blocked (malformed)"#, "msg_paigasus_0"];
     let none: &[&str] = &[];
     let pt: &[&str] = &[PASS_THROUGH];
     let rows: Vec<Row> = [
@@ -497,44 +509,54 @@ fn responses_malformed_shapes_follow_section_6() {
         "added_not_subset_value",
         "arguments_done_mismatch",
         "arguments_mismatch",
-        "delta_before_added",
         "diff_mismatch",
         "done_trailing",
-        "duplicate_call_id",
-        "duplicate_id",
-        "event_after_done",
         "event_error_name",
-        "index_gap",
         "input_mismatch",
         "invalid_json_arguments",
         "item_id_mismatch",
         "item_interleaved",
         "item_interleaved_no_done",
-        "item_null",
         "repeated_created",
-        "repeated_index",
-        "reserved_id",
         "sequence_not_increasing",
         "shell_command_mismatch",
-        "terminal_args_differ",
-        "terminal_item_never_streamed",
-        "terminal_item_never_streamed_then_unknown_record",
-        "terminal_new_name",
-        "terminal_new_namespace",
         "terminal_output_absent",
         "terminal_output_null",
-        "type_changes_at_done",
-        "type_changes_in_terminal",
         "unknown_type",
-        "wrong_item_type_event",
     ]
     .into_iter()
     .map(|n| row(n, m, &["blocked_hidden"], pt, none, true))
+    // SMA-762 final review: a deviating record with tool data while no client-run item is open
+    // reserves the next index, so these streams get one more notice item, named `unknown`.
+    .chain(
+        [
+            "delta_before_added",
+            "duplicate_call_id",
+            "duplicate_id",
+            "event_after_done",
+            "index_gap",
+            "item_null",
+            "repeated_index",
+            "reserved_id",
+            "terminal_args_differ",
+            "terminal_item_never_streamed",
+            "terminal_item_never_streamed_then_unknown_record",
+            "terminal_new_name",
+            "terminal_new_namespace",
+            "type_changes_at_done",
+            "type_changes_in_terminal",
+            "wrong_item_type_event",
+        ]
+        .into_iter()
+        .map(|n| row(n, mu, &["blocked_hidden"], pt, none, true)),
+    )
     .chain([
-        // The bad record is a lifecycle record: no hold is open, so no hold is blocked by it.
-        row("early_output", none, &["blocked_hidden"], pt, none, true),
-        row("first_not_created", none, &["blocked_hidden"], pt, none, true),
-        row("response_id_changed", none, &["blocked_hidden"], pt, none, true),
+        // The bad record is a lifecycle record, and no hold is open. The first record with tool
+        // data after the failure (for `early_output`, the bad record itself) reserves index 0, so
+        // the client gets one notice item there (SMA-762 final review).
+        row("early_output", mu0, &["blocked_hidden"], pt, none, true),
+        row("first_not_created", mu0, &["blocked_hidden"], pt, none, true),
+        row("response_id_changed", mu0, &["blocked_hidden"], pt, none, true),
         // The renamed record is dropped before any hold: the stream goes on, and the blocked call
         // after it is blocked as usual.
         row("event_error_name_before_hold", &["(policy)", "event: response.created"], &["event: error"], none, none, false),

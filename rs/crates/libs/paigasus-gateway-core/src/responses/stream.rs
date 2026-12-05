@@ -320,17 +320,20 @@ impl Protocol for ResponsesStream {
         sse::frame(value.as_ref().and_then(event_of), &rec.data)
     }
 
-    /// The hold for a malformed record with tool data (SMA-762 § 5.6). There is one hold per
+    /// The hold for a failing record (`Malformed` or `Deviation`) with tool data (SMA-762 § 5.6).
+    /// The assembly returns each deviation before it adds an item, so the next index is still free.
+    /// After a deviation the assembly fails every later record, so only a reserved index still
+    /// gets its events (each rewritten into the notice). There is one hold per
     /// response, [`HoldKey::Response`]. If a client-run item is open, the record belongs to it, and
     /// its rewrite gives the notice. Otherwise the record would add a call that the client cannot
     /// see, so the gateway reserves the next `output_index` for it, named `unknown`
-    /// ([`Assembly::reserve`]). The index in the record is not used: a malformed record can name
+    /// ([`Assembly::reserve`]). The index in the record is not used: a failing record can name
     /// any index, and a new item must take the next one. Under `block` the client gets that item
     /// as a message with the notice: `added` before the first frame stepped after the record (or
     /// at the end), its `done` when the item ends, and the message in the terminal event's
     /// `output`, all before the terminal event. Later events of the reserved index are rewritten
     /// like those of any blocked item. A second such record reuses the reservation.
-    fn malformed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
+    fn failed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
         if !carries_tool_data(data) {
             return None;
         }

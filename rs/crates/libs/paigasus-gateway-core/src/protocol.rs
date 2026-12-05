@@ -149,10 +149,12 @@ pub(crate) trait Protocol: Send {
     fn known_calls(&self, hold: HoldKey) -> Vec<(u32, String)>;
     /// Pass-through framing, with no classification (P-4).
     fn unframed(&self, rec: Record) -> Bytes;
-    /// SMA-762 § 5.6: for a `Malformed` record that carries tool data, mark the hold of the data
-    /// open and return its key, so that a block can give its notice. `None`: no tool data. Every
-    /// stream format implements it; the default is for a format without the rule.
-    fn malformed_tool_hold(&mut self, _data: &[u8]) -> Option<HoldKey> {
+    /// SMA-762 § 5.6: for a failing record (`Malformed` or `Deviation`) that carries tool data,
+    /// mark the hold of the data open and return its key, so that a block can give its notice.
+    /// `None`: no tool data. `step` changed no state for the record, so the hold is the one the
+    /// data would have had. Every stream format implements it; the default is for a format without
+    /// the rule.
+    fn failed_tool_hold(&mut self, _data: &[u8]) -> Option<HoldKey> {
         None
     }
     /// The argument and raw-entry bytes the protocol still holds, measured exactly. Tests only.

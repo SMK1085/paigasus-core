@@ -335,8 +335,11 @@ impl Protocol for OpenAiStream {
         sse::frame(None, &rec.data)
     }
 
-    /// Choice 0 only: tool data in another choice is already `multi_choice_tool_calls`.
-    fn malformed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
+    /// Choice 0 only: tool data in another choice is the deviation `multi_choice_tool_calls`, and
+    /// its notice goes to choice 0. Phase 1 of `step` changes no state, so after a `Malformed` or a
+    /// `Deviation` the choices are as before the record. A choice 0 that is already decided keeps
+    /// its verdict: the interceptor opens only a hold that it does not know yet.
+    fn failed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
         if !classify::carries_tool_data(data) {
             return None;
         }

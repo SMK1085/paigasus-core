@@ -295,6 +295,12 @@ Decided by Sven on 2026-12-05.
 On the same day (controller sweep after that decision) it also applies to the OpenAI Responses
 stream.
 
+2026-12-05 (final review): a `Deviation` on a record that carries tool data now also gives the
+notice. Before, the `Deviation` path opened no hold, so a deviating first tool-data record was
+removed with no notice when no hold was open. Now it opens the same hold as a `Malformed` record,
+in all three stream formats. The remaining limits are in SMA-749 § 11 and in
+`docs/ops/RUNBOOK-tool-policies.md` section 13.
+
 Today, in `GC/src/interceptor.rs:306-311`, a record that fails with `Malformed` while nothing is
 held is removed and counted, and the stream does not fail. This happens under `block` and under
 `allow`. If that record holds a complete tool call, the client gets `finish_reason:

@@ -397,7 +397,7 @@ impl Interceptor {
         match self.proto.step(rec, &self.verdicts) {
             Err(StepError::Malformed(rule)) => {
                 self.hit(index, RuleClass::Malformed, rule);
-                let hold = self.proto.malformed_tool_hold(&raw.data);
+                let hold = self.proto.failed_tool_hold(&raw.data);
                 if hold.is_none() && self.queue.is_empty() {
                     self.drop_record(index, "malformed");
                 } else {
@@ -407,7 +407,11 @@ impl Interceptor {
             Err(StepError::Deviation(why)) => {
                 self.hit(index, RuleClass::Deviation, why);
                 let reason = if why == "late_fragment" { "late_fragment" } else { "malformed" };
-                self.failed_record(index, raw, reason, None, now);
+                // A deviating record that carries tool data opens its hold too, so that the block
+                // gives a notice when no hold was open yet (SMA-762 final review). The protocol
+                // changed no state on the deviation, so the hold is computed as for `Malformed`.
+                let hold = self.proto.failed_tool_hold(&raw.data);
+                self.failed_record(index, raw, reason, hold, now);
             }
             Err(StepError::AfterEnd) => self.drop_record(index, "after_done"),
             Ok(Step::UpstreamError(frame)) => {
@@ -1454,6 +1458,111 @@ mod tests {
         assert_eq!(i.dropped_records(), [1]);
     }
 
+    /// SMA-762 § 5.6, final review: a `Deviation` on the FIRST tool-data record, while no hold is
+    /// open. Under `block` the record is dropped and the client gets the `(malformed)` notice, never
+    /// the call. Under `allow` the record is forwarded as received, after the switch comment.
+    fn assert_deviating_first_record(format: Format, chunks: &[String], failing: &str, secret: &str) {
+        let (r, i) = run_format(format, limits(), chunks, &allow);
+        let out = &r.out;
+        assert!(out.contains("(malformed)"), "{format:?}: no notice:\n{out}");
+        assert!(!out.contains(secret), "{format:?}: the call leaked:\n{out}");
+        assert!(r.decides.is_empty(), "{format:?}: nothing is decided as complete");
+        assert!(i.dropped_records().contains(&chunks.iter().position(|c| c == failing).unwrap()), "{format:?}");
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")), "{format:?}");
+        let (r, i) = run_format(format, allow_limits(), chunks, &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        let at = r.out.find(failing).expect("the failing record is forwarded as received");
+        assert!(pass < at, "{format:?}:\n{}", r.out);
+        assert!(!r.out.contains("(malformed)"), "{format:?}:\n{}", r.out);
+        assert!(i.dropped_records().is_empty(), "{format:?}");
+    }
+
+    /// A whole call whose id is over 1024 bytes (`long_identifier`), after text.
+    #[test]
+    fn a_long_identifier_on_the_first_call_record_gives_a_notice() {
+        let long = data(
+            json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c".repeat(1100),"type":"function","function":{"name":"rm","arguments":"{\"p\":\"CANARY\"}"}}]},"finish_reason":null}]}),
+        );
+        let chunks = [text(0, "hi"), long.clone(), finish(0), "data: [DONE]\n\n".into()];
+        assert_deviating_first_record(Format::OpenAiChat, &chunks, &long, "CANARY");
+        let r = run_with(limits(), &chunks, allow);
+        assert!(r.out.contains("\"hi\"") && !r.out.contains("\"finish_reason\":\"tool_calls\""), "{}", r.out);
+    }
+
+    /// n=2: choice 0 has text only, choice 1 a call (`multi_choice_tool_calls`).
+    #[test]
+    fn a_call_in_a_second_choice_gives_a_notice() {
+        let stop = data(json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}));
+        let second = call(1, 0, "rm", "{\"p\":\"CANARY\"}");
+        let chunks = [text(0, "hi"), second.clone(), stop, "data: [DONE]\n\n".into()];
+        assert_deviating_first_record(Format::OpenAiChat, &chunks, &second, "CANARY");
+    }
+
+    /// One record with the whole call and the finish, whose arguments are not one JSON value
+    /// (`incomplete_arguments`; the record shape of Ollama).
+    #[test]
+    fn a_whole_call_record_with_incomplete_arguments_gives_a_notice() {
+        let whole = data(
+            json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"rm","arguments":"{\"p\":\"CANARY\""}}]},"finish_reason":"tool_calls"}]}),
+        );
+        let chunks = [whole.clone(), "data: [DONE]\n\n".into()];
+        assert_deviating_first_record(Format::OpenAiChat, &chunks, &whole, "CANARY");
+    }
+
+    /// An Anthropic `tool_use` start whose name is over 1024 bytes, after a text block.
+    #[test]
+    fn a_long_tool_use_name_on_the_first_tool_block_gives_a_notice() {
+        let long = tool_start(1, &format!("rm{}", "x".repeat(1100)));
+        let chunks = [
+            a_start(),
+            ev(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})),
+            ev(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}})),
+            block_stop(0),
+            long.clone(),
+            json_delta(1, "{\"p\":\"CANARY\"}"),
+            block_stop(1),
+            ev(json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":9}})),
+            a_stop(),
+        ];
+        assert_deviating_first_record(Format::AnthropicMessages, &chunks, &long, "CANARY");
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        assert!(!r.out.contains("\"stop_reason\":\"tool_use\"") && !r.out.contains("xxxx"), "{}", r.out);
+        assert!(i.is_finished(), "{}", r.out);
+    }
+
+    /// A Responses `function_call` `added` whose name is over 1024 bytes (`long_identifier`).
+    #[test]
+    fn a_long_responses_call_name_on_the_first_call_gives_a_notice() {
+        let mut call = responses_call(0, &format!("rm{}", "x".repeat(1100)), "{\"p\":\"CANARY\"}");
+        let done = call[3]["item"].clone();
+        let long = ev(call.remove(0));
+        let mut chunks = vec![r_life("response.created", json!([])), r_life("response.in_progress", json!([])), long.clone()];
+        chunks.extend(call.into_iter().map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        assert_deviating_first_record(Format::OpenAiResponses, &chunks, &long, "CANARY");
+        let (r, _) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        assert!(!r.out.contains("xxxx") && !r.out.contains("fc_0"), "{}", r.out);
+    }
+
+    /// A Responses item `done` that deviates (its arguments differ from the streamed ones) while
+    /// its call is open: the notice is that call's, and no second index is reserved.
+    #[test]
+    fn a_deviating_responses_done_uses_the_open_call() {
+        let mut call = responses_call(0, "rm", "{\"p\":\"CANARY\"}");
+        call[3]["item"]["arguments"] = json!("{\"p\":\"OTHER\"}");
+        let done = call[3]["item"].clone();
+        let bad = ev(call[3].clone());
+        let mut chunks = vec![r_life("response.created", json!([])), r_life("response.in_progress", json!([]))];
+        chunks.extend(call.into_iter().map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        let out = &r.out;
+        assert!(out.contains(r#"tool call \"rm\" was blocked (malformed)"#), "{out}");
+        assert!(!out.contains("msg_paigasus_1") && !out.contains("\"unknown\""), "{out}");
+        assert!(!out.contains("CANARY") && !out.contains("OTHER"), "{out}");
+        assert_eq!(i.dropped_records()[0], chunks.iter().position(|c| *c == bad).unwrap(), "{out}");
+    }
+
     #[test]
     fn a_malformed_record_mid_hold_blocks_the_stream_or_passes_it_through() {
         let chunks = vec![call(0, 0, "read", "\"X1\""), "data: {\"a\":1,\"a\":2}\n\n".into(), call(0, 1, "late", "\"X2\""), finish(0)];
@@ -1674,6 +1783,8 @@ mod tests {
                 assert!(r.out.contains("\"hi\"") && r.out.ends_with("data: [DONE]\n\n"), "{on_failure:?}:\n{}", r.out);
                 if on_failure == OnFailure::Block {
                     assert!(!r.out.contains("blocked_x\",\"arguments") && !r.out.contains("\"rm\""), "{on_failure:?}:\n{}", r.out);
+                    // SMA-762 final review: the dropped tool-data record gives its notice.
+                    assert_eq!(r.out.matches("(malformed)").count(), 1, "{on_failure:?}:\n{}", r.out);
                 } else {
                     // § 5.6 (SMA-762): under `allow` the failing record is forwarded as received,
                     // after the switch comment.

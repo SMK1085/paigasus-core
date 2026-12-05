@@ -596,3 +596,20 @@ request parse, the value of an `input`, `parameters` or `input_schema` key gets 
   a client-run item is open, the record belongs to it. Otherwise the next `output_index` is
   reserved for a call named `unknown`, and the client gets a message item with the notice at that
   index (added and done), before the terminal event, whose `output` holds the same message.
+  On 2026-12-05 (SMA-762 final review) the rule also covers a `Deviation`, in all three stream
+  formats. A deviating record that carries tool data opens the same hold as a `Malformed` one, so
+  under `block` the client gets the `(malformed)` notice also when no hold was open yet. Examples:
+  a call id over 1024 bytes after text, tool data in choice 1 of an `n = 2` stream, one Ollama
+  record that holds a whole call with incomplete arguments, and an Anthropic `tool_use` name over
+  1024 bytes. Such a notice names the call `unknown`. A Responses item `done` that deviates now
+  leaves its item open, so the record belongs to that item and no second index is reserved.
+  Known limits, in addition to the escaped key above. (1) OpenAI chat: when the hold of choice 0
+  is already decided, a later failing record with tool data gives no notice of its own. The
+  record is dropped. (2) OpenAI chat: tool data in choice 1 opens and blocks the hold of choice 0
+  before the call of choice 0 arrives. The notice of choice 0 then names `unknown`, not that
+  call (measured on the vLLM `n = 2` captures). (3) OpenAI Responses: a failing lifecycle or
+  terminal record that carries tool items while no client-run item is open reserves an index.
+  The client then gets one more notice item named `unknown`, also when its calls already have a
+  notice. When the stream has already failed, a later real item at that index is rewritten into
+  the notice, and its text is lost. All three limits are fail closed: no unchecked call reaches
+  the client.

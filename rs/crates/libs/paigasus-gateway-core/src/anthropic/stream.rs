@@ -470,13 +470,14 @@ impl Protocol for AnthropicStream {
         sse::frame(rec.event.as_deref(), &rec.data)
     }
 
-    /// The hold for a malformed record with tool data (SMA-762 § 5.6). Blocks never interleave,
+    /// The hold for a failing record (`Malformed` or `Deviation`) with tool data (SMA-762 § 5.6).
+    /// `step` returns each deviation before it changes a block. Blocks never interleave,
     /// so at most one hold block is open: if one is, the record belongs to it. Otherwise the record
     /// would start a `tool_use` block, or add to one that the client cannot see. The index in the
-    /// record is not used: a malformed record can name any index, and a new block must take the
+    /// record is not used: a failing record can name any index, and a new block must take the
     /// next one. So the gateway opens a `tool_use` block named `unknown` at the next index, and
     /// the client gets that block as a text block with the notice.
-    fn malformed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
+    fn failed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
         if !carries_tool_data(data) {
             return None;
         }

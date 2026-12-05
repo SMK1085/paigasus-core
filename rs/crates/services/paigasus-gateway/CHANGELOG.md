@@ -38,6 +38,12 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   the `(malformed)` notice in a message item, before `response.completed`. With
   `on_failure = "allow"` the record reaches the client as received, after the switch comment
   (SMA-762).
+- A deviating record that holds tool data now also gives the notice, in all three stream
+  formats. Before, such a record was removed with no notice when no hold was open. Examples are a
+  call id over 1024 bytes, a call in choice 1 of an `n = 2` stream, and one Ollama record that
+  holds a whole call with incomplete arguments. With `on_failure = "block"` the client now gets
+  the `(malformed)` notice, which names the call `unknown`. With `on_failure = "allow"` nothing
+  changes: the record reaches the client as received, after the switch comment (SMA-762).
 
 ## [0.4.0] - 2026-12-04
 

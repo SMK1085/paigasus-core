@@ -799,24 +799,36 @@ impl Assembly {
         if identity(item) != self.items[index as usize].identity {
             return Err(Deviation("item_identity_changed"));
         }
-        let open = self.open.take().expect("locate found the open item");
-        let mut client = false;
-        if let ItemClass::ClientRun(kind) = open.class {
-            client = true;
-            let added_value = open.added.as_ref().expect("a client-run item keeps its added item");
-            let added = added_value.as_object().expect("item_shape checked the added item");
-            // R15: a `done` whose `status` is not `"completed"` is a truncation. An absent `status`
-            // is one too, except for an item type whose model has no `status` field (T4b).
-            let completed = is_completed(item, item_type);
-            check_client(kind, &open, added, item, completed)?;
-            if !subset(added, item, true) {
-                return Err(Deviation("added_done_differ"));
+        // Every check runs before the item is taken: a deviating `done` leaves the item open, so
+        // the hold of a failing record is still that item's (SMA-762 § 5.6).
+        let checked = {
+            let open = self.open.as_ref().expect("locate found the open item");
+            match open.class {
+                ItemClass::ClientRun(kind) => {
+                    let added_value = open.added.as_ref().expect("a client-run item keeps its added item");
+                    let added = added_value.as_object().expect("item_shape checked the added item");
+                    // R15: a `done` whose `status` is not `"completed"` is a truncation. An absent
+                    // `status` is one too, except for an item type whose model has no `status`
+                    // field (T4b).
+                    let completed = is_completed(item, item_type);
+                    check_client(kind, open, added, item, completed)?;
+                    if !subset(added, item, true) {
+                        return Err(Deviation("added_done_differ"));
+                    }
+                    let call = tool_call(index, item, kind).map_err(|m| Deviation(if m.0 == "lossy_number" { "lossy_number" } else { "item_shape" }))?;
+                    Some((call, completed, raw_len(added_value)))
+                }
+                _ => None,
             }
-            let call = tool_call(index, item, kind).map_err(|m| Deviation(if m.0 == "lossy_number" { "lossy_number" } else { "item_shape" }))?;
+        };
+        self.open = None;
+        let mut client = false;
+        if let Some((call, completed, added_len)) = checked {
+            client = true;
             if !completed {
                 self.truncated = true;
             }
-            self.held -= raw_len(added_value);
+            self.held -= added_len;
             if let Some(n) = self.names.last_mut() {
                 *n = (index, call.display_name());
             }
