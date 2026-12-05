@@ -16,7 +16,7 @@ use paigasus_gateway_core::{DecidedCall, Format, Limits, Metric, OnFailure, Rule
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use support::driver::{Outcome, allow_all, block_second, drive, split_points};
+use support::driver::{Outcome, allow_all, block_second, drive};
 use support::oracle::{ModelCall, arguments_match, as_model_call, check_i1, payloads, runners};
 
 /// The most rule hits (and dropped-record indices) the interceptor keeps (`MAX_RULE_HITS`). A
@@ -263,19 +263,23 @@ fn facts(o: &Outcome, bytes: &[u8]) -> Facts {
     }
 }
 
-fn verdict(file: &str, rules_empty: bool, calls: &[String]) -> Verdict {
+/// The verdict of a capture from its rules and the choice of each decided call (spec § 5.4). A
+/// rule makes a `reject`. With no rule, a tool scenario with no call is `not_parsed`. The expected
+/// calls: one or more in a tool scenario, none in `text_only`. A `text_only` capture with a call
+/// is a `reject` with no rule, which `the_manifest_is_consistent` refuses.
+///
+/// Ruling T6-CALLS (an exact count per scenario) is pending: two vLLM `text_then_call` captures
+/// hold more calls than one (see the Task 6 report, fix round 1).
+fn verdict(file: &str, rules_empty: bool, choices: &[u32]) -> Verdict {
     let (scenario, _) = scenario_and_run(file);
     let tool = TOOL_SCENARIOS.contains(&scenario);
     if !rules_empty {
         return Verdict::Reject;
     }
-    if tool && calls.is_empty() {
+    if tool && choices.is_empty() {
         return Verdict::NotParsed;
     }
-    // The expected calls: one or more in a tool scenario, none in `text_only`. A `text_only`
-    // capture with a call is a `reject` with no rule, which `the_manifest_is_consistent` refuses,
-    // so such a capture cannot pass unnoticed.
-    if tool || calls.is_empty() { Verdict::Accept } else { Verdict::Reject }
+    if tool || choices.is_empty() { Verdict::Accept } else { Verdict::Reject }
 }
 
 fn compute(file: &str, bytes: &[u8]) -> Computed {
@@ -284,11 +288,12 @@ fn compute(file: &str, bytes: &[u8]) -> Computed {
         let block = run_stream(file, bytes, OnFailure::Block);
         let allow = run_stream(file, bytes, OnFailure::Allow);
         let calls: Vec<String> = block.decided.iter().map(|(c, _)| c.name.clone()).collect();
+        let choices: Vec<u32> = block.decided.iter().map(|(c, _)| c.choice).collect();
         let rules = triples(&block.rules);
         Computed {
             kind: Kind::Stream,
             sha256,
-            verdict: verdict(file, rules.is_empty(), &calls),
+            verdict: verdict(file, rules.is_empty(), &choices),
             calls,
             rules,
             block: Some(facts(&block, bytes)),
@@ -297,14 +302,19 @@ fn compute(file: &str, bytes: &[u8]) -> Computed {
             allow_rules: triples(&allow.rules),
         }
     } else if file.ends_with(".json") {
-        let (parse_body, calls, rules) = match parse_body(Format::OpenAiChat, bytes, Limits::defaults().max_held_bytes) {
-            Ok(b) => ("ok".to_owned(), b.calls.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), Vec::new()),
-            Err(e) => (e.0.to_owned(), Vec::new(), vec![(0, "malformed".to_owned(), e.0.to_owned())]),
+        let (parse_body, calls, choices, rules) = match parse_body(Format::OpenAiChat, bytes, Limits::defaults().max_held_bytes) {
+            Ok(b) => (
+                "ok".to_owned(),
+                b.calls.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+                b.calls.iter().map(|c| c.choice).collect::<Vec<_>>(),
+                Vec::new(),
+            ),
+            Err(e) => (e.0.to_owned(), Vec::new(), Vec::new(), vec![(0, "malformed".to_owned(), e.0.to_owned())]),
         };
         Computed {
             kind: Kind::Body,
             sha256,
-            verdict: verdict(file, rules.is_empty(), &calls),
+            verdict: verdict(file, rules.is_empty(), &choices),
             calls,
             rules,
             block: None,
@@ -335,7 +345,8 @@ fn recorded(e: &Entry) -> Computed {
 // ---- UPDATE_UPSTREAMS=1 --------------------------------------------------------------------------
 
 /// Rewrite the computed fields of `manifest.json` (ruling F9). The manifest is read as a `Value`,
-/// so the stubs of Task 5 parse. `servers`, `file`, `http_status` and `run` stay as they are. A
+/// so the stubs of Task 5 parse. `servers`, `file`, `http_status` and `run` stay as they are.
+/// `kind` and `sha256` are checked against the file and never written. A
 /// rule keeps its `decision`, `differential` and `reason` when the hit at the same index has the
 /// same record, class and rule; otherwise they are `null`.
 fn update_manifest() {
@@ -364,8 +375,10 @@ fn update_manifest() {
                 })
             })
             .collect();
-        obj.insert("kind".into(), serde_json::to_value(got.kind).unwrap());
-        obj.insert("sha256".into(), json!(got.sha256));
+        // `kind` and `sha256` are recorded facts (`shape.py --select`), never computed ones. A
+        // difference means that the capture changed after the recording (anti-goal).
+        assert_eq!(obj.get("kind"), Some(&serde_json::to_value(got.kind).unwrap()), "{file}: the recorded kind differs from the file");
+        assert_eq!(obj.get("sha256"), Some(&json!(got.sha256)), "{file}: capture changed since recording; restore it");
         obj.insert("verdict".into(), serde_json::to_value(got.verdict).unwrap());
         obj.insert("calls".into(), json!(got.calls));
         obj.insert("rules".into(), Value::Array(rules));
@@ -470,7 +483,12 @@ fn the_manifest_is_consistent() {
         match e.verdict {
             Verdict::Reject => assert!(!e.rules.is_empty(), "{f}: a reject with no rule"),
             Verdict::NotParsed => assert!(e.rules.is_empty() && e.calls.is_empty(), "{f}: not_parsed with rules or calls"),
-            Verdict::Accept => assert!(e.rules.is_empty(), "{f}: accept with rules"),
+            Verdict::Accept => {
+                assert!(e.rules.is_empty(), "{f}: accept with rules");
+                // A tool parser that fell back to text leaves the call in the text (ruling T6-CALLS).
+                let bytes = read(f);
+                assert!(!bytes.windows(b"<tool_call>".len()).any(|w| w == b"<tool_call>"), "{f}: an accepted capture holds `<tool_call>` text");
+            }
         }
     }
 }
@@ -593,28 +611,76 @@ fn a_position_block_hides_only_the_second_call() {
     assert!(streams > 0 && bodies > 0, "position test ran on {streams} streams and {bodies} bodies");
 }
 
-/// For each stream capture and each point of `split_points`, under `on_failure = block` and
-/// allow-all: the rules and the dropped records equal the one-push run, and the output equals the
-/// one-push output. One thread per file.
+/// The most split points per file above 12 KiB (ruling T6-SPLIT).
+const MAX_SPLIT_POINTS: usize = 6000;
+
+/// The split points of an upstream capture (ruling T6-SPLIT). A file up to 12 KiB gets every
+/// point. A larger one gets every point within 4 bytes of a record boundary, within 48 bytes of
+/// either end, and every 97th point. Over [`MAX_SPLIT_POINTS`], the points near the ends stay and
+/// the others are sampled at equal intervals. A thinking capture has one record per token, so the
+/// shared `split_points` (48 bytes around each boundary) gives almost every point, and the cost of
+/// all points grows with the square of the size.
+fn upstream_split_points(bytes: &[u8]) -> Vec<usize> {
+    let n = bytes.len();
+    if n <= 12 * 1024 {
+        return (0..=n).collect();
+    }
+    let ends: std::collections::BTreeSet<usize> = (0..=48).chain(n.saturating_sub(48)..=n).collect();
+    let mut rest = std::collections::BTreeSet::new();
+    for (i, w) in bytes.windows(2).enumerate() {
+        if w == b"\n\n" {
+            let c = i + 2;
+            rest.extend(c.saturating_sub(4)..=(c + 4).min(n));
+        }
+    }
+    rest.extend((0..=n).step_by(97));
+    let rest: Vec<usize> = rest.difference(&ends).copied().collect();
+    let room = MAX_SPLIT_POINTS - ends.len();
+    let mut at: std::collections::BTreeSet<usize> = if rest.len() > room {
+        (0..room).map(|k| rest[k * rest.len() / room]).collect()
+    } else {
+        rest.into_iter().collect()
+    };
+    at.extend(ends);
+    at.into_iter().collect()
+}
+
+/// The `(decision, basis)` of each decision metric, in order.
+fn bases(o: &Outcome) -> Vec<(&'static str, &'static str)> {
+    o.metrics
+        .iter()
+        .filter_map(|m| match m {
+            Metric::Decision { decision, basis } => Some((*decision, *basis)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// For each stream capture and each point of [`upstream_split_points`], under
+/// `on_failure = block` and allow-all: the rules and the dropped records equal the one-push run,
+/// and the output equals the one-push output. One thread per file.
 ///
-/// The one exception is measured, not assumed (SMA-762 Task 6). The driver answers each `Decide`
-/// after each push, so a split also moves the time of a decision. In a `reject` stream, a split
-/// after the record that completes a hold lets the decider allow that hold before a later record
-/// fails the stream; in the one-push run the failure comes first and blocks the hold. Such an
-/// output may differ, but only when the split run decided by the decider before its `OnFailure`,
-/// and I1 must hold on it: each call a client reads is a decided, allowed call.
+/// The one exception is measured, not assumed (SMA-762 Task 6, ruling T6-C1). The driver answers
+/// each `Decide` after each push, so a split also moves the time of a decision. In an `n2` capture,
+/// a split after the record that completes the hold of choice 0 lets the decider allow that hold
+/// before the `multi_choice_tool_calls` records of choice 1 fail the stream. In the one-push run
+/// the failure comes first and blocks the hold. Such an output may differ, but only in a `reject`
+/// `n2` capture, only when the decisions differ from the one-push run (the decided calls or the
+/// decision bases), only when the split run decided by the decider before its `OnFailure`, and
+/// I1 must hold on it: each call a client reads is a decided, allowed call. A different output
+/// with the same decisions fails.
 #[test]
 fn every_split_point_gives_the_same_upstream_output() {
     let m = manifest();
     let streams: Vec<(String, Verdict, Vec<u8>)> = m.captures.iter().filter(|e| e.kind == Kind::Stream).map(|e| (e.file.clone(), e.verdict, read(&e.file))).collect();
     assert!(!streams.is_empty(), "no stream capture");
-    let timing = std::sync::Mutex::new(Vec::new());
+    let moved_by_file = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for (file, verdict, bytes) in &streams {
-            let timing = &timing;
+            let moved_by_file = &moved_by_file;
             scope.spawn(move || {
                 let whole = drive(Format::OpenAiChat, limits(OnFailure::Block), &[bytes], &allow_all);
-                let points = split_points(bytes);
+                let points = upstream_split_points(bytes);
                 assert!(!points.is_empty());
                 let mut moved = 0usize;
                 for i in points {
@@ -626,26 +692,44 @@ fn every_split_point_gives_the_same_upstream_output() {
                     if o.out == whole.out {
                         continue;
                     }
-                    assert_eq!(*verdict, Verdict::Reject, "{ctx}: the output differs from the one-push output");
+                    let differ = "the output differs from the one-push output";
+                    assert!(*verdict == Verdict::Reject && scenario_and_run(file).0 == "n2", "{ctx}: {differ}");
+                    assert!(o.decided != whole.decided || bases(&o) != bases(&whole), "{ctx}: {differ}, with the same decisions");
                     let at = |p: &dyn Fn(&Metric) -> bool| o.metrics.iter().position(p);
                     let decider = at(&|m| matches!(m, Metric::Decision { basis: "decider", .. }));
                     let failure = at(&|m| matches!(m, Metric::OnFailure(_)));
                     assert!(
                         matches!((decider, failure), (Some(d), Some(f)) if d < f),
-                        "{ctx}: the output differs, and no decider decision came before the stream failure: {:?}",
+                        "{ctx}: {differ}, and no decider decision came before the stream failure: {:?}",
                         o.metrics
                     );
                     check_i1(Format::OpenAiChat, bytes, &o.out, &o.decided, o.core_failed()).unwrap_or_else(|e| panic!("{ctx}: {e}"));
                     moved += 1;
                 }
                 if moved > 0 {
-                    timing.lock().unwrap().push((file.clone(), moved));
+                    moved_by_file.lock().unwrap().push((file.clone(), moved));
                 }
             });
         }
     });
     // Printed for the task report (nextest shows it with `--no-capture`).
-    for (file, n) in timing.into_inner().unwrap() {
+    for (file, n) in moved_by_file.into_inner().unwrap() {
         eprintln!("{file}: {n} split points moved a decision before the stream failure");
+    }
+}
+
+#[test]
+fn the_upstream_split_points_are_bounded() {
+    let small = vec![b'a'; 12 * 1024];
+    assert_eq!(upstream_split_points(&small).len(), small.len() + 1);
+    let mut big = Vec::new();
+    while big.len() < 90_000 {
+        big.extend_from_slice(b"data: {\"x\":1}\n\n");
+    }
+    let p = upstream_split_points(&big);
+    assert!(p.len() <= MAX_SPLIT_POINTS, "{}", p.len());
+    assert!(p.windows(2).all(|w| w[0] < w[1]));
+    for e in (0..=48).chain(big.len() - 48..=big.len()) {
+        assert!(p.contains(&e), "the end point {e} is missing");
     }
 }
