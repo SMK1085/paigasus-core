@@ -355,6 +355,8 @@ pub(crate) struct FakeRunner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlushSummary {
     pub agent: AgentId,
+    /// The call index that the flush turn took from its counter (one tool call per turn).
+    pub call_index: u64,
     pub turn: UserTurn,
     pub limits: RunLimits,
 }
@@ -446,6 +448,8 @@ impl FakeRunner {
 impl AgentRunner for FakeRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        // One tool call of the run, so that a flush after it continues at index 1.
+        spec.calls.next();
         // No lock is held here, so the panic poisons no mutex.
         assert!(!self.panic_next.swap(false, Ordering::SeqCst), "the fake runner panics once");
         lock(&self.turns).push(spec.turn.clone());
@@ -474,6 +478,7 @@ impl AgentRunner for FakeRunner {
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
         lock(&self.flushes).push(FlushSummary {
             agent: spec.agent.id,
+            call_index: spec.calls.next(),
             turn: spec.turn.clone(),
             limits: spec.limits,
         });
@@ -774,6 +779,7 @@ mod tests {
             agent,
             run: RunId::new(Uuid::from_u128(1), Uuid::from_u128(4)),
             principal: PrincipalId::from_uuid(Uuid::from_u128(3)),
+            calls: crate::application::worker::ports::CallCounter::default(),
             thread: ThreadId::from_uuid(Uuid::from_u128(5)),
             turn: UserTurn {
                 memory: Some("m".to_owned()),

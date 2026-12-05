@@ -20,7 +20,7 @@ use paigasus_agent_host::adapters::helikon::session::{PgRunSession, UserTurns, t
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, ThreadId};
@@ -330,6 +330,7 @@ fn run_spec(db: &DatabaseConnection, thread: Uuid, fresh_thread: bool, memory: O
         agent: scripted_agent(),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),
+        calls: CallCounter::default(),
         thread: ThreadId::from_uuid(thread),
         fresh_thread,
         turn: UserTurn {

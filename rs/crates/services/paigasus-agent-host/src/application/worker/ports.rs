@@ -5,6 +5,7 @@
 //! the Helikon adapter converts from the Helikon types.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -31,6 +32,28 @@ pub struct RunLimits {
     pub timeout: Duration,
 }
 
+/// The call index counter of one run (SMA-793 spec §5.5). The run and every flush turn of its
+/// compaction share one counter, so (run, turn, call index) is unique within the run: a flush turn
+/// has the run id and the turn of the run before it.
+#[derive(Debug, Clone, Default)]
+pub struct CallCounter(Arc<AtomicU64>);
+
+impl CallCounter {
+    /// The index of the next tool call. Each call gets a different index, also with parallel calls.
+    pub fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+/// Two counters are equal when they are the same counter, not when they hold the same value.
+impl PartialEq for CallCounter {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CallCounter {}
+
 /// Everything that one run needs.
 pub struct RunSpec {
     pub agent: AgentDefinition,
@@ -38,6 +61,8 @@ pub struct RunSpec {
     pub run: RunId,
     /// The inbox principal. The tool-call policy decides for it (SMA-793 spec §5.5).
     pub principal: PrincipalId,
+    /// The call index counter of the run. The compaction after the run uses the same counter.
+    pub calls: CallCounter,
     pub thread: ThreadId,
     /// A fresh thread has no committed session events, so the session read is skipped.
     pub fresh_thread: bool,
@@ -118,6 +143,8 @@ pub struct FlushSpec {
     pub run: RunId,
     /// The inbox principal. The flush turn runs `memory` for it, under the same policy as a run.
     pub principal: PrincipalId,
+    /// The call index counter of the run before the compaction. Each flush turn continues it.
+    pub calls: CallCounter,
     pub thread: ThreadId,
     /// The memory text of the flush message. `turn.events` is not read: the runner puts the fixed
     /// host text `FLUSH_REQUEST` in its place, so that no event text reaches the flush turn.

@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
-use super::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
+use super::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
 
 /// The longest delay of a host fault, `retry_after` included.
@@ -239,10 +239,12 @@ impl RunWorker {
         let cancel = keeper.cancellation();
         // What the compaction after a full commit needs. The run takes the definition.
         let definition = agent.definition.clone();
+        let calls = CallCounter::default();
         let spec = RunSpec {
             agent: agent.definition,
             run: claim.run.clone(),
             principal: agent.principal.clone(),
+            calls: calls.clone(),
             thread: claim.thread,
             fresh_thread: claim.fresh_thread,
             turn,
@@ -283,6 +285,7 @@ impl RunWorker {
             thread: claim.thread,
             agent: definition,
             principal: agent.principal,
+            calls,
             context_tokens: out.last_call_usage.as_ref().map(|u| u.input_tokens),
             overhead_tokens: out.overhead_tokens,
         };

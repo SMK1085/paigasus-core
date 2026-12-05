@@ -496,7 +496,11 @@ async fn the_third_failure_rotates() {
         ..Parts::default()
     });
     assert_eq!(r.serve().await, LeaseEnd::Released);
-    assert_eq!(r.runner.flush_specs().len(), 2, "the forced rotate tries the flush once more");
+    let flushes = r.runner.flush_specs();
+    assert_eq!(flushes.len(), 2, "the forced rotate tries the flush once more");
+    // SMA-793 I1: the two flush turns have the run id and the turn of the run, so they continue
+    // its call index counter. The run took index 0.
+    assert_eq!(flushes.iter().map(|f| f.call_index).collect::<Vec<_>>(), [1, 2], "one counter for the run and both flushes");
     assert_eq!(r.calls(), ["Commit", "Flush", "Guard(Failed)", "Flush", "CloseThread"]);
     let counters = Counters::take(&recorder);
     assert_eq!(compactions(&counters, "summarize", "failed"), 1);

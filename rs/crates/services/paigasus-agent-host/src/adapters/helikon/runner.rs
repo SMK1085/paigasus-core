@@ -21,7 +21,7 @@ use super::model_registry::ModelRegistry;
 use super::permissions::{RunCtx, ToolCallPolicy, ToolTiers, run_context};
 use super::session::{PgRunSession, UserTurns, to_session_row};
 use super::{build_agent, build_flush_agent};
-use crate::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, UserTurn};
+use crate::application::worker::ports::{AgentRunner, CallCounter, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, UserTurn};
 
 /// The error text when the registry does not hold the model of the agent.
 pub const MODEL_NOT_REGISTERED: &str = "the model of the agent is not registered";
@@ -53,6 +53,8 @@ struct TurnIds<'a> {
     run: RunId,
     principal: PrincipalId,
     thread: ThreadId,
+    /// The call index counter of the run. A flush turn gets the counter of its run.
+    calls: CallCounter,
 }
 
 /// The user context of a turn (spec §5.5, T15-7, T15-8). `first_user` is the first user message
@@ -66,7 +68,7 @@ fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, latest_user: Stri
         latest_user,
     };
     let turn = i64::try_from(turns.count).unwrap_or(i64::MAX - 1) + 1;
-    Arc::new(RunCtx::new(ids.agent.id.clone(), ids.principal, ids.thread, turn, ids.run, Arc::new(messages), tools))
+    Arc::new(RunCtx::new(ids.agent.id.clone(), ids.principal, ids.thread, turn, ids.run, ids.calls, Arc::new(messages), tools))
 }
 
 /// The user turn as one user message: the memory text (when present), then the events.
@@ -117,6 +119,7 @@ impl AgentRunner for HelikonAgentRunner {
             run: spec.run,
             principal: spec.principal,
             thread: spec.thread,
+            calls: spec.calls,
         };
         let run_ctx = run_ctx(ids, turns, &spec.turn.events, spec.turn.events.clone(), tools);
         let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy));
@@ -163,6 +166,7 @@ impl AgentRunner for HelikonAgentRunner {
             run: spec.run,
             principal: spec.principal,
             thread: spec.thread,
+            calls: spec.calls,
         };
         let run_ctx = run_ctx(ids, turns, FLUSH_REQUEST, FLUSH_REQUEST.to_owned(), tools);
         let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy));
@@ -228,6 +232,61 @@ mod tests {
     use super::finish;
     use crate::adapters::helikon::session::to_session_row;
     use crate::application::worker::ports::RunEnd;
+
+    /// M2: the turn is 1 + the user turns of the history, `first_user` is the first of them (or
+    /// the fallback on a fresh thread), and the principal, run, thread and counter come from
+    /// the spec.
+    #[test]
+    fn the_run_context_takes_its_facts_from_the_spec_and_the_history() {
+        use std::sync::Arc;
+
+        use paigasus_agent_host_core::agent::AgentDefinition;
+        use paigasus_agent_host_core::context::ContextPolicy;
+        use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId, ThreadId};
+        use uuid::Uuid;
+
+        use super::{TurnIds, run_ctx};
+        use crate::adapters::helikon::session::UserTurns;
+        use crate::application::worker::ports::CallCounter;
+
+        let org = Uuid::from_u128(0xaa);
+        let agent = AgentDefinition {
+            id: AgentId::new(org, Uuid::from_u128(1)),
+            name: "worker".to_owned(),
+            model_id: "m".to_owned(),
+            instructions: "the instructions".to_owned(),
+            tool_names: Vec::new(),
+            context: ContextPolicy::default(),
+        };
+        let principal = PrincipalId::from_uuid(Uuid::from_u128(0x77));
+        let run = RunId::new(org, Uuid::from_u128(3));
+        let thread = ThreadId::from_uuid(Uuid::from_u128(4));
+        let calls = CallCounter::default();
+        calls.next();
+        let ids = |calls: &CallCounter| TurnIds {
+            agent: &agent,
+            run: run.clone(),
+            principal: principal.clone(),
+            thread,
+            calls: calls.clone(),
+        };
+
+        let turns = UserTurns {
+            first: Some("the summary".to_owned()),
+            count: 2,
+        };
+        let ctx = run_ctx(ids(&calls), turns, "the fallback", "the latest".to_owned(), Arc::default());
+        assert_eq!(ctx.turn, 3, "the third user turn since the compaction");
+        assert_eq!((&ctx.principal, &ctx.run, ctx.thread, &ctx.agent), (&principal, &run, thread, &agent.id));
+        assert_eq!(ctx.messages.instructions, "the instructions");
+        assert_eq!(ctx.messages.first_user, "the summary");
+        assert_eq!(ctx.messages.latest_user, "the latest");
+        assert_eq!(ctx.next_call_index(), 1, "the context continues the counter of the spec");
+
+        let fresh = run_ctx(ids(&calls), UserTurns { first: None, count: 0 }, "the fallback", "the latest".to_owned(), Arc::default());
+        assert_eq!(fresh.turn, 1);
+        assert_eq!(fresh.messages.first_user, "the fallback");
+    }
 
     fn event() -> SessionEvent {
         SessionEvent::UserMessage {

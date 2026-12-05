@@ -15,7 +15,7 @@ use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::compaction::SUMMARY_REQUEST;
 use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
@@ -155,6 +155,7 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
         agent: definition(policy),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),
+        calls: CallCounter::default(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         fresh_thread: false,
         turn: UserTurn {

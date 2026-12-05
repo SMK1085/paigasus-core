@@ -377,7 +377,7 @@ A guard deny of Helikon happens before the policy and gets no record.
 
 **The messages of the screen.** The screen reads the instructions of the agent, the first user turn and the latest user turn.
 The first user turn is the first user message that the model reads. After a `summarize` compaction, this is the summary. On a new thread, it is the events of the run.
-The turn number of a record is the user turn since the last compaction. The number can repeat in one thread after a compaction. The run id and the call index make each record unique.
+The turn number of a record is the user turn since the last compaction. The number can repeat in one thread after a compaction. The run id, the turn number and the call index make each record of a run unique. A flush turn has the run id of the run before it and continues the call index of that run. A second flush of one compaction has the same turn number as the first, because a flush stores no rows.
 
 **The deploy order.** Deploy in this order: IAM, then the service account, its key and the grant, then the NATS permissions, then the gateway, then the agent host.
 At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.

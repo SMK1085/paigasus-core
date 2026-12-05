@@ -23,7 +23,7 @@ use paigasus_observability::names;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::ports::{FlushEnd, FlushSpec, RunLimits, SummaryEnd, SummarySpec, UserTurn};
+use super::ports::{CallCounter, FlushEnd, FlushSpec, RunLimits, SummaryEnd, SummarySpec, UserTurn};
 use super::run::RunWorker;
 use crate::application::lease_keeper::LeaseKeeper;
 
@@ -62,6 +62,8 @@ pub struct CompactionJob {
     pub thread: ThreadId,
     pub agent: AgentDefinition,
     pub principal: PrincipalId,
+    /// The call index counter of the run. Each flush turn of the compaction continues it.
+    pub calls: CallCounter,
     /// The `input_tokens` of the last model call of the run, or `None` when no call finished.
     pub context_tokens: Option<u64>,
     /// The estimated fixed overhead of the run.
@@ -328,6 +330,7 @@ impl RunWorker {
             agent: job.agent.clone(),
             run: job.run.clone(),
             principal: job.principal.clone(),
+            calls: job.calls.clone(),
             thread: job.thread,
             turn: UserTurn {
                 memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),

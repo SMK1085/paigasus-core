@@ -20,8 +20,8 @@ use paigasus_agent_host::adapters::helikon::permissions::ToolCallPolicy;
 use paigasus_agent_host::adapters::nats::{DURABLE_NAME, STREAM_NAME};
 use paigasus_agent_host::adapters::permissions::recorder::DECISION_STREAM;
 use paigasus_agent_host_core::ids::{PrincipalId, RunId};
-use paigasus_agent_host_core::permission::ToolCallDecider;
 use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
+use paigasus_agent_host_core::permission::{DecisionRecorder, RecordError, ToolCall, ToolCallDecider, ToolCallRecord};
 use sea_orm::DatabaseConnection;
 use testcontainers::{ContainerAsync, ImageExt};
 use testcontainers_modules::nats::{Nats, NatsServerCmd};
@@ -128,6 +128,37 @@ pub const TEST_DECISION_TIMEOUT: Duration = Duration::from_millis(5000);
 /// tests needs for its fact write.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub fn policy_with(recorder: Arc<MemoryRecorder>) -> Arc<ToolCallPolicy> {
+    let decider = ToolCallDecider::new(Arc::new(FixedPolicySource::default_set()), Arc::new(FixedScreen::clean()), recorder);
+    Arc::new(ToolCallPolicy::new(Arc::new(decider), TEST_DECISION_TIMEOUT))
+}
+
+/// A recorder that keeps each whole tool call, so that a test can read the facts of the call
+/// (the call index, the turn, the principal and the screen messages). The records go nowhere.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+#[derive(Default)]
+pub struct CallRecorder {
+    calls: std::sync::Mutex<Vec<ToolCall>>,
+}
+
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+impl CallRecorder {
+    /// The recorded calls, in record order.
+    pub fn calls(&self) -> Vec<ToolCall> {
+        self.calls.lock().expect("the call lock").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl DecisionRecorder for CallRecorder {
+    async fn record(&self, call: &ToolCall, _record: &ToolCallRecord) -> Result<(), RecordError> {
+        self.calls.lock().expect("the call lock").push(call.clone());
+        Ok(())
+    }
+}
+
+/// The default-set policy of [`policy_with`], with a [`CallRecorder`].
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn policy_with_calls(recorder: Arc<CallRecorder>) -> Arc<ToolCallPolicy> {
     let decider = ToolCallDecider::new(Arc::new(FixedPolicySource::default_set()), Arc::new(FixedScreen::clean()), recorder);
     Arc::new(ToolCallPolicy::new(Arc::new(decider), TEST_DECISION_TIMEOUT))
 }

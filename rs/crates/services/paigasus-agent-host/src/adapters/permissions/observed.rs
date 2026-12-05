@@ -18,6 +18,8 @@ use paigasus_kernel::agent_policy::AgentPolicies;
 use paigasus_observability::names;
 use uuid::Uuid;
 
+use crate::adapters::helikon::permissions::log_tool_name;
+
 /// A policy source that logs each load error.
 struct LoggedSource(Arc<dyn AgentPolicySource>);
 
@@ -40,7 +42,7 @@ impl ToolCallScreen for LoggedScreen {
     async fn screen(&self, call: &ToolCall) -> Result<ScreenResult, ScreenCallError> {
         let result = self.0.screen(call).await;
         if let Err(error) = &result {
-            tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %call.tool, %error, "the tool-call screen failed; the tool call is denied");
+            tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %log_tool_name(&call.tool), %error, "the tool-call screen failed; the tool call is denied");
         }
         result
     }
@@ -56,7 +58,7 @@ impl DecisionRecorder for LoggedRecorder {
         let result = self.0.record(call, record).await;
         if let Err(error) = &result {
             metrics::counter!(names::AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL).increment(1);
-            tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %call.tool, %error, "the decision record write failed; the tool call is denied");
+            tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %log_tool_name(&call.tool), %error, "the decision record write failed; the tool call is denied");
         }
         result
     }

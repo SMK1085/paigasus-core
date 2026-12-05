@@ -15,7 +15,7 @@ use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, RunSpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, FlushEnd, FlushSpec, RunEnd, RunLimits, RunSpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::compaction::FLUSH_REQUEST;
 use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
@@ -148,6 +148,7 @@ fn run_spec(rig: &Rig, policy: PromptCache) -> RunSpec {
         agent: definition(policy),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),
+        calls: CallCounter::default(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         fresh_thread: false,
         turn: UserTurn {
@@ -168,6 +169,7 @@ fn flush_spec(rig: &Rig, policy: PromptCache, ws: Arc<Mutex<MemoryWorkspace>>, m
         agent: definition(policy),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),
+        calls: CallCounter::default(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         turn: UserTurn {
             memory: Some(MEMORY_TEXT.to_owned()),
@@ -442,6 +444,66 @@ async fn the_run_context_reaches_the_policy() {
     let records = rig.recorder.records();
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Allow, Basis::Policy));
+}
+
+/// M2: the facts of the call come from the spec and the stored history. The history holds one
+/// user message ("stored-0"), so this is user turn 2, and "stored-0" is the first user turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tool_call_has_the_principal_the_turn_and_the_messages_of_the_run() {
+    let view = tool_use_sse("toolu_view", "memory", &json!({"command": "view", "path": "/memories"}));
+    let rig = rig_or_skip!(vec![Reply::Sse(view), Reply::Sse(TEXT_STREAM.to_owned())]);
+    store(&rig, &run_b()).await;
+    let calls = Arc::new(support::permissions::CallRecorder::default());
+    let spec = run_spec(&rig, PromptCache::FiveMinutes);
+    let (run, principal, agent, events) = (spec.run.clone(), spec.principal.clone(), spec.agent.id.clone(), spec.turn.events.clone());
+    let out = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), support::permissions::policy_with_calls(calls.clone()))
+        .run(spec)
+        .await;
+    assert!(matches!(out.end, RunEnd::Completed { .. }), "{:?}", out.end);
+    let calls = calls.calls();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!((&call.run, &call.principal, &call.agent), (&run, &principal, &agent));
+    assert_eq!(call.thread, ThreadId::from_uuid(rig.fx.thread));
+    assert_eq!((call.turn, call.call_index), (2, 0));
+    assert_eq!(call.messages.instructions, INSTRUCTIONS);
+    assert_eq!(call.messages.first_user, "stored-0");
+    assert_eq!(call.messages.latest_user, events);
+}
+
+/// I1: a compaction can run the flush turn twice for one run (the forced rotate after the third
+/// failure). Both flushes have the run id and the turn of the run, so they share its counter and
+/// (run, turn, call index) stays unique.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_flushes_of_one_run_get_distinct_call_indexes() {
+    let create = |name: &str| {
+        tool_use_sse(
+            &format!("toolu_{name}"),
+            "memory",
+            &json!({"command": "create", "path": format!("/memories/notes/{name}.md"), "file_text": "keep"}),
+        )
+    };
+    let rig = rig_or_skip!(vec![
+        Reply::Sse(create("one")),
+        Reply::Sse(TEXT_STREAM.to_owned()),
+        Reply::Sse(create("two")),
+        Reply::Sse(TEXT_STREAM.to_owned()),
+    ]);
+    store(&rig, &run_b()).await;
+    let calls = Arc::new(support::permissions::CallRecorder::default());
+    let runner = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), support::permissions::policy_with_calls(calls.clone()));
+    let first = flush_spec(&rig, PromptCache::FiveMinutes, workspace(&rig), 5);
+    let (run, counter) = (first.run.clone(), first.calls.clone());
+    assert_eq!(runner.flush(first).await, FlushEnd::Done);
+    let mut second = flush_spec(&rig, PromptCache::FiveMinutes, workspace(&rig), 5);
+    second.run = run.clone();
+    second.calls = counter;
+    assert_eq!(runner.flush(second).await, FlushEnd::Done);
+    let calls = calls.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|c| c.run == run));
+    assert_eq!(calls[0].turn, calls[1].turn, "a flush stores no rows, so the turn repeats");
+    assert_eq!(calls.iter().map(|c| c.call_index).collect::<Vec<_>>(), [0, 1]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

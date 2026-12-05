@@ -266,12 +266,18 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(PolicyInvalidation { client, source }) = invalidation {
         let mut rx = rx.clone();
         // The loop drops the cache entry of an org on each `iam.agent_policy.set_published`
-        // (spec §5.13). It ends on the shutdown watch.
+        // (spec §5.13). The shutdown watch cancels its token, and the task then waits until the
+        // loop ends on that token.
         servers.spawn(async move {
             let shutdown = tokio_util::sync::CancellationToken::new();
+            let invalidation = run_invalidation(client, source, shutdown.clone());
+            tokio::pin!(invalidation);
             tokio::select! {
-                () = run_invalidation(client, source, shutdown.clone()) => {}
-                _ = rx.changed() => shutdown.cancel(),
+                () = &mut invalidation => {}
+                _ = rx.changed() => {
+                    shutdown.cancel();
+                    invalidation.await;
+                }
             }
             Ok(())
         });
