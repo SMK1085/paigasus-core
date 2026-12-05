@@ -499,6 +499,9 @@ pub(crate) struct Assembly {
     overflowed: bool,
     /// The index reserved by [`Assembly::reserve`], if any.
     reserved: Option<u32>,
+    /// The terminal event's `output` has no entry at the reserved index (CodeRabbit round 1,
+    /// PR 577): the upstream never sent that item. The rewrite inserts the notice item there.
+    terminal_lacks_reserved: bool,
     /// The bytes of the open `added` item and of the calls' arguments.
     held: usize,
 }
@@ -525,6 +528,7 @@ impl Assembly {
             truncated: false,
             overflowed: false,
             reserved: None,
+            terminal_lacks_reserved: false,
             held: 0,
         }
     }
@@ -611,10 +615,14 @@ impl Assembly {
             return Err(Deviation("terminal_output_missing"));
         };
         let mismatch = Deviation("terminal_output_mismatch");
-        if output.len() != self.items.len() {
+        // A reserved index is the gateway's notice slot, not an upstream item: the upstream may
+        // send it (any item, replaced by the rewrite) or leave it out (the rewrite inserts the
+        // notice item). Every upstream item must still be there, in order.
+        let lacks = self.reserved.is_some() && output.len() + 1 == self.items.len();
+        if output.len() != self.items.len() && !lacks {
             return Err(mismatch);
         }
-        for (seen, v) in self.items.iter().zip(output) {
+        for (seen, v) in self.items.iter().filter(|s| !(lacks && s.reserved)).zip(output) {
             let Value::Object(item) = v else { return Err(mismatch) };
             if seen.reserved {
                 continue;
@@ -632,6 +640,7 @@ impl Assembly {
             }
             self.held -= open.added.as_ref().map_or(0, raw_len);
         }
+        self.terminal_lacks_reserved = lacks;
         self.ended = true;
         Ok(Effect { terminal: true, ..Effect::other() })
     }
@@ -913,6 +922,11 @@ impl Assembly {
     /// The index reserved by [`Assembly::reserve`], if any.
     pub(crate) fn reserved(&self) -> Option<u32> {
         self.reserved
+    }
+
+    /// The reserved index, when the accepted terminal event's `output` has no entry for it.
+    pub(crate) fn terminal_lacks_reserved(&self) -> Option<u32> {
+        self.reserved.filter(|_| self.terminal_lacks_reserved)
     }
 
     /// The completed calls, in `output_index` order. Moves them out. Empty after an overflow.

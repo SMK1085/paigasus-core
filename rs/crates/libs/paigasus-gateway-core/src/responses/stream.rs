@@ -111,8 +111,10 @@ impl ResponsesStream {
             // A second `added` at a reserved index: the notice item already started.
             Some("response.output_item.added") if self.closed.contains(&index) || self.owed.as_ref().is_some_and(|o| o.index == index) => Vec::new(),
             Some("response.output_item.added") => {
+                // A reserved notice item has no upstream `done`: close it before the next item.
+                let mut out = self.owed_done();
                 let notice = self.notice(slot, blocked);
-                let out = added_events(index, &notice, seq).iter().map(event_frame).collect();
+                out.extend(added_events(index, &notice, seq).iter().map(event_frame));
                 self.owed = Some(Owed { index, notice, seq: seq.cloned() });
                 out
             }
@@ -133,9 +135,27 @@ impl ResponsesStream {
         let mut v = value.clone();
         let output = v.get_mut("response").and_then(|r| r.get_mut("output")).and_then(Value::as_array_mut)?;
         let mut changed = false;
+        // The upstream left the reserved notice slot out: insert the notice item there, so that
+        // `output` holds the item the client got (CodeRabbit round 1, PR 577). Without a blocked
+        // verdict for the slot nothing is inserted, and every later index is one lower.
+        let mut shift = None;
+        if let Some(r) = self.asm.terminal_lacks_reserved() {
+            match self.asm.slot_of(r).and_then(|slot| verdict.blocked(slot)) {
+                Some(_) => {
+                    output.insert((r as usize).min(output.len()), Value::Null);
+                    changed = true;
+                }
+                None => shift = Some(r),
+            }
+        }
         for (slot, (index, name)) in self.asm.known().iter().enumerate() {
             let Some(blocked) = verdict.blocked(slot) else { continue };
-            if let Some(item) = output.get_mut(*index as usize) {
+            let pos = match shift {
+                Some(r) if *index == r => continue,
+                Some(r) if *index > r => *index as usize - 1,
+                _ => *index as usize,
+            };
+            if let Some(item) = output.get_mut(pos) {
                 *item = completed_message(*index, &notice_line(name, blocked.code, blocked.reference));
                 changed = true;
             }

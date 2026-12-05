@@ -40,7 +40,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   was held, with no notice. Now it fails the stream. With `on_failure = "block"` the client gets
   the `(malformed)` notice in a message item, before `response.completed`. With
   `on_failure = "allow"` the record reaches the client as received, after the switch comment
-  (SMA-762).
+  (SMA-762). The upstream `response.completed` may leave out the index of the notice item. The
+  gateway then inserts the notice item into `output` at that index. Before, it rejected that
+  terminal event, and the client got no `response.completed`. The notice item also gets its
+  `response.output_item.done` before a later item starts (SMA-762).
 - A deviating record that holds tool data now also gives the notice, in all three stream
   formats. Before, such a record was removed with no notice when no hold was open. Examples are a
   call id over 1024 bytes, a call in choice 1 of an `n = 2` stream, and one Ollama record that

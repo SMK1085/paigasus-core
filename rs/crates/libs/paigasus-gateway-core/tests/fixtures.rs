@@ -643,6 +643,108 @@ fn responses_lone_malformed_call_notice_is_a_valid_event_sequence() {
     assert!(a.find(PASS_THROUGH).expect("switch") < a.find("CANARY").expect("a canary"), "{a}");
 }
 
+/// CodeRabbit round 1 (PR 577): a mismatched `function_call_arguments.delta` with no item before
+/// it reserves index 0. When the upstream terminal event then has an empty `output`, the terminal
+/// is still accepted under `block`: the client gets the notice item and a `response.completed`
+/// whose `output` holds that item, a valid sequence for every Responses client model.
+#[test]
+fn responses_terminal_without_the_reserved_slot_gets_the_notice_item() {
+    let bytes = concat!(
+        "event: response.created\n",
+        r#"data: {"type":"response.created","response":{"id":"resp_1","object":"response","status":"in_progress","output":[]},"sequence_number":0}"#,
+        "\n\nevent: response.in_progress\n",
+        r#"data: {"type":"response.in_progress","response":{"id":"resp_1","object":"response","status":"in_progress","output":[]},"sequence_number":1}"#,
+        "\n\nevent: response.output_text.delta\n",
+        r#"data: {"type":"response.function_call_arguments.delta","delta":"{\"p\":\"CANARY-rs\"}","item_id":"fc_0","output_index":0,"sequence_number":2}"#,
+        "\n\nevent: response.completed\n",
+        r#"data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}},"sequence_number":3}"#,
+        "\n\n",
+    )
+    .as_bytes();
+    let o = drive(Format::OpenAiResponses, limits(OnFailure::Block), &[bytes], &block_named);
+    let out = s(&o.out);
+    let values: Vec<serde_json::Value> = payloads(&o.out).iter().filter_map(|p| serde_json::from_slice(p).ok()).collect();
+    let types: Vec<String> = values.iter().map(|v| format!("{}@{}", v["type"].as_str().unwrap_or(""), v["output_index"])).collect();
+    assert_eq!(
+        types,
+        [
+            "response.created@null",
+            "response.in_progress@null",
+            "response.output_item.added@0",
+            "response.content_part.added@0",
+            "response.output_text.delta@0",
+            "response.output_item.done@0",
+            "response.completed@null",
+        ],
+        "{out}"
+    );
+    let output = values.last().unwrap()["response"]["output"].as_array().unwrap().clone();
+    assert_eq!(output.len(), 1, "{out}");
+    assert_eq!(output[0]["type"], "message", "{out}");
+    assert!(output[0].to_string().contains("(malformed)"), "{out}");
+    assert!(!out.contains("CANARY"), "{out}");
+    for (model, run) in runners(Format::OpenAiResponses) {
+        let r = run(&o.out);
+        assert!(r.error.is_none(), "{model} raised: {:?}\n{out}", r.error);
+        assert!(r.calls.is_empty(), "{model} runs a call: {:?}\n{out}", r.calls);
+    }
+
+    // An upstream item after the reserved slot: the terminal holds only that item, at position 0.
+    // The rewrite inserts the notice at index 0 and keeps the upstream item (blocked) at index 1.
+    let fc = r#"{"type":"function_call","id":"fc_1","status":"completed","call_id":"call_1","name":"blocked_after","arguments":"{\"p\":\"CANARY-ra\"}"}"#;
+    let bytes = format!(
+        concat!(
+            "event: response.created\n",
+            r#"data: {{"type":"response.created","response":{{"id":"resp_1","object":"response","status":"in_progress","output":[]}},"sequence_number":0}}"#,
+            "\n\nevent: response.output_text.delta\n",
+            r#"data: {{"type":"response.function_call_arguments.delta","delta":"{{}}","item_id":"fc_0","output_index":0,"sequence_number":1}}"#,
+            "\n\nevent: response.output_item.added\n",
+            r#"data: {{"type":"response.output_item.added","item":{{"type":"function_call","id":"fc_1","status":"in_progress","call_id":"call_1","name":"blocked_after","arguments":""}},"output_index":1,"sequence_number":2}}"#,
+            "\n\nevent: response.function_call_arguments.delta\n",
+            r#"data: {{"type":"response.function_call_arguments.delta","delta":"{{\"p\":\"CANARY-ra\"}}","item_id":"fc_1","output_index":1,"sequence_number":3}}"#,
+            "\n\nevent: response.function_call_arguments.done\n",
+            r#"data: {{"type":"response.function_call_arguments.done","arguments":"{{\"p\":\"CANARY-ra\"}}","item_id":"fc_1","output_index":1,"sequence_number":4}}"#,
+            "\n\nevent: response.output_item.done\n",
+            r#"data: {{"type":"response.output_item.done","item":{fc},"output_index":1,"sequence_number":5}}"#,
+            "\n\nevent: response.completed\n",
+            r#"data: {{"type":"response.completed","response":{{"id":"resp_1","object":"response","status":"completed","output":[{fc}]}},"sequence_number":6}}"#,
+            "\n\n",
+        ),
+        fc = fc
+    );
+    let o = drive(Format::OpenAiResponses, limits(OnFailure::Block), &[bytes.as_bytes()], &block_named);
+    let out = s(&o.out);
+    let last: serde_json::Value = serde_json::from_slice(payloads(&o.out).last().unwrap()).unwrap();
+    assert_eq!(last["type"], "response.completed", "{:?} {:?}\n{out}", o.rules.iter().map(|r| r.rule).collect::<Vec<_>>(), o.metrics);
+    let items: Vec<String> = payloads(&o.out)
+        .iter()
+        .filter_map(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
+        .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("response.output_item.")))
+        .map(|v| format!("{}@{}", v["type"].as_str().unwrap(), v["output_index"]))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "response.output_item.added@0",
+            "response.output_item.done@0",
+            "response.output_item.added@1",
+            "response.output_item.done@1"
+        ],
+        "{out}"
+    );
+    let output = last["response"]["output"].as_array().unwrap();
+    assert_eq!(output.len(), 2, "{out}");
+    assert!(output.iter().all(|i| i["type"] == "message"), "{out}");
+    assert!(output[0].to_string().contains("\\\"unknown\\\""), "{out}");
+    assert!(output[1].to_string().contains("blocked_after"), "{out}");
+    assert!(!out.contains("CANARY"), "{out}");
+    for (model, run) in runners(Format::OpenAiResponses) {
+        let r = run(&o.out);
+        assert!(r.error.is_none(), "{model} raised: {:?}\n{out}", r.error);
+        assert!(r.calls.is_empty(), "{model} runs a call: {:?}\n{out}", r.calls);
+    }
+}
+
 /// One row of the `responses/edge` table: the failure path the fixture reaches (a metric), or an
 /// abort with the D13 frame, or neither.
 struct EdgeRow {
