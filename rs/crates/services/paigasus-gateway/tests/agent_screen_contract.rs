@@ -4,7 +4,9 @@
 //! half (`paigasus-agent-host/tests/agent_screen_contract.rs`) sends the same request and parses
 //! the same response. A change of either side reds one half.
 //!
-//! The judge is a mock. The org opted in to it, and it answers "no block".
+//! The judge is a mock. The org opted in to it, and it answers "no block". The route path comes
+//! from `route.txt`, and the disabled answer from `response_disabled.json`: the agent host half
+//! pins both.
 
 mod support;
 
@@ -17,7 +19,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
-use paigasus_gateway::application::agent_screen::SCREEN_ACTION;
+use paigasus_gateway::application::agent_screen::{SCREEN_ACTION, ScreenResponse};
 use paigasus_gateway::application::decision_log::DecisionRecorder;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::runtime;
@@ -34,7 +36,8 @@ const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000
 /// The key principal. The contract request names the same principal.
 const AGENT: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000aa";
 const KEY: &str = "pgs_sk_agent_host";
-const ROUTE: &str = "/v1/agent-tool-calls/screen";
+const ROUTE_FILE: &str = include_str!("../../paigasus-agent-host/tests/fixtures/agent_screen/route.txt");
+const RESPONSE_DISABLED: &str = include_str!("../../paigasus-agent-host/tests/fixtures/agent_screen/response_disabled.json");
 const REQUEST: &str = include_str!("../../paigasus-agent-host/tests/fixtures/agent_screen/request.json");
 const RESPONSE: &str = include_str!("../../paigasus-agent-host/tests/fixtures/agent_screen/response.json");
 const FLOOR: &str = include_str!("../tool-policies/floor.cedar");
@@ -127,9 +130,18 @@ async fn the_screen_route_answers_the_contract_request() {
         anthropic: None,
         messages: None,
     });
+    let route = ROUTE_FILE.trim_end();
+    let health = Request::builder()
+        .method("GET")
+        .uri(route)
+        .header(header::AUTHORIZATION, format!("Bearer {KEY}"))
+        .body(Body::empty())
+        .unwrap();
+    let health = app.clone().oneshot(health).await.unwrap();
+    assert_eq!(health.status(), StatusCode::NO_CONTENT, "the health call of the agent host");
     let request = Request::builder()
         .method("POST")
-        .uri(ROUTE)
+        .uri(route)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {KEY}"))
         .body(Body::from(REQUEST))
@@ -142,4 +154,12 @@ async fn the_screen_route_answers_the_contract_request() {
     let want: Value = serde_json::from_str(RESPONSE).expect("the fixture is JSON");
     assert_eq!(got, want, "the route answer is the contract response");
     assert_eq!(judge.requests().len(), 1, "the judge ran on the opted-in org");
+}
+
+/// The agent host parses `response_disabled.json`; the gateway sends `ScreenResponse::disabled()`.
+#[test]
+fn the_disabled_answer_is_the_contract_fixture() {
+    let got = serde_json::to_value(ScreenResponse::disabled()).expect("serializes");
+    let want: Value = serde_json::from_str(RESPONSE_DISABLED).expect("the fixture is JSON");
+    assert_eq!(got, want);
 }

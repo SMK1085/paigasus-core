@@ -7,6 +7,7 @@
 //! A2: a failed publish, a missing PubAck and a publish that does not complete in time are each an
 //! error. Each test asserts the exact `RecordError` variant.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -160,8 +161,7 @@ async fn the_sequence_is_dense_in_one_process() {
     assert_eq!(records.iter().map(|r| r.sequence).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
     let instance = records[0].instance_id;
     assert!(records.iter().all(|r| r.instance_id == instance), "one instance id for the process");
-    let mut ids: Vec<_> = records.iter().map(|r| r.decision_id).collect();
-    ids.dedup();
+    let ids: HashSet<Uuid> = records.iter().map(|r| r.decision_id).collect();
     assert_eq!(ids.len(), 5, "each record has its own decision id");
     // Another process has another instance id.
     let other = recorder(&b.url).await;
@@ -238,4 +238,31 @@ async fn a_stalled_publish_times_out() {
     let started = Instant::now();
     assert_eq!(rec.probe().await, Err(RecordError::Timeout));
     assert!(started.elapsed() < RECORD_TIMEOUT + Duration::from_secs(1));
+}
+
+/// A core responder answers each publish with a PubAck that names another stream. The broker did
+/// not store the record in `GATEWAY_DECISIONS`, so the publish is an error.
+#[tokio::test]
+async fn a_pub_ack_from_another_stream_is_a_publish_error() {
+    let Some(b) = broker("a_pub_ack_from_another_stream_is_a_publish_error", None).await else {
+        return;
+    };
+    let client = async_nats::connect(&b.url).await.expect("connects");
+    let mut forger = client.subscribe("gateway.decision.>").await.expect("subscribes");
+    client.flush().await.expect("flush");
+    let responder = client.clone();
+    let task = tokio::spawn(async move {
+        while let Some(msg) = forger.next().await {
+            if let Some(reply) = msg.reply {
+                responder.publish(reply, r#"{"stream":"FORGED","seq":1}"#.into()).await.expect("replies");
+                responder.flush().await.expect("flush");
+            }
+        }
+    });
+    let rec = recorder(&b.url).await;
+    let got = rec.record(&call(), &denied()).await;
+    assert!(matches!(&got, Err(RecordError::Publish(text)) if text.contains("FORGED")), "{got:?}");
+    let got = rec.probe().await;
+    assert!(matches!(&got, Err(RecordError::Publish(_))), "{got:?}");
+    task.abort();
 }

@@ -3,6 +3,10 @@
 //! The screen client (SMA-793 spec §5.4): it sends one high-risk tool call to the gateway route
 //! `POST /v1/agent-tool-calls/screen` and reads the findings.
 //!
+//! Each message text is cut to [`MAX_MESSAGE_BYTES`] before the send, and a body over
+//! [`MAX_REQUEST_BYTES`] is refused with 413 before the send. [`SCREEN_TIMEOUT`] bounds each call,
+//! the body read included.
+//!
 //! The call uses the gateway key of the agent host (`Authorization: Bearer <key>`) and the HTTP
 //! client of the gateway model adapter. The org is the org of the key scope; the body has no org.
 //! Every failure is an error: a transport error, a status that is not 2xx, a time-out, and an
@@ -10,6 +14,8 @@
 //!
 //! The arguments and the message text go to the gateway only. This client writes no log line, and
 //! no error text holds the request body, the answer body, the URL or the key.
+
+use std::time::Duration;
 
 use paigasus_agent_host_core::permission::{Detection, ScreenCallError, ScreenFinding, ScreenResult, Severity, ToolCall, ToolCallScreen};
 use serde::{Deserialize, Serialize};
@@ -21,6 +27,23 @@ pub const SCREEN_PATH: &str = "/v1/agent-tool-calls/screen";
 
 /// The largest answer that the client reads. A larger answer is a decode error.
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// The most bytes of each message text in a request. A longer text is cut on a char boundary
+/// before the send. It is the gateway's default `judge.max_message_bytes`: the gateway cuts to that
+/// value too. Three texts, each at most 6 bytes in JSON for each byte (`\u0001`), take at most
+/// 3 * 16384 * 6 = 294912 bytes, which is far below [`MAX_REQUEST_BYTES`]. So a cut text alone never
+/// makes a request too large.
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+
+/// The most bytes of a request body: the gateway's default `max_request_bytes` (1 MiB). A larger
+/// body (large arguments or a large tool schema) is refused before the send with
+/// `Refused(413)`, the status that the gateway would send.
+pub const MAX_REQUEST_BYTES: usize = 1_048_576;
+
+/// The total time limit of one screen call or one health call, the body read included. The read
+/// time-out of the gateway client applies to each read only, so a gateway that sends one byte at a
+/// time would never end the call without this bound.
+pub const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The body of one screen request. The gateway refuses an unknown field.
 #[derive(Serialize)]
@@ -37,7 +60,20 @@ struct ScreenRequest<'a> {
 struct RequestMessages<'a> {
     instructions: &'a str,
     first_user: &'a str,
-    latest_user: &'a str,
+    /// `None` (JSON `null`) when the latest turn is empty or is the first turn.
+    latest_user: Option<&'a str>,
+}
+
+/// `text` cut to at most [`MAX_MESSAGE_BYTES`], on a char boundary.
+fn cut(text: &str) -> &str {
+    if text.len() <= MAX_MESSAGE_BYTES {
+        return text;
+    }
+    let mut end = MAX_MESSAGE_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 #[derive(Serialize)]
@@ -134,7 +170,7 @@ impl GatewayToolCallScreen {
     ///
     /// [`ScreenCallError`] for a transport error, a time-out or a status that is not 2xx.
     pub async fn health(&self) -> Result<(), ScreenCallError> {
-        let response = self.client.get(&self.url).bearer_auth(self.key.as_str()).send().await.map_err(transport)?;
+        let response = self.client.get(&self.url).bearer_auth(self.key.as_str()).timeout(SCREEN_TIMEOUT).send().await.map_err(transport)?;
         let status = response.status();
         if !status.is_success() {
             return Err(ScreenCallError::Refused(status.as_u16()));
@@ -158,14 +194,16 @@ impl GatewayToolCallScreen {
 #[async_trait::async_trait]
 impl ToolCallScreen for GatewayToolCallScreen {
     async fn screen(&self, call: &ToolCall) -> Result<ScreenResult, ScreenCallError> {
+        let m = &call.messages;
+        let latest = (!m.latest_user.is_empty() && m.latest_user != m.first_user).then(|| cut(&m.latest_user));
         let request = ScreenRequest {
             tool: &call.tool,
             args: &call.args,
             tool_schema: call.schema.as_deref(),
             messages: RequestMessages {
-                instructions: &call.messages.instructions,
-                first_user: &call.messages.first_user,
-                latest_user: &call.messages.latest_user,
+                instructions: cut(&m.instructions),
+                first_user: cut(&m.first_user),
+                latest_user: latest,
             },
             session: RequestSession {
                 thread: call.thread.uuid().hyphenated().to_string(),
@@ -173,7 +211,22 @@ impl ToolCallScreen for GatewayToolCallScreen {
             },
             principal: call.principal.as_prn().canonical(),
         };
-        let response = self.client.post(&self.url).bearer_auth(self.key.as_str()).json(&request).send().await.map_err(transport)?;
+        // A `Value` always serializes. The size check comes before the send: a body that the
+        // gateway would refuse never leaves the host.
+        let body = serde_json::to_vec(&request).map_err(|_| decode("the request does not serialize"))?;
+        if body.len() > MAX_REQUEST_BYTES {
+            return Err(ScreenCallError::Refused(413));
+        }
+        let response = self
+            .client
+            .post(&self.url)
+            .bearer_auth(self.key.as_str())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .timeout(SCREEN_TIMEOUT)
+            .body(body)
+            .send()
+            .await
+            .map_err(transport)?;
         let status = response.status();
         if !status.is_success() {
             return Err(ScreenCallError::Refused(status.as_u16()));

@@ -5,18 +5,21 @@
 //! gateway half (`paigasus-gateway/tests/agent_screen_contract.rs`) runs the real route on the
 //! same two files.
 //!
-//! The other tests pin the failure map (A2): every failure is an error, never a default result.
+//! The route path (`route.txt`) and the disabled answer (`response_disabled.json`) are contract
+//! fixtures too. The other tests pin the failure map (A2): every failure is an error, never a
+//! default result.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::post;
+use futures::StreamExt;
 use paigasus_agent_host::adapters::helikon::gateway_model::{gateway_client, read_key};
-use paigasus_agent_host::adapters::permissions::screen_client::{GatewayToolCallScreen, MAX_RESPONSE_BYTES, SCREEN_PATH};
+use paigasus_agent_host::adapters::permissions::screen_client::{GatewayToolCallScreen, MAX_MESSAGE_BYTES, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, SCREEN_PATH, SCREEN_TIMEOUT};
 use paigasus_agent_host::config::GatewayConfig;
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::permission::{Detection, RiskTier, ScreenCallError, ScreenFinding, ScreenMessages, ScreenResult, Severity, ToolCall, ToolCallScreen};
@@ -25,6 +28,8 @@ use uuid::Uuid;
 
 const REQUEST: &str = include_str!("fixtures/agent_screen/request.json");
 const RESPONSE: &str = include_str!("fixtures/agent_screen/response.json");
+const RESPONSE_DISABLED: &str = include_str!("fixtures/agent_screen/response_disabled.json");
+const ROUTE: &str = include_str!("fixtures/agent_screen/route.txt");
 const KEY: &str = "pgs_sk_agent_host";
 const ORG: u128 = 0x0190_a100_0000_7000_8000_0000_0000_00a1;
 
@@ -62,7 +67,12 @@ struct Seen {
 struct Answer {
     status: StatusCode,
     body: Vec<u8>,
+    /// The wait before the status line.
     delay: Duration,
+    /// When set, the body goes out one byte at each interval.
+    drip: Option<Duration>,
+    /// When set, a `Location` header (a redirect target).
+    location: Option<&'static str>,
 }
 
 fn answer(status: StatusCode, body: impl Into<Vec<u8>>) -> Answer {
@@ -70,6 +80,8 @@ fn answer(status: StatusCode, body: impl Into<Vec<u8>>) -> Answer {
         status,
         body: body.into(),
         delay: Duration::ZERO,
+        drip: None,
+        location: None,
     }
 }
 
@@ -90,7 +102,20 @@ async fn fake_gateway(answer: Answer) -> (String, Arc<Mutex<Seen>>) {
                     s.auth.push(headers.get(header::AUTHORIZATION).map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default());
                 }
                 tokio::time::sleep(a.delay).await;
-                (a.status, [(header::CONTENT_TYPE, "application/json")], a.body).into_response()
+                let mut response = match a.drip {
+                    None => (a.status, [(header::CONTENT_TYPE, "application/json")], a.body).into_response(),
+                    Some(every) => {
+                        let bytes = futures::stream::iter(a.body.into_iter().map(|b| Ok::<_, std::io::Error>(Bytes::from(vec![b])))).then(move |chunk| async move {
+                            tokio::time::sleep(every).await;
+                            chunk
+                        });
+                        (a.status, [(header::CONTENT_TYPE, "application/json")], axum::body::Body::from_stream(bytes)).into_response()
+                    }
+                };
+                if let Some(location) = a.location {
+                    response.headers_mut().insert(header::LOCATION, header::HeaderValue::from_static(location));
+                }
+                response
             }
         })
         .get(move |headers: HeaderMap| {
@@ -101,6 +126,7 @@ async fn fake_gateway(answer: Answer) -> (String, Arc<Mutex<Seen>>) {
                     .unwrap()
                     .auth
                     .push(headers.get(header::AUTHORIZATION).map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default());
+                tokio::time::sleep(a.delay).await;
                 a.status.into_response()
             }
         }),
@@ -153,7 +179,8 @@ async fn the_screen_client_sends_the_contract_request_and_parses_the_response() 
 
 #[tokio::test]
 async fn a_disabled_screen_and_no_tool_schema_parse() {
-    let (url, seen) = fake_gateway(answer(StatusCode::OK, r#"{"detection":"disabled","findings":[],"max_severity":-1}"#)).await;
+    // The gateway half pins this fixture to `ScreenResponse::disabled()`.
+    let (url, seen) = fake_gateway(answer(StatusCode::OK, RESPONSE_DISABLED)).await;
     let (screen, _dir) = screen_for(&url, 5_000);
     let mut call = contract_call();
     call.schema = None;
@@ -170,16 +197,13 @@ async fn a_status_that_is_not_2xx_is_refused() {
         StatusCode::UNAUTHORIZED,
         StatusCode::BAD_REQUEST,
         StatusCode::SERVICE_UNAVAILABLE,
-        StatusCode::FOUND,
+        StatusCode::PAYLOAD_TOO_LARGE,
     ] {
         // The refusal body is a valid screen answer: the status alone decides.
         let (url, _) = fake_gateway(answer(status, RESPONSE)).await;
         let (screen, _dir) = screen_for(&url, 5_000);
         let got = screen.screen(&contract_call()).await;
-        assert!(
-            matches!(got, Err(ScreenCallError::Refused(code)) if code == status.as_u16()) || (status == StatusCode::FOUND && matches!(got, Err(ScreenCallError::Unavailable(_)))),
-            "{status}: {got:?}"
-        );
+        assert!(matches!(got, Err(ScreenCallError::Refused(code)) if code == status.as_u16()), "{status}: {got:?}");
     }
 }
 
@@ -245,4 +269,106 @@ async fn no_error_and_no_debug_output_holds_the_arguments_or_the_key() {
         let text = format!("{err} {err:?} {screen:?}");
         assert!(!text.contains(marker) && !text.contains(KEY), "{text}");
     }
+}
+
+/// The gateway client follows no redirect: a 302 with a target is a transport error.
+#[tokio::test]
+async fn a_redirect_is_unavailable() {
+    let mut redirect = answer(StatusCode::FOUND, RESPONSE);
+    redirect.location = Some("http://127.0.0.1:1/elsewhere");
+    let (url, seen) = fake_gateway(redirect).await;
+    let (screen, _dir) = screen_for(&url, 5_000);
+    let got = screen.screen(&contract_call()).await;
+    assert!(matches!(got, Err(ScreenCallError::Unavailable(_))), "{got:?}");
+    assert_eq!(seen.lock().unwrap().bodies.len(), 1, "one call, no follow");
+}
+
+#[test]
+fn the_screen_path_is_the_contract_route() {
+    assert_eq!(SCREEN_PATH, ROUTE.trim_end(), "the gateway half posts to the same route.txt");
+}
+
+/// The gateway reads a missing latest turn as `None`. The client sends `null` when the latest turn
+/// is empty or is the first turn, and the text otherwise.
+#[tokio::test]
+async fn the_latest_user_turn_is_null_when_it_is_empty_or_the_first_turn() {
+    let (url, seen) = fake_gateway(answer(StatusCode::OK, RESPONSE)).await;
+    let (screen, _dir) = screen_for(&url, 5_000);
+    let with = |latest: &str| {
+        let mut call = contract_call();
+        call.messages = Arc::new(ScreenMessages {
+            instructions: "You read web pages.".to_owned(),
+            first_user: "Summarise the page.".to_owned(),
+            latest_user: latest.to_owned(),
+        });
+        call
+    };
+    for latest in ["", "Summarise the page.", "Go on."] {
+        screen.screen(&with(latest)).await.expect("screens");
+    }
+    let seen = seen.lock().unwrap();
+    let got: Vec<&Value> = seen.bodies.iter().map(|b| &b["messages"]["latest_user"]).collect();
+    assert_eq!(got, vec![&Value::Null, &Value::Null, &json!("Go on.")]);
+}
+
+/// A long message is cut to `MAX_MESSAGE_BYTES` on a char boundary before the send.
+#[tokio::test]
+async fn a_long_message_is_cut_on_a_char_boundary_before_the_send() {
+    let (url, seen) = fake_gateway(answer(StatusCode::OK, RESPONSE)).await;
+    let (screen, _dir) = screen_for(&url, 5_000);
+    let mut call = contract_call();
+    // One ASCII byte, then 3-byte chars: the bound falls inside a char.
+    let long = format!("a{}", "\u{20ac}".repeat(MAX_MESSAGE_BYTES));
+    call.messages = Arc::new(ScreenMessages {
+        instructions: long.clone(),
+        first_user: long.clone(),
+        latest_user: format!("{long}b"),
+    });
+    screen.screen(&call).await.expect("screens");
+    let seen = seen.lock().unwrap();
+    let m = &seen.bodies[0]["messages"];
+    for field in ["instructions", "first_user", "latest_user"] {
+        let text = m[field].as_str().unwrap();
+        assert!(text.len() <= MAX_MESSAGE_BYTES && text.len() > MAX_MESSAGE_BYTES - 3, "{field}: {}", text.len());
+        assert!(long.starts_with(text), "{field} is a prefix of the text");
+    }
+}
+
+/// Arguments that make the body larger than the gateway limit are refused with 413 before the
+/// send: the gateway gets no call.
+#[tokio::test]
+async fn a_body_over_the_gateway_limit_is_refused_before_the_send() {
+    let (url, seen) = fake_gateway(answer(StatusCode::OK, RESPONSE)).await;
+    let (screen, _dir) = screen_for(&url, 5_000);
+    let mut call = contract_call();
+    call.args = json!({"blob": "x".repeat(MAX_REQUEST_BYTES)});
+    assert_eq!(screen.screen(&call).await, Err(ScreenCallError::Refused(413)));
+    assert!(seen.lock().unwrap().bodies.is_empty(), "no network call");
+}
+
+/// A gateway that sends the answer one byte at a time never hits the read time-out. The total
+/// bound `SCREEN_TIMEOUT` ends the call.
+#[tokio::test]
+async fn a_slow_drip_answer_ends_at_the_total_bound() {
+    let mut drip = answer(StatusCode::OK, format!("{}{RESPONSE}", " ".repeat(40)));
+    drip.drip = Some(Duration::from_millis(200));
+    let (url, _) = fake_gateway(drip).await;
+    let (screen, _dir) = screen_for(&url, 1_000);
+    let started = Instant::now();
+    assert_eq!(screen.screen(&contract_call()).await, Err(ScreenCallError::Timeout));
+    let took = started.elapsed();
+    assert!(took >= SCREEN_TIMEOUT && took < SCREEN_TIMEOUT + Duration::from_secs(2), "{took:?}");
+}
+
+/// A health call that waits for the status line longer than `SCREEN_TIMEOUT` ends at the bound,
+/// although the read time-out is longer.
+#[tokio::test]
+async fn a_slow_health_call_ends_at_the_total_bound() {
+    let mut slow = answer(StatusCode::NO_CONTENT, Vec::new());
+    slow.delay = SCREEN_TIMEOUT + Duration::from_secs(5);
+    let (url, _) = fake_gateway(slow).await;
+    let (screen, _dir) = screen_for(&url, 60_000);
+    let started = Instant::now();
+    assert_eq!(screen.health().await, Err(ScreenCallError::Timeout));
+    assert!(started.elapsed() < SCREEN_TIMEOUT + Duration::from_secs(2));
 }

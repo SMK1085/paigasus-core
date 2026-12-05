@@ -8,7 +8,11 @@
 //! never holds the raw arguments: only their keyed digest (A1). The digest is over the canonical
 //! JSON bytes of the arguments, so the same arguments give the same digest in every key order.
 //!
-//! `Nats-Msg-Id` is the decision id, so a retry inside the duplicate window is stored once.
+//! `Nats-Msg-Id` is the decision id, so a retry inside the duplicate window is stored once. A retry
+//! must publish the SAME built record again ([`NatsDecisionRecorder::publish`]). One call of
+//! `DecisionRecorder::record` is one decision: it mints a new decision id each time, so a retry
+//! through `record` stores two records for one decision. The PubAck must name
+//! `GATEWAY_DECISIONS`; a PubAck that names another stream is an error.
 //! `Nats-Expected-Stream` is `GATEWAY_DECISIONS`, so a broker where another stream holds the
 //! subject stores nothing. The client uses the inbox prefix [`DECISION_INBOX_PREFIX`], the only
 //! inbox that the `agent-host-decision-publisher` identity can read.
@@ -187,11 +191,16 @@ fn ack_error(e: &jetstream::context::PublishError) -> RecordError {
     }
 }
 
-/// Publish `payload` on `subject` and wait for the PubAck, at most [`RECORD_TIMEOUT`].
+/// Publish `msg` on `subject` and wait for the PubAck, at most [`RECORD_TIMEOUT`]. The PubAck must
+/// name [`DECISION_STREAM`].
 async fn publish_acked(js: &jetstream::Context, subject: String, msg: PublishMessage) -> Result<(), RecordError> {
     let publish = async {
         let ack = js.send_publish(subject, msg).await.map_err(|e| publish_error(&e))?;
-        ack.await.map(|_| ()).map_err(|e| ack_error(&e))
+        let ack = ack.await.map_err(|e| ack_error(&e))?;
+        if ack.stream != DECISION_STREAM {
+            return Err(RecordError::Publish(format!("the PubAck names the stream {:?}, not {DECISION_STREAM}", ack.stream)));
+        }
+        Ok(())
     };
     tokio::time::timeout(RECORD_TIMEOUT, publish).await.map_err(|_| RecordError::Timeout)?
 }
@@ -288,6 +297,10 @@ impl NatsDecisionRecorder {
 
 #[async_trait::async_trait]
 impl DecisionRecorder for NatsDecisionRecorder {
+    /// Build and publish the record of ONE decision. Each call mints a new decision id and the next
+    /// sequence number, so do not call it again to retry a failed publish: that stores a second
+    /// record for the same decision. To retry, call [`NatsDecisionRecorder::publish`] again with
+    /// the record of [`NatsDecisionRecorder::record_of`]; the `Nats-Msg-Id` then keeps one copy.
     async fn record(&self, call: &ToolCall, record: &ToolCallRecord) -> Result<(), RecordError> {
         let built = self.record_of(call, record)?;
         self.publish(&built).await
