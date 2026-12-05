@@ -23,6 +23,7 @@ use paigasus_observability::names;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use super::guard::{Interrupted, guarded};
 use super::ports::{FlushEnd, FlushSpec, RunLimits, SummaryEnd, SummarySpec, UserTurn};
 use super::run::RunWorker;
 use crate::application::lease_keeper::LeaseKeeper;
@@ -150,9 +151,24 @@ fn check(job: &CompactionJob, phase: &'static str, keeper: &LeaseKeeper, shutdow
     Ok(())
 }
 
-/// Before a fenced write: a shutdown stops the compaction, and the worker releases the lease. A
-/// read is not raced with the shutdown token, so a shutdown can arrive during a read. The worker
-/// checks again before each write that does not follow a [`check`].
+/// The end of a compaction whose store read was interrupted (F6). Each read of the compaction (the
+/// guard, the tail and the memory of the flush turn) is raced against a lost lease and a shutdown
+/// with [`guarded`]. A lost lease drops the keeper, with a WARN that names the read. A shutdown
+/// releases the lease. The run commit already finished the claim, so no attempt is given back.
+fn interrupted(job: &CompactionJob, phase: &'static str, why: Interrupted) -> CompactionStep {
+    match why {
+        Interrupted::LeaseLost => {
+            tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), phase, outcome = "lease_lost", "the lease was lost during a compaction read; the worker drops the lease");
+            CompactionStep::Drop
+        }
+        Interrupted::Shutdown => CompactionStep::Shutdown,
+    }
+}
+
+/// Before a fenced write: a shutdown stops the compaction, and the worker releases the lease. The
+/// reads are raced with the shutdown token ([`interrupted`]), but a shutdown can still come after a
+/// read ends and before the write. So the worker checks again before each write that does not
+/// follow a [`check`]. A write is not raced: it runs to its end, and its fence decides.
 fn before_write(shutdown: &CancellationToken) -> Flow<()> {
     if shutdown.is_cancelled() {
         return Err(CompactionStep::Shutdown);
@@ -205,9 +221,10 @@ impl RunWorker {
         if shutdown.is_cancelled() {
             return Ok(());
         }
-        let guard = match p.sessions.read_guard(&job.thread).await {
-            Ok(guard) => guard,
-            Err(e) => {
+        let guard = match guarded(keeper, shutdown, p.sessions.read_guard(&job.thread)).await {
+            Ok(Ok(guard)) => guard,
+            Err(why) => return Err(interrupted(job, "read_guard", why)),
+            Ok(Err(e)) => {
                 tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), error = %e, "the compaction guard cannot be read; no compaction after this run");
                 return Ok(());
             }
@@ -260,7 +277,7 @@ impl RunWorker {
     /// Steps 4 to 7: the cut, the flush, then the summary or the close.
     async fn compact_thread(&self, keeper: &LeaseKeeper, job: &CompactionJob, mode: Mode, threshold: u32, context_tokens: u64, shutdown: &CancellationToken) -> Flow<()> {
         let cut = match mode {
-            Mode::Summarize => match self.plan(job, threshold).await? {
+            Mode::Summarize => match self.plan(keeper, job, threshold, shutdown).await? {
                 Some(cut) => Some(cut),
                 None => return Ok(()),
             },
@@ -279,11 +296,12 @@ impl RunWorker {
 
     /// The cut of a `summarize` compaction, or `None` when the compaction would not help: then
     /// the outcome `ineffective` is counted (spec §13.2).
-    async fn plan(&self, job: &CompactionJob, threshold: u32) -> Flow<Option<Cut>> {
+    async fn plan(&self, keeper: &LeaseKeeper, job: &CompactionJob, threshold: u32, shutdown: &CancellationToken) -> Flow<Option<Cut>> {
         let policy = &job.agent.context;
-        let tail = match self.ports.sessions.read_tail(&job.thread).await {
-            Ok(tail) => tail,
-            Err(e) => {
+        let tail = match guarded(keeper, shutdown, self.ports.sessions.read_tail(&job.thread)).await {
+            Ok(Ok(tail)) => tail,
+            Err(why) => return Err(interrupted(job, "read_tail", why)),
+            Ok(Err(e)) => {
                 tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), error = %e, "the session of the thread cannot be read; no compaction after this run");
                 return Err(CompactionStep::Next);
             }
@@ -316,9 +334,10 @@ impl RunWorker {
         // A new workspace, so the memory text is the memory as it is after the run commit.
         let scope = MemoryScope::new(job.agent.id.clone(), job.principal.clone());
         let ws = Arc::new(Mutex::new(MemoryWorkspace::new(p.memory.clone(), scope, self.settings.caps)));
-        let items = match run_start_context(&mut *ws.lock().await).await {
-            Ok(items) => items,
-            Err(e) => return Ok(Flushed::Failed(format!("the memory of the flush turn cannot be read: {e}"))),
+        let items = match guarded(keeper, shutdown, async { run_start_context(&mut *ws.lock().await).await }).await {
+            Ok(Ok(items)) => items,
+            Ok(Err(e)) => return Ok(Flushed::Failed(format!("the memory of the flush turn cannot be read: {e}"))),
+            Err(why) => return Err(interrupted(job, "flush_memory", why)),
         };
         // The read can take long. No flush model call on a lost lease or after a shutdown during it.
         check(job, "flush", keeper, shutdown)?;

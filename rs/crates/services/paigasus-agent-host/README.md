@@ -712,6 +712,29 @@ and `actorprn` from the envelope before the insert.
 An inbox has one lease row. The service takes the lease, claims a batch of events, and renews the
 lease with a heartbeat. The worker (SMA-790) runs after it takes the lease.
 
+**Shutdown and a lost lease during a read.** A Postgres read has no timeout, and a lock can make it
+wait. The worker stops each store read before a run and each read of a compaction when a shutdown
+comes or the lease is lost:
+
+- A shutdown during the agent read or the memory read before a run releases the lease and gives
+  the attempt back. The run counts as `agent_host_runs_total{class="shutdown"}`.
+- A lost lease during such a read drops the lease with no write. The run counts as
+  `class="discarded"`.
+- The session read before a model loop stops on the cancel of the run. The run then ends as
+  `Cancelled`, and the two rules above apply.
+- A shutdown during a read of a compaction releases the lease. A lost lease drops it, with a WARN
+  that names the read (`read_guard`, `read_tail` or `flush_memory`).
+
+The event screen is not stopped in this way. It makes no store call, and the worker checks the
+lease and the shutdown after it.
+
+The heartbeat uses its own connection. When the database does not answer, the heartbeats fail too,
+and the lease is lost at the local deadline (`lease.ttl_secs` less one heartbeat interval). That
+stops the read. When the database answers the heartbeat but a lock holds a read, the lease stays
+live and the read waits until the lock goes or a shutdown comes. The host adds no timeout for this
+case. The stopped query is not cancelled on the server. Its pool connection stays busy until the
+query ends.
+
 ## NATS source
 
 The `[nats]` section is optional. Without it, no NATS task starts. The service never creates a

@@ -85,6 +85,14 @@ manifest sets `publish = false`.
 - An unknown `prompt_cache` or `compaction` value in the REST agent API is now `invalid-agent-field`
   with the `field` `context.prompt_cache` or `context.compaction`. A value that is not a string gives
   the same answer. Before, the answer was `invalid-request-schema`. gRPC is not changed.
+- A shutdown or a lost lease now stops the store reads of the worker. These are the agent read and
+  the memory read before a run, the session read before a model loop, and the guard, tail and memory
+  reads of a compaction. Before, a read that waited on a lock held the worker. Then the 10 s drain
+  could stop the worker before the release, and the attempt was not given back. Now a shutdown
+  during a read before a run releases the lease and gives the attempt back
+  (`agent_host_runs_total{class="shutdown"}`). A lost lease during such a read drops the lease
+  (`class="discarded"`). During a compaction read, a shutdown releases the lease and a lost lease
+  drops it.
 - **Breaking for a config with `[[models]]`:** each `[[models]]` entry needs the new key
   `context_window_tokens`. It must be at least `max_output_tokens` plus 2 and at most 2000000. The
   service does not start without it. An existing config must add the key before the new image
