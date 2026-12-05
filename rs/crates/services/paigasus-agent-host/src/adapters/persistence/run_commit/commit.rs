@@ -38,7 +38,7 @@ use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
 use crate::adapters::persistence::session_store::write_session;
 
 /// The attempts of one commit: the first one and at most 2 retries after a `Store` error.
-const STORE_ATTEMPTS: u32 = 3;
+pub(super) const STORE_ATTEMPTS: u32 = 3;
 
 /// `$1` = run, `$2` = token, `$3` = status, `$4` = final output, `$5` = error (the stop reason),
 /// `$6`..`$10` = the token usage. No row means "already committed or lease lost".
@@ -58,7 +58,7 @@ const THREAD_SQL: &str = "UPDATE thread SET last_run_at = now() WHERE id = $1 AN
 const SUCCESSOR_SQL: &str = "UPDATE thread SET successor_id = $3 WHERE id = $1 AND inbox_id = $2 AND successor_id IS NULL";
 
 /// `$1` = thread, `$2` = inbox. The next claim then starts a fresh thread.
-const CLOSE_THREAD_SQL: &str = "UPDATE thread SET closed = true WHERE id = $1 AND inbox_id = $2";
+pub(super) const CLOSE_THREAD_SQL: &str = "UPDATE thread SET closed = true WHERE id = $1 AND inbox_id = $2";
 
 /// `$1` = inbox, `$2` = org, `$3` = agent, `$4` = principal. No row means that the memory set is
 /// not of the scope of the inbox.
@@ -183,7 +183,7 @@ impl PgRunCommitter {
 
     /// Step 5: the scope of the set must be the scope of the inbox row. Then `apply_in`, when the
     /// set has a change or a guard.
-    async fn apply_memory(&self, txn: &DatabaseTransaction, inbox: Uuid, set: &MemoryCommitSet) -> Result<(), CommitError> {
+    pub(super) async fn apply_memory(&self, txn: &DatabaseTransaction, inbox: Uuid, set: &MemoryCommitSet) -> Result<(), CommitError> {
         let scope = &set.scope;
         let values = [inbox.into(), scope.org().into(), scope.agent().uuid().into(), scope.principal().uuid().into()];
         if txn.query_one_raw(stmt(SCOPE_SQL, values)).await.map_err(db_err)?.is_none() {

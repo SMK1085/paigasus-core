@@ -20,6 +20,9 @@ pub use commands::{MemoryCommand, MemoryCommandError, MemoryRefusalKind, execute
 pub use path::{MemoryDir, MemoryPath, ParsedToolPath, PathError, TOOL_ROOT, parse_tool_path};
 pub use workspace::{MemoryWorkspace, WorkspaceError};
 
+/// The tool name that gives an agent the `memory` tool.
+pub const MEMORY_TOOL_NAME: &str = "memory";
+
 use crate::ids::{AgentId, PrincipalId};
 use uuid::Uuid;
 

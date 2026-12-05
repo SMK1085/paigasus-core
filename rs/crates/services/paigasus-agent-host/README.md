@@ -224,7 +224,7 @@ A rollback of the agent host to a build with Helikon core below 0.8 needs a data
 
 The agent host adds the usage of each finished run to two counters. The counters carry no agent label.
 
-- `agent_host_input_tokens_total` has the labels `kind` (`uncached`, `cache_read`, `cache_write`) and `phase` (`run`). The three kinds add up to the input tokens of the run.
+- `agent_host_input_tokens_total` has the labels `kind` (`uncached`, `cache_read`, `cache_write`) and `phase` (`run`, `flush`, `summary`). The three kinds add up to the input tokens of the phase.
 - `agent_host_output_tokens_total` has the label `phase`.
 
 The cache-hit ratio is this PromQL expression. It is not a recording rule.
@@ -249,6 +249,109 @@ The metrics carry no agent label.
 
 A breach also writes one WARN line with the PRN of the agent and the three parts of the estimate.
 The host writes at most one such line for one agent in 10 minutes. The counter counts every breach.
+
+### Compaction
+
+A thread grows with each run. Compaction keeps the context of a thread below the window of the model.
+The host checks the trigger after a run that ends as `Completed` or `Stopped`. It does not check after a deferred or failed run.
+It does not check when `compaction` is `off`. It never compacts a thread that has an open deferred call.
+
+**The trigger.** The context size is the `input_tokens` of the last model call of the run. Cached tokens count in it.
+The host compacts when this size is at or above the threshold. The room is `context_window_tokens` minus `max_output_tokens`.
+The default threshold is three fifths of the room. At run time, a `compact_at_tokens` above the room is clamped to the room, and the host writes one WARN.
+
+**The three modes.** The field `compaction` of the context policy sets the mode.
+
+- `summarize` (default). The host runs a flush turn, then a summary call. The summary replaces the old events. The last runs stay as they are (see "The cut" below).
+- `rotate`. The host runs a flush turn, then closes the thread. The next event starts a new thread. Only the memory carries over.
+- `off`. The host does not compact. A run that adds more than the room can still end in `ContextLengthExceeded`, and the thread then closes.
+
+**The flush turn.** The flush turn gives the agent one chance to write to memory what it must keep.
+The turn sends the exact tool definitions of the run, but it runs only the `memory` tool. Any other tool call gets a tool error.
+It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
+An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
+
+**The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
+The host stores the summary once, as a `compacted` session event. Each later run renders it as one user-role message.
+So the bytes stay the same, and the prompt cache stays valid.
+The cut is at a run boundary. It never separates a tool call from its result.
+
+**The cut.** The host starts with the last `verbatim_runs` runs. `verbatim_runs` is not a minimum.
+If the estimated size of the kept runs is above half the threshold, the host keeps one run fewer. It does this again until the size is at or below half the threshold, down to zero runs.
+The tool-call rule applies at each step. It can move the cut back, so the host can keep more runs than `verbatim_runs`.
+
+**The guard.** After a `done` compaction, the thread stores the context size that started it.
+If the next run is still at or above the threshold, the host counts `ineffective`. It then waits until the context size reaches the lower of two values:
+the stored size plus one fifth of the threshold, or five sixths of the room.
+The host computes five sixths as `room * 5 / 6`. If that value is below the threshold, the host uses the threshold instead. The host waits only while the context is below the wait end. So with a threshold above five sixths of the room, a run at or above the threshold starts the next compaction at once.
+The stored size can be near the room, because one run can grow far past the threshold. The second value stops the wait before the room.
+This does not remove every context-window error. The host checks the size only between runs, so one run can still grow past the room.
+The host also counts `ineffective`, and does not compact, when the estimated size after the compaction is at or above the threshold.
+The host counts one `ineffective` and writes one WARN for each run that waits. So a thread that is stuck gives one WARN line for each run.
+A `failed` outcome adds 1 to the failure count of the thread. A `done` outcome sets it to 0.
+After 3 failures in a row, the host rotates the thread. It tries the flush turn once more first.
+For an agent without the `memory` tool, the forced rotate counts `no_memory_tool` a second time.
+The first count has the label `policy="summarize"`. The second count has the label `policy="rotate"`. So the host counts once under each policy label.
+
+**Policy fields.** The context policy holds four compaction fields. The migration `m0008_add_compaction` stores them.
+
+| Field | Values | Default |
+|---|---|---|
+| `compaction` | `summarize`, `rotate` or `off` | `summarize` |
+| `compact_at_tokens` | empty, or more than `overhead_budget_tokens` plus `summary_max_tokens` and at most the room | empty (the room times 3 / 5) |
+| `verbatim_runs` | 0 to 10. The start value of the kept runs, not a minimum (see "The cut") | 2 |
+| `summary_max_tokens` | 256 or more. With `summarize`, also at most `max_output_tokens` | 4096 |
+
+**The room rule.** The default policy needs `0.6 × room > overhead_budget_tokens + summary_max_tokens`.
+With the defaults (16000 and 4096), this means `context_window_tokens` of at least `max_output_tokens` plus 33495.
+The number comes from the integer rule. The host computes the threshold as `room * 3 / 5` and refuses a value of 20096 or less.
+A room of 33494 gives 20096, and the host refuses it. A room of 33495 gives 20097, and the host accepts it.
+The room rule, the default threshold and the upper bound of the threshold need known model limits. They apply only when `compaction` is not `off`.
+The lower bound of an explicit `compact_at_tokens` does not need known limits. It applies whenever `compaction` is not `off`.
+For a model without known limits, the host refuses a `compact_at_tokens` at or below `overhead_budget_tokens` plus `summary_max_tokens`.
+With `summarize`, a `summary_max_tokens` of 4096 needs `max_output_tokens` of at least 4096. `rotate` and `off` make no summary call, so this bound does not apply to them.
+So an agent that m0008 gave 4096, on a model with a smaller output, can still change to `off` or `rotate`.
+The agent API refuses a policy that breaks the rule. A change of the model that breaks the rule is also refused, with the field `compact_at_tokens`.
+
+**Clear a threshold.** In the REST API, `compact_at_tokens: null` clears the stored value, and `prompt_cache: null` keeps it.
+This difference is deliberate.
+In the gRPC API, `compact_at_tokens = 0` clears the value. An absent field keeps it.
+
+**Metrics.** The counter `agent_host_compactions_total` has the labels `policy` (`summarize` or `rotate`) and `outcome`.
+Every combination of the two labels starts at zero. The outcome values are:
+
+- `done`: the compaction finished. For `summarize`, the summary is stored. For `rotate`, the thread is closed.
+- `failed`: the flush turn, the summary call or a write failed. The thread stays as it was.
+- `ineffective`: the compaction would not make the context smaller, or the guard waits after a compaction (see The guard).
+- `context_exceeded`: the flush turn or the summary call did not fit the window. The host closes the thread.
+- `no_memory_tool`: the agent has no `memory` tool, so it has no flush turn.
+
+The tokens of the flush turn and the summary call go to `agent_host_input_tokens_total` and `agent_host_output_tokens_total` with the `phase` values `flush` and `summary`.
+The `run` phase keeps the usage of the run itself.
+The counter `agent_host_lease_lost_total` has four new `operation` values for the compaction writes: `flush`, `compaction`, `close_thread` and `compaction_guard`.
+The counter `agent_host_commit_outcome_unknown_total` also counts a compaction write whose COMMIT failed.
+
+**Known limits.**
+
+- The prompt cache looks back at most 20 positions from a breakpoint. In the soak test, each normal run adds 2 positions. A run with many tool calls can pass the limit and miss the cache.
+- A tool-call turn that the model cuts with `Length` is not closed in a deterministic way. A thread can fail in the same way on each event. The maintainer has not yet decided on a fix.
+- The host counts a summary as `done` only after a `Finish` event. A `Length` finish is `done`, so a cut summary can replace the history.
+  The Anthropic stop reason `model_context_window_exceeded` maps to `Length`, so it is `done`. The Bedrock provider maps it to a failure. The providers do not agree.
+- Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
+- One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
+  The room is `context_window_tokens` minus `max_output_tokens`. The host closes the thread on this error only when the input alone is over the window.
+  This limit and the limit about a tool-call turn cut with `Length` are linked.
+- When a guard write fails with a Store error, the host writes only a WARN. The thread then tries again on each run.
+  The forced rotate cannot trigger while the guard write fails.
+- A forced rotate after a failed close of a context-exceeded thread can run one extra flush call.
+- A run that ends `Completed` or `Stopped` can leave a `tool_called` row with no `tool_returned` row later in the thread. The maintainer could not prove that this never happens.
+  Such a row holds every later cut before its run. Compaction then stays `ineffective` on that thread until the context limit closes it.
+- After m0008, the host refuses any update of an existing agent whose model room is too small for the default threshold. The window must be at least `max_output_tokens` plus 33495.
+  The error is `InvalidField("compact_at_tokens")`. It also applies to an unrelated update, for example new instructions. Set `compaction = off` on the agent to clear it.
+  At run time, such a thread only counts `ineffective`.
+- A run or a flush turn that fails, times out or is cancelled adds no tokens to the token counters.
+  A summary call that times out or is cancelled also adds none, also when the model already sent a usage event. So the counters can be lower than the provider bill.
+- The soak and cache figures come from a simulator of the documented cache rules. They do not come from the real API.
 
 ### Host faults
 
@@ -388,7 +491,8 @@ AGENT=$(curl -sS -X POST http://localhost:8086/v1/agents \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"org":"<org PRN>","name":"support","model":"<model id>",
        "instructions":"Answer the customer.","tools":[],
-       "context":{"prompt_cache":"1h","overhead_budget_tokens":8000}}' | jq -r '.agent | split("/") | last')
+       "context":{"prompt_cache":"1h","overhead_budget_tokens":8000,"compaction":"summarize",
+                  "compact_at_tokens":90000,"verbatim_runs":2,"summary_max_tokens":4096}}' | jq -r '.agent | split("/") | last')
 
 # Bind the agent to a principal. The answer holds the PRN of the inbox in "inbox".
 # Use the same extraction for GET /v1/inboxes/{inbox}.
@@ -412,6 +516,14 @@ This rule also applies to the default budget. On a model with an input room of 1
 create with no budget is `invalid-agent-field` with the field `overhead_budget_tokens`, so the
 caller must set a smaller budget. An update with a stored budget that is too large for its model
 gets the same answer.
+
+The `context` object also holds the compaction policy:
+`{"compaction":"summarize","compact_at_tokens":90000,"verbatim_runs":2,"summary_max_tokens":4096}`.
+`compaction` is `summarize`, `rotate` or `off`. An absent `compact_at_tokens` keeps the stored value.
+A `compact_at_tokens` of `null` clears it, and the threshold is then three fifths of the input room.
+This differs from `prompt_cache`, where `null` is an absent field. `verbatim_runs` is 0 to 10.
+Another `compaction` value is `invalid-request-schema`. The Compaction section holds the ranges and the room rule.
+In gRPC, `compact_at_tokens = 0` clears the stored value.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
 In a build with no model, every create fails with `unknown-model` until SMA-851 adds a model.
@@ -481,7 +593,50 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0008: the compaction policy
+
+**Upgrade rule.** An agent host pod of the previous release (PR A) must not run when the first new pod serves.
+That pod reads a `compacted` row with the old query, which has no kind filter. It uses the Helikon core 0.9.0 function `project`.
+That function reads `original_count` as "drop the last N events before this row". It also puts the summary in the system role.
+The new host appends the `compacted` row after the verbatim tail. So the old pod drops the newest verbatim runs and puts model text in the system role.
+An old pod that keeps running after m0008 does not work correctly. Stop every old pod before the first new pod serves. Use a `Recreate` rollout.
+The previous release has no `compaction` field, and m0008 creates it with the default `summarize`. So you cannot set `compaction = off` before the upgrade.
+After the rollout ends, an operator can set `compaction = off` on chosen agents that must not compact.
+
+The m0008 default turns on `summarize` for every existing agent. This adds flush calls and summary model calls.
+A stored `compacted` row is not a valid Helikon compaction log. A consumer that runs Helikon `project` on stored rows gets a wrong history.
+
+Roll back m0008 before m0007. Migration `m0008_add_compaction` adds the compaction columns to the
+tables `agent` and `thread`, the column `covers_through_sequence` to the table `session_event`, and
+the index `session_event_compacted_idx`.
+
+With m0008 applied, an older binary does not start. It refuses the database because it does not know
+the migration m0008, and not only because of m0007. The rollback is manual SQL. Stop every pod of the
+new version first. Then run the `down` statements of m0008, and delete the m0008 row from
+`agent_host_migrations`:
+
+```sql
+BEGIN;
+DELETE FROM session_event WHERE kind = 'compacted';
+DROP INDEX session_event_compacted_idx;
+ALTER TABLE session_event DROP COLUMN covers_through_sequence;
+ALTER TABLE thread DROP COLUMN compacted_at_tokens, DROP COLUMN compaction_failures;
+ALTER TABLE agent DROP COLUMN summary_max_tokens, DROP COLUMN verbatim_runs;
+ALTER TABLE agent DROP COLUMN compact_at_tokens, DROP COLUMN compaction;
+DELETE FROM agent_host_migrations WHERE version = 'm0008_add_compaction';
+COMMIT;
+```
+
+The first statement deletes the `compacted` rows of `session_event`. The older binary does not know
+this kind, and the next statement drops the column that marks it. A thread then reads its full
+history again. A thread that compaction kept small can then reach the context limit and close. The other statements delete the compaction policy of each agent and the compaction
+state of each thread. Every other row stays. After this, do the steps of m0007 if you roll back further.
+
+A test in `tests/schema_pg.rs` runs the statements of this section against Postgres.
+
 #### m0007: the context policy
+
+If the database also has m0008, do the rollback steps of m0008 first.
 
 Migration `m0007_add_context_policy` adds the columns `prompt_cache` and `overhead_budget_tokens`
 to the table `agent`, and the column `cache_creation_input_tokens` to the table `run`.
@@ -490,7 +645,7 @@ to the table `agent`, and the column `cache_creation_input_tokens` to the table 
 image. The new binary does not start without it. The old binary ignores the key, so this order is
 safe. Then start the new image.
 
-During the rollout, an old pod that already runs continues to work. The new columns of `agent` have
+During a rollout with only m0007, an old pod that already runs continues to work. This is not true for m0008: see the upgrade rule of m0008. The new columns of `agent` have
 defaults, the new column of `run` is nullable, and the old statements name their columns. An old
 pod that RESTARTS after m0007 does not start. It stops with exit code 1 and this message:
 

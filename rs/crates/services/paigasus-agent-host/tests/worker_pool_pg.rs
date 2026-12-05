@@ -15,12 +15,15 @@ use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::scripted::{CancelWaitingModel, ScriptedModel};
+use paigasus_agent_host::adapters::helikon::session::compacted_row;
+use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::iam::CallerCredential;
 use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::application::agents::{AgentAdmin, ResourceKey};
 use paigasus_agent_host::application::auth::{Caller, CallerKind};
 use paigasus_agent_host::application::lease_keeper::KeeperTiming;
@@ -96,10 +99,14 @@ fn worker_with(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<Mo
         committer: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), models)),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
         memory: Arc::new(PgMemoryStore::new(db.clone())),
         faults: Arc::new(NoFaults),
         nonce: run_nonce,
+        sessions: Arc::new(PgSessionReader { db: db.clone() }),
+        summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
+        capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
+        compacted_row,
     };
     let settings = WorkerSettings {
         claim: ClaimConfig {

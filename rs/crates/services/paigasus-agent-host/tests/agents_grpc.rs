@@ -16,7 +16,7 @@ use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
 use paigasus_proto::paigasus::agents::v1::{
-    ArchiveAgentRequest, ContextPolicy, CreateAgentRequest, CreateInboxRequest, GetAgentRequest, GetInboxRequest, ListAgentsRequest, ListInboxesRequest, PromptCache, UpdateAgentRequest,
+    ArchiveAgentRequest, Compaction, ContextPolicy, CreateAgentRequest, CreateInboxRequest, GetAgentRequest, GetInboxRequest, ListAgentsRequest, ListInboxesRequest, PromptCache, UpdateAgentRequest,
 };
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use support::memory_registry::{CountingIds, FixedCapabilities, MemoryRegistry, UnreachableRegistry};
@@ -594,6 +594,7 @@ fn policy(prompt_cache: Option<PromptCache>, budget: Option<u32>) -> Option<Cont
     Some(ContextPolicy {
         prompt_cache: prompt_cache.map(|p| p as i32),
         overhead_budget_tokens: budget,
+        ..Default::default()
     })
 }
 
@@ -659,9 +660,87 @@ async fn an_unknown_prompt_cache_number_is_invalid_argument() {
     let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
     let bad = Some(ContextPolicy {
         prompt_cache: Some(9),
-        overhead_budget_tokens: None,
+        ..Default::default()
     });
     let status = client.create_agent(req(create_with(bad), Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(info(&status).2.get("field").map(String::as_str), Some("context.prompt_cache"));
+}
+
+#[tokio::test]
+async fn create_without_context_answers_the_compaction_defaults() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = client.create_agent(req(create_with(None), Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    let context = created.context.unwrap();
+    assert_eq!(context.compaction, Some(Compaction::Summarize as i32));
+    assert_eq!(context.compact_at_tokens, None);
+    assert_eq!(context.verbatim_runs, Some(2));
+    assert_eq!(context.summary_max_tokens, Some(4096));
+}
+
+fn threshold_policy(compact_at_tokens: Option<u32>) -> Option<ContextPolicy> {
+    Some(ContextPolicy {
+        overhead_budget_tokens: Some(2000),
+        summary_max_tokens: Some(256),
+        compact_at_tokens,
+        ..Default::default()
+    })
+}
+
+async fn created_with_threshold(client: &mut AgentServiceClient<Channel>) -> paigasus_proto::paigasus::agents::v1::Agent {
+    let created = client
+        .create_agent(req(create_with(threshold_policy(Some(9000))), Some(TOKEN)))
+        .await
+        .unwrap()
+        .into_inner()
+        .agent
+        .unwrap();
+    assert_eq!(created.context.as_ref().unwrap().compact_at_tokens, Some(9000));
+    created
+}
+
+#[tokio::test]
+async fn update_with_compact_at_tokens_zero_clears_it() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = created_with_threshold(&mut client).await;
+    let mut update = update_with(
+        created.version,
+        Some(ContextPolicy {
+            compact_at_tokens: Some(0),
+            ..Default::default()
+        }),
+    );
+    update.agent_prn = created.agent_prn.clone();
+    let updated = client.update_agent(req(update, Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    assert_eq!(updated.context.unwrap().compact_at_tokens, None);
+}
+
+#[tokio::test]
+async fn update_without_compact_at_tokens_keeps_it() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = created_with_threshold(&mut client).await;
+    let mut update = update_with(
+        created.version,
+        Some(ContextPolicy {
+            verbatim_runs: Some(3),
+            ..Default::default()
+        }),
+    );
+    update.agent_prn = created.agent_prn.clone();
+    let updated = client.update_agent(req(update, Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    let context = updated.context.unwrap();
+    assert_eq!(context.compact_at_tokens, Some(9000));
+    assert_eq!(context.verbatim_runs, Some(3));
+}
+
+#[tokio::test]
+async fn a_threshold_at_the_overhead_plus_summary_is_invalid_argument() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let status = client.create_agent(req(create_with(threshold_policy(Some(2256))), Some(TOKEN))).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(info(&status).2.get("field").map(String::as_str), Some("compact_at_tokens"));
 }

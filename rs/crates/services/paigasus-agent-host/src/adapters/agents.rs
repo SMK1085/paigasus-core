@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::{AgentDefinition, ResolvedAgent};
-use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
+use paigasus_agent_host_core::context::{Compaction, ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentResolver, RepositoryError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 /// The inbox, joined to the active agent of the same org. The join holds the org, so the same
 /// UUID in another org is another agent.
-const RESOLVE_SQL: &str = "SELECT a.id AS agent_id, a.name, a.model, a.instructions, a.tools, a.prompt_cache, a.overhead_budget_tokens, i.principal_id \
+const RESOLVE_SQL: &str = "SELECT a.id AS agent_id, a.name, a.model, a.instructions, a.tools, a.prompt_cache, a.overhead_budget_tokens, a.compaction, a.compact_at_tokens, a.verbatim_runs, a.summary_max_tokens, i.principal_id \
      FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id AND a.archived_at IS NULL \
      WHERE i.id = $1 AND i.org_id = $2";
 
@@ -42,6 +42,10 @@ impl AgentResolver for PgAgentResolver {
         let principal: Uuid = row.try_get("", "principal_id").map_err(store)?;
         let prompt_cache: String = row.try_get("", "prompt_cache").map_err(store)?;
         let budget: i32 = row.try_get("", "overhead_budget_tokens").map_err(store)?;
+        let compaction: String = row.try_get("", "compaction").map_err(store)?;
+        let compact_at: Option<i64> = row.try_get("", "compact_at_tokens").map_err(store)?;
+        let verbatim_runs: i32 = row.try_get("", "verbatim_runs").map_err(store)?;
+        let summary_max: i64 = row.try_get("", "summary_max_tokens").map_err(store)?;
         Ok(ResolvedAgent {
             definition: AgentDefinition {
                 id: AgentId::new(inbox.org(), agent),
@@ -52,6 +56,12 @@ impl AgentResolver for PgAgentResolver {
                 context: ContextPolicy {
                     prompt_cache: PromptCache::parse(&prompt_cache).ok_or_else(|| RepositoryError::Store(format!("unknown prompt_cache: {prompt_cache}")))?,
                     overhead_budget_tokens: u32::try_from(budget).map_err(|_| RepositoryError::Store(format!("overhead_budget_tokens out of range: {budget}")))?,
+                    compaction: Compaction::parse(&compaction).ok_or_else(|| RepositoryError::Store(format!("unknown compaction: {compaction}")))?,
+                    compact_at_tokens: compact_at
+                        .map(|v| u32::try_from(v).map_err(|_| RepositoryError::Store(format!("compact_at_tokens out of range: {v}"))))
+                        .transpose()?,
+                    verbatim_runs: u32::try_from(verbatim_runs).map_err(|_| RepositoryError::Store(format!("verbatim_runs out of range: {verbatim_runs}")))?,
+                    summary_max_tokens: u32::try_from(summary_max).map_err(|_| RepositoryError::Store(format!("summary_max_tokens out of range: {summary_max}")))?,
                 },
             },
             principal: PrincipalId::from_uuid(principal),

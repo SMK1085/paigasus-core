@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::ids::{EventId, InboxId, RunId};
+use crate::ids::{EventId, InboxId, RunId, ThreadId};
 use crate::memory::MemoryCommitSet;
 use crate::ports::MemoryApplyError;
 
@@ -66,6 +66,27 @@ pub struct RunUsage {
 pub struct SessionRow {
     pub kind: String,
     pub payload: serde_json::Value,
+}
+
+/// One committed session row as the reader returns it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredRow {
+    pub sequence: i64,
+    pub run: RunId,
+    pub row: SessionRow,
+}
+
+/// The compaction state of a thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThreadGuard {
+    /// The number of failed compactions in a row.
+    pub failures: u32,
+    /// The context size at the last compaction that is done, when a mark is set.
+    pub compacted_at_tokens: Option<u32>,
+    /// True when the thread has an open deferral.
+    pub open_deferral: bool,
+    /// True when the thread is closed.
+    pub closed: bool,
 }
 
 /// An event that returns to the inbox after a delay.
@@ -139,6 +160,54 @@ pub struct BackOff {
     pub retry: Vec<EventDelay>,
 }
 
+/// The memory changes of a flush turn. The flush runs before a compaction (SMA-884).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlushRecord {
+    pub run: RunId,
+    pub token: LeaseToken,
+    pub thread: ThreadId,
+    pub memory: MemoryCommitSet,
+}
+
+/// One compaction: the summary row, and the last sequence that the summary covers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompactionRecord {
+    pub run: RunId,
+    pub token: LeaseToken,
+    pub thread: ThreadId,
+    /// The row of kind `compacted`. Its payload is a Helikon `Compacted` payload.
+    pub summary: SessionRow,
+    pub covers_through: i64,
+    /// The size of the context in tokens at this compaction.
+    pub context_tokens: u32,
+}
+
+/// Close a thread after a rotation. The next claim starts a fresh thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseThread {
+    pub run: RunId,
+    pub token: LeaseToken,
+    pub thread: ThreadId,
+}
+
+/// A change of the compaction guard of a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardWrite {
+    /// Count one failed compaction.
+    Failed,
+    /// Clear `compacted_at_tokens`.
+    ClearMark,
+}
+
+/// A write to the compaction guard of a thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardUpdate {
+    pub run: RunId,
+    pub token: LeaseToken,
+    pub thread: ThreadId,
+    pub write: GuardWrite,
+}
+
 /// The result of a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committed {
@@ -161,6 +230,9 @@ pub enum CommitError {
     /// The store failed.
     #[error("store error: {0}")]
     Store(String),
+    /// The thread has an open deferral, is closed, or has a newer summary. Nothing was written.
+    #[error("the thread cannot be compacted now")]
+    NotCompactable,
 }
 
 /// The prefix of a `CommitError::Store` text for a text that the store cannot encode.

@@ -19,7 +19,7 @@ use std::time::Duration;
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{ClaimRepository, LeaseRepository, RunCommitter, StoreError};
-use paigasus_agent_host_core::run::{BackOff, CommitError, Committed, RunRecord, ScreenOut, ScreenResult};
+use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
 use paigasus_observability::names;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -188,6 +188,52 @@ impl LeaseKeeper {
         };
         let result = self.committer.host_fault(handle, b).await;
         self.settle(handle, &result, result.is_ok());
+        result
+    }
+
+    /// Write the memory changes of a flush turn under the mutex (SMA-884). The claim is already
+    /// finished, so the claim stays as it is. The rules of `commit` apply to a lost lease.
+    pub async fn commit_flush(&self, r: FlushRecord) -> Result<(), CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = self.committer.commit_flush(handle, r).await;
+        self.settle(handle, &result, false);
+        result
+    }
+
+    /// Write the summary row of a compaction under the mutex. The rules of `commit_flush` apply.
+    pub async fn commit_compaction(&self, r: CompactionRecord) -> Result<(), CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = self.committer.commit_compaction(handle, r).await;
+        self.settle(handle, &result, false);
+        result
+    }
+
+    /// Close the thread of a rotation under the mutex. The rules of `commit_flush` apply.
+    pub async fn close_thread(&self, r: CloseThread) -> Result<(), CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = self.committer.close_thread(handle, r).await;
+        self.settle(handle, &result, false);
+        result
+    }
+
+    /// Write the compaction guard of a thread under the mutex. It returns the failure count. The
+    /// rules of `commit_flush` apply.
+    pub async fn update_compaction_guard(&self, r: GuardUpdate) -> Result<u32, CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = self.committer.update_compaction_guard(handle, r).await;
+        self.settle(handle, &result, false);
         result
     }
 
@@ -547,6 +593,26 @@ mod tests {
         async fn host_fault(&self, handle: &mut LeaseHandle, _b: BackOff) -> Result<(), CommitError> {
             self.see(handle);
             Ok(())
+        }
+
+        async fn commit_flush(&self, handle: &mut LeaseHandle, _r: FlushRecord) -> Result<(), CommitError> {
+            self.see(handle);
+            Ok(())
+        }
+
+        async fn commit_compaction(&self, handle: &mut LeaseHandle, _r: CompactionRecord) -> Result<(), CommitError> {
+            self.see(handle);
+            Ok(())
+        }
+
+        async fn close_thread(&self, handle: &mut LeaseHandle, _r: CloseThread) -> Result<(), CommitError> {
+            self.see(handle);
+            Ok(())
+        }
+
+        async fn update_compaction_guard(&self, handle: &mut LeaseHandle, _r: GuardUpdate) -> Result<u32, CommitError> {
+            self.see(handle);
+            Ok(0)
         }
 
         async fn release_after_shutdown(&self, handle: LeaseHandle) -> Result<(), CommitError> {

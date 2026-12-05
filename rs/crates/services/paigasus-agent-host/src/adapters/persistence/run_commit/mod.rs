@@ -9,10 +9,12 @@
 
 mod back_off;
 mod commit;
+mod compaction;
 mod host_fault;
 mod screen;
 mod shutdown;
 
+pub use compaction::{LOST_OPERATIONS, prime_lost_metrics};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -21,7 +23,9 @@ use paigasus_agent_host_core::ids::RunId;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::RunCommitter;
-use paigasus_agent_host_core::run::{BackOff, CommitError, Committed, EventDelay, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX};
+use paigasus_agent_host_core::run::{
+    BackOff, CloseThread, CommitError, Committed, CompactionRecord, EventDelay, FlushRecord, GuardUpdate, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX,
+};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, RuntimeErr, Statement, Value};
 use uuid::Uuid;
 
@@ -75,6 +79,22 @@ impl RunCommitter for PgRunCommitter {
 
     async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError> {
         self.release_shutdown(h).await
+    }
+
+    async fn commit_flush(&self, h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        self.flush_memory(h, r).await
+    }
+
+    async fn commit_compaction(&self, h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
+        self.compact_thread(h, r).await
+    }
+
+    async fn close_thread(&self, h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError> {
+        self.close_thread_of(h, r).await
+    }
+
+    async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
+        self.write_guard(h, r).await
     }
 }
 
@@ -145,6 +165,31 @@ fn db_err(err: DbErr) -> CommitError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prime_sets_every_lost_series_to_zero() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, prime_lost_metrics);
+        let series: Vec<(String, u64)> = recorder
+            .snapshotter()
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _, _, value)| match value {
+                DebugValue::Counter(n) => Some((
+                    format!("{}{:?}", key.key().name(), key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect::<Vec<_>>()),
+                    n,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(series.len(), 4, "{series:?}");
+        for operation in LOST_OPERATIONS {
+            let key = format!("{}[\"operation={operation}\"]", paigasus_observability::names::AGENT_HOST_LEASE_LOST_TOTAL);
+            assert!(series.contains(&(key.clone(), 0)), "{key} in {series:?}");
+        }
+    }
 
     #[test]
     fn an_error_with_no_sqlstate_is_a_plain_store_error() {
