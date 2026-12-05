@@ -632,9 +632,10 @@ pub struct ModelConfig {
     /// The context window of the model, in tokens. Required. It is at least
     /// `max_output_tokens` plus 2 and at most 2000000. A smaller room admits no overhead budget.
     /// Do not set it lower than the real window of the provider. The host treats a run or a flush
-    /// whose last model call reaches this value as a context-window stop: the run fails as
-    /// `deterministic` and closes the thread, also when the provider ended the turn normally. The
-    /// run and the flush paths have no finish reason, so the host uses only the usage there.
+    /// whose last model call reaches this value as a context-window stop: a run fails as
+    /// `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the
+    /// provider ended the turn normally. The run and the flush paths have no finish reason, so the
+    /// host uses only the usage there.
     pub context_window_tokens: u32,
 }
 

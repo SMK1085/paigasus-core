@@ -31,7 +31,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
 | `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
 | `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
-| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. Do not set it lower than the real window of the provider: a run or a flush whose last call reaches this value fails and closes the thread (see Known limits). |
+| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. Do not set it lower than the real window of the provider: a run whose last call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread (see Known limits). |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -176,7 +176,7 @@ Each `[[models]]` table has these keys:
 - `model`: the model id that the gateway gets. It is not empty.
 - `max_output_tokens`: required. Range 1 to 128000.
 - `context_window_tokens`: required. It must be at least `max_output_tokens` plus 2 and at most 2000000.
-  Do not set it lower than the real window of the provider. If it is lower, a run or a flush whose last model call reaches this value fails as `deterministic` and closes the thread, also when the provider ended the turn normally.
+  Do not set it lower than the real window of the provider. If it is lower, a run whose last model call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
 The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
@@ -347,15 +347,15 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   It then keeps its end: a run is `completed` with the cut output, and a summary is `done`.
   A window-stop run still counts its tokens in the token counters (phase `run`). A run that ends with `ContextLengthExceeded` counts no tokens.
   The run and the flush paths have no finish reason, so the host uses only the usage there. So `context_window_tokens` must not be lower than the real window of the provider.
-  If it is lower, a run or a flush whose last call ends at or above the configured value fails as `deterministic` and closes the thread, also when the provider ended the turn normally.
-  The future fix is a per-call wrapper that records the finish reason and the usage of the last model call. It would also cover the tool-call `Length` path below (M8).
+  If it is lower, a run whose last call ends at or above the configured value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
+  The future fix is a per-call wrapper that records the finish reason and the usage of the last model call. It would also cover the tool-call `Length` path below.
   The host does not apply this rule to a model that has no `[[models]]` limits.
 - A tool-call turn that the model cuts with `Length` fails as `deterministic`, and the thread stays open. The rule above does not apply to it.
   The run result of that path holds no usage of the last model call, so the host cannot measure the window. A thread can fail in the same way on each event.
-  The maintainer has not yet decided on a fix.
+  A later change covers it.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
-  The room is `context_window_tokens` minus `max_output_tokens`. The host closes the thread on this error only when the input alone is over the window.
+  The room is `context_window_tokens` minus `max_output_tokens`. The host closes the thread on this error (the 400 error) only when the input alone is over the window.
   This limit and the limit about a tool-call turn cut with `Length` are linked.
 - When a guard write fails with a Store error, the host writes only a WARN. The thread then tries again on each run.
   The forced rotate cannot trigger while the guard write fails.
@@ -392,6 +392,7 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
+| `Completed` or `Stopped` whose last call fills the window | deterministic, and the thread closes |
 | Other error | transient |
 
 **The pool pause.** The worker pool counts host faults in a row. After `worker.host_fault_pause_after` faults (default 3), every worker waits before its next claim.
@@ -517,15 +518,15 @@ curl -sS -X POST "http://localhost:8086/v1/agents/$AGENT/inboxes" \
   -d '{"principal":"<principal PRN>"}' | jq -r '.inbox | split("/") | last'
 ```
 
-The optional `context` object is the context policy of the agent. `prompt_cache` is `off`, `5m`
-or `1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and the default is
-16000. On create, an absent field gets the default. On update, an absent `context` or an absent
-field keeps the stored value, so a partial update does not reset the policy. Every answer holds
-the full stored `context`. Another `prompt_cache` value, or a value that is not a string, is `invalid-agent-field` with the field
-`context.prompt_cache`. This is the same answer as in gRPC. A budget out
-of range is `invalid-agent-field` with the field `overhead_budget_tokens`. A negative or non-integer
-budget is `invalid-request-schema`. A field that is `null` is an absent field. A `context` that is
-`null` is `invalid-request-schema`.
+The optional `context` object is the context policy of the agent. `prompt_cache` is `off`, `5m` or
+`1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and the default is 16000. On
+create, an absent field gets the default. On update, an absent `context` or an absent field keeps
+the stored value, so a partial update does not reset the policy. Every answer holds the full stored
+`context`. Another `prompt_cache` value, or a value that is not a string, is `invalid-agent-field`
+with the field `context.prompt_cache`. This is the same answer as in gRPC. A budget out of range is
+`invalid-agent-field` with the field `overhead_budget_tokens`. A negative or non-integer budget is
+`invalid-request-schema`. A field that is `null` is an absent field. A `context` that is `null` is
+`invalid-request-schema`.
 
 The budget is for the instructions, the tool definitions and the memory text of the run start. It
 must be less than the input room of the model: `context_window_tokens` minus `max_output_tokens`.
@@ -744,9 +745,11 @@ comes or the lease is lost:
 The event screen is not stopped in this way. It makes no store call, and the worker checks the
 lease and the shutdown after it.
 
-The heartbeat uses its own connection. When the database does not answer, the heartbeats fail too,
-and the lease is lost at the local deadline (`lease.ttl_secs` less one heartbeat interval). That
-stops the read. When the database answers the heartbeat but a lock holds a read, the lease stays
+The heartbeat takes a connection from the shared pool. A read that the guard stops keeps its pool
+connection busy until the lock goes. So many such reads can use all the connections of the pool.
+The heartbeat then gets no connection, and the lease is lost at the local deadline
+(`lease.ttl_secs` less one heartbeat interval). When the database does not answer, the heartbeats
+fail too, and the lease is lost at the same deadline. That stops the read. When the database answers the heartbeat but a lock holds a read, the lease stays
 live and the read waits until the lock goes or a shutdown comes. The host adds no timeout for this
 case. The stopped query is not cancelled on the server. Its pool connection stays busy until the
 query ends.

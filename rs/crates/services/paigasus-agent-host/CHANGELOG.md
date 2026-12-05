@@ -88,7 +88,8 @@ manifest sets `publish = false`.
   the last model call are at least `context_window_tokens`, the host treats the end as
   `ContextLengthExceeded`. A run fails as `deterministic` and closes the thread. A flush or a summary
   ends as `context_exceeded`, so a cut summary does not replace the history. A normal `max_tokens`
-  stop below the window keeps its end. A tool-call turn that `Length` cuts is not changed.
+  stop below the window keeps its end. A tool-call turn that `Length` cuts is not changed. Do not
+  set `context_window_tokens` below the real window of the provider.
 - A flush turn that ends `context_exceeded` now commits its memory changes before the host closes
   the thread. This applies to a stop at the window and to the 400 error. Before, the host closed the
   thread and the memory that the earlier calls of the turn wrote was lost.
