@@ -122,6 +122,11 @@ retries = { backoff = "exponential", count = 2, delay = "15s", max-delay = "60s"
 test-group = 'docker-containers'
 
 [[profile.default.overrides]]
+# SMA-761: the core timing probes run alone, so one probe never slows another.
+filter = 'package(=paigasus-gateway-core) and binary(perf)'
+threads-required = 'num-test-threads'
+
+[[profile.default.overrides]]
 # SMA-677 D22: the gateway's Docker canary, in the form of paigasus-iam's above. One retry; it
 # inherits `test-group` from the block below (per-setting precedence, specific before general).
 filter = 'package(=paigasus-gateway) and binary(docker_preflight)'
