@@ -20,7 +20,12 @@ makes a function call. The next ones are the continuations. The run writes
 `<model>__<scenario>__<n>.measure.json` with each HTTP status and error body (never a header).
 
 `--dry-run` writes each first request body to `<dir>/<stem>.request.json`, sends nothing, and
-does not read `--key-file`. It prints the number of files that it wrote.
+does not read `--key-file`. It prints the number of files that it wrote. In the upstream suite a
+dry run writes `<file>.dryrun.request.json`, so that it never replaces the sidecar of a capture.
+
+A redirect keeps the `Authorization` key only when it goes to the same origin (scheme, host and
+port). `--list-models` filters the OpenAI model prefixes only for the openai suite on the default
+OpenAI base URL. For any other server it lists every ID.
 """
 
 import argparse
@@ -316,6 +321,29 @@ def load_key(base_url: str, key_file: pathlib.Path | None, dry_run: bool) -> tup
     return key, None
 
 
+def origin(url: str) -> tuple[str, str, int | None]:
+    """The scheme, the host and the port of `url`, with the default port of the scheme filled in."""
+    u = urllib.parse.urlsplit(url)
+    scheme = u.scheme.lower()
+    return scheme, (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(scheme)
+
+
+class SameOriginAuth(urllib.request.HTTPRedirectHandler):
+    """A redirect keeps the `Authorization` key only to the same origin (scheme, host and port).
+    The default handler copies every header to the new URL, the key included."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and origin(req.full_url) != origin(new.full_url):
+            new.remove_header("Authorization")
+        return new
+
+
+def install_opener() -> None:
+    """Every `urlopen` call of this tool then uses `SameOriginAuth` for a redirect."""
+    urllib.request.install_opener(urllib.request.build_opener(SameOriginAuth()))
+
+
 def request(
     base_url: str, key: str | None, method: str, path: str, body: dict | None = None
 ) -> urllib.request.Request:
@@ -329,11 +357,13 @@ def request(
     return req
 
 
-def list_models(base_url: str, key: str | None) -> None:
+def list_models(base_url: str, key: str | None, openai_only: bool) -> None:
+    """Print the model IDs. `openai_only` keeps only the OpenAI chat-model prefixes; another
+    server (vLLM, Ollama) names its models freely, so every ID is printed for it."""
     with urllib.request.urlopen(request(base_url, key, "GET", "/models"), timeout=60) as r:
         ids = sorted(m["id"] for m in json.load(r)["data"])
     for i in ids:
-        if i.startswith(("gpt-", "o")):
+        if not openai_only or i.startswith(("gpt-", "o")):
             print(i)
 
 
@@ -515,7 +545,10 @@ def upstream_body(
         if server == "vllm":
             body["chat_template_kwargs"] = {"enable_thinking": False}
         else:
+            # On Ollama's /v1, `think: false` alone has no effect (measured, see the upstreams
+            # README); `reasoning_effort: "none"` turns thinking off.
             body["think"] = False
+            body["reasoning_effort"] = "none"
     body.update(extra)
     return body
 
@@ -541,9 +574,11 @@ def capture_upstream(
         )
         for n in range(1, a.runs + 1):
             fname = f"{a.config}__{name}__r{n}.{ext}"
-            (a.out / f"{fname}.request.json").write_text(json.dumps(body, indent=2) + "\n")
-            written += 1
+            sidecar = json.dumps(body, indent=2) + "\n"
             if a.dry_run:
+                # Its own name: a dry run must not replace the sidecar of an existing capture.
+                (a.out / f"{fname}.dryrun.request.json").write_text(sidecar)
+                written += 1
                 continue
             try:
                 with urllib.request.urlopen(request(base_url, key, "POST", "/chat/completions", body), timeout=600) as r:
@@ -553,6 +588,10 @@ def capture_upstream(
                 raw = json.dumps({"status": e.code, "body": e.read().decode("utf-8", "replace")}, indent=2).encode()
                 raw += b"\n"
             (a.out / target).write_bytes(raw)
+            # The sidecar comes after the response: a transport error before it leaves the old
+            # capture and its old sidecar together.
+            (a.out / f"{fname}.request.json").write_text(sidecar)
+            written += 1
             # One current result per file: drop a stale result of the other kind from an earlier run.
             stale = fname + ".error.json" if target == fname else fname
             (a.out / stale).unlink(missing_ok=True)
@@ -603,6 +642,8 @@ def offline_checks(check) -> None:
         def fake_urlopen(req, timeout=None):
             sent.append(req.full_url)
             nxt = plan.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
             if isinstance(nxt, int):
                 raise urllib.error.HTTPError(req.full_url, nxt, "x", {}, io.BytesIO(b"{}"))
             return FakeResponse(nxt)
@@ -643,6 +684,35 @@ def offline_checks(check) -> None:
             capture_upstream(base, None, ua, {}, ["single_call"])
             check(not (ua.out / "c__single_call__r1.sse.error.json").exists(), "upstream stale error removed")
             check(all(u == base + "/chat/completions" for u in sent), f"upstream base url {sent}")
+
+            # The sidecar pairs with its capture: a dry run writes its own name, and a transport
+            # error leaves the old capture and the old sidecar together.
+            cap, side = ua.out / "c__single_call__r1.sse", ua.out / "c__single_call__r1.sse.request.json"
+            before = side.read_text()
+            check(json.loads(before)["model"] == "m", "live sidecar written")
+            ua.model, ua.dry_run = "other", True
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            check(side.read_text() == before, "dry run keeps the capture sidecar")
+            dry = ua.out / "c__single_call__r1.sse.dryrun.request.json"
+            check(json.loads(dry.read_text())["model"] == "other", "dry run writes its own file")
+            ua.dry_run = False
+            plan[:] = [urllib.error.URLError("reset")]
+            raw_before = cap.read_bytes()
+            try:
+                capture_upstream(base, None, ua, {}, ["single_call"])
+                check(False, "a transport error propagates")
+            except urllib.error.URLError:
+                pass
+            check(side.read_text() == before and cap.read_bytes() == raw_before, "transport error keeps the pair")
+
+            # --list-models: the OpenAI prefix filter only when asked for.
+            ids = {"data": [{"id": "gpt-x"}, {"id": "o9"}, {"id": "qwen3.6:35b-a3b"}, {"id": "nvidia/Q"}]}
+            for openai_only, want in ((True, ["gpt-x", "o9"]), (False, ["gpt-x", "nvidia/Q", "o9", "qwen3.6:35b-a3b"])):
+                plan[:] = [json.dumps(ids).encode()]
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    list_models(base, None, openai_only)
+                check(buf.getvalue().split() == want, f"list_models {openai_only}: {buf.getvalue().split()}")
         finally:
             quiet.__exit__(None, None, None)
             urllib.request.urlopen = real
@@ -684,8 +754,31 @@ def self_test() -> int:
                             check(b[key] == want_sw, f"thinking off {server}")
                         else:
                             check(key not in b, f"thinking on {server}")
+                        want_re = "none" if (server, th) == ("ollama", "off") else None
+                        check(b.get("reasoning_effort") == want_re, f"reasoning_effort {server} {th}")
         b = build(UPSTREAM_SCENARIOS["n2"], "vllm", extra={"think": True})
         check(b["n"] == 2 and b["think"] is True, "n2 and extra")
+        b = build(UPSTREAM_SCENARIOS["single_call"], "ollama", thinking="off", extra={"reasoning_effort": "low"})
+        check(b["reasoning_effort"] == "low" and b["think"] is False, "extra body overrides last")
+        # A redirect keeps the key only to the same origin.
+        h = SameOriginAuth()
+        for new, keep in (
+            ("https://api.openai.com/v1/models?x=1", True),
+            ("https://API.openai.com:443/v1/m", True),
+            ("https://evil.example/v1/models", False),
+            ("http://api.openai.com/v1/models", False),
+            ("https://api.openai.com:8443/v1/models", False),
+        ):
+            r = h.redirect_request(request(API, "k", "GET", "/models"), None, 302, "Found", {}, new)
+            got = r.get_header("Authorization")
+            check(got == ("Bearer k" if keep else None), f"redirect to {new}: {got}")
+            check(r.get_header("User-agent") == "sse-capture/1", f"redirect keeps other headers {new}")
+        opener = urllib.request.build_opener(SameOriginAuth())
+        check(any(isinstance(x, SameOriginAuth) for x in opener.handlers), "opener uses SameOriginAuth")
+        check(
+            not any(type(x) is urllib.request.HTTPRedirectHandler for x in opener.handlers),
+            "opener has no default redirect handler",
+        )
         check("Authorization" not in request("http://127.0.0.1:8000/v1", None, "POST", "/chat/completions", {}).headers, "no auth header")
         check(request(API, "k", "GET", "/models").get_header("Authorization") == "Bearer k", "bearer")
         for url in ("http://127.0.0.1:8000/v1", "http://localhost:11434/v1", "http://[::1]:8000/v1"):
@@ -737,6 +830,7 @@ def main() -> int:
     a = p.parse_args()
     if a.self_test:
         return self_test()
+    install_opener()
     upstream = a.suite == "upstream"
     valid = UPSTREAM_SCENARIOS if upstream else SCENARIOS if a.api == "chat" else RESPONSES_SCENARIOS
     bad = [s for s in a.only if s not in valid]
@@ -768,7 +862,7 @@ def main() -> int:
         print(err, file=sys.stderr)
         return 2
     if a.list_models:
-        list_models(a.base_url, key)
+        list_models(a.base_url, key, a.suite == "openai" and a.base_url.rstrip("/") == API)
         return 0
     if upstream:
         capture_upstream(a.base_url, key, a, extra, a.only)

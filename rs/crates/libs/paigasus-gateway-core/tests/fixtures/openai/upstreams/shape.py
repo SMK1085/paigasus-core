@@ -84,7 +84,9 @@ def _kind(ext: str) -> str:
 
 
 def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
-    """Keep r1 of each cell, and each later run with a new signature. Error files are not copied."""
+    """Keep r1 of each cell, and each later run with a new signature. Error files are not copied.
+    A kept file with a manifest entry of the same sha256 keeps that entry (its computed fields and
+    rule annotations); only the recording fields change. A changed capture gets a new stub entry."""
     cells: dict[tuple[str, str], dict[int, pathlib.Path]] = {}
     for f in sorted(scratch.iterdir()):
         m = CAPTURE_NAME.match(f.name)
@@ -126,8 +128,15 @@ def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
                     "http_status": status.get(src.name),
                     "run": n,
                 }
-                captures[:] = [c for c in captures if c.get("file") != key]
-                captures.append(entry)
+                old = next((c for c in captures if c.get("file") == key), None)
+                if old is not None and old.get("sha256") == entry["sha256"]:
+                    # The same capture again: keep its computed fields and its approved rule
+                    # decisions, and update only the recording fields. An unknown status keeps
+                    # the recorded one.
+                    old.update({k: v for k, v in entry.items() if v is not None})
+                else:
+                    captures[:] = [c for c in captures if c.get("file") != key]
+                    captures.append(entry)
             else:
                 dropped.append(n)
         lines.append(f"{cell}.{ext}: kept r{kept} dropped r{dropped}")
@@ -188,6 +197,26 @@ def self_test() -> int:
         m = json.loads((into.parent / "manifest.json").read_text())["captures"]
         want = ["vllm/x.sse", "vllm/x__r3.sse", "ollama/x.sse", "ollama/x__r3.sse"]
         check(sorted(c["file"] for c in m) == sorted(want), f"second server keeps first: {[c['file'] for c in m]}")
+        # Selecting an unchanged capture again keeps its computed fields and rule decisions.
+        mp = into.parent / "manifest.json"
+        doc = json.loads(mp.read_text())
+        for c in doc["captures"]:
+            if c["file"] == "vllm/x.sse":
+                c.update({"verdict": "pass", "rules": [{"rule": "r", "decision": "accepted"}], "run": 9})
+        mp.write_text(json.dumps(doc))
+        rows[0]["status"] = 201
+        (scratch / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        select(scratch, into)
+        m = {c["file"]: c for c in json.loads(mp.read_text())["captures"]}
+        x = m["vllm/x.sse"]
+        check(x.get("verdict") == "pass" and x.get("rules") == [{"rule": "r", "decision": "accepted"}], f"kept {x}")
+        check(x["run"] == 1 and x["http_status"] == 201, f"recording fields updated {x}")
+        check(len(m) == 4, f"no duplicate entry {sorted(m)}")
+        # A changed capture replaces the entry with a stub: its old decisions do not apply.
+        (scratch / "x__r1.sse").write_bytes(_stream(3, "a", "{}") + b": changed\n\n")
+        select(scratch, into)
+        x = {c["file"]: c for c in json.loads(mp.read_text())["captures"]}["vllm/x.sse"]
+        check("verdict" not in x and "rules" not in x, f"changed capture gets a stub {x}")
     for f in fails:
         print(f"self-test FAILED: {f}", file=sys.stderr)
         return 1

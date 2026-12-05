@@ -96,9 +96,10 @@ vLLM has all five configurations. Ollama has `auto-think`, `auto-nothink` and
 ## Record again
 
 `capture.py` is in `../recorded/`. It uses only the Python standard library. A loopback
-`--base-url` needs no key. For a `--base-url` that is not loopback, `capture.py` sends the key,
-and it keeps the key when the server redirects the request. The Mac reaches each server only through `ssh -L`. Start the server, as
-in the launch commands above, and open the tunnel. Then run each cell three times:
+`--base-url` needs no key. For a `--base-url` that is not loopback, `capture.py` sends the key.
+On a redirect, it keeps the key only when the new URL has the same scheme, host and port. The Mac
+reaches each server only through `ssh -L`. Start the server, as in the launch commands above, and
+open the tunnel. Then run each cell three times:
 
     python3 -I capture.py --suite upstream --runs 3 --server vllm \
         --base-url http://127.0.0.1:8000/v1 --model nvidia/Qwen3.6-35B-A3B-NVFP4 \
@@ -107,11 +108,17 @@ in the launch commands above, and open the tunnel. Then run each cell three time
     python3 -I capture.py --suite upstream --runs 3 --server ollama \
         --base-url http://127.0.0.1:11434/v1 --model qwen3.6:35b-a3b \
         --out <scratch>/ollama --config auto-nothink --tool-choice auto --thinking off \
-        --only <scenario> --mode <stream|body> --extra-body '{"reasoning_effort":"none"}'
+        --only <scenario> --mode <stream|body>
     python3 -I capture.py --suite upstream --runs 3 --server vllm \
         --base-url http://127.0.0.1:8000/v1 --model nvidia/Qwen3.6-35B-A3B-NVFP4 \
         --out <scratch>/vllm --config auto-think --tool-choice auto --thinking on --only n2 \
         --mode <stream|body> --extra-body '{"temperature":0.7}'
+
+For Ollama, `--thinking off` sends `think: false` and `reasoning_effort: "none"`. This is the
+same body that the committed `auto-nothink` cells hold. An `--extra-body` key overrides a key of
+the same name. A dry run (`--dry-run`) writes `<file>.dryrun.request.json`, so it never replaces
+the request file of a capture. A live run writes `<file>.request.json` after the response.
+`--list-models` lists every model ID of a vLLM or Ollama server.
 
 Then select the runs:
 
