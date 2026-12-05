@@ -296,7 +296,10 @@ jobs:
       # The paths must cover EVERY profile that writes a report (`iam`, `iam-nats`, `agent-host`),
       # not just the first — a path added here without a matching delete gets exactly the
       # stale-report bug this step exists to prevent.
+      # The upload below requires this step's `success` outcome (`id: drop_junit`). If an earlier
+      # step fails, this step does not run, and the upload must not publish the restored files.
       - name: Drop any cached nextest JUnit reports (stale-artifact guard)
+        id: drop_junit
         run: rm -f rs/target/nextest/iam*/junit.xml rs/target/nextest/agent-host/junit.xml
 
       # SMA-601 — MUST stay BEFORE the `moon ci` step. Placement is the whole guarantee: an
@@ -378,8 +381,11 @@ jobs:
       # `.moon/tasks.yml` sets outputStyle: 'buffer-only-failure', so a test task that goes
       # green-WITH-FLAKES prints nothing at all — the only signal that the SMA-521 retry budget
       # absorbed something. Without this artifact there is no way to notice a test degrading from
-      # "rare container-startup flake" into a genuine ~50%-failure regression. `if: always()` so
+      # "rare container-startup flake" into a genuine ~50%-failure regression. `always()` so
       # it also uploads when the graph fails, which is exactly when it matters most.
+      # `steps.drop_junit.outcome == 'success'` so it uploads only after the stale-artifact guard
+      # ran. When an earlier step fails (for example `moon setup`), the guard does not run, and
+      # `rs/target` can still hold a report that the Rust cache restored from an earlier run.
       #
       # The paths are `nextest/iam*/` and `nextest/agent-host/`, NOT `nextest/default/`: nextest
       # resolves a profile's JUnit path relative to the workspace `target/`, so a report on
@@ -391,7 +397,7 @@ jobs:
       # under the dedicated `agent-host` profile. So each report lands in its own store dir and
       # survives every other crate's concurrent run.
       - name: Upload nextest JUnit report (flaky-test visibility)
-        if: always()
+        if: always() && steps.drop_junit.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: nextest-junit
