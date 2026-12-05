@@ -104,9 +104,18 @@ Anti-goals:
   development Mac in release mode (median of 5, `screen_text` plus the kernel scan, text with no
   marker): 60.1 ms for 4 MiB (range 58.8 to 63.9 ms), about 15 ms for each MiB. Worst case for one
   claim at the defaults (20 events of 256 KiB): about 75 ms. Worst case at the maxima (500 events
-  of 4 MiB): about 30 s. `lease.ttl_secs` defaults to 30 s, so the maximum case is as long as the
-  default lease. That case needs 2 GiB of event data in one claim. The numbers scale linearly from
-  the 4 MiB measurement and are not measured at 500 events.
+  of 4 MiB): about 30 s. The numbers scale linearly from the 4 MiB measurement and are not
+  measured at 500 events. The measurement used ASCII text only, so non-ASCII text can cost more
+  per MiB.
+  The total scan time of a claim does not expire a lease. The heartbeat is a separate task
+  (`tokio::spawn(heartbeat_loop(..))`, `application/lease_keeper.rs:101`). It renews every
+  `lease.heartbeat_interval_secs` (default 10 s). With the `yield_now` after each `screen()` call
+  (section 4.9), the longest stall of the heartbeat is the scan of one event: about 60 ms at 4 MiB.
+  That is far below the 10 s interval. So the per-event figure is the one that matters.
+  Without the yield, on a one-CPU pod, the whole claim can run in one poll. The limit is then the
+  local deadline of the keeper: `lease.ttl_secs` less one heartbeat interval, 20 s at the
+  defaults (`lease_keeper.rs:73-74`, `deadline_after`). The maximum case of about 30 s exceeds it.
+  The default case of about 75 ms does not.
 - C5. The release profile uses the default panic strategy `unwind`, so `catch_unwind` works. The
   precedent is `std::panic::catch_unwind(AssertUnwindSafe(f))` on a synchronous closure in
   `adapters/persistence/scheduler.rs:168`. Do not copy the gateway's
