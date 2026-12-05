@@ -124,7 +124,7 @@ Provenance. The fixture README and the manifest record:
 - for each server: the image digest, the server version, the model, the Hugging Face revision or
   the Ollama model digest (tags move), the chat template source, the tool parser, the reasoning
   parser, and the launch command with loopback ports and no secrets;
-- for each capture: the request body (committed as `<stem>.request.json`), the HTTP status, the
+- for each capture: the request body (committed as `<capture file>.request.json`), the HTTP status, the
   run number, and the sha256 of the capture.
 
 ### 5.2 Request matrix
@@ -185,7 +185,9 @@ Extend `GC/tests/fixtures/openai/recorded/capture.py`. Do not write a new tool.
   `--no-include-usage`, `--n`). How thinking is switched off depends on the server (for example,
   `chat_template_kwargs` for vLLM and `think` for Ollama). The builder confirms the switch for
   each server and records it in the README.
-- Each run writes its request body to `<stem>.request.json`.
+- Each run writes its request body to `<capture file>.request.json`. (Amended 2026-12-05, SMA-762
+  Task 5: the file is named after the whole capture file name, for example
+  `auto-think__single_call.sse.request.json`.)
 
 ### 5.4 Fixture layout and manifest
 

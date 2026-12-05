@@ -1,0 +1,66 @@
+{
+  "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+  "temperature": 0,
+  "seed": 762,
+  "messages": [
+    {
+      "role": "user",
+      "content": "Call get_weather for Paris, for Tokyo and for Lima (unit c), and read_file for /workspace/a.txt. Make all four calls now, in one response."
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "description": "Read a file from the workspace.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Get the weather for a city.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "c",
+                "f"
+              ]
+            }
+          },
+          "required": [
+            "city",
+            "unit"
+          ]
+        }
+      }
+    }
+  ],
+  "parallel_tool_calls": true,
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  },
+  "tool_choice": "auto",
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  }
+}
