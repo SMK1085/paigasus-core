@@ -360,7 +360,10 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   A later change covers it.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
-  The room is `context_window_tokens` minus `max_output_tokens`. The host closes the thread on this error (the 400 error) only when the input alone is over the window.
+  The room is `context_window_tokens` minus `max_output_tokens`.
+  The provider reports this error as a 400. The host closes the thread when it gets
+  `ContextLengthExceeded`. The host does not compare the input size with the configured window on
+  this path. The window of the provider can be smaller than the configured window.
   This limit and the limit about a tool-call turn cut with `Length` are linked.
 - When a guard write fails with a Store error, the host writes only a WARN. The thread then tries again on each run.
   The forced rotate cannot trigger while the guard write fails.
@@ -750,15 +753,16 @@ comes or the lease is lost:
 The event screen is not stopped in this way. It makes no store call, and the worker checks the
 lease and the shutdown after it.
 
-The heartbeat takes a connection from the shared pool. A read that the guard stops keeps its pool
-connection busy until the lock goes. So many such reads can use all the connections of the pool.
-The heartbeat then gets no connection, and the lease is lost at the local deadline
-(`lease.ttl_secs` less one heartbeat interval). When the database does not answer, the heartbeats
-fail too, and the lease is lost at the same deadline. That stops the read. When the database
-answers the heartbeat but a lock holds a read, the lease stays live and the read waits until the
-lock goes or a shutdown comes. The host adds no timeout for this
-case. The stopped query is not cancelled on the server. Its pool connection stays busy until the
-query ends.
+The heartbeat uses a separate lease pool. The take and the release use it too. The claim, the run,
+the commit and the session and memory reads use the main pool. A read that the guard stops keeps
+its main-pool connection busy until the lock goes. sqlx does not cancel the query on the server.
+So many such reads can use all the connections of the main pool. New claims, runs and commits
+then wait for a connection. The heartbeat does not wait, and the lease stays live. When the
+database does not answer, the heartbeats fail, and the lease is lost at the local deadline
+(`lease.ttl_secs` less one heartbeat interval). That stops the read. When the database answers
+the heartbeat but a lock holds a read, the read waits until the lock goes. Only a shutdown stops
+it. The host adds no timeout for this case. The stopped query is not cancelled on the server. Its
+main-pool connection stays busy until the query ends.
 
 ## NATS source
 

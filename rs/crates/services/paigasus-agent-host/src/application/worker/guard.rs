@@ -16,9 +16,9 @@
 //!   its local deadline (the ttl less one heartbeat interval) passes with no successful heartbeat.
 //!   So a read that hangs because the database does not answer also ends at the local deadline:
 //!   the heartbeats fail too.
-//! - The heartbeat runs in its own task on its own pool connection. When the database answers the
-//!   heartbeat but a lock holds the read, the lease stays live. The read then waits until the lock
-//!   goes or a shutdown comes. The lease deadline does not bound this case, and this module adds
+//! - The heartbeat runs in its own task on the separate lease pool, not on the main pool. When the
+//!   database answers the heartbeat but a lock holds the read, the lease stays live. The read then
+//!   waits until the lock goes or a shutdown comes. The lease deadline does not bound this case, and this module adds
 //!   no timeout for it. A timeout would make a slow read a back-off, and the back-off would use an
 //!   attempt of each claimed event.
 //!
