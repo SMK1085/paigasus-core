@@ -584,7 +584,15 @@ request parse, the value of an `input`, `parameters` or `input_schema` key gets 
   forwarded: its bytes are gone (P-3). Known limit: a key that is JSON-escaped (for example
   `tool` + an escaped `_` + `calls`) inside a record that is not valid JSON (for example one with
   a `NaN`) is seen by neither the raw scan nor the walk, so such a record is still removed with
-  no notice. On 2026-12-05 (decided by Sven at the SMA-762 checkpoint) the rule also covers the
+  no notice. This limit applies to all three stream formats (OpenAI chat, Anthropic Messages and
+  OpenAI Responses). On 2026-12-05 (decided by Sven at the SMA-762 checkpoint) the rule also covers the
   Anthropic Messages stream: a `Malformed` record with a `type` of `tool_use` or
   `input_json_delta` fails the stream. Its hold is the open hold block, or else a new block named
-  `unknown` at the next index, which the client gets as a text block with the notice.
+  `unknown` at the next index, which the client gets as a text block with the notice. On
+  2026-12-05 (controller sweep after the same checkpoint decision) the rule also covers the
+  OpenAI Responses stream: a `Malformed` record with a `type` that names a client-run item (for
+  example `function_call`) or an event that streams its arguments (for example
+  `response.function_call_arguments.delta`) fails the stream. Its hold is the response hold. If
+  a client-run item is open, the record belongs to it. Otherwise the next `output_index` is
+  reserved for a call named `unknown`, and the client gets a message item with the notice at that
+  index (added and done), before the terminal event, whose `output` holds the same message.

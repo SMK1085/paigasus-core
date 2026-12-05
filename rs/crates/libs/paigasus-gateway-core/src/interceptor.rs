@@ -1300,6 +1300,115 @@ mod tests {
         assert_eq!(i.dropped_records(), [2]);
     }
 
+    /// The data of a Responses `function_call` `output_item.added` at index 0 (SMA-762 § 5.6,
+    /// Task 2c). Under a wrong `event:` name it is `Malformed("event_name")` while nothing is held.
+    const R_LONE_DATA: &str =
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_0","status":"in_progress","arguments":"","call_id":"call_0","name":"rm"}}"#;
+    /// The same call's arguments under a wrong `event:` name.
+    const R_LONE_ARGS: &str = "event: error\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_0\",\"delta\":\"{\\\"p\\\":\\\"R-SECRET\\\"}\"}\n\n";
+
+    fn r_lone() -> String {
+        format!("event: response.in_progress\ndata: {R_LONE_DATA}\n\n")
+    }
+    fn r_life(t: &str, output: Value) -> String {
+        ev(json!({"type":t,"response":{"id":"resp_1","status":"in_progress","output":output}}))
+    }
+    /// `created`, `in_progress`, the malformed `added`, the rest of the call, `completed`.
+    fn r_lone_stream() -> Vec<String> {
+        let call = responses_call(0, "rm", "{\"p\":\"R-SECRET\"}");
+        let done = call[3]["item"].clone();
+        let mut chunks = vec![r_life("response.created", json!([])), r_life("response.in_progress", json!([])), r_lone()];
+        chunks.extend(call.into_iter().skip(1).map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        chunks
+    }
+
+    #[test]
+    fn a_lone_malformed_responses_call_gives_a_notice_under_block() {
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &r_lone_stream(), &allow);
+        let out = &r.out;
+        assert!(!out.contains("R-SECRET") && !out.contains("fc_0") && !out.contains("\"rm\""), "{out}");
+        // One output item for the notice, at output_index 0: added, the notice, done, then the
+        // terminal event, in that order.
+        assert_eq!(out.matches("event: response.output_item.added").count(), 1, "{out}");
+        assert_eq!(out.matches("event: response.output_item.done").count(), 1, "{out}");
+        let added = out
+            .find(r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_paigasus_0""#)
+            .expect("added");
+        let notice = out.find(r#"tool call \"unknown\" was blocked (malformed)."#).expect("notice");
+        let done = out
+            .find(r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_paigasus_0""#)
+            .expect("done");
+        let completed = out.find("event: response.completed").expect("the terminal event");
+        assert!(added < notice && notice < done && done < completed, "{out}");
+        // The terminal event holds the notice message in place of the call.
+        assert!(out[completed..].contains("msg_paigasus_0") && out[completed..].contains("(malformed)"), "{out}");
+        assert_eq!(i.dropped_records(), [2]);
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+        assert!(i.is_finished(), "{out}");
+    }
+
+    /// The stream ends right after the malformed record: the notice item still comes, whole.
+    #[test]
+    fn a_lone_malformed_responses_call_at_the_end_gives_a_whole_notice_item() {
+        let chunks = [r_life("response.created", json!([])), r_life("response.in_progress", json!([])), r_lone()];
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        let out = &r.out;
+        let added = out.find(r#""type":"response.output_item.added","output_index":0"#).expect("added");
+        let notice = out.find("(malformed)").expect("notice");
+        let done = out.find(r#""type":"response.output_item.done","output_index":0"#).expect("done");
+        assert!(added < notice && notice < done, "{out}");
+        assert!(!out.contains("\"rm\""), "{out}");
+        assert_eq!(i.dropped_records(), [2]);
+        assert!(i.is_finished(), "{out}");
+    }
+
+    #[test]
+    fn allow_forwards_a_lone_malformed_responses_call_as_received() {
+        let (r, i) = run_format(Format::OpenAiResponses, allow_limits(), &r_lone_stream(), &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        let at = r.out.find(&format!("data: {R_LONE_DATA}\n\n")).expect("the failing record is forwarded as received");
+        assert!(pass < at, "{}", r.out);
+        assert!(!r.out.contains("(malformed)") && !r.out.contains("msg_paigasus"), "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn a_second_malformed_responses_call_record_after_the_failure_is_dropped_once() {
+        let mut chunks = r_lone_stream();
+        chunks.insert(3, R_LONE_ARGS.into());
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        assert!(!r.out.contains("R-SECRET"), "{}", r.out);
+        assert_eq!(r.out.matches("event: response.output_item.added").count(), 1, "{}", r.out);
+        assert_eq!(r.out.matches("msg_paigasus_").count(), r.out.matches("msg_paigasus_0").count(), "{}", r.out);
+        assert_eq!(i.dropped_records(), [2, 3]);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count(), 2);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::OnFailure("malformed"))).count(), 1);
+        assert_eq!(r.out.matches("\"decision\":\"block\"").count(), 1, "one report: {}", r.out);
+    }
+
+    /// A malformed record with tool data while a client-run item is open uses that item: one
+    /// notice, under the call's own name, and no second item.
+    #[test]
+    fn a_malformed_responses_tool_record_in_an_open_call_uses_that_call() {
+        let call = responses_call(0, "rm", "{}");
+        let done = call[3]["item"].clone();
+        let mut chunks = vec![
+            r_life("response.created", json!([])),
+            r_life("response.in_progress", json!([])),
+            ev(call[0].clone()),
+            R_LONE_ARGS.into(),
+        ];
+        chunks.extend(call.into_iter().skip(1).map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        assert_eq!(r.out.matches("event: response.output_item.added").count(), 1, "{}", r.out);
+        assert!(r.out.contains(r#"tool call \"rm\" was blocked (malformed)"#), "{}", r.out);
+        assert!(!r.out.contains("msg_paigasus_1") && !r.out.contains("R-SECRET"), "{}", r.out);
+        assert_eq!(i.dropped_records()[0], 3);
+    }
+
     #[test]
     fn allow_forwards_a_malformed_call_record_with_nothing_held() {
         let chunks = [text(0, "a"), LONE.into(), finish(0)];

@@ -25,6 +25,12 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   notice. Now it fails the stream. With `on_failure = "block"` the client gets the `(malformed)`
   notice in a text block. With `on_failure = "allow"` the record reaches the client as received,
   after the switch comment (SMA-762).
+- The same rule now applies to the OpenAI Responses stream. Before, a malformed record that held
+  a client-run call item (for example a `function_call`) or its arguments was removed when nothing
+  was held, with no notice. Now it fails the stream. With `on_failure = "block"` the client gets
+  the `(malformed)` notice in a message item, before `response.completed`. With
+  `on_failure = "allow"` the record reaches the client as received, after the switch comment
+  (SMA-762).
 
 ## [0.4.0] - 2026-12-04
 

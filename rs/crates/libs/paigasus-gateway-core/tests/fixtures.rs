@@ -538,6 +538,17 @@ fn responses_malformed_shapes_follow_section_6() {
         // The renamed record is dropped before any hold: the stream goes on, and the blocked call
         // after it is blocked as usual.
         row("event_error_name_before_hold", &["(policy)", "event: response.created"], &["event: error"], none, none, false),
+        // § 5.6 (Task 2c): a lone malformed `function_call` `added` while nothing is held. The
+        // call gets a notice item at the next index. Under `allow` the failing record and the
+        // call's later records go through after the switch comment.
+        row(
+            "malformed_lone_function_call",
+            &["(malformed)", "msg_paigasus_0", "event: response.completed"],
+            &["blocked_hidden", "blocked_lone", "CANARY", "fc_0", "\"type\":\"function_call\""],
+            &[PASS_THROUGH, "blocked_lone", "CANARY-lf"],
+            none,
+            true,
+        ),
     ])
     .collect();
     let all = files("responses/malformed");
@@ -564,6 +575,50 @@ fn responses_malformed_shapes_follow_section_6() {
             assert!(!a.contains(bad), "responses/malformed/{name} (allow) holds {bad:?}:\n{a}");
         }
     }
+}
+
+/// § 5.6 (Task 2c): under `block`, the notice item of a lone malformed `function_call` is a valid
+/// Responses event sequence for every Responses client model: the item is added and done at
+/// `output_index` 0, before `response.completed`, and no model raises or runs a call.
+#[test]
+fn responses_lone_malformed_call_notice_is_a_valid_event_sequence() {
+    let bytes = std::fs::read(dir("responses/malformed/malformed_lone_function_call.sse")).unwrap();
+    let o = drive(Format::OpenAiResponses, limits(OnFailure::Block), &[&bytes], &block_named);
+    let out = s(&o.out);
+    let types: Vec<String> = payloads(&o.out)
+        .iter()
+        .filter_map(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
+        .map(|v| format!("{}@{}", v["type"].as_str().unwrap_or(""), v["output_index"]))
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "response.created@null",
+            "response.in_progress@null",
+            "response.output_item.added@0",
+            "response.content_part.added@0",
+            "response.output_text.delta@0",
+            "response.output_item.done@0",
+            "response.completed@null",
+        ],
+        "{out}"
+    );
+    for (model, run) in runners(Format::OpenAiResponses) {
+        let r = run(&o.out);
+        assert!(r.error.is_none(), "{model} raised: {:?}\n{out}", r.error);
+        assert!(r.calls.is_empty(), "{model} runs a call: {:?}\n{out}", r.calls);
+    }
+    // Under `allow` the canary may leak only as `leaks_from_switch` permits: no input record before
+    // the switch record holds it, and it appears only after the switch comment.
+    let observed = drive(Format::OpenAiResponses, limits(OnFailure::Allow), &[&bytes], &block_named);
+    let a = s(&observed.out);
+    let input = s(&bytes);
+    let records: Vec<&str> = input.split("\n\n").filter(|r| !r.trim().is_empty()).collect();
+    let switch = observed.rules.last().expect("a rule hit").record;
+    assert_eq!(switch, 2, "{a}");
+    let holders: Vec<usize> = records.iter().enumerate().filter(|(_, r)| r.contains("CANARY")).map(|(i, _)| i).collect();
+    assert!(!holders.is_empty() && holders.iter().all(|h| *h >= switch), "{holders:?}");
+    assert!(a.find(PASS_THROUGH).expect("switch") < a.find("CANARY").expect("a canary"), "{a}");
 }
 
 /// One row of the `responses/edge` table: the failure path the fixture reaches (a metric), or an

@@ -292,6 +292,8 @@ second harness.
 Decided by Sven on 2026-12-05.
 
 2026-12-05 (checkpoint decision): the same change applies to the Anthropic Messages stream.
+On the same day (controller sweep after that decision) it also applies to the OpenAI Responses
+stream.
 
 Today, in `GC/src/interceptor.rs:306-311`, a record that fails with `Malformed` while nothing is
 held is removed and counted, and the stream does not fail. This happens under `block` and under

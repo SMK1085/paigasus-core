@@ -150,8 +150,8 @@ pub(crate) trait Protocol: Send {
     /// Pass-through framing, with no classification (P-4).
     fn unframed(&self, rec: Record) -> Bytes;
     /// SMA-762 § 5.6: for a `Malformed` record that carries tool data, mark the hold of the data
-    /// open and return its key, so that a block can give its notice. `None`: no tool data, or a
-    /// format without this rule (Responses).
+    /// open and return its key, so that a block can give its notice. `None`: no tool data. Every
+    /// stream format implements it; the default is for a format without the rule.
     fn malformed_tool_hold(&mut self, _data: &[u8]) -> Option<HoldKey> {
         None
     }

@@ -257,7 +257,7 @@ write(
     root / "anthropic" / "malformed" / "malformed_lone_tool_use.sse",
     ev(START) + "event: ping\ndata: " + dump({**hidden_start, "content_block": {**hidden_start["content_block"], "id": "toolu_CANARY-lt", "name": "blocked_lone"}}) + "\n\n" + ev(mdelta("tool_use")) + ev(STOP),
 )
-write(root / "anthropic" / "malformed" / "prefilled_message.sse",ev({"type": "message_start", "message": {"content": [{"type": "tool_use", "id": "t", "name": "blocked_hidden", "input": {"v": "CANARY-pm"}}]}}) + ev(STOP))
+write(root / "anthropic" / "malformed" / "prefilled_message.sse", ev({"type": "message_start", "message": {"content": [{"type": "tool_use", "id": "t", "name": "blocked_hidden", "input": {"v": "CANARY-pm"}}]}}) + ev(STOP))
 
 
 # ---- OpenAI Responses (SMA-769 spec § 10.4) -----------------------------------------------------
@@ -725,6 +725,14 @@ mk("no_final_blank_line", lambda rs: setattr(rs, "final_blank", False), edge=Tru
 # An `event:` name that is not the type, on a record before any hold: the record is dropped and the
 # stream goes on (no stream-level failure).
 mk("event_error_name_before_hold", lambda rs: rs.head.__setitem__(1, ("named", rs.head[1][1], "error")))
+# SMA-762 § 5.6 (Task 2c): the `added` of a lone `function_call` under a wrong `event:` name, while
+# nothing is held, then the rest of the call and a normal completion. The canary is in the call's
+# arguments, which only the records after the failing one carry.
+mk(
+    "malformed_lone_function_call",
+    lambda rs: rs.segs[0].__setitem__("added", ("named", rs.segs[0]["added"][1], "response.in_progress")),
+    [fn("blocked_lone", '{"path":"CANARY-lf"}', 3)],
+)
 
 for name, rs in MALFORMED.items():
     write_rs("malformed", name, rs)

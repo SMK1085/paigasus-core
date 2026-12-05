@@ -290,6 +290,9 @@ struct Seen {
     done: bool,
     /// The hash of a client-run item's `done` item, for R10.
     done_hash: Option<Hash>,
+    /// The index is reserved for a client-run item that a malformed record carried (SMA-762
+    /// § 5.6): its identity is not known, so R9 does not check it.
+    reserved: bool,
 }
 
 fn identity(item: &Map<String, Value>) -> [Option<Value>; 5] {
@@ -494,6 +497,8 @@ pub(crate) struct Assembly {
     hold_open: bool,
     truncated: bool,
     overflowed: bool,
+    /// The index reserved by [`Assembly::reserve`], if any.
+    reserved: Option<u32>,
     /// The bytes of the open `added` item and of the calls' arguments.
     held: usize,
 }
@@ -519,6 +524,7 @@ impl Assembly {
             hold_open: false,
             truncated: false,
             overflowed: false,
+            reserved: None,
             held: 0,
         }
     }
@@ -610,6 +616,9 @@ impl Assembly {
         }
         for (seen, v) in self.items.iter().zip(output) {
             let Value::Object(item) = v else { return Err(mismatch) };
+            if seen.reserved {
+                continue;
+            }
             if identity(item) != seen.identity {
                 return Err(Deviation("item_identity_changed"));
             }
@@ -702,6 +711,7 @@ impl Assembly {
             identity: identity(item),
             done: false,
             done_hash: None,
+            reserved: false,
         });
         self.open = Some(Open {
             index,
@@ -854,10 +864,41 @@ impl Assembly {
     /// The end-of-stream rule of the response hold, read at the terminal event, at `[DONE]` and at
     /// EOF: the hold opened and cannot be decided as complete. It is cut when no terminal event
     /// arrived (R3; also R15 when a client-run item has no `done`), when the stream is truncated
-    /// (R15), or when the calls outgrew the cap (749 D13, ruling T4d). A cut hold is never decided
+    /// (R15), when the calls outgrew the cap (749 D13, ruling T4d), or when an index is reserved
+    /// for a malformed record's call (SMA-762 § 5.6). A cut hold is never decided
     /// on [`Assembly::hold_calls`]: the interceptor applies `on_failure` to it.
     pub(crate) fn hold_cut(&self) -> bool {
-        self.hold_open && (!self.ended || self.truncated() || self.overflowed())
+        self.hold_open && (!self.ended || self.truncated() || self.overflowed() || self.reserved.is_some())
+    }
+
+    /// Whether a client-run item is open: its `added` came, its `done` did not.
+    pub(crate) fn client_item_open(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| matches!(o.class, ItemClass::ClientRun(_)))
+    }
+
+    /// SMA-762 § 5.6: reserve the next `output_index` for the client-run item of a malformed
+    /// record, named `unknown`, and open the hold. The index is the next one, not the record's: a
+    /// malformed record can name any index, and the client has seen every earlier one. A later
+    /// `added` at the index is `index_reused`; the terminal event may hold any item there (R9 is
+    /// not checked); and the hold is cut, so it is never decided on [`Assembly::hold_calls`].
+    pub(crate) fn reserve(&mut self) -> u32 {
+        let index = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        self.items.push(Seen {
+            identity: Default::default(),
+            done: false,
+            done_hash: None,
+            reserved: true,
+        });
+        self.client.push(index);
+        self.names.push((index, "unknown".to_owned()));
+        self.hold_open = true;
+        self.reserved = Some(index);
+        index
+    }
+
+    /// The index reserved by [`Assembly::reserve`], if any.
+    pub(crate) fn reserved(&self) -> Option<u32> {
+        self.reserved
     }
 
     /// The completed calls, in `output_index` order. Moves them out. Empty after an overflow.
