@@ -89,34 +89,126 @@ async fn try_mapped_port_stops_at_once_when_the_container_is_not_running() {
     }
 }
 
+/// Fails its first `fails` probes, then reports `port`. Reports `state` after each failed probe.
+/// Counts the probes, so a test can check the exact number of retries without a clock.
+struct ScriptedPort {
+    probes: AtomicU32,
+    fails: u32,
+    port: u16,
+    state: Option<ContainerRunState>,
+}
+
+impl PortSource for ScriptedPort {
+    fn host_port(&self, _port: u16) -> impl std::future::Future<Output = Result<u16, String>> + Send {
+        let n = self.probes.fetch_add(1, Ordering::SeqCst);
+        let result = if n < self.fails { Err("PortNotExposed".to_string()) } else { Ok(self.port) };
+        async move { result }
+    }
+
+    fn run_state(&self) -> impl std::future::Future<Output = Option<ContainerRunState>> + Send {
+        let state = self.state.clone();
+        async move { state }
+    }
+}
+
+/// The run state of a container that is still running.
+fn running(id: &str) -> Option<ContainerRunState> {
+    Some(ContainerRunState {
+        id: id.to_string(),
+        running: true,
+        exit_code: None,
+    })
+}
+
 #[tokio::test]
-async fn try_mapped_port_retries_a_running_container_until_the_budget_ends() {
-    let src = NoPort {
+async fn try_mapped_port_retries_a_running_container_until_the_port_is_published() {
+    let src = ScriptedPort {
         probes: AtomicU32::new(0),
-        state: Some(ContainerRunState {
-            id: "beef".to_string(),
-            running: true,
-            exit_code: None,
-        }),
+        fails: 3,
+        port: 54321,
+        state: running("beef"),
     };
 
-    let err = try_mapped_port(&src, 5432, "slow source", Duration::from_millis(350)).await.expect_err("no port in the budget");
+    let port = try_mapped_port(&src, 5432, "slow source", Duration::from_secs(30)).await.expect("the port comes after three failures");
 
-    assert!(src.probes.load(Ordering::SeqCst) >= 3, "a running container is probed again: {err}");
+    assert_eq!(port, 54321);
+    assert_eq!(src.probes.load(Ordering::SeqCst), 4, "three failed probes and one good probe");
+}
+
+#[tokio::test]
+async fn try_mapped_port_retries_when_the_state_is_unknown_until_the_port_is_published() {
+    let src = ScriptedPort {
+        probes: AtomicU32::new(0),
+        fails: 3,
+        port: 54321,
+        state: None,
+    };
+
+    let port = try_mapped_port(&src, 5432, "unknown source", Duration::from_secs(30))
+        .await
+        .expect("the port comes after three failures");
+
+    assert_eq!(port, 54321);
+    assert_eq!(src.probes.load(Ordering::SeqCst), 4, "an unknown state keeps the retry");
+}
+
+#[tokio::test]
+async fn try_mapped_port_returns_an_error_for_a_running_container_when_the_budget_ends() {
+    let src = NoPort {
+        probes: AtomicU32::new(0),
+        state: running("beef"),
+    };
+    let budget = Duration::from_millis(350);
+    let started = std::time::Instant::now();
+
+    let err = try_mapped_port(&src, 5432, "slow source", budget).await.expect_err("no port in the budget");
+
+    // The scheduler sets the number of probes, so the test checks the time, not the count.
+    assert!(started.elapsed() >= budget, "the error must not come before the budget ends: {err}");
     for part in ["slow source", "beef", "running: true", "within 350ms", "PortNotExposed"] {
         assert!(err.contains(part), "the error must name {part:?}: {err}");
     }
 }
 
 #[tokio::test]
-async fn try_mapped_port_retries_when_the_state_is_unknown() {
+async fn try_mapped_port_returns_an_error_for_an_unknown_state_when_the_budget_ends() {
     let src = NoPort {
         probes: AtomicU32::new(0),
         state: None,
     };
+    let budget = Duration::from_millis(350);
+    let started = std::time::Instant::now();
 
-    let err = try_mapped_port(&src, 5432, "unknown source", Duration::from_millis(350)).await.expect_err("no port in the budget");
+    let err = try_mapped_port(&src, 5432, "unknown source", budget).await.expect_err("no port in the budget");
 
-    assert!(src.probes.load(Ordering::SeqCst) >= 3, "an unknown state keeps the retry: {err}");
+    assert!(started.elapsed() >= budget, "an unknown state keeps the retry until the budget ends: {err}");
     assert!(err.contains("state unknown"), "{err}");
+}
+
+/// Never publishes a port, and its container inspection never ends: a Docker daemon that accepts
+/// the request but does not answer it.
+struct HungInspect;
+
+impl PortSource for HungInspect {
+    async fn host_port(&self, _port: u16) -> Result<u16, String> {
+        Err("PortNotExposed".to_string())
+    }
+
+    fn run_state(&self) -> impl std::future::Future<Output = Option<ContainerRunState>> + Send {
+        std::future::pending()
+    }
+}
+
+#[tokio::test]
+async fn try_mapped_port_bounds_a_hung_inspection_by_the_budget() {
+    let budget = Duration::from_millis(300);
+
+    // The outer timeout makes a regression fail, not hang. It is far above the budget.
+    let err = tokio::time::timeout(Duration::from_secs(10), try_mapped_port(&HungInspect, 5432, "hung source", budget))
+        .await
+        .expect("the remaining budget must bound the inspection")
+        .expect_err("no port in the budget");
+
+    assert!(err.contains("state unknown"), "a timed-out inspection is an unknown state: {err}");
+    assert!(err.contains("within 300ms"), "{err}");
 }

@@ -90,7 +90,9 @@ fn describe(state: Option<&ContainerRunState>) -> String {
 /// the last probe error.
 ///
 /// Each failed probe also inspects the container, so a failed probe makes 1 or 2 more Docker API
-/// calls (the run state, and the exit code of a stopped container).
+/// calls (the run state, and the exit code of a stopped container). The remaining budget also
+/// bounds that inspection. An inspection that does not end in time gives an unknown state, so the
+/// deadline check then returns the error.
 pub async fn try_mapped_port(src: &impl PortSource, port: u16, what: &str, budget: Duration) -> Result<u16, String> {
     let deadline = std::time::Instant::now() + budget;
     loop {
@@ -98,7 +100,9 @@ pub async fn try_mapped_port(src: &impl PortSource, port: u16, what: &str, budge
             Ok(mapped) => return Ok(mapped),
             Err(e) => e,
         };
-        let state = src.run_state().await;
+        // A Docker inspect has no timeout of its own, so the remaining budget bounds it.
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let state = tokio::time::timeout(remaining, src.run_state()).await.unwrap_or(None);
         if let Some(s) = state.as_ref()
             && !s.running
         {
