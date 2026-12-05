@@ -156,9 +156,12 @@
           "record": 0,
           "class": "malformed",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "any client",
+            "effect": "A body rule is never relaxed (spec § 5.7 criterion 8). The client gets the 502 tool-interception-malformed-response under block, or the unchecked body under allow."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         }
       ],
       "parse_body": "multi_choice_tool_calls"
@@ -176,33 +179,45 @@
           "record": 76,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 79,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 83,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 86,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         }
       ],
       "block": {
@@ -242,33 +257,45 @@
           "record": 221,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 222,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 223,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 224,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         }
       ],
       "block": {
@@ -306,33 +333,45 @@
           "record": 71,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 73,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 77,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         },
         {
           "record": 80,
           "class": "deviation",
           "rule": "multi_choice_tool_calls",
-          "decision": null,
-          "differential": null,
-          "reason": null
+          "decision": "keep",
+          "differential": {
+            "client": "openai-python, openai-node, LangChain",
+            "effect": "The gateway decides only choice 0. openai-python, openai-node and LangChain expose every choice, so a relaxation would let a client run a choice-1 call that the gateway never decided (invariant I1)."
+          },
+          "reason": "Kept by Sven at the SMA-762 checkpoint, 2026-12-05. Known SMA-749 § 11 limit: n > 1 with tool calls is not supported."
         }
       ],
       "block": {
