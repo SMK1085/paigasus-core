@@ -19,6 +19,7 @@ use super::classify::GatewayBackOff;
 use super::model_registry::{ModelRegistry, SharedModel};
 use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS, ModelConfig};
 use paigasus_agent_host_core::context::ModelLimits;
+use paigasus_agent_host_core::json::canonical_json;
 
 /// The longest `retry-after` that a run waits for. A longer value ends the run with a host fault.
 pub const IN_RUN_RETRY_AFTER_MAX: Duration = Duration::from_secs(5);
@@ -164,6 +165,41 @@ impl<M: Model> Model for RetryAfterCap<M> {
     }
 }
 
+/// Gives every JSON value inside a `ModelRequest` (tool call arguments, tool schemas, tool
+/// results, provider data) the canonical key order before the provider builds the body. With
+/// `serde_json/preserve_order` on (Cedar turns it on), a `Map` keeps its insertion order, so a
+/// value read back from Postgres jsonb would give other bytes than the same value on its first
+/// turn, and the prompt cache would miss.
+pub struct CanonicalRequest<M>(pub M);
+
+/// The request with every object rebuilt in sorted key order. If the round trip fails, the
+/// request stays as it is.
+fn canonical_request(request: ModelRequest) -> ModelRequest {
+    match serde_json::to_value(&request) {
+        Ok(value) => serde_json::from_value(canonical_json(value)).unwrap_or(request),
+        Err(_) => request,
+    }
+}
+
+#[async_trait::async_trait]
+impl<M: Model> Model for CanonicalRequest<M> {
+    async fn invoke(&self, request: ModelRequest, cancel: CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        self.0.invoke(canonical_request(request), cancel).await
+    }
+
+    fn capabilities(&self) -> ModelCapabilities {
+        self.0.capabilities()
+    }
+
+    fn provider(&self) -> &str {
+        self.0.provider()
+    }
+
+    fn model(&self) -> &str {
+        self.0.model()
+    }
+}
+
 /// Register one gateway model for each `[[models]]` entry. It reads the key once and builds the
 /// HTTP client once. It returns the probe that the caller starts after the boot.
 pub fn register(models: &mut ModelRegistry, gateway: &GatewayConfig, entries: &[ModelConfig]) -> anyhow::Result<GatewayProbe> {
@@ -184,7 +220,7 @@ pub fn register(models: &mut ModelRegistry, gateway: &GatewayConfig, entries: &[
             .max_attempts(IN_RUN_ATTEMPTS)
             .base_delay(Duration::from_millis(500))
             .max_delay(Duration::from_secs(5));
-        let shared = SharedModel::new(RetryingModel::new(RetryAfterCap(model), policy));
+        let shared = SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy));
         let limits = ModelLimits {
             max_output_tokens: entry.max_output_tokens,
             context_window_tokens: entry.context_window_tokens,
@@ -477,6 +513,71 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (format!("http://{addr}"), seen)
+    }
+
+    type Bodies = Arc<Mutex<Vec<axum::body::Bytes>>>;
+
+    /// A fake gateway that keeps each `/v1/messages` body and answers 400.
+    async fn fake_messages() -> (String, Bodies) {
+        let bodies: Bodies = Arc::default();
+        let app = Router::new()
+            .route(
+                "/v1/messages",
+                axum::routing::post(|State(bodies): State<Bodies>, body: axum::body::Bytes| async move {
+                    bodies.lock().unwrap().push(body);
+                    StatusCode::BAD_REQUEST
+                }),
+            )
+            .with_state(bodies.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), bodies)
+    }
+
+    /// A request with one user turn and one tool call. The arguments have the keys in `keys`
+    /// insertion order.
+    fn request_with_args(keys: [&str; 3]) -> ModelRequest {
+        let mut args = serde_json::Map::new();
+        for k in keys {
+            args.insert(k.to_owned(), serde_json::Value::from(format!("v-{k}")));
+        }
+        let mut request = ModelRequest::new();
+        request.messages = serde_json::from_value(serde_json::json!([
+            {"type": "user_message", "content": [{"type": "text", "text": "hi"}]},
+            {"type": "tool_call", "call_id": "call-1", "name": "memory", "args": serde_json::Value::Object(args)},
+        ]))
+        .unwrap();
+        request
+    }
+
+    /// R11a: the same tool call arguments, built as maps with other key insertion orders, give
+    /// byte-identical bodies through `register` (the wrapper and the provider). The bytes must not
+    /// depend on the order of a map, or a value read back from jsonb makes the prompt cache miss.
+    #[tokio::test]
+    async fn the_body_bytes_do_not_depend_on_the_key_order_of_a_map() {
+        let (base_url, bodies) = fake_messages().await;
+        let dir = tempfile::tempdir().unwrap();
+        let key = write(&dir, "k", KEY.as_bytes());
+        let mut models = ModelRegistry::default();
+        register(&mut models, &gateway(&base_url, &key, None), &[entry("m", 1000)]).unwrap();
+        let model = models.model("m").unwrap();
+
+        let orders = [["path", "command", "file_text"], ["file_text", "command", "path"]];
+        // Precondition: the two requests serialize differently before the wrapper.
+        let raw: Vec<String> = orders.iter().map(|o| serde_json::to_string(&request_with_args(*o)).unwrap()).collect();
+        assert_ne!(raw[0], raw[1], "positive control: the maps keep their insertion order in this build");
+
+        let mut sent = Vec::new();
+        for order in orders {
+            let before = bodies.lock().unwrap().len();
+            if let Ok(mut stream) = model.invoke(request_with_args(order), CancellationToken::new()).await {
+                while stream.next().await.is_some() {}
+            }
+            sent.push(bodies.lock().unwrap()[before].clone());
+        }
+        assert!(String::from_utf8_lossy(&sent[0]).contains("v-file_text"), "positive control: the body holds the arguments");
+        assert_eq!(sent[0], sent[1], "the body bytes depend on the key order of a map");
     }
 
     fn probe(base_url: &str) -> GatewayProbe {

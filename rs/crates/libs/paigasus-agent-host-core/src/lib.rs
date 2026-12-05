@@ -13,6 +13,7 @@ pub mod error;
 pub mod fault;
 pub mod ids;
 pub mod inbox;
+pub mod json;
 pub mod lease;
 pub mod memory;
 pub mod mid_run;

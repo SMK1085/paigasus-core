@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_STREAM, text_sse, tool_use_sse};
 use support::inbox::migrated_postgres;
 use support::session::{Fixture, fixture, register_on};
-use support::wire::without_cache_control;
+use support::wire::{message_spans, other_members, without_cache_control};
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 use tokio::sync::Mutex;
@@ -317,23 +317,33 @@ async fn the_flush_request_reads_the_stored_history_of_the_run() {
         assert!(r.body["system"].as_array().expect("system").last().expect("a block").get("cache_control").is_some());
     }
 
-    // Without the markers, the two requests share the bytes of run B (the start of the message
-    // array, up to the first message that the run request adds) and every byte from the
-    // `model` member on (the model, the system block and the tools).
+    // Without the markers, the two requests share the bytes of run B (the start of the body, up
+    // to the first message that the run request adds) and the bytes of every other top-level
+    // member (the model, the limits, the system block and the tools).
+    // R11a: the key order of the envelope, message and block objects is the provider's. The test
+    // must not depend on it, so it finds each span by reading the JSON bytes, not by a substring.
     let (run_bytes, flush_bytes) = (without_cache_control(&run.raw), without_cache_control(&flush.raw));
-    let run_turn = br#"{"content":[{"text":"<memory-N>"#;
-    let split = run_bytes.windows(run_turn.len()).position(|w| w == run_turn).expect("the user turn of the run request");
+    let run_messages = message_spans(&run_bytes);
+    let turn = run_messages
+        .iter()
+        .position(|s| {
+            let message: Value = serde_json::from_slice(&run_bytes[s.clone()]).expect("a message");
+            message["content"][0]["text"].as_str().is_some_and(|t| t.starts_with("<memory-N>"))
+        })
+        .expect("the user turn of the run request");
+    let split = run_messages[turn].start;
     assert!(
         flush_bytes.starts_with(&run_bytes[..split]),
         "the bytes of run B differ:\n{}\n{}",
         String::from_utf8_lossy(&run_bytes),
         String::from_utf8_lossy(&flush_bytes)
     );
-    assert!(
-        split > br#"{"max_tokens":16000,"messages":["#.len() + 100,
-        "positive control: the shared prefix holds the four messages of run B"
+    assert!(split > run_messages[0].start + 100, "positive control: the shared prefix holds the four messages of run B");
+    assert_eq!(
+        other_members(&run_bytes, &["messages"]),
+        other_members(&flush_bytes, &["messages"]),
+        "the model, system and tools bytes differ"
     );
-    assert!(member(&run_bytes, "model") == member(&flush_bytes, "model"), "the model, system and tools bytes differ");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
