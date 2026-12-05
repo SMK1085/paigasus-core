@@ -6,8 +6,9 @@
 //! and keeps it in a cache:
 //!
 //! - An entry that is younger than [`REFRESH_AFTER`] is used with no fetch.
-//! - From [`REFRESH_AFTER`], the load fetches the set again. If the fetch fails, an entry that is
-//!   younger than [`MAX_AGE`] is used.
+//! - From [`REFRESH_AFTER`], the load fetches the set again. If IAM cannot be reached, an entry
+//!   that is younger than [`MAX_AGE`] is used. If IAM refuses the read or sends a set that is not
+//!   valid, the entry is dropped and the load fails.
 //! - An entry that is [`MAX_AGE`] old or older is never used. The load fetches again, and it
 //!   gives [`PolicyLoadError::Expired`] if the fetch fails.
 //! - [`CachedAgentPolicySource::invalidate`] drops the entry of one org. The invalidation
@@ -166,6 +167,13 @@ impl AgentPolicySource for CachedAgentPolicySource {
         match self.fetch(org).await {
             Ok((version, policies)) => Ok(self.store(org, epoch, version, policies)),
             Err(error) => {
+                // A refusal or an invalid set is not an outage: the host may no longer hold the
+                // right to read the set. Drop the entry and fail closed (ruling R12a).
+                if matches!(error, PolicyLoadError::Denied | PolicyLoadError::Invalid(_)) {
+                    self.lock().entries.remove(&org);
+                    tracing::warn!(%org, %error, "the policy refresh was refused or not valid; the cached set is dropped");
+                    return Err(error);
+                }
                 if let Some(stale) = stale {
                     tracing::warn!(%org, %error, "the policy fetch failed; the cached set is used");
                     return Ok(stale);
@@ -341,6 +349,33 @@ mod tests {
         // The expired entry is gone: a later successful fetch gives a new set.
         let third = source.load(org(1)).await.unwrap();
         assert!(!Arc::ptr_eq(&first, &third));
+    }
+
+    #[tokio::test]
+    async fn a_denied_refresh_drops_the_entry_and_is_not_served_stale() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(1)));
+        iam.push(Err(tonic::Status::permission_denied("role revoked")));
+        let first = source.load(org(1)).await.unwrap();
+        clock.advance(secs(31));
+        assert_eq!(source.load(org(1)).await.expect_err("denied"), PolicyLoadError::Denied);
+        // The old set is gone: a later load fetches again and gets a new set.
+        iam.push(Ok(set(1)));
+        let later = source.load(org(1)).await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &later));
+        assert_eq!(iam.calls().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_refresh_drops_the_entry_and_is_not_served_stale() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(1)));
+        let mut newer = set(2);
+        newer.schema_revision = 99;
+        iam.push(Ok(newer));
+        source.load(org(1)).await.unwrap();
+        clock.advance(secs(31));
+        assert!(matches!(source.load(org(1)).await.expect_err("invalid"), PolicyLoadError::Invalid(_)));
     }
 
     #[tokio::test]
