@@ -32,6 +32,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Self
 
 API = "https://api.openai.com/v1"
 SEED = 762
@@ -299,6 +300,22 @@ def needs_key(base_url: str, dry_run: bool) -> bool:
     return not dry_run and not is_loopback(base_url)
 
 
+def load_key(base_url: str, key_file: pathlib.Path | None, dry_run: bool) -> tuple[str | None, str | None]:
+    """Returns (key, error). A dry run reads no key. Otherwise a given `--key-file` is always read,
+    also for a loopback host; `needs_key` decides only whether a missing key is an error. With no
+    key file, no key is sent to a loopback host."""
+    if dry_run:
+        return None, None
+    if key_file is None:
+        if needs_key(base_url, dry_run):
+            return None, "--key-file is required for every live mode on a non-loopback host"
+        return None, None
+    key = key_file.expanduser().read_text().strip()
+    if not key:
+        return None, "the key file is empty"
+    return key, None
+
+
 def request(
     base_url: str, key: str | None, method: str, path: str, body: dict | None = None
 ) -> urllib.request.Request:
@@ -320,10 +337,10 @@ def list_models(base_url: str, key: str | None) -> None:
             print(i)
 
 
-def post_json(key: str, body: dict) -> tuple[int, dict | None, str]:
+def post_json(key: str | None, body: dict, base_url: str = API) -> tuple[int, dict | None, str]:
     """POST a non-stream Responses body. Returns (status, parsed body or None, error body)."""
     try:
-        with urllib.request.urlopen(request(API, key, "POST", "/responses", body), timeout=300) as r:
+        with urllib.request.urlopen(request(base_url, key, "POST", "/responses", body), timeout=300) as r:
             return r.status, json.load(r), ""
     except urllib.error.HTTPError as e:
         return e.code, None, e.read().decode("utf-8", "replace")
@@ -364,9 +381,9 @@ def summary(status: int, parsed: dict | None, err: str) -> dict:
     return s
 
 
-def two_request(key: str, model: str, name: str, scenario: dict) -> dict:
+def two_request(key: str | None, model: str, name: str, scenario: dict, base_url: str = API) -> dict:
     """`scenario` is the full first body, with `model`."""
-    status, first, err = post_json(key, scenario)
+    status, first, err = post_json(key, scenario, base_url)
     result: dict = {"scenario": name, "model": model, "first": summary(status, first, err)}
     if first is None:
         return result
@@ -378,14 +395,14 @@ def two_request(key: str, model: str, name: str, scenario: dict) -> dict:
             "input": user("Go on."),
             "tools": scenario["tools"],
         }
-        result["continuation"] = summary(*post_json(key, second))
+        result["continuation"] = summary(*post_json(key, second, base_url))
         return result
     result["first"]["blocked_indexes"] = [i for i, o in enumerate(output) if o.get("type") == "function_call"]
     replay = scenario["input"] + rewritten_output(output) + user("Go on, in one sentence.")
     result["variants"] = {}
     for vname, extra in M6_VARIANTS.items():
         body = {"model": model, "input": copy.deepcopy(replay), "tools": scenario["tools"], **extra}
-        result["variants"][vname] = summary(*post_json(key, body))
+        result["variants"][vname] = summary(*post_json(key, body, base_url))
     return result
 
 
@@ -411,6 +428,7 @@ def capture(
     only: list[str],
     effort: str | None,
     dry_run: bool,
+    base_url: str = API,
 ) -> None:
     out.mkdir(parents=True, exist_ok=True)
     safe = model.replace("/", "_")
@@ -428,12 +446,12 @@ def capture(
                 written += 1
                 continue
             if api == "responses" and name in TWO_REQUEST:
-                result = two_request(key, model, name, body)
+                result = two_request(key, model, name, body, base_url)
                 (out / f"{stem}.measure.json").write_text(json.dumps(result, indent=2) + "\n")
                 print(f"{stem}.measure.json")
                 continue
             try:
-                with urllib.request.urlopen(request(API, key, "POST", path, body), timeout=300) as r:
+                with urllib.request.urlopen(request(base_url, key, "POST", path, body), timeout=300) as r:
                     raw = r.read()
                 (out / f"{stem}.sse").write_bytes(raw)
                 # One current result per stem: drop a stale error from an earlier run.
@@ -535,12 +553,99 @@ def capture_upstream(
                 raw = json.dumps({"status": e.code, "body": e.read().decode("utf-8", "replace")}, indent=2).encode()
                 raw += b"\n"
             (a.out / target).write_bytes(raw)
+            # One current result per file: drop a stale result of the other kind from an earlier run.
+            stale = fname + ".error.json" if target == fname else fname
+            (a.out / stale).unlink(missing_ok=True)
             line = {"file": target, "status": status, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "run": n}
             with (a.out / "runs.jsonl").open("a") as f:
                 f.write(json.dumps(line) + "\n")
             print(f"{target} HTTP {status} {len(raw)} bytes")
     if a.dry_run:
         print(f"dry run: wrote {written} request files to {a.out}")
+
+
+class FakeResponse:
+    def __init__(self, raw: bytes) -> None:
+        self.raw, self.status = raw, 200
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def read(self, *_: object) -> bytes:
+        return self.raw
+
+
+def offline_checks(check) -> None:
+    """The key file, the base URL and the stale-result cleanup, with `urlopen` replaced. Sends nothing."""
+    import contextlib
+    import io
+    import tempfile
+    import types
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = pathlib.Path(d)
+        kf = tmp / "k"
+        kf.write_text("sk-test\n")
+        loop = "http://127.0.0.1:8000/v1"
+        check(load_key(loop, kf, False) == ("sk-test", None), "key file read for loopback")
+        check(load_key(loop, None, False) == (None, None), "no key for loopback without a key file")
+        check(load_key(API, None, False)[1] is not None, "missing key for api")
+        check(load_key(API, kf, True) == (None, None), "dry run reads no key")
+        (tmp / "e").write_text(" \n")
+        check(load_key(loop, tmp / "e", False)[1] == "the key file is empty", "empty key file")
+
+        sent: list[str] = []
+        plan: list[object] = []
+
+        def fake_urlopen(req, timeout=None):
+            sent.append(req.full_url)
+            nxt = plan.pop(0)
+            if isinstance(nxt, int):
+                raise urllib.error.HTTPError(req.full_url, nxt, "x", {}, io.BytesIO(b"{}"))
+            return FakeResponse(nxt)
+
+        real = urllib.request.urlopen
+        urllib.request.urlopen = fake_urlopen
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        try:
+            base = "http://127.0.0.1:9/alt"
+            # The openai suite: chat, then the Responses two-request path, at the selected base URL.
+            out = tmp / "o"
+            first = next(iter(SCENARIOS))
+            plan[:] = [400, b"data: x\n\n"]
+            capture(None, "chat", "m", 1, out, [first], None, False, base)
+            check((out / f"m__{first}__1.error.json").exists(), "chat error written")
+            capture(None, "chat", "m", 1, out, [first], None, False, base)
+            check((out / f"m__{first}__1.sse").exists(), "chat capture written")
+            check(not (out / f"m__{first}__1.error.json").exists(), "chat stale error removed")
+            two = next(iter(TWO_REQUEST))
+            plan[:] = [400]
+            capture(None, "responses", "m", 1, out, [two], None, False, base)
+            check(len(sent) == 3 and all(u.startswith(base + "/") for u in sent), f"openai base url {sent}")
+
+            # The upstream suite: a capture removes a stale error file, an error removes a stale capture.
+            sent.clear()
+            ua = types.SimpleNamespace(
+                out=tmp / "u", mode="stream", model="m", tool_choice="auto", thinking="on", server="vllm",
+                no_include_usage=False, runs=1, config="c", dry_run=False,
+            )
+            plan[:] = [b"data: [DONE]\n\n"]
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            plan[:] = [500]
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            check(not (ua.out / "c__single_call__r1.sse").exists(), "upstream stale capture removed")
+            check((ua.out / "c__single_call__r1.sse.error.json").exists(), "upstream error written")
+            plan[:] = [b"data: [DONE]\n\n"]
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            check(not (ua.out / "c__single_call__r1.sse.error.json").exists(), "upstream stale error removed")
+            check(all(u == base + "/chat/completions" for u in sent), f"upstream base url {sent}")
+        finally:
+            quiet.__exit__(None, None, None)
+            urllib.request.urlopen = real
 
 
 def self_test() -> int:
@@ -590,6 +695,7 @@ def self_test() -> int:
         check(needs_key("http://127.0.0.1:8000/v1", False) is False, "needs_key loopback")
         check(needs_key(API, False) is True, "needs_key api")
         check(needs_key(API, True) is False, "needs_key dry run")
+        offline_checks(check)
     except AssertionError:
         print(f"self-test FAILED: {failures[0]}", file=sys.stderr)
         return 1
@@ -602,7 +708,11 @@ def main() -> int:
     p.add_argument("--suite", choices=["openai", "upstream"], default="openai")
     p.add_argument("--api", choices=["chat", "responses"], default="chat")
     p.add_argument("--base-url", default=API, help="the API root; a loopback host needs no key")
-    p.add_argument("--key-file", type=pathlib.Path, help="required for every live mode on a non-loopback host")
+    p.add_argument(
+        "--key-file",
+        type=pathlib.Path,
+        help="required for every live mode on a non-loopback host; read for a loopback host too when given",
+    )
     p.add_argument("--dry-run", action="store_true", help="write the request bodies and send nothing")
     p.add_argument("--list-models", action="store_true")
     p.add_argument("--model")
@@ -653,22 +763,17 @@ def main() -> int:
         if not isinstance(extra, dict):
             print("--extra-body must be a JSON object", file=sys.stderr)
             return 2
-    key = None
-    if needs_key(a.base_url, a.dry_run):
-        if a.key_file is None:
-            print("--key-file is required for every live mode on a non-loopback host", file=sys.stderr)
-            return 2
-        key = a.key_file.expanduser().read_text().strip()
-        if not key:
-            print("the key file is empty", file=sys.stderr)
-            return 2
+    key, err = load_key(a.base_url, a.key_file, a.dry_run)
+    if err:
+        print(err, file=sys.stderr)
+        return 2
     if a.list_models:
         list_models(a.base_url, key)
         return 0
     if upstream:
         capture_upstream(a.base_url, key, a, extra, a.only)
         return 0
-    capture(key, a.api, a.model, a.runs, a.out, a.only, a.reasoning_effort, a.dry_run)
+    capture(key, a.api, a.model, a.runs, a.out, a.only, a.reasoning_effort, a.dry_run, a.base_url)
     return 0
 
 
