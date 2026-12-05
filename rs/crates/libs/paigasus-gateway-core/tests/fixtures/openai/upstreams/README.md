@@ -118,8 +118,8 @@ Then select the runs:
     python3 -I shape.py --select <scratch>/ollama --into upstreams/ollama
 
 `--select` keeps run 1 of each cell and each later run with a new wire shape. It copies no
-`*.error.json` file. It also writes stubs to `manifest.json`. Fill the stubs with the results of the
-tests, and set the `file` field to `<server>/<name>`, because both servers use the same names.
+`*.error.json` file. It also writes one entry for each kept file to `manifest.json`, with the `file`
+(`<server>/<name>`), `kind`, `sha256`, `http_status` and `run`. The tests add the verdict fields.
 After the capture, stop and remove the containers. Keep the images and the model files.
 
 ## Run notes

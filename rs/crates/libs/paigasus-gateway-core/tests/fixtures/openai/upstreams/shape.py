@@ -118,14 +118,15 @@ def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
                 req = src.with_name(src.name + ".request.json")
                 if req.exists():
                     shutil.copyfile(req, into / (new + ".request.json"))
+                key = f"{into.name}/{new}"
                 entry = {
-                    "file": new,
+                    "file": key,
                     "kind": _kind(ext),
                     "sha256": hashlib.sha256(src.read_bytes()).hexdigest(),
                     "http_status": status.get(src.name),
                     "run": n,
                 }
-                captures[:] = [c for c in captures if c.get("file") != new]
+                captures[:] = [c for c in captures if c.get("file") != key]
                 captures.append(entry)
             else:
                 dropped.append(n)
@@ -181,7 +182,12 @@ def self_test() -> int:
         got = sorted(p.name for p in into.iterdir())
         check(got == ["x.sse", "x.sse.request.json", "x__r3.sse", "x__r3.sse.request.json"], f"select kept {got}")
         m = json.loads((into.parent / "manifest.json").read_text())["captures"]
-        check([c["file"] for c in m] == ["x.sse", "x__r3.sse"] and m[0]["http_status"] == 200, "manifest stubs")
+        check([c["file"] for c in m] == ["vllm/x.sse", "vllm/x__r3.sse"] and m[0]["http_status"] == 200, "manifest stubs")
+        # A second selection into another server directory keeps the first server's entries.
+        select(scratch, into.parent / "ollama")
+        m = json.loads((into.parent / "manifest.json").read_text())["captures"]
+        want = ["vllm/x.sse", "vllm/x__r3.sse", "ollama/x.sse", "ollama/x__r3.sse"]
+        check(sorted(c["file"] for c in m) == sorted(want), f"second server keeps first: {[c['file'] for c in m]}")
     for f in fails:
         print(f"self-test FAILED: {f}", file=sys.stderr)
         return 1
