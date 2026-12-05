@@ -39,16 +39,16 @@ use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
+use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
-use paigasus_agent_host::config::Config;
+use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
-use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
@@ -358,12 +358,19 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
     let resolver = PgAgentResolver::new(db.clone());
     // The store takes the inboxes of the active agents whose model this host serves.
     let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(HelikonCapabilities::new(Arc::clone(&models)).model_ids()));
+    let screen = event_screen(&config.screen)?;
+    match config.screen.adapter {
+        ScreenAdapter::InjectionMarkers => {
+            tracing::info!(adapter = "injection_markers", min_severity = config.screen.min_severity.as_str(), "the event screen is on");
+        }
+        ScreenAdapter::AllowAll => tracing::warn!(adapter = "allow_all", "the event screen is off"),
+    }
     let ports = WorkerPorts {
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
         committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
         resolver: Arc::new(resolver),
-        screen: Arc::new(AllowAll),
+        screen,
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), models)),
         memory: memory.store(),
         faults,
