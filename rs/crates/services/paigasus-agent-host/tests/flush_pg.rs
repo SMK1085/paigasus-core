@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+use paigasus_agent_host::adapters::helikon::permissions::ToolCallPolicy;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
@@ -21,6 +22,8 @@ use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, ThreadId};
 use paigasus_agent_host_core::memory::conformance::fresh_scope;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
+use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
+use paigasus_agent_host_core::permission::{Basis, CHECK_FAILED, FinalDecision, PolicyLoadError, ToolCallDecider};
 use paigasus_agent_host_core::run::SessionRow;
 use paigasus_helikon::core::{ContentPart, SessionEvent};
 use sea_orm::{DatabaseConnection, TransactionTrait};
@@ -42,6 +45,8 @@ const INSTRUCTIONS: &str = "Use the memory tool.";
 /// Everything that one test needs.
 struct Rig {
     db: DatabaseConnection,
+    /// The records of the tool-call policy of `runner`.
+    recorder: Arc<MemoryRecorder>,
     fx: Fixture,
     fake: FakeGateway,
     models: Arc<ModelRegistry>,
@@ -56,6 +61,7 @@ async fn rig(replies: Vec<Reply>) -> Option<Rig> {
     let (models, _probe, dir) = register_on(fake.addr, 1000);
     Some(Rig {
         db,
+        recorder: Arc::new(MemoryRecorder::new()),
         fx,
         fake,
         models: Arc::new(models),
@@ -140,6 +146,8 @@ fn workspace(rig: &Rig) -> Arc<Mutex<MemoryWorkspace>> {
 fn run_spec(rig: &Rig, policy: PromptCache) -> RunSpec {
     RunSpec {
         agent: definition(policy),
+        run: support::permissions::any_run(),
+        principal: support::permissions::any_principal(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         fresh_thread: false,
         turn: UserTurn {
@@ -158,6 +166,8 @@ fn run_spec(rig: &Rig, policy: PromptCache) -> RunSpec {
 fn flush_spec(rig: &Rig, policy: PromptCache, ws: Arc<Mutex<MemoryWorkspace>>, max_turns: u32) -> FlushSpec {
     FlushSpec {
         agent: definition(policy),
+        run: support::permissions::any_run(),
+        principal: support::permissions::any_principal(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         turn: UserTurn {
             memory: Some(MEMORY_TEXT.to_owned()),
@@ -173,7 +183,7 @@ fn flush_spec(rig: &Rig, policy: PromptCache, ws: Arc<Mutex<MemoryWorkspace>>, m
 }
 
 fn runner(rig: &Rig) -> HelikonAgentRunner {
-    HelikonAgentRunner::new(rig.db.clone(), rig.models.clone())
+    HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), support::permissions::policy_with(rig.recorder.clone()))
 }
 
 /// Run one turn and return its (only new) request.
@@ -415,4 +425,101 @@ fn without_cache_control_removes_each_member_with_one_comma() {
 #[should_panic(expected = "an unknown cache_control object")]
 fn without_cache_control_panics_on_an_unknown_object() {
     without_cache_control(br#"{"cache_control":{"type":"other"},"text":"a"}"#);
+}
+
+// SMA-793 T15-2, T15-3 and T15-11: every tool call of a run and of a flush turn goes through the
+// tool-call policy, with one record each.
+
+/// The run path: a `memory` call of a run gives one Allow record (ruling P9: the production wiring
+/// of `runner.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_run_context_reaches_the_policy() {
+    let view = tool_use_sse("toolu_view", "memory", &json!({"command": "view", "path": "/memories"}));
+    let rig = rig_or_skip!(vec![Reply::Sse(view), Reply::Sse(TEXT_STREAM.to_owned())]);
+    store(&rig, &run_b()).await;
+    let out = runner(&rig).run(run_spec(&rig, PromptCache::FiveMinutes)).await;
+    assert!(matches!(out.end, RunEnd::Completed { .. }), "{:?}", out.end);
+    let records = rig.recorder.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Allow, Basis::Policy));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_tools_with_one_name_end_the_run_without_a_model_call() {
+    let rig = rig_or_skip!(vec![Reply::Sse(TEXT_STREAM.to_owned())]);
+    let mut spec = run_spec(&rig, PromptCache::FiveMinutes);
+    spec.agent.tool_names = vec!["memory".to_owned(), "memory".to_owned()];
+    let out = runner(&rig).run(spec).await;
+    assert_eq!(
+        out.end,
+        RunEnd::Deterministic {
+            error: "two tools have the name memory".to_owned(),
+            close_thread: false
+        }
+    );
+    assert!(rig.fake.requests().is_empty(), "no model call");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_flush_context_reaches_the_policy() {
+    let create = tool_use_sse("toolu_flush", "memory", &json!({"command": "create", "path": "/memories/notes/kept.md", "file_text": "keep this"}));
+    let rig = rig_or_skip!(vec![Reply::Sse(create), Reply::Sse(TEXT_STREAM.to_owned())]);
+    store(&rig, &run_b()).await;
+    let (end, _, _) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert_eq!(end, FlushEnd::Done);
+    let records = rig.recorder.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Allow, Basis::Policy));
+}
+
+/// A tool of the run that the flush turn refuses is not in the flush tier map. The call gets the
+/// local Deny "this tool is not available" and a record, and the tool does not run. A policy Deny
+/// is not a failure, so the turn is `Done`.
+#[cfg(feature = "test-model")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_name_in_the_flush_is_denied_and_recorded() {
+    use paigasus_agent_host::adapters::test_model::{TEST_EXTERNAL_TOOL_NAME, TestExternalTool};
+    use paigasus_agent_host_core::permission::TOOL_NOT_AVAILABLE;
+
+    let call = tool_use_sse("toolu_ext", TEST_EXTERNAL_TOOL_NAME, &json!({}));
+    let rig = rig_or_skip!(vec![Reply::Sse(call), Reply::Sse(TEXT_STREAM.to_owned())]);
+    store(&rig, &run_b()).await;
+    let ws = workspace(&rig);
+    let mut spec = flush_spec(&rig, PromptCache::FiveMinutes, ws, 5);
+    spec.agent.tool_names = vec!["memory".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned()];
+    let before = TestExternalTool::invocations();
+    let end = runner(&rig).flush(spec).await;
+    assert_eq!(end, FlushEnd::Done);
+    assert_eq!(TestExternalTool::invocations(), before, "the tool did not run");
+    let records = rig.recorder.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Deny, Basis::ToolUnavailable));
+    let second = &rig.fake.requests()[1].body;
+    let text = second.to_string();
+    assert!(text.contains(&format!("permission denied: {TOOL_NOT_AVAILABLE}")), "{text}");
+}
+
+/// T15-3: a decision-path failure (here, the policy load) fails the flush turn, so the compaction
+/// does not drop context that the agent could not save.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_check_in_the_flush_fails_the_flush() {
+    let create = tool_use_sse("toolu_flush", "memory", &json!({"command": "create", "path": "/memories/notes/kept.md", "file_text": "keep this"}));
+    let rig = rig_or_skip!(vec![Reply::Sse(create), Reply::Sse(TEXT_STREAM.to_owned())]);
+    store(&rig, &run_b()).await;
+    let recorder = Arc::new(MemoryRecorder::new());
+    let decider = ToolCallDecider::new(
+        Arc::new(FixedPolicySource::err(PolicyLoadError::Unavailable("down".to_owned()))),
+        Arc::new(FixedScreen::clean()),
+        recorder.clone(),
+    );
+    let policy = Arc::new(ToolCallPolicy::new(Arc::new(decider), support::permissions::TEST_DECISION_TIMEOUT));
+    let ws = workspace(&rig);
+    let end = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), policy)
+        .flush(flush_spec(&rig, PromptCache::FiveMinutes, ws.clone(), 5))
+        .await;
+    assert_eq!(end, FlushEnd::Failed { error: CHECK_FAILED.to_owned() });
+    let records = recorder.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Deny, Basis::Failure));
+    assert!(ws.lock().await.take_changes().is_empty(), "the denied memory call wrote nothing");
 }

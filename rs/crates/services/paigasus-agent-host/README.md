@@ -270,6 +270,7 @@ The default threshold is three fifths of the room. At run time, a `compact_at_to
 The turn sends the exact tool definitions of the run, but it runs only the `memory` tool.
 The `memory` call gets the same permission check and the same decision record as a call of a run. The record holds the run id of the run before the compaction.
 A call to any other tool gets a Deny with the reason "this tool is not available", and a record. The model sees a tool error.
+If the permission check of a flush call fails (for example, IAM or the gateway is down), the flush turn fails. The thread then stays as it was. A Deny by the policy of the org does not fail the flush turn.
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
@@ -373,6 +374,10 @@ Three facts apply to the record:
 - Helikon gives no tool-use id. So you cannot join an agent record to the gateway record of the same call.
 
 A guard deny of Helikon happens before the policy and gets no record.
+
+**The messages of the screen.** The screen reads the instructions of the agent, the first user turn and the latest user turn.
+The first user turn is the first user message that the model reads. After a `summarize` compaction, this is the summary. On a new thread, it is the events of the run.
+The turn number of a record is the user turn since the last compaction. The number can repeat in one thread after a compaction. The run id and the call index make each record unique.
 
 **The deploy order.** Deploy in this order: IAM, then the service account, its key and the grant, then the NATS permissions, then the gateway, then the agent host.
 At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.

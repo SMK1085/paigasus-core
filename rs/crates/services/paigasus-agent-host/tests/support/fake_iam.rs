@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A fake IAM gRPC server for the tests that need a real gRPC link (the latency test). It serves
-//! `IntrospectApiKey` and `IsAuthorized` on plaintext h2c at `127.0.0.1:0`. Every other RPC
-//! returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
+//! `IntrospectApiKey` and `IsAuthorized` on plaintext h2c at `127.0.0.1:0`. It also serves
+//! `GetCompiledAgentPolicies` with the default agent set (SMA-793), because every tool call of
+//! the real binary loads that set. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::authn_service_server::{AuthnService, AuthnServiceServer};
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::{AuthorizationService, AuthorizationServiceServer};
+use paigasus_proto::paigasus::iam::v1::tool_policy_service_server::{ToolPolicyService, ToolPolicyServiceServer};
 use paigasus_proto::paigasus::iam::v1::{
     AuthorizeAuditedRequest, AuthorizeAuditedResponse, DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IntrospectApiKeyRequest, IntrospectApiKeyResponse,
     IntrospectRequest, IntrospectResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest, ListPoliciesResponse, ListRoleGrantsRequest, ListRoleGrantsResponse, PutPolicyRequest,
@@ -26,6 +29,7 @@ pub struct FakeIam {
     principal: Uuid,
     introspections: AtomicUsize,
     authorizations: AtomicUsize,
+    agent_policy_loads: AtomicUsize,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -37,6 +41,7 @@ impl FakeIam {
             principal,
             introspections: AtomicUsize::new(0),
             authorizations: AtomicUsize::new(0),
+            agent_policy_loads: AtomicUsize::new(0),
         })
     }
 
@@ -48,6 +53,11 @@ impl FakeIam {
     /// How many `IsAuthorized` calls arrived.
     pub fn authorizations(&self) -> usize {
         self.authorizations.load(Ordering::SeqCst)
+    }
+
+    /// How many `GetCompiledAgentPolicies` calls arrived.
+    pub fn agent_policy_loads(&self) -> usize {
+        self.agent_policy_loads.load(Ordering::SeqCst)
     }
 }
 
@@ -134,6 +144,78 @@ impl AuthorizationService for Svc {
     }
 }
 
+fn not_served<T>() -> Result<Response<T>, Status> {
+    Err(Status::unimplemented("not served"))
+}
+
+#[tonic::async_trait]
+impl ToolPolicyService for Svc {
+    async fn put_agent_policy_set(&self, _: Request<pb::PutAgentPolicySetRequest>) -> Result<Response<pb::PutAgentPolicySetResponse>, Status> {
+        not_served()
+    }
+    async fn get_agent_policy_set(&self, _: Request<pb::GetAgentPolicySetRequest>) -> Result<Response<pb::GetAgentPolicySetResponse>, Status> {
+        not_served()
+    }
+    /// The default agent set, at version 1, for every org.
+    async fn get_compiled_agent_policies(&self, _: Request<pb::GetCompiledAgentPoliciesRequest>) -> Result<Response<pb::GetCompiledAgentPoliciesResponse>, Status> {
+        self.0.agent_policy_loads.fetch_add(1, Ordering::SeqCst);
+        let compiled = paigasus_kernel::agent_policy::compile(paigasus_kernel::agent_policy::DEFAULT_AGENT_POLICY).expect("the default agent set compiles");
+        Ok(Response::new(pb::GetCompiledAgentPoliciesResponse {
+            version: 1,
+            cedar: compiled.cedar,
+            schema_revision: compiled.schema_revision,
+        }))
+    }
+    async fn put_tool(&self, _: Request<pb::PutToolRequest>) -> Result<Response<pb::PutToolResponse>, Status> {
+        not_served()
+    }
+    async fn delete_tool(&self, _: Request<pb::DeleteToolRequest>) -> Result<Response<pb::DeleteToolResponse>, Status> {
+        not_served()
+    }
+    async fn list_tools(&self, _: Request<pb::ListToolsRequest>) -> Result<Response<pb::ListToolsResponse>, Status> {
+        not_served()
+    }
+    async fn import_tools(&self, _: Request<pb::ImportToolsRequest>) -> Result<Response<pb::ImportToolsResponse>, Status> {
+        not_served()
+    }
+    async fn put_tool_policy_set(&self, _: Request<pb::PutToolPolicySetRequest>) -> Result<Response<pb::PutToolPolicySetResponse>, Status> {
+        not_served()
+    }
+    async fn get_tool_policy_set(&self, _: Request<pb::GetToolPolicySetRequest>) -> Result<Response<pb::GetToolPolicySetResponse>, Status> {
+        not_served()
+    }
+    async fn put_floor_policy_set(&self, _: Request<pb::PutFloorPolicySetRequest>) -> Result<Response<pb::PutFloorPolicySetResponse>, Status> {
+        not_served()
+    }
+    async fn get_floor_policy_set(&self, _: Request<pb::GetFloorPolicySetRequest>) -> Result<Response<pb::GetFloorPolicySetResponse>, Status> {
+        not_served()
+    }
+    async fn get_tool_policy_settings(&self, _: Request<pb::GetToolPolicySettingsRequest>) -> Result<Response<pb::GetToolPolicySettingsResponse>, Status> {
+        not_served()
+    }
+    async fn put_tool_policy_settings(&self, _: Request<pb::PutToolPolicySettingsRequest>) -> Result<Response<pb::PutToolPolicySettingsResponse>, Status> {
+        not_served()
+    }
+    async fn get_compiled_tool_policies(&self, _: Request<pb::GetCompiledToolPoliciesRequest>) -> Result<Response<pb::GetCompiledToolPoliciesResponse>, Status> {
+        not_served()
+    }
+    async fn get_compiled_floor_policies(&self, _: Request<pb::GetCompiledFloorPoliciesRequest>) -> Result<Response<pb::GetCompiledFloorPoliciesResponse>, Status> {
+        not_served()
+    }
+    async fn list_held_tool_policy_versions(&self, _: Request<pb::ListHeldToolPolicyVersionsRequest>) -> Result<Response<pb::ListHeldToolPolicyVersionsResponse>, Status> {
+        not_served()
+    }
+    async fn accept_held_tool_policy_version(&self, _: Request<pb::AcceptHeldToolPolicyVersionRequest>) -> Result<Response<pb::AcceptHeldToolPolicyVersionResponse>, Status> {
+        not_served()
+    }
+    async fn discard_held_tool_policy_version(&self, _: Request<pb::DiscardHeldToolPolicyVersionRequest>) -> Result<Response<pb::DiscardHeldToolPolicyVersionResponse>, Status> {
+        not_served()
+    }
+    async fn run_tool_policy_recompile(&self, _: Request<pb::RunToolPolicyRecompileRequest>) -> Result<Response<pb::RunToolPolicyRecompileResponse>, Status> {
+        not_served()
+    }
+}
+
 /// Serves the fake on `127.0.0.1:0` over plaintext h2c. The task ends when the test calls
 /// `abort`, or when the test process ends.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -144,7 +226,8 @@ pub async fn serve_grpc(iam: Arc<FakeIam>) -> (SocketAddr, JoinHandle<()>) {
     let handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(AuthnServiceServer::new(Svc(iam.clone())))
-            .add_service(AuthorizationServiceServer::new(Svc(iam)))
+            .add_service(AuthorizationServiceServer::new(Svc(iam.clone())))
+            .add_service(ToolPolicyServiceServer::new(Svc(iam)))
             .serve_with_incoming(incoming)
             .await
             .expect("the fake IAM server");

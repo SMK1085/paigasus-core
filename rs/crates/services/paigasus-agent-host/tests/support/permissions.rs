@@ -7,13 +7,21 @@
 //! database, and writes the config sections with key files in a test directory.
 //!
 //! No test that uses it asserts a permission behaviour yet. The values only need to validate and boot.
+//!
+//! The in-process tests that build a `HelikonAgentRunner` get their tool-call policy from
+//! [`policy_with`] or [`test_policy`].
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_nats::jetstream::{self, consumer};
+use paigasus_agent_host::adapters::helikon::permissions::ToolCallPolicy;
 use paigasus_agent_host::adapters::nats::{DURABLE_NAME, STREAM_NAME};
 use paigasus_agent_host::adapters::permissions::recorder::DECISION_STREAM;
+use paigasus_agent_host_core::ids::{PrincipalId, RunId};
+use paigasus_agent_host_core::permission::ToolCallDecider;
+use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
 use sea_orm::DatabaseConnection;
 use testcontainers::{ContainerAsync, ImageExt};
 use testcontainers_modules::nats::{Nats, NatsServerCmd};
@@ -109,4 +117,35 @@ impl PermissionsStack {
         let text = format!("{}{extra}", self.toml(dir, with_gateway));
         std::fs::write(dir.join("agent-host.toml"), text).expect("write agent-host.toml");
     }
+}
+
+/// The deadline of one decision in the in-process tests: the default of `decision_timeout_ms`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const TEST_DECISION_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// The tool-call policy of an in-process test (ruling P11): the default agent policy set, a clean
+/// screen, and `recorder`. The default set allows `memory`, which the flush turn of the compaction
+/// tests needs for its fact write.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn policy_with(recorder: Arc<MemoryRecorder>) -> Arc<ToolCallPolicy> {
+    let decider = ToolCallDecider::new(Arc::new(FixedPolicySource::default_set()), Arc::new(FixedScreen::clean()), recorder);
+    Arc::new(ToolCallPolicy::new(Arc::new(decider), TEST_DECISION_TIMEOUT))
+}
+
+/// [`policy_with`] with a recorder that the test does not read.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn test_policy() -> Arc<ToolCallPolicy> {
+    policy_with(Arc::new(MemoryRecorder::new()))
+}
+
+/// A run id for an in-process `RunSpec` or `FlushSpec`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn any_run() -> RunId {
+    RunId::new(Uuid::new_v4(), Uuid::new_v4())
+}
+
+/// An inbox principal for an in-process `RunSpec` or `FlushSpec`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn any_principal() -> PrincipalId {
+    PrincipalId::from_uuid(Uuid::new_v4())
 }

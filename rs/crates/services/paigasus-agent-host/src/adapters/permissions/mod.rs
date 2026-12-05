@@ -2,6 +2,7 @@
 
 //! The adapters of the tool-call permission check (SMA-793).
 
+pub mod observed;
 pub mod policy_source;
 pub mod recorder;
 pub mod screen_client;

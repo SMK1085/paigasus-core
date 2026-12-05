@@ -102,7 +102,7 @@ fn worker_with_screen(db: &DatabaseConnection, store: Arc<PgLeaseStore>, model: 
         committer: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen,
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), support::permissions::test_policy())),
         memory: Arc::new(PgMemoryStore::new(db.clone())),
         faults: Arc::new(NoFaults),
         nonce: run_nonce,

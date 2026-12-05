@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_agent_host_core::ids::ThreadId;
+use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow};
 use tokio::sync::Mutex;
@@ -34,6 +34,10 @@ pub struct RunLimits {
 /// Everything that one run needs.
 pub struct RunSpec {
     pub agent: AgentDefinition,
+    /// The run. Each decision record of the run names it (SMA-793).
+    pub run: RunId,
+    /// The inbox principal. The tool-call policy decides for it (SMA-793 spec §5.5).
+    pub principal: PrincipalId,
     pub thread: ThreadId,
     /// A fresh thread has no committed session events, so the session read is skipped.
     pub fresh_thread: bool,
@@ -110,6 +114,10 @@ impl RunOutput {
 /// before the host removes older context.
 pub struct FlushSpec {
     pub agent: AgentDefinition,
+    /// The run before the compaction. Each decision record of the flush turn names it (T15-2).
+    pub run: RunId,
+    /// The inbox principal. The flush turn runs `memory` for it, under the same policy as a run.
+    pub principal: PrincipalId,
     pub thread: ThreadId,
     /// The memory text of the flush message. `turn.events` is not read: the runner puts the fixed
     /// host text `FLUSH_REQUEST` in its place, so that no event text reaches the flush turn.
@@ -125,7 +133,11 @@ pub struct FlushSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlushEnd {
     Done,
-    Failed { error: String },
+    /// The turn failed. A failure of the permission check of a tool call also fails the turn,
+    /// so that an outage of the decision path never drops context that the agent could not save.
+    Failed {
+        error: String,
+    },
     ContextExceeded,
     Cancelled,
 }

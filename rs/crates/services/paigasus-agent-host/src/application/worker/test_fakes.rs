@@ -765,13 +765,15 @@ mod tests {
 
     use super::{FakeRunner, FakeSummarizer, resolved_agent};
     use crate::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, Summarizer, SummaryEnd, SummarySpec, UserTurn};
-    use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
+    use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId};
     use uuid::Uuid;
 
     fn flush_spec() -> FlushSpec {
         let agent = resolved_agent(AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)), PrincipalId::from_uuid(Uuid::from_u128(3))).definition;
         FlushSpec {
             agent,
+            run: RunId::new(Uuid::from_u128(1), Uuid::from_u128(4)),
+            principal: PrincipalId::from_uuid(Uuid::from_u128(3)),
             thread: ThreadId::from_uuid(Uuid::from_u128(5)),
             turn: UserTurn {
                 memory: Some("m".to_owned()),

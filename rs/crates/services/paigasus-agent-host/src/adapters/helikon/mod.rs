@@ -9,6 +9,7 @@ pub mod context_metrics;
 pub mod gateway_model;
 pub mod memory_tool;
 pub mod model_registry;
+pub mod permissions;
 pub mod refused_tool;
 pub mod runner;
 pub mod scripted;
@@ -25,49 +26,82 @@ use tokio::sync::Mutex;
 
 use self::memory_tool::MemoryTool;
 use self::model_registry::SharedModel;
+use self::permissions::{DuplicateTool, RunCtx, TieredTool, ToolEntry, ToolTiers};
 use self::refused_tool::RefusedTool;
 
 /// The tool name that gives an agent the `memory` tool. The core crate owns the value.
 pub use paigasus_agent_host_core::memory::MEMORY_TOOL_NAME;
 
-/// Build the Helikon agent for a stored agent definition.
+/// The agent of a run and the tiers of its tools.
+pub type BuiltAgent = (LlmAgent<RunCtx, SharedModel, String>, Arc<ToolTiers>);
+
+/// Add one tool to the tool list and its tier to the map. A second tool with the same name is
+/// refused.
+fn add<T: Tool<RunCtx> + TieredTool + 'static>(tools: &mut Vec<Arc<dyn Tool<RunCtx>>>, tiers: &mut ToolTiers, tool: T) -> Result<(), DuplicateTool> {
+    let name = Tool::<RunCtx>::name(&tool).to_owned();
+    if tiers.contains_key(&name) {
+        return Err(DuplicateTool(name));
+    }
+    let entry = ToolEntry {
+        tier: tool.risk_tier(),
+        schema: Arc::new(Tool::<RunCtx>::schema(&tool).clone()),
+    };
+    tiers.insert(name, entry);
+    tools.push(Arc::new(tool));
+    Ok(())
+}
+
+/// Build the Helikon agent for a stored agent definition, and the tiers of its tools.
 ///
 /// The name and the instructions come from the definition: the system role carries only the
-/// instructions (spec §6.4). The agent gets the `memory` tool over `ws` only when its tool names
-/// hold `memory`. No other tool name is mapped (timers are out of scope, spec N4). The caller
-/// resolves `model_id` through the model registry. With `Some(n)`, the model settings carry
-/// `max_output_tokens = n`; the provider sends it as `max_tokens`. The model settings also carry
-/// the cache hint of the context policy of the agent: `history_len` is the number of projected
-/// items of the stored history that the request holds (see [`cache::cache_hint`]).
-pub fn build_agent(def: &AgentDefinition, model: SharedModel, max_output_tokens: Option<u32>, history_len: usize, ws: Arc<Mutex<MemoryWorkspace>>) -> LlmAgent<(), SharedModel, String> {
+/// instructions (spec §6.4). Each tool name of the definition maps to one tool, in the order of
+/// the definition: `memory` gives the `memory` tool over `ws`. With the `test-model` feature,
+/// `test_external_write` gives the test tool of `adapters::test_model`. No other tool name is
+/// mapped (timers are out of scope, spec N4). The caller resolves `model_id` through the model
+/// registry. With `Some(n)`, the model settings carry `max_output_tokens = n`; the provider sends
+/// it as `max_tokens`. The model settings also carry the cache hint of the context policy of the
+/// agent: `history_len` is the number of projected items of the stored history that the request
+/// holds (see [`cache::cache_hint`]).
+///
+/// # Errors
+///
+/// [`DuplicateTool`] when two tool names of the definition map to tools with one name.
+pub fn build_agent(def: &AgentDefinition, model: SharedModel, max_output_tokens: Option<u32>, history_len: usize, ws: Arc<Mutex<MemoryWorkspace>>) -> Result<BuiltAgent, DuplicateTool> {
     let mut settings = ModelSettings::default();
     settings.max_output_tokens = max_output_tokens;
     settings.cache = cache::cache_hint(def.context.prompt_cache, !def.instructions.is_empty(), history_len);
-    let builder = LlmAgent::builder::<()>()
+    let mut tools: Vec<Arc<dyn Tool<RunCtx>>> = Vec::new();
+    let mut tiers = ToolTiers::new();
+    for name in &def.tool_names {
+        match name.as_str() {
+            MEMORY_TOOL_NAME => add(&mut tools, &mut tiers, MemoryTool::new(Arc::clone(&ws)))?,
+            #[cfg(feature = "test-model")]
+            crate::adapters::test_model::TEST_EXTERNAL_TOOL_NAME => add(&mut tools, &mut tiers, crate::adapters::test_model::TestExternalTool)?,
+            _ => {}
+        }
+    }
+    let mut agent = LlmAgent::builder::<RunCtx>()
         .name(def.name.clone())
         .model(model)
         .instructions(def.instructions.clone())
-        .model_settings(settings);
-    let builder = if def.tool_names.iter().any(|t| t == MEMORY_TOOL_NAME) {
-        builder.tool(MemoryTool::new(ws))
-    } else {
-        builder
-    };
-    builder.build()
+        .model_settings(settings)
+        .build();
+    agent.tools = tools;
+    Ok((agent, Arc::new(tiers)))
 }
 
 /// Keep the `memory` tool and replace every other tool by a [`RefusedTool`] with the same
 /// definition, in the same order. The flush request then has the same tool array as the run
 /// request, so the cache of the tools stays valid, and no other tool can run in the flush turn.
 #[must_use]
-pub fn refuse_all_but_memory(tools: Vec<Arc<dyn Tool<()>>>) -> Vec<Arc<dyn Tool<()>>> {
+pub fn refuse_all_but_memory<Ctx: Send + Sync + 'static>(tools: Vec<Arc<dyn Tool<Ctx>>>) -> Vec<Arc<dyn Tool<Ctx>>> {
     tools
         .into_iter()
         .map(|tool| {
             if tool.name() == MEMORY_TOOL_NAME {
                 tool
             } else {
-                Arc::new(RefusedTool::like(tool.as_ref())) as Arc<dyn Tool<()>>
+                Arc::new(RefusedTool::like(tool.as_ref())) as Arc<dyn Tool<Ctx>>
             }
         })
         .collect()
@@ -76,10 +110,23 @@ pub fn refuse_all_but_memory(tools: Vec<Arc<dyn Tool<()>>>) -> Vec<Arc<dyn Tool<
 /// The agent of the flush turn: [`build_agent`] with every tool but `memory` refused. The model
 /// settings, with the cache hint, are those of the run, for the same `history_len`. The caller
 /// passes the length of the stored history that the flush turn reads, which includes the last run.
-pub fn build_flush_agent(def: &AgentDefinition, model: SharedModel, max_output_tokens: Option<u32>, history_len: usize, ws: Arc<Mutex<MemoryWorkspace>>) -> LlmAgent<(), SharedModel, String> {
-    let mut agent = build_agent(def, model, max_output_tokens, history_len, ws);
+///
+/// The tier map holds the `memory` entry only (T15-2). A call to a refused name then gets the
+/// local Deny "this tool is not available" and a record, so a high-risk stub is never screened.
+/// The `RefusedTool` stubs stay for the bytes of the tool array, as a second barrier.
+///
+/// # Errors
+///
+/// [`DuplicateTool`], as for [`build_agent`].
+pub fn build_flush_agent(def: &AgentDefinition, model: SharedModel, max_output_tokens: Option<u32>, history_len: usize, ws: Arc<Mutex<MemoryWorkspace>>) -> Result<BuiltAgent, DuplicateTool> {
+    let (mut agent, tiers) = build_agent(def, model, max_output_tokens, history_len, ws)?;
     agent.tools = refuse_all_but_memory(agent.tools);
-    agent
+    let memory_only: ToolTiers = tiers
+        .iter()
+        .filter(|(name, _)| name.as_str() == MEMORY_TOOL_NAME)
+        .map(|(name, entry)| (name.clone(), entry.clone()))
+        .collect();
+    Ok((agent, Arc::new(memory_only)))
 }
 
 #[cfg(test)]
@@ -99,6 +146,7 @@ mod tests {
 
     use super::cache::cache_hint;
     use super::model_registry::SharedModel;
+    use super::permissions::test_run_ctx;
     use super::scripted::ScriptedModel;
     use super::{build_agent, build_flush_agent, refuse_all_but_memory};
 
@@ -124,18 +172,24 @@ mod tests {
 
     #[test]
     fn build_agent_maps_the_name_and_the_instructions() {
-        let agent = build_agent(&def(&["t"]), model(), None, 0, workspace());
+        let agent = build_agent(&def(&["t"]), model(), None, 0, workspace()).expect("the tools have distinct names").0;
         assert_eq!(Agent::name(&agent), "triage");
-        let ctx = RunContext::<()>::new(Arc::new(()), Arc::new(MemorySession::new()), HookRegistry::new(), TracerHandle::default(), CancellationToken::new());
+        let ctx = RunContext::new(
+            Arc::new(test_run_ctx(Arc::default())),
+            Arc::new(MemorySession::new()),
+            HookRegistry::new(),
+            TracerHandle::default(),
+            CancellationToken::new(),
+        );
         assert_eq!(agent.instructions.render(&ctx), "Be brief.");
         assert!(agent.tools.is_empty(), "an unknown tool name maps to no tool");
     }
 
     #[test]
     fn build_agent_sets_the_output_limit() {
-        let agent = build_agent(&def(&[]), model(), Some(512), 0, workspace());
+        let agent = build_agent(&def(&[]), model(), Some(512), 0, workspace()).expect("the tools have distinct names").0;
         assert_eq!(agent.model_settings.max_output_tokens, Some(512));
-        let agent = build_agent(&def(&[]), model(), None, 0, workspace());
+        let agent = build_agent(&def(&[]), model(), None, 0, workspace()).expect("the tools have distinct names").0;
         assert_eq!(agent.model_settings.max_output_tokens, None);
     }
 
@@ -143,7 +197,7 @@ mod tests {
     fn build_agent_sets_the_cache_hint_of_the_policy() {
         let mut d = def(&[]);
         d.context.prompt_cache = PromptCache::OneHour;
-        let agent = build_agent(&d, model(), None, 2, workspace());
+        let agent = build_agent(&d, model(), None, 2, workspace()).expect("the tools have distinct names").0;
         assert_eq!(agent.model_settings.cache, cache_hint(PromptCache::OneHour, true, 2));
         assert_eq!(agent.model_settings.cache.and_then(|h| h.breakpoints.after_message), Some(2));
     }
@@ -152,13 +206,13 @@ mod tests {
     fn build_agent_sets_no_hint_for_off() {
         let mut d = def(&[]);
         d.context.prompt_cache = PromptCache::Off;
-        let agent = build_agent(&d, model(), None, 2, workspace());
+        let agent = build_agent(&d, model(), None, 2, workspace()).expect("the tools have distinct names").0;
         assert!(agent.model_settings.cache.is_none());
     }
 
     #[test]
     fn the_memory_tool_name_adds_the_memory_tool() {
-        let agent = build_agent(&def(&["memory"]), model(), None, 0, workspace());
+        let agent = build_agent(&def(&["memory"]), model(), None, 0, workspace()).expect("the tools have distinct names").0;
         let names: Vec<&str> = agent.tools.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["memory"]);
     }
@@ -197,14 +251,14 @@ mod tests {
         }
     }
 
-    fn defs(tools: &[Arc<dyn Tool<()>>]) -> Vec<ToolDef> {
-        tools.iter().map(|t| ToolDef::from_tool::<(), _>(t.as_ref())).collect()
+    fn defs<Ctx: Send + Sync + 'static>(tools: &[Arc<dyn Tool<Ctx>>]) -> Vec<ToolDef> {
+        tools.iter().map(|t| ToolDef::from_tool::<Ctx, _>(t.as_ref())).collect()
     }
 
     #[test]
     fn the_flush_agent_keeps_the_memory_tool_and_the_tool_order() {
-        let run = build_agent(&def(&["memory"]), model(), None, 2, workspace());
-        let flush = build_flush_agent(&def(&["memory"]), model(), None, 2, workspace());
+        let run = build_agent(&def(&["memory"]), model(), None, 2, workspace()).expect("the tools have distinct names").0;
+        let flush = build_flush_agent(&def(&["memory"]), model(), None, 2, workspace()).expect("the tools have distinct names").0;
         let names: Vec<&str> = flush.tools.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["memory"]);
         assert_eq!(serde_json::to_vec(&defs(&run.tools)).expect("json"), serde_json::to_vec(&defs(&flush.tools)).expect("json"));
@@ -228,12 +282,12 @@ mod tests {
         for policy in [PromptCache::FiveMinutes, PromptCache::OneHour, PromptCache::Off] {
             let mut d = def(&["memory"]);
             d.context.prompt_cache = policy;
-            let run = build_agent(&d, model(), Some(100), 3, workspace());
-            let flush = build_flush_agent(&d, model(), Some(100), 3, workspace());
+            let run = build_agent(&d, model(), Some(100), 3, workspace()).expect("the tools have distinct names").0;
+            let flush = build_flush_agent(&d, model(), Some(100), 3, workspace()).expect("the tools have distinct names").0;
             assert_eq!(flush.model_settings.cache, run.model_settings.cache, "{policy:?}");
             assert_eq!(flush.model_settings.max_output_tokens, Some(100));
         }
-        let flush = build_flush_agent(&def(&["memory"]), model(), None, 3, workspace());
+        let flush = build_flush_agent(&def(&["memory"]), model(), None, 3, workspace()).expect("the tools have distinct names").0;
         assert_eq!(flush.model_settings.cache.and_then(|h| h.breakpoints.after_message), Some(3));
     }
 }

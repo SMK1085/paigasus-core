@@ -27,14 +27,20 @@ use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metri
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+use paigasus_agent_host::adapters::helikon::permissions::{ToolCallPolicy, prime_tool_decision_metrics};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::compacted_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
-use paigasus_agent_host::adapters::iam::{Iam, IamClient};
+use paigasus_agent_host::adapters::iam::{CallerCredential, Iam, IamClient};
 use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
+use paigasus_agent_host::adapters::nats::agent_policy_events::run_invalidation;
 use paigasus_agent_host::adapters::nats::consumer::{NatsSource, bind_channels, connect_and_check};
+use paigasus_agent_host::adapters::permissions::observed::observed_decider;
+use paigasus_agent_host::adapters::permissions::policy_source::CachedAgentPolicySource;
+use paigasus_agent_host::adapters::permissions::recorder::NatsDecisionRecorder;
+use paigasus_agent_host::adapters::permissions::screen_client::GatewayToolCallScreen;
 use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
@@ -120,6 +126,7 @@ async fn serve() -> anyhow::Result<()> {
         prime_context_metrics();
         prime_lost_metrics();
         prime_compaction_metrics();
+        prime_tool_decision_metrics();
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
@@ -232,7 +239,12 @@ async fn serve() -> anyhow::Result<()> {
             Ok(BootTasks::default())
         }
     };
-    let BootTasks { nats, scheduler, workers } = match outcome {
+    let BootTasks {
+        nats,
+        scheduler,
+        workers,
+        invalidation,
+    } = match outcome {
         Ok(tasks) if !interrupted => tasks,
         Ok(_) => {
             let _ = tx.send(());
@@ -250,6 +262,20 @@ async fn serve() -> anyhow::Result<()> {
         let rx = rx.clone();
         servers.spawn(async move { source.run(inboxes, rx).await });
         tracing::info!("the NATS source started");
+    }
+    if let Some(PolicyInvalidation { client, source }) = invalidation {
+        let mut rx = rx.clone();
+        // The loop drops the cache entry of an org on each `iam.agent_policy.set_published`
+        // (spec §5.13). It ends on the shutdown watch.
+        servers.spawn(async move {
+            let shutdown = tokio_util::sync::CancellationToken::new();
+            tokio::select! {
+                () = run_invalidation(client, source, shutdown.clone()) => {}
+                _ = rx.changed() => shutdown.cancel(),
+            }
+            Ok(())
+        });
+        tracing::info!("the agent policy invalidation started");
     }
     if let Some(scheduler) = scheduler {
         let rx = rx.clone();
@@ -307,12 +333,19 @@ struct NatsTask {
     inboxes: Arc<dyn InboxRepository>,
 }
 
+/// The invalidation loop of the agent policy cache, on the `[nats]` connection.
+struct PolicyInvalidation {
+    client: async_nats::Client,
+    source: Arc<CachedAgentPolicySource>,
+}
+
 /// The tasks that `boot` builds and `serve` spawns after the application router is in place.
 #[derive(Default)]
 struct BootTasks {
     nats: Option<NatsTask>,
     scheduler: Option<Arc<dyn Scheduler>>,
     workers: Option<WorkerPoolTask>,
+    invalidation: Option<PolicyInvalidation>,
 }
 
 /// The worker pool (spec §6.1): the run worker, the lease repository of the take, and the pool
@@ -358,7 +391,14 @@ fn fault_point() -> Arc<dyn FaultPoint> {
 
 /// Build the worker pool on the real adapters. The take, the heartbeat and the release use the
 /// lease pool. The claim, the run and the commit use the main pool.
-fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, config: &Config, models: Arc<ModelRegistry>, memory: MemoryCommit) -> anyhow::Result<WorkerPoolTask> {
+fn worker_pool_task(
+    db: &DatabaseConnection,
+    lease_db: DatabaseConnection,
+    config: &Config,
+    models: Arc<ModelRegistry>,
+    memory: MemoryCommit,
+    policy: Arc<ToolCallPolicy>,
+) -> anyhow::Result<WorkerPoolTask> {
     let faults = fault_point();
     let caps = config.memory.caps.to_caps();
     let heartbeat_timeout = config.lease.heartbeat_statement_timeout();
@@ -378,7 +418,7 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
         committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
         resolver: Arc::new(resolver),
         screen,
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy)),
         memory: memory.store(),
         faults,
         nonce: run_nonce,
@@ -409,6 +449,26 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
         },
         holder_prefix: holder_prefix(),
     })
+}
+
+/// The tool-call policy of the worker (SMA-793 spec §5.6, §5.7) and its policy source. The
+/// worker needs `[permissions]`, `[iam]` and `[gateway]` (`Config::validate`); a missing section
+/// stops the boot, so no worker runs a tool with no permission check (A7).
+async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow::Result<(Arc<ToolCallPolicy>, Arc<CachedAgentPolicySource>)> {
+    use anyhow::Context;
+    let permissions = config.permissions.as_ref().context("the worker needs a [permissions] section")?;
+    let iam = iam.context("the worker needs an [iam] section")?;
+    let gateway = config.gateway.as_ref().context("the worker needs a [gateway] section")?;
+    let iam_key = gateway_model::read_key(&permissions.iam_api_key_file).context("read permissions.iam_api_key_file")?;
+    let source = CachedAgentPolicySource::new(Arc::clone(iam), CallerCredential::ApiKey(iam_key.as_str().to_owned()), Arc::new(std::time::Instant::now));
+    let screen = GatewayToolCallScreen::new(gateway_model::gateway_client(gateway)?, gateway.base_url.clone(), gateway_model::read_key(&gateway.api_key_file)?);
+    let digest_key = gateway_model::read_key(&permissions.digest_key_file).context("read permissions.digest_key_file")?;
+    let digest = paigasus_gateway_core::decision_log::DigestKey::new(permissions.digest_key_id.clone(), digest_key.as_str().to_owned().into())
+        .map_err(|e| anyhow::anyhow!("permissions.digest_key_file: {e}"))?;
+    let recorder = NatsDecisionRecorder::connect(&permissions.decisions, digest).await?;
+    let decider = observed_decider(Arc::clone(&source) as _, Arc::new(screen), Arc::new(recorder));
+    let policy = ToolCallPolicy::new(Arc::new(decider), Duration::from_millis(permissions.decision_timeout_ms));
+    Ok((Arc::new(policy), source))
 }
 
 /// Everything between the bind and ready: the migration, the NATS boot checks, the build of the
@@ -451,9 +511,14 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
             None
         }
     };
-    let (ingress, agents) = match &config.iam {
+    // One IAM link for the ingress, the agent API and the agent policy source.
+    let iam: Option<Arc<dyn Iam>> = match &config.iam {
+        Some(iam) => Some(Arc::new(IamClient::connect(iam)?)),
+        None => None,
+    };
+    let (ingress, agents) = match &iam {
         Some(iam) => {
-            let iam: Arc<dyn Iam> = Arc::new(IamClient::connect(iam)?);
+            let iam = Arc::clone(iam);
             let ingress = Arc::new(Ingress {
                 iam: Arc::clone(&iam),
                 max_body_bytes: config.ingress.max_body_bytes,
@@ -486,9 +551,15 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
     // application state share it. For `s3` the build runs the boot probe (SMA-829).
     let memory = MemoryCommit::build(&config.memory, db.clone(), utf8_env()).await?;
     // `serve` sets `lease_db` only when the pool starts: `worker.enabled` is true.
-    let workers = match lease_db {
-        Some(lease_db) => Some(worker_pool_task(db, lease_db, config, models, memory.clone())?),
-        None => None,
+    let (workers, invalidation) = match lease_db {
+        Some(lease_db) => {
+            let (policy, source) = tool_call_policy(config, iam.as_ref()).await?;
+            // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
+            let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
+            let workers = worker_pool_task(db, lease_db, config, models, memory.clone(), policy)?;
+            (Some(workers), Some(PolicyInvalidation { client, source }))
+        }
+        None => (None, None),
     };
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
@@ -501,7 +572,12 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
         memory,
     };
     slot.install(app_router(state, None))?;
-    Ok(BootTasks { nats, scheduler, workers })
+    Ok(BootTasks {
+        nats,
+        scheduler,
+        workers,
+        invalidation,
+    })
 }
 
 /// The process environment as UTF-8 pairs. `std::env::vars()` panics on a non-UTF-8 value, so a pair
@@ -654,6 +730,18 @@ fn describe_agent_host_metrics() {
     describe_counter!(
         names::AGENT_HOST_COMPACTIONS_TOTAL,
         "Compactions of agent threads after a run, labeled by policy (summarize or rotate, the mode that ran) and outcome (done, failed, ineffective, context_exceeded or no_memory_tool)."
+    );
+    describe_counter!(
+        names::AGENT_HOST_TOOL_DECISIONS_TOTAL,
+        "Final decisions of agent tool calls, labeled by decision (allow, deny or defer) and tier (read_only, internal_write, external_write, destructive, or none for a tool that the agent does not have)."
+    );
+    describe_histogram!(
+        names::AGENT_HOST_TOOL_DECISION_SECONDS,
+        "The time of one tool-call decision in seconds, from the start of the check to the end of the record write."
+    );
+    describe_counter!(
+        names::AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
+        "Decision records that the agent host could not write. Each one gave a Deny."
     );
     // The name is provisional until SMA-798 moves it to `names::`.
     describe_counter!(

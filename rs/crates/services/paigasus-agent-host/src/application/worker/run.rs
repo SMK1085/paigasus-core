@@ -241,6 +241,8 @@ impl RunWorker {
         let definition = agent.definition.clone();
         let spec = RunSpec {
             agent: agent.definition,
+            run: claim.run.clone(),
+            principal: agent.principal.clone(),
             thread: claim.thread,
             fresh_thread: claim.fresh_thread,
             turn,

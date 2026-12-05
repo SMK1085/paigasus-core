@@ -326,6 +326,8 @@ impl RunWorker {
         let cancel = keeper.cancellation();
         let spec = FlushSpec {
             agent: job.agent.clone(),
+            run: job.run.clone(),
+            principal: job.principal.clone(),
             thread: job.thread,
             turn: UserTurn {
                 memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),

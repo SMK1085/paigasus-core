@@ -237,6 +237,17 @@ pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead
 /// Compactions of agent threads. Labels: `policy` (`summarize`, `rotate`), `outcome` (`done`,
 /// `failed`, `ineffective`, `context_exceeded`, `no_memory_tool`). No label holds an agent.
 pub const AGENT_HOST_COMPACTIONS_TOTAL: &str = "agent_host_compactions_total";
+// Agent host tool-call permissions (SMA-793 spec §5.7). No label holds a tool name, an org or an
+// argument.
+/// Final decisions of agent tool calls. Labels: `decision` (`allow`, `deny`, `defer`), `tier`
+/// (`read_only`, `internal_write`, `external_write`, `destructive`, or `none` for a tool that the
+/// agent does not have).
+pub const AGENT_HOST_TOOL_DECISIONS_TOTAL: &str = "agent_host_tool_decisions_total";
+/// The time of one tool-call decision, from the start of the check to the end of the record
+/// write, in seconds. A histogram. No label.
+pub const AGENT_HOST_TOOL_DECISION_SECONDS: &str = "agent_host_tool_decision_seconds";
+/// Decision records that the agent host could not write. Each one gave a Deny. No label.
+pub const AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL: &str = "agent_host_tool_decision_record_failures_total";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -514,6 +525,9 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
     AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
     AGENT_HOST_COMPACTIONS_TOTAL,
+    AGENT_HOST_TOOL_DECISIONS_TOTAL,
+    AGENT_HOST_TOOL_DECISION_SECONDS,
+    AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -624,6 +638,13 @@ mod tests {
             AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
             AGENT_HOST_COMPACTIONS_TOTAL,
         ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_tool_decision_families_are_registered() {
+        for name in [AGENT_HOST_TOOL_DECISIONS_TOTAL, AGENT_HOST_TOOL_DECISION_SECONDS, AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
     }

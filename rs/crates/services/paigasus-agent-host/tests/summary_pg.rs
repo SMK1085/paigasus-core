@@ -153,6 +153,8 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
     let workspace = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(rig.db.clone())), fresh_scope(), MemoryCaps::default())));
     let spec = RunSpec {
         agent: definition(policy),
+        run: support::permissions::any_run(),
+        principal: support::permissions::any_principal(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         fresh_thread: false,
         turn: UserTurn {
@@ -166,7 +168,7 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
             timeout: Duration::from_secs(60),
         },
     };
-    let out = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone()).run(spec).await;
+    let out = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), support::permissions::test_policy()).run(spec).await;
     assert!(matches!(out.end, RunEnd::Completed { .. }), "{:?}", out.end);
     let requests = rig.fake.requests();
     assert_eq!(requests.len(), before + 1, "one request for each run");
