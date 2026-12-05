@@ -231,16 +231,18 @@ It has at most 5 model calls and the run timeout. It stores no session events. I
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the last `verbatim_runs` runs, an earlier summary included.
-The host stores the summary once, as a `compacted` session event. Each later run renders it as one user-role message, so the bytes stay the same and the prompt cache stays valid.
+The host stores the summary once, as a `compacted` session event. Each later run renders it as one user-role message.
+So the bytes stay the same, and the prompt cache stays valid.
 The cut is at a run boundary. It never separates a tool call from its result.
 
 **The guard.** After a `done` compaction, the thread stores the context size that started it.
 If the next run is still at or above the threshold, the host counts `ineffective`. It then waits until the context size is 20 percent of the threshold above the stored size.
 The host also counts `ineffective`, and does not compact, when the estimated size after the compaction is at or above the threshold.
-The host counts one `ineffective` and writes one WARN for each run that waits. A stuck thread so gives one WARN line for each run.
+The host counts one `ineffective` and writes one WARN for each run that waits. So a thread that is stuck gives one WARN line for each run.
 A `failed` outcome adds 1 to the failure count of the thread. A `done` outcome sets it to 0.
 After 3 failures in a row, the host rotates the thread. It tries the flush turn once more first.
 For an agent without the `memory` tool, the forced rotate counts `no_memory_tool` a second time.
+The first count has the label `policy="summarize"`. The second count has the label `policy="rotate"`. So the host counts once under each policy label.
 
 **Policy fields.** The context policy holds four compaction fields. The migration `m0008_add_compaction` stores them.
 
@@ -252,12 +254,16 @@ For an agent without the `memory` tool, the forced rotate counts `no_memory_tool
 | `summary_max_tokens` | 256 to `max_output_tokens` | 4096 |
 
 **The room rule.** The default policy needs `0.6 × room > overhead_budget_tokens + summary_max_tokens`.
-With the defaults (16000 and 4096), this means `context_window_tokens` of at least `max_output_tokens` plus 33494.
+With the defaults (16000 and 4096), this means `context_window_tokens` of at least `max_output_tokens` plus 33495.
+The number comes from the integer rule. The host computes the threshold as `room * 3 / 5` and refuses a value of 20096 or less.
+A room of 33494 gives 20096, and the host refuses it. A room of 33495 gives 20097, and the host accepts it.
+The room rule and the threshold range apply only when `compaction` is not `off` and the model has known limits.
 A `summary_max_tokens` of 4096 needs `max_output_tokens` of at least 4096.
 The agent API refuses a policy that breaks the rule. A change of the model that breaks the rule is also refused, with the field `compact_at_tokens`.
 
 **Clear a threshold.** In the REST API, `compact_at_tokens: null` clears the stored value, and `prompt_cache: null` keeps it.
-This difference is deliberate. In the gRPC API, `compact_at_tokens = 0` clears the value, and an absent field keeps it.
+This difference is deliberate.
+In the gRPC API, `compact_at_tokens = 0` clears the value. An absent field keeps it.
 
 **Metrics.** The counter `agent_host_compactions_total` has the labels `policy` (`summarize` or `rotate`) and `outcome`.
 Every combination of the two labels starts at zero. The outcome values are:
@@ -281,8 +287,8 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   The Anthropic stop reason `model_context_window_exceeded` maps to `Length`, so it is `done`. The Bedrock provider maps it to a failure. The providers do not agree.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
-  The room stays `context_window_tokens` minus `max_output_tokens`. The stop-gap fires only when the input alone is over the window.
-  The `Length` limit above is linked to this one.
+  The room is `context_window_tokens` minus `max_output_tokens`. The host closes the thread on this error only when the input alone is over the window.
+  This limit and the limit about a tool-call turn cut with `Length` are linked.
 - When a guard write fails with a Store error, the host writes only a WARN. The thread then tries again on each run.
   The forced rotate cannot trigger while the guard write fails.
 - A forced rotate after a failed close of a context-exceeded thread can run one extra flush call.

@@ -672,6 +672,14 @@ async fn the_manual_rollback_of_m0008_in_the_readme_works() {
     ))
     .await
     .expect("insert a compacted row");
+    db.execute_unprepared(&format!(
+        "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload) VALUES ('{}', '{}', 1, '{}', 'user_message', '{{}}')",
+        id(1),
+        id(500),
+        id(600)
+    ))
+    .await
+    .expect("insert a user_message row");
     let statements: Vec<&str> = block.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
     assert_eq!(statements.first().copied(), Some("BEGIN"));
     assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
@@ -681,6 +689,16 @@ async fn the_manual_rollback_of_m0008_in_the_readme_works() {
     }
     let n = "SELECT count(*) AS n FROM information_schema.columns WHERE column_name IN ('compaction', 'compact_at_tokens', 'verbatim_runs', 'summary_max_tokens', 'compaction_failures', 'compacted_at_tokens', 'covers_through_sequence')";
     assert_eq!(support::scalar_i64(&db, n).await, 0, "the columns must be gone");
+    assert_eq!(
+        support::scalar_i64(&db, "SELECT count(*) AS n FROM session_event WHERE kind = 'compacted'").await,
+        0,
+        "the compacted row must be deleted"
+    );
+    assert_eq!(
+        support::scalar_i64(&db, "SELECT count(*) AS n FROM session_event WHERE kind = 'user_message'").await,
+        1,
+        "the other row must stay"
+    );
     Migrator::up(&db, None).await.expect("up applies m0008 again");
     assert_eq!(support::scalar_i64(&db, n).await, 7);
 }
