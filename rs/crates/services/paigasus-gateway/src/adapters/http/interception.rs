@@ -125,7 +125,8 @@ pub(crate) async fn intercept_body(ti: &ToolInterception, limits: Limits, format
     // The body cap is `max_held_bytes` (spec § 5.2).
     let calls = match parse_body(format, body, limits.max_held_bytes) {
         Ok(c) => c,
-        Err(_) => {
+        Err(e) => {
+            log_rule(e.0, "malformed", None);
             record(Metric::OnFailure("malformed"));
             return match limits.on_failure {
                 OnFailure::Block => BodyOutcome::Refuse,
@@ -191,6 +192,11 @@ pub(crate) async fn intercept_body(ti: &ToolInterception, limits: Limits, format
     BodyOutcome::Forward { rewritten, report: Some(report) }
 }
 
+/// SMA-762 § 5.8: one event per rule that fired. Static values only, never record content.
+pub(crate) fn log_rule(rule: &'static str, class: &'static str, record: Option<usize>) {
+    tracing::warn!(rule, class, record, "tool interception: an upstream record broke a rule");
+}
+
 /// The unfold state. It owns the upstream, the charge guard and the pending decision, so a
 /// client disconnect drops all three (D25), exactly as the plain relay drops the first two.
 struct Relay {
@@ -209,6 +215,8 @@ struct Relay {
     /// call count of each (SMA-857 D23).
     pending: Option<(Vec<(HoldKey, usize)>, DecideFuture)>,
     sleep: Pin<Box<tokio::time::Sleep>>,
+    /// How many of `Interceptor::rule_hits` this relay has logged (SMA-762 § 5.8).
+    rules_logged: usize,
 }
 
 /// The result of a batch, one entry per hold (SMA-857 D23). An `Ok` is split by `counts`, the call
@@ -255,6 +263,12 @@ impl Relay {
                 }
             }
         }
+        // SMA-762 § 5.8: every interceptor call reaches here, so each rule hit is logged once.
+        let hits = self.icpt.rule_hits();
+        for h in &hits[self.rules_logged..] {
+            log_rule(h.rule, h.class.as_str(), Some(h.record));
+        }
+        self.rules_logged = hits.len();
         // Intended: the settle starts when the batch is applied, before its bytes reach the client. The event counts either way.
         self.ti.settle(&self.ctx, &reported);
         // A hold that is no longer deciding (a timeout ruled on it) needs no answer. Drop the
@@ -413,6 +427,7 @@ fn relay(
         decide_queue: VecDeque::new(),
         pending: None,
         sleep,
+        rules_logged: 0,
     };
     futures::stream::unfold(start, |mut st| async move {
         loop {
@@ -590,6 +605,82 @@ mod tests {
         });
         let ctx = Arc::new(DecisionContext::new("principal", "scope", None));
         run_ctx(ti, ctx, upstream).await
+    }
+
+    /// SMA-762 § 5.8: the same as `run_ctx`, with `Format::OpenAiChat` and `AllowAll`.
+    async fn run_chat(limits: Limits, upstream: UpstreamByteStream) -> String {
+        let ti = Arc::new(ToolInterception {
+            limits,
+            decider: Arc::new(paigasus_gateway_core::AllowAll),
+            recorder: None,
+            history: None,
+        });
+        let ctx = Arc::new(DecisionContext::new("principal", "scope", None));
+        let turn = Arc::new(ToolTurn::Unavailable("unit test"));
+        let out: Vec<Bytes> = relay(Format::OpenAiChat, ti.limits, upstream, None, StreamUsage::Chat(UsageScanner::new()), ti, ctx, turn, TERMINAL, Vec::new())
+            .map(|r| r.expect("infallible"))
+            .collect()
+            .await;
+        String::from_utf8(out.concat()).expect("utf-8")
+    }
+
+    fn one_chunk(bytes: Vec<u8>) -> UpstreamByteStream {
+        futures::stream::iter(vec![Ok(Bytes::from(bytes))]).boxed()
+    }
+
+    // The manifest entry is `vllm/auto-think__n2__r2.sse`: verdict `reject`, calls `["get_weather"]`,
+    // four rules `multi_choice_tool_calls` of class `deviation` (records 221 to 224).
+    #[tokio::test]
+    async fn a_rejected_stream_logs_each_rule_once() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let capture = include_bytes!("../../../../../libs/paigasus-gateway-core/tests/fixtures/openai/upstreams/vllm/auto-think__n2__r2.sse");
+        let _ = run_chat(Limits::defaults(), one_chunk(capture.to_vec())).await;
+        let text = logs.text();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("broke a rule")).collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        for l in &lines {
+            assert!(l.contains(r#"rule="multi_choice_tool_calls""#) && l.contains(r#"class="deviation""#), "{l}");
+        }
+        assert_eq!(text.matches(r#"rule="multi_choice_tool_calls""#).count(), 4, "{text}");
+        // No content of the capture: the call name, the response id and the model name.
+        for content in ["get_weather", "chatcmpl", "Qwen3.6", "reasoning"] {
+            assert!(!text.contains(content), "log holds `{content}`: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_stream_logs_no_rule() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let capture = include_bytes!("../../../../../libs/paigasus-gateway-core/tests/fixtures/openai/upstreams/vllm/auto-nothink__parallel_calls.sse");
+        let _ = run_chat(Limits::defaults(), one_chunk(capture.to_vec())).await;
+        assert!(!logs.text().contains("broke a rule"), "{}", logs.text());
+    }
+
+    // Review Focus 4.
+    #[tokio::test]
+    async fn the_rule_log_stops_at_the_cap() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let upstream = one_chunk("data: {\"choices\":NaN}\n\n".repeat(300).into_bytes());
+        let _ = run_chat(Limits::defaults(), upstream).await;
+        let text = logs.text();
+        let n = text.lines().filter(|l| l.contains("broke a rule")).count();
+        assert_eq!(n, 256, "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_body_logs_its_rule() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let ti = ToolInterception {
+            limits: Limits::defaults(),
+            decider: Arc::new(paigasus_gateway_core::AllowAll),
+            recorder: None,
+            history: None,
+        };
+        let ctx = Arc::new(DecisionContext::new("principal", "scope", None));
+        let turn = Arc::new(ToolTurn::Unavailable("unit test"));
+        let _ = intercept_body(&ti, ti.limits, Format::OpenAiChat, ctx, turn, br#"{"choices":[],"a":1,"a":2}"#, &[]).await;
+        let text = logs.text();
+        assert!(text.contains(r#"rule="json""#) && text.contains(r#"class="malformed""#), "{text}");
     }
 
     async fn run_ctx(ti: Arc<ToolInterception>, ctx: Arc<DecisionContext>, upstream: UpstreamByteStream) -> String {

@@ -10,6 +10,13 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+### Added
+
+- Tool-call interception logs a warn event `tool interception: an upstream record broke a rule`
+  for each rule that fires. The fields are `rule`, `class` and `record`. The event holds no
+  record content. At most 256 events are logged for one stream. See
+  `docs/ops/RUNBOOK-tool-policies.md` section 13 (SMA-762).
+
 ### Changed
 
 - Tool-call interception no longer removes an OpenAI chat record that holds tool data without a
