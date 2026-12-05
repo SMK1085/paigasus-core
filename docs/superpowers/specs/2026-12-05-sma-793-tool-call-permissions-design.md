@@ -402,12 +402,12 @@ gateway fields (side, ingress, model, scope, key id, block code) have no meaning
 | `tool_risk` | the tier |
 | `decision` | `allow`, `deny` or `defer` |
 | `basis` | `policy`, `tool_unavailable` or `failure` |
-| `invoke`, `unattended` | each action's result and its determining policy ids, at most 16 ids each, with a `truncated` flag |
-| `screen` | `not_needed`, `on` or `disabled`; the findings (kind, severity, detector), at most 32, with a `truncated` flag |
+| `invoke`, `unattended` | each action's result and its determining policy ids, at most 16 ids each, each id cut to 128 bytes, with a `truncated` flag |
+| `screen` | `not_needed`, `on` or `disabled`; the findings (kind, severity, detector), at most 32, each finding string cut to 128 bytes, with a `truncated` flag |
 | `arguments` | the HMAC-SHA256 digest and the key id, as in the gateway; never the raw arguments |
 | `reason_code` | the row of the deny-reason table, not the text |
 
-With these limits, the largest record is under 16 KiB. A test builds it and checks the size
+With these limits, the largest record is under 32 KiB. A test builds it and checks the size
 against `DECISIONS_MAX_MSG_SIZE`.
 
 The record says what was decided, not that the tool ran. A run that is cancelled after the record
