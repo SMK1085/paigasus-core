@@ -107,6 +107,13 @@ async fn event_state(db: &DatabaseConnection, inbox: Uuid) -> Option<(String, Op
 /// `dead` or `done`, and returns its status and `last_error`.
 #[cfg(feature = "test-model")]
 async fn run_injected_event(extra: &[(&'static str, String)]) -> Option<(String, Option<String>)> {
+    // The child inherits this environment. A set screen variable would change the default that the test checks.
+    for key in ["AGENT_HOST_SCREEN__ADAPTER", "AGENT_HOST_SCREEN__MIN_SEVERITY"] {
+        assert!(
+            extra.iter().any(|(k, _)| *k == key) || std::env::var_os(key).is_none(),
+            "{key} is set in the environment of the test; unset it, because the child inherits it"
+        );
+    }
     let Some((_node, url)) = support::start_raw_postgres().await else {
         eprintln!("skipping the screen wiring test: Docker unavailable");
         return None;

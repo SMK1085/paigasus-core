@@ -75,11 +75,17 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 ### Event screen
 
 The event screen examines each inbox event before a run starts. With the default adapter, it looks
-for injection markers in the event: the CloudEvents type and source, and the text values and keys of
-`data` that the model sees. A flagged event goes to `dead`. Its `last_error` is
+for injection markers in the event: the CloudEvents type and source, the event `time` (the envelope
+`time` string, else the receive time), and the text values and keys of `data` that the model sees. A flagged event goes to `dead`. Its `last_error` is
 `screened: injection_markers: <version> <severity> <rules>`, for example
 `screened: injection_markers: v1 medium ignore_instructions,role_override`. The event is not
 replayed. The other events of the batch run as normal.
+
+If the detector panics on one event, `last_error` is `screened: injection_markers: detector_panic`.
+The worker logs this at `error`. Only that event goes to `dead`.
+
+In pattern set `v1`, `injection_markers` reports only `medium` or `high`. So `info` and `low` flag
+the same events as `medium`.
 
 | Key | Env var | Default | Meaning |
 |---|---|---|---|
