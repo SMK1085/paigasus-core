@@ -269,6 +269,7 @@ fn worker(w: &World, store: Arc<PgLeaseStore>, committer: Arc<dyn RunCommitter>,
         summarizer: Arc::new(HelikonSummarizer::new(w.db.clone(), Arc::clone(&models))),
         capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
         compacted_row,
+        principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
         claim: claim_config(),

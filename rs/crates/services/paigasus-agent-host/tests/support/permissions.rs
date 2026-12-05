@@ -180,3 +180,18 @@ pub fn any_run() -> RunId {
 pub fn any_principal() -> PrincipalId {
     PrincipalId::from_uuid(Uuid::new_v4())
 }
+
+/// A principal check that answers "an active member" for every principal. The in-process worker
+/// tests use it, because they test no principal check (the unit tests of `run.rs` do).
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn active_principals() -> Arc<dyn paigasus_agent_host_core::ports::PrincipalCheck> {
+    struct Active;
+
+    #[async_trait::async_trait]
+    impl paigasus_agent_host_core::ports::PrincipalCheck for Active {
+        async fn check(&self, _: &PrincipalId, _: Uuid) -> Result<paigasus_agent_host_core::permission::PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError> {
+            Ok(paigasus_agent_host_core::permission::PrincipalStanding { in_org: true, active: true })
+        }
+    }
+    Arc::new(Active)
+}

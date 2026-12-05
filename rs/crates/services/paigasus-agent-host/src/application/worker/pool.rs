@@ -291,6 +291,7 @@ mod tests {
             summarizer: Arc::new(FakeSummarizer::new(vec![SummaryEnd::Failed { error: "not used".into() }])),
             capabilities: Arc::new(FakeCapabilities(None)),
             compacted_row,
+            principals: Arc::new(crate::application::worker::test_fakes::FakePrincipalCheck::member()),
         };
         (Arc::new(RunWorker::new(ports, worker_settings())), leases, runner)
     }

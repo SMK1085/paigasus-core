@@ -107,6 +107,7 @@ fn worker_with(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<Mo
         summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
         capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
         compacted_row,
+        principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
         claim: ClaimConfig {

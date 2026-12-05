@@ -55,7 +55,14 @@ async fn the_real_binary_runs_an_agent_through_the_gateway() {
     let text = std::fs::read_to_string(&config).expect("read agent-host.toml");
     std::fs::write(&config, format!("{text}\n{}", stack.toml(dir.path(), false))).expect("write agent-host.toml");
 
-    let env = [("RUST_LOG", "paigasus_agent_host=info,warn".to_owned()), ("AGENT_HOST_WORKER__ENABLED", "true".to_owned())];
+    // The run-start check asks IAM about the inbox principal (SMA-793 spec §5.10). The fake answers
+    // "an active member".
+    let (iam, _iam_server) = support::fake_iam::serve_grpc(support::fake_iam::FakeIam::new("e2e-run-token", Uuid::new_v4())).await;
+    let env = [
+        ("RUST_LOG", "paigasus_agent_host=info,warn".to_owned()),
+        ("AGENT_HOST_WORKER__ENABLED", "true".to_owned()),
+        ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+    ];
     let (mut child, port) = support::spawn_service_in(&url, Some(dir.path()), &env);
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
 

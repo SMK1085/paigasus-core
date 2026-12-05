@@ -410,6 +410,9 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
     let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create the config dir");
     stack.write_config(&dir, true, "");
+    // The run-start check asks IAM about the inbox principal (SMA-793 spec §5.10). The fake answers
+    // "an active member".
+    let (iam, _iam_server) = support::fake_iam::serve_grpc(support::fake_iam::FakeIam::new("boot-run-token", uuid::Uuid::new_v4())).await;
     // The agent is the row that `insert_inbox` made. No tool call: the model answers `done` at once.
     let script = dir.join("script.json");
     std::fs::write(&script, "[]").expect("write the script");
@@ -420,6 +423,7 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
         &[
             (SCRIPT_ENV, script.display().to_string()),
             worker_on(),
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
             ("AGENT_HOST_WORKER__POLL_INTERVAL_MS", "100".to_string()),
             ("RUST_LOG", "paigasus_agent_host=info,warn".to_string()),
         ],

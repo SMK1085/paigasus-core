@@ -17,6 +17,7 @@ use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope};
+use paigasus_agent_host_core::permission::PrincipalStanding;
 use paigasus_agent_host_core::ports::{
     AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCapabilities, RunCommitter,
     SessionReader, SessionTail, StoreError,
@@ -511,11 +512,14 @@ pub(crate) struct TestMemoryStore {
     /// the flush read after the run commit is slow.
     pub delay_after_apply: bool,
     pub applied: std::sync::atomic::AtomicBool,
+    /// The count of `get` calls.
+    pub gets: AtomicUsize,
 }
 
 #[async_trait]
 impl MemoryStore for TestMemoryStore {
     async fn get(&self, scope: &MemoryScope, path: &MemoryPath) -> Result<Option<MemoryFile>, MemoryStoreError> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
         let applied = self.applied.load(std::sync::atomic::Ordering::SeqCst);
         if !self.get_delay.is_zero() && (applied || !self.delay_after_apply) {
             tokio::time::sleep(self.get_delay).await;
@@ -754,6 +758,40 @@ pub(crate) fn empty_tail() -> SessionTail {
         summary: None,
         covers_through: None,
         rows: Vec::new(),
+    }
+}
+
+/// The principal check: it gives the scripted answer and counts its calls.
+pub(crate) struct FakePrincipalCheck {
+    pub answer: Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError>,
+    pub calls: AtomicUsize,
+    pub seen: StdMutex<Vec<(PrincipalId, uuid::Uuid)>>,
+}
+
+impl FakePrincipalCheck {
+    /// An active member of the org.
+    pub fn member() -> Self {
+        Self::answering(Ok(PrincipalStanding { in_org: true, active: true }))
+    }
+
+    pub fn answering(answer: Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError>) -> Self {
+        Self {
+            answer,
+            calls: AtomicUsize::new(0),
+            seen: StdMutex::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl paigasus_agent_host_core::ports::PrincipalCheck for FakePrincipalCheck {
+    async fn check(&self, principal: &PrincipalId, org: uuid::Uuid) -> Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        lock(&self.seen).push((principal.clone(), org));
+        match &self.answer {
+            Ok(s) => Ok(*s),
+            Err(e) => Err(paigasus_agent_host_core::ports::PrincipalCheckError(e.0.clone())),
+        }
     }
 }
 

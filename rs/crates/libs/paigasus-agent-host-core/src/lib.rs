@@ -53,6 +53,7 @@ mod port_tests {
         assert_port::<dyn RunCommitter>();
         assert_port::<dyn EventScreen>();
         assert_port::<dyn FaultPoint>();
+        assert_port::<dyn PrincipalCheck>();
         assert_port::<dyn crate::permission::AgentPolicySource>();
         assert_port::<dyn crate::permission::ToolCallScreen>();
         assert_port::<dyn crate::permission::DecisionRecorder>();

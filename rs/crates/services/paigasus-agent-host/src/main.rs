@@ -39,6 +39,7 @@ use paigasus_agent_host::adapters::nats::agent_policy_events::run_invalidation;
 use paigasus_agent_host::adapters::nats::consumer::{NatsSource, bind_channels, connect_and_check};
 use paigasus_agent_host::adapters::permissions::observed::observed_decider;
 use paigasus_agent_host::adapters::permissions::policy_source::CachedAgentPolicySource;
+use paigasus_agent_host::adapters::permissions::principal_check::IamPrincipalCheck;
 use paigasus_agent_host::adapters::permissions::recorder::NatsDecisionRecorder;
 use paigasus_agent_host::adapters::permissions::screen_client::GatewayToolCallScreen;
 use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
@@ -58,7 +59,7 @@ use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
-use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, RunCapabilities, Scheduler};
+use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
@@ -404,6 +405,7 @@ fn worker_pool_task(
     models: Arc<ModelRegistry>,
     memory: MemoryCommit,
     policy: Arc<ToolCallPolicy>,
+    principals: Arc<dyn PrincipalCheck>,
 ) -> anyhow::Result<WorkerPoolTask> {
     let faults = fault_point();
     let caps = config.memory.caps.to_caps();
@@ -432,6 +434,7 @@ fn worker_pool_task(
         summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
         capabilities: Arc::new(HelikonCapabilities::new(models)),
         compacted_row,
+        principals,
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -460,13 +463,15 @@ fn worker_pool_task(
 /// The tool-call policy of the worker (SMA-793 spec §5.6, §5.7) and its policy source. The
 /// worker needs `[permissions]`, `[iam]` and `[gateway]` (`Config::validate`); a missing section
 /// stops the boot, so no worker runs a tool with no permission check (A7).
-async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow::Result<(Arc<ToolCallPolicy>, Arc<CachedAgentPolicySource>)> {
+async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow::Result<(Arc<ToolCallPolicy>, Arc<CachedAgentPolicySource>, Arc<dyn PrincipalCheck>)> {
     use anyhow::Context;
     let permissions = config.permissions.as_ref().context("the worker needs a [permissions] section")?;
     let iam = iam.context("the worker needs an [iam] section")?;
     let gateway = config.gateway.as_ref().context("the worker needs a [gateway] section")?;
     let iam_key = gateway_model::read_key(&permissions.iam_api_key_file).context("read permissions.iam_api_key_file")?;
     let source = CachedAgentPolicySource::new(Arc::clone(iam), CallerCredential::ApiKey(iam_key.as_str().to_owned()), Arc::new(std::time::Instant::now));
+    // The same `agent_host` credential asks IAM about the inbox principal at each run start.
+    let principals: Arc<dyn PrincipalCheck> = Arc::new(IamPrincipalCheck::new(Arc::clone(iam), CallerCredential::ApiKey(iam_key.as_str().to_owned())));
     let screen = GatewayToolCallScreen::new(gateway_model::gateway_client(gateway)?, gateway.base_url.clone(), gateway_model::read_key(&gateway.api_key_file)?);
     let digest_key = gateway_model::read_key(&permissions.digest_key_file).context("read permissions.digest_key_file")?;
     let digest = paigasus_gateway_core::decision_log::DigestKey::new(permissions.digest_key_id.clone(), digest_key.as_str().to_owned().into())
@@ -474,7 +479,7 @@ async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow
     let recorder = NatsDecisionRecorder::connect(&permissions.decisions, digest).await?;
     let decider = observed_decider(Arc::clone(&source) as _, Arc::new(screen), Arc::new(recorder));
     let policy = ToolCallPolicy::new(Arc::new(decider), Duration::from_millis(permissions.decision_timeout_ms));
-    Ok((Arc::new(policy), source))
+    Ok((Arc::new(policy), source, principals))
 }
 
 /// Everything between the bind and ready: the migration, the NATS boot checks, the build of the
@@ -559,10 +564,10 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
     // `serve` sets `lease_db` only when the pool starts: `worker.enabled` is true.
     let (workers, invalidation) = match lease_db {
         Some(lease_db) => {
-            let (policy, source) = tool_call_policy(config, iam.as_ref()).await?;
+            let (policy, source, principals) = tool_call_policy(config, iam.as_ref()).await?;
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
-            let workers = worker_pool_task(db, lease_db, config, models, memory.clone(), policy)?;
+            let workers = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals)?;
             (Some(workers), Some(PolicyInvalidation { client, source }))
         }
         None => (None, None),

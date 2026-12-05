@@ -91,12 +91,13 @@ impl AuthnService for Svc {
 
 #[tonic::async_trait]
 impl AuthorizationService for Svc {
-    // SMA-793 stub: a later task of the plan serves this rpc.
+    /// Every principal is an active member of every org, so the worker tests pass the run-start
+    /// check (SMA-793 spec §5.10).
     async fn check_agent_principal(
         &self,
         _request: Request<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalRequest>,
     ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse>, Status> {
-        Err(Status::unimplemented("not served"))
+        Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse { in_org: true, active: true }))
     }
 
     async fn check_principal_bind(

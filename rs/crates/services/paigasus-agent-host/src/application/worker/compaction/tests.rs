@@ -230,6 +230,7 @@ fn rig(parts: Parts) -> Rig {
         summarizer: summarizer.clone(),
         capabilities: Arc::new(FakeCapabilities(Some(LIMITS))),
         compacted_row,
+        principals: Arc::new(crate::application::worker::test_fakes::FakePrincipalCheck::member()),
     };
     Rig {
         leases,
