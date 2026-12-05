@@ -80,7 +80,9 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// list), `ReadAgents`, and the `agent_admin` role template.
 ///
 /// `10`: SMA-802 added `ExportToolDecisions` to `org_admin`.
-pub const STARTER_POLICY_REVISION: u32 = 10;
+///
+/// `11`: SMA-793 added the `agent_host` role with `CheckAgentPrincipals`, `ScreenToolCalls` and `ReadCompiledToolPolicies`.
+pub const STARTER_POLICY_REVISION: u32 = 11;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -99,6 +101,7 @@ pub const STARTER_POLICY_IDS: &[&str] = &[
     "tool_policy_reader",
     "agent_event_writer",
     "agent_admin",
+    "agent_host",
 ];
 
 /// Whether `id` is one of the code-owned starter policy ids. The public `PutPolicy` API
@@ -111,7 +114,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "999e8af5f17f3c94ef1da8b07572ab91823352a6b0932ef48da9fd38f336ac54";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "13a9d7fc8f34a81e678ebdacd04a45bd328bba585bbb0b6fe9b5ecb8f060a71b";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -253,7 +256,11 @@ const AGENT_EVENT_WRITER_ACTIONS: &[Action] = &[Action::WriteInboxEvent];
 /// so `org_admin` reads agents but never manages them.
 const AGENT_ADMIN_ACTIONS: &[Action] = &[Action::ManageAgents, Action::ReadAgents];
 
-/// The eleven system roles (design §3.2), each `system = true` and immutable via the policy/role
+/// `agent_host`: the three actions of the agent host decision path, at an Organization (SMA-793).
+/// A dedicated role, so `org_admin` never gains the right to screen tool calls.
+const AGENT_HOST_ACTIONS: &[Action] = &[Action::CheckAgentPrincipals, Action::ScreenToolCalls, Action::ReadCompiledToolPolicies];
+
+/// The twelve system roles (design §3.2), each `system = true` and immutable via the policy/role
 /// CRUD API. Every `template_id` equals the role's own `key` (see module docs).
 #[must_use]
 pub fn system_roles() -> Vec<Role> {
@@ -335,6 +342,13 @@ pub fn system_roles() -> Vec<Role> {
             description: "Manage the agents and the agent inboxes of an organization.".to_string(),
             system: true,
         },
+        Role {
+            key: "agent_host".to_string(),
+            template_id: "agent_host".to_string(),
+            scope_kinds: vec![NodeKind::Organization],
+            description: "Check the principals of an agent run, screen its tool calls and read the compiled tool policies of an organization.".to_string(),
+            system: true,
+        },
     ]
 }
 
@@ -407,6 +421,7 @@ fn template_source(key: &str) -> String {
         "tool_policy_reader" => TOOL_POLICY_READER_ACTIONS,
         "agent_event_writer" => AGENT_EVENT_WRITER_ACTIONS,
         "agent_admin" => AGENT_ADMIN_ACTIONS,
+        "agent_host" => AGENT_HOST_ACTIONS,
         other => panic!("template_source: unknown system role key {other:?}"),
     };
     format!("permit(principal == ?principal, action in [{}], resource in ?resource);", action_refs(actions))
@@ -1306,6 +1321,28 @@ mod tests {
     #[test]
     fn agent_event_writer_is_organization_only() {
         assert_eq!(role("agent_event_writer").unwrap().scope_kinds, vec![NodeKind::Organization]);
+    }
+
+    /// SMA-793: `agent_host` is an Organization-only role.
+    #[test]
+    fn agent_host_is_organization_only() {
+        assert_eq!(role("agent_host").unwrap().scope_kinds, vec![NodeKind::Organization]);
+    }
+
+    /// SMA-793: `agent_host` holds exactly the three actions of the decision path, and no other.
+    #[test]
+    fn agent_host_holds_exactly_the_three_actions() {
+        let src = template_source("agent_host");
+        let mut held: Vec<&str> = Action::ALL
+            .iter()
+            .filter(|a| src.contains(&format!(r#"Pgs::Iam::Action::"{}""#, a.as_wire())))
+            .map(Action::as_wire)
+            .collect();
+        held.sort_unstable();
+        assert_eq!(held, vec!["CheckAgentPrincipals", "ReadCompiledToolPolicies", "ScreenToolCalls"]);
+        for a in [Action::CheckAgentPrincipals, Action::ScreenToolCalls] {
+            assert!(!template_source("org_admin").contains(a.as_wire()), "org_admin must not hold {}", a.as_wire());
+        }
     }
 
     /// SMA-852: `agent_admin` is an Organization-only role.
