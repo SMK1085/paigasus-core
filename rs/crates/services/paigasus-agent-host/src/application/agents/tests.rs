@@ -967,8 +967,8 @@ fn with_policy(model: &str, prompt_cache: Option<PromptCache>, overhead_budget_t
     }
 }
 
-/// A write that sets only the budget and turns compaction off. `w10k` and `w2k` have a `max_output_tokens`
-/// of 1000, so the default summary size 4096 is invalid on them, and the threshold rule does not apply to `off`.
+/// A write that sets only the budget and turns compaction off. The threshold rule does not apply to `off`.
+/// The summary size 256 is below the `max_output_tokens` 1000 of `w10k` and `w2k`.
 fn with_budget_only(model: &str, overhead_budget_tokens: Option<u32>) -> AgentWrite {
     AgentWrite {
         model_id: model.to_owned(),
@@ -1154,6 +1154,39 @@ async fn a_model_change_checks_the_default_threshold_against_the_new_room() {
     assert_eq!(h.admin.update(&user(), id, 1, model_only).await, Err(AdminError::InvalidField("compact_at_tokens")));
     let row = stored(&h, id.id);
     assert_eq!((row.version, row.definition.model_id.as_str()), (1, "w10k"));
+}
+
+/// m0008 gives an existing agent `summarize` and a summary size of 4096. On `w10k` (an output of 1000)
+/// that size is above the model bound. An update to `off` or `rotate` must still pass, so that the
+/// operator can change the agent. An update that keeps `summarize` is still refused.
+#[tokio::test]
+async fn a_migrated_agent_with_a_small_model_output_can_turn_summarize_off() {
+    let h = harness(Answer::Grants(BOTH));
+    let agent = h.registry.seed_agent(org(), u(0x2100), "migrated");
+    {
+        let mut agents = h.registry.agents.lock().unwrap();
+        let row = agents.iter_mut().find(|a| a.definition.id == agent).expect("the seeded row");
+        row.definition.model_id = "w10k".to_owned();
+        // The m0008 defaults, with a budget that fits the room 10000.
+        row.definition.context = ContextPolicy {
+            overhead_budget_tokens: 1_000,
+            ..ContextPolicy::default()
+        };
+    }
+    let id = key(agent.uuid());
+    let write = |compaction| AgentWrite {
+        model_id: "w10k".to_owned(),
+        context: ContextPolicyPatch {
+            compaction,
+            ..ContextPolicyPatch::default()
+        },
+        ..fields()
+    };
+    assert_eq!(h.admin.update(&user(), id, 1, write(None)).await, Err(AdminError::InvalidField("summary_max_tokens")));
+    let updated = h.admin.update(&user(), id, 1, write(Some(Compaction::Off))).await.expect("off passes");
+    assert_eq!((updated.definition.context.compaction, updated.definition.context.summary_max_tokens), (Compaction::Off, 4096));
+    let updated = h.admin.update(&user(), id, 2, write(Some(Compaction::Rotate))).await.expect("rotate passes");
+    assert_eq!(updated.definition.context.compaction, Compaction::Rotate);
 }
 
 #[tokio::test]

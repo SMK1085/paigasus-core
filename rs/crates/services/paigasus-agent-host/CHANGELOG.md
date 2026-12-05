@@ -39,6 +39,9 @@ manifest sets `publish = false`.
   for every existing agent, which adds flush and summary model calls. A stored `compacted` row is
   not a valid Helikon compaction log. After m0008, an update of an agent on a model with too small
   a room is refused with `InvalidField("compact_at_tokens")` until `compaction = off`.
+  The bound `summary_max_tokens` at most `max_output_tokens` applies only to `summarize`. m0008 gives
+  every existing agent 4096. An agent on a model with a smaller output can change to `off` or
+  `rotate`. An update that keeps `summarize` is refused with `InvalidField("summary_max_tokens")`.
 - The counter `agent_host_compactions_total{policy, outcome}`. The `phase` label of the token
   counters has the new values `flush` and `summary`. The label `operation` of
   `agent_host_lease_lost_total` has the new values `flush`, `compaction`, `close_thread` and

@@ -125,7 +125,11 @@ impl ContextPolicy {
         if self.verbatim_runs > VERBATIM_RUNS_MAX {
             return Err("verbatim_runs");
         }
-        if self.summary_max_tokens < SUMMARY_MAX_TOKENS_MIN || limits.is_some_and(|l| self.summary_max_tokens > l.max_output_tokens) {
+        // The model bound applies only to `summarize`, because only `summarize` makes a summary call.
+        // m0008 gives an existing agent 4096. On a model with a smaller output, `off` and `rotate`
+        // must still pass, so that an operator can update the agent.
+        let summarizes = self.compaction == Compaction::Summarize;
+        if self.summary_max_tokens < SUMMARY_MAX_TOKENS_MIN || (summarizes && limits.is_some_and(|l| self.summary_max_tokens > l.max_output_tokens)) {
             return Err("summary_max_tokens");
         }
         if self.compact_at_tokens == Some(0) {
@@ -408,6 +412,28 @@ mod tests {
         let l = limits(4000, 200_000);
         assert_eq!(with(4001).validate(Some(l)), Err("summary_max_tokens"));
         assert_eq!(with(4000).validate(Some(l)), Ok(()));
+    }
+
+    #[test]
+    fn only_summarize_bounds_the_summary_size_by_the_model_output() {
+        // A migrated agent: the m0008 default 4096 on a model with an output of 1000.
+        let l = limits(1000, 44_096);
+        let with = |compaction| ContextPolicy {
+            compaction,
+            overhead_budget_tokens: 1000,
+            ..ContextPolicy::default()
+        };
+        assert_eq!(with(Compaction::Summarize).validate(Some(l)), Err("summary_max_tokens"));
+        assert_eq!(with(Compaction::Off).validate(Some(l)), Ok(()));
+        assert_eq!(with(Compaction::Rotate).validate(Some(l)), Ok(()));
+        // The lower bound applies to every mode.
+        for compaction in Compaction::ALL {
+            let p = ContextPolicy {
+                summary_max_tokens: 255,
+                ..with(compaction)
+            };
+            assert_eq!(p.validate(Some(l)), Err("summary_max_tokens"), "{compaction:?}");
+        }
     }
 
     #[test]
