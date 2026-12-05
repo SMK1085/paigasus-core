@@ -31,7 +31,15 @@ uuid = { workspace = true }
 # The SSE splitter finds line ends with `memchr2` (SMA-761). Already in rs/Cargo.lock through serde_json.
 memchr = { workspace = true }
 
+# The agent decision record maps to its proto event (SMA-793). `prost-types` holds the timestamp.
+prost-types = { workspace = true }
+# The keyed argument digest (SMA-755), moved here from the gateway so the agent host shares it (SMA-793).
+hmac = "0.13"
+secrecy = "0.10"
+
 [dev-dependencies]
+# The size test of the agent record encodes the event (SMA-793).
+prost = { workspace = true }
 # The differential oracle's hostile-stream generators (spec § 8.1). `bytes` and `serde_json` are
 # already normal dependencies, which integration tests can use.
 proptest = { workspace = true }
