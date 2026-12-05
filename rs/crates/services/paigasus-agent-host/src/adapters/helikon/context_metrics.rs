@@ -26,6 +26,9 @@ pub const OVERHEAD_WARN_INTERVAL: Duration = Duration::from_secs(600);
 /// [`OVERHEAD_WARN_INTERVAL`]. It is not a hard limit: newer entries stay, so the map can hold more
 /// agents than this. After a sweep, the next sweep waits until the map holds twice the entries
 /// that stayed (or this number, if that is more), so the cost of the sweeps is amortized O(1) per insert.
+/// The memory bound is relative to the previous peak, not to the agents that breach now: the map
+/// holds at most `max(OVERHEAD_WARN_MAX_AGENTS, 2 * k) + 1` entries, where `k` is the number of
+/// entries that stayed at the last sweep. Old entries stay in the map until the next sweep.
 const OVERHEAD_WARN_MAX_AGENTS: usize = 1024;
 
 /// The phase of a model call that a token counter belongs to.

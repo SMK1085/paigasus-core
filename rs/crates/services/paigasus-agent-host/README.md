@@ -271,8 +271,12 @@ The default threshold is three fifths of the room. At run time, a `compact_at_to
 The turn sends the exact tool definitions of the run, but it runs only the `memory` tool. Any other tool call gets a tool error.
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
 The flush turn can end `context_exceeded`: its last model call fills the window, or the gateway returns the 400 error. The earlier calls of the turn can have changed the memory.
-The host then commits these memory changes first, then closes the thread. A lost lease during this commit drops the lease, and the host writes nothing more.
-Another error of this commit does not stop the close. The host writes a WARN and closes the thread.
+The host then commits these memory changes first, then closes the thread. Three errors of this commit stop the close:
+- A lost lease drops the lease. The host writes nothing more.
+- An unknown outcome of the COMMIT drops the lease, and the host writes nothing more. The counter `agent_host_commit_outcome_unknown_total` goes up.
+- `NotCompactable` (an open deferral or a closed thread) ends the compaction with no close.
+
+A different error of this commit (for example a rejected memory change) does not stop the close. The host writes a WARN and closes the thread.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
@@ -343,7 +347,8 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   The host finds a stop at the window from the usage of the last model call. The input tokens include the cache reads and the cache writes.
   When the input tokens and the output tokens are at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
   A run fails as `deterministic` and closes the thread. A flush and a summary end as `context_exceeded`, so a cut summary does not replace the history.
-  A normal `max_tokens` stop ends at `max_output_tokens`. It stays below the window when the input is at or below the room (the window minus `max_output_tokens`).
+  A normal `max_tokens` stop ends at `max_output_tokens`. It stays below the window when the input is below the room (the window minus `max_output_tokens`).
+  When the input is equal to the room and the output reaches `max_output_tokens`, the sum is equal to the window. The window rule then applies to that stop too.
   It then keeps its end: a run is `completed` with the cut output, and a summary is `done`.
   A window-stop run still counts its tokens in the token counters (phase `run`). A run that ends with `ContextLengthExceeded` counts no tokens.
   The run and the flush paths have no finish reason, so the host uses only the usage there. So `context_window_tokens` must not be lower than the real window of the provider.
@@ -749,8 +754,9 @@ The heartbeat takes a connection from the shared pool. A read that the guard sto
 connection busy until the lock goes. So many such reads can use all the connections of the pool.
 The heartbeat then gets no connection, and the lease is lost at the local deadline
 (`lease.ttl_secs` less one heartbeat interval). When the database does not answer, the heartbeats
-fail too, and the lease is lost at the same deadline. That stops the read. When the database answers the heartbeat but a lock holds a read, the lease stays
-live and the read waits until the lock goes or a shutdown comes. The host adds no timeout for this
+fail too, and the lease is lost at the same deadline. That stops the read. When the database
+answers the heartbeat but a lock holds a read, the lease stays live and the read waits until the
+lock goes or a shutdown comes. The host adds no timeout for this
 case. The stopped query is not cancelled on the server. Its pool connection stays busy until the
 query ends.
 

@@ -103,8 +103,10 @@ enum Flushed {
     /// The turn failed, or its commit failed. The text is the cause.
     Failed(String),
     /// The history of the thread does not fit in the context window of the model. The memory
-    /// changes of the turn (if any) are committed first; a commit error other than a lost lease
-    /// does not change this end.
+    /// changes of the turn (if any) are committed first. A lost lease or an unknown outcome of
+    /// that commit ends the compaction with `CompactionStep::Drop`, and `NotCompactable` ends it
+    /// with `CompactionStep::Next`, so the thread does not close. Any other commit error does not
+    /// change this end.
     ContextExceeded,
 }
 
@@ -376,10 +378,17 @@ impl RunWorker {
             FlushEnd::Failed { error } => return Ok(Flushed::Failed(error)),
             FlushEnd::ContextExceeded => {
                 // The turns before the stop can have written memory. Commit it before the close.
-                // A commit error other than a lost lease does not stop the close: the thread does
-                // not fit the window any more.
+                // A lost lease, an unknown outcome and `NotCompactable` end the compaction through
+                // `sort_error` (the `?`). Any other commit error does not stop the close: the
+                // thread does not fit the window any more.
                 if let Err(error) = self.commit_flush_memory(keeper, job, &ws).await? {
-                    tracing::warn!(thread = %job.thread.uuid(), %error, "the memory of the flush before the context close cannot be committed; the thread closes anyway");
+                    tracing::warn!(
+                        run = %job.run.uuid(),
+                        agent = %job.agent.id.as_prn().canonical(),
+                        thread = %job.thread.uuid(),
+                        %error,
+                        "the memory of the flush before the context close cannot be committed; the thread closes anyway"
+                    );
                 }
                 return Ok(Flushed::ContextExceeded);
             }
