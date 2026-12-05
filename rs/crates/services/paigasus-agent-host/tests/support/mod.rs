@@ -60,18 +60,31 @@ pub async fn postgres_url(src: &impl paigasus_test_docker::PortSource) -> Result
 
 /// One start of an empty Postgres container. `Err` means the container published no port, or the
 /// server did not accept a connection in the ready budget. The container is dropped then.
+///
+/// It prints the time of each phase (container start, port, ready) to stderr. nextest shows the
+/// stderr of a failed or slow test, so a slow start shows which phase was slow.
 async fn try_start_raw_postgres() -> Result<Option<(ContainerAsync<Postgres>, String)>, String> {
+    let t0 = std::time::Instant::now();
     let Some(node) = paigasus_test_docker::start_or_skip(Postgres::default().with_tag("16-alpine"), "start_raw_postgres").await else {
         return Ok(None);
     };
-    let url = postgres_url(&node).await?;
-    let deadline = std::time::Instant::now() + PG_READY_BUDGET;
+    let start = t0.elapsed();
+    let t1 = std::time::Instant::now();
+    let url = postgres_url(&node).await.map_err(|e| format!("{e} (container start {start:?}, port {:?})", t1.elapsed()))?;
+    let port = t1.elapsed();
+    let t2 = std::time::Instant::now();
+    let deadline = t2 + PG_READY_BUDGET;
     loop {
         match Database::connect(url.clone()).await {
-            Ok(_) => return Ok(Some((node, url))),
+            Ok(_) => {
+                eprintln!("postgres start phases: container start {start:?}, port {port:?}, ready {:?}", t2.elapsed());
+                return Ok(Some((node, url)));
+            }
             Err(e) => {
                 if std::time::Instant::now() >= deadline {
-                    return Err(format!("postgres did not accept connections within {PG_READY_BUDGET:?}: {e}"));
+                    return Err(format!(
+                        "postgres did not accept connections within {PG_READY_BUDGET:?}: {e} (container start {start:?}, port {port:?})"
+                    ));
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
