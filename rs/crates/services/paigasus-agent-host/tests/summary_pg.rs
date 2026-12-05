@@ -26,7 +26,7 @@ use paigasus_agent_host_core::run::SessionRow;
 use paigasus_helikon::core::{ContentPart, SessionEvent};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use serde_json::Value;
-use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_STREAM, text_sse, text_sse_without_stop, text_then_tool_use_sse, with_stop_reason};
+use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_STREAM, text_sse, text_sse_without_stop, text_then_tool_use_sse, with_stop_reason, with_usage};
 use support::inbox::migrated_postgres;
 use support::session::{Fixture, fixture, register_on};
 use testcontainers::ContainerAsync;
@@ -293,6 +293,17 @@ async fn a_length_finish_is_done_with_the_text_as_it_is() {
     let cut = last_sequence(&rig).await;
     let (end, _) = summarize_once(&rig, summary_spec(&rig, PromptCache::FiveMinutes, cut, 500)).await;
     assert_eq!(end, SummaryEnd::Done { text: "a cut summ".to_owned() });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_stop_at_the_context_window_is_context_exceeded() {
+    // 1000 uncached, 150000 cache-read and 39000 cache-write input tokens: 190000 with the output.
+    let reply = with_usage(&with_stop_reason(&text_sse("a cut summ"), "model_context_window_exceeded"), 1000, 150_000, 39_000, 10_000);
+    let rig = rig_or_skip!(vec![Reply::Sse(reply)]);
+    store(&rig, &run_of("a-user", "a-tail")).await;
+    let cut = last_sequence(&rig).await;
+    let (end, _) = summarize_once(&rig, summary_spec(&rig, PromptCache::FiveMinutes, cut, 500)).await;
+    assert_eq!(end, SummaryEnd::ContextExceeded);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -76,7 +76,8 @@ impl AgentRunner for HelikonAgentRunner {
                 });
             }
         };
-        let agent = build_agent(&spec.agent, model, self.models.limits(&spec.agent.model_id).map(|l| l.max_output_tokens), history_len, spec.workspace);
+        let limits = self.models.limits(&spec.agent.model_id);
+        let agent = build_agent(&spec.agent, model, limits.map(|l| l.max_output_tokens), history_len, spec.workspace);
         let tool_defs: Vec<ToolDef> = agent.tools.iter().map(|t| ToolDef::from_tool::<(), _>(t.as_ref())).collect();
         let overhead = estimate_overhead(&spec.agent.instructions, &tool_defs, spec.turn.memory.as_deref());
         check_overhead(&spec.agent, overhead, &self.overhead, Instant::now());
@@ -92,7 +93,7 @@ impl AgentRunner for HelikonAgentRunner {
             record_usage(UsagePhase::Run, &r.usage);
         }
         let last_call = last_call_usage(&result);
-        let end = classify(result);
+        let end = classify(result, limits.map(|l| l.context_window_tokens));
         finish(end, last_call, overhead.total(), &session.take_buffer(), to_session_row)
     }
 
@@ -116,7 +117,8 @@ impl AgentRunner for HelikonAgentRunner {
                 };
             }
         };
-        let agent = build_flush_agent(&spec.agent, model, self.models.limits(&spec.agent.model_id).map(|l| l.max_output_tokens), history_len, spec.workspace);
+        let limits = self.models.limits(&spec.agent.model_id);
+        let agent = build_flush_agent(&spec.agent, model, limits.map(|l| l.max_output_tokens), history_len, spec.workspace);
         let ctx = RunContext::new(Arc::new(()), session as Arc<dyn Session>, HookRegistry::new(), TracerHandle::default(), spec.cancel).with_deferred_tool_calls(false);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(UserTurn {
@@ -130,7 +132,7 @@ impl AgentRunner for HelikonAgentRunner {
         if let Ok(r) = &result {
             record_usage(UsagePhase::Flush, &r.usage);
         }
-        flush_end(result)
+        flush_end(result, limits.map(|l| l.context_window_tokens))
     }
 }
 

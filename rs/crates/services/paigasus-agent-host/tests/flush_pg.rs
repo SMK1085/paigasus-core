@@ -25,7 +25,7 @@ use paigasus_agent_host_core::run::SessionRow;
 use paigasus_helikon::core::{ContentPart, SessionEvent};
 use sea_orm::{DatabaseConnection, TransactionTrait};
 use serde_json::{Value, json};
-use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_STREAM, text_sse, tool_use_sse};
+use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_STREAM, text_sse, tool_use_sse, with_stop_reason, with_usage};
 use support::inbox::migrated_postgres;
 use support::session::{Fixture, fixture, register_on};
 use support::wire::without_cache_control;
@@ -372,6 +372,29 @@ async fn context_length_in_the_flush_is_context_exceeded() {
     let (end, requests, _) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
     assert_eq!(end, FlushEnd::ContextExceeded);
     assert_eq!(requests.len(), 1, "a deterministic error is not retried");
+}
+
+/// A cut flush text whose call has 190000 input tokens (with the cache reads and writes) and
+/// `output` output tokens. The window of `register_on` is 200000.
+fn window_stop_reply(stop_reason: &str, output: u64) -> Reply {
+    Reply::Sse(with_usage(&with_stop_reason(&text_sse("a cut flu"), stop_reason), 1000, 150_000, 39_000, output))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_stop_at_the_context_window_is_context_exceeded() {
+    let rig = rig_or_skip!(vec![window_stop_reply("model_context_window_exceeded", 10_000)]);
+    store(&rig, &run_b()).await;
+    let (end, requests, _) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert_eq!(end, FlushEnd::ContextExceeded);
+    assert_eq!(requests.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_max_tokens_stop_one_token_below_the_window_is_done() {
+    let rig = rig_or_skip!(vec![window_stop_reply("max_tokens", 9_999)]);
+    store(&rig, &run_b()).await;
+    let (end, _, _) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert_eq!(end, FlushEnd::Done);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

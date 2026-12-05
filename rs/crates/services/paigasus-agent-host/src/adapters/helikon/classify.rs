@@ -16,11 +16,32 @@ use paigasus_helikon::core::{AgentError, ModelError, RunError, RunResult, StopRe
 
 use crate::application::worker::ports::{FlushEnd, RunEnd};
 
-/// Map the result of `TokioRunner::run` to its class.
-pub fn classify(result: Result<RunResult, RunError>) -> RunEnd {
+/// The error text of a run that stopped at the context window (O1).
+pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: the input and the output of the last model call fill the window";
+
+/// Map the result of `TokioRunner::run` to its class. `context_window` is the
+/// `context_window_tokens` of the model, `None` when the model has no limits.
+///
+/// A run that ends `Completed` or `Stopped` but whose last model call fills the context window is
+/// a context-window stop (O1). The provider maps the Anthropic stop `model_context_window_exceeded`
+/// to `Length`, so the run looks like a normal end with a cut output. It is classed as
+/// `ModelError::ContextLengthExceeded` is: deterministic, and the thread closes.
+pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>) -> RunEnd {
     match result {
+        Ok(r) if fills_window(r.last_call_usage.as_ref(), context_window) => deterministic(CONTEXT_WINDOW_STOP.to_owned(), true),
         Ok(r) => outcome(r),
         Err(e) => run_error(e),
+    }
+}
+
+/// True when the input and the output of one model call fill the context window. Since Helikon
+/// facade 0.12, `input_tokens` holds the uncached, the cache-read and the cache-write tokens, so
+/// the sum is the real context size. A normal `Length` stop ends at `max_output_tokens` with an
+/// input below the room, so it stays below the window. `None` (no usage or no limits) is false.
+pub fn fills_window(usage: Option<&TokenUsage>, context_window: Option<u32>) -> bool {
+    match (usage, context_window) {
+        (Some(u), Some(window)) => u.input_tokens.saturating_add(u.output_tokens) >= u64::from(window),
+        _ => false,
     }
 }
 
@@ -30,10 +51,13 @@ pub fn last_call_usage(result: &Result<RunResult, RunError>) -> Option<RunUsage>
     result.as_ref().ok().and_then(|r| r.last_call_usage.as_ref()).map(usage)
 }
 
-/// The end of a flush turn. A run that finishes is `Done`. The turn limit, a timeout, a refusal and
-/// every other error are `Failed`: a failed flush never blocks the compaction, the worker decides.
-pub fn flush_end(result: Result<RunResult, RunError>) -> FlushEnd {
+/// The end of a flush turn. A run that finishes is `Done`, unless its last model call fills the
+/// context window (O1): that is `ContextExceeded`, as `ModelError::ContextLengthExceeded` is. The
+/// turn limit, a timeout, a refusal and every other error are `Failed`: a failed flush never
+/// blocks the compaction, the worker decides.
+pub fn flush_end(result: Result<RunResult, RunError>, context_window: Option<u32>) -> FlushEnd {
     match result {
+        Ok(r) if fills_window(r.last_call_usage.as_ref(), context_window) => FlushEnd::ContextExceeded,
         Ok(_) => FlushEnd::Done,
         Err(RunError::Cancelled) => FlushEnd::Cancelled,
         Err(RunError::Agent(AgentError::Model(ModelError::ContextLengthExceeded))) => FlushEnd::ContextExceeded,
@@ -183,7 +207,7 @@ mod tests {
     use paigasus_agent_host_core::run::RunUsage;
     use paigasus_helikon::core::{AgentError, GuardrailKind, InvalidResume, ModelError, RunError, RunResult, SessionError, StopReason, TokenUsage, ToolError};
 
-    use super::{GatewayBackOff, classify, flush_end, last_call_usage};
+    use super::{CONTEXT_WINDOW_STOP, GatewayBackOff, classify, fills_window, flush_end, last_call_usage};
     use crate::application::worker::ports::{FlushEnd, RunEnd};
 
     fn ok(stop_reason: StopReason) -> Result<RunResult, RunError> {
@@ -280,13 +304,13 @@ mod tests {
         ];
         for (input, want) in cases {
             let shown = format!("{input:?}");
-            assert_eq!(label(&classify(input)), want, "input: {shown}");
+            assert_eq!(label(&classify(input, None)), want, "input: {shown}");
         }
     }
 
     #[test]
     fn a_credential_rejection_says_so() {
-        match classify(Err(agent_model(rejected(401)))) {
+        match classify(Err(agent_model(rejected(401))), None) {
             RunEnd::HostFault { error, retry_after: None } => {
                 assert!(error.starts_with("the gateway rejected the agent host credential (status 401, e)"), "{error}");
                 assert!(error.ends_with(": m"), "{error}");
@@ -302,7 +326,7 @@ mod tests {
             error_type: String::new(),
             message: String::new(),
         };
-        match classify(Err(agent_model(empty))) {
+        match classify(Err(agent_model(empty)), None) {
             RunEnd::HostFault { error, .. } => assert_eq!(error, "the gateway rejected the agent host credential (status 401)"),
             other => panic!("expected a host fault, got {other:?}"),
         }
@@ -310,11 +334,11 @@ mod tests {
 
     #[test]
     fn a_missing_route_and_a_failed_link_say_so() {
-        match classify(Err(agent_model(rejected(404)))) {
+        match classify(Err(agent_model(rejected(404))), None) {
             RunEnd::HostFault { error, .. } => assert!(error.starts_with("the gateway route is off, or the gateway does not know the model (status 404, e)"), "{error}"),
             other => panic!("expected a host fault, got {other:?}"),
         }
-        match classify(Err(agent_model(ModelError::Transport("refused".into())))) {
+        match classify(Err(agent_model(ModelError::Transport("refused".into()))), None) {
             RunEnd::HostFault { error, .. } => assert_eq!(error, "the gateway link failed: refused"),
             other => panic!("expected a host fault, got {other:?}"),
         }
@@ -340,7 +364,7 @@ mod tests {
             reasoning_tokens: 2,
         };
         assert_eq!(
-            classify(Ok(r)),
+            classify(Ok(r), None),
             RunEnd::Completed {
                 output: "done".to_owned(),
                 usage: want
@@ -362,7 +386,7 @@ mod tests {
 
     #[test]
     fn nul_in_an_error_text_is_replaced() {
-        let end = classify(Err(agent_model(ModelError::Refused { reason: "a\u{0}".into() })));
+        let end = classify(Err(agent_model(ModelError::Refused { reason: "a\u{0}".into() })), None);
         match end {
             RunEnd::Deterministic { error, close_thread: false } => {
                 assert!(error.contains('\u{FFFD}'), "{error:?}");
@@ -433,15 +457,96 @@ mod tests {
         ];
         for (input, want) in cases {
             let shown = format!("{input:?}");
-            assert_eq!(flush_end(input), want, "input: {shown}");
+            assert_eq!(flush_end(input, None), want, "input: {shown}");
         }
     }
 
     #[test]
     fn nul_in_a_flush_error_is_replaced() {
-        match flush_end(Err(agent_model(ModelError::Refused { reason: "a\u{0}".into() }))) {
+        match flush_end(Err(agent_model(ModelError::Refused { reason: "a\u{0}".into() })), None) {
             FlushEnd::Failed { error } => assert!(!error.contains('\u{0}') && error.contains('\u{FFFD}'), "{error:?}"),
             other => panic!("expected a failed flush, got {other:?}"),
         }
+    }
+
+    /// The model window of the window tests.
+    const WINDOW: u32 = 200_000;
+
+    /// A run that ends with `stop_reason` and whose last model call has this usage. `input` holds
+    /// the uncached, the cache-read and the cache-write tokens, as Helikon reports it.
+    fn ended_with(stop_reason: StopReason, input: u64, output: u64) -> Result<RunResult, RunError> {
+        let mut last = TokenUsage::default();
+        last.input_tokens = input;
+        last.output_tokens = output;
+        last.cached_input_tokens = input / 2;
+        let mut r = RunResult::default();
+        r.stop_reason = stop_reason;
+        r.final_output = "cut".to_owned();
+        r.last_call_usage = Some(last);
+        Ok(r)
+    }
+
+    #[test]
+    fn a_run_whose_last_call_fills_the_window_is_deterministic_and_closes_the_thread() {
+        for stop in [StopReason::Completed, StopReason::Stopped { reason: "r".into() }] {
+            for (input, output) in [(190_000, 10_000), (199_999, 1), (150_000, 60_000)] {
+                let end = classify(ended_with(stop.clone(), input, output), Some(WINDOW));
+                assert_eq!(
+                    end,
+                    RunEnd::Deterministic {
+                        error: CONTEXT_WINDOW_STOP.to_owned(),
+                        close_thread: true
+                    },
+                    "{stop:?} {input}+{output}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_one_token_below_the_window_keeps_its_end() {
+        let end = classify(ended_with(StopReason::Completed, 190_000, 9_999), Some(WINDOW));
+        assert_eq!(label(&end), "completed", "{end:?}");
+        let end = classify(ended_with(StopReason::Stopped { reason: "r".into() }, 190_000, 9_999), Some(WINDOW));
+        assert_eq!(label(&end), "stopped", "{end:?}");
+    }
+
+    #[test]
+    fn a_full_window_without_limits_or_usage_keeps_its_end() {
+        assert_eq!(label(&classify(ended_with(StopReason::Completed, 190_000, 10_000), None)), "completed");
+        assert_eq!(label(&classify(ok(StopReason::Completed), Some(WINDOW))), "completed", "no model call, no usage");
+    }
+
+    #[test]
+    fn an_error_keeps_its_class_with_a_window() {
+        assert_eq!(label(&classify(Err(agent_model(ModelError::ContextLengthExceeded)), Some(WINDOW))), "deterministic+close");
+        assert_eq!(label(&classify(Err(RunError::Timeout), Some(WINDOW))), "deterministic");
+    }
+
+    #[test]
+    fn fills_window_sums_the_input_and_the_output() {
+        let usage = |input: u64, output: u64| {
+            let mut u = TokenUsage::default();
+            u.input_tokens = input;
+            u.output_tokens = output;
+            u
+        };
+        assert!(fills_window(Some(&usage(100, 28)), Some(128)));
+        assert!(fills_window(Some(&usage(100, 29)), Some(128)));
+        assert!(!fills_window(Some(&usage(100, 27)), Some(128)));
+        assert!(!fills_window(None, Some(128)));
+        assert!(!fills_window(Some(&usage(100, 28)), None));
+        assert!(fills_window(Some(&usage(u64::MAX, 1)), Some(128)), "the sum saturates");
+    }
+
+    #[test]
+    fn a_flush_whose_last_call_fills_the_window_is_context_exceeded() {
+        assert_eq!(flush_end(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW)), FlushEnd::ContextExceeded);
+        assert_eq!(
+            flush_end(ended_with(StopReason::Stopped { reason: "r".into() }, 190_000, 10_000), Some(WINDOW)),
+            FlushEnd::ContextExceeded
+        );
+        assert_eq!(flush_end(ended_with(StopReason::Completed, 190_000, 9_999), Some(WINDOW)), FlushEnd::Done);
+        assert_eq!(flush_end(ended_with(StopReason::Completed, 190_000, 10_000), None), FlushEnd::Done);
     }
 }

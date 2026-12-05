@@ -25,6 +25,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::build_agent;
+use super::classify::fills_window;
 use super::context_metrics::{UsagePhase, record_usage};
 use super::model_registry::ModelRegistry;
 use super::runner::MODEL_NOT_REGISTERED;
@@ -66,6 +67,7 @@ impl HelikonSummarizer {
         // The call runs no tool, so nothing touches this workspace: its scope matches no stored file.
         let scope = MemoryScope::new(spec.agent.id.clone(), PrincipalId::from_uuid(Uuid::new_v4()));
         let sealed = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(self.db.clone())), scope, MemoryCaps::default())));
+        let context_window = self.models.limits(&spec.agent.model_id).map(|l| l.context_window_tokens);
         let agent = build_agent(&spec.agent, model.clone(), Some(spec.max_tokens), history_len, sealed);
 
         let mut request = ModelRequest::new();
@@ -93,7 +95,7 @@ impl HelikonSummarizer {
         }
         match error {
             Some(e) => model_error(&e),
-            None => end_of(collected),
+            None => end_of(collected, context_window),
         }
     }
 }
@@ -151,10 +153,14 @@ async fn collect(mut stream: BoxStream<'static, Result<ModelEvent, ModelError>>)
 }
 
 /// The end of a stream with no error. The summary is `Done` only after a `Finish` event: a stream
-/// without one was cut. A `Length` finish is `Done`, and the text is used as it is. A finish that
-/// ends with a tool call is `Done` too, because the call is ignored.
-fn end_of(c: Collected) -> SummaryEnd {
+/// without one was cut. A `Length` finish is `Done`, and the text is used as it is, unless the
+/// call filled the context window (O1): the input and the output of the call are at least
+/// `context_window`. That `Length` is `ContextExceeded`, as `ModelError::ContextLengthExceeded`
+/// is, so a summary that the window cut never replaces the history. A finish that ends with a tool
+/// call is `Done` too, because the call is ignored.
+fn end_of(c: Collected, context_window: Option<u32>) -> SummaryEnd {
     match c.finish {
+        Some(FinishReason::Length) if fills_window(c.usage.as_ref(), context_window) => return SummaryEnd::ContextExceeded,
         Some(FinishReason::Stop | FinishReason::Length | FinishReason::ToolCalls) => {}
         Some(other) => {
             return SummaryEnd::Failed {
@@ -200,7 +206,7 @@ mod tests {
         let (collected, error) = collect(Box::pin(stream::iter(events))).await;
         match error {
             Some(e) => model_error(&e),
-            None => end_of(collected),
+            None => end_of(collected, None),
         }
     }
 
@@ -275,9 +281,47 @@ mod tests {
             usage: None,
             finish: Some(FinishReason::Stop),
         };
-        match end_of(c) {
+        match end_of(c, None) {
             SummaryEnd::Done { text } => assert!(!text.contains('\0'), "{text:?}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The model window of the window tests.
+    const WINDOW: u32 = 200_000;
+
+    fn cut(finish: FinishReason, input: u64, output: u64) -> Collected {
+        let mut usage = TokenUsage::default();
+        usage.input_tokens = input;
+        usage.output_tokens = output;
+        Collected {
+            text: "a cut summ".to_owned(),
+            usage: Some(usage),
+            finish: Some(finish),
+        }
+    }
+
+    #[test]
+    fn a_length_finish_that_fills_the_window_is_context_exceeded() {
+        assert_eq!(end_of(cut(FinishReason::Length, 190_000, 10_000), Some(WINDOW)), SummaryEnd::ContextExceeded);
+        assert_eq!(end_of(cut(FinishReason::Length, 199_999, 2), Some(WINDOW)), SummaryEnd::ContextExceeded);
+        let mut blank = cut(FinishReason::Length, 190_000, 10_000);
+        blank.text = String::new();
+        assert_eq!(end_of(blank, Some(WINDOW)), SummaryEnd::ContextExceeded, "the window wins over an empty text");
+    }
+
+    #[test]
+    fn a_length_finish_one_token_below_the_window_is_done() {
+        assert_eq!(end_of(cut(FinishReason::Length, 190_000, 9_999), Some(WINDOW)), SummaryEnd::Done { text: "a cut summ".to_owned() });
+    }
+
+    #[test]
+    fn a_full_window_without_limits_or_usage_or_with_a_stop_is_done() {
+        let done = SummaryEnd::Done { text: "a cut summ".to_owned() };
+        assert_eq!(end_of(cut(FinishReason::Length, 190_000, 10_000), None), done);
+        let mut no_usage = cut(FinishReason::Length, 0, 0);
+        no_usage.usage = None;
+        assert_eq!(end_of(no_usage, Some(WINDOW)), done);
+        assert_eq!(end_of(cut(FinishReason::Stop, 190_000, 10_000), Some(WINDOW)), done, "only a Length finish is a window stop");
     }
 }

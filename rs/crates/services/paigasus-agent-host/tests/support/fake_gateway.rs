@@ -274,6 +274,25 @@ pub fn with_stop_reason(sse: &str, stop_reason: &str) -> String {
     render(&all)
 }
 
+/// `sse` with the usage of its `message_start` and its `message_delta` frames set. The provider
+/// adds `input`, `cache_read` and `cache_write` to the `input_tokens` of a call.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn with_usage(sse: &str, input: u64, cache_read: u64, cache_write: u64, output: u64) -> String {
+    let mut all = frames(sse);
+    for (_, data) in &mut all {
+        let usage = match data["type"].as_str() {
+            Some("message_start") => &mut data["message"]["usage"],
+            Some("message_delta") => &mut data["usage"],
+            _ => continue,
+        };
+        usage["input_tokens"] = json!(input);
+        usage["cache_read_input_tokens"] = json!(cache_read);
+        usage["cache_creation_input_tokens"] = json!(cache_write);
+        usage["output_tokens"] = json!(output);
+    }
+    render(&all)
+}
+
 /// One tool call: `message_start`, block 0 of `PARALLEL_TOOL_USE` with the id and the name set,
 /// one `input_json_delta` frame that holds `input`, and the closing frames.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
