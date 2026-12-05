@@ -789,6 +789,7 @@ async fn shutdown_during_the_summary_commits_no_summary() {
 
 #[tokio::test(start_paused = true)]
 async fn a_lost_lease_during_the_summary_commits_no_summary() {
+    let (logs, _log_guard) = paigasus_logging::test_support::capture_logs();
     // The heartbeat finds the lease lost while the summary call waits. The call then ends as
     // `Done`, as the runtime can.
     let r = rig(Parts {
@@ -801,4 +802,8 @@ async fn a_lost_lease_during_the_summary_commits_no_summary() {
     assert_eq!(r.summarizer.calls().len(), 1);
     assert_eq!(r.calls(), ["Commit"], "a lost lease commits no summary");
     assert_eq!(r.leases.releases(), 0);
+    let text = logs.text();
+    let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN") && l.contains("lease_lost") && l.contains("summary")).collect();
+    assert_eq!(warns.len(), 1, "{text}");
+    assert!(warns[0].contains("phase=\"summary\"") || warns[0].contains("phase=summary"), "{}", warns[0]);
 }

@@ -139,8 +139,9 @@ fn sort_error(job: &CompactionJob, write: &'static str, e: CommitError) -> Flow<
 /// Before and after a model call: a lost lease drops the keeper, then a shutdown releases the
 /// lease. The end of a cancelled call is not always `Cancelled` (runtime-tokio can end it as
 /// `Done`), so the worker checks its own state and does not trust the end.
-fn check(keeper: &LeaseKeeper, shutdown: &CancellationToken) -> Flow<()> {
+fn check(job: &CompactionJob, phase: &'static str, keeper: &LeaseKeeper, shutdown: &CancellationToken) -> Flow<()> {
     if keeper.is_lost() {
+        tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), phase, outcome = "lease_lost", "the lease was lost during a compaction model call; the worker drops the lease");
         return Err(CompactionStep::Drop);
     }
     if shutdown.is_cancelled() {
@@ -298,7 +299,7 @@ impl RunWorker {
             return Ok(Flushed::Done);
         }
         // No model call on a lost lease or after a shutdown.
-        check(keeper, shutdown)?;
+        check(job, "flush", keeper, shutdown)?;
         // A new workspace, so the memory text is the memory as it is after the run commit.
         let scope = MemoryScope::new(job.agent.id.clone(), job.principal.clone());
         let ws = Arc::new(Mutex::new(MemoryWorkspace::new(p.memory.clone(), scope, self.settings.caps)));
@@ -333,7 +334,7 @@ impl RunWorker {
                 turn.await
             }
         };
-        check(keeper, shutdown)?;
+        check(job, "flush", keeper, shutdown)?;
         match end {
             FlushEnd::Done => {}
             FlushEnd::Failed { error } => return Ok(Flushed::Failed(error)),
@@ -361,7 +362,7 @@ impl RunWorker {
     /// Step 7: the summary call (spec §13.4), then the commit of the `compacted` row.
     async fn summarize(&self, keeper: &LeaseKeeper, job: &CompactionJob, cut: &Cut, context_tokens: u64, shutdown: &CancellationToken) -> Flow<()> {
         let p = &self.ports;
-        check(keeper, shutdown)?;
+        check(job, "summary", keeper, shutdown)?;
         let cancel = keeper.cancellation();
         let spec = SummarySpec {
             agent: job.agent.clone(),
@@ -381,7 +382,7 @@ impl RunWorker {
                 call.await
             }
         };
-        check(keeper, shutdown)?;
+        check(job, "summary", keeper, shutdown)?;
         let text = match end {
             SummaryEnd::Done { text } => text,
             SummaryEnd::ContextExceeded => return self.close(keeper, job, Mode::Summarize, CONTEXT_EXCEEDED, shutdown).await,
