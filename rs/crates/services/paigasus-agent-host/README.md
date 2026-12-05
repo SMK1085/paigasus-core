@@ -31,7 +31,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
 | `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
 | `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
-| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. Do not set it lower than the real window of the provider: a run whose last call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread (see Known limits). |
+| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value also closes the thread (see Known limits). |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -176,7 +176,7 @@ Each `[[models]]` table has these keys:
 - `model`: the model id that the gateway gets. It is not empty.
 - `max_output_tokens`: required. Range 1 to 128000.
 - `context_window_tokens`: required. It must be at least `max_output_tokens` plus 2 and at most 2000000.
-  Do not set it lower than the real window of the provider. If it is lower, a run whose last model call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
+  If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value fails a run as `deterministic`, and a flush ends `context_exceeded`. Both close the thread. A normal end of the turn does not close the thread.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
 The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
@@ -344,20 +344,20 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - The prompt cache looks back at most 20 positions from a breakpoint. In the soak test, each normal run adds 2 positions. A run with many tool calls can pass the limit and miss the cache.
 - The Anthropic stop reason `model_context_window_exceeded` maps to `Length`. The Bedrock provider 0.3.8 also maps this stop to `Length`.
   Bedrock signals an input that is over the window with a `ValidationException`, and the provider maps it to `ContextLengthExceeded`.
-  The host finds a stop at the window from the usage of the last model call. The input tokens include the cache reads and the cache writes.
-  When the input tokens and the output tokens are at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
+  The host finds a stop at the window from the finish reason and the usage of the last model call. The input tokens include the cache reads and the cache writes.
+  When the finish reason is `Length` and the input tokens and the output tokens are at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
   A run fails as `deterministic` and closes the thread. A flush and a summary end as `context_exceeded`, so a cut summary does not replace the history.
   A normal `max_tokens` stop ends at `max_output_tokens`. It stays below the window when the input is below the room (the window minus `max_output_tokens`).
   When the input is equal to the room and the output reaches `max_output_tokens`, the sum is equal to the window. The window rule then applies to that stop too.
   It then keeps its end: a run is `completed` with the cut output, and a summary is `done`.
   A window-stop run still counts its tokens in the token counters (phase `run`). A run that ends with `ContextLengthExceeded` counts no tokens.
-  The run and the flush paths have no finish reason, so the host uses only the usage there. So `context_window_tokens` must not be lower than the real window of the provider.
-  If it is lower, a run whose last call ends at or above the configured value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
-  The future fix is a per-call wrapper that records the finish reason and the usage of the last model call. It would also cover the tool-call `Length` path below.
+  A run and a flush record the finish reason and the usage of each model call with a wrapper around the model. The wrapper does not change the request or the stream.
+  A normal end of the turn (`end_turn`, or a tool call) does not close the thread, also at or above `context_window_tokens`.
+  If the stream of the last call has no finish reason, the host uses only the usage.
+  If `context_window_tokens` is lower than the real window of the provider, a `max_tokens` stop whose input and output reach the configured value also closes the thread.
   The host does not apply this rule to a model that has no `[[models]]` limits.
-- A tool-call turn that the model cuts with `Length` fails as `deterministic`, and the thread stays open. The rule above does not apply to it.
-  The run result of that path holds no usage of the last model call, so the host cannot measure the window. A thread can fail in the same way on each event.
-  A later change covers it.
+- A tool-call turn that the model cuts with `Length` fails as `deterministic`. When the input tokens and the output tokens of that call are at least `context_window_tokens`, the thread closes, as for the stop above.
+  A flush ends `context_exceeded` in this case, and commits its memory changes before the close. Below the window, the thread of the run stays open, and the flush fails.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
   The room is `context_window_tokens` minus `max_output_tokens`.

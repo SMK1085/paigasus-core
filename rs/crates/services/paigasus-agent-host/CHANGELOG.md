@@ -82,14 +82,20 @@ manifest sets `publish = false`.
 
 ### Changed
 
+- The window rule now uses the finish reason of the last model call. A run and a flush record the
+  finish reason and the usage of each model call with a wrapper around the model. The wrapper does
+  not change the request, so the prompt cache does not change. A normal end of the turn no longer
+  closes the thread, also at or above `context_window_tokens`. A tool-call turn that `Length` cuts
+  at the window now closes the thread. Before, the run failed as `deterministic` and the thread
+  stayed open, so each later event on the thread could fail in the same way. A flush in this case
+  now ends `context_exceeded` and commits its memory changes before the close.
 - A model call that fills the context window now closes the thread. The Anthropic stop
   `model_context_window_exceeded` maps to `Length`. Before, the host committed the cut output as a
   `completed` run, and the thread stayed open. Now, when the input tokens and the output tokens of
   the last model call are at least `context_window_tokens`, the host treats the end as
   `ContextLengthExceeded`. A run fails as `deterministic` and closes the thread. A flush or a summary
   ends as `context_exceeded`, so a cut summary does not replace the history. A normal `max_tokens`
-  stop below the window keeps its end. A tool-call turn that `Length` cuts is not changed. Do not
-  set `context_window_tokens` below the real window of the provider.
+  stop below the window keeps its end.
 - A flush turn that ends `context_exceeded` now commits its memory changes before the host closes
   the thread. This applies to a stop at the window and to the 400 error. Before, the host closed the
   thread and the memory that the earlier calls of the turn wrote was lost.
