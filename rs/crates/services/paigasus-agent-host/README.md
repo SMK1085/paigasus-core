@@ -356,8 +356,13 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   If the stream of the last call has no finish reason, the host uses only the usage.
   If `context_window_tokens` is lower than the real window of the provider, a `max_tokens` stop whose input and output reach the configured value also closes the thread.
   The host does not apply this rule to a model that has no `[[models]]` limits.
-- A tool-call turn that the model cuts with `Length` fails as `deterministic`. When the input tokens and the output tokens of that call are at least `context_window_tokens`, the thread closes, as for the stop above.
-  A flush ends `context_exceeded` in this case, and commits its memory changes before the close. Below the window, the thread of the run stays open, and the flush fails.
+- A tool-call turn that the model cuts with `Length` fails as `deterministic`. When the input
+  tokens and the output tokens of that call are at least `context_window_tokens`, the thread
+  closes, as for the stop above.
+  A flush ends `context_exceeded` in this case, and commits its memory changes before the close.
+  Below the window, the thread of the run stays open, and the flush fails.
+  This run ends with an error, so it counts no tokens in the token counters. But its model calls
+  used tokens.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
   The room is `context_window_tokens` minus `max_output_tokens`.
@@ -400,7 +405,8 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
-| `Completed` or `Stopped` whose last call fills the window | deterministic, and the thread closes |
+| `Completed` or `Stopped` whose last call ends with `Length` (or has no recorded finish) and fills the window | deterministic, and the thread closes |
+| `ToolCallsNotRun` with `Length` whose last call fills the window | deterministic, and the thread closes |
 | Other error | transient |
 
 **The pool pause.** The worker pool counts host faults in a row. After `worker.host_fault_pause_after` faults (default 3), every worker waits before its next claim.
