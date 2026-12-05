@@ -1462,9 +1462,15 @@ section 5.7, criterion 8).
 
 What the operator sees:
 
-- A stream, `on_failure = "block"`: the client gets one `(malformed)` notice. The gateway drops
-  the failed records. The captures drop 4 records each. In the run `n2__r2.sse` the gateway had
-  already decided one call (`get_weather`) before the failure.
+- A stream, `on_failure = "block"`: in each of the three stream captures, the client gets one
+  `(malformed)` notice, in choice 0. The gateway drops the failed records. The captures drop 4
+  records each. In the run `n2__r2.sse` the gateway had already decided one call (`get_weather`)
+  before the failure.
+- In the runs `n2.sse` and `n2__r3.sse`, the notice names the call `unknown`, not
+  `get_weather`. In these runs, choice 1 sends its call before choice 0. That record fails, and
+  it blocks the hold of choice 0 before the call of choice 0 arrives.
+- Choice 1 keeps its records without tool data. Its `finish_reason` can still be `tool_calls`,
+  with no call.
 - A body, `on_failure = "block"`: the client gets the HTTP status 502 with the code
   `tool-interception-malformed-response`.
 - The counter `gateway_tool_interception_records_dropped_total{reason="malformed"}` rises for each
@@ -1503,9 +1509,24 @@ This holds for all three stream formats:
 - Anthropic Messages.
 - OpenAI Responses.
 
-Under `block`, a malformed record that carries tool data gives the `(malformed)` notice, in all
-three formats. The gateway never removes such a record without a notice. Under `allow`, the notice
-is not sent, and the failing record is in the output.
+Under `block`, a record that fails and carries tool data gives the `(malformed)` notice, in all
+three formats. This applies to a malformed record and to a deviating record. The notice can name
+the call `unknown`. Under `allow`, the notice is not sent, and the failing record is in the output.
+
+Some limits remain under `block`. In these cases the client gets no notice for a record, or one
+notice too many:
+
+- A tool key that is JSON-escaped, in a record that is not valid JSON. The gateway does not see
+  the tool data. It removes the record with no notice.
+- OpenAI chat: the hold of choice 0 is already decided, and a later record that fails carries
+  tool data. The gateway removes the record. It does not give a second notice.
+- OpenAI Responses: a lifecycle or terminal record that fails carries tool items, and no
+  client-run item is open. The gateway keeps the next output index for a notice item named
+  `unknown`. The client can get this notice in addition to the notices of its calls.
+- OpenAI Responses: after such a failure, a real item can arrive at the kept index. The gateway
+  changes that item into the notice, and the text of the item is lost.
+
+In each case, no unchecked call reaches the client. The SMA-749 spec, section 11, has the details.
 
 For a body, `allow` gives the unchecked body to the client. Use `"block"`, the default, where
 enforcement matters.
