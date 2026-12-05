@@ -196,4 +196,16 @@ impl Iam for StubIam {
             None => Ok(allowed),
         }
     }
+
+    async fn get_compiled_agent_policies(&self, _caller: &CallerCredential, _org_prn: &str) -> Result<paigasus_agent_host::adapters::iam::CompiledAgentSet, IamError> {
+        panic!("this fake serves no agent policies");
+    }
+
+    async fn check_agent_principal(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<paigasus_agent_host_core::permission::PrincipalStanding, IamError> {
+        panic!("this fake serves no principal check");
+    }
+
+    async fn check_principal_bind(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<bool, IamError> {
+        panic!("this fake serves no bind check");
+    }
 }

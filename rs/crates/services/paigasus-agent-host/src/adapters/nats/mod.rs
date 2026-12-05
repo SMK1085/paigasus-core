@@ -2,6 +2,7 @@
 
 //! The NATS source (spec §9): the channels, the tenancy rule and the pull consumer.
 
+pub mod agent_policy_events;
 pub mod channels;
 pub mod consumer;
 pub mod tenancy;
