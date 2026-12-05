@@ -456,7 +456,8 @@ fn every_upstream_capture_has_one_manifest_entry() {
 }
 
 /// The rules of spec § 5.4 between the fields of one entry, with ruling F1: `decision`,
-/// `differential` and `reason` belong to each rule, and may be `null` until the checkpoint.
+/// `differential` and `reason` belong to each rule. They could be `null` until the checkpoint.
+/// The checkpoint is past (2026-12-05), so every rule of a `reject` entry has a decision.
 #[test]
 fn the_manifest_is_consistent() {
     let m = manifest();
@@ -494,6 +495,9 @@ fn the_manifest_is_consistent() {
         for r in &e.rules {
             assert!(r.class == "malformed" || r.class == "deviation", "{f}: class {}", r.class);
             assert!(!r.rule.is_empty(), "{f}: a rule with no name");
+            if e.verdict == Verdict::Reject {
+                assert!(r.decision.is_some(), "{f}: rule {} of a reject has no decision", r.rule);
+            }
             if r.decision.is_some() {
                 assert!(r.differential.is_some(), "{f}: rule {} has a decision and no differential", r.rule);
                 assert!(r.reason.as_deref().is_some_and(|s| !s.trim().is_empty()), "{f}: rule {} has a decision and no reason", r.rule);
