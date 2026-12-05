@@ -12,6 +12,8 @@ manifest sets `publish = false`.
 
 ### Added
 
+- The metric `agent_host_lease_lost_total` now starts at zero for every value of its `operation`
+  label (12 values). The first lost lease of each kind is now visible to `increase()`.
 - The event screen `injection_markers`. It is on by default. It flags an inbox event that holds an
   injection marker, and the event goes to `dead`. Config: `[screen]` with `adapter` and
   `min_severity` (default `medium`). To switch it off, set `AGENT_HOST_SCREEN__ADAPTER=allow_all`.

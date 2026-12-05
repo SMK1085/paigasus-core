@@ -543,11 +543,11 @@ fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
     }
 }
 
-/// Registers the `# HELP` and `# TYPE` text of the metric families of this service. The names
-/// come from `names::`, so they cannot drift from `names::ALL`.
 /// The help text of `AGENT_HOST_LEASE_LOST_TOTAL`. It names every `LeaseLostOperation`.
 const LEASE_LOST_HELP: &str = "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown, deadline, flush, compaction, close_thread or compaction_guard).";
 
+/// Registers the `# HELP` and `# TYPE` text of the metric families of this service. The names
+/// come from `names::`, so they cannot drift from `names::ALL`.
 fn describe_agent_host_metrics() {
     use metrics::{describe_counter, describe_gauge, describe_histogram};
 
@@ -669,8 +669,14 @@ mod tests {
 
     #[test]
     fn the_lease_lost_help_names_every_operation() {
-        for operation in LeaseLostOperation::ALL {
-            assert!(LEASE_LOST_HELP.contains(operation.as_str()), "{} is not in {LEASE_LOST_HELP}", operation.as_str());
-        }
+        // The values sit between "(" and ")." and are split by ", " and " or ".
+        let list = LEASE_LOST_HELP
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(")."))
+            .map(|(list, _)| list)
+            .expect("a value list in parentheses");
+        let named: std::collections::BTreeSet<&str> = list.split(", ").flat_map(|part| part.split(" or ")).collect();
+        let every: std::collections::BTreeSet<&str> = LeaseLostOperation::ALL.iter().map(|o| o.as_str()).collect();
+        assert_eq!(named, every, "the help text and LeaseLostOperation::ALL name different values");
     }
 }

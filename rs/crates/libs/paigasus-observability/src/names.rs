@@ -158,72 +158,6 @@ pub const AGENT_HOST_INBOX_EVENTS_DUPLICATE_TOTAL: &str = "agent_host_inbox_even
 pub const AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL: &str = "agent_host_inbox_events_payload_mismatch_total";
 /// Lease losses of the agent host. The label `operation` is one value of `LeaseLostOperation`: `heartbeat`, `claim`, `commit`, `screen_out`, `back_off`, `host_fault`, `release_after_shutdown`, `deadline`, `flush`, `compaction`, `close_thread` or `compaction_guard`.
 pub const AGENT_HOST_LEASE_LOST_TOTAL: &str = "agent_host_lease_lost_total";
-
-/// The `operation` label of `AGENT_HOST_LEASE_LOST_TOTAL`. Every lost lease is counted through
-/// this type, so `ALL` lists every value that can be emitted and `prime_all` sets each series to 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeaseLostOperation {
-    Heartbeat,
-    Claim,
-    Commit,
-    ScreenOut,
-    BackOff,
-    HostFault,
-    ReleaseAfterShutdown,
-    Deadline,
-    Flush,
-    Compaction,
-    CloseThread,
-    CompactionGuard,
-}
-
-impl LeaseLostOperation {
-    /// Every value of the label.
-    pub const ALL: [Self; 12] = [
-        Self::Heartbeat,
-        Self::Claim,
-        Self::Commit,
-        Self::ScreenOut,
-        Self::BackOff,
-        Self::HostFault,
-        Self::ReleaseAfterShutdown,
-        Self::Deadline,
-        Self::Flush,
-        Self::Compaction,
-        Self::CloseThread,
-        Self::CompactionGuard,
-    ];
-
-    /// The label value.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Heartbeat => "heartbeat",
-            Self::Claim => "claim",
-            Self::Commit => "commit",
-            Self::ScreenOut => "screen_out",
-            Self::BackOff => "back_off",
-            Self::HostFault => "host_fault",
-            Self::ReleaseAfterShutdown => "release_after_shutdown",
-            Self::Deadline => "deadline",
-            Self::Flush => "flush",
-            Self::Compaction => "compaction",
-            Self::CloseThread => "close_thread",
-            Self::CompactionGuard => "compaction_guard",
-        }
-    }
-
-    /// Counts one lost lease of this operation.
-    pub fn count(self) {
-        metrics::counter!(AGENT_HOST_LEASE_LOST_TOTAL, "operation" => self.as_str()).increment(1);
-    }
-
-    /// Sets the series of every operation to 0, so that the first loss of each is visible to `increase()`.
-    pub fn prime_all() {
-        for operation in Self::ALL {
-            metrics::counter!(AGENT_HOST_LEASE_LOST_TOTAL, "operation" => operation.as_str()).increment(0);
-        }
-    }
-}
 /// Claims that committed with at least one event. Each claim opens one run.
 pub const AGENT_HOST_CLAIMS_TOTAL: &str = "agent_host_claims_total";
 /// Inbox events that a claim moved to `dead` (spec §8.4.1).
@@ -532,6 +466,72 @@ pub const IAM_NATS_PUBLISH_DURATION_SECONDS: &str = "iam_nats_publish_duration_s
 /// (CodeRabbit, PR 112). Keep `instance` to see which replica is down, or use `min by (job)` to
 /// ask "are all replicas connected". Never `sum`.
 pub const IAM_NATS_CONNECTED: &str = "iam_nats_connected";
+
+/// The `operation` label of `AGENT_HOST_LEASE_LOST_TOTAL`. Every lost lease is counted through
+/// this type, so `ALL` lists every value that can be emitted and `prime_all` sets each series to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseLostOperation {
+    Heartbeat,
+    Claim,
+    Commit,
+    ScreenOut,
+    BackOff,
+    HostFault,
+    ReleaseAfterShutdown,
+    Deadline,
+    Flush,
+    Compaction,
+    CloseThread,
+    CompactionGuard,
+}
+
+impl LeaseLostOperation {
+    /// Every value of the label.
+    pub const ALL: [Self; 12] = [
+        Self::Heartbeat,
+        Self::Claim,
+        Self::Commit,
+        Self::ScreenOut,
+        Self::BackOff,
+        Self::HostFault,
+        Self::ReleaseAfterShutdown,
+        Self::Deadline,
+        Self::Flush,
+        Self::Compaction,
+        Self::CloseThread,
+        Self::CompactionGuard,
+    ];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Heartbeat => "heartbeat",
+            Self::Claim => "claim",
+            Self::Commit => "commit",
+            Self::ScreenOut => "screen_out",
+            Self::BackOff => "back_off",
+            Self::HostFault => "host_fault",
+            Self::ReleaseAfterShutdown => "release_after_shutdown",
+            Self::Deadline => "deadline",
+            Self::Flush => "flush",
+            Self::Compaction => "compaction",
+            Self::CloseThread => "close_thread",
+            Self::CompactionGuard => "compaction_guard",
+        }
+    }
+
+    /// Counts one lost lease of this operation.
+    pub fn count(self) {
+        metrics::counter!(AGENT_HOST_LEASE_LOST_TOTAL, "operation" => self.as_str()).increment(1);
+    }
+
+    /// Sets the series of every operation to 0, so that the first loss of each is visible to `increase()`.
+    pub fn prime_all() {
+        for operation in Self::ALL {
+            metrics::counter!(AGENT_HOST_LEASE_LOST_TOTAL, "operation" => operation.as_str()).increment(0);
+        }
+    }
+}
 
 /// Every metric family this workspace emits — the drift test (`tests/drift.rs`) extracts every
 /// `iam_`/`gateway_`/`agent_host_`-prefixed identifier from the committed dashboard/rule `expr`s, strips a
