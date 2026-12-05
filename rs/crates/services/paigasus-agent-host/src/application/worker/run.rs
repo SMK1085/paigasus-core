@@ -216,7 +216,9 @@ impl RunWorker {
                 Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
             }
         }
+        // A lost lease ends the run as a guarded read does: drop and count `discarded`.
         if keeper.is_lost() {
+            count_run("discarded");
             return Step::Drop;
         }
 
@@ -234,6 +236,7 @@ impl RunWorker {
         };
         // Review Focus 3: the lease can be lost during the run start. No model call on a lost lease.
         if keeper.is_lost() {
+            count_run("discarded");
             return Step::Drop;
         }
 
@@ -784,6 +787,7 @@ mod tests {
         let screen = FakeScreen {
             flag: HashSet::from([event(1).id]),
             fail: false,
+            ..FakeScreen::default()
         };
         let r = rig(Parts { screen, ..Parts::default() });
         assert_eq!(r.serve().await, LeaseEnd::Released);
@@ -803,6 +807,7 @@ mod tests {
         let screen = FakeScreen {
             flag: HashSet::from([event(1).id, event(2).id]),
             fail: false,
+            ..FakeScreen::default()
         };
         let r = rig(Parts {
             screen,
@@ -821,7 +826,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_screen_error_backs_off_every_claimed_event() {
         let r = rig(Parts {
-            screen: FakeScreen { flag: HashSet::new(), fail: true },
+            screen: FakeScreen { fail: true, ..FakeScreen::default() },
             ..Parts::default()
         });
         assert_eq!(r.serve().await, LeaseEnd::Released);
@@ -855,6 +860,7 @@ mod tests {
         let screen = FakeScreen {
             flag: HashSet::from([event(1).id]),
             fail: false,
+            ..FakeScreen::default()
         };
         let r = rig(Parts {
             screen,
@@ -1188,6 +1194,8 @@ mod tests {
     /// the local deadline, and the heartbeat at 10 s gives `LeaseLost`.
     #[tokio::test(start_paused = true)]
     async fn a_lease_lost_before_the_model_call_writes_nothing() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
         let r = rig(Parts {
             heartbeat: Err(HeartbeatError::LeaseLost),
             memory: TestMemoryStore {
@@ -1199,6 +1207,27 @@ mod tests {
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
         assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
+    }
+
+    /// The lease is lost during the screen, which is not a guarded read. The check after the screen
+    /// drops the lease and counts the run as `discarded`, as a guarded read does.
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_lost_during_the_screen_counts_a_discarded_run() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            heartbeat: Err(HeartbeatError::LeaseLost),
+            screen: FakeScreen {
+                delay: Some(Duration::from_secs(25)),
+                ..FakeScreen::default()
+            },
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Dropped);
+        assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
     #[tokio::test(start_paused = true)]

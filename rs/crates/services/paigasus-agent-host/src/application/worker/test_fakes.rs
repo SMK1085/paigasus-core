@@ -313,16 +313,21 @@ impl AgentResolver for FakeResolver {
     }
 }
 
-/// The screen: it flags the chosen events, or fails for every event.
+/// The screen: it flags the chosen events, or fails for every event. With `delay`, each screen
+/// call waits that long first.
 #[derive(Default)]
 pub(crate) struct FakeScreen {
     pub flag: HashSet<EventId>,
     pub fail: bool,
+    pub delay: Option<Duration>,
 }
 
 #[async_trait]
 impl EventScreen for FakeScreen {
     async fn screen(&self, event: &InboxEvent) -> Result<ScreenVerdict, ScreenError> {
+        if let Some(delay) = self.delay {
+            tokio::time::sleep(delay).await;
+        }
         if self.fail {
             return Err(ScreenError("the detector is down".into()));
         }
