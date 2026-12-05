@@ -115,6 +115,12 @@
 # extra_ca_bundle_path = "/etc/ssl/extra.pem"   # ADDs to the platform roots. Roots only. Read once at boot
 # apply_deadline_secs = 10                      # at least 1, less than lease.ttl_secs
 
+# The event screen. It is on by default. A flagged event goes to "dead" and is not replayed.
+# An unknown key or value stops the boot.
+# [screen]
+# adapter = "injection_markers"   # "injection_markers" or "allow_all" (the screen is off)
+# min_severity = "medium"         # info | low | medium | high. No effect with allow_all
+
 # [timers]
 # enabled = true                          # run the scheduler loop. false stops only the loop. The tools still work
 # poll_interval_secs = 5                  # the time between two passes. Range 1 to 300

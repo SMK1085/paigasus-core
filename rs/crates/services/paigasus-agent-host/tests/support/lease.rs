@@ -85,6 +85,21 @@ pub async fn insert_pending_event(db: &DatabaseConnection, inbox: Uuid, event: U
     .expect("insert pending event");
 }
 
+/// Inserts one pending event like `insert_pending_event`, with a CloudEvents envelope whose `data`
+/// is `data`. The table has no `data` column: the repository reads `envelope["data"]`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn insert_pending_event_with_data(db: &DatabaseConnection, inbox: Uuid, event: Uuid, age_secs: i64, data: serde_json::Value) {
+    let envelope = serde_json::json!({"specversion": "1.0", "id": event, "source": "test", "type": "test.event", "data": data});
+    let envelope = envelope.to_string().replace('\'', "''");
+    db.execute_unprepared(&format!(
+        "INSERT INTO inbox_event (id, inbox_id, source, ce_id, ce_type, envelope, received_at, not_before) \
+         VALUES ('{event}', '{inbox}', 'urn:test', '{event}', 'agents.x', '{envelope}'::jsonb, \
+                 now() - interval '{age_secs} seconds', now() - interval '{age_secs} seconds')"
+    ))
+    .await
+    .expect("insert pending event with data");
+}
+
 /// The expiry of the lease row, in epoch microseconds.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub async fn expires_us(db: &DatabaseConnection, inbox: Uuid) -> i64 {

@@ -12,6 +12,9 @@ manifest sets `publish = false`.
 
 ### Added
 
+- The event screen `injection_markers`. It is on by default. It flags an inbox event that holds an
+  injection marker, and the event goes to `dead`. Config: `[screen]` with `adapter` and
+  `min_severity` (default `medium`). To switch it off, set `AGENT_HOST_SCREEN__ADAPTER=allow_all`.
 - The gateway model. An agent can name a `[[models]]` entry. The agent host calls Claude
   through the gateway route `POST /v1/messages`, with the `[gateway]` and `[[models]]` config sections.
 - The context policy of an agent: `prompt_cache` (`off`, `5m` or `1h`) and `overhead_budget_tokens`.

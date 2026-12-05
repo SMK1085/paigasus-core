@@ -16,7 +16,7 @@ use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScree
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, ScreenOut, ScreenResult, SessionRow};
-use paigasus_agent_host_core::screen::ScreenVerdict;
+use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
 use paigasus_observability::names;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -177,10 +177,20 @@ impl RunWorker {
         for event in &claim.events {
             match p.screen.screen(event).await {
                 Ok(ScreenVerdict::Pass) => passed.push(event.clone()),
-                Ok(ScreenVerdict::Flag { detector, reason }) => flagged.push(FlaggedEvent { event: event.id, detector, reason }),
+                Ok(ScreenVerdict::Flag { detector, reason }) => {
+                    // The detector name and the reason hold no event content by construction.
+                    if reason == DETECTOR_PANIC {
+                        tracing::error!(event = %event.id.uuid(), inbox = %inbox.uuid(), detector = %detector, reason = %reason, "the screen flagged an event");
+                    } else {
+                        tracing::warn!(event = %event.id.uuid(), inbox = %inbox.uuid(), detector = %detector, reason = %reason, "the screen flagged an event");
+                    }
+                    flagged.push(FlaggedEvent { event: event.id, detector, reason });
+                }
                 // No event passed, so the back-off covers every claimed event (spec §6.3).
                 Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
             }
+            // The scan inside a screen is synchronous CPU work; give other tasks a turn between events.
+            tokio::task::yield_now().await;
         }
         if !flagged.is_empty() {
             let out = ScreenOut {
