@@ -284,3 +284,30 @@ async fn no_agent_rpc_is_a_stub_when_the_capability_is_on() {
     c.get_agent_policy_set(authed(get(&org), &env.admin)).await.expect("get is served");
     c.get_compiled_agent_policies(authed(get_compiled(&org), &env.admin)).await.expect("get compiled is served");
 }
+
+/// The agent host role reads the compiled set of its own organization only. It cannot write.
+/// This is the control that the org check of `GetCompiledAgentPolicies` needs: `org_admin` holds
+/// no `ReadCompiledToolPolicies` even on its own organization.
+#[tokio::test]
+async fn an_agent_host_reads_compiled_policies_of_its_own_org_only() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let host = env.principal_with("ap-agent-host", "agent_host").await;
+    let admin_prn = support::provision(&env.state, &env.admin).await;
+    let org_b = env
+        .state
+        .orgs
+        .create(&PrincipalId::from_prn(Prn::parse(&admin_prn).unwrap()), "globex", "Globex")
+        .await
+        .unwrap()
+        .organization
+        .id
+        .canonical();
+
+    let own = c.get_compiled_agent_policies(authed(get_compiled(&env.org_prn), &host)).await.expect("own organization").into_inner();
+    assert_eq!(own.version, 0);
+    let status = c.get_compiled_agent_policies(authed(get_compiled(&org_b), &host)).await.unwrap_err();
+    assert_status(&status, Code::PermissionDenied, "forbidden");
+    let status = c.put_agent_policy_set(authed(put(&env.org_prn, ALLOW_ALL, 0), &host)).await.unwrap_err();
+    assert_status(&status, Code::PermissionDenied, "forbidden");
+}

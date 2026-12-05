@@ -170,3 +170,100 @@ async fn a_version_that_is_not_expected_plus_one_is_a_conflict() {
     }
     assert_eq!(PgAgentPolicyRepository::new(db).live(org).await.unwrap().unwrap().version, 1);
 }
+
+/// An outbox whose enqueue always fails.
+struct FailingOutbox;
+
+#[async_trait::async_trait]
+impl paigasus_iam_core::Outbox for FailingOutbox {
+    async fn enqueue(&self, _tx: &dyn paigasus_iam_core::Transaction, _ev: &paigasus_iam_core::DomainEvent) -> Result<(), RepositoryError> {
+        Err(RepositoryError::Backend(Box::new(std::io::Error::other("outbox down"))))
+    }
+}
+
+/// A compiler that the agent set never calls.
+struct NoCompiler;
+
+#[async_trait::async_trait]
+impl paigasus_iam_core::tool_policy::PolicyCompiler for NoCompiler {
+    fn generation(&self) -> u32 {
+        1
+    }
+
+    async fn compile(&self, _req: &paigasus_iam_core::tool_policy::CompileRequest) -> Result<paigasus_iam_core::tool_policy::CompileOutcome, paigasus_iam_core::tool_policy::CompilerFailure> {
+        unreachable!("the agent policy set does not use the tool policy compiler")
+    }
+}
+
+struct AllowAll;
+
+#[async_trait::async_trait]
+impl paigasus_iam_core::Authorizer for AllowAll {
+    async fn is_authorized(&self, _req: &paigasus_iam_core::AccessRequest) -> Result<paigasus_iam_core::Decision, paigasus_iam_core::AuthzError> {
+        Ok(paigasus_iam_core::Decision {
+            effect: paigasus_iam_core::Effect::Allow,
+            determining_policies: vec![],
+        })
+    }
+}
+
+/// The service stores the version and enqueues the event in one transaction. An enqueue that
+/// fails after `insert_live_in` must leave no stored row.
+#[tokio::test]
+async fn an_outbox_failure_after_the_insert_leaves_no_stored_row() {
+    use paigasus_iam::adapters::authz::Generations;
+    use paigasus_iam::adapters::clock::SystemClock;
+    use paigasus_iam::adapters::id::KernelIdGenerator;
+    use paigasus_iam::adapters::persistence::{PgAuditLog, PgOrganizationRepository, PgRecompileLock, PgToolPolicies};
+    use paigasus_iam::application::authorize::Authorize;
+    use paigasus_iam::application::tool_policies::{ToolPolicyLimits, ToolPolicyService, ToolPolicyServiceDeps, WriteResult};
+    use paigasus_iam_core::tool_policy::CatalogLimits;
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org_ref = support::seed_org_ref(&db).await;
+    let org = org_ref.resource_uuid();
+    let actor = paigasus_kernel::Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
+    let make = |outbox: std::sync::Arc<dyn paigasus_iam_core::Outbox>| {
+        ToolPolicyService::new(ToolPolicyServiceDeps {
+            repo: std::sync::Arc::new(PgToolPolicies::new(db.clone())),
+            agent_repo: std::sync::Arc::new(PgAgentPolicyRepository::new(db.clone())),
+            orgs: std::sync::Arc::new(PgOrganizationRepository::new(db.clone(), Generations::memory())),
+            compiler: std::sync::Arc::new(NoCompiler),
+            authorize: Authorize::new(std::sync::Arc::new(AllowAll)),
+            uow: std::sync::Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+            audit: std::sync::Arc::new(PgAuditLog::new(db.clone())),
+            outbox,
+            recompile_lock: std::sync::Arc::new(PgRecompileLock::new(db.clone())),
+            limits: ToolPolicyLimits {
+                catalog: CatalogLimits::default(),
+                max_source_bytes: 65_536,
+                max_window_ms: 3_600_000,
+                max_catalog_response_bytes: 2_097_152,
+                history_conditions: false,
+            },
+            ids: KernelIdGenerator,
+            clock: SystemClock,
+        })
+    };
+    let source = "@id(\"allow-all\")\npermit(principal, action, resource);\n";
+    let good = make(std::sync::Arc::new(paigasus_iam::adapters::persistence::PgOutbox::new(false)));
+    let WriteResult::Accepted(first) = good.put_agent_set(&actor, org, source, 0).await.unwrap() else {
+        panic!("the first put is accepted");
+    };
+    assert_eq!(first.version, 1);
+
+    let failing = make(std::sync::Arc::new(FailingOutbox));
+    assert!(failing.put_agent_set(&actor, org, source, 1).await.is_err());
+    // The earlier version is still live, and no version 2 row exists.
+    assert_eq!(good.get_agent_set(&actor, org).await.unwrap().version, 1);
+    let rows = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT version, status FROM agent_policy_set WHERE org_id = '{org}' ORDER BY version"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+}
