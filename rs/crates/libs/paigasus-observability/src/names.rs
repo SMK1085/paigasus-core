@@ -97,6 +97,10 @@ pub const GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL: &str = "gateway_tool_policy_jud
 /// Judge model tokens (SMA-857 D10, D18). `billing` = `tenant` | `operator`: who pays. No label
 /// carries tenant content.
 pub const GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL: &str = "gateway_tool_policy_judge_tokens_total";
+/// Judges that the agent screen route skipped because the org token budget refused them
+/// (SMA-793). The screen still answers 200 with a judge `detector_error` finding, so the skip is
+/// not a request refusal and is not in `gateway_limit_refusals_total`. No label.
+pub const GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL: &str = "gateway_agent_screen_judge_budget_skips_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -545,6 +549,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
+    GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -716,6 +721,7 @@ mod tests {
             GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
             GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
             GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
+            GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

@@ -338,6 +338,10 @@ pub fn build_agent_screen(config: &GatewayConfig, rt: &ToolPolicyRuntime, limits
         timeout: Duration::from_millis(tp.detectors.timeout_ms),
     };
     let cache = rt.policy.as_ref().map(|(cache, _)| Arc::clone(cache));
+    if limits.is_some() {
+        // Prime at 0, so the first skip is a visible increase.
+        metrics::counter!(paigasus_observability::names::GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL).increment(0);
+    }
     Arc::new(AgentScreen::new(rt.detectors.clone(), cache, limits, opt_ins, screen))
 }
 

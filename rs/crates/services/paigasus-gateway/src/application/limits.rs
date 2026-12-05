@@ -134,13 +134,10 @@ impl Limits {
         // The principal is not read: the policy has no principal rate.
         match self.store.check_and_admit("", Some(org), &policy, self.clock.now()).await {
             Ok(LimitDecision::Admit(ticket)) => Ok(ticket.map(|t| judge_charger(self, &t))),
+            // Not counted in `gateway_limit_refusals_total`: the screen still answers 200. The
+            // caller counts the judge skip in `gateway_agent_screen_judge_budget_skips_total`.
             Ok(LimitDecision::Refused(failed)) => match choose_refusal(&failed, self.clock.now()) {
-                Some(refusal) => {
-                    if let Some(reason) = refusal.reason() {
-                        counter!(names::GATEWAY_LIMIT_REFUSALS_TOTAL, "reason" => reason.as_label()).increment(1);
-                    }
-                    Err(refusal)
-                }
+                Some(refusal) => Err(refusal),
                 None => {
                     report_store_unavailable(StoreOp::Check, UnavailableKind::Decode, "the store refused a screen with no failed check");
                     Ok(None)
@@ -454,8 +451,17 @@ mod tests {
                 resets_at_unix: 1_793_491_200,
             }]))
         });
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
         let err = limits(budget_rules(), refused).screen_charger(ORG_A).await.expect_err("refused");
         assert!(matches!(err, LimitRefusal::BudgetExhausted { .. }), "{err:?}");
+        // The screen still answers 200, so the refusal is not a request refusal.
+        assert_eq!(
+            counter(&snapshotter, names::GATEWAY_LIMIT_REFUSALS_TOTAL, &[("reason", "org_budget")]),
+            None,
+            "a screen budget refusal counts no gateway_limit_refusals_total"
+        );
         let down = ScriptedStore::new(|| {
             Err(LimitStoreError::Unavailable {
                 kind: UnavailableKind::Io,

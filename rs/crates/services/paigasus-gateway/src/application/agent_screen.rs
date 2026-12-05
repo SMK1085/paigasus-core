@@ -23,6 +23,7 @@ use std::time::Duration;
 use paigasus_gateway_core::{MessageText, OnUnavailable};
 use paigasus_kernel::detect::{DETECTOR_ERROR, Declared, Finding, NO_SEVERITY, Severity, ToolInput};
 use paigasus_kernel::tool_policy::ToolInvocation;
+use paigasus_observability::names;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -40,6 +41,17 @@ pub const SCREEN_ACTION: &str = "ScreenToolCalls";
 /// The version of the judge `detector_error` that a token budget refusal gives. The judge did not
 /// run, so no `JudgeFailure` name applies.
 pub const BUDGET_VERSION: &str = "budget";
+
+/// The longest tool name, in bytes. A longer name is refused, never cut.
+pub const MAX_TOOL_NAME_BYTES: usize = 128;
+
+/// True when `prn` is an IAM principal PRN in the stored form: `prn:pgs:iam:::principal/<uuid>`,
+/// with no region, no org slot and the canonical (lowercase) text. The stored form carries no
+/// org, so a PRN that names an org is refused, also when it names the key's org (C8: only IAM
+/// knows the org of a principal).
+fn is_stored_principal(prn: &str) -> bool {
+    paigasus_kernel::Prn::parse(prn).is_ok_and(|p| p.service() == "iam" && p.region().is_empty() && p.org().is_none() && p.resource_type() == "principal" && p.canonical() == prn)
+}
 
 /// The body of one screen request. An unknown field (for example `org`) is refused.
 #[derive(Deserialize)]
@@ -202,10 +214,11 @@ impl AgentScreen {
     ///
     /// # Errors
     ///
-    /// `InvalidRequestSchema` for an empty tool name. `IamUnavailable` (503) when the tenant
-    /// settings of the org cannot be loaded from the policy source (IAM).
+    /// `InvalidRequestSchema` for an empty tool name, a tool name over [`MAX_TOOL_NAME_BYTES`],
+    /// or a `principal` that is not a stored-form IAM principal PRN. `IamUnavailable` (503) when
+    /// the tenant settings of the org cannot be loaded from the policy source (IAM).
     pub async fn screen(&self, org: Uuid, req: ScreenRequest) -> Result<ScreenResponse, GatewayError> {
-        if req.tool.is_empty() {
+        if req.tool.is_empty() || req.tool.len() > MAX_TOOL_NAME_BYTES || !is_stored_principal(&req.principal) {
             return Err(GatewayError::InvalidRequestSchema);
         }
         let (Some(pipeline), Some(cache)) = (&self.pipeline, &self.cache) else {
@@ -233,6 +246,7 @@ impl AgentScreen {
                 Err(refusal) => {
                     // A limits refusal of the judge tokens is a judge failure (§ 5.4).
                     tracing::info!(org = %org, reason = refusal.label(), "the token budget refused the judge of a screen");
+                    metrics::counter!(names::GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL).increment(1);
                     caller.judge = false;
                     extra.push(Finding::new(DETECTOR_JUDGE, DETECTOR_ERROR, self.settings.judge_failure_severity, BUDGET_VERSION));
                 }

@@ -43,7 +43,8 @@ const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000
 const ORG_B: &str = "0190a100-0000-7000-8000-0000000000b2";
 const ORG_B_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000b2";
 const TEAM_IN_A: &str = "prn:pgs:iam::0190a100-0000-7000-8000-0000000000a1:team/0190a1b2-0000-7000-8000-0000000000c3";
-const AGENT: &str = "prn:pgs:iam:::service-account/0190a1e5-0000-7000-8000-0000000000aa";
+/// The inbox principal of the agent host, in the stored form (no region, no org slot).
+const AGENT: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000aa";
 const USER_PRN: &str = "prn:pgs:iam:::user/0190a1b2-0000-7000-8000-0000000000c3";
 /// The API key of the agent host, scoped to `ORG_A`.
 const KEY: &str = "pgs_sk_agent_host";
@@ -62,6 +63,8 @@ struct FakeIam {
     scope: &'static str,
     grants: HashSet<(String, String)>,
     asked: Mutex<Vec<(String, String, String)>>,
+    /// The self-query fails with `Unavailable` (an IAM outage).
+    down: bool,
 }
 
 impl FakeIam {
@@ -70,6 +73,17 @@ impl FakeIam {
             scope,
             grants: grants.iter().map(|(a, r)| ((*a).to_owned(), (*r).to_owned())).collect(),
             asked: Mutex::new(Vec::new()),
+            down: false,
+        })
+    }
+
+    /// The agent host key of `ORG_A`; every self-query fails with `Unavailable`.
+    fn down() -> Arc<Self> {
+        Arc::new(Self {
+            scope: ORG_A_PRN,
+            grants: HashSet::new(),
+            asked: Mutex::new(Vec::new()),
+            down: true,
         })
     }
 
@@ -106,6 +120,9 @@ impl Iam for FakeIam {
 
     async fn is_authorized_self(&self, _c: &CallerCredential, principal: &str, action: &str, resource: &str) -> Result<bool, IamError> {
         self.asked.lock().unwrap().push((principal.to_owned(), action.to_owned(), resource.to_owned()));
+        if self.down {
+            return Err(IamError::Rpc(Status::unavailable("iam is down")));
+        }
         Ok(self.grants.contains(&(action.to_owned(), resource.to_owned())))
     }
 
@@ -207,6 +224,11 @@ impl Gw {
 
 /// The router with no tool policy on the chat route, `screen` on the screen route, and `limits` on both.
 fn app_with(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<Arc<Limits>>, upstream: &str, max_request_bytes: usize) -> Router {
+    app_dpop(iam, screen, limits, upstream, max_request_bytes, false)
+}
+
+/// [`app_with`] with the DPoP switch.
+fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<Arc<Limits>>, upstream: &str, max_request_bytes: usize, dpop_enabled: bool) -> Router {
     router(AppState {
         decision_trace: None,
         agent_screen: screen,
@@ -219,7 +241,7 @@ fn app_with(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
             decision_trace_export: false,
         },
         limits,
-        dpop_enabled: false,
+        dpop_enabled,
         tool_interception: None,
         tool_policy: None,
         responses: None,
@@ -450,10 +472,30 @@ async fn a_token_budget_refusal_is_a_judge_failure() {
     let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100));
     let limits = Arc::new(Limits::new(rules(Some(1), Some(1), Some(10)), Arc::new(BudgetGone), Arc::new(FixedClock(at(NOON)))));
     let app = Gw::new().judge(&mock, true).app(&dir, FakeIam::granted(), Some(limits));
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
     let got = screen(&app, &body("fetch", json!({"q": 1}))).await;
     assert_eq!(got.status, StatusCode::OK, "a budget refusal is not a 429 on the screen");
     assert!(mock.requests().is_empty(), "the judge is skipped");
     assert_eq!(got.findings(), vec![judge_error("medium")]);
+    let counters: Vec<(String, u64)> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter_map(|(key, _, _, value)| match value {
+            metrics_util::debugging::DebugValue::Counter(n) => Some((key.key().name().to_owned(), n)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        counters.contains(&(paigasus_observability::names::GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL.to_owned(), 1)),
+        "the skip is counted once: {counters:?}"
+    );
+    assert!(
+        !counters.iter().any(|(name, _)| name == paigasus_observability::names::GATEWAY_LIMIT_REFUSALS_TOTAL),
+        "a screen budget refusal is not a request refusal: {counters:?}"
+    );
 }
 
 /// § 5.4: the screen does not count against the request bucket, so it cannot make the agent's
@@ -647,4 +689,99 @@ async fn the_opt_in_comes_from_the_source_settings_and_a_load_failure_is_503() {
         assert_eq!(got.code(), "iam-unavailable");
     }
     assert_eq!(mock.requests().len(), 1, "no screen runs without the settings");
+}
+
+// --- fix round 1 -------------------------------------------------------------------------------
+
+/// An IAM outage at the right check fails closed: a 5xx answer, no judge call, no detector run.
+#[tokio::test]
+async fn an_iam_error_at_the_right_check_fails_closed() {
+    let dir = policy_dir();
+    let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100));
+    let iam = FakeIam::down();
+    let app = Gw::new().judge(&mock, true).app(&dir, iam.clone(), None);
+    // A secret in the arguments: if any detector ran, the answer would be a 200 with a finding.
+    let got = screen(&app, &body("fetch", json!({"token": secret()}))).await;
+    assert!(got.status.is_server_error(), "{}", got.status);
+    assert_eq!(got.code(), "iam-unavailable");
+    assert!(!String::from_utf8_lossy(&got.body).contains("secret_in_args"), "no detector ran");
+    assert!(mock.requests().is_empty(), "no judge call");
+    assert_eq!(iam.asked().len(), 1, "the right check was asked");
+    let health = call(&app, "GET", Some(KEY), Body::empty()).await;
+    assert!(health.status.is_server_error(), "{}", health.status);
+}
+
+/// `principal` must be an IAM principal PRN in the stored form. The stored form has no org slot,
+/// so a PRN that names an org (also the key's org) is refused, as is any other value.
+#[tokio::test]
+async fn a_principal_that_is_not_a_stored_principal_prn_gets_400() {
+    let dir = policy_dir();
+    let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+    let app = Gw::new().judge(&mock, true).app(&dir, FakeIam::granted(), None);
+    let id = "0190a1e5-0000-7000-8000-0000000000aa";
+    let bad = [
+        String::new(),
+        "not-a-prn".to_owned(),
+        format!("prn:pgs:iam::{ORG_A}:principal/{id}"),
+        format!("prn:pgs:iam::{ORG_B}:principal/{id}"),
+        format!("prn:pgs:iam:eu-west-1::principal/{id}"),
+        format!("prn:pgs:iam:::service-account/{id}"),
+        format!("prn:pgs:gateway:::principal/{id}"),
+        format!("prn:pgs:iam:::principal/{}", id.to_uppercase()),
+        ORG_A_PRN.to_owned(),
+    ];
+    for principal in bad {
+        let mut b = body("fetch", json!({"q": 1}));
+        b["principal"] = json!(principal);
+        let got = screen(&app, &b).await;
+        assert_eq!(got.status, StatusCode::BAD_REQUEST, "{principal:?}");
+        assert_eq!(got.code(), "invalid-request-schema", "the shape of an unknown-field refusal ({principal:?})");
+    }
+    assert!(mock.requests().is_empty(), "a refused body reaches no detector");
+    assert_eq!(screen(&app, &body("fetch", json!({"q": 1}))).await.status, StatusCode::OK, "the stored form passes");
+}
+
+/// The tool name is at most 128 bytes. A longer name is refused, never cut.
+#[tokio::test]
+async fn a_tool_name_over_128_bytes_gets_400() {
+    let dir = policy_dir();
+    let app = Gw::new().app(&dir, FakeIam::granted(), None);
+    assert_eq!(screen(&app, &body(&"t".repeat(128), json!({}))).await.status, StatusCode::OK);
+    // 64 two-byte characters: 128 bytes, at the bound.
+    assert_eq!(screen(&app, &body(&"ü".repeat(64), json!({}))).await.status, StatusCode::OK);
+    for name in ["t".repeat(129), "ü".repeat(65), String::new()] {
+        let got = screen(&app, &body(&name, json!({}))).await;
+        assert_eq!(got.status, StatusCode::BAD_REQUEST, "{} bytes", name.len());
+        assert_eq!(got.code(), "invalid-request-schema");
+    }
+}
+
+/// With DPoP on, a DPoP-bound token gets the generic 401 `InvalidCredential`, not the export text.
+#[tokio::test]
+async fn a_dpop_token_gets_invalid_credential() {
+    let dir = policy_dir();
+    let (_, screen_uc) = Gw::new().boot(&dir, None);
+    let iam = FakeIam::granted();
+    let app = app_dpop(iam.clone(), Some(screen_uc), None, "http://127.0.0.1:1", MIB, true);
+    for method in ["POST", "GET"] {
+        let req = Request::builder()
+            .method(method)
+            .uri(ROUTE)
+            .header(header::AUTHORIZATION, format!("DPoP {KEY}"))
+            .header("dpop", "eyJhbGciOiJFUzI1NiJ9.e30.sig")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body("fetch", json!({})).to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method}");
+        assert!(
+            resp.headers().get(header::WWW_AUTHENTICATE).is_none_or(|v| !v.to_str().unwrap_or("").contains("DPoP")),
+            "no DPoP challenge"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["error"]["code"], "invalid-api-key", "{method}: {v}");
+        assert!(!v.to_string().contains("export"), "{method}: no export text: {v}");
+    }
+    assert!(iam.asked().is_empty(), "no right check for a DPoP token");
 }
