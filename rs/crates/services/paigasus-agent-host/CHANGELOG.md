@@ -89,6 +89,9 @@ manifest sets `publish = false`.
   `ContextLengthExceeded`. A run fails as `deterministic` and closes the thread. A flush or a summary
   ends as `context_exceeded`, so a cut summary does not replace the history. A normal `max_tokens`
   stop below the window keeps its end. A tool-call turn that `Length` cuts is not changed.
+- A flush turn that ends `context_exceeded` now commits its memory changes before the host closes
+  the thread. This applies to a stop at the window and to the 400 error. Before, the host closed the
+  thread and the memory that the earlier calls of the turn wrote was lost.
 - An unknown `prompt_cache` or `compaction` value in the REST agent API is now `invalid-agent-field`
   with the `field` `context.prompt_cache` or `context.compaction`. A value that is not a string gives
   the same answer. Before, the answer was `invalid-request-schema`. gRPC is not changed.

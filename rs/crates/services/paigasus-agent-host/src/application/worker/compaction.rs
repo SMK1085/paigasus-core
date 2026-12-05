@@ -102,7 +102,9 @@ enum Flushed {
     Done,
     /// The turn failed, or its commit failed. The text is the cause.
     Failed(String),
-    /// The history of the thread does not fit in the context window of the model.
+    /// The history of the thread does not fit in the context window of the model. The memory
+    /// changes of the turn (if any) are committed first; a commit error other than a lost lease
+    /// does not change this end.
     ContextExceeded,
 }
 
@@ -372,13 +374,31 @@ impl RunWorker {
         match end {
             FlushEnd::Done => {}
             FlushEnd::Failed { error } => return Ok(Flushed::Failed(error)),
-            FlushEnd::ContextExceeded => return Ok(Flushed::ContextExceeded),
+            FlushEnd::ContextExceeded => {
+                // The turns before the stop can have written memory. Commit it before the close.
+                // A commit error other than a lost lease does not stop the close: the thread does
+                // not fit the window any more.
+                if let Err(error) = self.commit_flush_memory(keeper, job, &ws).await? {
+                    tracing::warn!(thread = %job.thread.uuid(), %error, "the memory of the flush before the context close cannot be committed; the thread closes anyway");
+                }
+                return Ok(Flushed::ContextExceeded);
+            }
             FlushEnd::Cancelled => return Ok(Flushed::Failed("the flush turn was cancelled".to_owned())),
         }
+        Ok(match self.commit_flush_memory(keeper, job, &ws).await? {
+            Ok(()) => Flushed::Done,
+            Err(error) => Flushed::Failed(error),
+        })
+    }
+
+    /// The fenced commit of the memory changes of a flush turn. A turn that changed no file writes
+    /// nothing. A lost lease or an unknown outcome ends the compaction; any other error comes back
+    /// as its text.
+    async fn commit_flush_memory(&self, keeper: &LeaseKeeper, job: &CompactionJob, ws: &Mutex<MemoryWorkspace>) -> Flow<Result<(), String>> {
         let memory = ws.lock().await.take_changes();
-        // A turn that changed no file writes nothing. Directory guards alone protect no change.
+        // Directory guards alone protect no change.
         if memory.changes.is_empty() {
-            return Ok(Flushed::Done);
+            return Ok(Ok(()));
         }
         let record = FlushRecord {
             run: job.run.clone(),
@@ -387,9 +407,9 @@ impl RunWorker {
             memory,
         };
         match keeper.commit_flush(record).await {
-            Ok(()) => Ok(Flushed::Done),
+            Ok(()) => Ok(Ok(())),
             // `MemoryRejected` keeps only its `Display` text, never the path (spec §6.8).
-            Err(e) => Ok(Flushed::Failed(sort_error(job, WRITE_FLUSH, e)?.to_string())),
+            Err(e) => Ok(Err(sort_error(job, WRITE_FLUSH, e)?.to_string())),
         }
     }
 

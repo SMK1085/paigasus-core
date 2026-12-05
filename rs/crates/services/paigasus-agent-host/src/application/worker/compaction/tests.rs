@@ -532,6 +532,63 @@ async fn context_exceeded_in_the_flush_closes_the_thread() {
     assert_eq!(total_compactions(&counters), 1);
 }
 
+/// The flush wrote memory, then its last model call filled the window (or got the 400 error).
+/// The host commits that memory first, then closes the thread.
+#[tokio::test(start_paused = true)]
+async fn context_exceeded_in_the_flush_commits_its_memory_then_closes_the_thread() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER)))
+            .with_flush_write("/notes/index.md", "kept")
+            .with_flush_ends(vec![FlushEnd::ContextExceeded]),
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Released);
+    assert!(r.summarizer.calls().is_empty());
+    assert_eq!(r.calls(), ["Commit", "Flush", "CloseThread"]);
+    let calls = r.committer.calls();
+    let CommitterCall::Flush(flush) = &calls[1] else { panic!("{calls:?}") };
+    assert_eq!(flush.memory.changes.len(), 1, "the memory of the flush is committed");
+    let counters = Counters::take(&recorder);
+    assert_eq!(compactions(&counters, "summarize", "context_exceeded"), 1);
+    assert_eq!(total_compactions(&counters), 1);
+}
+
+/// A rejected flush commit does not stop the close: the thread does not fit the window any more.
+#[tokio::test(start_paused = true)]
+async fn a_rejected_flush_commit_after_context_exceeded_still_closes_the_thread() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let path = MemoryPath::parse("/notes/index.md").expect("path");
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER)))
+            .with_flush_write("/notes/index.md", "kept")
+            .with_flush_ends(vec![FlushEnd::ContextExceeded]),
+        compaction_results: vec![Err(CommitError::MemoryRejected(MemoryApplyError::Conflict { path }))],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Released);
+    assert_eq!(r.calls(), ["Commit", "Flush", "CloseThread"]);
+    let counters = Counters::take(&recorder);
+    assert_eq!(compactions(&counters, "summarize", "context_exceeded"), 1);
+    assert_eq!(total_compactions(&counters), 1);
+}
+
+/// A lost lease in the flush commit after `ContextExceeded` drops the lease and writes nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_lost_lease_in_the_flush_commit_after_context_exceeded_drops_the_lease() {
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER)))
+            .with_flush_write("/notes/index.md", "kept")
+            .with_flush_ends(vec![FlushEnd::ContextExceeded]),
+        compaction_results: vec![Err(CommitError::LeaseLost)],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Dropped);
+    assert_eq!(r.calls(), ["Commit", "Flush"], "nothing is written after the lost lease");
+}
+
 #[tokio::test(start_paused = true)]
 async fn context_exceeded_in_the_summary_closes_the_thread() {
     let recorder = DebuggingRecorder::new();

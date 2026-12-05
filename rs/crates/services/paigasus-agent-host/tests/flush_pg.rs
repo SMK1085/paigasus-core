@@ -389,6 +389,38 @@ async fn a_flush_stop_at_the_context_window_is_context_exceeded() {
     assert_eq!(requests.len(), 1);
 }
 
+/// A memory call, then a model call that stops at the window: the end is `ContextExceeded`, and
+/// the workspace keeps the memory change, so the compaction can commit it before the close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_stop_after_a_memory_call_keeps_the_memory_change() {
+    let create = tool_use_sse("toolu_flush", "memory", &json!({"command": "create", "path": "/memories/notes/kept.md", "file_text": "keep this"}));
+    let rig = rig_or_skip!(vec![Reply::Sse(create), window_stop_reply("model_context_window_exceeded", 10_000)]);
+    store(&rig, &run_b()).await;
+    let (end, requests, ws) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert_eq!(end, FlushEnd::ContextExceeded);
+    assert_eq!(requests.len(), 2, "the memory call, then the call that stops at the window");
+    assert_eq!(ws.lock().await.take_changes().changes.len(), 1, "the memory file is in the workspace");
+}
+
+/// The same for the 400 error of the gateway on the second call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_length_after_a_memory_call_keeps_the_memory_change() {
+    let create = tool_use_sse("toolu_flush", "memory", &json!({"command": "create", "path": "/memories/notes/kept.md", "file_text": "keep this"}));
+    let rig = rig_or_skip!(vec![
+        Reply::Sse(create),
+        Reply::Error {
+            status: 400,
+            body: PROMPT_TOO_LONG.to_owned(),
+            retry_after: None,
+        },
+    ]);
+    store(&rig, &run_b()).await;
+    let (end, requests, ws) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert_eq!(end, FlushEnd::ContextExceeded);
+    assert_eq!(requests.len(), 2, "the memory call, then the call with the 400 error");
+    assert_eq!(ws.lock().await.take_changes().changes.len(), 1, "the memory file is in the workspace");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flush_max_tokens_stop_one_token_below_the_window_is_done() {
     let rig = rig_or_skip!(vec![window_stop_reply("max_tokens", 9_999)]);

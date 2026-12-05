@@ -270,6 +270,9 @@ The default threshold is three fifths of the room. At run time, a `compact_at_to
 **The flush turn.** The flush turn gives the agent one chance to write to memory what it must keep.
 The turn sends the exact tool definitions of the run, but it runs only the `memory` tool. Any other tool call gets a tool error.
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
+The flush turn can end `context_exceeded`: its last model call fills the window, or the gateway returns the 400 error. The earlier calls of the turn can have changed the memory.
+The host then commits these memory changes first, then closes the thread. A lost lease during this commit drops the lease, and the host writes nothing more.
+Another error of this commit does not stop the close. The host writes a WARN and closes the thread.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
