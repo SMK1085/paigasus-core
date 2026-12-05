@@ -30,7 +30,7 @@ const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(5);
 /// What one event means for the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Invalidation {
-    /// Invalidation the entry of this org.
+    /// Drop the entry of this org.
     Org(Uuid),
     /// The payload has no usable org. The cache stays.
     Nothing,
@@ -51,7 +51,9 @@ pub fn orgs_to_drop(payload: &[u8]) -> Invalidation {
 }
 
 /// Run the subscription until `shutdown`. Each event drops its org. Each new subscription drops
-/// every entry first, because events can be lost while the subscription is down.
+/// every entry first. The client resubscribes by itself after a reconnect, so the cache refresh
+/// (30 s) covers an event that was lost while the connection was down. This loop only starts the
+/// subscription again if it ended or could not start.
 pub async fn run_invalidation(client: async_nats::Client, source: Arc<CachedAgentPolicySource>, shutdown: CancellationToken) {
     loop {
         match client.subscribe(AGENT_POLICY_SUBJECT).await {

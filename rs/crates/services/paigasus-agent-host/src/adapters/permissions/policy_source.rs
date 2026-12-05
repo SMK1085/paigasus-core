@@ -36,14 +36,18 @@ pub const REFRESH_AFTER: Duration = Duration::from_secs(30);
 /// The age from which an entry is never used.
 pub const MAX_AGE: Duration = Duration::from_secs(300);
 
-/// The source of the current time. A test sets its own.
+/// The source of the current time. It must be monotonic. An entry whose `fetched_at` is later
+/// than the clock is treated as expired. A test sets its own.
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// A cached set.
 struct Entry {
     version: u64,
     policies: Arc<AgentPolicies>,
+    /// The time before the fetch that gave the set. The age of the entry counts from here.
     fetched_at: Instant,
+    /// The time at which the entry was stored.
+    stored_at: Instant,
 }
 
 #[derive(Default)]
@@ -107,18 +111,21 @@ impl CachedAgentPolicySource {
         Ok((version, Arc::new(policies)))
     }
 
-    /// Store a fetched set and return the set that the caller must use. The store is skipped when
-    /// an invalidation happened during the fetch. A stored version that is newer wins.
-    fn store(&self, org: Uuid, epoch: u64, version: u64, policies: Arc<AgentPolicies>) -> Arc<AgentPolicies> {
-        let fetched_at = (self.clock)();
+    /// Store a fetched set and return the set that the caller must use. `started` is the time
+    /// before the fetch. The store is skipped when an invalidation happened during the fetch. A
+    /// stored version that is newer wins only if it was stored while this fetch ran: a later
+    /// answer of IAM, even a lower version after a restore, replaces the entry.
+    fn store(&self, org: Uuid, epoch: u64, started: Instant, version: u64, policies: Arc<AgentPolicies>) -> Arc<AgentPolicies> {
+        let stored_at = (self.clock)();
         let mut state = self.lock();
         if state.epoch != epoch {
             return policies;
         }
         match state.entries.get_mut(&org) {
-            Some(current) if current.version > version => Arc::clone(&current.policies),
-            Some(current) if current.version == version => {
-                current.fetched_at = current.fetched_at.max(fetched_at);
+            Some(current) if current.version > version && current.stored_at >= started => Arc::clone(&current.policies),
+            Some(current) if current.version == version && current.stored_at >= started => {
+                current.fetched_at = current.fetched_at.max(started);
+                current.stored_at = current.stored_at.max(stored_at);
                 Arc::clone(&current.policies)
             }
             _ => {
@@ -127,7 +134,8 @@ impl CachedAgentPolicySource {
                     Entry {
                         version,
                         policies: Arc::clone(&policies),
-                        fetched_at,
+                        fetched_at: started,
+                        stored_at,
                     },
                 );
                 policies
@@ -136,10 +144,16 @@ impl CachedAgentPolicySource {
     }
 }
 
-/// Map an IAM error to a load error. A refusal is `Denied`. Every other error is `Unavailable`.
+/// Map an IAM error to a load error. A refusal is `Denied`. NOT_FOUND, INVALID_ARGUMENT and
+/// UNIMPLEMENTED are not outages: they are `Invalid` (ruling R12b). Every other error is
+/// `Unavailable`.
 fn map_iam_error(error: IamError) -> PolicyLoadError {
     match error {
-        IamError::Rpc(status) if matches!(status.code(), tonic::Code::PermissionDenied | tonic::Code::Unauthenticated) => PolicyLoadError::Denied,
+        IamError::Rpc(status) => match status.code() {
+            tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => PolicyLoadError::Denied,
+            tonic::Code::NotFound | tonic::Code::InvalidArgument | tonic::Code::Unimplemented => PolicyLoadError::Invalid(format!("IAM answered {}", status.code())),
+            _ => PolicyLoadError::Unavailable(IamError::Rpc(status).to_string()),
+        },
         other => PolicyLoadError::Unavailable(other.to_string()),
     }
 }
@@ -147,47 +161,53 @@ fn map_iam_error(error: IamError) -> PolicyLoadError {
 #[async_trait]
 impl AgentPolicySource for CachedAgentPolicySource {
     async fn load(&self, org: Uuid) -> Result<Arc<AgentPolicies>, PolicyLoadError> {
-        let now = (self.clock)();
-        let (stale, epoch, had_entry) = {
+        let started = (self.clock)();
+        let epoch = {
             let state = self.lock();
-            let entry = state.entries.get(&org);
-            let age = entry.map(|e| now.saturating_duration_since(e.fetched_at));
-            if let (Some(entry), Some(age)) = (entry, age)
-                && age < REFRESH_AFTER
+            if let Some(entry) = state.entries.get(&org)
+                && age_at(started, entry).is_some_and(|age| age < REFRESH_AFTER)
             {
                 return Ok(Arc::clone(&entry.policies));
             }
-            let stale = match (entry, age) {
-                (Some(entry), Some(age)) if age < MAX_AGE => Some(Arc::clone(&entry.policies)),
-                _ => None,
-            };
-            (stale, state.epoch, entry.is_some())
+            state.epoch
         };
 
         match self.fetch(org).await {
-            Ok((version, policies)) => Ok(self.store(org, epoch, version, policies)),
+            Ok((version, policies)) => Ok(self.store(org, epoch, started, version, policies)),
             Err(error) => {
                 // A refusal or an invalid set is not an outage: the host may no longer hold the
-                // right to read the set. Drop the entry and fail closed (ruling R12a).
+                // right to read the set. Drop the entry and fail closed (rulings R12a, R12b).
                 if matches!(error, PolicyLoadError::Denied | PolicyLoadError::Invalid(_)) {
                     self.lock().entries.remove(&org);
                     tracing::warn!(%org, %error, "the policy refresh was refused or not valid; the cached set is dropped");
                     return Err(error);
                 }
-                if let Some(stale) = stale {
-                    tracing::warn!(%org, %error, "the policy fetch failed; the cached set is used");
-                    return Ok(stale);
+                // An outage. The fetch took time, so read the clock again and use the entry that
+                // is in the map now: an event can have dropped it, and a newer load can have
+                // replaced it.
+                let now = (self.clock)();
+                let mut state = self.lock();
+                match state.entries.get(&org) {
+                    Some(entry) if age_at(now, entry).is_some_and(|age| age < MAX_AGE) => {
+                        tracing::warn!(%org, %error, "the policy fetch failed; the cached set is used");
+                        Ok(Arc::clone(&entry.policies))
+                    }
+                    Some(_) => {
+                        // The entry is too old to use. Drop it, and say why.
+                        state.entries.remove(&org);
+                        tracing::warn!(%org, %error, "the policy fetch failed and the cached set is expired");
+                        Err(PolicyLoadError::Expired)
+                    }
+                    None => Err(error),
                 }
-                if had_entry {
-                    // The entry is too old to use. Drop it, and say why.
-                    self.lock().entries.remove(&org);
-                    tracing::warn!(%org, %error, "the policy fetch failed and the cached set is expired");
-                    return Err(PolicyLoadError::Expired);
-                }
-                Err(error)
             }
         }
     }
+}
+
+/// The age of an entry at `now`. `None` when the clock is behind the entry.
+fn age_at(now: Instant, entry: &Entry) -> Option<Duration> {
+    now.checked_duration_since(entry.fetched_at)
 }
 
 #[cfg(test)]
@@ -272,6 +292,10 @@ mod tests {
         fn advance(&self, by: Duration) {
             *self.offset.lock().unwrap() += by;
         }
+
+        fn set(&self, to: Duration) {
+            *self.offset.lock().unwrap() = to;
+        }
     }
 
     fn fixture() -> (Arc<FakeIam>, Arc<Manual>, Arc<CachedAgentPolicySource>) {
@@ -286,15 +310,24 @@ mod tests {
         (iam, manual, source)
     }
 
-    /// Wait until a load has called IAM. A bound makes a missing call a failure, not a hang.
-    async fn wait_for_call(iam: &FakeIam) {
+    /// Wait until `n` calls reached IAM. A bound makes a missing call a failure, not a hang.
+    async fn wait_for_calls(iam: &FakeIam, n: usize) {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while iam.calls().is_empty() {
+            while iam.calls().len() < n {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("the load called IAM");
+    }
+
+    async fn wait_for_call(iam: &FakeIam) {
+        wait_for_calls(iam, 1).await;
+    }
+
+    /// Join a spawned load, with a bound.
+    async fn join(task: tokio::task::JoinHandle<Result<Arc<AgentPolicies>, PolicyLoadError>>) -> Result<Arc<AgentPolicies>, PolicyLoadError> {
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("the load ended").expect("the task did not panic")
     }
 
     fn secs(n: u64) -> Duration {
@@ -376,6 +409,83 @@ mod tests {
         source.load(org(1)).await.unwrap();
         clock.advance(secs(31));
         assert!(matches!(source.load(org(1)).await.expect_err("invalid"), PolicyLoadError::Invalid(_)));
+        // The entry is gone: an outage now gives an error, not the old set.
+        iam.push(Err(tonic::Status::unavailable("down")));
+        assert!(source.load(org(1)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_is_not_an_outage_drops_the_entry() {
+        // NOT_FOUND, INVALID_ARGUMENT and UNIMPLEMENTED are not outages (ruling R12b).
+        for status in [tonic::Status::not_found("x"), tonic::Status::invalid_argument("x"), tonic::Status::unimplemented("x")] {
+            let (iam, clock, source) = fixture();
+            iam.push(Ok(set(1)));
+            iam.push(Err(status));
+            source.load(org(1)).await.unwrap();
+            clock.advance(secs(31));
+            assert!(matches!(source.load(org(1)).await.expect_err("not an outage"), PolicyLoadError::Invalid(_)));
+            iam.push(Err(tonic::Status::unavailable("down")));
+            assert!(source.load(org(1)).await.is_err(), "the old set is gone");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stale_entry_is_not_used_when_the_fetch_ends_after_the_max_age() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(1)));
+        source.load(org(1)).await.unwrap();
+        clock.advance(secs(299));
+        let gate = iam.push_gated(Err(tonic::Status::unavailable("slow")));
+        let load = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        wait_for_calls(&iam, 2).await;
+        clock.advance(secs(2));
+        gate.send(()).unwrap();
+        assert!(join(load).await.is_err(), "the entry is 301 s old when the fetch fails");
+    }
+
+    #[tokio::test]
+    async fn an_invalidation_during_a_failed_fetch_stops_the_stale_set() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(1)));
+        source.load(org(1)).await.unwrap();
+        clock.advance(secs(31));
+        let gate = iam.push_gated(Err(tonic::Status::unavailable("down")));
+        let load = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        wait_for_calls(&iam, 2).await;
+        source.invalidate(org(1));
+        gate.send(()).unwrap();
+        assert!(join(load).await.is_err(), "the event dropped the entry, so no stale set");
+    }
+
+    #[tokio::test]
+    async fn a_lower_version_from_iam_replaces_a_cached_one_after_a_restore() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(3)));
+        iam.push(Ok(set(0)));
+        let first = source.load(org(1)).await.unwrap();
+        clock.advance(secs(31));
+        let second = source.load(org(1)).await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &second), "IAM answered version 0; the old version 3 set is gone");
+        let third = source.load(org(1)).await.unwrap();
+        assert!(Arc::ptr_eq(&second, &third));
+        assert_eq!(iam.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_goes_back_does_not_keep_an_entry_alive() {
+        let (iam, clock, source) = fixture();
+        clock.advance(secs(100));
+        iam.push(Ok(set(1)));
+        iam.push(Err(tonic::Status::unavailable("down")));
+        source.load(org(1)).await.unwrap();
+        clock.set(Duration::ZERO);
+        assert_eq!(source.load(org(1)).await.expect_err("a clock in the past is expired"), PolicyLoadError::Expired);
     }
 
     #[tokio::test]
@@ -383,8 +493,8 @@ mod tests {
         let (iam, _clock, source) = fixture();
         iam.push(Err(tonic::Status::permission_denied("no")));
         assert_eq!(source.load(org(1)).await.expect_err("denied"), PolicyLoadError::Denied);
-        iam.push(Err(tonic::Status::not_found("x")));
-        assert!(matches!(source.load(org(1)).await.expect_err("not found"), PolicyLoadError::Unavailable(_)));
+        iam.push(Err(tonic::Status::unavailable("x")));
+        assert!(matches!(source.load(org(1)).await.expect_err("unavailable"), PolicyLoadError::Unavailable(_)));
     }
 
     #[tokio::test]
@@ -438,7 +548,7 @@ mod tests {
         wait_for_call(&iam).await;
         let newer = source.load(org(1)).await.unwrap();
         gate.send(()).unwrap();
-        let from_slow = slow.await.unwrap().unwrap();
+        let from_slow = join(slow).await.unwrap();
         assert!(Arc::ptr_eq(&newer, &from_slow), "the older answer gives way to the newer set");
         let cached = source.load(org(1)).await.unwrap();
         assert!(Arc::ptr_eq(&newer, &cached));
@@ -456,7 +566,7 @@ mod tests {
         wait_for_call(&iam).await;
         source.invalidate(org(1));
         gate.send(()).unwrap();
-        slow.await.unwrap().unwrap();
+        join(slow).await.unwrap();
         iam.push(Ok(set(6)));
         source.load(org(1)).await.unwrap();
         assert_eq!(iam.calls().len(), 2, "the load after the event fetched again");
