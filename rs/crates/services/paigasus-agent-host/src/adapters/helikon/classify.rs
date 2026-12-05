@@ -28,7 +28,9 @@ pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: 
 /// `ModelError::ContextLengthExceeded` is: deterministic, and the thread closes.
 pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>) -> RunEnd {
     match result {
-        Ok(r) if fills_window(r.last_call_usage.as_ref(), context_window) => deterministic(CONTEXT_WINDOW_STOP.to_owned(), true),
+        Ok(r) if matches!(r.stop_reason, StopReason::Completed | StopReason::Stopped { .. }) && fills_window(r.last_call_usage.as_ref(), context_window) => {
+            deterministic(CONTEXT_WINDOW_STOP.to_owned(), true)
+        }
         Ok(r) => outcome(r),
         Err(e) => run_error(e),
     }
@@ -515,6 +517,13 @@ mod tests {
     fn a_full_window_without_limits_or_usage_keeps_its_end() {
         assert_eq!(label(&classify(ended_with(StopReason::Completed, 190_000, 10_000), None)), "completed");
         assert_eq!(label(&classify(ok(StopReason::Completed), Some(WINDOW))), "completed", "no model call, no usage");
+    }
+
+    /// The window rule applies only to `Completed` and `Stopped`. Another stop keeps its class.
+    #[test]
+    fn a_deferred_stop_that_fills_the_window_keeps_its_class() {
+        let end = classify(ended_with(StopReason::Deferred { calls: vec![] }, 190_000, 10_000), Some(WINDOW));
+        assert_eq!(label(&end), "deterministic", "{end:?}");
     }
 
     #[test]
