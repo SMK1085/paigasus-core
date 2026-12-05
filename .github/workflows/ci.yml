@@ -381,13 +381,15 @@ jobs:
       # "rare container-startup flake" into a genuine ~50%-failure regression. `if: always()` so
       # it also uploads when the graph fails, which is exactly when it matters most.
       #
-      # The path is `nextest/iam/`, NOT `nextest/default/`: nextest resolves a profile's JUnit
-      # path relative to the workspace `target/`, so a report on `default` would be clobbered —
-      # one `moon ci` run invokes nextest 15+ times concurrently (a `:test` per Rust crate, plus
-      # repo:nats-permissions and repo:observability-drift), all writing `nextest/default/` if
-      # they all used the default profile. paigasus-iam's `test` task runs under a dedicated
-      # `iam` profile (rs/.config/nextest.toml, rs/crates/services/paigasus-iam/moon.yml) so its
-      # report lands in its own store dir and survives every other crate's concurrent run.
+      # The paths are `nextest/iam*/` and `nextest/agent-host/`, NOT `nextest/default/`: nextest
+      # resolves a profile's JUnit path relative to the workspace `target/`, so a report on
+      # `default` would be clobbered — one `moon ci` run invokes nextest 15+ times concurrently (a
+      # `:test` per Rust crate, plus repo:nats-permissions and repo:observability-drift), all
+      # writing `nextest/default/` if they all used the default profile. paigasus-iam's `test`
+      # task runs under a dedicated `iam` profile (rs/.config/nextest.toml,
+      # rs/crates/services/paigasus-iam/moon.yml), and paigasus-agent-host's `test` task runs
+      # under the dedicated `agent-host` profile. So each report lands in its own store dir and
+      # survives every other crate's concurrent run.
       - name: Upload nextest JUnit report (flaky-test visibility)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
