@@ -10,6 +10,41 @@ fn safe(text: &str, nonce: &str) -> String {
     escape("memory", &escape("event", text, nonce), nonce)
 }
 
+/// The parts of one event that the render shows to the model, in render order.
+#[derive(Clone)]
+pub struct VisibleParts<'a> {
+    /// The CloudEvents `type`.
+    pub ce_type: &'a str,
+    /// The event source.
+    pub source: &'a str,
+    /// `envelope["time"]` when that is a JSON string. Otherwise the `received_at` time.
+    pub time: std::borrow::Cow<'a, str>,
+    /// The event data.
+    pub data: &'a serde_json::Value,
+}
+
+impl std::fmt::Debug for VisibleParts<'_> {
+    // No event content in `Debug` output.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VisibleParts { .. }")
+    }
+}
+
+/// Read the parts of `event` that the render shows to the model.
+#[must_use]
+pub fn visible_parts(event: &InboxEvent) -> VisibleParts<'_> {
+    let time = match event.envelope.get("time").and_then(serde_json::Value::as_str) {
+        Some(time) => std::borrow::Cow::Borrowed(time),
+        None => std::borrow::Cow::Owned(event.received_at.to_string()),
+    };
+    VisibleParts {
+        ce_type: &event.ce_type,
+        source: &event.source,
+        time,
+        data: &event.data,
+    }
+}
+
 /// Render the events as one block each, in claim order. The blocks join with a blank line.
 ///
 /// The `time` attribute is `envelope["time"]` when that is a JSON string. Otherwise it is the
@@ -21,12 +56,14 @@ pub fn events(events: &[InboxEvent], nonce: &str) -> String {
         .enumerate()
         .map(|(index, event)| {
             let n = (index + 1).to_string();
-            let time = match event.envelope.get("time").and_then(serde_json::Value::as_str) {
-                Some(time) => time.to_string(),
-                None => event.received_at.to_string(),
-            };
-            let data = serde_json::to_string(&event.data).unwrap_or_else(|_| "null".to_string());
-            let attrs = [("n", n), ("type", safe(&event.ce_type, nonce)), ("source", safe(&event.source, nonce)), ("time", safe(&time, nonce))];
+            let parts = visible_parts(event);
+            let data = serde_json::to_string(parts.data).unwrap_or_else(|_| "null".to_string());
+            let attrs = [
+                ("n", n),
+                ("type", safe(parts.ce_type, nonce)),
+                ("source", safe(parts.source, nonce)),
+                ("time", safe(&parts.time, nonce)),
+            ];
             let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
             format!("{}\n{}\n{}", open_tag("event", nonce, &attrs), safe(&data, nonce), close_tag("event", nonce))
         })
@@ -113,5 +150,20 @@ mod tests {
         let mut e = ev(1, "t", json!(null));
         e.envelope = json!({"time": "2026-11-22T10:00:00Z"});
         assert!(events(&[e], "N1").contains("time=\"2026-11-22T10:00:00Z\""));
+    }
+
+    #[test]
+    fn visible_parts_match_the_render_fields() {
+        let mut e = ev(1, "t1", json!({"k": "v"}));
+        e.source = "s1".into();
+        e.envelope = json!({"time": "2026-12-05T00:00:00Z"});
+        let p = visible_parts(&e);
+        assert_eq!(p.ce_type, "t1");
+        assert_eq!(p.source, "s1");
+        assert_eq!(p.time, "2026-12-05T00:00:00Z");
+        assert_eq!(p.data, &json!({"k": "v"}));
+        assert_eq!(format!("{p:?}"), "VisibleParts { .. }");
+        e.envelope = json!({"time": 12345});
+        assert_eq!(visible_parts(&e).time, e.received_at.to_string());
     }
 }
