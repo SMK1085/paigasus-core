@@ -1145,7 +1145,13 @@ async fn a_model_change_checks_the_default_threshold_against_the_new_room() {
     assert_eq!(created.definition.context.compaction, Compaction::Summarize);
     let id = key(created.definition.id.uuid());
     // The room 2000 gives the default threshold 1200, which is not above 1000 + 256 = 1256.
-    assert_eq!(h.admin.update(&user(), id, 1, with_default_threshold("w2k")).await, Err(AdminError::InvalidField("compact_at_tokens")));
+    // The update changes only the model. The patch is empty, so the stored budget and summary size must be checked.
+    let model_only = AgentWrite {
+        model_id: "w2k".to_owned(),
+        context: ContextPolicyPatch::default(),
+        ..fields()
+    };
+    assert_eq!(h.admin.update(&user(), id, 1, model_only).await, Err(AdminError::InvalidField("compact_at_tokens")));
     let row = stored(&h, id.id);
     assert_eq!((row.version, row.definition.model_id.as_str()), (1, "w10k"));
 }

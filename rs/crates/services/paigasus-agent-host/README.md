@@ -545,10 +545,9 @@ rollback past a migration always needs a manual step.
 That pod reads a `compacted` row with the old query, which has no kind filter. It uses the Helikon core 0.9.0 function `project`.
 That function reads `original_count` as "drop the last N events before this row". It also puts the summary in the system role.
 The new host appends the `compacted` row after the verbatim tail. So the old pod drops the newest verbatim runs and puts model text in the system role.
-An old pod that keeps running after m0008 does not work correctly. Do one of these:
-
-- Stop every old pod before the first new pod serves. Use a `Recreate` rollout.
-- Set `compaction = off` on every agent before the upgrade. Set it back after the rollout ends.
+An old pod that keeps running after m0008 does not work correctly. Stop every old pod before the first new pod serves. Use a `Recreate` rollout.
+The previous release has no `compaction` field, and m0008 creates it with the default `summarize`. So you cannot set `compaction = off` before the upgrade.
+After the rollout ends, an operator can set `compaction = off` on chosen agents that must not compact.
 
 The m0008 default turns on `summarize` for every existing agent. This adds flush calls and summary model calls.
 A stored `compacted` row is not a valid Helikon compaction log. A consumer that runs Helikon `project` on stored rows gets a wrong history.

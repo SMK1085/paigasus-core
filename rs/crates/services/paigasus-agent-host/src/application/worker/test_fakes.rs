@@ -262,8 +262,13 @@ impl RunCommitter for FakeCommitter {
     }
 
     async fn commit_flush(&self, _h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        let result = self.next_compaction_result().map(|_| ());
+        // A flush commit that succeeds applies its memory changes, as the real commit does.
+        if let (Ok(()), Some(sink)) = (&result, &self.memory_sink) {
+            sink.apply(&r.memory, &MemoryCaps::default()).await.expect("the memory sink applies the flush memory");
+        }
         self.record(CommitterCall::Flush(r));
-        self.next_compaction_result().map(|_| ())
+        result
     }
 
     async fn commit_compaction(&self, _h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
@@ -494,12 +499,17 @@ pub(crate) struct TestMemoryStore {
     pub inner: InMemoryMemoryStore,
     pub get_delay: Duration,
     pub get_fails: bool,
+    /// When set, `get_delay` applies only after the first `apply`: the run start read is fast, and
+    /// the flush read after the run commit is slow.
+    pub delay_after_apply: bool,
+    pub applied: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
 impl MemoryStore for TestMemoryStore {
     async fn get(&self, scope: &MemoryScope, path: &MemoryPath) -> Result<Option<MemoryFile>, MemoryStoreError> {
-        if !self.get_delay.is_zero() {
+        let applied = self.applied.load(std::sync::atomic::Ordering::SeqCst);
+        if !self.get_delay.is_zero() && (applied || !self.delay_after_apply) {
             tokio::time::sleep(self.get_delay).await;
         }
         if self.get_fails {
@@ -517,6 +527,7 @@ impl MemoryStore for TestMemoryStore {
     }
 
     async fn apply(&self, set: &MemoryCommitSet, caps: &MemoryCaps) -> Result<(), MemoryApplyError> {
+        self.applied.store(true, std::sync::atomic::Ordering::SeqCst);
         self.inner.apply(set, caps).await
     }
 

@@ -307,6 +307,8 @@ impl RunWorker {
             Ok(items) => items,
             Err(e) => return Ok(Flushed::Failed(format!("the memory of the flush turn cannot be read: {e}"))),
         };
+        // The read can take long. No flush model call on a lost lease or after a shutdown during it.
+        check(job, "flush", keeper, shutdown)?;
         let nonce = (p.nonce)();
         let cancel = keeper.cancellation();
         let spec = FlushSpec {

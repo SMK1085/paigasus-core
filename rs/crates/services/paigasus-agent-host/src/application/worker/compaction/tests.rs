@@ -13,8 +13,8 @@ use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::inbox::{EventStatus, InboxEvent};
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
-use paigasus_agent_host_core::memory::{MEMORY_TOOL_NAME, MemoryCaps, MemoryPath};
-use paigasus_agent_host_core::ports::{MemoryApplyError, SessionTail};
+use paigasus_agent_host_core::memory::{MEMORY_TOOL_NAME, MemoryCaps, MemoryPath, MemoryScope};
+use paigasus_agent_host_core::ports::{MemoryApplyError, MemoryStore, SessionTail};
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::run::{CommitError, GuardWrite, LeaseToken, RunUsage, SessionRow, StoredRow, ThreadGuard};
 use paigasus_observability::names;
@@ -158,6 +158,8 @@ struct Parts {
     summary: Vec<SummaryEnd>,
     compaction_results: Vec<Result<u32, CommitError>>,
     memory_sink: bool,
+    /// The delay of each memory read after the run commit, as test time. It needs `memory_sink`.
+    memory_get_delay: Duration,
     summary_waits: bool,
     heartbeat: Result<(), HeartbeatError>,
 }
@@ -173,6 +175,7 @@ impl Default for Parts {
             summary: vec![SummaryEnd::Done { text: SUMMARY.to_owned() }],
             compaction_results: Vec::new(),
             memory_sink: false,
+            memory_get_delay: Duration::ZERO,
             summary_waits: false,
             heartbeat: Ok(()),
         }
@@ -181,6 +184,7 @@ impl Default for Parts {
 
 struct Rig {
     leases: Arc<FakeLeases>,
+    memory: Arc<TestMemoryStore>,
     committer: Arc<FakeCommitter>,
     runner: Arc<FakeRunner>,
     sessions: Arc<FakeSessionReader>,
@@ -190,7 +194,11 @@ struct Rig {
 
 fn rig(parts: Parts) -> Rig {
     let leases = Arc::new(FakeLeases::new(parts.heartbeat));
-    let memory = Arc::new(TestMemoryStore::default());
+    let memory = Arc::new(TestMemoryStore {
+        get_delay: parts.memory_get_delay,
+        delay_after_apply: true,
+        ..TestMemoryStore::default()
+    });
     let committer = Arc::new(FakeCommitter::for_compaction(parts.compaction_results, parts.memory_sink.then(|| memory.clone())));
     let mut summarizer = FakeSummarizer::new(parts.summary);
     summarizer.committer = Some(committer.clone());
@@ -210,7 +218,7 @@ fn rig(parts: Parts) -> Rig {
         resolver: Arc::new(FakeResolver(Ok(resolved))),
         screen: Arc::new(FakeScreen::default()),
         runner: runner.clone(),
-        memory,
+        memory: memory.clone(),
         faults: Arc::new(NoFaults),
         nonce,
         sessions: sessions.clone(),
@@ -220,6 +228,7 @@ fn rig(parts: Parts) -> Rig {
     };
     Rig {
         leases,
+        memory,
         committer,
         runner,
         sessions,
@@ -451,11 +460,16 @@ async fn a_failed_summary_keeps_the_flush_memory() {
     let r = rig(Parts {
         runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_write("/notes/index.md", "kept"),
         summary: vec![SummaryEnd::Failed { error: "no finish".into() }],
+        memory_sink: true,
         ..Parts::default()
     });
     assert_eq!(r.serve().await, LeaseEnd::Released);
     assert_eq!(r.summarizer.calls().len(), 1);
     assert_eq!(r.calls(), ["Commit", "Flush", "Guard(Failed)"]);
+    // The flush memory is in the store, although the summary failed.
+    let scope = MemoryScope::new(agent_id(), PrincipalId::from_uuid(u(6)));
+    let file = r.memory.get(&scope, &MemoryPath::parse("/notes/index.md").expect("path")).await.expect("read");
+    assert!(file.is_some(), "the flushed file is present after the failed summary");
     let counters = Counters::take(&recorder);
     assert_eq!(compactions(&counters, "summarize", "failed"), 1);
     assert_eq!(total_compactions(&counters), 1);
@@ -653,6 +667,29 @@ async fn shutdown_during_the_flush_cancels_it() {
     assert!(r.summarizer.calls().is_empty());
     assert_eq!(r.calls(), ["Commit"], "a cancelled flush commits nothing");
     assert_eq!(r.leases.releases(), 1, "the lease is released");
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_the_memory_read_starts_no_flush() {
+    let r = rig(Parts {
+        // The run start read is fast. The flush read starts after the run commit and takes 10 s.
+        memory_get_delay: Duration::from_secs(10),
+        memory_sink: true,
+        ..Parts::default()
+    });
+    let shutdown = CancellationToken::new();
+    let (end, ()) = tokio::time::timeout(Duration::from_secs(3600), async {
+        tokio::join!(r.worker.serve(handle(), &shutdown), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            shutdown.cancel();
+        })
+    })
+    .await
+    .expect("serve ends within one hour of test time");
+    assert_eq!(end, LeaseEnd::Shutdown);
+    assert!(r.runner.flush_specs().is_empty(), "no flush model call after the shutdown");
+    assert!(r.summarizer.calls().is_empty());
+    assert_eq!(r.calls(), ["Commit"]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -177,13 +177,16 @@ mod tests {
             .into_vec()
             .into_iter()
             .filter_map(|(key, _, _, value)| match value {
-                DebugValue::Counter(n) => Some((format!("{}{:?}", key.key().name(), key.key().labels().map(|l| l.value().to_owned()).collect::<Vec<_>>()), n)),
+                DebugValue::Counter(n) => Some((
+                    format!("{}{:?}", key.key().name(), key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect::<Vec<_>>()),
+                    n,
+                )),
                 _ => None,
             })
             .collect();
         assert_eq!(series.len(), 4, "{series:?}");
         for operation in LOST_OPERATIONS {
-            let key = format!("{}[\"{operation}\"]", paigasus_observability::names::AGENT_HOST_LEASE_LOST_TOTAL);
+            let key = format!("{}[\"operation={operation}\"]", paigasus_observability::names::AGENT_HOST_LEASE_LOST_TOTAL);
             assert!(series.contains(&(key.clone(), 0)), "{key} in {series:?}");
         }
     }

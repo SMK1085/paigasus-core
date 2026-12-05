@@ -32,8 +32,9 @@ manifest sets `publish = false`.
   the guard state of a thread and the cover of a `compacted` session event. An older binary does not
   start on a database that has m0008. Roll back m0008 before m0007. See "Rollback" in the README.
   Upgrade rule: stop every pod of the previous release before the first new pod serves (a
-  `Recreate` rollout), or set `compaction = off` on every agent before the upgrade and turn it on
-  after the rollout. An old pod reads a `compacted` row with Helikon `project`. It then drops the
+  `Recreate` rollout). The previous release has no `compaction` field, so you cannot set it to
+  `off` before the upgrade. After the rollout, an operator can set `compaction = off` on chosen
+  agents. An old pod reads a `compacted` row with Helikon `project`. It then drops the
   newest verbatim runs and puts the summary in the system role. The upgrade turns on `summarize`
   for every existing agent, which adds flush and summary model calls. A stored `compacted` row is
   not a valid Helikon compaction log. After m0008, an update of an agent on a model with too small

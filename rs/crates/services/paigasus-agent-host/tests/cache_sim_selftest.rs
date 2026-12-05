@@ -105,6 +105,44 @@ async fn an_identical_second_request_reads_the_whole_prefix() {
 }
 
 #[tokio::test]
+async fn an_error_reply_stores_no_entry() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    // The first reply is an error. Every later reply is a text.
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let script: Script = Arc::new(move |_| {
+        let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        async move {
+            if first {
+                SimReply::Error {
+                    status: 529,
+                    body: "{\"type\":\"error\"}".to_owned(),
+                }
+            } else {
+                SimReply::Text("ok".to_owned())
+            }
+        }
+        .boxed()
+    });
+    let sim = CacheSim::start(CacheSimConfig::default(), script).await;
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/v1/messages", sim.addr))
+        .body(two_blocks("s", "u"))
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(resp.status().as_u16(), 529);
+    let failed = sim.calls().pop().expect("a record");
+    assert!(failed.cache_write > 1000, "the failed call reports a write: {failed:?}");
+    // The retry of the same prefix gets no read: the error stored nothing.
+    let retry = call(&sim, two_blocks("s", "u")).await;
+    assert_eq!(retry.cache_read, 0, "{retry:?}");
+    assert_eq!(retry.cache_write, failed.cache_write);
+    // A success stores the entry, so the next call reads it.
+    let third = call(&sim, two_blocks("s", "u")).await;
+    assert_eq!(third.cache_read, retry.cache_write);
+}
+
+#[tokio::test]
 async fn a_prefix_below_the_minimum_is_never_stored() {
     let sim = sim().await;
     // About 400 tokens against the minimum of 512 tokens of `claude-sonnet-5-5`.

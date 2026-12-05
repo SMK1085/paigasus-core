@@ -302,9 +302,12 @@ struct Usage {
     input: u64,
     read: u64,
     write: u64,
+    /// The entries that the request stores. The caller publishes them when the reply is not an error.
+    pending: Vec<(u64, Entry)>,
 }
 
-/// Read and write the cache for one request.
+/// Read the cache for one request, and find the entries that it writes. It renews the entries that
+/// it reads. It does not store the new entries.
 fn apply(blocks: &[Block], model: &str, min: u64, now: Duration, cfg: &CacheSimConfig, store: &mut HashMap<u64, Entry>) -> Usage {
     let mut hasher = DefaultHasher::new();
     model.hash(&mut hasher);
@@ -338,13 +341,14 @@ fn apply(blocks: &[Block], model: &str, min: u64, now: Duration, cfg: &CacheSimC
 
     // Write: each breakpoint over the minimum that is not stored (or expired) is stored.
     let mut last_eligible = 0;
+    let mut pending = Vec::new();
     for &m in &markers {
         if prefix_tokens[m] < min {
             continue;
         }
         let ttl = blocks[m].marker.expect("a marker");
         if store.get(&hashes[m]).is_none_or(|e| e.expires <= now) {
-            store.insert(hashes[m], Entry { expires: now + ttl, ttl });
+            pending.push((hashes[m], Entry { expires: now + ttl, ttl }));
         }
         last_eligible = prefix_tokens[m];
     }
@@ -352,6 +356,7 @@ fn apply(blocks: &[Block], model: &str, min: u64, now: Duration, cfg: &CacheSimC
         input: prefix_tokens.last().copied().unwrap_or(0),
         read,
         write: last_eligible.saturating_sub(read),
+        pending,
     }
 }
 
@@ -390,7 +395,7 @@ async fn messages(State(inner): State<Arc<Inner>>, body: Bytes) -> Response {
         return bad_request(&format!("the cache simulator has no minimum prefix for the model {}", wire.model));
     };
     let blocks = blocks_of(&wire, &inner.cfg);
-    let (record, index) = {
+    let (record, index, pending, now) = {
         let mut state = inner.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = state.now;
         let usage = apply(&blocks, &wire.model, min, now, &inner.cfg, &mut state.store);
@@ -405,9 +410,20 @@ async fn messages(State(inner): State<Arc<Inner>>, body: Bytes) -> Response {
             output: 0,
         };
         state.calls.push(record.clone());
-        (record, state.calls.len() - 1)
+        (record, state.calls.len() - 1, usage.pending, now)
     };
     let reply = (inner.script)(&record).await;
+    // An error reply stores no entry: a retry of the same prefix gets no read. The entries
+    // carry the start time of the request.
+    if !matches!(reply, SimReply::Error { .. }) {
+        let mut state = inner.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (hash, entry) in pending {
+            // An entry that another call stored meanwhile and that is still live stays.
+            if state.store.get(&hash).is_none_or(|e| e.expires <= now) {
+                state.store.insert(hash, entry);
+            }
+        }
+    }
     let (sse, output) = match &reply {
         SimReply::Text(text) => (text_sse(text), tokens(text.chars().count())),
         SimReply::ToolUse { id, name, input } => (tool_use_sse(id, name, input), tokens(input.to_string().chars().count())),
