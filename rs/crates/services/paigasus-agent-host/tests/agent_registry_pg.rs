@@ -8,7 +8,7 @@ mod support;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::persistence::agent_registry::{GATEWAY_ORG_LOCK_KEY, PgAgentRegistry};
-use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch, PromptCache};
+use paigasus_agent_host_core::context::{Compaction, ContextPolicy, ContextPolicyPatch, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::AgentRegistry;
 use paigasus_agent_host_core::registry::{AgentFields, AgentWrite, FieldsCheck, GatewayModels, PageRequest, RegistryError};
@@ -525,6 +525,7 @@ async fn a_created_agent_stores_and_returns_its_policy() {
     let policy = ContextPolicy {
         prompt_cache: PromptCache::OneHour,
         overhead_budget_tokens: 900,
+        ..ContextPolicy::default()
     };
     let created = reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
     assert_eq!(created.definition.context, policy);
@@ -539,10 +540,15 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
     let policy = ContextPolicy {
         prompt_cache: PromptCache::Off,
         overhead_budget_tokens: 900,
+        ..ContextPolicy::default()
     };
     reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
     let patch = |prompt_cache, overhead_budget_tokens| AgentWrite {
-        context: ContextPolicyPatch { prompt_cache, overhead_budget_tokens },
+        context: ContextPolicyPatch {
+            prompt_cache,
+            overhead_budget_tokens,
+            ..ContextPolicyPatch::default()
+        },
         ..write("one")
     };
     // The cache field only: the budget stays.
@@ -551,7 +557,8 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 900
+            overhead_budget_tokens: 900,
+            ..ContextPolicy::default()
         }
     );
     // The budget only: the field that the first update set survives the second update.
@@ -560,7 +567,8 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 5
+            overhead_budget_tokens: 5,
+            ..ContextPolicy::default()
         }
     );
     // No policy field: both stay.
@@ -569,7 +577,8 @@ async fn an_update_changes_only_the_policy_fields_that_it_sets() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 5
+            overhead_budget_tokens: 5,
+            ..ContextPolicy::default()
         }
     );
     let got = reg.get(u(10)).await.expect("get").expect("row");
@@ -595,6 +604,7 @@ async fn an_update_merges_into_the_policy_that_a_concurrent_writer_committed() {
         context: ContextPolicyPatch {
             prompt_cache: Some(PromptCache::OneHour),
             overhead_budget_tokens: None,
+            ..ContextPolicyPatch::default()
         },
         ..write("one")
     };
@@ -611,7 +621,8 @@ async fn an_update_merges_into_the_policy_that_a_concurrent_writer_committed() {
         updated.definition.context,
         ContextPolicy {
             prompt_cache: PromptCache::OneHour,
-            overhead_budget_tokens: 777
+            overhead_budget_tokens: 777,
+            ..ContextPolicy::default()
         }
     );
     assert_eq!(updated.version, 3);
@@ -627,6 +638,7 @@ async fn a_refusal_of_the_check_rolls_the_update_back() {
         context: ContextPolicyPatch {
             prompt_cache: None,
             overhead_budget_tokens: Some(42),
+            ..ContextPolicyPatch::default()
         },
         ..write("two")
     };
@@ -636,7 +648,8 @@ async fn a_refusal_of_the_check_rolls_the_update_back() {
             f.context,
             ContextPolicy {
                 prompt_cache: PromptCache::default(),
-                overhead_budget_tokens: 42
+                overhead_budget_tokens: 42,
+                ..ContextPolicy::default()
             }
         );
         Err(RegistryError::Invalid("overhead_budget_tokens"))
@@ -645,4 +658,58 @@ async fn a_refusal_of_the_check_rolls_the_update_back() {
     assert_eq!(err, RegistryError::Invalid("overhead_budget_tokens"));
     let got = reg.get(u(10)).await.expect("get").expect("row");
     assert_eq!((got.version, got.definition.name.as_str(), got.definition.context), (1, "one", ContextPolicy::default()));
+}
+
+#[tokio::test]
+async fn a_created_agent_stores_its_compaction_policy() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db);
+    let policy = ContextPolicy {
+        compaction: Compaction::Rotate,
+        compact_at_tokens: Some(9000),
+        verbatim_runs: 5,
+        summary_max_tokens: 512,
+        ..ContextPolicy::default()
+    };
+    let created = reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
+    assert_eq!(created.definition.context, policy);
+    let got = reg.get(u(10)).await.expect("get").expect("row");
+    assert_eq!(got.definition.context, policy);
+    // An update that sets nothing keeps the stored values.
+    let updated = reg.update(&agent_id(10), 1, &write("one"), None, NO_CHECK).await.expect("update");
+    assert_eq!(updated.definition.context, policy);
+}
+
+#[tokio::test]
+async fn an_empty_compact_at_tokens_round_trips_as_none() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db);
+    let created = reg.create(&agent_id(10), &fields("one"), None).await.expect("create");
+    assert_eq!(created.definition.context.compact_at_tokens, None);
+    assert_eq!(reg.get(u(10)).await.expect("get").expect("row").definition.context.compact_at_tokens, None);
+}
+
+#[tokio::test]
+async fn the_largest_token_values_round_trip() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db);
+    let policy = ContextPolicy {
+        compaction: Compaction::Off,
+        compact_at_tokens: Some(u32::MAX),
+        summary_max_tokens: u32::MAX,
+        ..ContextPolicy::default()
+    };
+    reg.create(&agent_id(10), &AgentFields { context: policy, ..fields("one") }, None).await.expect("create");
+    assert_eq!(reg.get(u(10)).await.expect("get").expect("row").definition.context, policy);
+}
+
+#[tokio::test]
+async fn a_stored_value_above_u32_is_a_store_error() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db.clone());
+    reg.create(&agent_id(10), &fields("one"), None).await.expect("create");
+    db.execute_unprepared(&format!("UPDATE agent SET compact_at_tokens = 4294967296 WHERE id = '{}'", u(10)))
+        .await
+        .expect("set");
+    assert!(matches!(reg.get(u(10)).await, Err(RegistryError::Store(_))));
 }

@@ -23,6 +23,8 @@ pub struct PgRunSession {
     thread: ThreadId,
     /// A fresh thread has no committed events, so the read is skipped.
     fresh: bool,
+    /// The history up to and with this sequence (the summary call), or all of it.
+    until: Option<i64>,
     /// The committed events, read once. `events`, `snapshot` and `history_len` share this read.
     committed: OnceCell<Vec<SessionEvent>>,
     buffer: Mutex<Vec<SessionEvent>>,
@@ -34,8 +36,17 @@ impl PgRunSession {
             db,
             thread,
             fresh: fresh_thread,
+            until: None,
             committed: OnceCell::new(),
             buffer: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A session over the history up to and with `covers_through` (the summary call).
+    pub fn bounded(db: DatabaseConnection, thread: ThreadId, covers_through: i64) -> Self {
+        Self {
+            until: Some(covers_through),
+            ..Self::new(db, thread, false)
         }
     }
 
@@ -57,10 +68,21 @@ impl PgRunSession {
             .committed
             .get_or_try_init(|| async {
                 if self.fresh {
-                    return Ok(Vec::new());
+                    return Ok::<_, SessionError>(Vec::new());
                 }
-                let payloads = read_session(&self.db, self.thread.uuid()).await.map_err(SessionError::backend)?;
-                payloads.into_iter().map(|p| serde_json::from_value::<SessionEvent>(p).map_err(SessionError::backend)).collect()
+                let read = read_session(&self.db, self.thread.uuid(), self.until).await.map_err(SessionError::backend)?;
+                // The summary is one user message, first. A `compacted` row never goes to `project`:
+                // it would make a system item.
+                let mut events = Vec::with_capacity(read.rows.len() + 1);
+                if let (Some(text), Some((_, _, _, payload))) = (&read.summary, &read.summary_row) {
+                    let ts = payload.get("ts").cloned().unwrap_or(serde_json::Value::Null);
+                    let event = serde_json::json!({"type": "user_message", "content": [{"type": "text", "text": text}], "ts": ts});
+                    events.push(serde_json::from_value::<SessionEvent>(event).map_err(SessionError::backend)?);
+                }
+                for (_, _, _, payload) in read.rows {
+                    events.push(serde_json::from_value::<SessionEvent>(payload).map_err(SessionError::backend)?);
+                }
+                Ok(events)
             })
             .await?;
         Ok(events)
@@ -109,11 +131,31 @@ pub fn to_session_row(event: &SessionEvent) -> Result<SessionRow, serde_json::Er
     })
 }
 
+/// The `compacted` row of a rendered summary (SMA-884): a Helikon `SessionEvent::Compacted` in its
+/// stored form. The composition root gives this function to the worker as
+/// `WorkerPorts::compacted_row`, so the application layer names no adapter.
+#[must_use]
+pub fn compacted_row(summary: String, original_count: u64) -> SessionRow {
+    // A `Compacted` event holds a string, an integer and a timestamp, so it always serializes.
+    to_session_row(&SessionEvent::compacted(summary, original_count)).expect("a compacted event always serializes")
+}
+
 #[cfg(test)]
 mod tests {
     use paigasus_helikon::core::SessionEvent;
 
-    use super::to_session_row;
+    use super::{compacted_row, to_session_row};
+
+    #[test]
+    fn a_compacted_row_holds_the_summary_and_the_count() {
+        let row = compacted_row("<summary-N>text</summary-N>".to_owned(), 7);
+        assert_eq!(row.kind, "compacted");
+        assert_eq!(row.payload["type"], "compacted");
+        assert_eq!(row.payload["summary"], "<summary-N>text</summary-N>");
+        assert_eq!(row.payload["original_count"], 7);
+        let event: SessionEvent = serde_json::from_value(row.payload).expect("the row reads back as an event");
+        assert!(matches!(event, SessionEvent::Compacted { original_count: 7, .. }), "{event:?}");
+    }
 
     /// A row that Helikon core 0.6.0 wrote (SMA-851 Task 1 Step 1). The new core must read it
     /// unchanged.

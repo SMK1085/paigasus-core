@@ -3390,6 +3390,7 @@ dependencies = [
  "croner",
  "jiff 1.0.3",
  "paigasus-kernel",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",

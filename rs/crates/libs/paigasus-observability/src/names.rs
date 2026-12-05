@@ -156,7 +156,7 @@ pub const AGENT_HOST_INBOX_EVENTS_INSERTED_TOTAL: &str = "agent_host_inbox_event
 pub const AGENT_HOST_INBOX_EVENTS_DUPLICATE_TOTAL: &str = "agent_host_inbox_events_duplicate_total";
 /// Duplicates whose type or data differ from the stored row.
 pub const AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL: &str = "agent_host_inbox_events_payload_mismatch_total";
-/// Lease losses of the agent host. The label `operation` is `heartbeat`, `claim`, `complete` or `deadline`.
+/// Lease losses of the agent host. The label `operation` is `heartbeat`, `claim`, `complete` or `deadline`. The compaction writes add `flush`, `compaction`, `close_thread` and `compaction_guard`.
 pub const AGENT_HOST_LEASE_LOST_TOTAL: &str = "agent_host_lease_lost_total";
 /// Claims that committed with at least one event. Each claim opens one run.
 pub const AGENT_HOST_CLAIMS_TOTAL: &str = "agent_host_claims_total";
@@ -195,7 +195,8 @@ pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_secon
 pub const AGENT_HOST_EVENTS_SCREENED_TOTAL: &str = "agent_host_events_screened_total";
 /// Run commits that the memory store refused with a version conflict. No label.
 pub const AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL: &str = "agent_host_commit_memory_conflicts_total";
-/// Run commits whose COMMIT statement failed, so the outcome is unknown. No label.
+/// Run commits and compaction writes whose COMMIT statement failed, so the outcome is unknown.
+/// No label.
 pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_outcome_unknown_total";
 /// Restarts of a worker of the pool. No label.
 pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";
@@ -220,7 +221,7 @@ pub const AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL: &str = "agent_host_memory_
 pub const AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL: &str = "agent_host_memory_s3_partial_applies_total";
 // Agent host context window: the token counters and the fixed overhead of a run. No label holds an agent.
 /// Input tokens of agent model calls. Labels: `kind` (`uncached`, `cache_read`, `cache_write`),
-/// `phase` (`run`).
+/// `phase` (`run`, `flush`, `summary`).
 pub const AGENT_HOST_INPUT_TOKENS_TOTAL: &str = "agent_host_input_tokens_total";
 /// Output tokens of agent model calls. Label: `phase`.
 pub const AGENT_HOST_OUTPUT_TOKENS_TOTAL: &str = "agent_host_output_tokens_total";
@@ -229,6 +230,9 @@ pub const AGENT_HOST_OUTPUT_TOKENS_TOTAL: &str = "agent_host_output_tokens_total
 pub const AGENT_HOST_RUN_OVERHEAD_TOKENS: &str = "agent_host_run_overhead_tokens";
 /// Runs whose fixed overhead is above the overhead budget of the agent. No label.
 pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead_budget_breaches_total";
+/// Compactions of agent threads. Labels: `policy` (`summarize`, `rotate`), `outcome` (`done`,
+/// `failed`, `ineffective`, `context_exceeded`, `no_memory_tool`). No label holds an agent.
+pub const AGENT_HOST_COMPACTIONS_TOTAL: &str = "agent_host_compactions_total";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -505,6 +509,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_OUTPUT_TOKENS_TOTAL,
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
     AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
+    AGENT_HOST_COMPACTIONS_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -612,6 +617,7 @@ mod tests {
             AGENT_HOST_OUTPUT_TOKENS_TOTAL,
             AGENT_HOST_RUN_OVERHEAD_TOKENS,
             AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
+            AGENT_HOST_COMPACTIONS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

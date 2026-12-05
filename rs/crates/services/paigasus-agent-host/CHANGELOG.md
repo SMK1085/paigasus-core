@@ -29,6 +29,32 @@ manifest sets `publish = false`.
   moves an event to `dead`. The run row has `error_class = 'host_fault'`.
 - The config keys `worker.host_fault_pause_after` and `worker.host_fault_pause_secs`. The worker
   pool pauses its claims after host faults in a row.
+- Thread compaction. The context policy has four new fields: `compaction` (`summarize`, `rotate` or
+  `off`), `compact_at_tokens`, `verbatim_runs` and `summary_max_tokens`. The host runs a flush turn
+  and a summary call, or rotates the thread. The migration `m0008_add_compaction` stores the policy,
+  the guard state of a thread and the cover of a `compacted` session event. An older binary does not
+  start on a database that has m0008. Roll back m0008 before m0007. See "Rollback" in the README.
+  Upgrade rule: stop every pod of the previous release before the first new pod serves (a
+  `Recreate` rollout). The previous release has no `compaction` field, so you cannot set it to
+  `off` before the upgrade. After the rollout, an operator can set `compaction = off` on chosen
+  agents. An old pod reads a `compacted` row with Helikon `project`. It then drops the
+  newest verbatim runs and puts the summary in the system role. The upgrade turns on `summarize`
+  for every existing agent, which adds flush and summary model calls. A stored `compacted` row is
+  not a valid Helikon compaction log. After m0008, an update of an agent on a model with too small
+  a room is refused with `InvalidField("compact_at_tokens")` until `compaction = off`.
+  The bound `summary_max_tokens` at most `max_output_tokens` applies only to `summarize`. m0008 gives
+  every existing agent 4096. An agent on a model with a smaller output can change to `off` or
+  `rotate`. An update that keeps `summarize` is refused with `InvalidField("summary_max_tokens")`.
+  After a compaction that does not bring the context below the threshold, the host waits.
+  The wait ends at the stored size plus one fifth of the threshold, or at five sixths of the room,
+  whichever is lower. The host waits only while the context is below that wait end. If five sixths
+  of the room is below the threshold, the host uses the threshold instead. Then a run at or above the
+  threshold starts the next compaction at once. The host checks the size only between runs, so one
+  run can still grow past the room.
+- The counter `agent_host_compactions_total{policy, outcome}`. The `phase` label of the token
+  counters has the new values `flush` and `summary`. The label `operation` of
+  `agent_host_lease_lost_total` has the new values `flush`, `compaction`, `close_thread` and
+  `compaction_guard`. `agent_host_commit_outcome_unknown_total` also counts compaction writes.
 - The label `class="host_fault"` of `agent_host_runs_total` and the gauge
   `agent_host_worker_host_fault_paused`.
 - The boot probe of the gateway. A failed probe writes one `warn` line and does not stop the boot.

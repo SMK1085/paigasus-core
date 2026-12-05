@@ -8,6 +8,7 @@ pub mod migration;
 pub mod migration_lock;
 pub mod run_commit;
 pub mod scheduler;
+pub mod session_reader;
 pub mod session_store;
 pub mod time;
 pub(crate) mod timer_rows;

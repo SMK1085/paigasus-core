@@ -164,7 +164,7 @@ async fn down_drops_every_table_of_m0003_in_dependency_order() {
     // m0004 (the timer table, SMA-788), m0005 (the session table, SMA-790), m0006 (the agent
     // table, SMA-852) and m0007 (the context policy, SMA-883) are newer than m0003, so five steps
     // down reach m0003.
-    Migrator::down(&db, Some(5)).await.expect("down of m0007, m0006, m0005, m0004 and m0003");
+    Migrator::down(&db, Some(6)).await.expect("down of m0008, m0007, m0006, m0005, m0004 and m0003");
     for table in ["thread", "inbox_lease", "run", "run_event", "inbox_event"] {
         assert!(support::scalar_bool(&db, &format!("SELECT to_regclass('{table}') IS NULL AS v")).await, "{table} must be gone");
     }
@@ -317,7 +317,7 @@ async fn m0004_down_drops_only_the_timer_table() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(4)).await.expect("down of m0007, m0006, m0005 and m0004");
+    Migrator::down(&db, Some(5)).await.expect("down of m0008, m0007, m0006, m0005 and m0004");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('timer') IS NULL AS v").await, "timer must be gone");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('inbox_event') IS NOT NULL AS v").await, "m0003 must stay");
 }
@@ -353,7 +353,7 @@ async fn down_of_m0005_drops_session_event_and_the_run_columns() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(3)).await.expect("down of m0007, m0006 and m0005");
+    Migrator::down(&db, Some(4)).await.expect("down of m0008, m0007, m0006 and m0005");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('session_event') IS NULL AS v").await);
     assert!(
         support::scalar_bool(
@@ -433,7 +433,7 @@ async fn m0006_down_drops_the_agent_table_and_the_constraint() {
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NOT NULL AS v").await, "agent must exist before down");
     let err = db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect_err("must fail");
     assert!(matches!(err.sql_err(), Some(SqlErr::ForeignKeyConstraintViolation(_))), "expected 23503, got {err:?}");
-    Migrator::down(&db, Some(2)).await.expect("down of m0007 and m0006");
+    Migrator::down(&db, Some(3)).await.expect("down of m0008, m0007 and m0006");
     db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect("an inbox without an agent");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NULL AS v").await, "agent must be gone");
 }
@@ -512,7 +512,7 @@ async fn m0007_down_drops_the_three_columns() {
     insert_inbox(&db, id(100), id(1), id(10), id(20)).await;
     insert_thread(&db, id(500), id(1)).await;
     insert_run(&db, id(600), id(1), id(500)).await.expect("insert run");
-    Migrator::down(&db, Some(1)).await.expect("down of m0007");
+    Migrator::down(&db, Some(2)).await.expect("down of m0008 and m0007");
     for (table, col) in [("agent", "prompt_cache"), ("agent", "overhead_budget_tokens"), ("run", "cache_creation_input_tokens")] {
         let sql = format!("SELECT count(*) = 0 AS v FROM information_schema.columns WHERE table_name = '{table}' AND column_name = '{col}'");
         assert!(support::scalar_bool(&db, &sql).await, "{table}.{col} must be gone");
@@ -521,8 +521,103 @@ async fn m0007_down_drops_the_three_columns() {
     assert!(support::scalar_bool(&db, "SELECT count(*) = 1 AS v FROM run").await, "the run row must stay");
 }
 
+#[tokio::test]
+async fn m0008_adds_the_compaction_columns_with_their_defaults_and_checks() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    insert_inbox(&db, id(100), id(1), id(10), id(20)).await;
+    insert_thread(&db, id(500), id(1)).await;
+    let agent = id(10);
+    let defaults = format!("SELECT compaction = 'summarize' AND compact_at_tokens IS NULL AND verbatim_runs = 2 AND summary_max_tokens = 4096 AS v FROM agent WHERE id = '{agent}'");
+    assert!(support::scalar_bool(&db, &defaults).await, "the agent defaults");
+    let thread = format!("SELECT compaction_failures = 0 AND compacted_at_tokens IS NULL AS v FROM thread WHERE id = '{}'", id(500));
+    assert!(support::scalar_bool(&db, &thread).await, "the thread defaults");
+    for (set, name) in [
+        ("compaction = 'none'", "agent_compaction_check"),
+        ("compact_at_tokens = 0", "agent_compact_at_tokens_check"),
+        ("verbatim_runs = 11", "agent_verbatim_runs_check"),
+        ("verbatim_runs = -1", "agent_verbatim_runs_check"),
+        ("summary_max_tokens = 255", "agent_summary_max_tokens_check"),
+    ] {
+        let err = db.execute_unprepared(&format!("UPDATE agent SET {set} WHERE id = '{agent}'")).await.expect_err(set);
+        assert!(err.to_string().contains(name), "{set}: {err}");
+    }
+    // The accepted boundaries.
+    for set in ["verbatim_runs = 0", "verbatim_runs = 10", "summary_max_tokens = 256"] {
+        db.execute_unprepared(&format!("UPDATE agent SET {set} WHERE id = '{agent}'"))
+            .await
+            .unwrap_or_else(|e| panic!("{set}: {e}"));
+    }
+    // The largest u32 values fit the bigint columns.
+    db.execute_unprepared(&format!("UPDATE agent SET compact_at_tokens = 4294967295, summary_max_tokens = 4294967295 WHERE id = '{agent}'"))
+        .await
+        .expect("u32::MAX fits");
+}
+
+#[tokio::test]
+async fn only_a_compacted_row_has_covers_through_sequence() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    insert_thread(&db, id(500), id(1)).await;
+    insert_run(&db, id(600), id(1), id(500)).await.expect("insert run");
+    let row = |seq: i64, kind: &str, covers: &str| {
+        format!(
+            "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload, covers_through_sequence) VALUES ('{}', '{}', {seq}, '{}', '{kind}', '{{}}', {covers})",
+            id(1),
+            id(500),
+            id(600)
+        )
+    };
+    for (seq, kind, covers) in [(0, "user_message", "3"), (1, "compacted", "NULL")] {
+        let err = db.execute_unprepared(&row(seq, kind, covers)).await.expect_err("must fail");
+        assert!(err.to_string().contains("session_event_covers_check"), "{kind} {covers}: {err}");
+    }
+    db.execute_unprepared(&row(2, "compacted", "3")).await.expect("compacted with covers");
+    db.execute_unprepared(&row(3, "user_message", "NULL")).await.expect("user_message without covers");
+}
+
+#[tokio::test]
+async fn m0008_down_drops_the_columns_and_the_index() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    insert_inbox(&db, id(100), id(1), id(10), id(20)).await;
+    insert_thread(&db, id(500), id(1)).await;
+    assert!(
+        support::scalar_bool(&db, "SELECT to_regclass('session_event_compacted_idx') IS NOT NULL AS v").await,
+        "the index must exist after up"
+    );
+    let partial = "SELECT indpred IS NOT NULL AS v FROM pg_index WHERE indexrelid = 'session_event_compacted_idx'::regclass";
+    assert!(support::scalar_bool(&db, partial).await, "the index must be partial");
+    Migrator::down(&db, Some(1)).await.expect("down of m0008");
+    for (table, col) in [
+        ("agent", "compaction"),
+        ("agent", "compact_at_tokens"),
+        ("agent", "verbatim_runs"),
+        ("agent", "summary_max_tokens"),
+        ("thread", "compaction_failures"),
+        ("thread", "compacted_at_tokens"),
+        ("session_event", "covers_through_sequence"),
+    ] {
+        let sql = format!("SELECT count(*) = 0 AS v FROM information_schema.columns WHERE table_name = '{table}' AND column_name = '{col}'");
+        assert!(support::scalar_bool(&db, &sql).await, "{table}.{col} must be gone");
+    }
+    assert!(
+        support::scalar_bool(&db, "SELECT to_regclass('session_event_compacted_idx') IS NULL AS v").await,
+        "the index must be gone"
+    );
+    assert!(support::scalar_bool(&db, "SELECT count(*) = 1 AS v FROM agent").await, "the agent row must stay");
+    assert!(support::scalar_bool(&db, "SELECT count(*) = 1 AS v FROM thread").await, "the thread row must stay");
+}
+
 /// The README section about the rollback of m0007. A binary refuses a database that holds a
-/// migration it does not know: the row `m0008_unknown` stands for m0007 as an older binary sees it.
+/// migration it does not know: the row `m0009_unknown` stands for a migration after m0008 that this binary does not know.
 /// After the manual statements of the README, m0007 is as if it was never applied: `up` applies it
 /// again.
 #[tokio::test]
@@ -531,12 +626,12 @@ async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0008_unknown', 0)")
+    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0009_unknown', 0)")
         .await
         .expect("insert the unknown migration");
     let err = Migrator::up(&db, None).await.expect_err("an unknown applied migration must be refused");
-    assert!(err.to_string().contains("Migration file of version 'm0008_unknown' is missing"), "{err}");
-    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0008_unknown'")
+    assert!(err.to_string().contains("Migration file of version 'm0009_unknown' is missing"), "{err}");
+    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0009_unknown'")
         .await
         .expect("delete the unknown migration");
 
@@ -551,4 +646,59 @@ async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_
     Migrator::up(&db, None).await.expect("up applies m0007 again");
     let n = "SELECT count(*) AS n FROM information_schema.columns WHERE column_name IN ('prompt_cache', 'overhead_budget_tokens', 'cache_creation_input_tokens')";
     assert_eq!(support::scalar_i64(&db, n).await, 3);
+}
+
+/// The README section about the rollback of m0008. The test runs the SQL block of that section, so
+/// the README text and the real schema cannot drift apart. After the statements, m0008 is as if it
+/// was never applied: `up` applies it again.
+#[tokio::test]
+async fn the_manual_rollback_of_m0008_in_the_readme_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let readme = include_str!("../README.md");
+    let section = readme.split("#### m0008: the compaction policy").nth(1).expect("the m0008 section");
+    let section = section.split("\n#### ").next().expect("the end of the section");
+    let block = section.split("```sql\n").nth(1).expect("the SQL block").split("```").next().expect("the end of the block");
+    two_inboxes(&db).await;
+    insert_thread(&db, id(500), id(1)).await;
+    insert_run(&db, id(600), id(1), id(500)).await.expect("insert run");
+    db.execute_unprepared(&format!(
+        "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload, covers_through_sequence) VALUES ('{}', '{}', 0, '{}', 'compacted', '{{}}', 0)",
+        id(1),
+        id(500),
+        id(600)
+    ))
+    .await
+    .expect("insert a compacted row");
+    db.execute_unprepared(&format!(
+        "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload) VALUES ('{}', '{}', 1, '{}', 'user_message', '{{}}')",
+        id(1),
+        id(500),
+        id(600)
+    ))
+    .await
+    .expect("insert a user_message row");
+    let statements: Vec<&str> = block.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(statements.first().copied(), Some("BEGIN"));
+    assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
+    for sql in &statements[1..statements.len() - 1] {
+        let done = db.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!sql.contains("agent_host_migrations") || done.rows_affected() == 1, "{sql}");
+    }
+    let n = "SELECT count(*) AS n FROM information_schema.columns WHERE column_name IN ('compaction', 'compact_at_tokens', 'verbatim_runs', 'summary_max_tokens', 'compaction_failures', 'compacted_at_tokens', 'covers_through_sequence')";
+    assert_eq!(support::scalar_i64(&db, n).await, 0, "the columns must be gone");
+    assert_eq!(
+        support::scalar_i64(&db, "SELECT count(*) AS n FROM session_event WHERE kind = 'compacted'").await,
+        0,
+        "the compacted row must be deleted"
+    );
+    assert_eq!(
+        support::scalar_i64(&db, "SELECT count(*) AS n FROM session_event WHERE kind = 'user_message'").await,
+        1,
+        "the other row must stay"
+    );
+    Migrator::up(&db, None).await.expect("up applies m0008 again");
+    assert_eq!(support::scalar_i64(&db, n).await, 7);
 }

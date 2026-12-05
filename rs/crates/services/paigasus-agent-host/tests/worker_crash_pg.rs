@@ -18,14 +18,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use metrics_util::debugging::DebuggingRecorder;
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
+use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
+use paigasus_agent_host::adapters::helikon::session::compacted_row;
+use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::application::lease_keeper::KeeperTiming;
 use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::ports::RunLimits;
@@ -37,7 +41,9 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::{Expected, MemoryCaps, MemoryChange, MemoryChangeSet, MemoryCommitSet, MemoryPath};
 use paigasus_agent_host_core::ports::{ClaimRepository, LeaseRepository, RunCommitter};
 use paigasus_agent_host_core::retry::RetryPolicy;
-use paigasus_agent_host_core::run::{BackOff, CommitError, Committed, LeaseToken, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
+use paigasus_agent_host_core::run::{
+    BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, LeaseToken, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow,
+};
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
@@ -220,6 +226,22 @@ impl RunCommitter for RecordingCommitter {
     async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError> {
         self.inner.release_after_shutdown(h).await
     }
+
+    async fn commit_flush(&self, h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        self.inner.commit_flush(h, r).await
+    }
+
+    async fn commit_compaction(&self, h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
+        self.inner.commit_compaction(h, r).await
+    }
+
+    async fn close_thread(&self, h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError> {
+        self.inner.close_thread(h, r).await
+    }
+
+    async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
+        self.inner.update_compaction_guard(h, r).await
+    }
 }
 
 /// A worker of the agent of the inbox. Its scripted model creates `/memories/<file>`, then says
@@ -232,16 +254,21 @@ fn worker(w: &World, store: Arc<PgLeaseStore>, committer: Arc<dyn RunCommitter>,
     )]]);
     let mut models = ModelRegistry::default();
     models.register("scripted", SharedModel::new(model));
+    let models = Arc::new(models);
     let ports = WorkerPorts {
         leases: store.clone(),
         claims: store,
         committer,
         resolver: Arc::new(PgAgentResolver::new(w.db.clone())),
         screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(w.db.clone(), Arc::new(models))),
+        runner: Arc::new(HelikonAgentRunner::new(w.db.clone(), Arc::clone(&models))),
         memory: Arc::new(PgMemoryStore::new(w.db.clone())),
         faults,
         nonce: run_nonce,
+        sessions: Arc::new(PgSessionReader { db: w.db.clone() }),
+        summarizer: Arc::new(HelikonSummarizer::new(w.db.clone(), Arc::clone(&models))),
+        capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
+        compacted_row,
     };
     let settings = WorkerSettings {
         claim: claim_config(),

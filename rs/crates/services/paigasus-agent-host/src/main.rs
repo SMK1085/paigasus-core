@@ -28,6 +28,8 @@ use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
+use paigasus_agent_host::adapters::helikon::session::compacted_row;
+use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
 use paigasus_agent_host::adapters::iam::{Iam, IamClient};
 use paigasus_agent_host::adapters::id::MintIds;
@@ -38,10 +40,13 @@ use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxReposit
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
+use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
+use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
@@ -113,6 +118,8 @@ async fn serve() -> anyhow::Result<()> {
     if metrics_handle.is_some() {
         describe_agent_host_metrics();
         prime_context_metrics();
+        prime_lost_metrics();
+        prime_compaction_metrics();
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
@@ -371,10 +378,14 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
         committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
         resolver: Arc::new(resolver),
         screen,
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), models)),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
         memory: memory.store(),
         faults,
         nonce: run_nonce,
+        sessions: Arc::new(PgSessionReader { db: db.clone() }),
+        summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
+        capabilities: Arc::new(HelikonCapabilities::new(models)),
+        compacted_row,
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -554,7 +565,7 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_LEASE_LOST_TOTAL,
-        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown or deadline)."
+        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown, deadline, flush, compaction, close_thread or compaction_guard)."
     );
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
@@ -601,7 +612,10 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
-    describe_counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, "Run commits whose COMMIT statement failed, so the outcome is unknown.");
+    describe_counter!(
+        names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
+        "Run commits and compaction writes whose COMMIT statement failed, so the outcome is unknown."
+    );
     describe_counter!(names::AGENT_HOST_WORKER_RESTARTS_TOTAL, "Restarts of a worker task of the pool.");
     describe_gauge!(names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED, "1 while the worker pool pauses after host faults in a row, else 0.");
     describe_gauge!(
@@ -623,11 +637,11 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_INPUT_TOKENS_TOTAL,
-        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run). A failed run reports no usage."
+        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run, flush or summary). A failed run reports no usage."
     );
     describe_counter!(
         names::AGENT_HOST_OUTPUT_TOKENS_TOTAL,
-        "Output tokens of agent model calls, labeled by phase (run). A failed run reports no usage."
+        "Output tokens of agent model calls, labeled by phase (run, flush or summary). A failed run reports no usage."
     );
     describe_histogram!(
         names::AGENT_HOST_RUN_OVERHEAD_TOKENS,
@@ -636,6 +650,10 @@ fn describe_agent_host_metrics() {
     describe_counter!(
         names::AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
         "Runs whose estimated fixed overhead is above the overhead budget of the agent."
+    );
+    describe_counter!(
+        names::AGENT_HOST_COMPACTIONS_TOTAL,
+        "Compactions of agent threads after a run, labeled by policy (summarize or rotate, the mode that ran) and outcome (done, failed, ineffective, context_exceeded or no_memory_tool)."
     );
     // The name is provisional until SMA-798 moves it to `names::`.
     describe_counter!(

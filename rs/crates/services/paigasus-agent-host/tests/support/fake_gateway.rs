@@ -221,7 +221,7 @@ pub fn error_body(error_type: &str, message: &str) -> String {
 
 /// The frames of an SSE text as `(event name, data JSON)`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-fn frames(sse: &str) -> Vec<(String, Value)> {
+pub fn frames(sse: &str) -> Vec<(String, Value)> {
     sse.split("\n\n")
         .filter(|block| !block.trim().is_empty())
         .map(|block| {
@@ -240,7 +240,7 @@ fn frames(sse: &str) -> Vec<(String, Value)> {
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-fn render(frames: &[(String, Value)]) -> String {
+pub fn render(frames: &[(String, Value)]) -> String {
     frames.iter().map(|(event, data)| format!("event: {event}\ndata: {data}\n\n")).collect()
 }
 
@@ -298,4 +298,37 @@ pub fn tool_use_sse(id: &str, name: &str, input: &Value) -> String {
         out.push((event, data));
     }
     render(&out)
+}
+
+/// One reply with a text block, then one tool call: `text_sse(text)` with the blocks of
+/// `tool_use_sse(id, name, input)` after the text block, and the stop reason `tool_use`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn text_then_tool_use_sse(text: &str, id: &str, name: &str, input: &Value) -> String {
+    let tool: Vec<(String, Value)> = frames(&tool_use_sse(id, name, input))
+        .into_iter()
+        .filter(|(_, data)| matches!(data["type"].as_str(), Some("content_block_start" | "content_block_delta" | "content_block_stop")))
+        .map(|(event, mut data)| {
+            data["index"] = json!(1);
+            (event, data)
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (event, mut data) in frames(&text_sse(text)) {
+        let is_text_stop = data["type"] == "content_block_stop";
+        if data["type"] == "message_delta" {
+            data["delta"]["stop_reason"] = json!("tool_use");
+        }
+        out.push((event, data));
+        if is_text_stop {
+            out.extend(tool.iter().cloned());
+        }
+    }
+    render(&out)
+}
+
+/// `text_sse(text)` cut before the `message_delta` frame: the stream has the text and no stop reason.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn text_sse_without_stop(text: &str) -> String {
+    let kept: Vec<(String, Value)> = frames(&text_sse(text)).into_iter().take_while(|(_, data)| data["type"] != "message_delta").collect();
+    render(&kept)
 }

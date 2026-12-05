@@ -178,7 +178,7 @@ mod tests {
     use paigasus_agent_host_core::lease::LeaseHandle;
     use paigasus_agent_host_core::memory::MemoryCaps;
     use paigasus_agent_host_core::retry::RetryPolicy;
-    use paigasus_agent_host_core::run::{LeaseToken, RunUsage};
+    use paigasus_agent_host_core::run::{LeaseToken, RunUsage, ThreadGuard};
     use paigasus_observability::names;
     use serde_json::json;
     use tokio::sync::watch;
@@ -186,11 +186,14 @@ mod tests {
     use uuid::Uuid;
 
     use super::{PoolSettings, holder_prefix, poll_sleep, run_worker_pool};
+    use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
     use crate::application::worker::breaker::HostFaultSettings;
-    use crate::application::worker::ports::{RunEnd, RunLimits};
+    use crate::application::worker::ports::{RunEnd, RunLimits, SummaryEnd};
     use crate::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
-    use crate::application::worker::test_fakes::{FakeClaims, FakeCommitter, FakeLeases, FakeResolver, FakeRunner, FakeScreen, TestMemoryStore, counter, gauge, resolved_agent};
+    use crate::application::worker::test_fakes::{
+        FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore, counter, empty_tail, gauge, resolved_agent,
+    };
 
     const PREFIX: &str = "host/7";
 
@@ -284,6 +287,10 @@ mod tests {
             memory: Arc::new(TestMemoryStore::default()),
             faults: Arc::new(NoFaults),
             nonce: || "N1".to_owned(),
+            sessions: Arc::new(FakeSessionReader::new(ThreadGuard::default(), empty_tail())),
+            summarizer: Arc::new(FakeSummarizer::new(vec![SummaryEnd::Failed { error: "not used".into() }])),
+            capabilities: Arc::new(FakeCapabilities(None)),
+            compacted_row,
         };
         (Arc::new(RunWorker::new(ports, worker_settings())), leases, runner)
     }

@@ -8,6 +8,7 @@ __all__ = (
     "AgentServiceStub",
     "ArchiveAgentRequest",
     "ArchiveAgentResponse",
+    "Compaction",
     "ContextPolicy",
     "CreateAgentRequest",
     "CreateAgentResponse",
@@ -46,6 +47,38 @@ if TYPE_CHECKING:
 
 _COMPILER_VERSION = "0.10.1"
 betterproto2.check_compiler_version(_COMPILER_VERSION)
+
+
+class Compaction(betterproto2.Enum):
+    """
+    How an agent keeps a long thread small.
+    """
+
+    UNSPECIFIED = 0
+
+    SUMMARIZE = 1
+
+    ROTATE = 2
+
+    OFF = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "COMPACTION_UNSPECIFIED",
+            1: "COMPACTION_SUMMARIZE",
+            2: "COMPACTION_ROTATE",
+            3: "COMPACTION_OFF",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "COMPACTION_UNSPECIFIED": 0,
+            "COMPACTION_SUMMARIZE": 1,
+            "COMPACTION_ROTATE": 2,
+            "COMPACTION_OFF": 3,
+        }
 
 
 class PromptCache(betterproto2.Enum):
@@ -232,7 +265,8 @@ default_message_pool.register_message(
 class ContextPolicy(betterproto2.Message):
     """
     The context policy of an agent. In a request, an absent field (or UNSPECIFIED) gets the
-    default on create and keeps the stored value on update. In an `Agent`, every field is set.
+    default on create and keeps the stored value on update. In an `Agent`, every field except
+    `compact_at_tokens` is set.
     """
 
     prompt_cache: "PromptCache | None" = betterproto2.field(
@@ -241,6 +275,27 @@ class ContextPolicy(betterproto2.Message):
 
     overhead_budget_tokens: "int | None" = betterproto2.field(
         2, betterproto2.TYPE_UINT32, optional=True
+    )
+
+    compaction: "Compaction | None" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, optional=True
+    )
+
+    compact_at_tokens: "int | None" = betterproto2.field(
+        4, betterproto2.TYPE_UINT32, optional=True
+    )
+    """
+    The context size that starts a compaction. In a request: absent keeps the stored value,
+    0 clears it (the host then uses 60% of the input room), another value sets it.
+    In an Agent: absent when no value is stored.
+    """
+
+    verbatim_runs: "int | None" = betterproto2.field(
+        5, betterproto2.TYPE_UINT32, optional=True
+    )
+
+    summary_max_tokens: "int | None" = betterproto2.field(
+        6, betterproto2.TYPE_UINT32, optional=True
     )
 
 

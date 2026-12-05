@@ -14,13 +14,30 @@ use std::time::Duration;
 use paigasus_agent_host_core::run::{RunUsage, replace_nul};
 use paigasus_helikon::core::{AgentError, ModelError, RunError, RunResult, StopReason, TokenUsage};
 
-use crate::application::worker::ports::RunEnd;
+use crate::application::worker::ports::{FlushEnd, RunEnd};
 
 /// Map the result of `TokioRunner::run` to its class.
 pub fn classify(result: Result<RunResult, RunError>) -> RunEnd {
     match result {
         Ok(r) => outcome(r),
         Err(e) => run_error(e),
+    }
+}
+
+/// The usage of the last model call of a run. `None` for a failed run and for a run with no
+/// finished model call.
+pub fn last_call_usage(result: &Result<RunResult, RunError>) -> Option<RunUsage> {
+    result.as_ref().ok().and_then(|r| r.last_call_usage.as_ref()).map(usage)
+}
+
+/// The end of a flush turn. A run that finishes is `Done`. The turn limit, a timeout, a refusal and
+/// every other error are `Failed`: a failed flush never blocks the compaction, the worker decides.
+pub fn flush_end(result: Result<RunResult, RunError>) -> FlushEnd {
+    match result {
+        Ok(_) => FlushEnd::Done,
+        Err(RunError::Cancelled) => FlushEnd::Cancelled,
+        Err(RunError::Agent(AgentError::Model(ModelError::ContextLengthExceeded))) => FlushEnd::ContextExceeded,
+        Err(e) => FlushEnd::Failed { error: replace_nul(&e.to_string()) },
     }
 }
 
@@ -166,8 +183,8 @@ mod tests {
     use paigasus_agent_host_core::run::RunUsage;
     use paigasus_helikon::core::{AgentError, GuardrailKind, InvalidResume, ModelError, RunError, RunResult, SessionError, StopReason, TokenUsage, ToolError};
 
-    use super::{GatewayBackOff, classify};
-    use crate::application::worker::ports::RunEnd;
+    use super::{GatewayBackOff, classify, flush_end, last_call_usage};
+    use crate::application::worker::ports::{FlushEnd, RunEnd};
 
     fn ok(stop_reason: StopReason) -> Result<RunResult, RunError> {
         let mut r = RunResult::default();
@@ -352,6 +369,79 @@ mod tests {
                 assert!(!error.contains('\u{0}'), "{error:?}");
             }
             other => panic!("expected a deterministic end, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_last_call_usage_is_copied() {
+        let mut r = RunResult::default();
+        let mut total = TokenUsage::default();
+        total.input_tokens = 900;
+        let mut last = TokenUsage::default();
+        last.input_tokens = 130;
+        last.output_tokens = 4;
+        last.cached_input_tokens = 100;
+        last.cache_creation_input_tokens = 20;
+        last.reasoning_tokens = 1;
+        r.usage = total;
+        r.last_call_usage = Some(last);
+        let got = last_call_usage(&Ok(r)).expect("the usage of the last call");
+        assert_eq!(
+            got,
+            RunUsage {
+                input_tokens: 130,
+                output_tokens: 4,
+                cached_input_tokens: 100,
+                cache_creation_input_tokens: 20,
+                reasoning_tokens: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn no_model_call_gives_no_last_call_usage() {
+        assert_eq!(last_call_usage(&Ok(RunResult::default())), None);
+        assert_eq!(last_call_usage(&Err(RunError::Timeout)), None);
+    }
+
+    #[test]
+    fn every_flush_result_has_its_end() {
+        let cases: Vec<(Result<RunResult, RunError>, FlushEnd)> = vec![
+            (ok(StopReason::Completed), FlushEnd::Done),
+            (ok(StopReason::Stopped { reason: "r".into() }), FlushEnd::Done),
+            (Err(agent_model(ModelError::ContextLengthExceeded)), FlushEnd::ContextExceeded),
+            (Err(RunError::Cancelled), FlushEnd::Cancelled),
+            (
+                Err(agent(AgentError::MaxTurnsExceeded(5))),
+                FlushEnd::Failed {
+                    error: RunError::Agent(AgentError::MaxTurnsExceeded(5)).to_string(),
+                },
+            ),
+            (Err(RunError::Timeout), FlushEnd::Failed { error: RunError::Timeout.to_string() }),
+            (
+                Err(agent_model(ModelError::Refused { reason: "policy".into() })),
+                FlushEnd::Failed {
+                    error: RunError::Agent(AgentError::Model(ModelError::Refused { reason: "policy".into() })).to_string(),
+                },
+            ),
+            (
+                Err(agent_model(ModelError::Unavailable)),
+                FlushEnd::Failed {
+                    error: RunError::Agent(AgentError::Model(ModelError::Unavailable)).to_string(),
+                },
+            ),
+        ];
+        for (input, want) in cases {
+            let shown = format!("{input:?}");
+            assert_eq!(flush_end(input), want, "input: {shown}");
+        }
+    }
+
+    #[test]
+    fn nul_in_a_flush_error_is_replaced() {
+        match flush_end(Err(agent_model(ModelError::Refused { reason: "a\u{0}".into() }))) {
+            FlushEnd::Failed { error } => assert!(!error.contains('\u{0}') && error.contains('\u{FFFD}'), "{error:?}"),
+            other => panic!("expected a failed flush, got {other:?}"),
         }
     }
 }
