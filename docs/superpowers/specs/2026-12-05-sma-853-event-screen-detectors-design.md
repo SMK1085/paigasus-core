@@ -100,9 +100,13 @@ Anti-goals:
 - C4. Event sizes have three bounds. HTTP ingress: `ingress.max_body_bytes`, default 256 KiB, at
   most 4 MiB. NATS: the server's `max_payload`, which the operator sets
   (`adapters/nats/consumer.rs:184`). Timer events: the note cap of the timer schedule. A claim
-  holds up to `claim.batch_limit` events (at most 500). The scan has no timeout. The release-mode
-  scan time for 4 MiB is measured in the first plan task and written here, with the worst case
-  for one claim compared to `lease.ttl_secs`.
+  holds up to `claim.batch_limit` events (at most 500). The scan has no timeout. Measured on the
+  development Mac in release mode (median of 5, `screen_text` plus the kernel scan, text with no
+  marker): 60.1 ms for 4 MiB (range 58.8 to 63.9 ms), about 15 ms for each MiB. Worst case for one
+  claim at the defaults (20 events of 256 KiB): about 75 ms. Worst case at the maxima (500 events
+  of 4 MiB): about 30 s. `lease.ttl_secs` defaults to 30 s, so the maximum case is as long as the
+  default lease. That case needs 2 GiB of event data in one claim. The numbers scale linearly from
+  the 4 MiB measurement and are not measured at 500 events.
 - C5. The release profile uses the default panic strategy `unwind`, so `catch_unwind` works. The
   precedent is `std::panic::catch_unwind(AssertUnwindSafe(f))` on a synchronous closure in
   `adapters/persistence/scheduler.rs:168`. Do not copy the gateway's

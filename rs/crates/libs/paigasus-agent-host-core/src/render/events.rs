@@ -166,4 +166,25 @@ mod tests {
         e.envelope = json!({"time": 12345});
         assert_eq!(visible_parts(&e).time, e.received_at.to_string());
     }
+
+    #[test]
+    fn screen_text_and_render_show_the_same_canaries() {
+        let mut e = ev(1, "CANARYTYPE", json!({"CANARYKEY": "CANARYVALUE"}));
+        e.source = "CANARYSOURCE".into();
+        e.envelope = json!({
+            "time": "CANARYTIME",
+            "subject": "CANARYSUBJECT",
+            "datacontenttype": "CANARYDCT",
+            "myext": "CANARYEXT",
+        });
+        let rendered = events(std::slice::from_ref(&e), "N1");
+        let screened = crate::screen::screen_text(&e);
+        let all = ["CANARYTYPE", "CANARYSOURCE", "CANARYTIME", "CANARYSUBJECT", "CANARYDCT", "CANARYEXT", "CANARYKEY", "CANARYVALUE"];
+        for c in all {
+            assert_eq!(rendered.contains(c), screened.contains(c), "{c}");
+        }
+        for c in ["CANARYTYPE", "CANARYKEY", "CANARYVALUE"] {
+            assert!(rendered.contains(c) && screened.contains(c), "{c}");
+        }
+    }
 }
