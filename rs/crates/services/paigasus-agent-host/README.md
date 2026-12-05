@@ -334,9 +334,16 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 **Known limits.**
 
 - The prompt cache looks back at most 20 positions from a breakpoint. In the soak test, each normal run adds 2 positions. A run with many tool calls can pass the limit and miss the cache.
-- A tool-call turn that the model cuts with `Length` is not closed in a deterministic way. A thread can fail in the same way on each event. The maintainer has not yet decided on a fix.
-- The host counts a summary as `done` only after a `Finish` event. A `Length` finish is `done`, so a cut summary can replace the history.
-  The Anthropic stop reason `model_context_window_exceeded` maps to `Length`, so it is `done`. The Bedrock provider maps it to a failure. The providers do not agree.
+- The Anthropic stop reason `model_context_window_exceeded` maps to `Length`. The Bedrock provider 0.3.8 also maps this stop to `Length`.
+  Bedrock signals an input that is over the window with a `ValidationException`, and the provider maps it to `ContextLengthExceeded`.
+  The host finds a stop at the window from the usage of the last model call. The input tokens include the cache reads and the cache writes.
+  When the input tokens and the output tokens are at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
+  A run fails as `deterministic` and closes the thread. A flush and a summary end as `context_exceeded`, so a cut summary does not replace the history.
+  A normal `max_tokens` stop ends at `max_output_tokens` and stays below the window. It keeps its end: a run is `completed` with the cut output, and a summary is `done`.
+  The host does not apply this rule to a model that has no `[[models]]` limits.
+- A tool-call turn that the model cuts with `Length` fails as `deterministic`, and the thread stays open. The rule above does not apply to it.
+  The run result of that path holds no usage of the last model call, so the host cannot measure the window. A thread can fail in the same way on each event.
+  The maintainer has not yet decided on a fix.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
   The room is `context_window_tokens` minus `max_output_tokens`. The host closes the thread on this error only when the input alone is over the window.

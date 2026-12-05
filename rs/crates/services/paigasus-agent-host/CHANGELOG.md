@@ -82,6 +82,13 @@ manifest sets `publish = false`.
 
 ### Changed
 
+- A model call that fills the context window now closes the thread. The Anthropic stop
+  `model_context_window_exceeded` maps to `Length`. Before, the host committed the cut output as a
+  `completed` run, and the thread stayed open. Now, when the input tokens and the output tokens of
+  the last model call are at least `context_window_tokens`, the host treats the end as
+  `ContextLengthExceeded`. A run fails as `deterministic` and closes the thread. A flush or a summary
+  ends as `context_exceeded`, so a cut summary does not replace the history. A normal `max_tokens`
+  stop below the window keeps its end. A tool-call turn that `Length` cuts is not changed.
 - An unknown `prompt_cache` or `compaction` value in the REST agent API is now `invalid-agent-field`
   with the `field` `context.prompt_cache` or `context.compaction`. A value that is not a string gives
   the same answer. Before, the answer was `invalid-request-schema`. gRPC is not changed.
