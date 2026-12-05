@@ -1511,9 +1511,20 @@ Under `allow`, the gateway still removes these records. The client does not get 
 - A malformed record with no client tool data, when the gateway holds no frame. The gateway
   removes it, and the stream does not fail. The counter reason is `malformed`. A malformed
   argument delta of an Anthropic server tool (for example `server_tool_use`) is in this group,
-  because it is not client tool data.
+  because it is not client tool data. This exception has limits. See "Anthropic server-tool
+  deltas" below.
 - A record after the end marker or after the terminal event. The counter reason is `after_done`.
-  This also applies after the switch to pass-through.
+
+The second and the third removal use the classifier. After the switch to pass-through, the
+gateway does not classify a record. So these two removals apply only before the switch:
+
+- After the switch, the gateway forwards a malformed record with no client tool data.
+- After the switch, the gateway forwards a record that comes after the end marker or after the
+  terminal event. The counter does not count it as `after_done`.
+- Exception: when the end marker came before the switch, the gateway still removes every later
+  record as `after_done`.
+
+An oversized record is not classified. The gateway removes it also after the switch.
 
 This holds for all three stream formats:
 
@@ -1542,6 +1553,23 @@ In each case, no unchecked call reaches the client. The SMA-749 spec, section 11
 
 For a body, `allow` gives the unchecked body to the client. Use `"block"`, the default, where
 enforcement matters.
+
+#### Anthropic server-tool deltas
+
+The server-tool exception applies only to a record that the gateway can parse strictly. The
+record must be an `input_json_delta` of an open server-tool block, and it must hold no other tool
+sign. Then it does not make a notice block, and the next provider block keeps its index.
+
+The gateway does not apply the exception to an ambiguous record. A record with a duplicate key
+at any level is ambiguous. A record with a case-folded key (for example `Index`) is ambiguous. An
+escaped key that decodes to a client `tool_use` sign makes a duplicate key, so it is ambiguous
+too. Such a record gets the synthetic `tool_use` block, as a client tool record does.
+
+Known limit: a server-tool delta that is not valid JSON (for example a record with `NaN`) gets
+the synthetic block too, when the tool-sign scan finds `input_json_delta` in it. Under `block`,
+the client gets a `(malformed)` notice block at the next index. The gateway then rejects the
+next provider block, because the notice block holds its index. Under `allow`, the gateway
+forwards the record and switches the stream to pass-through.
 
 ### The rule log
 
