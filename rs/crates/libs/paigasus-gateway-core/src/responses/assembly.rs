@@ -891,8 +891,10 @@ impl Assembly {
     /// SMA-762 § 5.6: reserve the next `output_index` for the client-run item of a malformed
     /// record, named `unknown`, and open the hold. The index is the next one, not the record's: a
     /// malformed record can name any index, and the client has seen every earlier one. A later
-    /// `added` at the index is `index_reused`; the terminal event may hold any item there (R9 is
-    /// not checked); and the hold is cut, so it is never decided on [`Assembly::hold_calls`].
+    /// event at the index does not reach [`Assembly::accept`]: the stream routes it to the
+    /// reserved item, and the rewrite drops a second `added` there, because the notice item has
+    /// started. The terminal event may hold any item there (R9 is not checked); and the hold is
+    /// cut, so it is never decided on [`Assembly::hold_calls`].
     pub(crate) fn reserve(&mut self) -> u32 {
         let index = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
         self.items.push(Seen {

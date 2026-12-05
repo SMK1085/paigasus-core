@@ -96,7 +96,8 @@ vLLM has all five configurations. Ollama has `auto-think`, `auto-nothink` and
 ## Record again
 
 `capture.py` is in `../recorded/`. It uses only the Python standard library. A loopback
-`--base-url` needs no key. The Mac reaches each server only through `ssh -L`. Start the server, as
+`--base-url` needs no key. For a `--base-url` that is not loopback, `capture.py` sends the key,
+and it keeps the key when the server redirects the request. The Mac reaches each server only through `ssh -L`. Start the server, as
 in the launch commands above, and open the tunnel. Then run each cell three times:
 
     python3 -I capture.py --suite upstream --runs 3 --server vllm \
@@ -125,7 +126,8 @@ After the capture, stop and remove the containers. Keep the images and the model
 ## Run notes
 
 - vLLM: 63 runs, all with HTTP 200. Ollama: 39 runs, all with HTTP 200. Each cell ran 3 times.
-  Two probe runs for each server were made outside the matrix. They are not fixtures.
+  Three probe runs were made outside the matrix: one on vLLM (`probe-vllm`) and two on Ollama
+  (`probe-ollama` and `probe-ollama2`). They are not fixtures.
 - vLLM refused `n: 2` at temperature 0: HTTP 400, "n must be 1 when using greedy sampling, got 2."
   Six runs (3 stream, 3 body) got this error. They are not kept, and their error files are not
   in this directory. The `n2` cell was run again with `temperature: 0.7` and `seed: 762`. So the

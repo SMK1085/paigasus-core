@@ -196,9 +196,14 @@ GC/tests/fixtures/openai/upstreams/
   README.md        provenance, how to record again, the run notes
   manifest.json    one entry per capture
   shape.py         the wire-shape signature (if not an extension of measure.py)
-  vllm/<config>__<scenario>[__r<n>].{sse,json,request.json}
-  ollama/<config>__<scenario>[__r<n>].{sse,json,request.json}
+  vllm/<config>__<scenario>[__r<n>].{sse,json}
+  vllm/<capture file>.request.json
+  ollama/<config>__<scenario>[__r<n>].{sse,json}
+  ollama/<capture file>.request.json
 ```
+
+(Corrected 2026-12-05, final review: the request body is `<capture file>.request.json`, for
+example `auto-think__single_call.sse.request.json`, not `<config>__<scenario>.request.json`.)
 
 `<config>` names the configuration, for example `auto-think`, `auto-nothink`, `required`,
 `named`, `auto-think-nousage`.
