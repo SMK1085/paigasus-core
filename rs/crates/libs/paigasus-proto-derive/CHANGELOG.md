@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.9.0...paigasus-proto-derive-v0.10.0) - 2026-12-05
+
+### Added
+
+- *(rs)* [**breaking**] SMA-884 compact agent-host threads with a flush turn and a summary ([#574](https://github.com/SMK1085/paigasus-core/pull/574))
+
 ## [0.9.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.8.0...paigasus-proto-derive-v0.9.0) - 2026-12-04
 
 ### Added
