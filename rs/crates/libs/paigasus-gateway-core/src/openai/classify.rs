@@ -430,7 +430,7 @@ mod tests {
 
     // Review Focus 1.
     #[test]
-    fn tool_data_scan_sees_escaped_case_folded_and_nested_keys() {
+    fn tool_data_scan_sees_case_folded_and_nested_keys() {
         for s in [
             r#"{"choices":[{"index":0,"delta":{"tool_calls":[]}}],"a":1,"a":2}"#,
             r#"{"choices":[{"index":0,"delta":{"Tool_Calls":[]}}]}"#,
@@ -444,9 +444,20 @@ mod tests {
 
     #[test]
     fn tool_data_walk_sees_an_escaped_key() {
-        // The raw bytes hold no `tool_calls`; only the parsed key does.
-        let s = r#"{"choices":[{"index":0,"delta":{"tool_calls":[]}}],"a":1,"a":2}"#;
-        assert!(carries_tool_data(s.as_bytes()), "{s}");
+        // The raw bytes hold no `tool_calls` key; only the parsed key does. A duplicate key makes
+        // each record malformed for the classifier, and `serde_json` still parses it.
+        // `u` is the JSON escape of `_`: a backslash, then `u005f` (or `u005F`).
+        let (u, upper) = (concat!("\\", "u005f"), concat!("\\", "u005F"));
+        for s in [
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"tool{u}calls":[]}}}}],"a":1,"a":2}}"#),
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"Tool{upper}Calls":[]}}}}],"a":1,"a":2}}"#),
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"function{u}call":{{}}}}}}],"a":1,"a":2}}"#),
+        ] {
+            assert!(s.contains(r"\u005"), "{s}");
+            assert!(parse_strict(s.as_bytes()).is_err(), "{s}");
+            assert!(!scan_tool_key(s.as_bytes()), "{s}");
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
     }
 
     // Review Focus 2.

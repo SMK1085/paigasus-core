@@ -581,4 +581,7 @@ request parse, the value of an `input`, `parameters` or `input_schema` key gets 
   the `(malformed)` notice. Under `allow`, the record that causes the switch to pass-through
   (malformed or deviation) is forwarded as received, after the released queued frames and the
   switch comment. The `records_dropped` count does not change. An oversized record is still not
-  forwarded: its bytes are gone (P-3).
+  forwarded: its bytes are gone (P-3). Known limit: a key that is JSON-escaped (for example
+  `tool` + an escaped `_` + `calls`) inside a record that is not valid JSON (for example one with
+  a `NaN`) is seen by neither the raw scan nor the walk, so such a record is still removed with
+  no notice.
