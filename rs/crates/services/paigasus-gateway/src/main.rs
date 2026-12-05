@@ -187,8 +187,10 @@ async fn serve() -> anyhow::Result<()> {
             tracing::info!("the decision trace export route is on (SMA-802)");
             let source = Arc::new(source);
             let clock: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync> = Arc::new(std::time::SystemTime::now);
-            let agent = paigasus_gateway::application::agent_decision_export::AgentDecisionExport::new(source.clone(), Arc::clone(&iam), limits, Arc::clone(&clock));
-            (Some(Arc::new(DecisionTraceExport::new(source, Arc::clone(&iam), limits, clock))), Some(Arc::new(agent)))
+            // One export core: both routes share its org slots and its semaphore (the consumer budget of SMA-802).
+            let trace = Arc::new(DecisionTraceExport::new(source, Arc::clone(&iam), limits, clock));
+            let agent = paigasus_gateway::application::agent_decision_export::AgentDecisionExport::new(Arc::clone(&trace));
+            (Some(trace), Some(Arc::new(agent)))
         }
         None => (None, None),
     };

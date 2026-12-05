@@ -177,7 +177,7 @@ async fn the_agent_export_reads_only_agent_records() {
         return;
     };
     let t0 = seed(&stack.js).await;
-    let svc = AgentDecisionExport::new(source(&stack.url).await, Arc::new(AllowIam), limits(), Arc::new(SystemTime::now));
+    let svc = AgentDecisionExport::new(Arc::new(DecisionTraceExport::new(source(&stack.url).await, Arc::new(AllowIam), limits(), Arc::new(SystemTime::now))));
     let req = AgentExportRequest {
         since: at(t0 - 10),
         until: at(t0 + 60),
@@ -189,7 +189,7 @@ async fn the_agent_export_reads_only_agent_records() {
     assert_eq!(lines.len(), 2, "one agent record of org A and the summary: {text}");
     let rec: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(rec["decision_id"], Uuid::from_u128(2).to_string());
-    assert_eq!(rec["org_id"], ORG_A);
+    assert_eq!(rec["org"], ORG_A);
     let summary: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
     assert_eq!(summary["summary"]["count"], 1);
     assert_eq!(summary["summary"]["truncated"], false);

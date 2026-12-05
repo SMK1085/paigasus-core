@@ -15,7 +15,7 @@ use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamErr
 use paigasus_gateway::application::agent_decision_export::{AgentDecisionExport, AgentExportRequest};
 use paigasus_gateway::application::decision_export::{Exported, RecordStream, TraceQuery};
 use paigasus_gateway::application::decision_source::DecisionSource;
-use paigasus_gateway::application::decision_trace::{ExportBody, ExportCaller, ExportLimits};
+use paigasus_gateway::application::decision_trace::{DecisionTraceExport, ExportBody, ExportCaller, ExportLimits, TraceRequest};
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use prost::Message;
@@ -129,11 +129,17 @@ fn limits() -> ExportLimits {
     }
 }
 
-fn service(source: &Arc<FakeSource>) -> (AgentDecisionExport, Arc<FakeIam>) {
+fn shared(source: &Arc<FakeSource>) -> (AgentDecisionExport, Arc<DecisionTraceExport>, Arc<FakeIam>) {
     let iam = Arc::new(FakeIam { calls: Mutex::new(Vec::new()) });
     let s: Arc<dyn DecisionSource> = source.clone();
     let i: Arc<dyn Iam> = iam.clone();
-    (AgentDecisionExport::new(s, i, limits(), Arc::new(now)), iam)
+    let trace = Arc::new(DecisionTraceExport::new(s, i, limits(), Arc::new(now)));
+    (AgentDecisionExport::new(Arc::clone(&trace)), trace, iam)
+}
+
+fn service(source: &Arc<FakeSource>) -> (AgentDecisionExport, Arc<FakeIam>) {
+    let (agent, _trace, iam) = shared(source);
+    (agent, iam)
 }
 
 fn caller(org: &str) -> ExportCaller {
@@ -182,12 +188,42 @@ async fn a_key_of_org_a_reads_only_org_a() {
 }
 
 #[tokio::test]
-async fn a_message_of_org_b_in_the_stream_of_org_a_is_an_error_and_no_line() {
-    let source = FakeSource::new(vec![exported(&event(ORG_A, NOW_SECS - DAY, 1, 9, 1)), exported(&event(ORG_B, NOW_SECS - DAY, 2, 9, 2))]);
+async fn a_message_of_org_b_in_the_stream_of_org_a_is_skipped_counted_and_not_exported() {
+    let source = FakeSource::new(vec![
+        exported(&event(ORG_A, NOW_SECS - DAY, 1, 9, 1)),
+        exported(&event(ORG_B, NOW_SECS - DAY, 2, 9, 2)),
+        exported(&event(ORG_A, NOW_SECS - DAY + 1, 3, 9, 3)),
+    ]);
     let (svc, _) = service(&source);
-    let err = svc.run(&caller(ORG_A), req()).await.expect_err("a wrong org must not be exported");
-    assert!(matches!(err, GatewayError::Internal), "got {err:?}");
+    let out = lines(svc.run(&caller(ORG_A), req()).await.expect("a forged message must not stop the export")).await;
+    assert_eq!(out.len(), 3, "two records of org A and the summary");
+    let ids: Vec<String> = out[..2]
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["decision_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, vec![Uuid::from_u128(1).to_string(), Uuid::from_u128(3).to_string()]);
+    assert!(!out.iter().any(|l| l.contains(ORG_B)), "no data of org B");
+    let summary: serde_json::Value = serde_json::from_str(&out[2]).unwrap();
+    assert_eq!(summary["summary"]["count"], 2);
+    assert_eq!(summary["summary"]["skipped"], 1);
     assert_eq!(svc.in_flight(), 0, "the slot is released");
+}
+
+#[tokio::test]
+async fn the_agent_export_and_the_trace_export_share_one_slot_set() {
+    let source = FakeSource::new(vec![exported(&event(ORG_A, NOW_SECS - DAY, 1, 9, 1))]);
+    let (agent, trace, _iam) = shared(&source);
+    // The body holds the org slot until it is sent or dropped.
+    let held = agent.run(&caller(ORG_A), req()).await.expect("the agent export");
+    let trace_req = TraceRequest {
+        since: at(NOW_SECS - 2 * DAY),
+        until: at(NOW_SECS - 3600),
+        filters: paigasus_gateway::application::decision_export::parse_filters(None, None).unwrap(),
+    };
+    let err = trace.run(&caller(ORG_A), trace_req).await.expect_err("the org slot is taken by the agent export");
+    assert!(matches!(err, GatewayError::RateLimited { .. }), "got {err:?}");
+    drop(held);
+    assert_eq!(trace.in_flight(), 0);
 }
 
 #[tokio::test]
@@ -318,12 +354,12 @@ async fn the_json_line_shape_of_a_sparse_and_a_full_record_is_pinned() {
     let ts = |t: time::OffsetDateTime| t.format(&time::format_description::well_known::Rfc3339).unwrap();
     let t2 = t1 + time::Duration::seconds(1);
     let sparse_line = format!(
-        r#"{{"decision_id":"{i1}","decided_at":"{}","instance_id":"{inst}","sequence":1,"org_id":"{org}","principal":"{USER_1}","agent":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":false,"tool_risk":null,"decision":"allow","basis":"policy","invoke":null,"unattended":null,"screen":{{"state":"not_needed","findings":[],"truncated":false}},"arguments":null,"reason_code":""}}"#,
+        r#"{{"decision_id":"{i1}","decided_at":"{}","instance_id":"{inst}","sequence":1,"org":"{org}","principal_prn":"{USER_1}","agent_prn":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":false,"tool_risk":null,"decision":"allow","basis":"policy","invoke":null,"unattended":null,"screen":{{"state":"not_needed","findings":[],"truncated":false}},"arguments":null,"reason_code":""}}"#,
         ts(t1)
     );
     let digest = "ab".repeat(32);
     let full_line = format!(
-        r#"{{"decision_id":"{i2}","decided_at":"{}","instance_id":"{inst}","sequence":2,"org_id":"{org}","principal":"{USER_1}","agent":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":true,"tool_risk":"external_write","decision":"deny","basis":"failure","invoke":{{"permitted":false,"determining":["policy0"],"truncated":true}},"unattended":{{"permitted":true,"determining":[],"truncated":false}},"screen":{{"state":"on","findings":[{{"kind":"secret","severity":"high","detector":"d1","version":"v2"}}],"truncated":true}},"arguments":{{"hmac_sha256":"{digest}","key_id":"k1"}},"reason_code":"decision_path_failed"}}"#,
+        r#"{{"decision_id":"{i2}","decided_at":"{}","instance_id":"{inst}","sequence":2,"org":"{org}","principal_prn":"{USER_1}","agent_prn":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":true,"tool_risk":"external_write","decision":"deny","basis":"failure","invoke":{{"permitted":false,"determining":["policy0"],"truncated":true}},"unattended":{{"permitted":true,"determining":[],"truncated":false}},"screen":{{"state":"on","findings":[{{"kind":"secret","severity":"high","detector":"d1","detector_version":"v2"}}],"truncated":true}},"arguments":{{"hmac_sha256":"{digest}","key_id":"k1"}},"reason_code":"decision_path_failed"}}"#,
         ts(t2)
     );
     assert_eq!(out[0], sparse_line);

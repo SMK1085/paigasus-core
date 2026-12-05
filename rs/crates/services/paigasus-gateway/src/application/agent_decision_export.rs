@@ -4,8 +4,11 @@
 //! and returns JSON lines: one line for each record, then one summary line. The steps of the trace export
 //! (input, limits, audited authorization, read, CPU stage) are shared: this module only supplies the CPU stage.
 //!
+//! The names of the JSON keys are the names of spec 5.8 (`org`, `principal_prn`, `agent_prn`, `detector_version`).
+//!
 //! A message that cannot be decoded or mapped is skipped and counted in `skipped` of the summary, as the trace
-//! export does with its `unmapped` count. A message of another org is an error, not a skip.
+//! export does with its `unmapped` count. A message of another org is also skipped and counted, and it is logged
+//! with `error!` (ruling R10c). The trace export keeps its own rule: there such a message is an error.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -15,14 +18,12 @@ use paigasus_gateway_core::decision_log::{AgentActionRecord, AgentDecisionRecord
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use prost::Message;
 use serde::Serialize;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::adapters::http::error::GatewayError;
-use crate::adapters::iam::Iam;
 use crate::application::decision_export::{ExportError, Exported, Filters, InstanceGaps, RecordStream, TraceQuery, instance_gaps};
-use crate::application::decision_source::DecisionSource;
-use crate::application::decision_trace::{Blocking, DecisionTraceExport, ExportBody, ExportCaller, ExportLimits, Plan, rfc3339};
+use crate::application::decision_trace::{Blocking, DecisionTraceExport, ExportBody, ExportCaller, Plan, rfc3339};
 
 /// The checked query of the route.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,15 +38,15 @@ pub struct AgentExportRequest {
 
 /// The export use case of the agent records.
 pub struct AgentDecisionExport {
-    inner: DecisionTraceExport,
+    inner: Arc<DecisionTraceExport>,
 }
 
 impl AgentDecisionExport {
+    /// Make the use case over the trace export. The two exports share its slots and its semaphore, so one
+    /// replica holds at most `max_concurrent` reads of both kinds (the consumer budget of SMA-802).
     #[must_use]
-    pub fn new(source: Arc<dyn DecisionSource>, iam: Arc<dyn Iam>, limits: ExportLimits, clock: Arc<dyn Fn() -> SystemTime + Send + Sync>) -> Self {
-        Self {
-            inner: DecisionTraceExport::new(source, iam, limits, clock),
-        }
+    pub fn new(inner: Arc<DecisionTraceExport>) -> Self {
+        Self { inner }
     }
 
     /// The number of orgs with an export in flight (the slot is held).
@@ -106,9 +107,9 @@ struct RecordLine<'a> {
     decided_at: String,
     instance_id: String,
     sequence: u64,
-    org_id: String,
-    principal: &'a str,
-    agent: &'a str,
+    org: String,
+    principal_prn: &'a str,
+    agent_prn: &'a str,
     run_id: &'a str,
     thread_id: &'a str,
     turn: i64,
@@ -144,7 +145,7 @@ struct FindingLine<'a> {
     kind: &'a str,
     severity: Option<&'static str>,
     detector: &'a str,
-    version: &'a str,
+    detector_version: &'a str,
 }
 
 #[derive(Serialize)]
@@ -175,9 +176,9 @@ fn record_line(r: &AgentDecisionRecord) -> RecordLine<'_> {
         decided_at: rfc3339(r.decided_at),
         instance_id: r.instance_id.hyphenated().to_string(),
         sequence: r.sequence,
-        org_id: r.org.hyphenated().to_string(),
-        principal: &r.principal_prn,
-        agent: &r.agent_prn,
+        org: r.org.hyphenated().to_string(),
+        principal_prn: &r.principal_prn,
+        agent_prn: &r.agent_prn,
         run_id: &r.run_id,
         thread_id: &r.thread_id,
         turn: r.turn,
@@ -213,7 +214,7 @@ fn record_line(r: &AgentDecisionRecord) -> RecordLine<'_> {
                     kind: &f.kind,
                     severity: f.severity.map(|s| s.as_str()),
                     detector: &f.detector,
-                    version: &f.version,
+                    detector_version: &f.version,
                 })
                 .collect(),
             truncated: r.findings_truncated,
@@ -265,20 +266,26 @@ fn build_lines(query: &TraceQuery, events: Vec<Exported>, stopped_at: Option<Sys
     let mut skipped = 0usize;
     for ev in events {
         // A message that cannot be decoded or mapped is counted and skipped. The raw `org_id` check comes
-        // first, so a message of another org is an error even when the rest of it cannot be mapped.
+        // first, so a message of another org is counted even when the rest of it cannot be mapped.
         let Ok(event) = pb::AgentToolDecisionEvent::decode(ev.bytes.as_ref()) else {
             skipped += 1;
             continue;
         };
+        // R10c: a message of another org on this subject is forged or misrouted. It is counted, logged and not
+        // exported, and it does not stop the export of the org of the caller.
         if Uuid::try_parse(&event.org_id).is_ok_and(|o| o != query.org) {
-            return Err(Blocking::Export(ExportError::WrongOrg(format!("agent decision {} has org {}", event.decision_id, event.org_id))));
+            error!(decision_id = %event.decision_id, stream_org = %query.org, message_org = %event.org_id, "an agent decision of another org is in the stream of this org; skipped");
+            skipped += 1;
+            continue;
         }
         let Ok(record) = from_agent_event(event) else {
             skipped += 1;
             continue;
         };
         if record.org != query.org {
-            return Err(Blocking::Export(ExportError::WrongOrg(format!("agent decision {} has org {}", record.decision_id, record.org))));
+            error!(decision_id = %record.decision_id, stream_org = %query.org, message_org = %record.org, "an agent decision of another org is in the stream of this org; skipped");
+            skipped += 1;
+            continue;
         }
         if record.decided_at < query.since || record.decided_at >= query.until {
             continue;
