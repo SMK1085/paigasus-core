@@ -10,6 +10,17 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+### Changed
+
+- Tool-call interception no longer removes an OpenAI chat record that holds tool data without a
+  notice. Before, a malformed record that held a `tool_calls` or `function_call` key was removed
+  when nothing was held, and the client got no call and no notice. Now such a record fails the
+  stream. With `on_failure = "block"` the client gets the `(malformed)` notice. With
+  `on_failure = "allow"` the record that fails the stream (malformed or deviating) now reaches the
+  client as received, after the switch comment `: paigasus-interception pass-through`. Before, it
+  was removed, which could change the arguments of a call. An oversized record is still removed.
+  The `records_dropped` counter counts the same records as before (SMA-762).
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

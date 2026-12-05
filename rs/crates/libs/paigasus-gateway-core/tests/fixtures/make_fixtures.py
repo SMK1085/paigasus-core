@@ -146,6 +146,16 @@ OPENAI_MALFORMED = {
         fin(0, "function_call"),
     ],
     "oversized": [call(0, 0, "read_file", "{"), ch([{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "CANARY-big" + "x" * 5000}}]}}]), fin(0)],
+    # SMA-762 § 5.6: one malformed record that holds a whole call, with nothing held before it.
+    "malformed_lone_call": ['{"x":NaN,"choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[' + dump(HIDDEN) + ']},"finish_reason":null}]}', fin(0)],
+    # SMA-762 § 5.6: a deviation (`array_outside_tool_calls`) in a record that holds an argument
+    # fragment. Under `allow` the record is forwarded as received, so no fragment is lost.
+    "deviation_record_with_fragment": [
+        call(0, 0, "read_file", '{"dry_run":'),
+        ch([{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"FRAG-762"'}}], "x": [1]}, "finish_reason": None}]),
+        call(0, 0, "", "}", first=False),
+        fin(0),
+    ],
 }
 
 

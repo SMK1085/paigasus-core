@@ -64,13 +64,47 @@ fn allow_all_is_payload_identical_for_every_conforming_fixture() {
 fn blocked_canaries_never_appear() {
     // A stream-level failure under `allow` passes the held records through, the blocked ones too.
     let observe_may_leak = ["index_reuse", "fragment_after_blocked_bodyless_entry"];
+    // § 5.6: under `allow` the failing record is forwarded as received. In these fixtures that
+    // record holds the canary, so the canary may appear, but only from that record.
+    let failing_record_leaks = [
+        "nan_record",
+        "case_folded_key",
+        "proto_key",
+        "float_index",
+        "malformed_lone_call",
+        "duplicate_key_mid_hold",
+        "repeated_name",
+        "fragment_after_bodyless_entry",
+        "chunk_without_choices",
+        "choice_without_delta",
+        "choice_without_delta_in_opening_record",
+        "type_null",
+        "chunk_key",
+        "content_delta_type",
+        "array_outside_tool_calls",
+        "function_call_key",
+        "event_mismatch",
+        "prefilled_input",
+        "prefilled_message",
+    ];
     for (format, rel) in SETS {
         for (name, bytes) in files(rel) {
             let blocked = drive(format, limits(OnFailure::Block), &[&bytes], &block_named);
             assert!(!s(&blocked.out).contains("CANARY"), "{rel}/{name} (block):\n{}", s(&blocked.out));
             let observed = drive(format, limits(OnFailure::Allow), &[&bytes], &block_named);
-            if !observe_may_leak.contains(&name.as_str()) {
-                assert!(!s(&observed.out).contains("CANARY"), "{rel}/{name} (allow):\n{}", s(&observed.out));
+            let out = s(&observed.out);
+            if failing_record_leaks.contains(&name.as_str()) && out.contains("CANARY") {
+                // Under `allow` no record is classified after the switch, so the last rule hit is
+                // the record that caused it. Only that record of the input holds the canary.
+                let input = s(&bytes);
+                let records: Vec<&str> = input.split("\n\n").filter(|r| !r.trim().is_empty()).collect();
+                let switch = observed.rules.last().expect("a rule hit").record;
+                let holders: Vec<usize> = records.iter().enumerate().filter(|(_, r)| r.contains("CANARY")).map(|(i, _)| i).collect();
+                assert_eq!(holders, [switch], "{rel}/{name} (allow): the canary is not only in the failing record");
+                let pass = out.find(PASS_THROUGH).unwrap_or_else(|| panic!("{rel}/{name} (allow): no switch:\n{out}"));
+                assert!(pass < out.find("CANARY").expect("a canary"), "{rel}/{name} (allow):\n{out}");
+            } else if !observe_may_leak.contains(&name.as_str()) {
+                assert!(!out.contains("CANARY"), "{rel}/{name} (allow):\n{out}");
             }
         }
     }
@@ -155,11 +189,11 @@ const PASS_THROUGH: &str = ": paigasus-interception pass-through";
 #[test]
 fn malformed_shapes_follow_section_6() {
     let openai: &[Row] = &[
-        row("nan_record", &["\"b\""], &[], &["\"b\""], &[], false),
+        row("nan_record", &["\"b\"", "(malformed)"], &[], &["\"b\"", PASS_THROUGH], &[], true),
         row("duplicate_key_mid_hold", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
-        row("case_folded_key", &["\"ok\""], &[], &["\"ok\""], &[], false),
-        row("proto_key", &["\"ok\""], &[], &["\"ok\""], &[], false),
-        row("float_index", &["\"ok\""], &[], &["\"ok\""], &[], false),
+        row("case_folded_key", &["\"ok\"", "(malformed)"], &[], &["\"ok\"", PASS_THROUGH], &[], true),
+        row("proto_key", &["\"ok\"", "(malformed)"], &[], &["\"ok\"", PASS_THROUGH], &[], true),
+        row("float_index", &["\"ok\"", "(malformed)"], &[], &["\"ok\"", PASS_THROUGH], &[], true),
         row("repeated_name", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
         row("fragment_after_bodyless_entry", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
         row("fragment_after_blocked_bodyless_entry", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
@@ -176,6 +210,15 @@ fn malformed_shapes_follow_section_6() {
         row("error_mid_hold", &["\"terminal\""], &[], &["\"terminal\""], &[], false),
         row("json_body", &[], &["data:", "blocked_json"], &[], &["data:", "blocked_json"], false),
         row("lax_line", &["\"ok\""], &[], &["\"ok\""], &[], false),
+        row(
+            "malformed_lone_call",
+            &["(malformed)", "\"finish_reason\":\"stop\""],
+            &["CANARY"],
+            &[PASS_THROUGH, "CANARY-hidden"],
+            &[],
+            true,
+        ),
+        row("deviation_record_with_fragment", &["(malformed)"], &["FRAG-762"], &[PASS_THROUGH, "FRAG-762"], &[], true),
     ];
     let anthropic: &[Row] = &[
         row(

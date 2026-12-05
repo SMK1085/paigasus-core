@@ -335,6 +335,15 @@ impl Protocol for OpenAiStream {
         sse::frame(None, &rec.data)
     }
 
+    /// Choice 0 only: tool data in another choice is already `multi_choice_tool_calls`.
+    fn malformed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
+        if !classify::carries_tool_data(data) {
+            return None;
+        }
+        self.choices.entry(0).or_default().hold_open = true;
+        Some(HoldKey::Choice(0))
+    }
+
     #[cfg(test)]
     fn retained(&self) -> usize {
         self.choices.values().map(|s| s.asm.retained()).sum()

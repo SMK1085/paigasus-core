@@ -219,6 +219,39 @@ pub(crate) fn name_args(f: &Map<String, Value>, args_key: &'static str) -> Resul
     })
 }
 
+/// The keys that carry OpenAI tool data in a chunk.
+const TOOL_KEYS: [&[u8]; 2] = [b"tool_calls", b"function_call"];
+
+/// Whether a record that failed classification carries OpenAI tool data (SMA-762 § 5.6). A raw
+/// scan: the classifier is what failed, so it cannot answer.
+///
+/// The scan finds a key (a quoted name, then optional whitespace, then `:`) also when the record
+/// is not valid JSON (a `NaN`, a cut record). A walk of the parsed value finds an escaped key, at
+/// any depth. Both compare ASCII-case-insensitively. A string value such as
+/// `"finish_reason":"tool_calls"` is not a key, so it is not tool data.
+pub(crate) fn carries_tool_data(data: &[u8]) -> bool {
+    scan_tool_key(data) || serde_json::from_slice::<Value>(data).is_ok_and(|v| walk_tool_key(&v))
+}
+
+fn scan_tool_key(data: &[u8]) -> bool {
+    data.iter().enumerate().filter(|(_, b)| **b == b'"').any(|(at, _)| {
+        TOOL_KEYS.iter().any(|t| {
+            let end = at + 1 + t.len();
+            data.get(at + 1..end).is_some_and(|k| k.eq_ignore_ascii_case(t))
+                && data.get(end) == Some(&b'"')
+                && data[end + 1..].iter().find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r')) == Some(&b':')
+        })
+    })
+}
+
+fn walk_tool_key(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.iter().any(|(k, v)| TOOL_KEYS.iter().any(|t| k.as_bytes().eq_ignore_ascii_case(t)) || walk_tool_key(v)),
+        Value::Array(a) => a.iter().any(walk_tool_key),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +425,39 @@ mod tests {
             r#"{"object":"","choices":[]}"#,
         ] {
             assert!(raw(ok).is_ok(), "{ok}");
+        }
+    }
+
+    // Review Focus 1.
+    #[test]
+    fn tool_data_scan_sees_escaped_case_folded_and_nested_keys() {
+        for s in [
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[]}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"Tool_Calls":[]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"__proto__":{"tool_calls":[]}}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"function_call" :{}}}],"x":NaN}"#,
+            r#"{"x":NaN,"FUNCTION_CALL":{}}"#,
+        ] {
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn tool_data_walk_sees_an_escaped_key() {
+        // The raw bytes hold no `tool_calls`; only the parsed key does.
+        let s = r#"{"choices":[{"index":0,"delta":{"tool_calls":[]}}],"a":1,"a":2}"#;
+        assert!(carries_tool_data(s.as_bytes()), "{s}");
+    }
+
+    // Review Focus 2.
+    #[test]
+    fn a_tool_calls_value_or_text_is_not_tool_data() {
+        for s in [
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"x":NaN}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"say \"tool_calls\": now"}}],"a":1,"a":1}"#,
+            r#"{"choices":NaN}"#,
+        ] {
+            assert!(!carries_tool_data(s.as_bytes()), "{s}");
         }
     }
 }

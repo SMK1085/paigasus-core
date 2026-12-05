@@ -22,7 +22,7 @@ use crate::policy::{FieldPlan, call_fields};
 use crate::protocol::{Frame, Protocol, Step, StepError, Verdict, Verdicts};
 use crate::report::{ReportDecision, ReportEntry, reason_label, report_comment, report_entry};
 use crate::responses::stream::ResponsesStream;
-use crate::sse::{self, SseItem, SseSplitter};
+use crate::sse::{self, Record, SseItem, SseSplitter};
 use crate::types::{Basis, BlockCode, Decision, Format, HoldKey, ToolCall};
 
 /// The decider failed, timed out, or broke its contract (D18).
@@ -333,8 +333,33 @@ impl Interceptor {
 
     fn drop_record(&mut self, record: usize, reason: &'static str) {
         self.count(Metric::RecordDropped(reason));
+        self.note_dropped(record);
+    }
+
+    fn note_dropped(&mut self, record: usize) {
         if self.dropped.len() < MAX_RULE_HITS {
             self.dropped.push(record);
+        }
+    }
+
+    /// SMA-762 § 5.6: a record whose failure fails the stream. The `records_dropped` count is the
+    /// same in both modes. Under `allow` the record is forwarded as received, after the released
+    /// queued frames and the switch comment, so it is not in `dropped`. Otherwise it is dropped,
+    /// and `hold` (the hold of the tool data it carries) is opened, so that the block gives its
+    /// notice.
+    fn failed_record(&mut self, record: usize, raw: Record, reason: &'static str, hold: Option<HoldKey>, now: Instant) {
+        self.count(Metric::RecordDropped(reason));
+        self.stream_failure(now);
+        if self.mode == Mode::PassThrough {
+            let b = self.proto.unframed(raw);
+            self.emit(b, now);
+            return;
+        }
+        self.note_dropped(record);
+        if let Some(k) = hold
+            && !self.holds.contains_key(&k)
+        {
+            self.open(k, now);
         }
     }
 
@@ -367,18 +392,22 @@ impl Interceptor {
             self.emit(b, now);
             return;
         }
+        // `step` consumes the record, and a failing record can still be forwarded as received (§ 5.6).
+        let raw = rec.clone();
         match self.proto.step(rec, &self.verdicts) {
             Err(StepError::Malformed(rule)) => {
                 self.hit(index, RuleClass::Malformed, rule);
-                self.drop_record(index, "malformed");
-                if !self.queue.is_empty() {
-                    self.stream_failure(now);
+                let hold = self.proto.malformed_tool_hold(&raw.data);
+                if hold.is_none() && self.queue.is_empty() {
+                    self.drop_record(index, "malformed");
+                } else {
+                    self.failed_record(index, raw, "malformed", hold, now);
                 }
             }
             Err(StepError::Deviation(why)) => {
                 self.hit(index, RuleClass::Deviation, why);
-                self.drop_record(index, if why == "late_fragment" { "late_fragment" } else { "malformed" });
-                self.stream_failure(now);
+                let reason = if why == "late_fragment" { "late_fragment" } else { "malformed" };
+                self.failed_record(index, raw, reason, None, now);
             }
             Err(StepError::AfterEnd) => self.drop_record(index, "after_done"),
             Ok(Step::UpstreamError(frame)) => {
@@ -1160,6 +1189,95 @@ mod tests {
         assert!(!r.out.contains("NaN"));
         assert!(r.out.contains("\"b\""));
         assert!(r.counts.contains(&Metric::RecordDropped("malformed")));
+        assert!(!r.counts.iter().any(|m| matches!(m, Metric::OnFailure(_))));
+    }
+
+    /// One malformed record (a `NaN`) that holds a whole call (SMA-762 § 5.6).
+    const LONE: &str =
+        "data: {\"x\":NaN,\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"rm\",\"arguments\":\"{}\"}}]}}]}\n\n";
+    const PASS_THROUGH: &str = ": paigasus-interception pass-through";
+
+    fn allow_limits() -> Limits {
+        Limits {
+            on_failure: OnFailure::Allow,
+            ..limits()
+        }
+    }
+
+    // Review Focus 3.
+    #[test]
+    fn a_lone_malformed_call_record_gives_a_notice_under_block() {
+        let r = run_with(limits(), &[LONE.into(), finish(0)], allow);
+        assert!(r.out.contains("(malformed)"), "{}", r.out);
+        assert!(r.out.contains("\"finish_reason\":\"stop\"") && !r.out.contains("\"finish_reason\":\"tool_calls\""), "{}", r.out);
+        assert!(!r.out.contains("NaN"), "{}", r.out);
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn a_malformed_call_record_after_text_fails_the_stream() {
+        let chunks = [text(0, "a"), LONE.into(), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert!(r.out.contains("\"a\"") && r.out.contains("(malformed)"), "{}", r.out);
+        assert!(!r.out.contains("NaN"), "{}", r.out);
+        assert_eq!(i.dropped_records(), [1]);
+    }
+
+    // Ruling F5: a second tool-data record while the stream has already failed.
+    #[test]
+    fn a_second_malformed_call_record_after_the_failure_is_dropped_once() {
+        let chunks = [text(0, "a"), LONE.into(), LONE.into(), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert!(!r.out.contains("NaN"), "{}", r.out);
+        assert_eq!(r.out.matches("(malformed)").count(), 1, "{}", r.out);
+        assert_eq!(i.dropped_records(), [1, 2]);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count(), 2);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::OnFailure("malformed"))).count(), 1);
+    }
+
+    #[test]
+    fn allow_forwards_a_malformed_call_record_with_nothing_held() {
+        let chunks = [text(0, "a"), LONE.into(), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, allow_limits(), &chunks, &allow);
+        assert_eq!(r.out.matches("NaN").count(), 1, "{}", r.out);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        assert!(pass < r.out.find("NaN").unwrap(), "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn allow_forwards_the_failing_record_after_the_queued_frames() {
+        let chunks = [call(0, 0, "read", "{\"a\":"), "data: {\"a\":1,\"a\":2}\n\n".into(), args(0, 0, "1}"), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, allow_limits(), &chunks, &allow);
+        let out = &r.out;
+        let first = out.find("{\\\"a\\\":").expect("queued call released");
+        let pass = out.find(PASS_THROUGH).expect("switch reported");
+        let failing = out.find("{\"a\":1,\"a\":2}").expect("failing record forwarded");
+        let later = out.find("1}").expect("later record forwarded");
+        assert!(first < pass && pass < failing && failing < later, "{out}");
+        assert!(i.dropped_records().is_empty());
+        assert_eq!(
+            i.rule_hits(),
+            [RuleHit {
+                record: 1,
+                class: RuleClass::Malformed,
+                rule: "json"
+            }]
+        );
+    }
+
+    #[test]
+    fn a_deviation_record_is_forwarded_under_allow_and_dropped_under_block() {
+        let dev = "{\"id\":\"x\",\"object\":\"chat.completion.chunk\"}";
+        let chunks = [call(0, 0, "read", "{"), format!("data: {dev}\n\n"), args(0, 0, "}"), finish(0)];
+        let (observed, _) = run_format(Format::OpenAiChat, allow_limits(), &chunks, &allow);
+        let pass = observed.out.find(PASS_THROUGH).expect("switch reported");
+        let at = observed.out.find(dev).expect("deviation record forwarded");
+        assert!(pass < at, "{}", observed.out);
+        let (blocked, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert!(!blocked.out.contains(dev), "{}", blocked.out);
+        assert_eq!(i.dropped_records(), [1]);
     }
 
     #[test]
@@ -1380,7 +1498,15 @@ mod tests {
                 let tail = emitted(&i.tick(later));
                 assert!(i.is_finished(), "{on_failure:?}: the stream never ended:\n{}{tail}", r.out);
                 assert!(r.out.contains("\"hi\"") && r.out.ends_with("data: [DONE]\n\n"), "{on_failure:?}:\n{}", r.out);
-                assert!(!r.out.contains("blocked_x\",\"arguments") && !r.out.contains("\"rm\""), "{on_failure:?}:\n{}", r.out);
+                if on_failure == OnFailure::Block {
+                    assert!(!r.out.contains("blocked_x\",\"arguments") && !r.out.contains("\"rm\""), "{on_failure:?}:\n{}", r.out);
+                } else {
+                    // § 5.6 (SMA-762): under `allow` the failing record is forwarded as received,
+                    // after the switch comment.
+                    let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+                    let payload = first.trim_start_matches("data: ").trim_end();
+                    assert!(r.out.find(payload) > Some(pass), "{}", r.out);
+                }
             }
         }
     }

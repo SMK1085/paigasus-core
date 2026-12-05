@@ -575,3 +575,10 @@ request parse, the value of an `input`, `parameters` or `input_schema` key gets 
   call. Its frames still flow. A completed hold keeps no arguments in either protocol.
 - **86 400 s caps.** Every `[tool_interception]` `*_secs` value is capped at 86 400 by
   validation; `Instant + Duration` would otherwise panic on overflow.
+- **SMA-762 (2026-12-05): no silent removal of tool data.** A `Malformed` OpenAI chat record
+  whose raw bytes hold a `tool_calls` or `function_call` key is a stream failure, also when
+  nothing is queued. Under `block` the hold of choice 0 is opened and blocked, so the client gets
+  the `(malformed)` notice. Under `allow`, the record that causes the switch to pass-through
+  (malformed or deviation) is forwarded as received, after the released queued frames and the
+  switch comment. The `records_dropped` count does not change. An oversized record is still not
+  forwarded: its bytes are gone (P-3).
