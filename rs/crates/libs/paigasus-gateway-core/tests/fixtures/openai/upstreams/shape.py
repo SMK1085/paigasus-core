@@ -89,8 +89,11 @@ def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
     rule annotations); only the recording fields change. A changed capture gets a new stub entry.
     Then, for each cell in the scratch set, each destination capture that this run did not keep is
     removed: the file, its `.request.json` sidecar and its manifest entry (also when the file is
-    already gone). Each removal adds the line `removed <name> (<K> rule decisions)`. Cells that are
-    not in the scratch set, entries of other directories, and `.error.json` files stay."""
+    already gone). Each removal adds the line `removed <name> (<K> rule decisions)`. The manifest
+    `run` must equal the run in the name (1 without a suffix); if not, another cell owns the file
+    and it stays. A suffixed name with no entry stays too, with the line
+    `kept <name> (no manifest entry; cannot tell its cell)`. Cells that are not in the scratch set,
+    entries of other directories, and `.error.json` files stay."""
     cells: dict[tuple[str, str], dict[int, pathlib.Path]] = {}
     for f in sorted(scratch.iterdir()):
         m = CAPTURE_NAME.match(f.name)
@@ -147,20 +150,26 @@ def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
         lines.append(f"{cell}.{ext}: kept r{kept} dropped r{dropped}")
         kept_names.update(f"{cell}.{ext}" if n == 1 else f"{cell}__r{n}.{ext}" for n in kept)
     # Remove what an earlier selection left for a cell of this scratch set. A name is stale when it
-    # fits the cell, this run did not keep it, and it is not the run-1 name of another cell in the
-    # set (the exact cell wins). Other cells, other directories and non-capture files stay.
+    # fits the cell, this run did not keep it, and the manifest `run` of its entry equals the run in
+    # the name (1 without a suffix). A different `run` means another cell owns the file. A suffixed
+    # name with no entry is kept and reported. Other directories and non-capture files stay.
     prefix = f"{into.name}/"
     for cell, ext in sorted(cells):
         pattern = re.compile(rf"^{re.escape(cell)}(?:__r(\d+))?\.{re.escape(ext)}$")
         names = {f.name for f in into.iterdir() if f.is_file()}
         names |= {c["file"][len(prefix) :] for c in captures if str(c.get("file", "")).startswith(prefix)}
         for name in sorted(names):
-            if not pattern.match(name) or name in kept_names:
-                continue
-            if any(c2 != cell and e2 == ext and name == f"{c2}.{ext}" for c2, e2 in cells):
+            m = pattern.match(name)
+            if not m or name in kept_names:
                 continue
             key = prefix + name
             entry = next((c for c in captures if c.get("file") == key), None)
+            if entry is None and m[1] is not None:
+                # Only a suffixed name on disk: it can be the run-1 file of another cell.
+                lines.append(f"kept {name} (no manifest entry; cannot tell its cell)")
+                continue
+            if entry is not None and entry.get("run") != (int(m[1]) if m[1] is not None else 1):
+                continue  # The recorded run differs: the file belongs to another cell.
             rules = entry.get("rules") if entry else None
             decisions = sum(1 for r in rules if isinstance(r, dict) and "decision" in r) if isinstance(rules, list) else 0
             (into / name).unlink(missing_ok=True)
@@ -299,6 +308,26 @@ def self_test() -> int:
             (scratch / name).write_bytes(same)
         select(scratch, into)
         check((into / "foo__r2.sse").exists(), "name kept by cell foo__r2 is not removed by cell foo")
+    # Another cell's run-1 file looks like run 2 of this cell. The manifest `run` field tells them apart.
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        scratch, into = root / "s", root / "u" / "vllm"
+        scratch.mkdir()
+        into.mkdir(parents=True)
+        (scratch / "foo__r1.sse").write_bytes(_stream(3, "a", "{}"))
+        for name in ("foo__r2.sse", "foo__r2.sse.request.json", "foo__r5.sse", "foo.sse"):
+            (into / name).write_text("old")
+        old = [{"file": "vllm/foo__r2.sse", "kind": "stream", "sha256": "0", "run": 1}]
+        mp = into.parent / "manifest.json"
+        mp.write_text(json.dumps({"captures": old}))
+        lines = select(scratch, into)
+        files = {c["file"] for c in json.loads(mp.read_text())["captures"]}
+        names = {p.name for p in into.iterdir()}
+        check({"foo__r2.sse", "foo__r2.sse.request.json"} <= names, f"other cell file stays {sorted(names)}")
+        check("vllm/foo__r2.sse" in files, f"other cell entry stays {sorted(files)}")
+        check(not any(line.startswith("removed foo__r2") for line in lines), f"no removal of foo__r2 {lines}")
+        check("foo__r5.sse" in names, "suffixed file with no entry stays")
+        check("kept foo__r5.sse (no manifest entry; cannot tell its cell)" in lines, f"kept line {lines}")
     for f in fails:
         print(f"self-test FAILED: {f}", file=sys.stderr)
         return 1
