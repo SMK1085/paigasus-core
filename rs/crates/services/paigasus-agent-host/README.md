@@ -221,7 +221,7 @@ The default threshold is three fifths of the room. At run time, a `compact_at_to
 
 **The three modes.** The field `compaction` of the context policy sets the mode.
 
-- `summarize` (default). The host runs a flush turn, then a summary call. The summary replaces the old events. The last `verbatim_runs` runs stay as they are.
+- `summarize` (default). The host runs a flush turn, then a summary call. The summary replaces the old events. The last runs stay as they are (see "The cut" below).
 - `rotate`. The host runs a flush turn, then closes the thread. The next event starts a new thread. Only the memory carries over.
 - `off`. The host does not compact. A run that adds more than the room can still end in `ContextLengthExceeded`, and the thread then closes.
 
@@ -230,10 +230,14 @@ The turn sends the exact tool definitions of the run, but it runs only the `memo
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
-**The summary.** The summary call has the run timeout. It covers all events before the last `verbatim_runs` runs, an earlier summary included.
+**The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
 The host stores the summary once, as a `compacted` session event. Each later run renders it as one user-role message.
 So the bytes stay the same, and the prompt cache stays valid.
 The cut is at a run boundary. It never separates a tool call from its result.
+
+**The cut.** The host starts with the last `verbatim_runs` runs. `verbatim_runs` is not a minimum.
+If the estimated size of the kept runs is above half the threshold, the host keeps one run fewer. It does this again until the size is at or below half the threshold, down to zero runs.
+The tool-call rule applies at each step. It can move the cut back, so the host can keep more runs than `verbatim_runs`.
 
 **The guard.** After a `done` compaction, the thread stores the context size that started it.
 If the next run is still at or above the threshold, the host counts `ineffective`. It then waits until the context size is 20 percent of the threshold above the stored size.
@@ -250,15 +254,18 @@ The first count has the label `policy="summarize"`. The second count has the lab
 |---|---|---|
 | `compaction` | `summarize`, `rotate` or `off` | `summarize` |
 | `compact_at_tokens` | empty, or more than `overhead_budget_tokens` plus `summary_max_tokens` and at most the room | empty (the room times 3 / 5) |
-| `verbatim_runs` | 0 to 10 | 2 |
-| `summary_max_tokens` | 256 to `max_output_tokens` | 4096 |
+| `verbatim_runs` | 0 to 10. The start value of the kept runs, not a minimum (see "The cut") | 2 |
+| `summary_max_tokens` | 256 or more. With `summarize`, also at most `max_output_tokens` | 4096 |
 
 **The room rule.** The default policy needs `0.6 × room > overhead_budget_tokens + summary_max_tokens`.
 With the defaults (16000 and 4096), this means `context_window_tokens` of at least `max_output_tokens` plus 33495.
 The number comes from the integer rule. The host computes the threshold as `room * 3 / 5` and refuses a value of 20096 or less.
 A room of 33494 gives 20096, and the host refuses it. A room of 33495 gives 20097, and the host accepts it.
-The room rule and the threshold range apply only when `compaction` is not `off` and the model has known limits.
-A `summary_max_tokens` of 4096 needs `max_output_tokens` of at least 4096.
+The room rule, the default threshold and the upper bound of the threshold need known model limits. They apply only when `compaction` is not `off`.
+The lower bound of an explicit `compact_at_tokens` does not need known limits. It applies whenever `compaction` is not `off`.
+For a model without known limits, the host refuses a `compact_at_tokens` at or below `overhead_budget_tokens` plus `summary_max_tokens`.
+With `summarize`, a `summary_max_tokens` of 4096 needs `max_output_tokens` of at least 4096. `rotate` and `off` make no summary call, so this bound does not apply to them.
+So an agent that m0008 gave 4096, on a model with a smaller output, can still change to `off` or `rotate`.
 The agent API refuses a policy that breaks the rule. A change of the model that breaks the rule is also refused, with the field `compact_at_tokens`.
 
 **Clear a threshold.** In the REST API, `compact_at_tokens: null` clears the stored value, and `prompt_cache: null` keeps it.
@@ -297,6 +304,8 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - After m0008, the host refuses any update of an existing agent whose model room is too small for the default threshold. The window must be at least `max_output_tokens` plus 33495.
   The error is `InvalidField("compact_at_tokens")`. It also applies to an unrelated update, for example new instructions. Set `compaction = off` on the agent to clear it.
   At run time, such a thread only counts `ineffective`.
+- A run or a flush turn that fails, times out or is cancelled adds no tokens to the token counters.
+  A summary call that times out or is cancelled also adds none, also when the model already sent a usage event. So the counters can be lower than the provider bill.
 - The soak and cache figures come from a simulator of the documented cache rules. They do not come from the real API.
 
 ### Host faults
