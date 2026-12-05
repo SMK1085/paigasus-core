@@ -17,6 +17,7 @@ pub mod lease;
 pub mod memory;
 pub mod mid_run;
 pub mod outbox;
+pub mod permission;
 pub mod ports;
 pub mod registry;
 pub mod render;
@@ -51,6 +52,9 @@ mod port_tests {
         assert_port::<dyn RunCommitter>();
         assert_port::<dyn EventScreen>();
         assert_port::<dyn FaultPoint>();
+        assert_port::<dyn crate::permission::AgentPolicySource>();
+        assert_port::<dyn crate::permission::ToolCallScreen>();
+        assert_port::<dyn crate::permission::DecisionRecorder>();
     }
 }
 
