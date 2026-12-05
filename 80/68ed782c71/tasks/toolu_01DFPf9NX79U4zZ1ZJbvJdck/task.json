@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01DFPf9NX79U4zZ1ZJbvJdck",
+  "agent_id": "a8949ac16853e6bce",
+  "subagent_type": "Explore",
+  "task_description": "Map EventScreen and detectors",
+  "token_usage": {
+    "input_tokens": 52,
+    "cache_creation_tokens": 215297,
+    "cache_read_tokens": 2809365,
+    "output_tokens": 15155,
+    "api_call_count": 24
+  },
+  "started_at": "2026-12-05T09:51:13.178567+01:00",
+  "completed_at": "2026-12-05T09:53:12.346672+01:00"
+}
