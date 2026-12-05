@@ -31,7 +31,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   held a `tool_use` block or an `input_json_delta` was removed when nothing was held, with no
   notice. Now it fails the stream. With `on_failure = "block"` the client gets the `(malformed)`
   notice in a text block. With `on_failure = "allow"` the record reaches the client as received,
-  after the switch comment (SMA-762).
+  after the switch comment (SMA-762). A malformed `input_json_delta` of an open server-tool block
+  (for example `server_tool_use`) is not client tool data. It does not make a notice block, so the
+  next block of the provider (for example `web_search_tool_result`) keeps its index and reaches
+  the client (SMA-762).
 - The same rule now applies to the OpenAI Responses stream. Before, a malformed record that held
   a client-run call item (for example a `function_call`) or its arguments was removed when nothing
   was held, with no notice. Now it fails the stream. With `on_failure = "block"` the client gets

@@ -178,6 +178,41 @@ impl AnthropicStream {
         self.blocks.get_mut(i as usize).filter(|b| b.open).ok_or(StepError::Deviation("unknown_block"))
     }
 
+    /// Whether a failing record is an `input_json_delta` of an open server-tool block (CodeRabbit
+    /// round 1, PR 577). A server tool is not client tool data: the gateway reports it as
+    /// unenforceable and never holds it. Such a record must not make a synthetic `tool_use` block,
+    /// because the provider's next block (its `*_tool_result`) takes the next index. The read is
+    /// lenient, but narrow: the record must parse, hold a `delta` of type `input_json_delta`, hold
+    /// no other tool sign, and name an open server block (or, with no readable index, the only
+    /// open block must be a server block). Any other record keeps the synthetic path. The raw
+    /// bytes must hold no `tool_use` sign either: the lenient parse keeps the last of two duplicate
+    /// keys, and the raw scan also reads case and escape variants.
+    fn server_delta(&self, data: &[u8]) -> bool {
+        const CLIENT_TOOL: [ToolKey; 1] = [ToolKey { key: b"type", values: &[b"tool_use"] }];
+        if carries_tool_signs(data, &CLIENT_TOOL) {
+            return false;
+        }
+        let Ok(Value::Object(mut v)) = serde_json::from_slice::<Value>(data) else { return false };
+        if v.contains_key("content_block") {
+            return false;
+        }
+        let Some(Value::Object(d)) = v.get_mut("delta") else { return false };
+        if d.remove("type").as_ref().and_then(Value::as_str) != Some("input_json_delta") {
+            return false;
+        }
+        if carries_tool_data(Value::Object(v.clone()).to_string().as_bytes()) {
+            return false;
+        }
+        let open_server = |b: &BlockState| b.open && b.kind == Kind::Server;
+        match v.get("index").and_then(Value::as_u64) {
+            Some(i) => usize::try_from(i).ok().and_then(|i| self.blocks.get(i)).is_some_and(open_server),
+            None => {
+                let mut open = self.blocks.iter().filter(|b| b.open);
+                matches!((open.next(), open.next()), (Some(b), None) if open_server(b))
+            }
+        }
+    }
+
     /// The completed call. Moves the buffers out: a completed block keeps no arguments.
     fn call_of(b: &mut BlockState, i: u32) -> ToolCall {
         let (kind, arguments) = match b.kind {
@@ -483,6 +518,9 @@ impl Protocol for AnthropicStream {
         }
         if let Some(i) = self.blocks.iter().position(|b| b.open && b.is_hold()) {
             return Some(key(u32::try_from(i).expect("index is bounded")));
+        }
+        if self.server_delta(data) {
+            return None;
         }
         let i = u32::try_from(self.blocks.len()).expect("index is bounded");
         self.blocks.push(BlockState {
@@ -990,6 +1028,38 @@ mod tests {
         ] {
             assert!(!carries_tool_data(s.as_bytes()), "{s}");
         }
+    }
+
+    /// CodeRabbit round 1 (PR 577): only an `input_json_delta` of an open server block skips the
+    /// synthetic block. A client `tool_use` sign, a delta for another index, and a record that
+    /// does not parse still open the synthetic `tool_use` block (G5).
+    #[test]
+    fn only_a_server_block_delta_skips_the_synthetic_block() {
+        let server = || {
+            let mut p = AnthropicStream::default();
+            let start = json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s","name":"web_search","input":{}}});
+            p.step(rec(start), &Verdicts::new()).ok().unwrap();
+            p
+        };
+        for s in [
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+        ] {
+            assert_eq!(server().failed_tool_hold(s.as_bytes()), None, "{s}");
+        }
+        for s in [
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"rm","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"tool_use","type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"},"x":NaN}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"TYPE":"input_json_delta","partial_json":"{}"}}"#,
+        ] {
+            assert_eq!(server().failed_tool_hold(s.as_bytes()), Some(HoldKey::Block(1)), "{s}");
+        }
+        let mut p = server();
+        p.step(rec(stop(0)), &Verdicts::new()).ok().unwrap();
+        let s = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#;
+        assert_eq!(p.failed_tool_hold(s.as_bytes()), Some(HoldKey::Block(1)), "a closed server block");
     }
 
     #[test]

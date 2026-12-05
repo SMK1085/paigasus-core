@@ -1024,3 +1024,55 @@ fn anthropic_recordings_hold_no_key() {
     }
     assert!(seen > 0, "no recorded data file was scanned");
 }
+
+/// CodeRabbit round 1 (PR 577): an `input_json_delta` under a wrong event name for an open
+/// `server_tool_use` block is not client tool data. It must not make a synthetic `tool_use`
+/// block at the next index, because the provider's own `web_search_tool_result` block takes that
+/// index. In both modes the result block reaches the client and the stream ends cleanly.
+#[test]
+fn a_mismatched_server_tool_delta_keeps_the_next_block_index() {
+    let events = [
+        (
+            "message_start",
+            r#"{"type":"message_start","message":{"id":"msg_s","type":"message","role":"assistant","content":[],"model":"claude","stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}"#,
+        ),
+        (
+            "ping",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"x\"}"}}"#,
+        ),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":0}"#),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}}"#,
+        ),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":1}"#),
+        ("content_block_start", r#"{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}"#),
+        ("content_block_delta", r#"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"RESULT-SEEN"}}"#),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":2}"#),
+        (
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}"#,
+        ),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ];
+    let bytes: Vec<u8> = events.iter().flat_map(|(e, d)| format!("event: {e}\ndata: {d}\n\n").into_bytes()).collect();
+    for mode in [OnFailure::Block, OnFailure::Allow] {
+        let o = drive(Format::AnthropicMessages, limits(mode), &[&bytes], &block_named);
+        let out = s(&o.out);
+        let rules: Vec<&str> = o.rules.iter().map(|r| r.rule).collect();
+        assert!(out.contains("\"type\":\"web_search_tool_result\""), "{mode:?}: the result block is lost {rules:?}\n{out}");
+        assert!(out.contains("RESULT-SEEN"), "{mode:?}\n{out}");
+        assert!(!out.contains("(malformed)"), "{mode:?}: a server delta gave a notice\n{out}");
+        assert!(!rules.contains(&"block_index"), "{mode:?}: {rules:?}\n{out}");
+        assert!(out.trim_end().ends_with(r#"data: {"type":"message_stop"}"#), "{mode:?}\n{out}");
+        for (model, run) in runners(Format::AnthropicMessages) {
+            let r = run(&o.out);
+            assert!(r.error.is_none(), "{mode:?}: {model} raised: {:?}\n{out}", r.error);
+            assert!(r.calls.is_empty(), "{mode:?}: {model} runs a call: {:?}\n{out}", r.calls);
+        }
+    }
+}
