@@ -151,7 +151,7 @@ pub fn as_model_call(c: &ToolCall) -> ModelCall {
 /// (SMA-752) denies, and the gateway never asks the decider about it. The exception is kind
 /// `other`: its arguments are not compared, because the decided form is the raw entry (spec § 4,
 /// § 9).
-fn arguments_match(mc: &ModelCall, decided: &ModelCall) -> bool {
+pub fn arguments_match(mc: &ModelCall, decided: &ModelCall) -> bool {
     if mc.kind == "other" {
         return true; // the decided form of kind Other is the raw entry
     }

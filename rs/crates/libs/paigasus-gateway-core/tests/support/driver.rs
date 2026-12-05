@@ -61,6 +61,12 @@ pub fn block_all(_: &ToolCall) -> Decision {
     Decision::Block { code: BlockCode::Policy }
 }
 
+/// The block-by-position decider (SMA-762): the call at position 1 is refused, every other call is
+/// allowed.
+pub fn block_second(c: &ToolCall) -> Decision {
+    if c.position == 1 { Decision::Block { code: BlockCode::Policy } } else { Decision::Allow }
+}
+
 pub type Decider = fn(&ToolCall) -> Decision;
 
 /// The three deciders spec § 8.1 runs every generated stream under.
@@ -131,4 +137,25 @@ pub fn cut<'a>(bytes: &'a [u8], cuts: &[usize]) -> Vec<&'a [u8]> {
     }
     out.push(&bytes[prev..]);
     out
+}
+
+/// The split points to try for a recording. A file up to 12 KiB gets every point. A larger one (up
+/// to 185 KB, where one drive costs milliseconds in a debug build, and the cost of all points grows
+/// with the square of the size) gets every point within 48 bytes of a record boundary and of both
+/// ends, and every 499th point.
+pub fn split_points(bytes: &[u8]) -> Vec<usize> {
+    if bytes.len() <= 12 * 1024 {
+        return (0..=bytes.len()).collect();
+    }
+    let mut at = std::collections::BTreeSet::new();
+    let near = |at: &mut std::collections::BTreeSet<usize>, c: usize| at.extend(c.saturating_sub(48)..=(c + 48).min(bytes.len()));
+    near(&mut at, 0);
+    near(&mut at, bytes.len());
+    for (i, w) in bytes.windows(2).enumerate() {
+        if w == b"\n\n" {
+            near(&mut at, i + 2);
+        }
+    }
+    at.extend((0..=bytes.len()).step_by(499));
+    at.into_iter().collect()
 }

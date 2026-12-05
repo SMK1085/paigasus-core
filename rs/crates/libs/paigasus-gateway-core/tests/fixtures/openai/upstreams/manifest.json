@@ -38,273 +38,960 @@
       "kind": "body",
       "sha256": "4fbfa3f33df7daac412330c0b767d26ea912f4dabcfdb01fb500f41976867d7c",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/auto-nothink__parallel_calls.sse",
       "kind": "stream",
       "sha256": "11c51b464581bd171047b8e9a27234b25cb5280f2d8b4e1b7847e50a974e503f",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-nothink__single_call.json",
       "kind": "body",
       "sha256": "98c1e62923cc0b41bba533f997becf6dd42f39fac0abc0c6b321d1acfe532a82",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/auto-nothink__single_call.sse",
       "kind": "stream",
       "sha256": "66021286536410e796ca9209c0ccc08781c53aa64ba886ee3970288922748edf",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think-nousage__single_call.sse",
       "kind": "stream",
       "sha256": "26dbca082c86606e1f5a306e6a1cdcf33cb442d5bddd344c2c25324a7d1bda09",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__n2.json",
       "kind": "body",
       "sha256": "9f1abe834df34013c05d2b23be55aa0ff949399fd7ad5e7d315982f9d0ffb308",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "reject",
+      "calls": [],
+      "rules": [
+        {
+          "record": 0,
+          "class": "malformed",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        }
+      ],
+      "parse_body": "multi_choice_tool_calls"
     },
     {
       "file": "vllm/auto-think__n2.sse",
       "kind": "stream",
       "sha256": "f054706aa8c8196a85b53a6d65e9326a71e8d87f502d60b1a12c04c248271572",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "reject",
+      "calls": [],
+      "rules": [
+        {
+          "record": 76,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 79,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 83,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 86,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        }
+      ],
+      "block": {
+        "stream_failure": true,
+        "dropped_records": [
+          76,
+          79,
+          83,
+          86
+        ],
+        "notices": [
+          "malformed"
+        ],
+        "aborted": false,
+        "payload_identical": false
+      },
+      "allow": {
+        "stream_failure": true,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__n2__r2.sse",
       "kind": "stream",
       "sha256": "17beb9346b8c21cc703a0d5d4c1bec7b96b8292112255f20ad755f4ad95e3b9e",
       "http_status": 200,
-      "run": 2
+      "run": 2,
+      "verdict": "reject",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [
+        {
+          "record": 221,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 222,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 223,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 224,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        }
+      ],
+      "block": {
+        "stream_failure": true,
+        "dropped_records": [
+          221,
+          222,
+          223,
+          224
+        ],
+        "notices": [
+          "malformed"
+        ],
+        "aborted": false,
+        "payload_identical": false
+      },
+      "allow": {
+        "stream_failure": true,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__n2__r3.sse",
       "kind": "stream",
       "sha256": "da612e14588354e0069e27c99d676389000ece3725b0ea7fa501fdda43dde0cd",
       "http_status": 200,
-      "run": 3
+      "run": 3,
+      "verdict": "reject",
+      "calls": [],
+      "rules": [
+        {
+          "record": 71,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 73,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 77,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        },
+        {
+          "record": 80,
+          "class": "deviation",
+          "rule": "multi_choice_tool_calls",
+          "decision": null,
+          "differential": null,
+          "reason": null
+        }
+      ],
+      "block": {
+        "stream_failure": true,
+        "dropped_records": [
+          71,
+          73,
+          77,
+          80
+        ],
+        "notices": [
+          "malformed"
+        ],
+        "aborted": false,
+        "payload_identical": false
+      },
+      "allow": {
+        "stream_failure": true,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__parallel_calls.json",
       "kind": "body",
       "sha256": "1f1a79f665ab8f272e93e46cb33478b2516da3f3ea2e718a4901c2bdfd948d8f",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/auto-think__parallel_calls.sse",
       "kind": "stream",
       "sha256": "003d9ce71d528759efc1b3eda2dc06b121d8c5afd5f43b2a9949a1fa617fea8b",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__parallel_calls__r2.sse",
       "kind": "stream",
       "sha256": "2bc097f8060146063bea4eb11cef97e3170f721502548074cf0698c59f5f1ecb",
       "http_status": 200,
-      "run": 2
+      "run": 2,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__single_call.json",
       "kind": "body",
       "sha256": "b5bb977be0ef020235440c12da727d61771e364cc074b6a0e4e5c88f9f1e0de5",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/auto-think__single_call.sse",
       "kind": "stream",
       "sha256": "9f8539df613f6a4b70c2e595c7b78583fc500129945d712827698f5801314658",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__text_only.json",
       "kind": "body",
       "sha256": "52c5c504ec7ea0e394268bc07c0d5fd45f7772cdc203ea86486ac52a48bc0b83",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/auto-think__text_only.sse",
       "kind": "stream",
       "sha256": "c02d52484a6351b4058dafff8dfa192bedc6988c5ecd84dcf458f46c17fc5cff",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__text_then_call.json",
       "kind": "body",
       "sha256": "6535e29c03790d46aa5cbb327b27316d9957363593c0d00fd44c4ec8aac564bb",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/auto-think__text_then_call.sse",
       "kind": "stream",
       "sha256": "7cef942af5585d55186c484b75b6af8d26dde8a168db25f17fb9df0554bb57d6",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__text_then_call__r2.sse",
       "kind": "stream",
       "sha256": "d36f9f30a161a9b0d25d6e3ef20442ce26321a8672648b0a565643052a089e6a",
       "http_status": 200,
-      "run": 2
+      "run": 2,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/auto-think__text_then_call__r3.sse",
       "kind": "stream",
       "sha256": "01abbc239591512c76af5e9b60c4fef7108b26ced1af617744523ae4b82196c6",
       "http_status": 200,
-      "run": 3
+      "run": 3,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/named__single_call.json",
       "kind": "body",
       "sha256": "6d62c5eb2bebc01c380b3c0c3f6a0973d2b7c727ecbb2b75b651f2c791e45214",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/named__single_call.sse",
       "kind": "stream",
       "sha256": "2c7375eba5bad0cc41f4bec6cf24cf3094794718f1e1256dc92a8f6afc2750ac",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/required__parallel_calls.json",
       "kind": "body",
       "sha256": "332ed31b35c634a6ea8427e86d19e1d9926d9eb06ac03bed55073642fc5266d9",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/required__parallel_calls.sse",
       "kind": "stream",
       "sha256": "07ad16c1a3fb82feb40bb993c5344f82c05233cea8936dd38462cda80f8b7ffb",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "vllm/required__single_call.json",
       "kind": "body",
       "sha256": "8ac2368002eb5ac299583ccfc9db27c57f071780a944b6dfa2f0c31e7bcc723d",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "vllm/required__single_call.sse",
       "kind": "stream",
       "sha256": "f49ccd303c0c9f3b4b679210207bf9f592c577b51a5f79f0a41c2c61f22672a2",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "ollama/auto-nothink__parallel_calls.json",
       "kind": "body",
       "sha256": "44bc008a9f59375469519c2be41bed20e66eca56f34b71b900c3edf25af29ad6",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "ollama/auto-nothink__parallel_calls.sse",
       "kind": "stream",
       "sha256": "3cf126f5dab76ac7e07f5cddeed1cbced9a5822c548f3b1060d2f570e08e599c",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "ollama/auto-nothink__single_call.json",
       "kind": "body",
       "sha256": "4b7c12234e7a46b5393c87db0983ca682a627679c0c9f75e36ea96dfaf1fdb25",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "ollama/auto-nothink__single_call.sse",
       "kind": "stream",
       "sha256": "7c457152cf4f036c45658fedb55c5bcb7d1f3f02bce990512556af8789c5eb41",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "ollama/auto-think-nousage__single_call.sse",
       "kind": "stream",
       "sha256": "995a4f4f2b96f9132fb65ccefc5074b270d54c74ac24f071b319b322401b81f3",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "ollama/auto-think__parallel_calls.json",
       "kind": "body",
       "sha256": "d08ad024d811af94ca14a90a609a000e7aca160c0de99298f90be2dd1adc41b3",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "ollama/auto-think__parallel_calls.sse",
       "kind": "stream",
       "sha256": "5872d00e658d640d4dabe7613a4e02be7e8eb1683139a5ddae9b0e1c14cce6cf",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather",
+        "get_weather",
+        "get_weather",
+        "read_file"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "ollama/auto-think__single_call.json",
       "kind": "body",
       "sha256": "f3bcff1e365fcddaade5317f6ea55f17067f8705eff8afa443abbb6bab7656a4",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "ollama/auto-think__single_call.sse",
       "kind": "stream",
       "sha256": "c19d8833dfcfc54601ee15dd37adda590a7d1c289bfc79bebbfea86c0bdb244b",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "ollama/auto-think__text_only.json",
       "kind": "body",
       "sha256": "ba64e1d035bceb30eb805ce7dd80909463973910ec090a8a1643739d3fcbefb3",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "ollama/auto-think__text_only.sse",
       "kind": "stream",
       "sha256": "c8b92fde4f2fe8665ac17475a4b19756eea7a736974833200e5bf40b605bdd08",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     },
     {
       "file": "ollama/auto-think__text_then_call.json",
       "kind": "body",
       "sha256": "4ecb1ca5cf50a00a7e44d5f5e2cf0645414956e60469b04579e47c4475b9d6ba",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "parse_body": "ok"
     },
     {
       "file": "ollama/auto-think__text_then_call.sse",
       "kind": "stream",
       "sha256": "fb9644862ce6b19e012c04c9a8dcaa033040bcf6f852ccda0e15fa5e34eb4902",
       "http_status": 200,
-      "run": 1
+      "run": 1,
+      "verdict": "accept",
+      "calls": [
+        "get_weather"
+      ],
+      "rules": [],
+      "block": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      },
+      "allow": {
+        "stream_failure": false,
+        "dropped_records": [],
+        "notices": [],
+        "aborted": false,
+        "payload_identical": true
+      }
     }
   ]
 }

@@ -6,7 +6,7 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use paigasus_gateway_core::{Format, Metric, OnFailure};
-use support::driver::{DECIDERS, Outcome, allow_all, block_named, drive, limits};
+use support::driver::{DECIDERS, Outcome, allow_all, block_named, drive, limits, split_points};
 use support::oracle::{as_model_call, check_i1, payloads, runners};
 
 const SETS: [(Format, &str); 4] = [
@@ -722,27 +722,6 @@ fn structured_output_keys_pass_on_the_stream() {
 /// Whether a recorded file is one of the cut streams (`max_output_tokens` inside a call).
 fn is_cut(name: &str) -> bool {
     name.ends_with("__max_output_tokens_in_call")
-}
-
-/// The split points to try for a recording. A file up to 12 KiB gets every point. A larger one (up
-/// to 185 KB, where one drive costs milliseconds in a debug build, and the cost of all points grows
-/// with the square of the size) gets every point within 48 bytes of a record boundary and of both
-/// ends, and every 499th point.
-fn split_points(bytes: &[u8]) -> Vec<usize> {
-    if bytes.len() <= 12 * 1024 {
-        return (0..=bytes.len()).collect();
-    }
-    let mut at = std::collections::BTreeSet::new();
-    let near = |at: &mut std::collections::BTreeSet<usize>, c: usize| at.extend(c.saturating_sub(48)..=(c + 48).min(bytes.len()));
-    near(&mut at, 0);
-    near(&mut at, bytes.len());
-    for (i, w) in bytes.windows(2).enumerate() {
-        if w == b"\n\n" {
-            near(&mut at, i + 2);
-        }
-    }
-    at.extend((0..=bytes.len()).step_by(499));
-    at.into_iter().collect()
 }
 
 /// Real OpenAI Responses recordings pass the interceptor unchanged (spec § 10.5), but the cut

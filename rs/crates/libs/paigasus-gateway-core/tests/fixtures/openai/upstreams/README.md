@@ -146,6 +146,20 @@ After the capture, stop and remove the containers. Keep the images and the model
   records on both servers.
 - The `auto-think-nousage` cell is the one stream for each server that has no `stream_options`.
 
+The results of `tests/upstreams.rs` (the `verdict`, `calls` and `rules` fields of `manifest.json`):
+
+- 35 of 39 captures are `accept`. No capture is `not_parsed`. Each `parallel_calls` capture has 4
+  calls (`get_weather` three times and `read_file`), on both servers and in every configuration.
+  Each `text_only` capture has no call.
+- The 4 vLLM `n2` captures are `reject`. Each choice holds a tool call. The rule
+  `multi_choice_tool_calls` fires: on the body it is `malformed` (record 0), and on each stream it
+  is a `deviation` on 4 records. Under `block` the stream fails with one `(malformed)` notice and
+  drops those 4 records. Under `allow` the stream fails, drops no record and is payload-identical.
+  Under `block`, `n2.sse` and `n2__r3.sse` decide no call, and `n2__r2.sse` decides one call
+  (`get_weather`).
+- The vLLM `text_then_call.json` body holds 6 identical `get_weather` calls (Lima, unit c) and no
+  text. The stream runs of the same cell hold 2, 1 and 1 calls.
+
 ## The test that reads this directory
 
 `tests/upstreams.rs` reads this directory. It replays each capture through the production
