@@ -28,9 +28,9 @@ use crate::application::decision_trace::TraceRequest;
 pub const ROUTE: &str = "/v1/decisions/trace";
 
 /// The `param` of a refusal about the query as a whole (an unknown or a repeated parameter).
-const QUERY_PARAM: &str = "query";
+pub(super) const QUERY_PARAM: &str = "query";
 
-fn invalid(refusal: RangeRefusal, param: &'static str) -> GatewayError {
+pub(super) fn invalid(refusal: RangeRefusal, param: &'static str) -> GatewayError {
     GatewayError::DecisionRangeInvalid { refusal, param }
 }
 
@@ -62,7 +62,7 @@ pub async fn get_decision_trace(State(state): State<AppState>, headers: HeaderMa
 
 /// Percent-decode one part of the query. A `+` stays a `+`: no parameter holds a space, and an RFC 3339
 /// offset holds a `+`. Bytes that are not UTF-8 give `None`.
-fn decode(part: &str) -> Option<String> {
+pub(super) fn decode(part: &str) -> Option<String> {
     percent_decode_str(part).decode_utf8().ok().map(std::borrow::Cow::into_owned)
 }
 

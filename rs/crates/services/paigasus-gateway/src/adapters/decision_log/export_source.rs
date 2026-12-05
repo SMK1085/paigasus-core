@@ -19,8 +19,9 @@ use time::OffsetDateTime;
 
 use super::jetstream::{STREAM, subject_for};
 use super::reader::{ReadResult, ReaderError, connect_options, nats, read_loop};
-use crate::application::decision_export::TraceQuery;
+use crate::application::decision_export::{RecordStream, TraceQuery};
 use crate::application::decision_source::DecisionSource;
+use paigasus_gateway_core::decision_log::agent_subject;
 
 /// The inbox prefix of `gateway-decision-exporter` (Task 5).
 pub const EXPORTER_INBOX_PREFIX: &str = "_INBOX_GW_EXP";
@@ -89,7 +90,10 @@ impl Drop for ConsumerGuard {
 #[async_trait::async_trait]
 impl DecisionSource for NatsDecisionSource {
     async fn read(&self, query: &TraceQuery) -> Result<ReadResult, ReaderError> {
-        let subject = subject_for(&query.org.to_string()).ok_or_else(|| ReaderError::Nats("the org has no subject".to_owned()))?;
+        let subject = match query.records {
+            RecordStream::Gateway => subject_for(&query.org.to_string()).ok_or_else(|| ReaderError::Nats("the org has no subject".to_owned()))?,
+            RecordStream::Agent => agent_subject(query.org),
+        };
         let start = query.since.checked_sub(query.max_lag).unwrap_or(SystemTime::UNIX_EPOCH);
         let stream = self.js.get_stream_no_info(STREAM).await.map_err(|e| nats("get stream", e.kind()))?;
         // The name is chosen here, so the guard exists BEFORE the create request leaves. A read that is dropped

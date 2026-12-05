@@ -231,6 +231,7 @@ fn app_with(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
 fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<Arc<Limits>>, upstream: &str, max_request_bytes: usize, dpop_enabled: bool) -> Router {
     router(AppState {
         decision_trace: None,
+        agent_export: None,
         agent_screen: screen,
         iam,
         openai: Arc::new(openai(upstream, Duration::from_secs(10))),

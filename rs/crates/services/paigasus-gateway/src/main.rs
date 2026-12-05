@@ -185,13 +185,18 @@ async fn serve() -> anyhow::Result<()> {
                 timeout: Duration::from_secs(export.timeout_secs),
             };
             tracing::info!("the decision trace export route is on (SMA-802)");
-            Some(Arc::new(DecisionTraceExport::new(Arc::new(source), Arc::clone(&iam), limits, Arc::new(std::time::SystemTime::now))))
+            let source = Arc::new(source);
+            let clock: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync> = Arc::new(std::time::SystemTime::now);
+            let agent = paigasus_gateway::application::agent_decision_export::AgentDecisionExport::new(source.clone(), Arc::clone(&iam), limits, Arc::clone(&clock));
+            (Some(Arc::new(DecisionTraceExport::new(source, Arc::clone(&iam), limits, clock))), Some(Arc::new(agent)))
         }
-        None => None,
+        None => (None, None),
     };
+    let (decision_trace, agent_export) = decision_trace;
 
     let state = AppState {
         decision_trace,
+        agent_export,
         agent_screen: Some(agent_screen),
         iam,
         openai: Arc::new(openai),

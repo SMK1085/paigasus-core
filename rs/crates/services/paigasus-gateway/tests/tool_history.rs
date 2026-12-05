@@ -193,6 +193,7 @@ impl Rig {
     fn app(&self, principal: &str, base_url: &str) -> Router {
         router(AppState {
             decision_trace: None,
+            agent_export: None,
             agent_screen: None,
             iam: ScopedIam::arc(principal, ORG_A_PRN),
             openai: Arc::new(openai(base_url, Duration::from_secs(30))),
@@ -639,6 +640,7 @@ impl Rig {
         };
         let app = router(AppState {
             decision_trace: None,
+            agent_export: None,
             agent_screen: None,
             iam: ScopedIam::arc(principal, ORG_A_PRN),
             openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),

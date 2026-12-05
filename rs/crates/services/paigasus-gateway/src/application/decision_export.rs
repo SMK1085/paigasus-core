@@ -83,9 +83,21 @@ impl Exit {
     }
 }
 
+/// Which records of an org a read returns (SMA-793 5.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordStream {
+    /// The gateway records, on `gateway.decision.<org>`.
+    #[default]
+    Gateway,
+    /// The agent records, on `gateway.decision.<org>.agent`.
+    Agent,
+}
+
 /// What to export: the part of the arguments that the CLI and the console share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceQuery {
+    /// The subject that the read filters on.
+    pub records: RecordStream,
     pub org: Uuid,
     pub since: SystemTime,
     pub until: SystemTime,
@@ -264,6 +276,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ExportArgs,
     }
     Ok(ExportArgs {
         query: TraceQuery {
+            records: RecordStream::Gateway,
             org,
             since,
             until,
@@ -655,6 +668,18 @@ impl fmt::Display for Summary {
     }
 }
 
+/// The gaps of every instance: the missing sequence numbers, in the order of the instance ids. An instance
+/// with no gap is not in the result. The trace export and the agent export share this function.
+pub(crate) fn instance_gaps(sequences: &BTreeMap<Uuid, BTreeSet<u64>>) -> Vec<InstanceGaps> {
+    sequences
+        .iter()
+        .filter_map(|(instance, seqs)| {
+            let (missing, listed) = gaps_of(seqs);
+            (missing > 0).then_some(InstanceGaps { instance: *instance, missing, listed })
+        })
+        .collect()
+}
+
 /// The missing numbers of one sorted set: the count, and the first ones.
 fn gaps_of(seqs: &BTreeSet<u64>) -> (u64, Vec<u64>) {
     let mut missing = 0u64;
@@ -765,13 +790,7 @@ pub fn export(args: &TraceQuery, events: impl IntoIterator<Item = Exported>) -> 
     let mut skipped: Vec<(SkipReason, usize)> = skips.into_values().collect();
     // A stable sort keeps the enum order for equal counts.
     skipped.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    let gaps = sequences
-        .iter()
-        .filter_map(|(instance, seqs)| {
-            let (missing, listed) = gaps_of(seqs);
-            (missing > 0).then_some(InstanceGaps { instance: *instance, missing, listed })
-        })
-        .collect();
+    let gaps = instance_gaps(&sequences);
     Ok(Export {
         summary: Summary {
             org: args.org,
