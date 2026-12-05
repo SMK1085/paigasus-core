@@ -1304,6 +1304,73 @@ mod tests {
         assert_eq!(i.dropped_records(), [2]);
     }
 
+    /// Each content block event that the client gets, as `(event, index)`, in order.
+    fn block_events(out: &str) -> Vec<(String, u64)> {
+        out.split("\n\n")
+            .filter_map(|f| f.lines().find_map(|l| l.strip_prefix("data: ")))
+            .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+            .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("content_block_")))
+            .map(|v| (v["type"].as_str().unwrap().to_owned(), v["index"].as_u64().unwrap()))
+            .collect()
+    }
+
+    /// A malformed `input_json_delta` after a completed text block makes a synthetic `unknown`
+    /// block at the next index (1). The upstream block that then starts at index 1 cannot take
+    /// that index: its start and its delta fail (`block_index`, `tool_delta_type`) and are
+    /// dropped, and its stop closes the synthetic block. Under `block` the client gets one block
+    /// at index 1, the notice, and no upstream content after the failure. A later upstream block
+    /// takes index 2, so the indices stay consecutive. Under `allow` every record passes as
+    /// received (local review, finding A).
+    #[test]
+    fn a_synthetic_block_keeps_the_client_block_indices_consecutive() {
+        let bad = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"x\":NaN,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"p\\\":\\\"A-SECRET\\\"}\"}}\n\n";
+        let text_block = |i: u32, t: &str| {
+            vec![
+                ev(json!({"type":"content_block_start","index":i,"content_block":{"type":"text","text":""}})),
+                ev(json!({"type":"content_block_delta","index":i,"delta":{"type":"text_delta","text":t}})),
+                block_stop(i),
+            ]
+        };
+        let mut chunks = vec![a_start()];
+        chunks.extend(text_block(0, "first"));
+        chunks.push(bad.to_owned());
+        chunks.extend(text_block(1, "LATER-TEXT"));
+        chunks.extend(text_block(2, "LAST-TEXT"));
+        chunks.push(ev(json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}})));
+        chunks.push(a_stop());
+
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        let out = &r.out;
+        assert!(!out.contains("A-SECRET") && !out.contains("NaN") && !out.contains("LATER-TEXT"), "{out}");
+        assert_eq!(out.matches("(malformed)").count(), 1, "{out}");
+        assert!(out.contains(r#"tool call \"unknown\" was blocked (malformed)"#), "{out}");
+        let s = |e: &str, n: u64| (format!("content_block_{e}"), n);
+        assert_eq!(
+            block_events(out),
+            [
+                s("start", 0),
+                s("delta", 0),
+                s("stop", 0),
+                s("start", 1),
+                s("delta", 1),
+                s("stop", 1),
+                s("start", 2),
+                s("delta", 2),
+                s("stop", 2),
+            ],
+            "{out}"
+        );
+        assert!(out.contains("LAST-TEXT"), "{out}");
+        assert_eq!(i.dropped_records(), [4, 5, 6]);
+        assert!(i.is_finished(), "{out}");
+
+        let (r, i) = run_format(Format::AnthropicMessages, allow_limits(), &chunks, &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        assert_eq!(&r.out[..pass], chunks[..4].concat(), "{}", r.out);
+        assert_eq!(r.out[pass..].trim_start_matches(PASS_THROUGH).trim_start_matches('\n'), chunks[4..].concat(), "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+    }
+
     /// The data of a Responses `function_call` `output_item.added` at index 0 (SMA-762 § 5.6,
     /// Task 2c). Under a wrong `event:` name it is `Malformed("event_name")` while nothing is held.
     const R_LONE_DATA: &str =
