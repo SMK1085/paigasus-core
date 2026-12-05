@@ -45,14 +45,26 @@ where
     Err(last)
 }
 
-/// One start of an empty Postgres container. `Err` means the server did not accept a connection
-/// in the ready budget. The container is dropped then.
+/// How long one container start waits for the host port of Postgres. A start that does not get a
+/// port in this time gives `Err`, and `retry_start` starts a new container.
+const PG_PORT_BUDGET: Duration = Duration::from_secs(30);
+
+/// The connection URL of a Postgres container. `Err` (not a panic) when the runtime publishes no
+/// host port: the container stopped, or the port budget ended. `retry_start` then tries a new
+/// container.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn postgres_url(src: &impl paigasus_test_docker::PortSource) -> Result<String, String> {
+    let port = paigasus_test_docker::try_mapped_port(src, 5432, "postgres", PG_PORT_BUDGET).await?;
+    Ok(format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres"))
+}
+
+/// One start of an empty Postgres container. `Err` means the container published no port, or the
+/// server did not accept a connection in the ready budget. The container is dropped then.
 async fn try_start_raw_postgres() -> Result<Option<(ContainerAsync<Postgres>, String)>, String> {
     let Some(node) = paigasus_test_docker::start_or_skip(Postgres::default().with_tag("16-alpine"), "start_raw_postgres").await else {
         return Ok(None);
     };
-    let port = paigasus_test_docker::mapped_port(&node, 5432, "postgres").await;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let url = postgres_url(&node).await?;
     let deadline = std::time::Instant::now() + PG_READY_BUDGET;
     loop {
         match Database::connect(url.clone()).await {
