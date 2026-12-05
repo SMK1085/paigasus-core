@@ -1498,10 +1498,22 @@ case, check the server flags that name the tool parser first.
 
 ### `on_failure = "allow"`
 
-Under `allow`, the gateway forwards the failing record as received. It does this after the frames
-that it released and after the pass-through comment. The tool data in that record then reaches the
-client unchecked. The counter `gateway_tool_interception_records_dropped_total` still counts the
-record.
+Under `allow`, the gateway forwards a record that fails the stream as received. This is a
+malformed or deviating record that the gateway reads as a stream failure. The gateway forwards it
+after the frames that it released and after the pass-through comment. The tool data in that record
+then reaches the client unchecked. The counter `gateway_tool_interception_records_dropped_total`
+still counts the record.
+
+Under `allow`, the gateway still removes these records. The client does not get them:
+
+- An oversized record (larger than the record limit). The gateway removes it and then switches to
+  pass-through. Only the records after it are forwarded. The counter reason is `oversized`.
+- A malformed record with no client tool data, when the gateway holds no frame. The gateway
+  removes it, and the stream does not fail. The counter reason is `malformed`. A malformed
+  argument delta of an Anthropic server tool (for example `server_tool_use`) is in this group,
+  because it is not client tool data.
+- A record after the end marker or after the terminal event. The counter reason is `after_done`.
+  This also applies after the switch to pass-through.
 
 This holds for all three stream formats:
 
