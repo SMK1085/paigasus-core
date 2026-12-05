@@ -171,6 +171,10 @@ pub struct DetectBatch {
     /// The port that charges the judge tokens to the budget of the request (SMA-857 D10). `new`
     /// sets `None`. `None`: no `[limits]`, no budget, or the store is down; nothing is charged.
     pub charger: Option<Arc<dyn TokenCharger>>,
+    /// Whether every call of the batch counts as an `always_tools` call of the judge (SMA-793
+    /// § 5.4): the screen route sets it for an org that opted in to the judge. `new` sets `false`,
+    /// and with `false` the judge selection does not change.
+    pub judge_all: bool,
 }
 
 impl DetectBatch {
@@ -189,6 +193,7 @@ impl DetectBatch {
             webhook_bodies: None,
             messages: None,
             charger: None,
+            judge_all: false,
         }
     }
 

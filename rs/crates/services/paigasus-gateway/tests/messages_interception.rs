@@ -98,6 +98,7 @@ fn ti(decider: Arc<dyn ToolCallDecider>) -> Option<Arc<ToolInterception>> {
 fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<RequestToolPolicy>>) -> Router {
     router(AppState {
         decision_trace: None,
+        agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(support::limits::openai(base_url, Duration::from_secs(30))),
         max_request_bytes: MIB,

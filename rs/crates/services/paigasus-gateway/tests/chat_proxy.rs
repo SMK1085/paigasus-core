@@ -174,6 +174,7 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
     let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
     let state = AppState {
         decision_trace: None,
+        agent_screen: None,
         iam: Arc::new(fake),
         openai: Arc::new(openai),
         max_request_bytes,
@@ -714,6 +715,7 @@ async fn one_dpop_request_end_to_end() {
     let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
     let app = router(AppState {
         decision_trace: None,
+        agent_screen: None,
         iam: Arc::new(iam),
         openai: Arc::new(openai),
         max_request_bytes: ONE_MIB,

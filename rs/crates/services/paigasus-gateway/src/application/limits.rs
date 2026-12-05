@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 use metrics::{counter, gauge};
 use paigasus_observability::names;
 
-use crate::application::charge_guard::{ChargeGuard, ChargeSource, NoTicket};
-use crate::domain::limits::{ChargeDropReason, Clock, LimitDecision, LimitRefusal, LimitRules, LimitStore, LimitStoreError, RefusalReason, UnavailableKind, choose_refusal};
+use paigasus_gateway_core::TokenCharger;
+use uuid::Uuid;
+
+use crate::application::charge_guard::{ChargeGuard, ChargeSource, NoTicket, judge_charger};
+use crate::domain::limits::{ChargeDropReason, Clock, LimitDecision, LimitPolicy, LimitRefusal, LimitRules, LimitStore, LimitStoreError, RefusalReason, UnavailableKind, choose_refusal};
 use crate::domain::{CallerContext, org_of};
 
 /// D10: at most one store-failure log line per (operation, kind) in this interval — the interval
@@ -105,6 +108,47 @@ impl Limits {
             Err(LimitStoreError::Unavailable { kind, detail }) => {
                 report_store_unavailable(StoreOp::Check, kind, &detail);
                 Ok(ChargeGuard::new(Arc::clone(self), None, org, NoTicket::StoreUnavailable))
+            }
+        }
+    }
+}
+
+impl Limits {
+    /// The judge charger of one screen of `org` (SMA-793 § 5.4). It checks the token budget of
+    /// the org only: no principal or org request bucket, so a screen cannot make a model call of
+    /// the agent host get 429. `Ok(None)`: no budget applies, or the store failed (fail-open, D10);
+    /// nothing is charged.
+    ///
+    /// # Errors
+    ///
+    /// The [`LimitRefusal`] when the budget of the org is used. The screen route then skips the
+    /// judge and gives a judge failure.
+    pub async fn screen_charger(self: &Arc<Self>, org: Uuid) -> Result<Option<Arc<dyn TokenCharger>>, LimitRefusal> {
+        let policy = LimitPolicy {
+            budget: self.rules.policy_for(Some(org)).budget,
+            ..LimitPolicy::default()
+        };
+        if policy.budget.is_none() {
+            return Ok(None);
+        }
+        // The principal is not read: the policy has no principal rate.
+        match self.store.check_and_admit("", Some(org), &policy, self.clock.now()).await {
+            Ok(LimitDecision::Admit(ticket)) => Ok(ticket.map(|t| judge_charger(self, &t))),
+            Ok(LimitDecision::Refused(failed)) => match choose_refusal(&failed, self.clock.now()) {
+                Some(refusal) => {
+                    if let Some(reason) = refusal.reason() {
+                        counter!(names::GATEWAY_LIMIT_REFUSALS_TOTAL, "reason" => reason.as_label()).increment(1);
+                    }
+                    Err(refusal)
+                }
+                None => {
+                    report_store_unavailable(StoreOp::Check, UnavailableKind::Decode, "the store refused a screen with no failed check");
+                    Ok(None)
+                }
+            },
+            Err(LimitStoreError::Unavailable { kind, detail }) => {
+                report_store_unavailable(StoreOp::Check, kind, &detail);
+                Ok(None)
             }
         }
     }
@@ -366,6 +410,59 @@ mod tests {
         };
         limits(rules, store.clone()).admit(&caller("not-a-prn")).await.expect("admitted");
         assert_eq!(*store.orgs.lock().expect("not poisoned"), vec![None]);
+    }
+
+    // ---- SMA-793 § 5.4: the screen charger --------------------------------------------------
+
+    /// The screen checks the token budget only. It never takes a slot of a request bucket, so two
+    /// screens leave a principal rate of 1 free for the next chat request.
+    #[tokio::test]
+    async fn the_screen_charger_checks_the_budget_and_no_request_bucket() {
+        let store: Arc<dyn LimitStore> = Arc::new(crate::adapters::limits::MemoryLimitStore::new());
+        let rules = LimitRules {
+            principal_requests_per_minute: Some(nz(1)),
+            org_requests_per_minute: Some(nz(1)),
+            tokens_per_period: Some(nz(100)),
+            ..LimitRules::default()
+        };
+        let l = Arc::new(Limits::new(rules, store, Arc::new(FixedClock(at("2026-10-02T12:00:00Z")))));
+        for _ in 0..2 {
+            let charger = l.screen_charger(ORG_A).await.expect("admitted").expect("a budget applies, so a charger");
+            charger.charge(60);
+        }
+        l.admit(&caller(ORG_A_PRN)).await.expect_err("the two charges used the budget of 100");
+        let fresh = LimitRules {
+            principal_requests_per_minute: Some(nz(1)),
+            org_requests_per_minute: Some(nz(1)),
+            ..LimitRules::default()
+        };
+        let l = Arc::new(Limits::new(
+            fresh,
+            Arc::new(crate::adapters::limits::MemoryLimitStore::new()),
+            Arc::new(FixedClock(at("2026-10-02T12:00:00Z"))),
+        ));
+        assert!(l.screen_charger(ORG_A).await.expect("no budget, no refusal").is_none(), "no budget: nothing to charge");
+        assert!(l.screen_charger(ORG_A).await.expect("no budget, no refusal").is_none());
+        l.admit(&caller(ORG_A_PRN)).await.expect("the screens took no slot of the principal or the org bucket");
+    }
+
+    #[tokio::test]
+    async fn the_screen_charger_refuses_an_exhausted_budget_and_fails_open_on_a_store_fault() {
+        let refused = ScriptedStore::new(|| {
+            Ok(LimitDecision::Refused(vec![FailedCheck::Budget {
+                period: BudgetPeriod::Monthly,
+                resets_at_unix: 1_793_491_200,
+            }]))
+        });
+        let err = limits(budget_rules(), refused).screen_charger(ORG_A).await.expect_err("refused");
+        assert!(matches!(err, LimitRefusal::BudgetExhausted { .. }), "{err:?}");
+        let down = ScriptedStore::new(|| {
+            Err(LimitStoreError::Unavailable {
+                kind: UnavailableKind::Io,
+                detail: "down".to_owned(),
+            })
+        });
+        assert!(limits(budget_rules(), down).screen_charger(ORG_A).await.expect("fail-open").is_none());
     }
 
     #[test]

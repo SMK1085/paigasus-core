@@ -95,11 +95,7 @@ impl ChargeGuard {
     /// Each charge goes to the period of the ticket, also when the period changed during the hold.
     pub fn charger(&self) -> Option<Arc<dyn TokenCharger>> {
         let ticket = self.ticket.as_ref()?;
-        Some(Arc::new(JudgeCharger {
-            store: Arc::clone(&self.limits),
-            org: ticket.org,
-            period: ticket.period,
-        }))
+        Some(judge_charger(&self.limits, ticket))
     }
 
     pub fn has_ticket(&self) -> bool {
@@ -164,6 +160,15 @@ impl ChargeGuard {
             (Phase::Sent, None) => (self.request_estimate.saturating_add(self.completion_estimate).min(MAX_TOKENS_PER_CHARGE), ChargeSource::Estimated),
         }
     }
+}
+
+/// The judge charger for the org and the period of `ticket` (SMA-857 D10, SMA-793 § 5.4).
+pub(crate) fn judge_charger(limits: &Arc<Limits>, ticket: &LimitTicket) -> Arc<dyn TokenCharger> {
+    Arc::new(JudgeCharger {
+        store: Arc::clone(limits),
+        org: ticket.org,
+        period: ticket.period,
+    })
 }
 
 /// The judge charger of one admitted request (SMA-857 D10). It charges the store directly, with a

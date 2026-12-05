@@ -138,6 +138,8 @@ async fn serve() -> anyhow::Result<()> {
     let decision_log = runtime::build_decision_log(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
     let tool_policy_runtime = runtime::build_tool_policy(&config, decision_log.recorder, history.history)?;
     let tool_interception = runtime::tool_interception(&config, &tool_policy_runtime);
+    // SMA-793: the screen route of the agent host, over the same pipeline, cache and limits.
+    let agent_screen = runtime::build_agent_screen(&config, &tool_policy_runtime, limits.limits.clone());
     let tool_policy = tool_policy_runtime.policy;
 
     // SMA-750 D3, D4: the Anthropic client and the `/v1/messages` group, only with
@@ -190,6 +192,7 @@ async fn serve() -> anyhow::Result<()> {
 
     let state = AppState {
         decision_trace,
+        agent_screen: Some(agent_screen),
         iam,
         openai: Arc::new(openai),
         max_request_bytes: config.max_request_bytes,

@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The screen of one agent tool call (SMA-793 § 5.4): the use case behind
+//! `POST /v1/agent-tool-calls/screen`. The agent host sends one tool call; the gateway runs its
+//! detector pipeline over it and returns the findings. The screen makes no decision and writes no
+//! record.
+//!
+//! The org is always the org of the caller's key scope. The request has no org field, and the
+//! HTTP adapter refuses an unknown field. The pipeline is the gateway's one pipeline: the built-in
+//! stage, the webhooks that the org opted in to, and the judge when the org opted in to it. With
+//! the judge opt-in every call is an `always_tools` call (`DetectBatch::judge_all`). A judge failure
+//! is not "no finding": each judge `detector_error` gets `[agent_screen] judge_failure_severity`.
+//!
+//! The screen never calls `Limits::admit`, so it takes no slot of a request bucket. The judge
+//! tokens go to the org budget through [`Limits::screen_charger`]. A budget refusal skips the judge
+//! and gives one judge `detector_error`.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use paigasus_gateway_core::{MessageText, OnUnavailable};
+use paigasus_kernel::detect::{DETECTOR_ERROR, Declared, Finding, NO_SEVERITY, Severity, ToolInput};
+use paigasus_kernel::tool_policy::ToolInvocation;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::adapters::http::error::GatewayError;
+use crate::application::detectors::DetectorPipeline;
+use crate::application::limits::Limits;
+use crate::application::tool_policy::{Lookup, PolicyCache};
+use crate::domain::detectors::{Caller, DetectBatch, Subject};
+use crate::domain::judge::DETECTOR_JUDGE;
+
+/// The IAM action that the caller needs on its org.
+pub const SCREEN_ACTION: &str = "ScreenToolCalls";
+
+/// The version of the judge `detector_error` that a token budget refusal gives. The judge did not
+/// run, so no `JudgeFailure` name applies.
+pub const BUDGET_VERSION: &str = "budget";
+
+/// The body of one screen request. An unknown field (for example `org`) is refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenRequest {
+    /// The tool name, as the agent calls it.
+    pub tool: String,
+    /// The call arguments.
+    pub args: Value,
+    /// The JSON Schema of the tool, so that `invalid_args` runs. Only an object is used.
+    #[serde(default)]
+    pub tool_schema: Option<Value>,
+    /// The message text for the judge. The gateway cuts it to `judge.max_message_bytes`.
+    #[serde(default)]
+    pub messages: ScreenMessages,
+    /// The thread and the turn of the call.
+    #[serde(default)]
+    pub session: ScreenSession,
+    /// The inbox principal PRN, for the detector `Caller` and the webhook body.
+    pub principal: String,
+}
+
+/// The message text of a screen request.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScreenMessages {
+    /// The instructions of the agent.
+    pub instructions: String,
+    /// The first user turn of the thread.
+    pub first_user: String,
+    /// The latest user turn. `None` when it is the first one.
+    pub latest_user: Option<String>,
+}
+
+/// The session of a screen request.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScreenSession {
+    /// The thread id. A UUID becomes the session of the detector `Caller`.
+    pub thread: Option<String>,
+    /// The turn of the thread.
+    pub turn: Option<u64>,
+}
+
+/// The request text is the agent's own content: `Debug` prints sizes and presence only (A4).
+impl fmt::Debug for ScreenRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScreenRequest")
+            .field("tool_len", &self.tool.len())
+            .field("tool_schema", &self.tool_schema.is_some())
+            .field("instructions_len", &self.messages.instructions.len())
+            .field("first_user_len", &self.messages.first_user.len())
+            .field("latest_user", &self.messages.latest_user.as_ref().map(String::len))
+            .field("turn", &self.session.turn)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether the detectors ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detection {
+    /// The pipeline ran.
+    On,
+    /// The gateway has no pipeline: `[tool_policy.detectors] enabled = false` or the tool policy is off.
+    Disabled,
+}
+
+/// One finding of the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScreenFinding {
+    pub kind: String,
+    /// `info`, `low`, `medium` or `high`.
+    pub severity: &'static str,
+    pub detector: String,
+}
+
+/// The answer of one screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScreenResponse {
+    pub detection: Detection,
+    pub findings: Vec<ScreenFinding>,
+    /// `-1` with no finding, else `Severity::as_long` of the highest finding (high = 3).
+    pub max_severity: i64,
+}
+
+impl ScreenResponse {
+    /// The answer when the detectors do not run.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            detection: Detection::Disabled,
+            findings: Vec::new(),
+            max_severity: NO_SEVERITY,
+        }
+    }
+}
+
+/// Where the webhook and judge opt-ins of an org come from.
+#[derive(Debug, Clone)]
+pub enum OptIns {
+    /// The tenant settings of the policy source (`settings_from_source`). The lookup uses the
+    /// global `on_policy_unavailable` and ends after `load_timeout`. No settings give a 503.
+    Source { on_unavailable: OnUnavailable, load_timeout: Duration },
+    /// The `[[tool_policy.org]]` entries of the TOML.
+    Toml { webhooks: HashMap<Uuid, Arc<[String]>>, judge: HashSet<Uuid> },
+}
+
+/// The fixed settings of the screen.
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenSettings {
+    /// `[agent_screen] judge_failure_severity`.
+    pub judge_failure_severity: Severity,
+    /// `[tool_policy.detectors.judge] max_message_bytes`.
+    pub judge_max_message_bytes: usize,
+    /// `[tool_policy.detectors] timeout_ms`: the webhook budget. The judge budget comes on top.
+    pub timeout: Duration,
+}
+
+/// The screen use case.
+pub struct AgentScreen {
+    pipeline: Option<Arc<DetectorPipeline>>,
+    cache: Option<Arc<PolicyCache>>,
+    limits: Option<Arc<Limits>>,
+    opt_ins: OptIns,
+    settings: ScreenSettings,
+}
+
+impl fmt::Debug for AgentScreen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentScreen")
+            .field("pipeline", &self.pipeline.is_some())
+            .field("cache", &self.cache.is_some())
+            .field("limits", &self.limits.is_some())
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The opt-ins of one org.
+struct OrgOptIns {
+    webhooks: Arc<[String]>,
+    judge: bool,
+}
+
+impl AgentScreen {
+    /// The screen. With no pipeline or no cache, every screen answers `detection = disabled`.
+    #[must_use]
+    pub fn new(pipeline: Option<Arc<DetectorPipeline>>, cache: Option<Arc<PolicyCache>>, limits: Option<Arc<Limits>>, opt_ins: OptIns, settings: ScreenSettings) -> Self {
+        Self {
+            pipeline,
+            cache,
+            limits,
+            opt_ins,
+            settings,
+        }
+    }
+
+    /// Screen one tool call of `org`. `org` must be the org of the caller's key scope.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidRequestSchema` for an empty tool name. `IamUnavailable` (503) when the tenant
+    /// settings of the org cannot be loaded from the policy source (IAM).
+    pub async fn screen(&self, org: Uuid, req: ScreenRequest) -> Result<ScreenResponse, GatewayError> {
+        if req.tool.is_empty() {
+            return Err(GatewayError::InvalidRequestSchema);
+        }
+        let (Some(pipeline), Some(cache)) = (&self.pipeline, &self.cache) else {
+            return Ok(ScreenResponse::disabled());
+        };
+        let opt = self.opt_ins_of(cache, org).await?;
+        let subject = Subject::Call {
+            index: 0,
+            invocation: ToolInvocation::new(req.tool.as_str(), ToolInput::Json(req.args.to_string()), Declared::Yes),
+            schema: req.tool_schema.filter(Value::is_object).map(Arc::new),
+        };
+        let mut caller = Caller {
+            principal: Arc::from(req.principal.as_str()),
+            session: req.session.thread.as_deref().and_then(|t| Uuid::try_parse(t).ok()),
+            opt_in: opt.webhooks,
+            judge: opt.judge,
+        };
+        let mut extra = Vec::new();
+        let mut charger = None;
+        if caller.judge
+            && let Some(limits) = &self.limits
+        {
+            match limits.screen_charger(org).await {
+                Ok(c) => charger = c,
+                Err(refusal) => {
+                    // A limits refusal of the judge tokens is a judge failure (§ 5.4).
+                    tracing::info!(org = %org, reason = refusal.label(), "the token budget refused the judge of a screen");
+                    caller.judge = false;
+                    extra.push(Finding::new(DETECTOR_JUDGE, DETECTOR_ERROR, self.settings.judge_failure_severity, BUDGET_VERSION));
+                }
+            }
+        }
+        let request_id = paigasus_observability::current_ids().map(|ids| ids.request_id.to_string());
+        let judge = caller.judge;
+        let mut batch = DetectBatch::for_calls(Some(org), request_id, vec![subject], None, caller);
+        if judge {
+            batch.judge_all = true;
+            batch.charger = charger;
+            let m = &req.messages;
+            let mut users = vec![vec![m.first_user.as_str()]];
+            if let Some(latest) = &m.latest_user {
+                users.push(vec![latest.as_str()]);
+            }
+            batch.messages = Some(Arc::new(MessageText::bounded(&[m.instructions.as_str()], &users, self.settings.judge_max_message_bytes)));
+        }
+        let deadline = tokio::time::Instant::now() + self.settings.timeout + pipeline.judge_budget();
+        let out = pipeline.run(batch, deadline).await;
+        let mut found: Vec<Finding> = out.findings.into_iter().flatten().collect();
+        found.extend(extra);
+        Ok(self.response(found))
+    }
+
+    /// The opt-ins of `org`.
+    async fn opt_ins_of(&self, cache: &Arc<PolicyCache>, org: Uuid) -> Result<OrgOptIns, GatewayError> {
+        match &self.opt_ins {
+            OptIns::Toml { webhooks, judge } => Ok(OrgOptIns {
+                webhooks: webhooks.get(&org).cloned().unwrap_or_else(|| Arc::from(Vec::<String>::new())),
+                judge: judge.contains(&org),
+            }),
+            OptIns::Source { on_unavailable, load_timeout } => {
+                let deadline = tokio::time::Instant::now() + *load_timeout;
+                let Lookup::Ready(floor) = cache.floor_until(*on_unavailable, deadline).await else {
+                    tracing::warn!(org = %org, "the tool-policy floor is unavailable; the screen cannot read the opt-ins of the org");
+                    return Err(GatewayError::IamUnavailable);
+                };
+                // The settings are those of the loaded entry, or the last known ones when the load failed.
+                let (_, settings) = cache.tenant_with_settings_until(org, &floor, *on_unavailable, deadline).await;
+                let Some(settings) = settings else {
+                    tracing::warn!(org = %org, "the tenant settings of the org are unavailable; the screen cannot read its opt-ins");
+                    return Err(GatewayError::IamUnavailable);
+                };
+                Ok(OrgOptIns {
+                    webhooks: settings.webhooks,
+                    judge: settings.judge,
+                })
+            }
+        }
+    }
+
+    /// The answer: each judge `detector_error` gets `judge_failure_severity` (§ 5.4).
+    fn response(&self, found: Vec<Finding>) -> ScreenResponse {
+        let findings: Vec<(String, Severity, String)> = found
+            .into_iter()
+            .map(|f| {
+                let severity = if f.detector == DETECTOR_JUDGE && f.kind == DETECTOR_ERROR {
+                    self.settings.judge_failure_severity
+                } else {
+                    f.severity
+                };
+                (f.kind, severity, f.detector)
+            })
+            .collect();
+        let max_severity = findings.iter().map(|(_, s, _)| *s).max().map_or(NO_SEVERITY, Severity::as_long);
+        ScreenResponse {
+            detection: Detection::On,
+            findings: findings
+                .into_iter()
+                .map(|(kind, severity, detector)| ScreenFinding {
+                    kind,
+                    severity: severity.as_str(),
+                    detector,
+                })
+                .collect(),
+            max_severity,
+        }
+    }
+}
