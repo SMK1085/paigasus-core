@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The stack that a test of the worker needs to boot (SMA-793). The worker needs `[permissions]`,
+//! and `[permissions]` needs `[iam]`, `[gateway]` and `[nats]`. Boot then checks the NATS source:
+//! the stream `IAM_EVENTS`, the durable, and the inbox of each channel. This helper starts NATS with
+//! JetStream, makes the two streams as `ops/nats/provision.sh` does, binds one channel inbox in the
+//! database, and writes the config sections with key files in a test directory.
+//!
+//! No test that uses it asserts a permission behaviour yet. The values only need to validate and boot.
+
+use std::path::Path;
+use std::time::Duration;
+
+use async_nats::jetstream::{self, consumer};
+use paigasus_agent_host::adapters::nats::{DURABLE_NAME, STREAM_NAME};
+use paigasus_agent_host::adapters::permissions::recorder::DECISION_STREAM;
+use sea_orm::DatabaseConnection;
+use testcontainers::{ContainerAsync, ImageExt};
+use testcontainers_modules::nats::{Nats, NatsServerCmd};
+use uuid::Uuid;
+
+const FILTER: &str = "iam.organization.>";
+/// The inbox that the one NATS channel feeds.
+const CHANNEL_INBOX: Uuid = Uuid::from_u128(0x7e57_c0de);
+
+/// A running NATS with the streams that the boot needs.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub struct PermissionsStack {
+    _nats: ContainerAsync<Nats>,
+    pub nats_url: String,
+}
+
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+impl PermissionsStack {
+    /// Starts NATS and makes the streams. It binds the channel inbox in `db`, which must be
+    /// migrated. It returns `None` when Docker is unavailable and the skip policy allows it.
+    pub async fn start(what: &str, db: &DatabaseConnection) -> Option<Self> {
+        let cmd = NatsServerCmd::default().with_jetstream();
+        let nats = paigasus_test_docker::start_or_skip(Nats::default().with_cmd(&cmd), what).await?;
+        let port = paigasus_test_docker::mapped_port(&nats, 4222, what).await;
+        let nats_url = format!("nats://127.0.0.1:{port}");
+        let js = jetstream::new(async_nats::connect(&nats_url).await.expect("the test client connects"));
+        js.create_stream(jetstream::stream::Config {
+            name: STREAM_NAME.to_owned(),
+            subjects: vec!["iam.>".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .expect("the IAM stream is made");
+        js.create_consumer_on_stream(
+            consumer::pull::Config {
+                durable_name: Some(DURABLE_NAME.to_owned()),
+                ack_policy: consumer::AckPolicy::Explicit,
+                deliver_policy: consumer::DeliverPolicy::New,
+                ack_wait: Duration::from_secs(30),
+                filter_subjects: vec![FILTER.to_owned()],
+                ..Default::default()
+            },
+            STREAM_NAME,
+        )
+        .await
+        .expect("the durable is made");
+        // The values of `ops/nats/subjects.env`.
+        js.create_stream(jetstream::stream::Config {
+            name: DECISION_STREAM.to_owned(),
+            subjects: vec!["gateway.decision.>".to_owned()],
+            max_age: Duration::from_secs(2_592_000),
+            duplicate_window: Duration::from_secs(120),
+            max_message_size: 65_536,
+            ..Default::default()
+        })
+        .await
+        .expect("the decision stream is made");
+        super::inbox::insert_inbox(db, Uuid::new_v4(), CHANNEL_INBOX, Uuid::new_v4(), Uuid::new_v4()).await;
+        Some(Self { _nats: nats, nats_url })
+    }
+
+    /// Writes the key files into `dir` and returns the TOML of `[iam]`, `[nats]` and
+    /// `[permissions]`, and of `[gateway]` with one model when `with_gateway` is true. A test that
+    /// has its own `[gateway]` passes false. The `[iam]` address is a placeholder: a test that
+    /// uses a fake IAM sets `AGENT_HOST_IAM__GRPC_ADDR`, which replaces it.
+    pub fn toml(&self, dir: &Path, with_gateway: bool) -> String {
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).expect("write a key file");
+            path.display().to_string()
+        };
+        let (iam_key, digest_key) = (file("iam.key", "iam-test-key"), file("digest.key", &"d".repeat(32)));
+        let mut out = format!(
+            "[iam]\ngrpc_addr = \"http://127.0.0.1:1\"\ntls = {{ mode = \"loopback_insecure\" }}\n\n\
+             [nats]\nurl = \"{url}\"\nstream = \"{STREAM_NAME}\"\ndurable = \"{DURABLE_NAME}\"\n\n\
+             [[nats.channels]]\nsubject = \"{FILTER}\"\ninbox = \"{CHANNEL_INBOX}\"\nsource = \"urn:paigasus:agents:nats:iam-org\"\n\n\
+             [permissions]\niam_api_key_file = \"{iam_key}\"\ndigest_key_file = \"{digest_key}\"\ndigest_key_id = \"test-1\"\n\n\
+             [permissions.decisions]\nurl = \"{url}\"\n\n",
+            url = self.nats_url,
+        );
+        if with_gateway {
+            let gateway_key = file("gateway.key", "sk-gw-test-0123456789abcdef");
+            out.push_str(&format!(
+                "[gateway]\nbase_url = \"http://127.0.0.1:1\"\napi_key_file = \"{gateway_key}\"\n\n\
+                 [[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n\n"
+            ));
+        }
+        out
+    }
+
+    /// Writes `agent-host.toml` into `dir`: this stack's sections, then `extra`.
+    pub fn write_config(&self, dir: &Path, with_gateway: bool, extra: &str) {
+        let text = format!("{}{extra}", self.toml(dir, with_gateway));
+        std::fs::write(dir.join("agent-host.toml"), text).expect("write agent-host.toml");
+    }
+}

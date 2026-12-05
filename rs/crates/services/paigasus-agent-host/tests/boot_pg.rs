@@ -20,6 +20,13 @@ use sea_orm_migration::MigratorTrait;
 
 const READY_BUDGET: Duration = Duration::from_secs(90);
 
+/// A test that runs the worker turns it on here. The harness starts every child with it off, and the
+/// worker needs `[permissions]` (SMA-793), so the test also writes the config of a
+/// `support::permissions::PermissionsStack`.
+fn worker_on() -> (&'static str, String) {
+    ("AGENT_HOST_WORKER__ENABLED", "true".to_owned())
+}
+
 async fn applied(db: &sea_orm::DatabaseConnection) -> i64 {
     support::scalar_i64(db, &format!("SELECT count(*)::bigint AS n FROM {MIGRATION_TABLE}")).await
 }
@@ -296,12 +303,18 @@ async fn wait_for_log(child: &support::Child, line: &str) {
 
 #[tokio::test]
 async fn with_no_agents_the_pool_starts_and_takes_nothing() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    // The default `worker.enabled` is true. The database holds no agent row.
-    let (mut child, port) = support::spawn_service_with(&url, &[("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
+    let Some(stack) = support::permissions::PermissionsStack::start("with_no_agents_the_pool_starts_and_takes_nothing", &db).await else {
+        return;
+    };
+    // The worker is on and needs `[permissions]`. The database holds no agent row but the one of the channel inbox.
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    let (mut child, port) = support::spawn_service_in(&url, Some(&dir), &[worker_on(), ("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
     wait_for_log(&child, "paigasus-agent-host started").await;
     let log = child.tail();
@@ -325,7 +338,13 @@ async fn an_active_agent_with_an_unknown_model_logs_a_warning_and_boots() {
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
-    let (mut child, port) = support::spawn_service_with(&url, &[("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
+    let Some(stack) = support::permissions::PermissionsStack::start("an_active_agent_with_an_unknown_model_logs_a_warning_and_boots", &db).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    let (mut child, port) = support::spawn_service_in(&url, Some(&dir), &[worker_on(), ("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
     wait_for_log(&child, "paigasus-agent-host started").await;
     let log = child.tail();
@@ -351,7 +370,7 @@ async fn the_s3_memory_store_with_the_worker_on_fails_the_boot() {
     std::fs::create_dir_all(&dir).expect("create the config dir");
     std::fs::write(dir.join("agent-host.toml"), "[memory]\nbackend = \"s3\"\n[memory.s3]\nbucket = \"paigasus-mem\"\nprefix = \"mem\"\n").expect("write agent-host.toml");
 
-    let (mut child, _port) = support::spawn_service_in(&url, Some(&dir), &[]);
+    let (mut child, _port) = support::spawn_service_in(&url, Some(&dir), &[worker_on()]);
     let started = std::time::Instant::now();
     let exit = loop {
         if let Some(exit) = child.child.try_wait().expect("try_wait") {
@@ -385,8 +404,12 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
+    let Some(stack) = support::permissions::PermissionsStack::start("with_an_agent_the_pool_serves_a_pending_event", &db).await else {
+        return;
+    };
     let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
     // The agent is the row that `insert_inbox` made. No tool call: the model answers `done` at once.
     let script = dir.join("script.json");
     std::fs::write(&script, "[]").expect("write the script");
@@ -396,6 +419,7 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
         Some(&dir),
         &[
             (SCRIPT_ENV, script.display().to_string()),
+            worker_on(),
             ("AGENT_HOST_WORKER__POLL_INTERVAL_MS", "100".to_string()),
             ("RUST_LOG", "paigasus_agent_host=info,warn".to_string()),
         ],

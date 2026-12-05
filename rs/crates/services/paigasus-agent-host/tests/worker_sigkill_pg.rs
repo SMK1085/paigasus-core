@@ -93,6 +93,8 @@ fn env(iam: std::net::SocketAddr, script: &Path, extra: &[(&'static str, String)
     let mut out = vec![
         ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
         ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+        // These tests run the worker. The harness turns it off by default.
+        ("AGENT_HOST_WORKER__ENABLED", "true".to_owned()),
         (SCRIPT_ENV, script.display().to_string()),
         ("RUST_LOG", "paigasus_agent_host=info,warn".to_owned()),
     ];
@@ -108,8 +110,11 @@ async fn n(db: &DatabaseConnection, sql: &str) -> i64 {
 #[cfg(feature = "test-model")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_killed_worker_is_taken_over_and_the_event_is_done_once() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
         eprintln!("skipping the SIGKILL test: Docker unavailable");
+        return;
+    };
+    let Some(stack) = support::permissions::PermissionsStack::start("a_killed_worker_is_taken_over_and_the_event_is_done_once", &db).await else {
         return;
     };
     let (org, inbox, agent, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -117,11 +122,11 @@ async fn a_killed_worker_is_taken_over_and_the_event_is_done_once() {
 
     // Step 1: the config of a short lease and one worker.
     let dir = TempDir::new();
-    std::fs::write(
-        dir.0.join("agent-host.toml"),
+    stack.write_config(
+        &dir.0,
+        true,
         "[lease]\nttl_secs = 3\nheartbeat_interval_secs = 1\n\n[worker]\nconcurrency = 1\npoll_interval_ms = 200\n",
-    )
-    .expect("write agent-host.toml");
+    );
 
     // Step 2: process 1, with the barrier after the run.
     let barrier = dir.0.join("barrier");
@@ -132,7 +137,6 @@ async fn a_killed_worker_is_taken_over_and_the_event_is_done_once() {
     );
     let (mut first, port) = support::spawn_service_in(&url, Some(&dir.0), &first_env);
     support::wait_for_status(&mut first, port, "/readyz", 200, READY_BUDGET).await;
-    let db = support::connect(&url).await;
     insert_agent(&db, org, agent, "scripted", "Use the memory tool.", &["memory"]).await;
     insert_inbox(&db, org, inbox, agent, owner).await;
 

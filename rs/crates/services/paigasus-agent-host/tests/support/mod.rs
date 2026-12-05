@@ -180,7 +180,10 @@ pub fn spawn_service_in(url: &str, dir: Option<&std::path::Path>, extra_env: &[(
     if let Some(dir) = dir {
         cmd.current_dir(dir);
     }
-    cmd.env("AGENT_HOST_DATABASE_URL", url)
+    // The worker needs `[permissions]` (SMA-793). A test that runs the worker sets
+    // `AGENT_HOST_WORKER__ENABLED=true` in `extra_env`; the loop below replaces this value.
+    cmd.env("AGENT_HOST_WORKER__ENABLED", "false")
+        .env("AGENT_HOST_DATABASE_URL", url)
         .env("AGENT_HOST_HTTP_ADDR", format!("127.0.0.1:{port}"))
         .env("AGENT_HOST_MIGRATION__LOCK_WAIT_SECS", "60");
     for (key, value) in extra_env {
@@ -232,6 +235,7 @@ pub mod fake_inbox;
 pub mod inbox;
 pub mod lease;
 pub mod memory_registry;
+pub mod permissions;
 pub mod session;
 pub mod soak;
 pub mod stub_iam;

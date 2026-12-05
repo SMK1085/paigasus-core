@@ -267,7 +267,9 @@ The default threshold is three fifths of the room. At run time, a `compact_at_to
 - `off`. The host does not compact. A run that adds more than the room can still end in `ContextLengthExceeded`, and the thread then closes.
 
 **The flush turn.** The flush turn gives the agent one chance to write to memory what it must keep.
-The turn sends the exact tool definitions of the run, but it runs only the `memory` tool. Any other tool call gets a tool error.
+The turn sends the exact tool definitions of the run, but it runs only the `memory` tool.
+The `memory` call gets the same permission check and the same decision record as a call of a run. The record holds the run id of the run before the compaction.
+A call to any other tool gets a Deny with the reason "this tool is not available", and a record. The model sees a tool error.
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
@@ -352,6 +354,29 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - A run or a flush turn that fails, times out or is cancelled adds no tokens to the token counters.
   A summary call that times out or is cancelled also adds none, also when the model already sent a usage event. So the counters can be lower than the provider bill.
 - The soak and cache figures come from a simulator of the documented cache rules. They do not come from the real API.
+
+### Tool-call permissions
+
+Each tool call of a run goes through a permission check before the tool runs. The agent host has no switch to turn the check off. Each failure on the decision path gives a Deny with the reason "the permission check failed".
+A worker with no `[permissions]` section does not start. The section needs `[iam]`, `[gateway]` and `[nats]`. See `agent-host.toml.example` for the keys.
+
+**The deadline.** One deadline limits each tool call. The key is `permissions.decision_timeout_ms`. The default is 5000, and the range is 1 to 60000.
+The agent host controls only this deadline. The gateway has its own budgets for webhooks and for the judge. By default they are shorter than the deadline.
+When you raise the webhook or judge budgets of the gateway, raise `decision_timeout_ms` too. If you do not, the deadline ends first and the call gets a Deny.
+The deadline of the screen call (5 s) and of the record write (3 s) are fixed in the code.
+
+**The decision record.** The agent host writes one record for each final decision, before the tool runs. The subject is `gateway.decision.<org>.agent`. The record never holds the raw arguments, only a keyed digest and the id of the key.
+Three facts apply to the record:
+
+- The record says what the host decided, not that the tool ran. A run that is cancelled after the record leaves an `allow` record for a tool that did not run.
+- A lost PubAck after the store gives a Deny with a stored `allow` record.
+- Helikon gives no tool-use id. So you cannot join an agent record to the gateway record of the same call.
+
+A guard deny of Helikon happens before the policy and gets no record.
+
+**The deploy order.** Deploy in this order: IAM, then the service account, its key and the grant, then the NATS permissions, then the gateway, then the agent host.
+At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.
+A rollback of the agent host to a version before this change removes the check. A rollback of IAM makes the agent host fail its policy loads. The agent host then denies each call until IAM is back.
 
 ### Host faults
 

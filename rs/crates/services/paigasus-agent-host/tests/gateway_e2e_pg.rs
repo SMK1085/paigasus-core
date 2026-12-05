@@ -35,8 +35,11 @@ fn write_config(dir: &std::path::Path, addr: &str, key_file: &std::path::Path) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_real_binary_runs_an_agent_through_the_gateway() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url, db)) = migrated_postgres().await else {
         eprintln!("skipping the gateway e2e test: Docker unavailable");
+        return;
+    };
+    let Some(stack) = support::permissions::PermissionsStack::start("the_real_binary_runs_an_agent_through_the_gateway", &db).await else {
         return;
     };
     let (org, inbox, agent, principal, event) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -47,11 +50,15 @@ async fn the_real_binary_runs_an_agent_through_the_gateway() {
     let key_file = dir.path().join("gateway-key");
     std::fs::write(&key_file, KEY).expect("write the key file");
     write_config(dir.path(), &fake.addr.to_string(), &key_file);
+    // The worker is on and needs `[permissions]` (SMA-793). The stack adds its sections to the config.
+    let config = dir.path().join("agent-host.toml");
+    let text = std::fs::read_to_string(&config).expect("read agent-host.toml");
+    std::fs::write(&config, format!("{text}\n{}", stack.toml(dir.path(), false))).expect("write agent-host.toml");
 
-    let (mut child, port) = support::spawn_service_in(&url, Some(dir.path()), &[("RUST_LOG", "paigasus_agent_host=info,warn".to_owned())]);
+    let env = [("RUST_LOG", "paigasus_agent_host=info,warn".to_owned()), ("AGENT_HOST_WORKER__ENABLED", "true".to_owned())];
+    let (mut child, port) = support::spawn_service_in(&url, Some(dir.path()), &env);
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
 
-    let db = support::connect(&url).await;
     insert_agent(&db, org, agent, "claude", "Answer.", &[]).await;
     insert_inbox(&db, org, inbox, agent, principal).await;
     insert_pending_event(&db, inbox, event, 0).await;

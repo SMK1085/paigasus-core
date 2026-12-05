@@ -83,6 +83,8 @@ fn env(iam: std::net::SocketAddr, script: &Path, extra: &[(&'static str, String)
     let mut out = vec![
         ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
         ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+        // These tests run the worker. The harness turns it off by default.
+        ("AGENT_HOST_WORKER__ENABLED", "true".to_owned()),
         (SCRIPT_ENV, script.display().to_string()),
         ("RUST_LOG", "paigasus_agent_host=info,warn".to_owned()),
     ];
@@ -114,16 +116,17 @@ async fn run_injected_event(extra: &[(&'static str, String)]) -> Option<(String,
             "{key} is set in the environment of the test; unset it, because the child inherits it"
         );
     }
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
         eprintln!("skipping the screen wiring test: Docker unavailable");
         return None;
     };
+    let stack = support::permissions::PermissionsStack::start("screen_wiring", &db).await?;
     let (org, inbox, agent, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let (iam, server) = serve_grpc(FakeIam::new(TOKEN, owner)).await;
     let dir = TempDir::new();
+    stack.write_config(&dir.0, true, "");
     let (mut service, port) = support::spawn_service_in(&url, Some(&dir.0), &env(iam, &script(&dir.0), extra));
     support::wait_for_status(&mut service, port, "/readyz", 200, READY_BUDGET).await;
-    let db = support::connect(&url).await;
     insert_agent(&db, org, agent, "scripted", "Use the memory tool.", &["memory"]).await;
     insert_inbox(&db, org, inbox, agent, owner).await;
 
