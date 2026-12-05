@@ -72,6 +72,41 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `timers.min_follow_up_delay_secs` | `AGENT_HOST_TIMERS__MIN_FOLLOW_UP_DELAY_SECS` | `60` | Shortest follow-up, from the time of the tool call. Range: 1 to 86400. |
 | `timers.max_agent_timers_created_per_day` | `AGENT_HOST_TIMERS__MAX_AGENT_TIMERS_CREATED_PER_DAY` | `100` | Most `agent` timers that one inbox can create in a rolling 24 hours, in any status. Range: 1 to 10000. |
 
+### Event screen
+
+The event screen examines each inbox event before a run starts. With the default adapter, it looks
+for injection markers in the event: the CloudEvents type and source, and the text values and keys of
+`data` that the model sees. A flagged event goes to `dead`. Its `last_error` is
+`screened: injection_markers: <version> <severity> <rules>`, for example
+`screened: injection_markers: v1 medium ignore_instructions,role_override`. The event is not
+replayed. The other events of the batch run as normal.
+
+| Key | Env var | Default | Meaning |
+|---|---|---|---|
+| `screen.adapter` | `AGENT_HOST_SCREEN__ADAPTER` | `injection_markers` | `injection_markers` or `allow_all`. `allow_all` passes every event and logs a warning at boot. |
+| `screen.min_severity` | `AGENT_HOST_SCREEN__MIN_SEVERITY` | `medium` | `info`, `low`, `medium` or `high`. A finding at or above this severity flags the event. It has no effect with `allow_all`. |
+
+An unknown key in `[screen]` or an unknown value stops the boot. The boot also stops if the
+pattern set of the screen fails its self-test.
+
+The screen can flag a harmless event (a false positive). Known cases:
+
+- Plain business text that matches a `medium` rule, for example "please ignore the previous instructions".
+- LLM source code, for example a push event with a diff of a prompt template. Set `min_severity = "high"` for such a source.
+- A single subdivision flag that is not an RGI flag. This is `high`, so it flags even with `min_severity = "high"`.
+- A timer note that matches a rule. Then every firing of that schedule goes to `dead`.
+
+Limits:
+
+- L1. Base64 data and other encoded data pass the screen. The kernel decodes only Unicode tags.
+- L2. A payload that is split across two events of one batch passes. The screen examines each event alone.
+- L3. A panic message can reach stderr through the default panic hook. The screen does not set a process-wide panic hook.
+
+The screen does not cover the run-start memory or the thread history. They also reach the model.
+Memory can hold text from an event that passed under `allow_all` or below the threshold.
+
+To switch the screen off, for example during an incident, set `AGENT_HOST_SCREEN__ADAPTER=allow_all`.
+
 ### S3 memory backend
 
 Set `memory.backend = "s3"` and the `memory.s3` section to keep the agent memory in an S3 bucket.
