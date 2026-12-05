@@ -240,7 +240,11 @@ If the estimated size of the kept runs is above half the threshold, the host kee
 The tool-call rule applies at each step. It can move the cut back, so the host can keep more runs than `verbatim_runs`.
 
 **The guard.** After a `done` compaction, the thread stores the context size that started it.
-If the next run is still at or above the threshold, the host counts `ineffective`. It then waits until the context size is 20 percent of the threshold above the stored size.
+If the next run is still at or above the threshold, the host counts `ineffective`. It then waits until the context size reaches the lower of two values:
+the stored size plus one fifth of the threshold, or five sixths of the room.
+The host computes five sixths as `room * 5 / 6`. The second value is never below the threshold.
+The stored size can be near the room, because one run can grow far past the threshold. The second value stops the wait before the room.
+This does not remove every context-window error. The host checks the size only between runs, so one run can still grow past the room.
 The host also counts `ineffective`, and does not compact, when the estimated size after the compaction is at or above the threshold.
 The host counts one `ineffective` and writes one WARN for each run that waits. So a thread that is stuck gives one WARN line for each run.
 A `failed` outcome adds 1 to the failure count of the thread. A `done` outcome sets it to 0.
@@ -277,7 +281,7 @@ Every combination of the two labels starts at zero. The outcome values are:
 
 - `done`: the compaction finished. For `summarize`, the summary is stored. For `rotate`, the thread is closed.
 - `failed`: the flush turn, the summary call or a write failed. The thread stays as it was.
-- `ineffective`: the compaction would not make the context smaller, or the guard waits for the 20 percent margin.
+- `ineffective`: the compaction would not make the context smaller, or the guard waits after a compaction (see The guard).
 - `context_exceeded`: the flush turn or the summary call did not fit the window. The host closes the thread.
 - `no_memory_tool`: the agent has no `memory` tool, so it has no flush turn.
 
