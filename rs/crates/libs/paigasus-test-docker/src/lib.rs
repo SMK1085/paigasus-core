@@ -88,6 +88,9 @@ fn describe(state: Option<&ContainerRunState>) -> String {
 /// Use this form when the caller can start a new container on `Err`, for example a retry loop
 /// over the container start. The error names the container id, the run state, the exit code and
 /// the last probe error.
+///
+/// Each failed probe also inspects the container, so a failed probe makes 1 or 2 more Docker API
+/// calls (the run state, and the exit code of a stopped container).
 pub async fn try_mapped_port(src: &impl PortSource, port: u16, what: &str, budget: Duration) -> Result<u16, String> {
     let deadline = std::time::Instant::now() + budget;
     loop {
@@ -123,6 +126,8 @@ pub async fn try_mapped_port(src: &impl PortSource, port: u16, what: &str, budge
 /// Panics after [`PORT_READY_BUDGET`] so a genuinely missing port still fails loudly. Panics at
 /// once when the runtime reports that the container is not running. The panic message is the
 /// error of [`try_mapped_port`]. A caller that can start a new container uses that function.
+/// Each failed probe also inspects the container, so a failed probe makes 1 or 2 more Docker API
+/// calls.
 pub async fn mapped_port(src: &impl PortSource, port: u16, what: &str) -> u16 {
     match try_mapped_port(src, port, what, PORT_READY_BUDGET).await {
         Ok(mapped) => mapped,
