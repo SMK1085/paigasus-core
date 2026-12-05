@@ -185,14 +185,18 @@ impl AnthropicStream {
     /// lenient, but narrow: the record must parse, hold a `delta` of type `input_json_delta`, hold
     /// no other tool sign, and name an open server block (or, with no readable index, the only
     /// open block must be a server block). Any other record keeps the synthetic path. The raw
-    /// bytes must hold no `tool_use` sign either: the lenient parse keeps the last of two duplicate
-    /// keys, and the raw scan also reads case and escape variants.
+    /// bytes must hold no `tool_use` sign either, and the record must pass the strict parse (no
+    /// duplicate key, no case-folded classifier key, at any depth): the lenient parse keeps the
+    /// last of two duplicate keys, and the raw scan does not decode an escaped key.
     fn server_delta(&self, data: &[u8]) -> bool {
         const CLIENT_TOOL: [ToolKey; 1] = [ToolKey { key: b"type", values: &[b"tool_use"] }];
         if carries_tool_signs(data, &CLIENT_TOOL) {
             return false;
         }
-        let Ok(Value::Object(mut v)) = serde_json::from_slice::<Value>(data) else { return false };
+        // The strict parse (CodeRabbit round 2): an ambiguous record is not exempt. A duplicate
+        // key at any depth (an escaped `type` of `tool_use`, then a plain `type`, which the lenient
+        // parse and the walk read as one) or a case-folded classifier key fails it.
+        let Ok(Value::Object(mut v)) = parse_strict(data) else { return false };
         if v.contains_key("content_block") {
             return false;
         }
@@ -1060,6 +1064,32 @@ mod tests {
         p.step(rec(stop(0)), &Verdicts::new()).ok().unwrap();
         let s = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#;
         assert_eq!(p.failed_tool_hold(s.as_bytes()), Some(HoldKey::Block(1)), "a closed server block");
+    }
+
+    /// CodeRabbit round 2 (PR 577): an ambiguous record is not a server delta. An escaped `type` key
+    /// with the value `tool_use`, then a plain `type` of `input_json_delta`: the raw scan does not
+    /// decode the escape, and the lenient parse keeps only the last `type`. A duplicate key at any
+    /// level, or a case-folded classifier key, keeps the synthetic `tool_use` block (G5).
+    #[test]
+    fn an_ambiguous_server_block_delta_keeps_the_synthetic_block() {
+        let server = || {
+            let mut p = AnthropicStream::default();
+            let start = json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s","name":"web_search","input":{}}});
+            p.step(rec(start), &Verdicts::new()).ok().unwrap();
+            p
+        };
+        // A JSON escape (`y`, `Y`), made at run time so that no tool changes it.
+        let (y, upper) = (concat!("\\", "u0079"), concat!("\\", "u0059"));
+        for s in [
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"t{y}pe":"tool_use","type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"t{y}pe":"TOOL_USE","type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"T{upper}PE":"Tool_Use","type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            format!(r#"{{"t{y}pe":"content_block_start","type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"},"a":1,"a":2}"#.to_owned(),
+            r#"{"type":"content_block_delta","Index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#.to_owned(),
+        ] {
+            assert_eq!(server().failed_tool_hold(s.as_bytes()), Some(HoldKey::Block(1)), "{s}");
+        }
     }
 
     #[test]
