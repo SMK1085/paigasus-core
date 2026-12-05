@@ -1235,6 +1235,71 @@ mod tests {
         assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::OnFailure("malformed"))).count(), 1);
     }
 
+    /// An Anthropic `tool_use` start under a wrong `event:` name: `Malformed("event_mismatch")`
+    /// while nothing is held (SMA-762 § 5.6, Task 2b).
+    const A_LONE: &str = "event: ping\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"rm\",\"input\":{}}}\n\n";
+    /// The same block's arguments under a wrong `event:` name.
+    const A_LONE_ARGS: &str = "event: ping\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"p\\\":\\\"A-SECRET\\\"}\"}}\n\n";
+
+    fn a_start() -> String {
+        ev(json!({"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"c","stop_reason":null}}))
+    }
+    fn a_stop() -> String {
+        ev(json!({"type":"message_stop"}))
+    }
+
+    #[test]
+    fn a_lone_malformed_tool_use_record_gives_a_notice_under_block() {
+        let chunks = [a_start(), A_LONE.into(), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        let out = &r.out;
+        assert_eq!(out.matches("(malformed)").count(), 1, "{out}");
+        assert!(!out.contains("\"rm\"") && !out.contains("tool_use"), "{out}");
+        // The client gets a whole text block for the notice: start, delta, stop, in order.
+        let start = out.find(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#).expect("start");
+        let notice = out.find("(malformed)").unwrap();
+        let stop = out.find(r#"{"type":"content_block_stop","index":0}"#).expect("stop");
+        assert!(start < notice && notice < stop && stop < out.find("message_stop").unwrap(), "{out}");
+        assert_eq!(i.dropped_records(), [1]);
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+        assert!(i.is_finished(), "{out}");
+    }
+
+    #[test]
+    fn allow_forwards_a_lone_malformed_tool_use_record_as_received() {
+        let chunks = [a_start(), A_LONE.into(), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, allow_limits(), &chunks, &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        let at = r.out.find(A_LONE).expect("the failing record is forwarded as received");
+        assert!(pass < at, "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn a_second_malformed_tool_use_record_after_the_failure_is_dropped_once() {
+        let chunks = [a_start(), A_LONE.into(), A_LONE_ARGS.into(), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        assert!(!r.out.contains("A-SECRET"), "{}", r.out);
+        assert_eq!(r.out.matches("(malformed)").count(), 1, "{}", r.out);
+        assert_eq!(r.out.matches("event: content_block_start").count(), 1, "{}", r.out);
+        assert_eq!(i.dropped_records(), [1, 2]);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count(), 2);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::OnFailure("malformed"))).count(), 1);
+    }
+
+    /// A malformed record with tool data while a `tool_use` block is open uses that block: one
+    /// notice, under the block's own name, and no second block.
+    #[test]
+    fn a_malformed_tool_record_in_an_open_tool_block_uses_that_block() {
+        let chunks = [a_start(), tool_start(0, "rm"), A_LONE_ARGS.into(), block_stop(0), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        assert_eq!(r.out.matches("(malformed)").count(), 1, "{}", r.out);
+        assert!(r.out.contains(r#"tool call \"rm\" was blocked (malformed)"#), "{}", r.out);
+        assert!(!r.out.contains("\"index\":1") && !r.out.contains("A-SECRET"), "{}", r.out);
+        assert_eq!(i.dropped_records(), [2]);
+    }
+
     #[test]
     fn allow_forwards_a_malformed_call_record_with_nothing_held() {
         let chunks = [text(0, "a"), LONE.into(), finish(0)];

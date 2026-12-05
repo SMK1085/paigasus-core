@@ -151,7 +151,7 @@ pub(crate) trait Protocol: Send {
     fn unframed(&self, rec: Record) -> Bytes;
     /// SMA-762 § 5.6: for a `Malformed` record that carries tool data, mark the hold of the data
     /// open and return its key, so that a block can give its notice. `None`: no tool data, or a
-    /// format without this rule (Anthropic, Responses).
+    /// format without this rule (Responses).
     fn malformed_tool_hold(&mut self, _data: &[u8]) -> Option<HoldKey> {
         None
     }

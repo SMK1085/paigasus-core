@@ -22,7 +22,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::json::{MAX_OPENAI_INDEX, Malformed, index_of, opt_obj, opt_str};
+use crate::json::{MAX_OPENAI_INDEX, Malformed, ToolKey, carries_tool_signs, index_of, opt_obj, opt_str};
 
 pub(crate) enum Chunk {
     /// `keyed` is whether the chunk has a `choices` key at all (`"choices":[]` is keyed).
@@ -219,37 +219,14 @@ pub(crate) fn name_args(f: &Map<String, Value>, args_key: &'static str) -> Resul
     })
 }
 
-/// The keys that carry OpenAI tool data in a chunk.
-const TOOL_KEYS: [&[u8]; 2] = [b"tool_calls", b"function_call"];
+/// The keys that carry OpenAI tool data in a chunk, with any value.
+pub(crate) const TOOL_KEYS: [ToolKey; 2] = [ToolKey { key: b"tool_calls", values: &[] }, ToolKey { key: b"function_call", values: &[] }];
 
-/// Whether a record that failed classification carries OpenAI tool data (SMA-762 § 5.6). A raw
-/// scan: the classifier is what failed, so it cannot answer.
-///
-/// The scan finds a key (a quoted name, then optional whitespace, then `:`) also when the record
-/// is not valid JSON (a `NaN`, a cut record). A walk of the parsed value finds an escaped key, at
-/// any depth. Both compare ASCII-case-insensitively. A string value such as
+/// Whether a record that failed classification carries OpenAI tool data (SMA-762 § 5.6): a
+/// `tool_calls` or `function_call` key (see [`carries_tool_signs`]). A string value such as
 /// `"finish_reason":"tool_calls"` is not a key, so it is not tool data.
 pub(crate) fn carries_tool_data(data: &[u8]) -> bool {
-    scan_tool_key(data) || serde_json::from_slice::<Value>(data).is_ok_and(|v| walk_tool_key(&v))
-}
-
-fn scan_tool_key(data: &[u8]) -> bool {
-    data.iter().enumerate().filter(|(_, b)| **b == b'"').any(|(at, _)| {
-        TOOL_KEYS.iter().any(|t| {
-            let end = at + 1 + t.len();
-            data.get(at + 1..end).is_some_and(|k| k.eq_ignore_ascii_case(t))
-                && data.get(end) == Some(&b'"')
-                && data[end + 1..].iter().find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r')) == Some(&b':')
-        })
-    })
-}
-
-fn walk_tool_key(v: &Value) -> bool {
-    match v {
-        Value::Object(m) => m.iter().any(|(k, v)| TOOL_KEYS.iter().any(|t| k.as_bytes().eq_ignore_ascii_case(t)) || walk_tool_key(v)),
-        Value::Array(a) => a.iter().any(walk_tool_key),
-        _ => false,
-    }
+    carries_tool_signs(data, &TOOL_KEYS)
 }
 
 #[cfg(test)]
@@ -259,7 +236,7 @@ mod tests {
 
     // Holds raw content: a Debug must redact it (SMA-760).
     assert_no_debug!(Fragment, NameArgs);
-    use crate::json::parse_strict;
+    use crate::json::{parse_strict, scan_tool_signs};
 
     /// Classify `s`, adding `"object":"chat.completion.chunk"` when it is an object without one.
     fn c(s: &str) -> Result<Chunk, Malformed> {
@@ -455,7 +432,7 @@ mod tests {
         ] {
             assert!(s.contains(r"\u005"), "{s}");
             assert!(parse_strict(s.as_bytes()).is_err(), "{s}");
-            assert!(!scan_tool_key(s.as_bytes()), "{s}");
+            assert!(!scan_tool_signs(s.as_bytes(), &TOOL_KEYS), "{s}");
             assert!(carries_tool_data(s.as_bytes()), "{s}");
         }
     }

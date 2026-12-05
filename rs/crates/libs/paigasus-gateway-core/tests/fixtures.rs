@@ -83,10 +83,13 @@ fn blocked_canaries_never_appear() {
         "content_delta_type",
         "array_outside_tool_calls",
         "function_call_key",
-        "event_mismatch",
+        "malformed_lone_tool_use",
         "prefilled_input",
         "prefilled_message",
     ];
+    // § 5.6 (Task 2b): the failing record is the switch record, and pass-through then forwards the
+    // later records unclassified. The canary may appear only from that record or a later one.
+    let leaks_from_switch = ["event_mismatch"];
     for (format, rel) in SETS {
         for (name, bytes) in files(rel) {
             let blocked = drive(format, limits(OnFailure::Block), &[&bytes], &block_named);
@@ -101,6 +104,19 @@ fn blocked_canaries_never_appear() {
                 let switch = observed.rules.last().expect("a rule hit").record;
                 let holders: Vec<usize> = records.iter().enumerate().filter(|(_, r)| r.contains("CANARY")).map(|(i, _)| i).collect();
                 assert_eq!(holders, [switch], "{rel}/{name} (allow): the canary is not only in the failing record");
+                let pass = out.find(PASS_THROUGH).unwrap_or_else(|| panic!("{rel}/{name} (allow): no switch:\n{out}"));
+                assert!(pass < out.find("CANARY").expect("a canary"), "{rel}/{name} (allow):\n{out}");
+            } else if leaks_from_switch.contains(&name.as_str()) && out.contains("CANARY") {
+                // The switch record is the last rule hit (see above). No input record before it
+                // holds the canary, and every canary in the output comes after the switch comment.
+                let input = s(&bytes);
+                let records: Vec<&str> = input.split("\n\n").filter(|r| !r.trim().is_empty()).collect();
+                let switch = observed.rules.last().expect("a rule hit").record;
+                let holders: Vec<usize> = records.iter().enumerate().filter(|(_, r)| r.contains("CANARY")).map(|(i, _)| i).collect();
+                assert!(
+                    !holders.is_empty() && holders.iter().all(|h| *h >= switch),
+                    "{rel}/{name} (allow): a canary before the switch record {switch}: {holders:?}"
+                );
                 let pass = out.find(PASS_THROUGH).unwrap_or_else(|| panic!("{rel}/{name} (allow): no switch:\n{out}"));
                 assert!(pass < out.find("CANARY").expect("a canary"), "{rel}/{name} (allow):\n{out}");
             } else if !observe_may_leak.contains(&name.as_str()) {
@@ -221,11 +237,20 @@ fn malformed_shapes_follow_section_6() {
         row("deviation_record_with_fragment", &["(malformed)"], &["FRAG-762"], &[PASS_THROUGH, "FRAG-762"], &[], true),
     ];
     let anthropic: &[Row] = &[
+        // § 5.6 (Task 2b): the notice is now a text content block, so `content_block` is no longer absent.
         row(
             "event_mismatch",
-            &["event: message_start", "event: message_stop"],
-            &["content_block", "blocked_hidden"],
+            &["event: message_start", "event: message_stop", "(malformed)"],
+            &["blocked_hidden", "\"type\":\"tool_use\""],
             &[PASS_THROUGH],
+            &[],
+            true,
+        ),
+        row(
+            "malformed_lone_tool_use",
+            &["(malformed)", "\"stop_reason\":\"end_turn\"", "event: message_stop"],
+            &["CANARY", "blocked_lone", "\"type\":\"tool_use\"", "\"stop_reason\":\"tool_use\""],
+            &[PASS_THROUGH, "CANARY-lt"],
             &[],
             true,
         ),

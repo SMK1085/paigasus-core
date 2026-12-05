@@ -251,7 +251,13 @@ write(
     root / "anthropic" / "malformed" / "index_reuse.sse",
     ev(START) + "".join(ev(e) for e in blk_tool(0, "read_file", "{}")[:1]) + ev({**hidden_start, "content_block": {**hidden_start["content_block"], "name": "blocked_reuse"}}) + ev({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "CANARY-ir"}}) + ev({"type": "content_block_stop", "index": 0}) + ev(STOP),
 )
-write(root / "anthropic" / "malformed" / "prefilled_message.sse", ev({"type": "message_start", "message": {"content": [{"type": "tool_use", "id": "t", "name": "blocked_hidden", "input": {"v": "CANARY-pm"}}]}}) + ev(STOP))
+# SMA-762 § 5.6 (Task 2b): one malformed `tool_use` start (a wrong `event:` name) while nothing is
+# held, then a normal stop. The canary is in the failing record itself (its id).
+write(
+    root / "anthropic" / "malformed" / "malformed_lone_tool_use.sse",
+    ev(START) + "event: ping\ndata: " + dump({**hidden_start, "content_block": {**hidden_start["content_block"], "id": "toolu_CANARY-lt", "name": "blocked_lone"}}) + "\n\n" + ev(mdelta("tool_use")) + ev(STOP),
+)
+write(root / "anthropic" / "malformed" / "prefilled_message.sse",ev({"type": "message_start", "message": {"content": [{"type": "tool_use", "id": "t", "name": "blocked_hidden", "input": {"v": "CANARY-pm"}}]}}) + ev(STOP))
 
 
 # ---- OpenAI Responses (SMA-769 spec § 10.4) -----------------------------------------------------

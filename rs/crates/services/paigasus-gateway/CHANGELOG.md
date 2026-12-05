@@ -20,6 +20,11 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   client as received, after the switch comment `: paigasus-interception pass-through`. Before, it
   was removed, which could change the arguments of a call. An oversized record is still removed.
   The `records_dropped` counter counts the same records as before (SMA-762).
+- The same rule now applies to the Anthropic Messages stream. Before, a malformed record that
+  held a `tool_use` block or an `input_json_delta` was removed when nothing was held, with no
+  notice. Now it fails the stream. With `on_failure = "block"` the client gets the `(malformed)`
+  notice in a text block. With `on_failure = "allow"` the record reaches the client as received,
+  after the switch comment (SMA-762).
 
 ## [0.4.0] - 2026-12-04
 

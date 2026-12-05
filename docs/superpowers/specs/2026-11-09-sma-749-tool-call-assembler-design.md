@@ -584,4 +584,7 @@ request parse, the value of an `input`, `parameters` or `input_schema` key gets 
   forwarded: its bytes are gone (P-3). Known limit: a key that is JSON-escaped (for example
   `tool` + an escaped `_` + `calls`) inside a record that is not valid JSON (for example one with
   a `NaN`) is seen by neither the raw scan nor the walk, so such a record is still removed with
-  no notice.
+  no notice. On 2026-12-05 (decided by Sven at the SMA-762 checkpoint) the rule also covers the
+  Anthropic Messages stream: a `Malformed` record with a `type` of `tool_use` or
+  `input_json_delta` fails the stream. Its hold is the open hold block, or else a new block named
+  `unknown` at the next index, which the client gets as a text block with the notice.
