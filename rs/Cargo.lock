@@ -3347,6 +3347,7 @@ dependencies = [
  "object_store",
  "paigasus-agent-host-core",
  "paigasus-cloudevents",
+ "paigasus-gateway-core",
  "paigasus-helikon",
  "paigasus-helikon-providers-anthropic",
  "paigasus-helikon-sessions-testkit",

@@ -392,6 +392,22 @@ pub struct NatsConfig {
     pub channels: Vec<ChannelConfig>,
 }
 
+/// The NATS connection of the decision recorder (SMA-793 spec §5.8): the identity
+/// `agent-host-decision-publisher` in the `PAIGASUS_GATEWAY` account. The `[permissions]` section
+/// holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionsNatsConfig {
+    pub url: RedactedUrl,
+    /// The credentials file of the `agent-host-decision-publisher` identity.
+    #[serde(default)]
+    pub creds_file: Option<String>,
+    /// A CA bundle for the NATS TLS link. The bundle REPLACES the system root certificates, so it
+    /// must hold every root that the server chain needs.
+    #[serde(default)]
+    pub ca_file: Option<String>,
+}
+
 /// One channel: one subject filter that feeds exactly one inbox (spec §9.1).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ChannelConfig {
@@ -2898,5 +2914,29 @@ mod tests {
             assert!(json.contains("gw.example") && json.contains("key.txt"), "{json}");
             Ok(())
         });
+    }
+
+    /// P7: the decision publisher config parses, keeps the URL out of `Debug` and `Serialize`, and
+    /// refuses an unknown key.
+    #[test]
+    fn the_decisions_nats_config_redacts_the_url_and_refuses_an_unknown_key() {
+        let cfg: DecisionsNatsConfig = serde_json::from_value(serde_json::json!({
+            "url": "nats://user:s3cret@nats.example:4222",
+            "creds_file": "/run/creds/decisions.creds",
+            "ca_file": "/etc/nats/ca.pem",
+        }))
+        .expect("parses");
+        assert_eq!(cfg.url.as_str(), "nats://user:s3cret@nats.example:4222");
+        assert_eq!(cfg.creds_file.as_deref(), Some("/run/creds/decisions.creds"));
+        assert_eq!(cfg.ca_file.as_deref(), Some("/etc/nats/ca.pem"));
+        let debug = format!("{cfg:?}");
+        let json = serde_json::to_string(&cfg).unwrap();
+        for text in [&debug, &json] {
+            assert!(!text.contains("s3cret") && !text.contains("nats.example"), "{text}");
+        }
+        let bare: DecisionsNatsConfig = serde_json::from_value(serde_json::json!({"url": "nats://n:4222"})).expect("parses");
+        assert_eq!((bare.creds_file, bare.ca_file), (None, None));
+        let unknown = serde_json::from_value::<DecisionsNatsConfig>(serde_json::json!({"url": "nats://n:4222", "stream": "X"}));
+        assert!(unknown.is_err(), "an unknown key is refused");
     }
 }

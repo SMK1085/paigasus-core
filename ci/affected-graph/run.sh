@@ -329,8 +329,9 @@ run_suite() {
   # paigasus-gateway-core edit -> the lib + the gateway that drives it + the console e2e project
   # whose playground runs the real gateway binary (SMA-749). One-directional: the lib has no
   # in-tree dependency. Measured with /bin/bash on moon 2.5.3.
+  # SMA-793 Task 13: + the agent host, whose decision recorder uses the agent record and the digest.
   run_case "gateway-core->services" "rs/crates/libs/paigasus-gateway-core/src/lib.rs" \
-    "paigasus-gateway-core-rs,paigasus-gateway-rs,gateway-console-ts"
+    "paigasus-gateway-core-rs,paigasus-agent-host-rs,paigasus-gateway-rs,gateway-console-ts"
   # paigasus-test-docker edit -> the dev-only Docker policy crate + the services whose suites use it
   # (SMA-726): IAM, the agent host's Postgres suites (SMA-786), and the gateway's Redis
   # suites (SMA-677 PR 2), plus gateway-console-ts, whose
@@ -431,9 +432,10 @@ run_suite() {
   # SMA-749 (spec § 7) — a paigasus-gateway-core SOURCE edit must select the lib's own and the
   # gateway's build/test/lint, and gateway-console-ts:test-e2e, whose playground runs the real
   # gateway binary and so mirrors the gateway's upstreams in its inputs (Task 15). Measured with
-  # /bin/bash on moon 2.5.3: exactly these seven tasks.
+  # /bin/bash on moon 2.5.3: exactly these seven tasks. SMA-793 Task 13: + the agent host's
+  # build/test/lint (its decision recorder uses gateway-core), so ten.
   run_task_case_ci "gateway-core->consumer-tasks" "rs/crates/libs/paigasus-gateway-core/src/lib.rs" \
-    "paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,gateway-console-ts:test-e2e"
+    "paigasus-agent-host-rs:build,paigasus-agent-host-rs:test,paigasus-agent-host-rs:lint,paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,gateway-console-ts:test-e2e"
   # SMA-503 — a @paigasus/ui SOURCE edit must select the console's build and test.
   # `iam-console-ts:test` runs the Tailwind @source guard against the build's output, and
   # the ONLY thing making that proof real is `/ts/packages/paigasus-ui/src/**/*` sitting in

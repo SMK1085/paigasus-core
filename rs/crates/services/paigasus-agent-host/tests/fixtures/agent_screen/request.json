@@ -1,0 +1,12 @@
+{
+  "tool": "fetch",
+  "args": {"url": 42},
+  "tool_schema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
+  "messages": {
+    "instructions": "You read web pages.",
+    "first_user": "Summarise the page.",
+    "latest_user": "Go on."
+  },
+  "session": {"thread": "0190a1e5-0000-7000-8000-0000000000f1", "turn": 2},
+  "principal": "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000aa"
+}

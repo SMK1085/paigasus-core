@@ -599,7 +599,7 @@ UPSTREAM_INPUT_TASKS = ("build", "test", "lint")
 
 # Consumer -> upstream pairs deliberately declared in `fileGroups.upstreams` WITHOUT being in the
 # crate's Moon closure. A6 is strict-equality (SMA-429's default-deny model), so an intentional
-# over-approximation needs an entry here with a non-empty reason. Four entries today (SMA-787 twice, SMA-851, SMA-793).
+# over-approximation needs an entry here with a non-empty reason. Five entries today (SMA-787 twice, SMA-851, SMA-793 twice).
 #
 # MIND THE KEY SHAPE: it is (moon id, upstream SOURCE DIR) — e.g.
 # ("paigasus-iam-rs", "rs/crates/libs/paigasus-kernel") — NOT the (moon id, moon id) shape
@@ -628,6 +628,11 @@ ALLOW_OVER_APPROXIMATION = {
     # the agent host (`tests/fixtures/`, not `src/`) with the answers of IAM. IAM does not depend on it.
     ("paigasus-iam-rs", "rs/crates/services/paigasus-agent-host"): (
         "the agent_policy_fixtures test reads and writes the agent host agent_policies fixtures"
+    ),
+    # SMA-793 Task 13: the gateway half of the screen contract test reads the request and response
+    # fixtures of the agent host (`tests/fixtures/agent_screen/`, not `src/`) with `include_str!`.
+    ("paigasus-gateway-rs", "rs/crates/services/paigasus-agent-host"): (
+        "the agent_screen_contract test reads the agent host agent_screen fixtures with include_str!"
     ),
 }
 
