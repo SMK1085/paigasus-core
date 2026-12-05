@@ -86,7 +86,11 @@ def _kind(ext: str) -> str:
 def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
     """Keep r1 of each cell, and each later run with a new signature. Error files are not copied.
     A kept file with a manifest entry of the same sha256 keeps that entry (its computed fields and
-    rule annotations); only the recording fields change. A changed capture gets a new stub entry."""
+    rule annotations); only the recording fields change. A changed capture gets a new stub entry.
+    Then, for each cell in the scratch set, each destination capture that this run did not keep is
+    removed: the file, its `.request.json` sidecar and its manifest entry (also when the file is
+    already gone). Each removal adds the line `removed <name> (<K> rule decisions)`. Cells that are
+    not in the scratch set, entries of other directories, and `.error.json` files stay."""
     cells: dict[tuple[str, str], dict[int, pathlib.Path]] = {}
     for f in sorted(scratch.iterdir()):
         m = CAPTURE_NAME.match(f.name)
@@ -104,6 +108,7 @@ def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     captures = manifest.setdefault("captures", [])
     lines = []
+    kept_names: set[str] = set()
     for (cell, ext), by_run in sorted(cells.items()):
         seen: list = []
         kept: list[int] = []
@@ -140,6 +145,28 @@ def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
             else:
                 dropped.append(n)
         lines.append(f"{cell}.{ext}: kept r{kept} dropped r{dropped}")
+        kept_names.update(f"{cell}.{ext}" if n == 1 else f"{cell}__r{n}.{ext}" for n in kept)
+    # Remove what an earlier selection left for a cell of this scratch set. A name is stale when it
+    # fits the cell, this run did not keep it, and it is not the run-1 name of another cell in the
+    # set (the exact cell wins). Other cells, other directories and non-capture files stay.
+    prefix = f"{into.name}/"
+    for cell, ext in sorted(cells):
+        pattern = re.compile(rf"^{re.escape(cell)}(?:__r(\d+))?\.{re.escape(ext)}$")
+        names = {f.name for f in into.iterdir() if f.is_file()}
+        names |= {c["file"][len(prefix) :] for c in captures if str(c.get("file", "")).startswith(prefix)}
+        for name in sorted(names):
+            if not pattern.match(name) or name in kept_names:
+                continue
+            if any(c2 != cell and e2 == ext and name == f"{c2}.{ext}" for c2, e2 in cells):
+                continue
+            key = prefix + name
+            entry = next((c for c in captures if c.get("file") == key), None)
+            rules = entry.get("rules") if entry else None
+            decisions = sum(1 for r in rules if isinstance(r, dict) and "decision" in r) if isinstance(rules, list) else 0
+            (into / name).unlink(missing_ok=True)
+            (into / (name + ".request.json")).unlink(missing_ok=True)
+            captures[:] = [c for c in captures if c.get("file") != key]
+            lines.append(f"removed {name} ({decisions} rule decisions)")
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     return lines
 
@@ -217,6 +244,61 @@ def self_test() -> int:
         select(scratch, into)
         x = {c["file"]: c for c in json.loads(mp.read_text())["captures"]}["vllm/x.sse"]
         check("verdict" not in x and "rules" not in x, f"changed capture gets a stub {x}")
+    # An earlier selection must not leave outputs behind when a new scratch drops a run.
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        scratch, into = root / "s", root / "u" / "vllm"
+        scratch.mkdir()
+        into.mkdir(parents=True)
+        same = _stream(3, "a", "{}")
+        for n in (1, 3):
+            (scratch / f"x__r{n}.sse").write_bytes(same)
+        (scratch / "auto-think__r1.json").write_bytes(b'{"choices":[]}')
+        old_names = [
+            "x.sse",
+            "x.sse.request.json",
+            "x__r3.sse",
+            "x__r3.sse.request.json",
+            "x__r3.sse.error.json",
+            "y__r3.sse",
+            "y__r3.sse.request.json",
+            "auto-think__n2.json",
+        ]
+        for name in old_names:
+            (into / name).write_text("old")
+        rules = [{"rule": "a", "decision": "accepted"}, {"rule": "b", "decision": "rejected"}, {"rule": "c"}]
+        old = [
+            {"file": "vllm/x.sse", "kind": "stream", "sha256": "0", "run": 1},
+            {"file": "vllm/x__r3.sse", "kind": "stream", "sha256": "0", "run": 3, "rules": rules},
+            {"file": "vllm/y__r3.sse", "kind": "stream", "sha256": "0", "run": 3},
+            {"file": "vllm/auto-think__n2.json", "kind": "body", "sha256": "0", "run": 1},
+            {"file": "ollama/x__r3.sse", "kind": "stream", "sha256": "0", "run": 3},
+        ]
+        mp = into.parent / "manifest.json"
+        mp.write_text(json.dumps({"captures": old}))
+        lines = select(scratch, into)
+        names = {p.name for p in into.iterdir()}
+        files = {c["file"] for c in json.loads(mp.read_text())["captures"]}
+        check("x__r3.sse" not in names and "x__r3.sse.request.json" not in names, f"stale capture removed {sorted(names)}")
+        check("vllm/x__r3.sse" not in files, f"stale entry removed {sorted(files)}")
+        check("removed x__r3.sse (2 rule decisions)" in lines, f"removal line {lines}")
+        check("x.sse" in names and "x.sse.request.json" in names and "vllm/x.sse" in files, "kept x stays")
+        check("x__r3.sse.error.json" in names, "error file stays")
+        check({"y__r3.sse", "y__r3.sse.request.json"} <= names and "vllm/y__r3.sse" in files, "cell not in scratch stays")
+        check("ollama/x__r3.sse" in files, "other directory entry stays")
+        check("auto-think__n2.json" in names and "vllm/auto-think__n2.json" in files, "auto-think does not match n2")
+        check(sum("removed" in line for line in lines) == 1, f"one removal only {lines}")
+        # A stale entry whose file is already gone is removed too. A name that another cell keeps stays.
+        doc = json.loads(mp.read_text())
+        doc["captures"].append({"file": "vllm/x__r2.sse", "kind": "stream", "sha256": "0", "run": 2})
+        mp.write_text(json.dumps(doc))
+        lines = select(scratch, into)
+        files = {c["file"] for c in json.loads(mp.read_text())["captures"]}
+        check("vllm/x__r2.sse" not in files and "removed x__r2.sse (0 rule decisions)" in lines, f"missing file {lines}")
+        for name in ("foo__r1.sse", "foo__r2.sse", "foo__r2__r1.sse"):
+            (scratch / name).write_bytes(same)
+        select(scratch, into)
+        check((into / "foo__r2.sse").exists(), "name kept by cell foo__r2 is not removed by cell foo")
     for f in fails:
         print(f"self-test FAILED: {f}", file=sys.stderr)
         return 1
