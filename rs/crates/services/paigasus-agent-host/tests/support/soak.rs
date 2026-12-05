@@ -154,7 +154,7 @@ impl SoakResult {
     }
 }
 
-/// The text of the event of run `n`: a unique marker, the fact in run 5, and filler.
+/// The text of the event of run `n`: a unique marker, the fact in run [`FACT_RUN`], and filler.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[must_use]
 pub fn event_text(n: u32) -> String {
@@ -201,7 +201,7 @@ fn answers_a_tool_call(body: &Value) -> bool {
 }
 
 /// The script of the model (Task 12 brief): a run says `ok`; a flush writes the fact to memory when
-/// its request holds the event of run 5, then says `saved`; a summary is [`SUMMARY_TEXT`]. At each
+/// its request holds the event of run [`FACT_RUN`], then says `saved`; a summary is [`SUMMARY_TEXT`]. At each
 /// summary call, the script reads Postgres and records whether the fact is already stored.
 fn script(db: DatabaseConnection, fact_at_summary: Arc<Mutex<Vec<bool>>>) -> Script {
     Arc::new(move |record: &CallRecord| {

@@ -292,6 +292,11 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - When a guard write fails with a Store error, the host writes only a WARN. The thread then tries again on each run.
   The forced rotate cannot trigger while the guard write fails.
 - A forced rotate after a failed close of a context-exceeded thread can run one extra flush call.
+- A run that ends `Completed` or `Stopped` can leave a `tool_called` row with no `tool_returned` row later in the thread. The maintainer could not prove that this never happens.
+  Such a row holds every later cut before its run. Compaction then stays `ineffective` on that thread until the context limit closes it.
+- After m0008, the host refuses any update of an existing agent whose model room is too small for the default threshold. The window must be at least `max_output_tokens` plus 33495.
+  The error is `InvalidField("compact_at_tokens")`. It also applies to an unrelated update, for example new instructions. Set `compaction = off` on the agent to clear it.
+  At run time, such a thread only counts `ineffective`.
 - The soak and cache figures come from a simulator of the documented cache rules. They do not come from the real API.
 
 ### Host faults
@@ -536,6 +541,18 @@ rollback past a migration always needs a manual step.
 
 #### m0008: the compaction policy
 
+**Upgrade rule.** An agent host pod of the previous release (PR A) must not run when the first new pod serves.
+That pod reads a `compacted` row with the old query, which has no kind filter. It uses the Helikon core 0.9.0 function `project`.
+That function reads `original_count` as "drop the last N events before this row". It also puts the summary in the system role.
+The new host appends the `compacted` row after the verbatim tail. So the old pod drops the newest verbatim runs and puts model text in the system role.
+An old pod that keeps running after m0008 does not work correctly. Do one of these:
+
+- Stop every old pod before the first new pod serves. Use a `Recreate` rollout.
+- Set `compaction = off` on every agent before the upgrade. Set it back after the rollout ends.
+
+The m0008 default turns on `summarize` for every existing agent. This adds flush calls and summary model calls.
+A stored `compacted` row is not a valid Helikon compaction log. A consumer that runs Helikon `project` on stored rows gets a wrong history.
+
 Roll back m0008 before m0007. Migration `m0008_add_compaction` adds the compaction columns to the
 tables `agent` and `thread`, the column `covers_through_sequence` to the table `session_event`, and
 the index `session_event_compacted_idx`.
@@ -559,7 +576,7 @@ COMMIT;
 
 The first statement deletes the `compacted` rows of `session_event`. The older binary does not know
 this kind, and the next statement drops the column that marks it. A thread then reads its full
-history again. The other statements delete the compaction policy of each agent and the compaction
+history again. A thread that compaction kept small can then reach the context limit and close. The other statements delete the compaction policy of each agent and the compaction
 state of each thread. Every other row stays. After this, do the steps of m0007 if you roll back further.
 
 A test in `tests/schema_pg.rs` runs the statements of this section against Postgres.
@@ -575,7 +592,7 @@ to the table `agent`, and the column `cache_creation_input_tokens` to the table 
 image. The new binary does not start without it. The old binary ignores the key, so this order is
 safe. Then start the new image.
 
-During the rollout, an old pod that already runs continues to work. The new columns of `agent` have
+During a rollout with only m0007, an old pod that already runs continues to work. This is not true for m0008: see the upgrade rule of m0008. The new columns of `agent` have
 defaults, the new column of `run` is nullable, and the old statements name their columns. An old
 pod that RESTARTS after m0007 does not start. It stops with exit code 1 and this message:
 

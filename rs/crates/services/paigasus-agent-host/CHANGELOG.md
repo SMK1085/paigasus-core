@@ -31,6 +31,13 @@ manifest sets `publish = false`.
   and a summary call, or rotates the thread. The migration `m0008_add_compaction` stores the policy,
   the guard state of a thread and the cover of a `compacted` session event. An older binary does not
   start on a database that has m0008. Roll back m0008 before m0007. See "Rollback" in the README.
+  Upgrade rule: stop every pod of the previous release before the first new pod serves (a
+  `Recreate` rollout), or set `compaction = off` on every agent before the upgrade and turn it on
+  after the rollout. An old pod reads a `compacted` row with Helikon `project`. It then drops the
+  newest verbatim runs and puts the summary in the system role. The upgrade turns on `summarize`
+  for every existing agent, which adds flush and summary model calls. A stored `compacted` row is
+  not a valid Helikon compaction log. After m0008, an update of an agent on a model with too small
+  a room is refused with `InvalidField("compact_at_tokens")` until `compaction = off`.
 - The counter `agent_host_compactions_total{policy, outcome}`. The `phase` label of the token
   counters has the new values `flush` and `summary`. The label `operation` of
   `agent_host_lease_lost_total` has the new values `flush`, `compaction`, `close_thread` and
