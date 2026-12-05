@@ -279,7 +279,7 @@ After a `context_exceeded` flush, the host commits these memory changes first, t
 - `NotCompactable` (an open deferral or a closed thread) ends the compaction with no close.
 
 A different error of this commit (for example a rejected memory change) does not stop the close. The host writes a WARN and closes the thread.
-A last flush call that ends with `Stop` at the window ends the flush `Done`, not `context_exceeded`. The compaction then goes on as for any `Done` flush: with `summarize`, the memory commits and the summary call follows, and the thread stays open. With `rotate`, the memory commits and the thread closes, as for every rotate.
+A last flush call that ends with `Stop` at the window ends the flush `Done`, not `context_exceeded`. The compaction then goes on as for any `Done` flush: with `summarize`, the memory commits and the summary call follows. The flush does not close the thread, but the summary call can still end `context_exceeded` and close it. With `rotate`, the memory commits and the thread closes, as for every rotate.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
@@ -348,19 +348,21 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - The Anthropic stop reason `model_context_window_exceeded` maps to `Length`. The Bedrock provider 0.3.8 also maps this stop to `Length`.
   Bedrock signals an input that is over the window with a `ValidationException`, and the provider maps it to `ContextLengthExceeded`.
   The host finds a stop at the window from the finish reason and the usage of the last model call. The input tokens include the cache reads and the cache writes.
-  When the finish reason is `Length` and the input tokens and the output tokens are at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
+  When the finish reason is `Length` and the sum of the input tokens and the output tokens is at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
+  For example, 190000 input tokens and 10000 output tokens fill a window of 200000 tokens.
   A run fails as `deterministic` and closes the thread. A flush and a summary end as `context_exceeded`, so a cut summary does not replace the history.
   A normal `max_tokens` stop ends at `max_output_tokens`. It stays below the window when the input is below the room (the window minus `max_output_tokens`).
+  A stop below the window keeps its end: a run is `completed` with the cut output, and a summary is `done`.
   When the input is equal to the room and the output reaches `max_output_tokens`, the sum is equal to the window. The window rule then applies to that stop too.
-  It then keeps its end: a run is `completed` with the cut output, and a summary is `done`.
   A window-stop run still counts its tokens in the token counters (phase `run`). A run that ends with `ContextLengthExceeded` counts no tokens.
   A run and a flush record the finish reason and the usage of each model call with a wrapper around the model. The wrapper does not change the request or the stream.
   A normal end of the turn (`end_turn`, or a tool call) does not close the thread, also at or above `context_window_tokens`.
-  If the stream of the last call has no finish reason, the host uses only the usage.
-  If `context_window_tokens` is lower than the real window of the provider, a `max_tokens` stop whose input and output reach the configured value also closes the thread.
+  If the stream of the last call of a run that ends normally, or of a flush that ends normally, has no finish reason, the host uses only the usage.
+  A summary with no finish reason and a tool-call turn with no `Length` finish do not use this fallback. For them the window rule does not apply.
+  If `context_window_tokens` is lower than the real window of the provider, a `max_tokens` stop whose sum of input and output tokens reaches the configured value also closes the thread.
   The host does not apply this rule to a model that has no `[[models]]` limits.
-- A tool-call turn that the model cuts with `Length` fails as `deterministic`. When the input
-  tokens and the output tokens of that call are at least `context_window_tokens`, the thread
+- A tool-call turn that the model cuts with `Length` fails as `deterministic`. When the sum of the
+  input tokens and the output tokens of that call is at least `context_window_tokens`, the thread
   closes, as for the stop above.
   A flush ends `context_exceeded` in this case, and commits its memory changes before the close.
   Below the window, the thread of the run stays open, and the flush fails.
