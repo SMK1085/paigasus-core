@@ -197,6 +197,12 @@ mod tests {
         screen.screen(e).await.expect("never a ScreenError")
     }
 
+    #[test]
+    fn screen_text_keeps_key_before_value_in_map_order() {
+        let e = ev("t", "s", json!({"time": "T"}), json!({"a": "x", "b": ["y", {"c": "z"}]}));
+        assert_eq!(screen_text(&e), "t s T a x b y c z");
+    }
+
     fn default_screen() -> InjectionMarkersScreen {
         InjectionMarkersScreen::new(Severity::Medium).unwrap()
     }

@@ -135,6 +135,17 @@ pub enum ScreenSeverity {
 }
 
 impl ScreenSeverity {
+    /// The config spelling of the value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
     /// The kernel severity.
     #[must_use]
     pub fn to_severity(self) -> paigasus_agent_host_core::screen::Severity {
@@ -1516,6 +1527,23 @@ mod tests {
         assert_eq!(ScreenSeverity::Low.to_severity(), Severity::Low);
         assert_eq!(ScreenSeverity::Medium.to_severity(), Severity::Medium);
         assert_eq!(ScreenSeverity::High.to_severity(), Severity::High);
+    }
+
+    #[test]
+    fn screen_severity_as_str_matches_serde() {
+        for v in [ScreenSeverity::Info, ScreenSeverity::Low, ScreenSeverity::Medium, ScreenSeverity::High] {
+            assert_eq!(serde_json::to_string(&v).unwrap(), format!("\"{}\"", v.as_str()));
+        }
+    }
+
+    #[test]
+    fn screen_rejects_unknown_env_key() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_SCREEN__MIN_SEVERTY", "high");
+            assert!(Config::figment().extract::<Config>().is_err());
+            Ok(())
+        });
     }
 
     fn timer_err(key: &'static str, value: u64, min: u64, max: u64) -> ConfigError {

@@ -361,7 +361,7 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
     let screen = event_screen(&config.screen)?;
     match config.screen.adapter {
         ScreenAdapter::InjectionMarkers => {
-            tracing::info!(adapter = "injection_markers", min_severity = ?config.screen.min_severity, "the event screen is on");
+            tracing::info!(adapter = "injection_markers", min_severity = config.screen.min_severity.as_str(), "the event screen is on");
         }
         ScreenAdapter::AllowAll => tracing::warn!(adapter = "allow_all", "the event screen is off"),
     }

@@ -159,16 +159,16 @@ impl RunWorker {
                 Ok(ScreenVerdict::Flag { detector, reason }) => {
                     // The detector name and the reason hold no event content by construction.
                     if reason == DETECTOR_PANIC {
-                        tracing::error!(event = %event.id.uuid(), inbox = %inbox.uuid(), detector = %detector, reason = %reason, "the screen flagged an event; it goes to dead");
+                        tracing::error!(event = %event.id.uuid(), inbox = %inbox.uuid(), detector = %detector, reason = %reason, "the screen flagged an event");
                     } else {
-                        tracing::warn!(event = %event.id.uuid(), inbox = %inbox.uuid(), detector = %detector, reason = %reason, "the screen flagged an event; it goes to dead");
+                        tracing::warn!(event = %event.id.uuid(), inbox = %inbox.uuid(), detector = %detector, reason = %reason, "the screen flagged an event");
                     }
                     flagged.push(FlaggedEvent { event: event.id, detector, reason });
                 }
                 // No event passed, so the back-off covers every claimed event (spec §6.3).
                 Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
             }
-            // A screen is synchronous work; give other tasks a turn between events.
+            // The scan inside a screen is synchronous CPU work; give other tasks a turn between events.
             tokio::task::yield_now().await;
         }
         if !flagged.is_empty() {
