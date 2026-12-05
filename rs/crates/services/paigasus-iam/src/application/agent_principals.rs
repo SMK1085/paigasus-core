@@ -15,7 +15,9 @@
 //! organization, so the creator is in it. `in_org` for a service account: the owner node is the
 //! organization or a node under it, and the owner node is effectively active. In both cases the
 //! organization must be effectively active. `active`: the principal's own status is `Active`. A
-//! missing principal is `{ in_org: false, active: false }`.
+//! missing principal is `{ in_org: false, active: false }`. A principal that is not in the
+//! organization gets the same answer, so `active` reveals nothing about principals of other
+//! organizations. The agent host ends the run on either `false`.
 //!
 //! **Which organization a node is in.** Each node that this rule reads comes from storage: a
 //! membership row, a role grant or the owner of a service account. The PRN of a stored team or
@@ -136,7 +138,7 @@ impl AgentPrincipalService {
             return Ok(false);
         }
         let scope = TenancyNodeRef::Organization(org_view.node.id.clone());
-        match self.guard.check(actor, principal, &scope).await {
+        match self.guard.check(actor, principal, &scope, "CheckPrincipalBind").await {
             Ok(_) => Ok(true),
             Err(err) if refused(&err) => Ok(false),
             Err(err) => Err(err),
@@ -158,6 +160,11 @@ impl AgentPrincipalService {
                 PrincipalKind::User => self.user_in_org(principal, org_id).await?,
                 PrincipalKind::ServiceAccount => self.service_account_in_org(principal, org_id).await?,
             };
+        if !in_org {
+            // A principal outside the org gets the answer of a missing one, so `active` does not
+            // tell the caller which principals exist in other orgs (Task 6 fix round 1).
+            return Ok(AgentPrincipalStanding::MISSING);
+        }
         Ok(AgentPrincipalStanding { in_org, active })
     }
 

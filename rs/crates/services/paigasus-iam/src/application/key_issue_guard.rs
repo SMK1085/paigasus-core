@@ -68,8 +68,9 @@ impl KeyIssueGuard {
     }
 
     /// Runs the four checks of the module docs for a key of `sa_id` at `scope`. On success,
-    /// returns the service account and the STORED scope node.
-    pub(crate) async fn check(&self, actor: &Prn, sa_id: &PrincipalId, scope: &TenancyNodeRef) -> Result<(ServiceAccountRecord, TenancyNodeRef), TenancyError> {
+    /// returns the service account and the STORED scope node. `operation` is the RPC name for
+    /// the warning line of step 4, so each caller logs its own name.
+    pub(crate) async fn check(&self, actor: &Prn, sa_id: &PrincipalId, scope: &TenancyNodeRef, operation: &'static str) -> Result<(ServiceAccountRecord, TenancyNodeRef), TenancyError> {
         let sa = self.service_accounts.find(sa_id).await?.ok_or(TenancyError::NotFound)?;
 
         self.authorize.check(actor, Action::IssueApiKey, &node_resource_prn(&sa.account.owner)).await?;
@@ -79,7 +80,7 @@ impl KeyIssueGuard {
             self.authorize.check(actor, Action::GrantRole, &grant_scope_resource_prn(&grant.scope)).await?;
         }
 
-        let scope = self.nodes.resolve_and_authorize(&self.authorize, actor, Action::IssueApiKey, scope, "IssueApiKey").await?;
+        let scope = self.nodes.resolve_and_authorize(&self.authorize, actor, Action::IssueApiKey, scope, operation).await?;
         Ok((sa, scope))
     }
 }

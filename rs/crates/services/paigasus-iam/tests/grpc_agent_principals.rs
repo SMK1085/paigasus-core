@@ -15,10 +15,12 @@ use std::time::Duration;
 
 use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::AppState;
+use paigasus_iam::adapters::persistence::entities::membership;
 use paigasus_iam_core::{PrincipalId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
 use paigasus_proto::paigasus::iam::v1::{CheckAgentPrincipalRequest, CheckAgentPrincipalResponse, CheckPrincipalBindRequest, CheckPrincipalBindResponse};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use support::MockIdp;
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ContainerAsync;
@@ -70,6 +72,23 @@ impl Env {
 
     async fn member_of(&self, principal_prn: &str, node: &TenancyNodeRef) {
         self.state.memberships.attach(principal_prn, &node.canonical(), &self.admin_id()).await.expect("attach the membership");
+    }
+
+    /// A membership at `team` and no other link to its org. `attach` needs an org membership
+    /// before a team membership, so this attaches both and then deletes the org row in storage.
+    /// The database has no rule that ties the two rows together.
+    async fn only_team_member_of(&self, principal_prn: &str, team: &TenancyNodeRef) {
+        let TenancyNodeRef::Team(team_id) = team else { panic!("not a team") };
+        let org = TenancyNodeRef::Organization(paigasus_iam_core::OrganizationId::from_uuid(team_id.org_uuid()));
+        self.member_of(principal_prn, &org).await;
+        self.member_of(principal_prn, team).await;
+        let deleted = membership::Entity::delete_many()
+            .filter(membership::Column::PrincipalId.eq(support::principal_uuid(principal_prn)))
+            .filter(membership::Column::OrgId.is_not_null())
+            .exec(&self.state.db)
+            .await
+            .expect("delete the org membership row");
+        assert_eq!(deleted.rows_affected, 1, "the fixture: one org row deleted");
     }
 
     async fn team_of(&self, org: &TenancyNodeRef, slug: &str) -> TenancyNodeRef {
@@ -184,6 +203,21 @@ async fn a_member_user_is_in_the_org() {
     assert_eq!(env.check(&member, &env.org_a).await, (true, true));
 }
 
+/// The "or under it" rule for membership rows: a team row with no org row and no grant.
+#[tokio::test]
+async fn a_user_with_only_a_team_membership_is_in_the_org_of_that_team() {
+    let Some(env) = setup().await else { return };
+    let (_, member) = env.user("team-member").await;
+    let team_a = env.team_of(&env.org_a, "builders").await;
+    env.only_team_member_of(&member, &team_a).await;
+    assert_eq!(env.check(&member, &env.org_a).await, (true, true));
+
+    let (_, other) = env.user("other-team-member").await;
+    let team_b = env.team_of(&env.org_b, "others").await;
+    env.only_team_member_of(&other, &team_b).await;
+    assert_eq!(env.check(&other, &env.org_a).await, (false, false), "a team of another org does not count");
+}
+
 #[tokio::test]
 async fn a_user_with_only_a_grant_at_a_team_of_the_org_is_in_the_org() {
     let Some(env) = setup().await else { return };
@@ -214,7 +248,7 @@ async fn the_org_creator_with_no_membership_row_is_in_the_org() {
 #[tokio::test]
 async fn a_platform_admin_with_only_a_root_grant_is_not_in_the_org() {
     let Some(env) = setup().await else { return };
-    assert_eq!(env.check(&env.admin.canonical(), &env.org_a).await, (false, true));
+    assert_eq!(env.check(&env.admin.canonical(), &env.org_a).await, (false, false));
 }
 
 #[tokio::test]
@@ -223,7 +257,12 @@ async fn a_user_of_another_org_is_not_in_the_org() {
     let (_, other) = env.user("other").await;
     env.member_of(&other, &env.org_b).await;
     support::seed_org_role(&env.state, &other, &env.org_b.canonical(), "org_member").await;
-    assert_eq!(env.check(&other, &env.org_a).await, (false, true));
+    // Fix round 1: a principal outside the org gets the answer of a missing principal, so the
+    // agent host of A cannot learn which principals exist in other orgs.
+    let foreign = env.check_as(&env.host_key, &other, &env.org_a).await.expect("the check is answered");
+    let missing = env.check_as(&env.host_key, &missing_principal(), &env.org_a).await.expect("the check is answered");
+    assert_eq!(foreign, missing, "a foreign and a missing principal give the same answer");
+    assert_eq!((foreign.in_org, foreign.active), (false, false));
 }
 
 #[tokio::test]
@@ -240,7 +279,7 @@ async fn a_service_account_of_another_org_is_not_in_the_org() {
     let sa = env.service_account(env.org_b.clone(), "other-bot").await;
     // A grant at A does not make a service account of B a member of A: the owner node decides.
     support::seed_org_role(&env.state, &sa, &env.org_a.canonical(), "org_member").await;
-    assert_eq!(env.check(&sa, &env.org_a).await, (false, true));
+    assert_eq!(env.check(&sa, &env.org_a).await, (false, false));
 }
 
 #[tokio::test]
@@ -251,7 +290,7 @@ async fn an_archived_owner_team_is_not_in_the_org() {
     assert_eq!(env.check(&sa, &env.org_a).await, (true, true), "the control: in the org before the archive");
     let TenancyNodeRef::Team(team_id) = &team else { unreachable!() };
     env.state.teams.archive(team_id.uuid(), &env.admin_id()).await.expect("archive the team");
-    assert_eq!(env.check(&sa, &env.org_a).await, (false, true));
+    assert_eq!(env.check(&sa, &env.org_a).await, (false, false));
 }
 
 #[tokio::test]
@@ -263,9 +302,9 @@ async fn an_archived_org_is_not_in_the_org() {
     assert_eq!(env.check(&member, &env.org_a).await, (true, true), "the control: in the org before the archive");
     let TenancyNodeRef::Organization(org_id) = &env.org_a else { unreachable!() };
     env.state.orgs.archive(org_id.uuid(), &env.admin_id()).await.expect("archive the organization");
-    assert_eq!(env.check(&member, &env.org_a).await, (false, true), "a member user");
-    assert_eq!(env.check(&env.owner_prn, &env.org_a).await, (false, true), "the creator");
-    assert_eq!(env.check(&sa, &env.org_a).await, (false, true), "a service account owned by the org");
+    assert_eq!(env.check(&member, &env.org_a).await, (false, false), "a member user");
+    assert_eq!(env.check(&env.owner_prn, &env.org_a).await, (false, false), "the creator");
+    assert_eq!(env.check(&sa, &env.org_a).await, (false, false), "a service account owned by the org");
 }
 
 #[tokio::test]

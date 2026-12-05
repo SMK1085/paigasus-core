@@ -225,7 +225,7 @@ where
         // Steps 1 to 4 above. `KeyIssueGuard` holds the only copy of the D15 checks (SMA-793). It
         // returns the STORED scope node, which the key uses from here on — before any id is
         // minted or secret generated.
-        let (sa, scope) = self.guard.check(actor, sa_id, &scope).await?;
+        let (sa, scope) = self.guard.check(actor, sa_id, &scope, "IssueApiKey").await?;
 
         let id = self.ids.new_api_key_id();
         let secret = self.entropy.new_secret();
