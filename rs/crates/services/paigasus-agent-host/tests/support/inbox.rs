@@ -11,12 +11,19 @@ use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 /// Starts Postgres, connects and runs every migration. It returns `None` when Docker is
-/// unavailable and the skip policy allows it.
+/// unavailable and the skip policy allows it. It prints the time of each phase (start, connect,
+/// migrate) to stderr; `start_raw_postgres` prints the phases of the start.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub async fn migrated_postgres() -> Option<(ContainerAsync<Postgres>, String, DatabaseConnection)> {
+    let t0 = std::time::Instant::now();
     let (node, url) = super::start_raw_postgres().await?;
+    let start = t0.elapsed();
+    let t1 = std::time::Instant::now();
     let db = super::connect(&url).await;
+    let connect = t1.elapsed();
+    let t2 = std::time::Instant::now();
     Migrator::up(&db, None).await.expect("Migrator::up");
+    eprintln!("migrated postgres phases: start {start:?}, connect {connect:?}, migrate {:?}", t2.elapsed());
     Some((node, url, db))
 }
 

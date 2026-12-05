@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
+use super::guard::{Interrupted, guarded};
 use super::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
 
@@ -163,13 +164,19 @@ impl RunWorker {
     }
 
     /// Step 4 of spec §6.1 for one claim: resolve, screen, run and end the run.
+    ///
+    /// The two store reads before the model call (the agent and the memory of the run start) are
+    /// raced against a lost lease and a shutdown (F6, [`guarded`]). The screen is not raced: it is
+    /// CPU work with no store call, and the worker yields after each event, so a shutdown or a lost
+    /// lease is seen at the check after the screen.
     async fn run_claim(&self, keeper: &LeaseKeeper, inbox: &InboxId, claim: &Claim, shutdown: &CancellationToken, run_started: Instant) -> Step {
         let p = &self.ports;
-        let agent = match p.resolver.resolve(inbox).await {
-            Ok(agent) => agent,
+        let agent = match guarded(keeper, shutdown, p.resolver.resolve(inbox)).await {
+            Ok(Ok(agent)) => agent,
             // `NotFound` (an unknown inbox, or an agent that is not configured) and `Store` are
             // both transient (spec §6.2, §6.7).
-            Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
+            Ok(Err(e)) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
+            Err(why) => return interrupted_run(why),
         };
 
         let mut passed: Vec<InboxEvent> = Vec::with_capacity(claim.events.len());
@@ -209,16 +216,19 @@ impl RunWorker {
                 Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
             }
         }
+        // A lost lease ends the run as a guarded read does: drop and count `discarded`.
         if keeper.is_lost() {
+            count_run("discarded");
             return Step::Drop;
         }
 
         let scope = MemoryScope::new(agent.definition.id.clone(), agent.principal.clone());
         let ws = Arc::new(Mutex::new(MemoryWorkspace::new(p.memory.clone(), scope, self.settings.caps)));
         let nonce = (p.nonce)();
-        let items = match run_start_context(&mut *ws.lock().await).await {
-            Ok(items) => items,
-            Err(e) => return self.transient(keeper, claim, &passed, e.to_string(), None).await,
+        let items = match guarded(keeper, shutdown, async { run_start_context(&mut *ws.lock().await).await }).await {
+            Ok(Ok(items)) => items,
+            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None).await,
+            Err(why) => return interrupted_run(why),
         };
         let turn = UserTurn {
             memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),
@@ -226,6 +236,7 @@ impl RunWorker {
         };
         // Review Focus 3: the lease can be lost during the run start. No model call on a lost lease.
         if keeper.is_lost() {
+            count_run("discarded");
             return Step::Drop;
         }
 
@@ -453,6 +464,21 @@ enum Committed {
     No(CommitError),
 }
 
+/// The end of a run whose read before the model call was interrupted. A lost lease drops the
+/// keeper and writes nothing. A shutdown releases the lease and gives back the attempt.
+fn interrupted_run(why: Interrupted) -> Step {
+    match why {
+        Interrupted::LeaseLost => {
+            count_run("discarded");
+            Step::Drop
+        }
+        Interrupted::Shutdown => {
+            count_run("shutdown");
+            Step::Shutdown
+        }
+    }
+}
+
 fn count_run(class: &'static str) {
     metrics::counter!(names::AGENT_HOST_RUNS_TOTAL, "class" => class).increment(1);
 }
@@ -629,6 +655,8 @@ mod tests {
         runner: FakeRunner,
         memory: TestMemoryStore,
         max_runs_per_lease: u32,
+        /// The resolver read hangs and never returns.
+        resolver_blocks: bool,
     }
 
     impl Default for Parts {
@@ -642,6 +670,7 @@ mod tests {
                 runner: FakeRunner::ending(completed()),
                 memory: TestMemoryStore::default(),
                 max_runs_per_lease: 8,
+                resolver_blocks: false,
             }
         }
     }
@@ -651,11 +680,13 @@ mod tests {
         let committer = Arc::new(parts.committer);
         let runner = Arc::new(parts.runner);
         let memory = Arc::new(parts.memory);
+        let mut resolver = FakeResolver::new(parts.resolver);
+        resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(parts.claims)),
             committer: committer.clone(),
-            resolver: Arc::new(FakeResolver(parts.resolver)),
+            resolver: Arc::new(resolver),
             screen: Arc::new(parts.screen),
             runner: runner.clone(),
             memory: memory.clone(),
@@ -756,6 +787,7 @@ mod tests {
         let screen = FakeScreen {
             flag: HashSet::from([event(1).id]),
             fail: false,
+            ..FakeScreen::default()
         };
         let r = rig(Parts { screen, ..Parts::default() });
         assert_eq!(r.serve().await, LeaseEnd::Released);
@@ -775,6 +807,7 @@ mod tests {
         let screen = FakeScreen {
             flag: HashSet::from([event(1).id, event(2).id]),
             fail: false,
+            ..FakeScreen::default()
         };
         let r = rig(Parts {
             screen,
@@ -793,7 +826,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_screen_error_backs_off_every_claimed_event() {
         let r = rig(Parts {
-            screen: FakeScreen { flag: HashSet::new(), fail: true },
+            screen: FakeScreen { fail: true, ..FakeScreen::default() },
             ..Parts::default()
         });
         assert_eq!(r.serve().await, LeaseEnd::Released);
@@ -827,6 +860,7 @@ mod tests {
         let screen = FakeScreen {
             flag: HashSet::from([event(1).id]),
             fail: false,
+            ..FakeScreen::default()
         };
         let r = rig(Parts {
             screen,
@@ -1160,6 +1194,8 @@ mod tests {
     /// the local deadline, and the heartbeat at 10 s gives `LeaseLost`.
     #[tokio::test(start_paused = true)]
     async fn a_lease_lost_before_the_model_call_writes_nothing() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
         let r = rig(Parts {
             heartbeat: Err(HeartbeatError::LeaseLost),
             memory: TestMemoryStore {
@@ -1171,6 +1207,27 @@ mod tests {
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
         assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
+    }
+
+    /// The lease is lost during the screen, which is not a guarded read. The check after the screen
+    /// drops the lease and counts the run as `discarded`, as a guarded read does.
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_lost_during_the_screen_counts_a_discarded_run() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            heartbeat: Err(HeartbeatError::LeaseLost),
+            screen: FakeScreen {
+                delay: Some(Duration::from_secs(25)),
+                ..FakeScreen::default()
+            },
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Dropped);
+        assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1251,6 +1308,50 @@ mod tests {
         assert_eq!(r.runner.calls(), 0, "the model ran after the shutdown");
         assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1);
+    }
+
+    /// F6: the resolver read hangs (a lock wait). A shutdown stops the read, and the worker takes
+    /// the shutdown path: it gives back the attempt and releases the lease.
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_during_a_hung_resolve_releases_and_refunds() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            resolver_blocks: true,
+            ..Parts::default()
+        });
+        let shutdown = CancellationToken::new();
+        let stop = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            shutdown.cancel();
+        };
+        let (end, ()) = bounded(async { tokio::join!(r.worker.serve(handle(), &shutdown), stop) }).await;
+        assert_eq!(end, LeaseEnd::Shutdown);
+        assert_eq!(r.runner.calls(), 0, "the model ran after the shutdown");
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
+        assert_eq!(r.leases.releases(), 0);
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1);
+    }
+
+    /// F6: the memory read of the run start hangs. The heartbeat at 10 s finds the lease lost, the
+    /// read stops, and the worker drops the lease with no write.
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_loss_during_a_hung_run_start_read_drops() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            heartbeat: Err(HeartbeatError::LeaseLost),
+            memory: TestMemoryStore {
+                get_blocks: true,
+                ..TestMemoryStore::default()
+            },
+            ..Parts::default()
+        });
+        assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+        assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.leases.releases(), 0);
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
     #[tokio::test(start_paused = true)]

@@ -206,12 +206,20 @@ filter = 'package(=paigasus-agent-host) and binary(compaction_soak_pg)'
 slow-timeout = { period = "120s", terminate-after = 4 }
 
 [[profile.default.overrides]]
+# `agent_registry_pg` has race tests. A failure must red at once: a retry would report it FLAKY and
+# pass. This block comes BEFORE the block below, because the first matching block that sets
+# `retries` wins. It inherits `test-group` from it.
+filter = 'package(=paigasus-agent-host) and binary(agent_registry_pg)'
+retries = 0
+
+[[profile.default.overrides]]
 # SMA-786: the agent host's Postgres-backed binaries, named one by one so the crate's pure unit
 # tests keep retries = 0. Same retry budget and container cap as the gateway's suites. SMA-789
 # adds the memory store binaries `memory_pg` and `memory_resume_pg`. SMA-790 moves the tests of
 # `complete_pg` into `run_commit_pg`. SMA-829 adds the S3 memory store binary `memory_s3` (rustfs
-# and versitygw containers). SMA-883 adds `prompt_cache_pg`. SMA-884 adds `compaction_commit_pg`, `flush_pg`, `summary_pg` and `compaction_soak_pg`. SMA-884 Task 13 adds `compaction_pg`. SMA-853 adds `screen_wiring_pg`.
-filter = 'package(=paigasus-agent-host) and (binary(docker_preflight) or binary(boot_pg) or binary(migration_isolation_pg) or binary(schema_pg) or binary(inbox_repository_pg) or binary(lease_pg) or binary(claim_pg) or binary(run_commit_pg) or binary(keeper_pg) or binary(lease_property_pg) or binary(lease_stress_pg) or binary(lease_crash_pg) or binary(ingress_pg) or binary(ingress_latency_pg) or binary(nats_source) or binary(memory_pg) or binary(memory_resume_pg) or binary(memory_s3) or binary(timer_store_pg) or binary(scheduler_pg) or binary(timer_wake_pg) or binary(run_session_pg) or binary(prompt_cache_pg) or binary(compaction_commit_pg) or binary(flush_pg) or binary(summary_pg) or binary(compaction_soak_pg) or binary(compaction_pg) or binary(agents_pg) or binary(worker_pg) or binary(worker_pool_pg) or binary(worker_crash_pg) or binary(worker_sigkill_pg) or binary(screen_wiring_pg))'
+# and versitygw containers). SMA-883 adds `prompt_cache_pg`. SMA-884 adds `compaction_commit_pg`, `flush_pg`, `summary_pg` and `compaction_soak_pg`. SMA-884 Task 13 adds `compaction_pg`. SMA-853 adds `screen_wiring_pg`. The context window sweep adds `agent_registry_pg`, `agents_gateway_pg`, `gateway_e2e_pg` and `gateway_model_pg`;
+# the test `docker_inventory` keeps this list equal to the Docker-backed files of `tests/`.
+filter = 'package(=paigasus-agent-host) and (binary(docker_preflight) or binary(boot_pg) or binary(migration_isolation_pg) or binary(schema_pg) or binary(inbox_repository_pg) or binary(lease_pg) or binary(claim_pg) or binary(run_commit_pg) or binary(keeper_pg) or binary(lease_property_pg) or binary(lease_stress_pg) or binary(lease_crash_pg) or binary(ingress_pg) or binary(ingress_latency_pg) or binary(nats_source) or binary(memory_pg) or binary(memory_resume_pg) or binary(memory_s3) or binary(timer_store_pg) or binary(scheduler_pg) or binary(timer_wake_pg) or binary(run_session_pg) or binary(prompt_cache_pg) or binary(compaction_commit_pg) or binary(flush_pg) or binary(summary_pg) or binary(compaction_soak_pg) or binary(compaction_pg) or binary(agents_pg) or binary(worker_pg) or binary(worker_pool_pg) or binary(worker_crash_pg) or binary(worker_sigkill_pg) or binary(screen_wiring_pg) or binary(agent_registry_pg) or binary(agents_gateway_pg) or binary(gateway_e2e_pg) or binary(gateway_model_pg))'
 retries = { backoff = "exponential", count = 2, delay = "15s", max-delay = "60s", jitter = true }
 test-group = 'docker-containers'
 
@@ -239,4 +247,14 @@ path = 'junit.xml'
 [profile.iam-nats]
 
 [profile.iam-nats.junit]
+path = 'junit.xml'
+
+# Only the agent host's `test` task (`paigasus-agent-host-rs:test`, the `args` of its moon.yml)
+# selects this profile, so its report has its own store dir, `target/nextest/agent-host/`. The
+# profile inherits the overrides of `default`, so the retry budget and the container group of the
+# agent-host blocks above still apply. A test that passes on a retry shows as flaky in the report.
+# `ci.yml` deletes and uploads this report together with the `iam*` reports.
+[profile.agent-host]
+
+[profile.agent-host.junit]
 path = 'junit.xml'

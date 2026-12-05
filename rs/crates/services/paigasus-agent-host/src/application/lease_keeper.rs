@@ -20,7 +20,7 @@ use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{ClaimRepository, LeaseRepository, RunCommitter, StoreError};
 use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
-use paigasus_observability::names;
+use paigasus_observability::names::LeaseLostOperation;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -395,7 +395,7 @@ async fn beat(handle: &SharedHandle, leases: &dyn LeaseRepository, timing: &Keep
 
 /// The local deadline passed with no successful heartbeat.
 fn lose_at_deadline(cancel: &CancellationToken) {
-    metrics::counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, "operation" => "deadline").increment(1);
+    LeaseLostOperation::Deadline.count();
     cancel.cancel();
 }
 

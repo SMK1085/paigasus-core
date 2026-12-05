@@ -72,7 +72,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   ci`'s 15+ concurrent nextest runs would clobber a report left on `default`. It lives on a
   dedicated `[profile.iam]` instead, selected only by `paigasus-iam-rs:test`'s `args: ['--profile',
   'iam']` — CI uploads it as the `nextest-junit` artifact, but a bare `cargo nextest run -p
-  paigasus-iam` writes no report at all.
+  paigasus-iam` writes no report at all. The agent host has the same setup: `[profile.agent-host]`,
+  selected only by `paigasus-agent-host-rs:test`. A new report profile needs a path in both the
+  delete step and the upload step of `ci.yml`.
 - `paigasus-iam`'s **Docker-backed** suites (74 of its 77 integration binaries) skip when the
   daemon is unreachable, and that skip is deliberately quiet — nextest discards a passing test's
   stderr and Moon discards a passing task's output, so no message can surface there. What makes

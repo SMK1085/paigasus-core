@@ -8,9 +8,10 @@ use std::time::Instant;
 use async_trait::async_trait;
 use paigasus_agent_host_core::compaction::FLUSH_REQUEST;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow, replace_nul};
-use paigasus_helikon::core::{AgentInput, ContentPart, HookRegistry, Item, RunConfig, RunContext, Runner, Session, SessionEvent, ToolDef, TracerHandle};
+use paigasus_helikon::core::{AgentInput, ContentPart, HookRegistry, Item, RunConfig, RunContext, Runner, Session, SessionError, SessionEvent, ToolDef, TracerHandle};
 use paigasus_helikon::runtime_tokio::TokioRunner;
 use sea_orm::DatabaseConnection;
+use tokio_util::sync::CancellationToken;
 
 use super::classify::{classify, flush_end, last_call_usage};
 use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
@@ -60,9 +61,13 @@ impl AgentRunner for HelikonAgentRunner {
             });
         };
         // The session reads the committed events here, before the run, so that the cache hint
-        // knows where the stored history ends. The run reuses the same read.
+        // knows where the stored history ends. The run reuses the same read. The read can wait on
+        // a lock, so a cancel of the run (a shutdown or a lost lease) stops it (F6).
         let session = Arc::new(PgRunSession::new(self.db.clone(), spec.thread, spec.fresh_thread));
-        let history_len = match session.history_len().await {
+        let Some(read) = read_or_cancel(&session, &spec.cancel).await else {
+            return RunOutput::of_end(RunEnd::Cancelled);
+        };
+        let history_len = match read {
             Ok(n) => n,
             Err(e) => {
                 return RunOutput::of_end(RunEnd::Transient {
@@ -71,7 +76,8 @@ impl AgentRunner for HelikonAgentRunner {
                 });
             }
         };
-        let agent = build_agent(&spec.agent, model, self.models.limits(&spec.agent.model_id).map(|l| l.max_output_tokens), history_len, spec.workspace);
+        let limits = self.models.limits(&spec.agent.model_id);
+        let agent = build_agent(&spec.agent, model, limits.map(|l| l.max_output_tokens), history_len, spec.workspace);
         let tool_defs: Vec<ToolDef> = agent.tools.iter().map(|t| ToolDef::from_tool::<(), _>(t.as_ref())).collect();
         let overhead = estimate_overhead(&spec.agent.instructions, &tool_defs, spec.turn.memory.as_deref());
         check_overhead(&spec.agent, overhead, &self.overhead, Instant::now());
@@ -87,7 +93,7 @@ impl AgentRunner for HelikonAgentRunner {
             record_usage(UsagePhase::Run, &r.usage);
         }
         let last_call = last_call_usage(&result);
-        let end = classify(result);
+        let end = classify(result, limits.map(|l| l.context_window_tokens));
         finish(end, last_call, overhead.total(), &session.take_buffer(), to_session_row)
     }
 
@@ -100,7 +106,10 @@ impl AgentRunner for HelikonAgentRunner {
         // The flush reads the whole stored history, also on the first run of a thread (the thread
         // can hold rows then). It stores no rows: the buffer of the session is dropped.
         let session = Arc::new(PgRunSession::new(self.db.clone(), spec.thread, false));
-        let history_len = match session.history_len().await {
+        let Some(read) = read_or_cancel(&session, &spec.cancel).await else {
+            return FlushEnd::Cancelled;
+        };
+        let history_len = match read {
             Ok(n) => n,
             Err(e) => {
                 return FlushEnd::Failed {
@@ -108,7 +117,8 @@ impl AgentRunner for HelikonAgentRunner {
                 };
             }
         };
-        let agent = build_flush_agent(&spec.agent, model, self.models.limits(&spec.agent.model_id).map(|l| l.max_output_tokens), history_len, spec.workspace);
+        let limits = self.models.limits(&spec.agent.model_id);
+        let agent = build_flush_agent(&spec.agent, model, limits.map(|l| l.max_output_tokens), history_len, spec.workspace);
         let ctx = RunContext::new(Arc::new(()), session as Arc<dyn Session>, HookRegistry::new(), TracerHandle::default(), spec.cancel).with_deferred_tool_calls(false);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(UserTurn {
@@ -122,7 +132,21 @@ impl AgentRunner for HelikonAgentRunner {
         if let Ok(r) = &result {
             record_usage(UsagePhase::Flush, &r.usage);
         }
-        flush_end(result)
+        flush_end(result, limits.map(|l| l.context_window_tokens))
+    }
+}
+
+/// The stored history length of `session`, or `None` when `cancel` ends first (F6). The worker
+/// races the whole run with its shutdown token, but on a shutdown it cancels the run token and
+/// waits for the run. So the read before the model loop must watch the token itself. A cancel that
+/// is already set wins, and the read does not start. A dropped read changes no data: the session
+/// is local to this call, the read is one query outside a transaction, and a dropped
+/// `OnceCell::get_or_try_init` leaves the cell empty.
+async fn read_or_cancel(session: &PgRunSession, cancel: &CancellationToken) -> Option<Result<usize, SessionError>> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        read = session.history_len() => Some(read),
     }
 }
 

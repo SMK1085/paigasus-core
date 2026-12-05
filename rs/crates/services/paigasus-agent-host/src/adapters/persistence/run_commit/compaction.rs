@@ -22,7 +22,7 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCommitSet;
 use paigasus_agent_host_core::ports::MemoryApplyError;
 use paigasus_agent_host_core::run::{CloseThread, CommitError, CompactionRecord, FlushRecord, GuardUpdate, GuardWrite, LeaseToken, SessionRow};
-use paigasus_observability::names;
+use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
@@ -48,16 +48,10 @@ const FAILED_SQL: &str = "UPDATE thread SET compaction_failures = compaction_fai
 /// `$1` = thread, `$2` = inbox.
 const CLEAR_MARK_SQL: &str = "UPDATE thread SET compacted_at_tokens = NULL WHERE id = $1 AND inbox_id = $2 RETURNING compaction_failures";
 
-/// The `operation` labels of a lost lease in these writes, in the order of `Write`. `prime_lost_metrics`
-/// primes each one.
-pub const LOST_OPERATIONS: [&str; 4] = ["flush", "compaction", "close_thread", "compaction_guard"];
-
-/// Sets the lost-lease series of the four compaction writes to 0, so that the first loss of each
-/// is visible to `increase()`.
+/// Sets the lost-lease series of every operation to 0, so that the first loss of each is visible
+/// to `increase()`. The list of operations is `LeaseLostOperation::ALL`.
 pub fn prime_lost_metrics() {
-    for operation in LOST_OPERATIONS {
-        metrics::counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, "operation" => operation).increment(0);
-    }
+    LeaseLostOperation::prime_all();
 }
 
 /// What one fenced write does after the fence.
@@ -70,12 +64,12 @@ enum Write<'a> {
 
 impl Write<'_> {
     /// The label of a lost lease.
-    fn operation(&self) -> &'static str {
+    fn operation(&self) -> LeaseLostOperation {
         match self {
-            Write::Flush(_) => LOST_OPERATIONS[0],
-            Write::Compaction { .. } => LOST_OPERATIONS[1],
-            Write::Close => LOST_OPERATIONS[2],
-            Write::Guard(_) => LOST_OPERATIONS[3],
+            Write::Flush(_) => LeaseLostOperation::Flush,
+            Write::Compaction { .. } => LeaseLostOperation::Compaction,
+            Write::Close => LeaseLostOperation::CloseThread,
+            Write::Guard(_) => LeaseLostOperation::CompactionGuard,
         }
     }
 }

@@ -164,6 +164,12 @@ struct Parts {
     heartbeat: Result<(), HeartbeatError>,
     /// The delay of the guard read after the run commit, as test time.
     guard_read_delay: Duration,
+    /// The guard read hangs and never returns.
+    guard_read_blocks: bool,
+    /// The tail read hangs and never returns.
+    tail_read_blocks: bool,
+    /// Each memory read after the run commit hangs and never returns.
+    memory_get_blocks: bool,
 }
 
 impl Default for Parts {
@@ -181,6 +187,9 @@ impl Default for Parts {
             summary_waits: false,
             heartbeat: Ok(()),
             guard_read_delay: Duration::ZERO,
+            guard_read_blocks: false,
+            tail_read_blocks: false,
+            memory_get_blocks: false,
         }
     }
 }
@@ -199,6 +208,7 @@ fn rig(parts: Parts) -> Rig {
     let leases = Arc::new(FakeLeases::new(parts.heartbeat));
     let memory = Arc::new(TestMemoryStore {
         get_delay: parts.memory_get_delay,
+        get_blocks: parts.memory_get_blocks,
         delay_after_apply: true,
         ..TestMemoryStore::default()
     });
@@ -210,6 +220,8 @@ fn rig(parts: Parts) -> Rig {
     let runner = Arc::new(parts.runner);
     let mut sessions = FakeSessionReader::new(parts.guard, parts.tail);
     sessions.guard_read_delay = parts.guard_read_delay;
+    sessions.guard_read_blocks = parts.guard_read_blocks;
+    sessions.tail_read_blocks = parts.tail_read_blocks;
     let sessions = Arc::new(sessions);
     let mut resolved = resolved_agent(agent_id(), PrincipalId::from_uuid(u(6)));
     resolved.definition.context = parts.policy;
@@ -220,7 +232,7 @@ fn rig(parts: Parts) -> Rig {
         leases: leases.clone(),
         claims: Arc::new(FakeClaims::new(vec![claim()])),
         committer: committer.clone(),
-        resolver: Arc::new(FakeResolver(Ok(resolved))),
+        resolver: Arc::new(FakeResolver::new(Ok(resolved))),
         screen: Arc::new(FakeScreen::default()),
         runner: runner.clone(),
         memory: memory.clone(),
@@ -518,6 +530,63 @@ async fn context_exceeded_in_the_flush_closes_the_thread() {
     let counters = Counters::take(&recorder);
     assert_eq!(compactions(&counters, "summarize", "context_exceeded"), 1);
     assert_eq!(total_compactions(&counters), 1);
+}
+
+/// The flush wrote memory, then its last model call filled the window (or got the 400 error).
+/// The host commits that memory first, then closes the thread.
+#[tokio::test(start_paused = true)]
+async fn context_exceeded_in_the_flush_commits_its_memory_then_closes_the_thread() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER)))
+            .with_flush_write("/notes/index.md", "kept")
+            .with_flush_ends(vec![FlushEnd::ContextExceeded]),
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Released);
+    assert!(r.summarizer.calls().is_empty());
+    assert_eq!(r.calls(), ["Commit", "Flush", "CloseThread"]);
+    let calls = r.committer.calls();
+    let CommitterCall::Flush(flush) = &calls[1] else { panic!("{calls:?}") };
+    assert_eq!(flush.memory.changes.len(), 1, "the memory of the flush is committed");
+    let counters = Counters::take(&recorder);
+    assert_eq!(compactions(&counters, "summarize", "context_exceeded"), 1);
+    assert_eq!(total_compactions(&counters), 1);
+}
+
+/// A rejected flush commit does not stop the close: the thread does not fit the window any more.
+#[tokio::test(start_paused = true)]
+async fn a_rejected_flush_commit_after_context_exceeded_still_closes_the_thread() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let path = MemoryPath::parse("/notes/index.md").expect("path");
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER)))
+            .with_flush_write("/notes/index.md", "kept")
+            .with_flush_ends(vec![FlushEnd::ContextExceeded]),
+        compaction_results: vec![Err(CommitError::MemoryRejected(MemoryApplyError::Conflict { path }))],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Released);
+    assert_eq!(r.calls(), ["Commit", "Flush", "CloseThread"]);
+    let counters = Counters::take(&recorder);
+    assert_eq!(compactions(&counters, "summarize", "context_exceeded"), 1);
+    assert_eq!(total_compactions(&counters), 1);
+}
+
+/// A lost lease in the flush commit after `ContextExceeded` drops the lease and writes nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_lost_lease_in_the_flush_commit_after_context_exceeded_drops_the_lease() {
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER)))
+            .with_flush_write("/notes/index.md", "kept")
+            .with_flush_ends(vec![FlushEnd::ContextExceeded]),
+        compaction_results: vec![Err(CommitError::LeaseLost)],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Dropped);
+    assert_eq!(r.calls(), ["Commit", "Flush"], "nothing is written after the lost lease");
 }
 
 #[tokio::test(start_paused = true)]
@@ -894,4 +963,82 @@ async fn a_lost_lease_during_the_summary_commits_no_summary() {
     let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN") && l.contains("lease_lost") && l.contains("summary")).collect();
     assert_eq!(warns.len(), 1, "{text}");
     assert!(warns[0].contains("phase=\"summary\"") || warns[0].contains("phase=summary"), "{}", warns[0]);
+}
+
+/// F6: the guard read hangs (a lock wait). A shutdown stops the read, the compaction ends as a
+/// shutdown, and the worker releases the lease. The committed run stays committed.
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_during_a_hung_read_guard_is_compaction_shutdown() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let r = rig(Parts {
+        guard_read_blocks: true,
+        ..Parts::default()
+    });
+    assert_eq!(serve_with_shutdown_during_the_guard_read(&r).await, LeaseEnd::Shutdown);
+    assert_eq!(r.sessions.reads(), (1, 0));
+    assert_eq!(r.runner.calls(), 1, "only the run called the model");
+    assert!(r.runner.flush_specs().is_empty(), "no flush after the shutdown");
+    assert!(r.summarizer.calls().is_empty());
+    assert_eq!(r.calls(), ["Commit"], "no write after the shutdown");
+    assert_eq!(r.leases.releases(), 1, "the lease is released");
+    let counters = Counters::take(&recorder);
+    assert_eq!(counters.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "completed"))), 1);
+    assert_eq!(counters.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 0, "the run was committed before the shutdown");
+    assert_eq!(total_compactions(&counters), 0);
+}
+
+/// F6: the tail read hangs. The heartbeat at 10 s finds the lease lost, the read stops, and the
+/// worker drops the lease with a WARN that names the read.
+#[tokio::test(start_paused = true)]
+async fn a_lease_loss_during_read_tail_drops() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (logs, _log_guard) = paigasus_logging::test_support::capture_logs();
+    let r = rig(Parts {
+        tail_read_blocks: true,
+        heartbeat: Err(HeartbeatError::LeaseLost),
+        ..Parts::default()
+    });
+    let end = tokio::time::timeout(Duration::from_secs(3600), r.serve()).await.expect("serve ends within one hour of test time");
+    assert_eq!(end, LeaseEnd::Dropped);
+    assert_eq!(r.sessions.reads(), (1, 1));
+    assert_eq!(r.runner.calls(), 1, "only the run called the model");
+    assert!(r.runner.flush_specs().is_empty(), "no flush on a lost lease");
+    assert!(r.summarizer.calls().is_empty());
+    assert_eq!(r.calls(), ["Commit"], "no write on a lost lease");
+    assert_eq!(r.leases.releases(), 0);
+    let counters = Counters::take(&recorder);
+    assert_eq!(counters.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "completed"))), 1);
+    assert_eq!(counters.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 0, "the run was committed before the loss");
+    assert_eq!(total_compactions(&counters), 0);
+    let text = logs.text();
+    let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN") && l.contains("lease_lost")).collect();
+    assert_eq!(warns.len(), 1, "{text}");
+    assert!(warns[0].contains("phase=\"read_tail\"") || warns[0].contains("phase=read_tail"), "{}", warns[0]);
+}
+
+/// F6: the memory read of the flush turn hangs. A shutdown stops the read, and no flush model
+/// call starts.
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_during_a_hung_flush_memory_read_starts_no_flush() {
+    let r = rig(Parts {
+        memory_get_blocks: true,
+        memory_sink: true,
+        ..Parts::default()
+    });
+    let shutdown = CancellationToken::new();
+    let (end, ()) = tokio::time::timeout(Duration::from_secs(3600), async {
+        tokio::join!(r.worker.serve(handle(), &shutdown), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            shutdown.cancel();
+        })
+    })
+    .await
+    .expect("serve ends within one hour of test time");
+    assert_eq!(end, LeaseEnd::Shutdown);
+    assert!(r.runner.flush_specs().is_empty(), "no flush model call after the shutdown");
+    assert!(r.summarizer.calls().is_empty());
+    assert_eq!(r.calls(), ["Commit"]);
+    assert_eq!(r.leases.releases(), 1, "the lease is released");
 }

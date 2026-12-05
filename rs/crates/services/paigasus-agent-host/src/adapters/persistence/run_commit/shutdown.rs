@@ -9,13 +9,14 @@
 
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::run::CommitError;
+use paigasus_observability::names::LeaseLostOperation;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 
 use super::{PgRunCommitter, abort, db_err, lock_lease, stmt};
 use crate::adapters::persistence::lease_store::{DISCARD_RUN_SQL, RELEASE_SQL, commit_or_poison};
 
 /// The operation label of a lost lease.
-const OPERATION: &str = "release_after_shutdown";
+const OPERATION: LeaseLostOperation = LeaseLostOperation::ReleaseAfterShutdown;
 
 /// `$1` = run. Only the pending events of the run, and never below zero.
 const REFUND_SQL: &str = "UPDATE inbox_event SET attempts = attempts - 1 \

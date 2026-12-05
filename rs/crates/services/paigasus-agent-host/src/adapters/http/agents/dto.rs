@@ -33,7 +33,7 @@ pub struct CreateBody {
 
 impl CreateBody {
     /// The fields that the caller sets.
-    pub fn write(&self) -> AgentWrite {
+    pub fn write(&self) -> Result<AgentWrite, AdminError> {
         write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
     }
 }
@@ -53,7 +53,7 @@ pub struct UpdateBody {
 
 impl UpdateBody {
     /// The fields that the caller sets.
-    pub fn write(&self) -> AgentWrite {
+    pub fn write(&self) -> Result<AgentWrite, AdminError> {
         write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
     }
 }
@@ -63,9 +63,13 @@ impl UpdateBody {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextBody {
-    pub prompt_cache: Option<PromptCacheBody>,
+    /// Read as a JSON value, so a wrong value is the invalid field `context.prompt_cache` and not a
+    /// schema error. This is the answer of gRPC. A `null` is an absent field.
+    pub prompt_cache: Option<Value>,
     pub overhead_budget_tokens: Option<u32>,
-    pub compaction: Option<CompactionBody>,
+    /// Read as a JSON value, as `prompt_cache` is. A wrong value is the invalid field
+    /// `context.compaction`. A `null` is an absent field.
+    pub compaction: Option<Value>,
     /// Absent keeps the stored value, `null` clears it (the threshold is then three fifths of the
     /// input room) and a number sets it. This differs on purpose from `prompt_cache`, where `null`
     /// is an absent field.
@@ -79,48 +83,6 @@ pub struct ContextBody {
 /// through `#[serde(default)]`.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
-}
-
-/// The compaction values of the REST API. Another value fails the body parse.
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub enum CompactionBody {
-    #[serde(rename = "summarize")]
-    Summarize,
-    #[serde(rename = "rotate")]
-    Rotate,
-    #[serde(rename = "off")]
-    Off,
-}
-
-impl From<CompactionBody> for Compaction {
-    fn from(body: CompactionBody) -> Self {
-        match body {
-            CompactionBody::Summarize => Compaction::Summarize,
-            CompactionBody::Rotate => Compaction::Rotate,
-            CompactionBody::Off => Compaction::Off,
-        }
-    }
-}
-
-/// The prompt cache values of the REST API. Another value fails the body parse.
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub enum PromptCacheBody {
-    #[serde(rename = "off")]
-    Off,
-    #[serde(rename = "5m")]
-    FiveMinutes,
-    #[serde(rename = "1h")]
-    OneHour,
-}
-
-impl From<PromptCacheBody> for PromptCache {
-    fn from(body: PromptCacheBody) -> Self {
-        match body {
-            PromptCacheBody::Off => PromptCache::Off,
-            PromptCacheBody::FiveMinutes => PromptCache::FiveMinutes,
-            PromptCacheBody::OneHour => PromptCache::OneHour,
-        }
-    }
 }
 
 /// The body of `POST /v1/agents/{agent}/inboxes`.
@@ -147,21 +109,29 @@ pub struct PageQuery {
     pub page_token: Option<String>,
 }
 
-fn write(name: &str, model: &str, instructions: &str, tools: &[String], context: &ContextBody) -> AgentWrite {
-    AgentWrite {
+fn write(name: &str, model: &str, instructions: &str, tools: &[String], context: &ContextBody) -> Result<AgentWrite, AdminError> {
+    let prompt_cache = match &context.prompt_cache {
+        None => None,
+        Some(value) => Some(value.as_str().and_then(PromptCache::parse).ok_or(AdminError::InvalidField("context.prompt_cache"))?),
+    };
+    let compaction = match &context.compaction {
+        None => None,
+        Some(value) => Some(value.as_str().and_then(Compaction::parse).ok_or(AdminError::InvalidField("context.compaction"))?),
+    };
+    Ok(AgentWrite {
         name: name.to_owned(),
         model_id: model.to_owned(),
         instructions: instructions.to_owned(),
         tool_names: tools.to_vec(),
         context: ContextPolicyPatch {
-            prompt_cache: context.prompt_cache.map(PromptCache::from),
+            prompt_cache,
             overhead_budget_tokens: context.overhead_budget_tokens,
-            compaction: context.compaction.map(Compaction::from),
+            compaction,
             compact_at_tokens: context.compact_at_tokens,
             verbatim_runs: context.verbatim_runs,
             summary_max_tokens: context.summary_max_tokens,
         },
-    }
+    })
 }
 
 /// The page size of a query. Absent is `0`, which means the default. A value that is not a
@@ -276,15 +246,15 @@ mod tests {
 
     #[test]
     fn an_absent_context_is_an_empty_patch() {
-        let write = create(json!({})).expect("parses").write();
+        let write = create(json!({})).expect("parses").write().expect("valid");
         assert_eq!(write.context, ContextPolicyPatch::default());
-        let write = create(json!({ "context": {} })).expect("parses").write();
+        let write = create(json!({ "context": {} })).expect("parses").write().expect("valid");
         assert_eq!(write.context, ContextPolicyPatch::default());
     }
 
     #[test]
     fn a_context_with_one_field_sets_only_that_field() {
-        let write = create(json!({ "context": { "prompt_cache": "1h" } })).expect("parses").write();
+        let write = create(json!({ "context": { "prompt_cache": "1h" } })).expect("parses").write().expect("valid");
         assert_eq!(
             write.context,
             ContextPolicyPatch {
@@ -293,7 +263,7 @@ mod tests {
                 ..ContextPolicyPatch::default()
             }
         );
-        let write = create(json!({ "context": { "overhead_budget_tokens": 800 } })).expect("parses").write();
+        let write = create(json!({ "context": { "overhead_budget_tokens": 800 } })).expect("parses").write().expect("valid");
         assert_eq!(
             write.context,
             ContextPolicyPatch {
@@ -318,11 +288,11 @@ mod tests {
             json!({ "prompt_cache": null }),
             json!({ "prompt_cache": null, "overhead_budget_tokens": null }),
         ] {
-            let patch = update(context.clone()).expect("parses").write().context;
+            let patch = update(context.clone()).expect("parses").write().expect("valid").context;
             assert_eq!(patch, ContextPolicyPatch::default(), "{context}");
             assert_eq!(patch.apply_to(&stored), stored, "{context}: the stored value stays");
             assert_eq!(
-                create(json!({ "context": context.clone() })).expect("parses").write().context,
+                create(json!({ "context": context.clone() })).expect("parses").write().expect("valid").context,
                 ContextPolicyPatch::default(),
                 "{context}"
             );
@@ -335,7 +305,7 @@ mod tests {
     }
 
     fn patch_of(context: Value) -> ContextPolicyPatch {
-        create(json!({ "context": context })).expect("parses").write().context
+        create(json!({ "context": context })).expect("parses").write().expect("valid").context
     }
 
     #[test]
@@ -370,14 +340,28 @@ mod tests {
         for (text, mode) in [("summarize", Compaction::Summarize), ("off", Compaction::Off)] {
             assert_eq!(patch_of(json!({ "compaction": text })).compaction, Some(mode));
         }
-        assert!(create(json!({ "context": { "compaction": "none" } })).is_err());
+        assert_eq!(
+            create(json!({ "context": { "compaction": "none" } })).expect("parses").write().unwrap_err(),
+            AdminError::InvalidField("context.compaction")
+        );
         assert!(create(json!({ "context": { "compaction": null } })).is_ok());
+    }
+
+    /// An unknown or non-string value is the invalid field, as in gRPC. It is no schema error.
+    #[test]
+    fn a_bad_prompt_cache_or_compaction_is_an_invalid_field() {
+        for (key, field) in [("prompt_cache", "context.prompt_cache"), ("compaction", "context.compaction")] {
+            for bad in [json!("10m"), json!("none"), json!("OFF"), json!(5), json!(true), json!([]), json!({})] {
+                let err = create(json!({ "context": { key: bad.clone() } })).expect("parses").write().unwrap_err();
+                assert_eq!(err, AdminError::InvalidField(field), "{key} {bad}");
+            }
+        }
     }
 
     #[test]
     fn an_unknown_context_key_is_refused() {
         assert!(create(json!({ "context": { "compaction_mode": true } })).is_err());
-        assert!(create(json!({ "context": { "prompt_cache": "10m" } })).is_err());
+        assert!(create(json!({ "context": { "prompt_cache": "10m" } })).is_ok(), "a bad value is no schema error");
     }
 
     #[test]

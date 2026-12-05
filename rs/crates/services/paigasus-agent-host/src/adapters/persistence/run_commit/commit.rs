@@ -28,7 +28,7 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCommitSet;
 use paigasus_agent_host_core::ports::MemoryApplyError;
 use paigasus_agent_host_core::run::{CommitError, Committed, RunClass, RunRecord, RunUsage, replace_nul};
-use paigasus_observability::names;
+use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
@@ -80,7 +80,7 @@ impl PgRunCommitter {
     /// `MemoryRejected`, an unencodable text and `OutcomeUnknown` are never retried. The keeper,
     /// not this method, calls `record_complete` on the handle.
     pub async fn commit_record(&self, h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError> {
-        check_handle(h, &r.run, r.token, "commit")?;
+        check_handle(h, &r.run, r.token, LeaseLostOperation::Commit)?;
         let r = without_nul(r);
         let mut attempt = 1;
         loop {
@@ -99,7 +99,7 @@ impl PgRunCommitter {
             Err(e) => {
                 let _ = txn.rollback().await;
                 match &e {
-                    CommitError::LeaseLost => lost("commit"),
+                    CommitError::LeaseLost => lost(LeaseLostOperation::Commit),
                     CommitError::MemoryRejected(MemoryApplyError::Conflict { .. }) => {
                         metrics::counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL).increment(1);
                     }
