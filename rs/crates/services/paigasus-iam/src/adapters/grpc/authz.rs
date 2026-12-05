@@ -126,6 +126,21 @@ fn follow_up_self_query(is_follow_up: bool, actor: &Prn, principal: &Prn) -> Res
 
 #[tonic::async_trait]
 impl AuthorizationService for AuthzGrpc {
+    // SMA-793 stub: a later task of the plan serves this rpc.
+    async fn check_agent_principal(
+        &self,
+        _request: Request<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalRequest>,
+    ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse>, Status> {
+        Err(Status::unimplemented("not served yet"))
+    }
+
+    async fn check_principal_bind(
+        &self,
+        _request: Request<paigasus_proto::paigasus::iam::v1::CheckPrincipalBindRequest>,
+    ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckPrincipalBindResponse>, Status> {
+        Err(Status::unimplemented("not served yet"))
+    }
+
     /// `AuthorizeAudited` (SMA-802): a self-only decision that writes exactly one audit row per
     /// call. The handler calls `decide_unaudited`, so a deny does not also reach the denial
     /// buffer. An allow whose row cannot be written is never returned (fail closed).

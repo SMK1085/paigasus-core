@@ -200,6 +200,28 @@ fn single_rejection(rejection: ToolPolicyRejection) -> pb::ToolPolicyRejections 
 
 #[tonic::async_trait]
 impl ToolPolicyService for ToolPolicyGrpc {
+    // SMA-793 stub: a later task of the plan serves these rpcs.
+    async fn put_agent_policy_set(
+        &self,
+        _request: Request<paigasus_proto::paigasus::iam::v1::PutAgentPolicySetRequest>,
+    ) -> Result<Response<paigasus_proto::paigasus::iam::v1::PutAgentPolicySetResponse>, Status> {
+        Err(Status::unimplemented("not served yet"))
+    }
+
+    async fn get_agent_policy_set(
+        &self,
+        _request: Request<paigasus_proto::paigasus::iam::v1::GetAgentPolicySetRequest>,
+    ) -> Result<Response<paigasus_proto::paigasus::iam::v1::GetAgentPolicySetResponse>, Status> {
+        Err(Status::unimplemented("not served yet"))
+    }
+
+    async fn get_compiled_agent_policies(
+        &self,
+        _request: Request<paigasus_proto::paigasus::iam::v1::GetCompiledAgentPoliciesRequest>,
+    ) -> Result<Response<paigasus_proto::paigasus::iam::v1::GetCompiledAgentPoliciesResponse>, Status> {
+        Err(Status::unimplemented("not served yet"))
+    }
+
     async fn put_tool(&self, request: Request<pb::PutToolRequest>) -> Result<Response<pb::PutToolResponse>, Status> {
         let started = Instant::now();
         let result: Result<Response<pb::PutToolResponse>, Status> = async {

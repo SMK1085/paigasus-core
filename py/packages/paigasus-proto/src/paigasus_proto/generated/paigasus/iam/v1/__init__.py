@@ -6,6 +6,7 @@
 __all__ = (
     "AcceptHeldToolPolicyVersionRequest",
     "AcceptHeldToolPolicyVersionResponse",
+    "AgentPolicySetVersion",
     "ApiKey",
     "ApiKeyStatus",
     "ArchiveOrganizationRequest",
@@ -29,6 +30,10 @@ __all__ = (
     "CatalogWriteAccepted",
     "ChangeUserEmailRequest",
     "ChangeUserEmailResponse",
+    "CheckAgentPrincipalRequest",
+    "CheckAgentPrincipalResponse",
+    "CheckPrincipalBindRequest",
+    "CheckPrincipalBindResponse",
     "ComparisonOp",
     "CompiledToolPolicySet",
     "CountWithinShape",
@@ -60,6 +65,10 @@ __all__ = (
     "FindUserByEmailRequest",
     "FindUserByEmailResponse",
     "FormerlyShape",
+    "GetAgentPolicySetRequest",
+    "GetAgentPolicySetResponse",
+    "GetCompiledAgentPoliciesRequest",
+    "GetCompiledAgentPoliciesResponse",
     "GetCompiledFloorPoliciesRequest",
     "GetCompiledFloorPoliciesResponse",
     "GetCompiledToolPoliciesRequest",
@@ -133,6 +142,8 @@ __all__ = (
     "PredicatePair",
     "PrincipalKind",
     "Project",
+    "PutAgentPolicySetRequest",
+    "PutAgentPolicySetResponse",
     "PutFloorPolicySetRequest",
     "PutFloorPolicySetResponse",
     "PutPolicyRequest",
@@ -763,6 +774,35 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class AgentPolicySetVersion(betterproto2.Message):
+    """
+    SMA-793: one stored version of the agent policy set of an org.
+    """
+
+    org_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    version: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
+
+    source: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    schema_revision: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
+
+    created_by: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "AgentPolicySetVersion", AgentPolicySetVersion
+)
+
+
+@dataclass(eq=False, repr=False)
 class ApiKey(betterproto2.Message):
     """
     ApiKey never carries the secret or its hash — only display/lifecycle
@@ -1116,6 +1156,60 @@ class ChangeUserEmailResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "ChangeUserEmailResponse", ChangeUserEmailResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class CheckAgentPrincipalRequest(betterproto2.Message):
+    """
+    SMA-793, spec section 5.10. The right is the action CheckAgentPrincipals on the org.
+    """
+
+    principal_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    org_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CheckAgentPrincipalRequest", CheckAgentPrincipalRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class CheckAgentPrincipalResponse(betterproto2.Message):
+    in_org: "bool" = betterproto2.field(1, betterproto2.TYPE_BOOL)
+
+    active: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CheckAgentPrincipalResponse", CheckAgentPrincipalResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class CheckPrincipalBindRequest(betterproto2.Message):
+    """
+    SMA-793, spec section 5.11. The answer is the same for "not found" and "not allowed".
+    """
+
+    principal_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    org_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CheckPrincipalBindRequest", CheckPrincipalBindRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class CheckPrincipalBindResponse(betterproto2.Message):
+    allowed: "bool" = betterproto2.field(1, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CheckPrincipalBindResponse", CheckPrincipalBindResponse
 )
 
 
@@ -1678,6 +1772,56 @@ class FormerlyShape(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.iam.v1", "FormerlyShape", FormerlyShape)
+
+
+@dataclass(eq=False, repr=False)
+class GetAgentPolicySetRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetAgentPolicySetRequest", GetAgentPolicySetRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetAgentPolicySetResponse(betterproto2.Message):
+    set: "AgentPolicySetVersion | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetAgentPolicySetResponse", GetAgentPolicySetResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetCompiledAgentPoliciesRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1",
+    "GetCompiledAgentPoliciesRequest",
+    GetCompiledAgentPoliciesRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetCompiledAgentPoliciesResponse(betterproto2.Message):
+    version: "int" = betterproto2.field(1, betterproto2.TYPE_UINT64)
+
+    cedar: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    schema_revision: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1",
+    "GetCompiledAgentPoliciesResponse",
+    GetCompiledAgentPoliciesResponse,
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -2988,6 +3132,43 @@ class Project(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.iam.v1", "Project", Project)
+
+
+@dataclass(eq=False, repr=False)
+class PutAgentPolicySetRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    source: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    expected_version: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PutAgentPolicySetRequest", PutAgentPolicySetRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutAgentPolicySetResponse(betterproto2.Message):
+    """
+
+
+    Oneofs:
+        - result:
+    """
+
+    accepted: "AgentPolicySetVersion | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True, group="result"
+    )
+
+    rejected: "ToolPolicyRejections | None" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, optional=True, group="result"
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PutAgentPolicySetResponse", PutAgentPolicySetResponse
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -4350,6 +4531,48 @@ class AuthorizationServiceStub(betterproto2_grpclib.ServiceStub):
             metadata=metadata,
         )
 
+    async def check_agent_principal(
+        self,
+        message: "CheckAgentPrincipalRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "CheckAgentPrincipalResponse":
+        """
+        SMA-793, spec section 5.10. Run-start check of the principal of an agent run.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.AuthorizationService/CheckAgentPrincipal",
+            message,
+            CheckAgentPrincipalResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def check_principal_bind(
+        self,
+        message: "CheckPrincipalBindRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "CheckPrincipalBindResponse":
+        """
+        SMA-793, spec section 5.11. Check at the inbox bind, with the caller's own credential.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.AuthorizationService/CheckPrincipalBind",
+            message,
+            CheckPrincipalBindResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
 
 class OutboxServiceStub(betterproto2_grpclib.ServiceStub):
     async def list_dead_letters(
@@ -5224,6 +5447,63 @@ class ToolPolicyServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.ToolPolicyService/RunToolPolicyRecompile",
             message,
             RunToolPolicyRecompileResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def put_agent_policy_set(
+        self,
+        message: "PutAgentPolicySetRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PutAgentPolicySetResponse":
+        """
+        SMA-793: the agent policy set of an org (Pgs::Agents).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/PutAgentPolicySet",
+            message,
+            PutAgentPolicySetResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_agent_policy_set(
+        self,
+        message: "GetAgentPolicySetRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetAgentPolicySetResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/GetAgentPolicySet",
+            message,
+            GetAgentPolicySetResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_compiled_agent_policies(
+        self,
+        message: "GetCompiledAgentPoliciesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetCompiledAgentPoliciesResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/GetCompiledAgentPolicies",
+            message,
+            GetCompiledAgentPoliciesResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

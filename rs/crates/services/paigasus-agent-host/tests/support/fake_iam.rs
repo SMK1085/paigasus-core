@@ -81,6 +81,21 @@ impl AuthnService for Svc {
 
 #[tonic::async_trait]
 impl AuthorizationService for Svc {
+    // SMA-793 stub: a later task of the plan serves this rpc.
+    async fn check_agent_principal(
+        &self,
+        _request: Request<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalRequest>,
+    ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse>, Status> {
+        Err(Status::unimplemented("not served"))
+    }
+
+    async fn check_principal_bind(
+        &self,
+        _request: Request<paigasus_proto::paigasus::iam::v1::CheckPrincipalBindRequest>,
+    ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckPrincipalBindResponse>, Status> {
+        Err(Status::unimplemented("not served"))
+    }
+
     async fn authorize_audited(&self, _request: Request<AuthorizeAuditedRequest>) -> Result<Response<AuthorizeAuditedResponse>, Status> {
         Err(Status::unimplemented("AuthorizeAudited"))
     }
