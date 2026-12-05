@@ -289,14 +289,14 @@ impl Protocol for AnthropicStream {
             }
             "content_block_delta" => {
                 let i = block_index(&value)?;
-                let d = value.get("delta").and_then(Value::as_object).ok_or(Malformed("delta"))?.clone();
-                let dty = d.get("type").and_then(Value::as_str).ok_or(Malformed("delta_type"))?.to_owned();
+                let d = value.get("delta").and_then(Value::as_object).ok_or(Malformed("delta"))?;
+                let dty = d.get("type").and_then(Value::as_str).ok_or(Malformed("delta_type"))?;
                 let decided = matches!(verdicts.get(&key(i)), Some(v) if *v != Verdict::PassThrough);
                 let observed = verdicts.get(&key(i)) == Some(&Verdict::PassThrough);
                 let cap = self.cap;
                 let b = self.open_block(i)?;
                 let mut touches = Vec::new();
-                match (b.kind, dty.as_str()) {
+                match (b.kind, dty) {
                     (Kind::ToolUse, "input_json_delta") => {
                         let pj = d.get("partial_json").and_then(Value::as_str).ok_or(StepError::Deviation("partial_json"))?;
                         if !decided && !b.overflowed {
@@ -308,7 +308,7 @@ impl Protocol for AnthropicStream {
                     (Kind::ToolUse, _) => return Err(StepError::Deviation("tool_delta_type")),
                     (Kind::Other, _) => {
                         if !decided && !b.overflowed {
-                            let raw = Value::Object(d);
+                            let raw = Value::Object(d.clone());
                             let n = raw_len(&raw);
                             b.raws.push(raw);
                             b.retain(n, observed, cap);

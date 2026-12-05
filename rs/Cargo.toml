@@ -181,6 +181,8 @@ wasm-bindgen = "0.2"
 # Rust impl" half of the ADR-0005 parity harness, SMA-433). Dev-dependency only — never enters a
 # published artifact.
 proptest = "1"
+# memchr — SMA-761: the SSE splitter scans for line ends with memchr2. Already locked through serde_json.
+memchr = "2"
 # syn / quote / proc-macro2 — the proc-macro toolchain for `paigasus-proto-derive` (SMA-438's
 # #[derive(Auditable)]). All three are ALREADY in Cargo.lock as transitive deps of async-trait
 # and thiserror-impl (proc-macro2 1.0.106, quote 1.0.45, syn 2.0.117 AND syn 3.0.3), so this

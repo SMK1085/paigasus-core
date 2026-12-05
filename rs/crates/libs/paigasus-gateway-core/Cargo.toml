@@ -28,6 +28,8 @@ cedar-policy = { workspace = true }
 paigasus-proto = { workspace = true }
 # The decision record's ids and org (SMA-755). No clock and no entropy: the caller passes both in.
 uuid = { workspace = true }
+# The SSE splitter finds line ends with `memchr2` (SMA-761). Already in rs/Cargo.lock through serde_json.
+memchr = { workspace = true }
 
 [dev-dependencies]
 # The differential oracle's hostile-stream generators (spec § 8.1). `bytes` and `serde_json` are

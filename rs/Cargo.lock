@@ -3467,6 +3467,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "cedar-policy",
+ "memchr",
  "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-proto",
