@@ -271,15 +271,15 @@ The default threshold is three fifths of the room. At run time, a `compact_at_to
 The turn sends the exact tool definitions of the run, but it runs only the `memory` tool. Any other tool call gets a tool error.
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
 The flush turn can end `context_exceeded`: its last model call ends with `Length` (or has no
-recorded finish) and fills the window, or the gateway returns the 400 error. A last call that ends
-with `Stop` at the window ends the flush `Done`. The earlier calls of the turn can have changed the
-memory.
-The host then commits these memory changes first, then closes the thread. Three errors of this commit stop the close:
+recorded finish) and fills the window, or the gateway returns the 400 error. The earlier calls of
+the turn can have changed the memory.
+After a `context_exceeded` flush, the host commits these memory changes first, then closes the thread. Three errors of this commit stop the close:
 - A lost lease drops the lease. The host writes nothing more.
 - An unknown outcome of the COMMIT drops the lease, and the host writes nothing more. The counter `agent_host_commit_outcome_unknown_total` goes up.
 - `NotCompactable` (an open deferral or a closed thread) ends the compaction with no close.
 
 A different error of this commit (for example a rejected memory change) does not stop the close. The host writes a WARN and closes the thread.
+A last flush call that ends with `Stop` at the window ends the flush `Done`, not `context_exceeded`. The compaction then goes on as for any `Done` flush: with `summarize`, the memory commits and the summary call follows, and the thread stays open. With `rotate`, the memory commits and the thread closes, as for every rotate.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
