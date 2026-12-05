@@ -617,10 +617,21 @@ mod tests {
         });
         let ctx = Arc::new(DecisionContext::new("principal", "scope", None));
         let turn = Arc::new(ToolTurn::Unavailable("unit test"));
-        let out: Vec<Bytes> = relay(Format::OpenAiChat, ti.limits, upstream, None, StreamUsage::Chat(UsageScanner::new()), ti, ctx, turn, TERMINAL, Vec::new())
-            .map(|r| r.expect("infallible"))
-            .collect()
-            .await;
+        let out: Vec<Bytes> = relay(
+            Format::OpenAiChat,
+            ti.limits,
+            upstream,
+            None,
+            StreamUsage::Chat(UsageScanner::new()),
+            ti,
+            ctx,
+            turn,
+            TERMINAL,
+            Vec::new(),
+        )
+        .map(|r| r.expect("infallible"))
+        .collect()
+        .await;
         String::from_utf8(out.concat()).expect("utf-8")
     }
 
