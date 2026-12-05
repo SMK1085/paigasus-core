@@ -101,15 +101,16 @@ pub(crate) enum Step {
 }
 
 pub(crate) enum StepError {
-    Malformed,
+    /// The name of the rule that failed (SMA-762).
+    Malformed(&'static str),
     Deviation(&'static str),
     /// A record after the terminal event (SMA-769 R3): dropped and counted, never a failure.
     AfterEnd,
 }
 
 impl From<Malformed> for StepError {
-    fn from(_: Malformed) -> Self {
-        StepError::Malformed
+    fn from(m: Malformed) -> Self {
+        StepError::Malformed(m.0)
     }
 }
 

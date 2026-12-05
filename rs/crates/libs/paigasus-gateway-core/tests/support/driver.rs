@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use bytes::Bytes;
-use paigasus_gateway_core::{Action, BlockCode, DecidedCall, Decision, Format, Interceptor, Limits, Metric, OnFailure, ToolCall};
+use paigasus_gateway_core::{Action, BlockCode, DecidedCall, Decision, Format, Interceptor, Limits, Metric, OnFailure, RuleHit, ToolCall};
 
 pub const TERMINAL: &[u8] = b"\n\ndata: {\"error\":{\"message\":\"terminal\"}}\n\n";
 
@@ -21,6 +21,10 @@ pub struct Outcome {
     /// Whether the interceptor aborted (749 D17): it emitted its terminal frame. An abort counts
     /// no metric.
     pub aborted: bool,
+    /// Every rule hit, in order (SMA-762).
+    pub rules: Vec<RuleHit>,
+    /// The record index of every dropped record (SMA-762).
+    pub dropped: Vec<usize>,
 }
 
 impl Outcome {
@@ -73,6 +77,8 @@ pub fn drive(format: Format, limits: Limits, chunks: &[&[u8]], decide: &dyn Fn(&
         finished: false,
         metrics: Vec::new(),
         aborted: false,
+        rules: Vec::new(),
+        dropped: Vec::new(),
     };
     let mut pending = Vec::new();
     for c in chunks {
@@ -82,6 +88,8 @@ pub fn drive(format: Format, limits: Limits, chunks: &[&[u8]], decide: &dyn Fn(&
     pending.extend(i.finish(now));
     run(&mut i, &mut pending, &mut o, decide, now, terminal);
     o.finished = i.is_finished();
+    o.rules = i.rule_hits().to_vec();
+    o.dropped = i.dropped_records().to_vec();
     o
 }
 

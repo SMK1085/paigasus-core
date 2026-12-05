@@ -32,6 +32,34 @@ pub struct DeciderError {
     pub reason: &'static str,
 }
 
+/// The class of a rule hit (SMA-762).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleClass {
+    Malformed,
+    Deviation,
+}
+
+impl RuleClass {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleClass::Malformed => "malformed",
+            RuleClass::Deviation => "deviation",
+        }
+    }
+}
+
+/// One rule hit: the 0-based index of the SSE item, the class and the rule name (SMA-762).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleHit {
+    pub record: usize,
+    pub class: RuleClass,
+    pub rule: &'static str,
+}
+
+/// The most rule hits and dropped-record indices one stream keeps (SMA-762, Review Focus 4).
+pub(crate) const MAX_RULE_HITS: usize = 256;
+
 /// A counter or histogram sample for the gateway to record (P-9). Labels are closed sets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Metric {
@@ -108,6 +136,10 @@ pub struct Interceptor {
     out: Vec<Action>,
     /// The field plan of the request (SMA-753 P3). `None`: the report entries carry no fields.
     plan: Option<Arc<FieldPlan>>,
+    /// The count of SSE items seen so far (SMA-762).
+    items: usize,
+    hits: Vec<RuleHit>,
+    dropped: Vec<usize>,
 }
 
 fn choice_of(k: HoldKey) -> u32 {
@@ -148,6 +180,9 @@ impl Interceptor {
             ended: false,
             last_emit: now,
             plan: None,
+            items: 0,
+            hits: Vec::new(),
+            dropped: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -269,6 +304,20 @@ impl Interceptor {
         self.queued
     }
 
+    /// Every rule hit of the stream, in order, up to `MAX_RULE_HITS` (SMA-762).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn rule_hits(&self) -> &[RuleHit] {
+        &self.hits
+    }
+
+    /// The index of every dropped record, in order, up to `MAX_RULE_HITS` (SMA-762).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn dropped_records(&self) -> &[usize] {
+        &self.dropped
+    }
+
     #[cfg(test)]
     fn retained_bytes(&self) -> usize {
         self.proto.retained()
@@ -276,22 +325,38 @@ impl Interceptor {
 
     // ---- input ---------------------------------------------------------------------------------
 
+    fn hit(&mut self, record: usize, class: RuleClass, rule: &'static str) {
+        if self.hits.len() < MAX_RULE_HITS {
+            self.hits.push(RuleHit { record, class, rule });
+        }
+    }
+
+    fn drop_record(&mut self, record: usize, reason: &'static str) {
+        self.count(Metric::RecordDropped(reason));
+        if self.dropped.len() < MAX_RULE_HITS {
+            self.dropped.push(record);
+        }
+    }
+
     fn item(&mut self, item: SseItem, now: Instant) {
+        let index = self.items;
+        self.items += 1;
         // D4: after the end marker every record is dropped, an oversized one included. It must not
         // become a stream failure that rules on a hold still waiting for the decider.
         if self.after_end {
-            self.count(Metric::RecordDropped("after_done"));
+            self.drop_record(index, "after_done");
             return;
         }
         let rec = match item {
             // R3: after the terminal event every record but `[DONE]` is dropped, so an oversized
             // one must not become a failure that rules on the hold the decider owns either.
             SseItem::Oversized if self.after_terminal => {
-                self.count(Metric::RecordDropped("after_done"));
+                self.drop_record(index, "after_done");
                 return;
             }
             SseItem::Oversized => {
-                self.count(Metric::RecordDropped("oversized"));
+                self.hit(index, RuleClass::Deviation, "oversized");
+                self.drop_record(index, "oversized");
                 self.stream_failure(now);
                 return;
             }
@@ -303,17 +368,19 @@ impl Interceptor {
             return;
         }
         match self.proto.step(rec, &self.verdicts) {
-            Err(StepError::Malformed) => {
-                self.count(Metric::RecordDropped("malformed"));
+            Err(StepError::Malformed(rule)) => {
+                self.hit(index, RuleClass::Malformed, rule);
+                self.drop_record(index, "malformed");
                 if !self.queue.is_empty() {
                     self.stream_failure(now);
                 }
             }
             Err(StepError::Deviation(why)) => {
-                self.count(Metric::RecordDropped(if why == "late_fragment" { "late_fragment" } else { "malformed" }));
+                self.hit(index, RuleClass::Deviation, why);
+                self.drop_record(index, if why == "late_fragment" { "late_fragment" } else { "malformed" });
                 self.stream_failure(now);
             }
-            Err(StepError::AfterEnd) => self.count(Metric::RecordDropped("after_done")),
+            Err(StepError::AfterEnd) => self.drop_record(index, "after_done"),
             Ok(Step::UpstreamError(frame)) => {
                 if !self.queue.is_empty() || self.any_open() {
                     let acts = if self.proto.upstream_error_is_terminal() {
@@ -673,6 +740,83 @@ mod tests {
     /// A decision vector without detail, as the interceptor takes it (SMA-755).
     fn plain(d: Vec<Decision>) -> Vec<DecidedCall> {
         d.into_iter().map(DecidedCall::from).collect()
+    }
+
+    #[test]
+    fn rule_hits_name_the_rule_class_and_record() {
+        let chunks = vec![
+            text(0, "a"),
+            "data: {\"choices\":NaN}\n\n".to_owned(),
+            call(0, 0, "read", "{"),
+            "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\"}\n\n".to_owned(),
+            finish(0),
+        ];
+        let (_, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert_eq!(
+            i.rule_hits(),
+            [
+                RuleHit {
+                    record: 1,
+                    class: RuleClass::Malformed,
+                    rule: "json"
+                },
+                RuleHit {
+                    record: 3,
+                    class: RuleClass::Deviation,
+                    rule: "chunk_without_choices"
+                },
+            ]
+        );
+        assert_eq!(i.dropped_records(), [1, 3]);
+    }
+
+    // Review Focus 5.
+    #[test]
+    fn rule_hit_record_index_counts_every_splitter_item() {
+        let body = format!("\u{feff}{}: keep\n\ndata: {{\"choices\":NaN}}\n\ndata: [DONE]\n\ndata: {{\"choices\":NaN}}\n\n", text(0, "a"));
+        // One push, and one push per char: the same hits and drops.
+        let whole = vec![body.clone()];
+        let per_char: Vec<String> = body.chars().map(String::from).collect();
+        for chunks in [whole, per_char] {
+            let (_, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+            assert_eq!(
+                i.rule_hits(),
+                [RuleHit {
+                    record: 1,
+                    class: RuleClass::Malformed,
+                    rule: "json"
+                }]
+            );
+            assert_eq!(i.dropped_records(), [1, 3]);
+        }
+    }
+
+    #[test]
+    fn an_oversized_record_is_a_deviation_hit() {
+        // limits().max_record_bytes is 4096.
+        let chunks = vec![text(0, "a"), args(0, 0, &"x".repeat(5000))];
+        let (_, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert_eq!(
+            i.rule_hits(),
+            [RuleHit {
+                record: 1,
+                class: RuleClass::Deviation,
+                rule: "oversized"
+            }]
+        );
+        assert_eq!(i.dropped_records(), [1]);
+    }
+
+    // Review Focus 4.
+    #[test]
+    fn rule_hits_stop_at_the_cap() {
+        let chunks: Vec<String> = std::iter::repeat_n("data: {\"choices\":NaN}\n\n".to_owned(), 300).collect();
+        let (r, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert_eq!(i.rule_hits().len(), MAX_RULE_HITS);
+        assert_eq!(i.rule_hits()[MAX_RULE_HITS - 1].record, MAX_RULE_HITS - 1);
+        assert_eq!(i.dropped_records().len(), MAX_RULE_HITS);
+        let counted = r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count();
+        assert_eq!(counted, 300);
     }
 
     #[test]

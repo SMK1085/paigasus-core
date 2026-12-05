@@ -178,7 +178,7 @@ impl Protocol for AnthropicStream {
         let ev: &'static str = EVENTS.iter().copied().find(|e| *e == ty).ok_or(Malformed("unknown_event"))?;
         // The splitter yields an empty `event:` value as `Some("")`; that is an absent name, not a mismatch.
         if rec.event.as_deref().filter(|e| !e.is_empty()).is_some_and(|e| e != ev) {
-            return Err(StepError::Malformed);
+            return Err(StepError::Malformed("event_mismatch"));
         }
         match ev {
             "ping" => Ok(plain(ev, rec, value, Vec::new())),
@@ -316,7 +316,7 @@ impl Protocol for AnthropicStream {
                         touches.push(key(i));
                     }
                     (Kind::Text, "text_delta" | "citations_delta") | (Kind::Thinking, "thinking_delta" | "signature_delta") | (Kind::Server, "input_json_delta") => {}
-                    _ => return Err(StepError::Malformed),
+                    _ => return Err(StepError::Malformed("delta_type")),
                 }
                 Ok(plain(ev, rec, value, touches))
             }
@@ -704,7 +704,7 @@ mod tests {
             Ok(Step::Frame { completed, .. }) => Ok(completed[0].1[0].arguments.clone()),
             Ok(_) => panic!("not a frame"),
             Err(StepError::Deviation(d)) => Err(d),
-            Err(StepError::Malformed) => Err("malformed"),
+            Err(StepError::Malformed(_)) => Err("malformed"),
             Err(StepError::AfterEnd) => Err("after_end"),
         }
     }
@@ -740,7 +740,7 @@ mod tests {
         match p.step(rec(tool_start(0, id, name)), &Verdicts::new()) {
             Ok(_) => Ok(()),
             Err(StepError::Deviation(d)) => Err(d),
-            Err(StepError::Malformed) => Err("malformed"),
+            Err(StepError::Malformed(_)) => Err("malformed"),
             Err(StepError::AfterEnd) => Err("after_end"),
         }
     }

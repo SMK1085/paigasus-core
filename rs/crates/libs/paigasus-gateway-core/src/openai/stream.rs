@@ -918,7 +918,7 @@ mod tests {
         let v = Verdicts::new();
         start_call(&mut p, &v);
         let r = p.step(rec(&chunk(json!([{"index":0,"delta":null}]))), &v);
-        assert!(matches!(r, Err(StepError::Malformed)));
+        assert!(matches!(r, Err(StepError::Malformed(_))));
         // Through the interceptor, the non-empty queue makes it a stream failure under block.
         let chunks = vec![
             format!(
