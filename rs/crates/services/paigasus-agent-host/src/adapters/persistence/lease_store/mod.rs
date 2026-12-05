@@ -13,7 +13,7 @@ use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{LeaseRepository, StoreError};
 use paigasus_agent_host_core::run::LeaseToken;
-use paigasus_observability::names;
+use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
@@ -200,8 +200,8 @@ fn store(e: impl std::fmt::Display) -> StoreError {
 }
 
 /// Count one lost lease of `operation`.
-pub(crate) fn lost(operation: &'static str) {
-    metrics::counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, "operation" => operation).increment(1);
+pub(crate) fn lost(operation: LeaseLostOperation) {
+    operation.count();
 }
 
 #[async_trait]
@@ -270,7 +270,7 @@ impl LeaseRepository for PgLeaseStore {
         // revive the lease (ADR-0028 (c)).
         if !lock_live_lease(&txn, handle.inbox().uuid(), handle.token()).await.map_err(to_store)? {
             txn.rollback().await.map_err(to_store)?;
-            lost("heartbeat");
+            lost(LeaseLostOperation::Heartbeat);
             return Err(HeartbeatError::LeaseLost);
         }
         let stmt = Statement::from_sql_and_values(
@@ -281,7 +281,7 @@ impl LeaseRepository for PgLeaseStore {
         let result = txn.execute_raw(stmt).await.map_err(to_store)?;
         txn.commit().await.map_err(to_store)?;
         if result.rows_affected() == 0 {
-            lost("heartbeat");
+            lost(LeaseLostOperation::Heartbeat);
             return Err(HeartbeatError::LeaseLost);
         }
         Ok(())

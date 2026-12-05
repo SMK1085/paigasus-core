@@ -545,6 +545,9 @@ fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
 
 /// Registers the `# HELP` and `# TYPE` text of the metric families of this service. The names
 /// come from `names::`, so they cannot drift from `names::ALL`.
+/// The help text of `AGENT_HOST_LEASE_LOST_TOTAL`. It names every `LeaseLostOperation`.
+const LEASE_LOST_HELP: &str = "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown, deadline, flush, compaction, close_thread or compaction_guard).";
+
 fn describe_agent_host_metrics() {
     use metrics::{describe_counter, describe_gauge, describe_histogram};
 
@@ -563,10 +566,7 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL,
         "Duplicate inbox inserts whose type or data differ from the stored row, labeled by channel."
     );
-    describe_counter!(
-        names::AGENT_HOST_LEASE_LOST_TOTAL,
-        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown, deadline, flush, compaction, close_thread or compaction_guard)."
-    );
+    describe_counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, LEASE_LOST_HELP);
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
     describe_counter!(
@@ -660,4 +660,17 @@ fn describe_agent_host_metrics() {
         "agent_host_memory_refusals_total",
         "Memory tool commands that the agent host refused, labeled by kind (conflict, cap, path, sealed, store)."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paigasus_observability::names::LeaseLostOperation;
+
+    #[test]
+    fn the_lease_lost_help_names_every_operation() {
+        for operation in LeaseLostOperation::ALL {
+            assert!(LEASE_LOST_HELP.contains(operation.as_str()), "{} is not in {LEASE_LOST_HELP}", operation.as_str());
+        }
+    }
 }

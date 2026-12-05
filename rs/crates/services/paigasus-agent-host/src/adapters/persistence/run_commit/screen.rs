@@ -8,7 +8,7 @@
 
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::run::{CommitError, ScreenOut, ScreenResult, replace_nul};
-use paigasus_observability::names;
+use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
@@ -16,7 +16,7 @@ use super::{PgRunCommitter, abort, check_handle, db_err, lock_lease, stmt};
 use crate::adapters::persistence::lease_store::commit_or_poison;
 
 /// The operation label of a lost lease.
-const OPERATION: &str = "screen_out";
+const OPERATION: LeaseLostOperation = LeaseLostOperation::ScreenOut;
 
 /// `$1` = event, `$2` = run, `$3` = the screen error. Only a pending event of this run.
 const SCREEN_EVENT_SQL: &str = "UPDATE inbox_event SET status = 'dead', last_error = $3 \

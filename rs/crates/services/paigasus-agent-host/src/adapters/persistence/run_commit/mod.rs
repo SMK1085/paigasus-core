@@ -14,7 +14,7 @@ mod host_fault;
 mod screen;
 mod shutdown;
 
-pub use compaction::{LOST_OPERATIONS, prime_lost_metrics};
+pub use compaction::prime_lost_metrics;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -26,6 +26,7 @@ use paigasus_agent_host_core::ports::RunCommitter;
 use paigasus_agent_host_core::run::{
     BackOff, CloseThread, CommitError, Committed, CompactionRecord, EventDelay, FlushRecord, GuardUpdate, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX,
 };
+use paigasus_observability::names::LeaseLostOperation;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, RuntimeErr, Statement, Value};
 use uuid::Uuid;
 
@@ -100,7 +101,7 @@ impl RunCommitter for PgRunCommitter {
 
 /// The check of a handle before a fenced write of `operation`. A poisoned handle sends no SQL and
 /// counts nothing. A run or a token that is not the open claim of the handle is a lost lease.
-fn check_handle(h: &LeaseHandle, run: &RunId, token: LeaseToken, operation: &'static str) -> Result<(), CommitError> {
+fn check_handle(h: &LeaseHandle, run: &RunId, token: LeaseToken, operation: LeaseLostOperation) -> Result<(), CommitError> {
     if h.is_poisoned() {
         return Err(CommitError::LeaseLost);
     }
@@ -121,7 +122,7 @@ async fn lock_lease(txn: &DatabaseTransaction, inbox: Uuid, token: LeaseToken) -
 
 /// Roll back after a failed step of `operation`, and return its error. A `LeaseLost` counts one
 /// lost lease.
-async fn abort(txn: DatabaseTransaction, e: CommitError, operation: &'static str) -> CommitError {
+async fn abort(txn: DatabaseTransaction, e: CommitError, operation: LeaseLostOperation) -> CommitError {
     let _ = txn.rollback().await;
     if matches!(e, CommitError::LeaseLost) {
         lost(operation);
@@ -184,8 +185,22 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(series.len(), 4, "{series:?}");
-        for operation in LOST_OPERATIONS {
+        assert_eq!(series.len(), 12, "{series:?}");
+        let every = [
+            "heartbeat",
+            "claim",
+            "commit",
+            "screen_out",
+            "back_off",
+            "host_fault",
+            "release_after_shutdown",
+            "deadline",
+            "flush",
+            "compaction",
+            "close_thread",
+            "compaction_guard",
+        ];
+        for operation in every {
             let key = format!("{}[\"operation={operation}\"]", paigasus_observability::names::AGENT_HOST_LEASE_LOST_TOTAL);
             assert!(series.contains(&(key.clone(), 0)), "{key} in {series:?}");
         }
