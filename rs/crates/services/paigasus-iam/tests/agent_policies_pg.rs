@@ -145,3 +145,28 @@ async fn m0019_down_drops_the_table_and_up_makes_it_again() {
     Migrator::up(&db, None).await.expect("m0019 up again");
     assert!(exists(db.clone()).await);
 }
+
+#[tokio::test]
+async fn an_expected_version_of_u64_max_is_a_conflict() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    // `expected + 1` overflows. The adapter must answer with a conflict, not panic.
+    let err = insert(&db, u64::MAX, &version(org, 1)).await.unwrap_err();
+    assert!(matches!(err, RepositoryError::Conflict(ConflictKind::ToolPolicyVersion)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_version_that_is_not_expected_plus_one_is_a_conflict() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    insert(&db, 0, &version(org, 1)).await.unwrap();
+    for (expected, number) in [(1, 3), (1, 1), (0, 2)] {
+        let err = insert(&db, expected, &version(org, number)).await.unwrap_err();
+        assert!(matches!(err, RepositoryError::Conflict(ConflictKind::ToolPolicyVersion)), "{expected} {number}: {err:?}");
+    }
+    assert_eq!(PgAgentPolicyRepository::new(db).live(org).await.unwrap().unwrap().version, 1);
+}

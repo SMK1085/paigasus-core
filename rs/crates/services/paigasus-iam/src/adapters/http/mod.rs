@@ -67,9 +67,9 @@ use crate::adapters::oidc::jwks::{HttpJwksFetcher, IdpTls, InMemoryJwksCache, Jw
 use crate::adapters::oidc::redis_cache::RedisJwksCache;
 use crate::adapters::oidc::validator::OidcAuthenticator;
 use crate::adapters::persistence::{
-    PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPolicyStore,
-    PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository, PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository, PgToolPolicies,
-    SeaOrmUnitOfWork,
+    PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgMembershipRepository, PgOrganizationRepository,
+    PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository, PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository,
+    PgToolPolicies, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
 use crate::application::api_keys::{ApiKeyService, ApiKeyServiceDeps};
@@ -350,6 +350,7 @@ impl AppState {
         };
         self.tool_policies = Some(ToolPolicyService::new(ToolPolicyServiceDeps {
             repo: Arc::new(PgToolPolicies::new(self.db.clone())),
+            agent_repo: Arc::new(PgAgentPolicyRepository::new(self.db.clone())),
             orgs: Arc::new(PgOrganizationRepository::new(self.db.clone(), self.gens.clone())),
             compiler,
             authorize: self.authorize.clone(),

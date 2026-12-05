@@ -64,7 +64,7 @@ impl AgentPolicyRepository for PgAgentPolicyRepository {
     async fn insert_live_in(&self, tx: &dyn Transaction, expected: u64, v: &AgentPolicyVersion) -> Result<(), RepositoryError> {
         let txn = recover_txn(tx)?;
         // The new version must follow the expected one. Anything else is a stale writer.
-        if v.version != expected + 1 {
+        if expected.checked_add(1) != Some(v.version) {
             return Err(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion));
         }
         if expected > 0 {

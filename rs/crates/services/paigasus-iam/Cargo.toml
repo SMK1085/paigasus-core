@@ -26,7 +26,7 @@ paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 # `adapters::persistence::pg_audit_log`, SMA-446 Unit 4).
 paigasus-observability = { workspace = true }
 metrics = { workspace = true }
-paigasus-kernel = { workspace = true }
+paigasus-kernel = { workspace = true, features = ["tool-policy"] }
 # `adapters::authz::policy_snapshot` names `cedar_policy::PolicyId` directly to detect
 # (and `tracing::warn!` on) a role grant whose template `PolicyEngine::compile` silently
 # skipped — the root Cargo.toml already anticipates this crate as cedar-policy's second
