@@ -173,11 +173,22 @@ impl<M: Model> Model for RetryAfterCap<M> {
 pub struct CanonicalRequest<M>(pub M);
 
 /// The request with every object rebuilt in sorted key order. If the round trip fails, the
-/// request stays as it is.
+/// request stays as it is and a `warn` line says so: the request still goes out, but its bytes
+/// can then depend on map order.
 fn canonical_request(request: ModelRequest) -> ModelRequest {
-    match serde_json::to_value(&request) {
-        Ok(value) => serde_json::from_value(canonical_json(value)).unwrap_or(request),
-        Err(_) => request,
+    let value = match serde_json::to_value(&request) {
+        Ok(value) => value,
+        Err(e) => {
+            tracing::warn!(error = %e, "the model request was sent without canonical key order: it does not serialize");
+            return request;
+        }
+    };
+    match serde_json::from_value(canonical_json(value)) {
+        Ok(canonical) => canonical,
+        Err(e) => {
+            tracing::warn!(error = %e, "the model request was sent without canonical key order: it does not deserialize");
+            request
+        }
     }
 }
 
@@ -549,6 +560,78 @@ mod tests {
         ]))
         .unwrap();
         request
+    }
+
+    /// A request with every `Item` and `ContentPart` variant, a cache hint, a temperature and a
+    /// provider tool type. Its objects have unsorted keys.
+    fn request_with_every_variant() -> ModelRequest {
+        use paigasus_helikon::core::{CacheBreakpoints, CacheHint, CacheTtl, ToolDef};
+        let mut request = ModelRequest::new();
+        request.messages = serde_json::from_value(serde_json::json!([
+            {"type": "system", "content": [{"type": "text", "text": "sys"}]},
+            {"type": "user_message", "content": [
+                {"type": "text", "text": "hi"},
+                {"type": "image", "source": {"type": "url", "url": "https://example.test/i.png"}},
+                {"type": "audio", "source": {"type": "base64", "mime_type": "audio/wav", "data": "AAAA"}},
+            ]},
+            {"type": "assistant_message", "agent": "agent-a", "content": [
+                {"type": "reasoning", "text": "think"},
+                {"type": "tool_use", "call_id": "c1", "name": "memory", "args": {"z": 1, "a": {"y": 2, "b": [{"q": 1, "c": 2}]}}},
+                {"type": "provider_data", "provider": "anthropic", "call_id": "c1", "data": {"z": 1, "a": 2}},
+                {"type": "provider_data", "provider": "anthropic", "data": {"z": 1, "a": 2}},
+            ]},
+            {"type": "assistant_message", "content": [{"type": "text", "text": "no agent"}]},
+            {"type": "tool_call", "call_id": "c2", "name": "memory", "args": {"z": 1, "a": 2}},
+            {"type": "tool_result", "call_id": "c2", "content": [
+                {"type": "text", "text": "done"},
+                {"type": "tool_result", "call_id": "c1", "content": [{"type": "text", "text": "nested"}]},
+            ]},
+        ]))
+        .unwrap();
+        let mut tool = ToolDef::new(
+            "memory",
+            "the memory tool",
+            serde_json::json!({"type": "object", "properties": {"z": {"type": "string"}, "a": {"type": "integer"}}}),
+        );
+        tool.provider_types = vec![serde_json::from_value(serde_json::json!({"provider": "anthropic", "type": "memory_20250818", "params": {"z": 1, "a": 2}})).unwrap()];
+        request.tools = vec![tool];
+        request.model_settings.temperature = Some(0.5);
+        let mut breakpoints = CacheBreakpoints::none();
+        breakpoints.system = true;
+        breakpoints.last_message = true;
+        breakpoints.after_message = Some(2);
+        request.model_settings.cache = Some(CacheHint::new(breakpoints, CacheTtl::OneHour));
+        request
+    }
+
+    /// The canonical round trip keeps every field of every variant: the request after
+    /// `canonical_request` serializes to the same `Value` (map equality ignores the key order).
+    #[test]
+    fn the_canonical_round_trip_keeps_every_field() {
+        let request = request_with_every_variant();
+        let before = serde_json::to_value(&request).unwrap();
+        let after = serde_json::to_value(canonical_request(request.clone())).unwrap();
+        assert_eq!(after, before);
+        // Positive controls: the request holds every variant, and the bytes did change order.
+        let text = before.to_string();
+        for needle in [
+            "\"system\"",
+            "user_message",
+            "assistant_message",
+            "tool_call",
+            "\"tool_result\"",
+            "\"image\"",
+            "\"audio\"",
+            "reasoning",
+            "tool_use",
+            "provider_data",
+            "memory_20250818",
+            "\"temperature\":0.5",
+            "after_message",
+        ] {
+            assert!(text.contains(needle), "the request has no {needle}: {text}");
+        }
+        assert_ne!(serde_json::to_string(&canonical_request(request)).unwrap(), text, "the canonical bytes are sorted");
     }
 
     /// R11a: the same tool call arguments, built as maps with other key insertion orders, give

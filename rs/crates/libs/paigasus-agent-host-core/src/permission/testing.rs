@@ -22,10 +22,10 @@ pub fn policies(text: &str) -> Arc<AgentPolicies> {
     Arc::new(AgentPolicies::load(&compiled.cedar, compiled.schema_revision).expect("the test policy text loads"))
 }
 
-/// A policy source that gives one fixed result and counts the calls.
+/// A policy source that gives one fixed result and records the org of each call.
 pub struct FixedPolicySource {
     result: Result<Arc<AgentPolicies>, PolicyLoadError>,
-    calls: AtomicUsize,
+    orgs: Mutex<Vec<Uuid>>,
 }
 
 impl FixedPolicySource {
@@ -34,7 +34,7 @@ impl FixedPolicySource {
     pub fn ok(policies: Arc<AgentPolicies>) -> Self {
         Self {
             result: Ok(policies),
-            calls: AtomicUsize::new(0),
+            orgs: Mutex::new(Vec::new()),
         }
     }
 
@@ -49,21 +49,30 @@ impl FixedPolicySource {
     pub fn err(error: PolicyLoadError) -> Self {
         Self {
             result: Err(error),
-            calls: AtomicUsize::new(0),
+            orgs: Mutex::new(Vec::new()),
         }
     }
 
     /// The number of `load` calls.
     #[must_use]
     pub fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
+        self.orgs().len()
+    }
+
+    /// The `org` argument of each `load` call, in order.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    #[must_use]
+    pub fn orgs(&self) -> Vec<Uuid> {
+        self.orgs.lock().expect("the source lock is not poisoned").clone()
     }
 }
 
 #[async_trait]
 impl AgentPolicySource for FixedPolicySource {
-    async fn load(&self, _org: Uuid) -> Result<Arc<AgentPolicies>, PolicyLoadError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+    async fn load(&self, org: Uuid) -> Result<Arc<AgentPolicies>, PolicyLoadError> {
+        self.orgs.lock().expect("the source lock is not poisoned").push(org);
         self.result.clone()
     }
 }

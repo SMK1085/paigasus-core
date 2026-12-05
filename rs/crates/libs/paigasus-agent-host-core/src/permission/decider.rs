@@ -125,6 +125,10 @@ pub struct Outcome {
     pub decision: FinalDecision,
     /// The fixed reason text. `Some` for Deny and Defer.
     pub reason: Option<&'static str>,
+    /// True for a failure of the decision path: a policy load error, a screen error, a failed
+    /// verdict, a record error or an expired deadline. The decision is then Deny. A policy Deny
+    /// and a tool that is not available are not failures.
+    pub failed: bool,
 }
 
 /// Map a policy verdict and the screen state to an evaluation. Pure.
@@ -243,10 +247,12 @@ impl ToolCallDecider {
             Ok(()) => Outcome {
                 decision: evaluation.record.decision,
                 reason: evaluation.reason,
+                failed: evaluation.record.basis == Basis::Failure,
             },
             Err(_) => Outcome {
                 decision: FinalDecision::Deny,
                 reason: Some(CHECK_FAILED),
+                failed: true,
             },
         }
     }
@@ -336,10 +342,21 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
         }
     }
 
+    /// A Deny that is not a failure: a policy Deny or a tool that is not available.
     fn denied(reason: &'static str) -> Outcome {
         Outcome {
             decision: FinalDecision::Deny,
             reason: Some(reason),
+            failed: false,
+        }
+    }
+
+    /// A failure of the decision path.
+    fn check_failed() -> Outcome {
+        Outcome {
+            decision: FinalDecision::Deny,
+            reason: Some(CHECK_FAILED),
+            failed: true,
         }
     }
 
@@ -374,7 +391,8 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
                 outcome,
                 Outcome {
                     decision: FinalDecision::Allow,
-                    reason: None
+                    reason: None,
+                    failed: false,
                 },
                 "{tier:?}"
             );
@@ -422,7 +440,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
             for tier in RiskTier::ALL {
                 let r = rig(FixedPolicySource::err(error.clone()), FixedScreen::clean(), MemoryRecorder::new());
                 let outcome = r.decide(&call(Some(tier), 0)).await;
-                assert_eq!(outcome, denied(CHECK_FAILED), "{error:?} {tier:?}");
+                assert_eq!(outcome, check_failed(), "{error:?} {tier:?}");
                 let records = r.recorder.records();
                 assert_eq!(records.len(), 1);
                 assert_eq!(records[0].basis, Basis::Failure);
@@ -438,7 +456,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
             for tier in [RiskTier::ExternalWrite, RiskTier::Destructive] {
                 let r = rig(FixedPolicySource::ok(policies(SCREENED_ONLY)), FixedScreen::err(error.clone()), MemoryRecorder::new());
                 let outcome = r.decide(&call(Some(tier), 0)).await;
-                assert_eq!(outcome, denied(CHECK_FAILED), "{error:?} {tier:?}");
+                assert_eq!(outcome, check_failed(), "{error:?} {tier:?}");
                 assert_eq!(r.screen.calls(), 1);
                 let records = r.recorder.records();
                 assert_eq!(records[0].basis, Basis::Failure);
@@ -490,7 +508,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
             // Allow, Defer, a policy Deny and a tool-unavailable Deny all end as a check failure.
             for tier in [Some(RiskTier::ReadOnly), Some(RiskTier::ExternalWrite), Some(RiskTier::Destructive), None] {
                 let outcome = r.decide(&call(tier, 0)).await;
-                assert_eq!(outcome, denied(CHECK_FAILED), "{error:?} {tier:?}");
+                assert_eq!(outcome, check_failed(), "{error:?} {tier:?}");
             }
         }
     }
@@ -501,7 +519,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
         let c = call(Some(RiskTier::ReadOnly), 0);
         let evaluation = failing.decider.evaluate(&c).await;
         assert_eq!(evaluation.record().decision, FinalDecision::Allow, "the policy allows; only the write fails");
-        assert_eq!(failing.decider.commit(&c, evaluation).await, denied(CHECK_FAILED));
+        assert_eq!(failing.decider.commit(&c, evaluation).await, check_failed());
 
         // Control: the same call with a working recorder is allowed.
         let working = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
@@ -509,7 +527,8 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
             working.decide(&c).await,
             Outcome {
                 decision: FinalDecision::Allow,
-                reason: None
+                reason: None,
+                failed: false,
             }
         );
     }
@@ -518,7 +537,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
     async fn a_forbidden_load_does_not_select_the_default() {
         let r = rig(FixedPolicySource::err(PolicyLoadError::Denied), FixedScreen::clean(), MemoryRecorder::new());
         let outcome = r.decide(&call(Some(RiskTier::InternalWrite), 0)).await;
-        assert_eq!(outcome, denied(CHECK_FAILED));
+        assert_eq!(outcome, check_failed());
         // Control: the default set allows the same call.
         let d = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
         assert_eq!(d.decide(&call(Some(RiskTier::InternalWrite), 0)).await.decision, FinalDecision::Allow);
@@ -560,7 +579,8 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
             outcome,
             Outcome {
                 decision: FinalDecision::Defer,
-                reason: Some(APPROVAL_NEEDED)
+                reason: Some(APPROVAL_NEEDED),
+                failed: false,
             }
         );
         let records = r.recorder.records();
@@ -676,6 +696,102 @@ when { context.tool_risk == "internal_write" };
                 assert!(!reason.contains(banned), "{reason} contains {banned}");
             }
         }
+    }
+
+    /// A1 and A6: the decider loads the set of the agent's org, never another org's set.
+    #[tokio::test]
+    async fn the_set_of_the_agent_org_is_loaded() {
+        const OTHER: Uuid = Uuid::from_u128(0x0190_a100_0000_7000_8000_0000_0000_00bb);
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+        let first = call(Some(RiskTier::ReadOnly), 0);
+        let mut other = call(Some(RiskTier::ReadOnly), 1);
+        other.agent = AgentId::new(OTHER, Uuid::from_u128(1));
+        r.decide(&first).await;
+        r.decide(&other).await;
+        assert_eq!(r.source.orgs(), [first.agent.org(), OTHER]);
+        assert_ne!(first.agent.org(), OTHER, "positive control: the two orgs differ");
+    }
+
+    /// The principal of the request is the inbox principal (`to_cedar_uid`), not the agent.
+    #[tokio::test]
+    async fn a_principal_policy_permits_only_that_principal() {
+        let c = call(Some(RiskTier::ReadOnly), 0);
+        let uid = paigasus_kernel::to_cedar_uid(c.principal.as_prn());
+        let text = format!(
+            r#"@id("tenant-one-principal")
+permit(principal == {}::"{}", action == Pgs::Agents::Action::"InvokeTool", resource);
+
+@id("tenant-unattended")
+permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resource);
+"#,
+            uid.entity_type, uid.entity_id
+        );
+        let r = rig(FixedPolicySource::ok(policies(&text)), FixedScreen::clean(), MemoryRecorder::new());
+        assert_eq!(r.decide(&c).await.decision, FinalDecision::Allow);
+        let mut stranger = c.clone();
+        stranger.principal = PrincipalId::from_uuid(Uuid::from_u128(99));
+        assert_eq!(r.decide(&stranger).await, denied(POLICY_DENIED));
+    }
+
+    /// The session facts of the context: the turn, the thread and the agent PRN.
+    #[tokio::test]
+    async fn a_session_policy_reads_the_turn_the_thread_and_the_agent() {
+        let c = call(Some(RiskTier::ReadOnly), 0);
+        let text = format!(
+            r#"@id("tenant-first-turn")
+permit(principal, action == Pgs::Agents::Action::"InvokeTool", resource)
+when {{ context.session.turn == 1 && context.session.thread == "{}" && context.agent == "{}" }};
+
+@id("tenant-unattended")
+permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resource);
+"#,
+            c.thread.uuid().as_hyphenated(),
+            c.agent.as_prn().canonical()
+        );
+        let r = rig(FixedPolicySource::ok(policies(&text)), FixedScreen::clean(), MemoryRecorder::new());
+        assert_eq!(c.turn, 1);
+        assert_eq!(r.decide(&c).await.decision, FinalDecision::Allow);
+        let mut later = c.clone();
+        later.turn = 2;
+        assert_eq!(r.decide(&later).await, denied(POLICY_DENIED));
+    }
+
+    /// `Outcome::failed` separates a failure of the decision path from a policy Deny (ruling M2).
+    #[tokio::test]
+    async fn outcome_failed_marks_only_decision_path_failures() {
+        // Not failures: a policy Deny, a tool that is not available, an Allow and a Defer.
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+        for tier in [Some(RiskTier::Destructive), None, Some(RiskTier::ReadOnly), Some(RiskTier::ExternalWrite)] {
+            assert!(!r.decide(&call(tier, 0)).await.failed, "{tier:?}");
+        }
+        // Failures: each port error and an expired deadline.
+        for error in all_load_errors() {
+            let r = rig(FixedPolicySource::err(error), FixedScreen::clean(), MemoryRecorder::new());
+            assert_eq!(r.decide(&call(Some(RiskTier::ReadOnly), 0)).await, check_failed());
+        }
+        for error in all_screen_errors() {
+            let r = rig(FixedPolicySource::default_set(), FixedScreen::err(error), MemoryRecorder::new());
+            assert_eq!(r.decide(&call(Some(RiskTier::ExternalWrite), 0)).await, check_failed());
+        }
+        for error in all_record_errors() {
+            let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::failing(error));
+            assert_eq!(r.decide(&call(Some(RiskTier::ReadOnly), 0)).await, check_failed());
+        }
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+        let c = call(Some(RiskTier::ReadOnly), 0);
+        assert_eq!(r.decider.commit(&c, Evaluation::failure()).await, check_failed());
+        // A failed verdict, through the pure mapping and `commit`.
+        let verdict = AgentVerdict {
+            decision: AgentDecision::Deny,
+            invoke: ActionOutcome {
+                permitted: false,
+                determining: Vec::new(),
+                errored: Vec::new(),
+            },
+            unattended: None,
+            failed: true,
+        };
+        assert_eq!(r.decider.commit(&c, outcome_from_verdict(verdict, ScreenRecord::NotNeeded)).await, check_failed());
     }
 
     #[test]
