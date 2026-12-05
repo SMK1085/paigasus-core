@@ -82,6 +82,9 @@ manifest sets `publish = false`.
 
 ### Changed
 
+- An unknown `prompt_cache` or `compaction` value in the REST agent API is now `invalid-agent-field`
+  with the `field` `context.prompt_cache` or `context.compaction`. A value that is not a string gives
+  the same answer. Before, the answer was `invalid-request-schema`. gRPC is not changed.
 - **Breaking for a config with `[[models]]`:** each `[[models]]` entry needs the new key
   `context_window_tokens`. It must be at least `max_output_tokens` plus 2 and at most 2000000. The
   service does not start without it. An existing config must add the key before the new image

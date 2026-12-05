@@ -505,7 +505,8 @@ The optional `context` object is the context policy of the agent. `prompt_cache`
 or `1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and the default is
 16000. On create, an absent field gets the default. On update, an absent `context` or an absent
 field keeps the stored value, so a partial update does not reset the policy. Every answer holds
-the full stored `context`. Another `prompt_cache` value is `invalid-request-schema`. A budget out
+the full stored `context`. Another `prompt_cache` value, or a value that is not a string, is `invalid-agent-field` with the field
+`context.prompt_cache`. This is the same answer as in gRPC. A budget out
 of range is `invalid-agent-field` with the field `overhead_budget_tokens`. A negative or non-integer
 budget is `invalid-request-schema`. A field that is `null` is an absent field. A `context` that is
 `null` is `invalid-request-schema`.
@@ -522,7 +523,8 @@ The `context` object also holds the compaction policy:
 `compaction` is `summarize`, `rotate` or `off`. An absent `compact_at_tokens` keeps the stored value.
 A `compact_at_tokens` of `null` clears it, and the threshold is then three fifths of the input room.
 This differs from `prompt_cache`, where `null` is an absent field. `verbatim_runs` is 0 to 10.
-Another `compaction` value is `invalid-request-schema`. The Compaction section holds the ranges and the room rule.
+Another `compaction` value, or a value that is not a string, is `invalid-agent-field` with the field
+`context.compaction`. The Compaction section holds the ranges and the room rule.
 In gRPC, `compact_at_tokens = 0` clears the stored value.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
