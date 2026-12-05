@@ -72,6 +72,7 @@ use crate::adapters::persistence::{
     PgToolPolicies, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
+use crate::application::agent_principals::{AgentPrincipalService, AgentPrincipalServiceDeps};
 use crate::application::api_keys::{ApiKeyService, ApiKeyServiceDeps};
 use crate::application::audit::AuditQueryService;
 use crate::application::authenticate_api_key::AuthenticateApiKey;
@@ -250,6 +251,9 @@ pub struct AppState {
     /// The API-key lifecycle use case (SMA-445 Task 17) — same "wired ahead of its routes"
     /// posture as `service_accounts` above.
     pub api_keys: ApiKeySvc,
+    /// The principal checks of an agent run (SMA-793, spec §5.10 and §5.11): the gRPC
+    /// `CheckAgentPrincipal` and `CheckPrincipalBind` call through this.
+    pub agent_principals: AgentPrincipalService,
     /// The configured API-key bearer prefix (`cfg.api_keys.key_prefix`, e.g. `pgs_sk_`) — both
     /// enforcement seams need it to decide `api_key_auth.resolve` vs. `authn.resolve` for a
     /// presented bearer token (SMA-445 Task 19); cached here rather than re-read from `cfg` at
@@ -802,7 +806,7 @@ impl AppState {
             service_accounts: PgServiceAccountRepository::new(db.clone()),
             grants: role_grant_store.clone(),
             authorize: authorize.clone(),
-            nodes: tenancy_nodes,
+            nodes: tenancy_nodes.clone(),
             hasher: api_key_hasher,
             entropy: OsRngKeyEntropy,
             cache: api_key_cache,
@@ -812,6 +816,17 @@ impl AppState {
             ids: KernelIdGenerator,
             clock: SystemClock,
             config: cfg.api_keys.clone(),
+        });
+        // SMA-793: the two principal checks of an agent run. The bind check takes the D15 guard
+        // of `api_keys` itself, so a bind and a key issue run the same checks (spec §5.11).
+        let agent_principals = AgentPrincipalService::new(AgentPrincipalServiceDeps {
+            nodes: tenancy_nodes,
+            principals: Arc::new(PgPrincipalRepository::new(db.clone())),
+            service_accounts: Arc::new(PgServiceAccountRepository::new(db.clone())),
+            memberships: Arc::new(PgMembershipRepository::new(db.clone())),
+            grants: role_grant_store.clone(),
+            authorize: authorize.clone(),
+            guard: api_keys.issue_guard(),
         });
 
         let authn_cfg = &cfg.authn;
@@ -930,6 +945,7 @@ impl AppState {
             api_key_auth,
             service_accounts,
             api_keys,
+            agent_principals,
             api_key_prefix: cfg.api_keys.key_prefix.clone(),
             api_key_introspect_body_limit: cfg.api_keys.max_token_bytes + INTROSPECT_BODY_OVERHEAD_BYTES,
             audit_query,
