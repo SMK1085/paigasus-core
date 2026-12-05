@@ -248,3 +248,13 @@ path = 'junit.xml'
 
 [profile.iam-nats.junit]
 path = 'junit.xml'
+
+# Only the agent host's `test` task (`paigasus-agent-host-rs:test`, the `args` of its moon.yml)
+# selects this profile, so its report has its own store dir, `target/nextest/agent-host/`. The
+# profile inherits the overrides of `default`, so the retry budget and the container group of the
+# agent-host blocks above still apply. A test that passes on a retry shows as flaky in the report.
+# `ci.yml` deletes and uploads this report together with the `iam*` reports.
+[profile.agent-host]
+
+[profile.agent-host.junit]
+path = 'junit.xml'
