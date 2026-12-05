@@ -62,7 +62,8 @@ pub async fn postgres_url(src: &impl paigasus_test_docker::PortSource) -> Result
 /// server did not accept a connection in the ready budget. The container is dropped then.
 ///
 /// It prints the time of each phase (container start, port, ready) to stderr. nextest shows the
-/// stderr of a failed or slow test, so a slow start shows which phase was slow.
+/// stderr of a failed test, a timed-out test included. For a test that passes, run nextest with
+/// `--no-capture` or `--success-output immediate` to see the phases.
 async fn try_start_raw_postgres() -> Result<Option<(ContainerAsync<Postgres>, String)>, String> {
     let t0 = std::time::Instant::now();
     let Some(node) = paigasus_test_docker::start_or_skip(Postgres::default().with_tag("16-alpine"), "start_raw_postgres").await else {
