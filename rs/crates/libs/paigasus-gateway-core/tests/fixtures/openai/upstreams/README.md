@@ -159,6 +159,10 @@ The results of `tests/upstreams.rs` (the `verdict`, `calls` and `rules` fields o
   (`get_weather`).
 - The vLLM `text_then_call.json` body holds 6 identical `get_weather` calls (Lima, unit c) and no
   text. The stream runs of the same cell hold 2, 1 and 1 calls.
+- The vLLM `text_then_call` captures hold more calls than the prompt asked for (body: 6
+  `get_weather` calls; stream run 1: 2 calls). The model made them. They are real tool calls, not
+  a parser fallback. The test needs a minimum number of calls for each tool scenario, so these
+  captures are `accept`.
 
 ## The test that reads this directory
 

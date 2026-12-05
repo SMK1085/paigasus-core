@@ -263,23 +263,46 @@ fn facts(o: &Outcome, bytes: &[u8]) -> Facts {
     }
 }
 
-/// The verdict of a capture from its rules and the choice of each decided call (spec § 5.4). A
-/// rule makes a `reject`. With no rule, a tool scenario with no call is `not_parsed`. The expected
-/// calls: one or more in a tool scenario, none in `text_only`. A `text_only` capture with a call
-/// is a `reject` with no rule, which `the_manifest_is_consistent` refuses.
-///
-/// Ruling T6-CALLS (an exact count per scenario) is pending: two vLLM `text_then_call` captures
-/// hold more calls than one (see the Task 6 report, fix round 1).
+/// The fewest decided calls a scenario needs for `accept` (ruling T6-CALLS-2): 4 for
+/// `parallel_calls`, 1 for `single_call` and `text_then_call` (in every configuration), 1 in
+/// choice 0 for `n2`. The check catches calls that a tool parser left in the text. More calls
+/// than asked are real calls that the gateway decides, so they pass.
+fn min_calls(scenario: &str) -> usize {
+    match scenario {
+        "parallel_calls" => 4,
+        "single_call" | "text_then_call" | "n2" => 1,
+        s => panic!("{s} is not a tool scenario"),
+    }
+}
+
+/// The verdict of a capture from its rules and the choice of each decided call (spec § 5.4,
+/// ruling T6-CALLS-2). A rule makes a `reject`. With no rule: a tool scenario with no call is
+/// `not_parsed`; a tool scenario with its minimum or more is `accept`; `text_only` with no call is
+/// `accept`. Any other case (a partial fallback, or a call in `text_only`) has no verdict in the
+/// manifest, because a `reject` needs a rule, so it fails the test here.
 fn verdict(file: &str, rules_empty: bool, choices: &[u32]) -> Verdict {
     let (scenario, _) = scenario_and_run(file);
-    let tool = TOOL_SCENARIOS.contains(&scenario);
     if !rules_empty {
         return Verdict::Reject;
     }
-    if tool && choices.is_empty() {
+    if !TOOL_SCENARIOS.contains(&scenario) {
+        assert!(
+            choices.is_empty(),
+            "{file}: no rule fired, and `{scenario}` decided {} calls where it asks for none; the manifest has no verdict for this",
+            choices.len()
+        );
+        return Verdict::Accept;
+    }
+    if choices.is_empty() {
         return Verdict::NotParsed;
     }
-    if tool || choices.is_empty() { Verdict::Accept } else { Verdict::Reject }
+    let counted = if scenario == "n2" { choices.iter().filter(|c| **c == 0).count() } else { choices.len() };
+    let min = min_calls(scenario);
+    assert!(
+        counted >= min,
+        "{file}: no rule fired, and {counted} calls were decided where `{scenario}` asks for at least {min}: a partial fallback to text, which the manifest has no verdict for (ruling T6-CALLS-2)"
+    );
+    Verdict::Accept
 }
 
 fn compute(file: &str, bytes: &[u8]) -> Computed {
