@@ -209,6 +209,85 @@ The metrics carry no agent label.
 A breach also writes one WARN line with the PRN of the agent and the three parts of the estimate.
 The host writes at most one such line for one agent in 10 minutes. The counter counts every breach.
 
+### Compaction
+
+A thread grows with each run. Compaction keeps the context of a thread below the window of the model.
+The host checks the trigger after a run that ends as `Completed` or `Stopped`. It does not check after a deferred or failed run.
+It does not check when `compaction` is `off`. It never compacts a thread that has an open deferred call.
+
+**The trigger.** The context size is the `input_tokens` of the last model call of the run. Cached tokens count in it.
+The host compacts when this size is at or above the threshold. The room is `context_window_tokens` minus `max_output_tokens`.
+The default threshold is three fifths of the room. At run time, a `compact_at_tokens` above the room is clamped to the room, and the host writes one WARN.
+
+**The three modes.** The field `compaction` of the context policy sets the mode.
+
+- `summarize` (default). The host runs a flush turn, then a summary call. The summary replaces the old events. The last `verbatim_runs` runs stay as they are.
+- `rotate`. The host runs a flush turn, then closes the thread. The next event starts a new thread. Only the memory carries over.
+- `off`. The host does not compact. A run that adds more than the room can still end in `ContextLengthExceeded`, and the thread then closes.
+
+**The flush turn.** The flush turn gives the agent one chance to write to memory what it must keep.
+The turn sends the exact tool definitions of the run, but it runs only the `memory` tool. Any other tool call gets a tool error.
+It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
+An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
+
+**The summary.** The summary call has the run timeout. It covers all events before the last `verbatim_runs` runs, an earlier summary included.
+The host stores the summary once, as a `compacted` session event. Each later run renders it as one user-role message, so the bytes stay the same and the prompt cache stays valid.
+The cut is at a run boundary. It never separates a tool call from its result.
+
+**The guard.** After a `done` compaction, the thread stores the context size that started it.
+If the next run is still at or above the threshold, the host counts `ineffective`. It then waits until the context size is 20 percent of the threshold above the stored size.
+The host also counts `ineffective`, and does not compact, when the estimated size after the compaction is at or above the threshold.
+The host counts one `ineffective` and writes one WARN for each run that waits. A stuck thread so gives one WARN line for each run.
+A `failed` outcome adds 1 to the failure count of the thread. A `done` outcome sets it to 0.
+After 3 failures in a row, the host rotates the thread. It tries the flush turn once more first.
+For an agent without the `memory` tool, the forced rotate counts `no_memory_tool` a second time.
+
+**Policy fields.** The context policy holds four compaction fields. The migration `m0008_add_compaction` stores them.
+
+| Field | Values | Default |
+|---|---|---|
+| `compaction` | `summarize`, `rotate` or `off` | `summarize` |
+| `compact_at_tokens` | empty, or more than `overhead_budget_tokens` plus `summary_max_tokens` and at most the room | empty (the room times 3 / 5) |
+| `verbatim_runs` | 0 to 10 | 2 |
+| `summary_max_tokens` | 256 to `max_output_tokens` | 4096 |
+
+**The room rule.** The default policy needs `0.6 × room > overhead_budget_tokens + summary_max_tokens`.
+With the defaults (16000 and 4096), this means `context_window_tokens` of at least `max_output_tokens` plus 33494.
+A `summary_max_tokens` of 4096 needs `max_output_tokens` of at least 4096.
+The agent API refuses a policy that breaks the rule. A change of the model that breaks the rule is also refused, with the field `compact_at_tokens`.
+
+**Clear a threshold.** In the REST API, `compact_at_tokens: null` clears the stored value, and `prompt_cache: null` keeps it.
+This difference is deliberate. In the gRPC API, `compact_at_tokens = 0` clears the value, and an absent field keeps it.
+
+**Metrics.** The counter `agent_host_compactions_total` has the labels `policy` (`summarize` or `rotate`) and `outcome`.
+Every combination of the two labels starts at zero. The outcome values are:
+
+- `done`: the compaction finished. For `summarize`, the summary is stored. For `rotate`, the thread is closed.
+- `failed`: the flush turn, the summary call or a write failed. The thread stays as it was.
+- `ineffective`: the compaction would not make the context smaller, or the guard waits for the 20 percent margin.
+- `context_exceeded`: the flush turn or the summary call did not fit the window. The host closes the thread.
+- `no_memory_tool`: the agent has no `memory` tool, so it has no flush turn.
+
+The tokens of the flush turn and the summary call go to `agent_host_input_tokens_total` and `agent_host_output_tokens_total` with the `phase` values `flush` and `summary`.
+The `run` phase keeps the usage of the run itself.
+The counter `agent_host_lease_lost_total` has four new `operation` values for the compaction writes: `flush`, `compaction`, `close_thread` and `compaction_guard`.
+The counter `agent_host_commit_outcome_unknown_total` also counts a compaction write whose COMMIT failed.
+
+**Known limits.**
+
+- The prompt cache looks back at most 20 positions from a breakpoint. In the soak test, each normal run adds 2 positions. A run with many tool calls can pass the limit and miss the cache.
+- A tool-call turn that the model cuts with `Length` is not closed in a deterministic way. A thread can fail in the same way on each event. The maintainer has not yet decided on a fix.
+- The host counts a summary as `done` only after a `Finish` event. A `Length` finish is `done`, so a cut summary can replace the history.
+  The Anthropic stop reason `model_context_window_exceeded` maps to `Length`, so it is `done`. The Bedrock provider maps it to a failure. The providers do not agree.
+- Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
+- One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
+  The room stays `context_window_tokens` minus `max_output_tokens`. The stop-gap fires only when the input alone is over the window.
+  The `Length` limit above is linked to this one.
+- When a guard write fails with a Store error, the host writes only a WARN. The thread then tries again on each run.
+  The forced rotate cannot trigger while the guard write fails.
+- A forced rotate after a failed close of a context-exceeded thread can run one extra flush call.
+- The soak and cache figures come from a simulator of the documented cache rules. They do not come from the real API.
+
 ### Host faults
 
 A host fault is a fault of the host or of the gateway link. It is not a fault of the event.
@@ -378,7 +457,8 @@ The `context` object also holds the compaction policy:
 `compaction` is `summarize`, `rotate` or `off`. An absent `compact_at_tokens` keeps the stored value.
 A `compact_at_tokens` of `null` clears it, and the threshold is then three fifths of the input room.
 This differs from `prompt_cache`, where `null` is an absent field. `verbatim_runs` is 0 to 10.
-Another `compaction` value is `invalid-request-schema`.
+Another `compaction` value is `invalid-request-schema`. The Compaction section holds the ranges and the room rule.
+In gRPC, `compact_at_tokens = 0` clears the stored value.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
 In a build with no model, every create fails with `unknown-model` until SMA-851 adds a model.
@@ -448,7 +528,39 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0008: the compaction policy
+
+Roll back m0008 before m0007. Migration `m0008_add_compaction` adds the compaction columns to the
+tables `agent` and `thread`, the column `covers_through_sequence` to the table `session_event`, and
+the index `session_event_compacted_idx`.
+
+With m0008 applied, an older binary does not start. It refuses the database because it does not know
+the migration m0008, and not only because of m0007. The rollback is manual SQL. Stop every pod of the
+new version first. Then run the `down` statements of m0008, and delete the m0008 row from
+`agent_host_migrations`:
+
+```sql
+BEGIN;
+DELETE FROM session_event WHERE kind = 'compacted';
+DROP INDEX session_event_compacted_idx;
+ALTER TABLE session_event DROP COLUMN covers_through_sequence;
+ALTER TABLE thread DROP COLUMN compacted_at_tokens, DROP COLUMN compaction_failures;
+ALTER TABLE agent DROP COLUMN summary_max_tokens, DROP COLUMN verbatim_runs;
+ALTER TABLE agent DROP COLUMN compact_at_tokens, DROP COLUMN compaction;
+DELETE FROM agent_host_migrations WHERE version = 'm0008_add_compaction';
+COMMIT;
+```
+
+The first statement deletes the `compacted` rows of `session_event`. The older binary does not know
+this kind, and the next statement drops the column that marks it. A thread then reads its full
+history again. The other statements delete the compaction policy of each agent and the compaction
+state of each thread. Every other row stays. After this, do the steps of m0007 if you roll back further.
+
+A test in `tests/schema_pg.rs` runs the statements of this section against Postgres.
+
 #### m0007: the context policy
+
+If the database also has m0008, do the rollback steps of m0008 first.
 
 Migration `m0007_add_context_policy` adds the columns `prompt_cache` and `overhead_budget_tokens`
 to the table `agent`, and the column `cache_creation_input_tokens` to the table `run`.

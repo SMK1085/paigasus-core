@@ -26,6 +26,15 @@ manifest sets `publish = false`.
   moves an event to `dead`. The run row has `error_class = 'host_fault'`.
 - The config keys `worker.host_fault_pause_after` and `worker.host_fault_pause_secs`. The worker
   pool pauses its claims after host faults in a row.
+- Thread compaction. The context policy has four new fields: `compaction` (`summarize`, `rotate` or
+  `off`), `compact_at_tokens`, `verbatim_runs` and `summary_max_tokens`. The host runs a flush turn
+  and a summary call, or rotates the thread. The migration `m0008_add_compaction` stores the policy,
+  the guard state of a thread and the cover of a `compacted` session event. An older binary does not
+  start on a database that has m0008. Roll back m0008 before m0007. See "Rollback" in the README.
+- The counter `agent_host_compactions_total{policy, outcome}`. The `phase` label of the token
+  counters has the new values `flush` and `summary`. The label `operation` of
+  `agent_host_lease_lost_total` has the new values `flush`, `compaction`, `close_thread` and
+  `compaction_guard`. `agent_host_commit_outcome_unknown_total` also counts compaction writes.
 - The label `class="host_fault"` of `agent_host_runs_total` and the gauge
   `agent_host_worker_host_fault_paused`.
 - The boot probe of the gateway. A failed probe writes one `warn` line and does not stop the boot.
