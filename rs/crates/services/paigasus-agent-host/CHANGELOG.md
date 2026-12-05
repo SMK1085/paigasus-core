@@ -44,8 +44,10 @@ manifest sets `publish = false`.
   `rotate`. An update that keeps `summarize` is refused with `InvalidField("summary_max_tokens")`.
   After a compaction that does not bring the context below the threshold, the host waits.
   The wait ends at the stored size plus one fifth of the threshold, or at five sixths of the room,
-  whichever is lower. The second value is never below the threshold. The host checks the size
-  only between runs, so one run can still grow past the room.
+  whichever is lower. The host waits only while the context is below that wait end. If five sixths
+  of the room is below the threshold, the host uses the threshold instead. Then a run at or above the
+  threshold starts the next compaction at once. The host checks the size only between runs, so one
+  run can still grow past the room.
 - The counter `agent_host_compactions_total{policy, outcome}`. The `phase` label of the token
   counters has the new values `flush` and `summary`. The label `operation` of
   `agent_host_lease_lost_total` has the new values `flush`, `compaction`, `close_thread` and

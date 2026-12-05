@@ -242,7 +242,7 @@ The tool-call rule applies at each step. It can move the cut back, so the host c
 **The guard.** After a `done` compaction, the thread stores the context size that started it.
 If the next run is still at or above the threshold, the host counts `ineffective`. It then waits until the context size reaches the lower of two values:
 the stored size plus one fifth of the threshold, or five sixths of the room.
-The host computes five sixths as `room * 5 / 6`. The second value is never below the threshold.
+The host computes five sixths as `room * 5 / 6`. If that value is below the threshold, the host uses the threshold instead. The host waits only while the context is below the wait end. So with a threshold above five sixths of the room, a run at or above the threshold starts the next compaction at once.
 The stored size can be near the room, because one run can grow far past the threshold. The second value stops the wait before the room.
 This does not remove every context-window error. The host checks the size only between runs, so one run can still grow past the room.
 The host also counts `ineffective`, and does not compact, when the estimated size after the compaction is at or above the threshold.
