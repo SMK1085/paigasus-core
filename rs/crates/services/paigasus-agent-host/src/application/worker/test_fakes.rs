@@ -229,7 +229,10 @@ impl RunCommitter for FakeCommitter {
     async fn commit(&self, _h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError> {
         let run = r.run.clone();
         let done = r.passed.clone();
-        if let Some(sink) = &self.memory_sink {
+        let result = lock(&self.commit_results).pop_front().unwrap_or(Ok(Committed { run, done }));
+        // A commit that succeeds applies the run memory, as the real commit does. A failed commit
+        // applies nothing, but the attempt is still recorded.
+        if let (Ok(_), Some(sink)) = (&result, &self.memory_sink) {
             sink.apply(&r.memory, &MemoryCaps::default()).await.expect("the memory sink applies the run memory");
         }
         self.record(CommitterCall::Commit(Box::new(r)));
@@ -237,7 +240,7 @@ impl RunCommitter for FakeCommitter {
             self.entered.notify_one();
             gate.acquire().await.expect("the gate is open").forget();
         }
-        lock(&self.commit_results).pop_front().unwrap_or(Ok(Committed { run, done }))
+        result
     }
 
     async fn screen_out(&self, _h: &mut LeaseHandle, s: ScreenOut) -> Result<ScreenResult, CommitError> {
@@ -682,6 +685,8 @@ pub(crate) struct FakeSessionReader {
     tail: SessionTail,
     guard_reads: AtomicUsize,
     tail_reads: AtomicUsize,
+    /// The delay of each `read_guard` call, as test time.
+    pub guard_read_delay: Duration,
 }
 
 impl FakeSessionReader {
@@ -691,6 +696,7 @@ impl FakeSessionReader {
             tail,
             guard_reads: AtomicUsize::new(0),
             tail_reads: AtomicUsize::new(0),
+            guard_read_delay: Duration::ZERO,
         }
     }
 
@@ -704,6 +710,9 @@ impl FakeSessionReader {
 impl SessionReader for FakeSessionReader {
     async fn read_guard(&self, _thread: &ThreadId) -> Result<ThreadGuard, StoreError> {
         self.guard_reads.fetch_add(1, Ordering::SeqCst);
+        if !self.guard_read_delay.is_zero() {
+            tokio::time::sleep(self.guard_read_delay).await;
+        }
         Ok(self.guard)
     }
 

@@ -162,6 +162,8 @@ struct Parts {
     memory_get_delay: Duration,
     summary_waits: bool,
     heartbeat: Result<(), HeartbeatError>,
+    /// The delay of the guard read after the run commit, as test time.
+    guard_read_delay: Duration,
 }
 
 impl Default for Parts {
@@ -178,6 +180,7 @@ impl Default for Parts {
             memory_get_delay: Duration::ZERO,
             summary_waits: false,
             heartbeat: Ok(()),
+            guard_read_delay: Duration::ZERO,
         }
     }
 }
@@ -205,7 +208,9 @@ fn rig(parts: Parts) -> Rig {
     summarizer.waits_for_cancel = parts.summary_waits;
     let summarizer = Arc::new(summarizer);
     let runner = Arc::new(parts.runner);
-    let sessions = Arc::new(FakeSessionReader::new(parts.guard, parts.tail));
+    let mut sessions = FakeSessionReader::new(parts.guard, parts.tail);
+    sessions.guard_read_delay = parts.guard_read_delay;
+    let sessions = Arc::new(sessions);
     let mut resolved = resolved_agent(agent_id(), PrincipalId::from_uuid(u(6)));
     resolved.definition.context = parts.policy;
     if parts.memory_tool {
@@ -690,6 +695,52 @@ async fn shutdown_during_the_memory_read_starts_no_flush() {
     assert!(r.runner.flush_specs().is_empty(), "no flush model call after the shutdown");
     assert!(r.summarizer.calls().is_empty());
     assert_eq!(r.calls(), ["Commit"]);
+}
+
+/// Serve with a shutdown 1 s into test time. The guard read takes 10 s, so the shutdown arrives
+/// during the read.
+async fn serve_with_shutdown_during_the_guard_read(r: &Rig) -> LeaseEnd {
+    let shutdown = CancellationToken::new();
+    let (end, ()) = tokio::time::timeout(Duration::from_secs(3600), async {
+        tokio::join!(r.worker.serve(handle(), &shutdown), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            shutdown.cancel();
+        })
+    })
+    .await
+    .expect("serve ends within one hour of test time");
+    end
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_the_guard_read_closes_no_thread() {
+    // A `rotate` without the memory tool has no flush, so no model-call check runs before the close.
+    let r = rig(Parts {
+        policy: policy(Compaction::Rotate),
+        memory_tool: false,
+        guard_read_delay: Duration::from_secs(10),
+        ..Parts::default()
+    });
+    assert_eq!(serve_with_shutdown_during_the_guard_read(&r).await, LeaseEnd::Shutdown);
+    assert_eq!(r.sessions.reads(), (1, 0));
+    assert_eq!(r.calls(), ["Commit"], "no write after the shutdown");
+    assert_eq!(r.leases.releases(), 1, "the lease is released");
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_the_guard_read_clears_no_mark() {
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(5000))),
+        guard: ThreadGuard {
+            compacted_at_tokens: Some(6500),
+            ..ThreadGuard::default()
+        },
+        guard_read_delay: Duration::from_secs(10),
+        ..Parts::default()
+    });
+    assert_eq!(serve_with_shutdown_during_the_guard_read(&r).await, LeaseEnd::Shutdown);
+    assert_eq!(r.calls(), ["Commit"], "no guard write after the shutdown");
+    assert_eq!(r.leases.releases(), 1, "the lease is released");
 }
 
 #[tokio::test(start_paused = true)]

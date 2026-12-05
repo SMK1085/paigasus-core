@@ -150,6 +150,16 @@ fn check(job: &CompactionJob, phase: &'static str, keeper: &LeaseKeeper, shutdow
     Ok(())
 }
 
+/// Before a fenced write: a shutdown stops the compaction, and the worker releases the lease. A
+/// read is not raced with the shutdown token, so a shutdown can arrive during a read. The worker
+/// checks again before each write that does not follow a [`check`].
+fn before_write(shutdown: &CancellationToken) -> Flow<()> {
+    if shutdown.is_cancelled() {
+        return Err(CompactionStep::Shutdown);
+    }
+    Ok(())
+}
+
 fn close_record(job: &CompactionJob) -> CloseThread {
     CloseThread {
         run: job.run.clone(),
@@ -210,14 +220,17 @@ impl RunWorker {
         };
         match decide(&input) {
             Decision::Skip => Ok(()),
-            Decision::ClearMark => match keeper.update_compaction_guard(guard_update(job, GuardWrite::ClearMark)).await {
-                Ok(_) => Ok(()),
-                Err(e) => {
-                    let e = sort_error(job, WRITE_GUARD, e)?;
-                    tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), error = %e, "the compaction mark cannot be cleared");
-                    Ok(())
+            Decision::ClearMark => {
+                before_write(shutdown)?;
+                match keeper.update_compaction_guard(guard_update(job, GuardWrite::ClearMark)).await {
+                    Ok(_) => Ok(()),
+                    Err(e) => {
+                        let e = sort_error(job, WRITE_GUARD, e)?;
+                        tracing::warn!(run = %job.run.uuid(), thread = %job.thread.uuid(), error = %e, "the compaction mark cannot be cleared");
+                        Ok(())
+                    }
                 }
-            },
+            }
             Decision::Wait => {
                 // The first run after a compaction is still over the threshold (spec §13.6).
                 count(policy_mode, INEFFECTIVE);
@@ -415,6 +428,8 @@ impl RunWorker {
 
     /// Close the thread and count `outcome`. A store error of the close is a failed compaction.
     async fn close(&self, keeper: &LeaseKeeper, job: &CompactionJob, mode: Mode, outcome: &'static str, shutdown: &CancellationToken) -> Flow<()> {
+        // A `rotate` without the memory tool reaches this write right after the guard read.
+        before_write(shutdown)?;
         match keeper.close_thread(close_record(job)).await {
             Ok(()) => {
                 count(mode, outcome);
@@ -433,6 +448,7 @@ impl RunWorker {
     async fn failed(&self, keeper: &LeaseKeeper, job: &CompactionJob, mode: Mode, error: String, shutdown: &CancellationToken) -> Flow<()> {
         count(mode, FAILED);
         tracing::warn!(agent = %job.agent.id.as_prn().canonical(), thread = %job.thread.uuid(), %error, "a compaction failed; the thread stays as it was");
+        before_write(shutdown)?;
         let failures = match keeper.update_compaction_guard(guard_update(job, GuardWrite::Failed)).await {
             Ok(failures) => failures,
             Err(e) => {
@@ -449,6 +465,7 @@ impl RunWorker {
             Flushed::Failed(error) => tracing::warn!(thread = %job.thread.uuid(), %error, "the flush before the forced rotate failed; the thread closes anyway"),
             Flushed::ContextExceeded => tracing::warn!(thread = %job.thread.uuid(), "the flush before the forced rotate does not fit the context; the thread closes anyway"),
         }
+        before_write(shutdown)?;
         match keeper.close_thread(close_record(job)).await {
             Ok(()) => {
                 count(Mode::Rotate, DONE);
