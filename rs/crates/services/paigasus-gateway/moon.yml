@@ -67,6 +67,9 @@ tasks:
       - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
       # SMA-856: the worked-example test embeds this file with `include_str!`.
       - '/docs/tool-policies/webhook-protocol.md'
+      # SMA-793: Clippy compiles the screen contract test, which embeds these fixtures with
+      # `include_str!`.
+      - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
   test:
     deps: ['^:build']
     inputs:
