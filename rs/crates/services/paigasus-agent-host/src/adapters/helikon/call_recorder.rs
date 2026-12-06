@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `CallRecorder`: a model wrapper that records the finish reason and the usage of the last model
-//! call of one run (M8).
+//! call of one run (M8). It also keeps the run total: the sum of the last usage snapshot of every
+//! call. The runner uses the total when the run ends with `Err` (SMA-905).
 //!
 //! `TokioRunner::run` drops the `RunResult` of a failed run, so the host cannot read the usage of
 //! the last call when a tool-call turn is cut with `Length`. The run result also has no finish
@@ -35,6 +36,8 @@ pub struct LastCall {
 pub struct CallRecorder {
     inner: SharedModel,
     last: Arc<Mutex<LastCall>>,
+    /// The sum of the last usage snapshot of every finished call. The current call is not in it.
+    done: Arc<Mutex<Option<TokenUsage>>>,
 }
 
 impl CallRecorder {
@@ -43,6 +46,22 @@ impl CallRecorder {
         Self {
             inner,
             last: Arc::new(Mutex::new(LastCall::default())),
+            done: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// The usage of the whole run: the last snapshot of each call, added together. `None` when no
+    /// call sent a usage event. The stream does not need to be read to its end.
+    #[must_use]
+    pub fn total(&self) -> Option<TokenUsage> {
+        // Lock `last` first, then `done`, in the same order as `invoke`. Both reads happen under
+        // one hold of `last`, so a call cannot move between the two values.
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = *self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = last.usage;
+        match (done, current) {
+            (Some(a), Some(b)) => Some(add(&a, &b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -53,6 +72,18 @@ impl CallRecorder {
         // is still usable.
         self.last.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
+}
+
+/// Add two usage values, field by field. The sum saturates.
+fn add(a: &TokenUsage, b: &TokenUsage) -> TokenUsage {
+    let mut sum = TokenUsage::default();
+    sum.input_tokens = a.input_tokens.saturating_add(b.input_tokens);
+    sum.output_tokens = a.output_tokens.saturating_add(b.output_tokens);
+    sum.cached_input_tokens = a.cached_input_tokens.saturating_add(b.cached_input_tokens);
+    sum.cache_creation_input_tokens = a.cache_creation_input_tokens.saturating_add(b.cache_creation_input_tokens);
+    sum.reasoning_tokens = a.reasoning_tokens.saturating_add(b.reasoning_tokens);
+    sum.total_tokens = a.total_tokens.saturating_add(b.total_tokens);
+    sum
 }
 
 /// Record one event of the stream.
@@ -83,8 +114,19 @@ fn record(last: &Mutex<LastCall>, event: &ModelEvent) {
 #[async_trait]
 impl Model for CallRecorder {
     async fn invoke(&self, request: ModelRequest, cancel: CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
-        // A new call starts: the record of the call before it is cleared.
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = LastCall::default();
+        // A new call starts: the usage of the call before it moves into the total, and the record
+        // is cleared.
+        {
+            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(previous) = last.usage.take() {
+                let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+                *done = Some(match done.as_ref() {
+                    Some(sum) => add(sum, &previous),
+                    None => previous,
+                });
+            }
+            *last = LastCall::default();
+        }
         let stream = self.inner.invoke(request, cancel).await?;
         let last = self.last.clone();
         Ok(Box::pin(stream.inspect(move |item| {
@@ -287,5 +329,84 @@ mod tests {
         assert_eq!(a.last_call().finish, Some(FinishReason::Stop));
         assert_eq!(b.last_call().finish, Some(FinishReason::Length));
         assert_eq!(a.last_call().usage, Some(usage(5, 5)));
+    }
+
+    fn snap(input: u32, output: u32, cached: u32, creation: u32, reasoning: u32) -> Step {
+        Step::Event(ModelEvent::Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cached_input_tokens: Some(cached),
+            cache_creation_input_tokens: Some(creation),
+            reasoning_tokens: Some(reasoning),
+        })
+    }
+
+    fn finish(reason: FinishReason) -> Step {
+        Step::Event(ModelEvent::Finish { reason })
+    }
+
+    async fn run_call(recorder: &CallRecorder) {
+        let _ = drain(recorder.invoke(ModelRequest::new(), CancellationToken::new()).await.expect("a stream")).await;
+    }
+
+    fn fields(u: &TokenUsage) -> [u64; 6] {
+        [
+            u.input_tokens,
+            u.output_tokens,
+            u.cached_input_tokens,
+            u.cache_creation_input_tokens,
+            u.reasoning_tokens,
+            u.total_tokens,
+        ]
+    }
+
+    #[tokio::test]
+    async fn the_total_sums_the_last_snapshot_of_each_call() {
+        let first = vec![snap(100, 10, 60, 30, 1), snap(100, 20, 60, 30, 2), finish(FinishReason::ToolCalls)];
+        let second = vec![snap(200, 5, 0, 0, 0), finish(FinishReason::Stop)];
+        let recorder = CallRecorder::new(SharedModel::new(Scripted::new(vec![first, second])));
+        run_call(&recorder).await;
+        run_call(&recorder).await;
+        let total = recorder.total().expect("a total");
+        assert_eq!(fields(&total), [300, 25, 60, 30, 2, 325]);
+    }
+
+    #[tokio::test]
+    async fn a_call_without_usage_adds_nothing() {
+        let first = vec![snap(100, 10, 60, 30, 1), finish(FinishReason::ToolCalls)];
+        let second = vec![finish(FinishReason::Stop)];
+        let recorder = CallRecorder::new(SharedModel::new(Scripted::new(vec![first, second])));
+        run_call(&recorder).await;
+        run_call(&recorder).await;
+        let total = recorder.total().expect("a total");
+        assert_eq!(fields(&total), [100, 10, 60, 30, 1, 110]);
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_before_a_stream_error_counts() {
+        let script = vec![snap(50, 1, 0, 0, 0), Step::Error("cut".into())];
+        let recorder = CallRecorder::new(SharedModel::new(Scripted::new(vec![script])));
+        run_call(&recorder).await;
+        let total = recorder.total().expect("a total");
+        assert_eq!((total.input_tokens, total.output_tokens), (50, 1));
+    }
+
+    #[tokio::test]
+    async fn the_total_is_none_before_any_usage() {
+        let recorder = CallRecorder::new(SharedModel::new(Scripted::new(vec![vec![finish(FinishReason::Stop)]])));
+        assert!(recorder.total().is_none());
+        run_call(&recorder).await;
+        assert!(recorder.total().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_total_does_not_need_a_drained_stream() {
+        let script = vec![snap(7, 3, 0, 0, 0), finish(FinishReason::Stop)];
+        let recorder = CallRecorder::new(SharedModel::new(Scripted::new(vec![script])));
+        let mut stream = recorder.invoke(ModelRequest::new(), CancellationToken::new()).await.expect("a stream");
+        let _ = stream.next().await;
+        drop(stream);
+        let total = recorder.total().expect("a total");
+        assert_eq!((total.input_tokens, total.output_tokens), (7, 3));
     }
 }

@@ -88,7 +88,18 @@ pub fn fills_window(usage: Option<&TokenUsage>, context_window: Option<u32>) -> 
 /// The usage of the last model call of a run. `None` for a failed run and for a run with no
 /// finished model call.
 pub fn last_call_usage(result: &Result<RunResult, RunError>) -> Option<RunUsage> {
-    result.as_ref().ok().and_then(|r| r.last_call_usage.as_ref()).map(usage)
+    result.as_ref().ok().and_then(|r| r.last_call_usage.as_ref()).map(to_run_usage)
+}
+
+/// The usage of all model calls of a run (spec D4). A run that ends with a result carries its
+/// own total. A run that fails carries the total of the call recorder, so the tokens of its
+/// calls count too. `None` when no call reported usage. The value is not gated: a zero usage
+/// stays `Some`.
+pub fn run_usage(result: &Result<RunResult, RunError>, recorder_total: Option<TokenUsage>) -> Option<TokenUsage> {
+    match result {
+        Ok(r) => Some(r.usage),
+        Err(_) => recorder_total,
+    }
 }
 
 /// The end of a flush turn. A run that finishes is `Done`, unless its last model call stopped at
@@ -108,7 +119,7 @@ pub fn flush_end(result: Result<RunResult, RunError>, context_window: Option<u32
 }
 
 /// The core usage of a run. `total_tokens` has no column.
-fn usage(u: &TokenUsage) -> RunUsage {
+pub fn to_run_usage(u: &TokenUsage) -> RunUsage {
     RunUsage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
@@ -127,7 +138,7 @@ fn transient(error: String, retry_after: Option<Duration>) -> RunEnd {
 }
 
 fn outcome(r: RunResult) -> RunEnd {
-    let usage = usage(&r.usage);
+    let usage = to_run_usage(&r.usage);
     match r.stop_reason {
         StopReason::Completed => RunEnd::Completed { output: r.final_output, usage },
         StopReason::Stopped { reason } => RunEnd::Stopped {
@@ -256,7 +267,7 @@ mod tests {
     };
     use paigasus_helikon::runtime_tokio::TokioRunner;
 
-    use super::{CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, window_stop};
+    use super::{CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, run_usage, window_stop};
     use crate::adapters::helikon::call_recorder::{CallRecorder, LastCall};
     use crate::adapters::helikon::model_registry::SharedModel;
     use crate::application::worker::ports::{FlushEnd, RunEnd};
@@ -439,7 +450,7 @@ mod tests {
         u.input_tokens = 100;
         u.cached_input_tokens = 60;
         u.cache_creation_input_tokens = 30;
-        let got = super::usage(&u);
+        let got = super::to_run_usage(&u);
         assert_eq!(got.input_tokens, 100);
         assert_eq!(got.cached_input_tokens, 60);
         assert_eq!(got.cache_creation_input_tokens, 30);
@@ -481,6 +492,26 @@ mod tests {
                 reasoning_tokens: 1,
             }
         );
+    }
+
+    fn input_usage(input_tokens: u64) -> TokenUsage {
+        let mut u = TokenUsage::default();
+        u.input_tokens = input_tokens;
+        u
+    }
+
+    #[test]
+    fn run_usage_takes_the_run_result_on_ok() {
+        let mut r = RunResult::default();
+        r.usage = input_usage(10);
+        assert_eq!(run_usage(&Ok(r), Some(input_usage(99))), Some(input_usage(10)));
+        assert_eq!(run_usage(&Ok(RunResult::default()), Some(input_usage(99))), Some(TokenUsage::default()), "no gate on the value");
+    }
+
+    #[test]
+    fn run_usage_takes_the_recorder_total_on_err() {
+        assert_eq!(run_usage(&Err(RunError::Timeout), Some(input_usage(99))), Some(input_usage(99)));
+        assert_eq!(run_usage(&Err(RunError::Timeout), None), None);
     }
 
     #[test]

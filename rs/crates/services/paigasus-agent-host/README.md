@@ -224,7 +224,7 @@ A rollback of the agent host to a build with Helikon core below 0.8 needs a data
 
 ### Token metrics and the cache-hit ratio
 
-The agent host adds the usage of each finished run to two counters. The counters carry no agent label.
+The agent host adds the usage of each run to two counters. A failed run counts too: it adds the usage of the model calls that reported usage. The counters carry no agent label.
 
 - `agent_host_input_tokens_total` has the labels `kind` (`uncached`, `cache_read`, `cache_write`) and `phase` (`run`, `flush`, `summary`). The three kinds add up to the input tokens of the phase.
 - `agent_host_output_tokens_total` has the label `phase`.
@@ -237,7 +237,8 @@ sum(rate(agent_host_input_tokens_total{kind="cache_read",phase="run"}[1h]))
 sum(rate(agent_host_input_tokens_total{phase="run"}[1h]))
 ```
 
-A failed run reports no usage. The ratio counts only runs that ended with usage.
+A failed run reports the usage of its model calls. A call that is cut before its first usage report counts nothing.
+Since SMA-905 the ratio includes failed runs, so `agent_host_input_tokens_total{phase="run"}` rose in one step at that deploy.
 On an idle host the expression divides 0 by 0, so its value is NaN.
 
 ### The fixed overhead of a run

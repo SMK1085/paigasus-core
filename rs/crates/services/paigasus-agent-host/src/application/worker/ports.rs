@@ -118,6 +118,8 @@ pub struct RunOutput {
     /// The usage of the LAST model call of the run, or `None` when no model call finished. Its
     /// `input_tokens` is the size of the context of that call (the compaction trigger reads it).
     pub last_call_usage: Option<RunUsage>,
+    /// The usage of all model calls of the run (spec D4), `None` when no call reported usage.
+    pub usage: Option<RunUsage>,
     /// The estimated fixed overhead of the run: the instructions, the tools and the memory text.
     /// It is 0 when the run ended before the estimate.
     pub overhead_tokens: u64,
@@ -131,6 +133,7 @@ impl RunOutput {
             end,
             session: Vec::new(),
             last_call_usage: None,
+            usage: None,
             overhead_tokens: 0,
         }
     }

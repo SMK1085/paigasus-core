@@ -24,7 +24,7 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::RunCommitter;
 use paigasus_agent_host_core::run::{
-    BackOff, CloseThread, CommitError, Committed, CompactionRecord, EventDelay, FlushRecord, GuardUpdate, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX,
+    BackOff, CloseThread, CommitError, Committed, CompactionRecord, EventDelay, FlushRecord, GuardUpdate, LeaseToken, RunRecord, RunUsage, ScreenOut, ScreenResult, UNENCODABLE_PREFIX,
 };
 use paigasus_observability::names::LeaseLostOperation;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, RuntimeErr, Statement, Value};
@@ -140,6 +140,29 @@ async fn retry_events(txn: &DatabaseTransaction, run: Uuid, retry: &[EventDelay]
             .map_err(db_err)?;
     }
     Ok(())
+}
+
+/// The five token values of a run, in the column order of `RUN_DONE_SQL`: input, output, cached
+/// input, reasoning, cache creation. Every SQL string that writes the usage lists its columns in
+/// this order. `None` gives five SQL `NULL` values.
+pub(super) fn usage_values(usage: Option<&RunUsage>) -> [Value; 5] {
+    let big = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    match usage {
+        None => [
+            Option::<i64>::None.into(),
+            Option::<i64>::None.into(),
+            Option::<i64>::None.into(),
+            Option::<i64>::None.into(),
+            Option::<i64>::None.into(),
+        ],
+        Some(u) => [
+            big(u.input_tokens).into(),
+            big(u.output_tokens).into(),
+            big(u.cached_input_tokens).into(),
+            big(u.reasoning_tokens).into(),
+            big(u.cache_creation_input_tokens).into(),
+        ],
+    }
 }
 
 fn stmt(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
