@@ -50,16 +50,49 @@ pub fn orgs_to_drop(payload: &[u8]) -> Invalidation {
         .map_or(Invalidation::Nothing, Invalidation::Org)
 }
 
+/// Log a server error of the NATS connection. The connection of the host uses this as its event
+/// callback. A server that refuses the subscription answers with `Permissions Violation` after the
+/// client has queued the SUB, so this is the only place where the refusal shows.
+pub fn log_server_event(event: &async_nats::Event) {
+    let async_nats::Event::ServerError(error) = event else { return };
+    let text = error.to_string();
+    if text.to_ascii_lowercase().contains("permissions violation") && text.contains(AGENT_POLICY_SUBJECT) {
+        tracing::error!(
+            subject = AGENT_POLICY_SUBJECT,
+            %error,
+            "the server refused the agent policy subscription; the identity has no grant for the subject, and policy changes take effect only by the cache refresh"
+        );
+    } else {
+        tracing::warn!(%error, "the NATS server reported an error");
+    }
+}
+
+/// Subscribe to [`AGENT_POLICY_SUBJECT`] and wait until the server has processed the SUB.
+///
+/// `Client::subscribe` only queues the SUB. The flush returns after the server answered the PING
+/// that follows it, so a refusal of the SUB has reached the event callback by then.
+///
+/// # Errors
+///
+/// The subscribe or the flush failed.
+pub async fn subscribe_confirmed(client: &async_nats::Client) -> Result<async_nats::Subscriber, String> {
+    let subscriber = client.subscribe(AGENT_POLICY_SUBJECT).await.map_err(|e| e.to_string())?;
+    client.flush().await.map_err(|e| e.to_string())?;
+    Ok(subscriber)
+}
+
 /// Run the subscription until `shutdown`. Each event drops its org. Each new subscription drops
 /// every entry first. The client resubscribes by itself after a reconnect, so the cache refresh
 /// (30 s) covers an event that was lost while the connection was down. This loop only starts the
 /// subscription again if it ended or could not start.
 pub async fn run_invalidation(client: async_nats::Client, source: Arc<CachedAgentPolicySource>, shutdown: CancellationToken) {
     loop {
-        match client.subscribe(AGENT_POLICY_SUBJECT).await {
+        match subscribe_confirmed(&client).await {
             Ok(mut subscriber) => {
                 source.invalidate_all();
-                tracing::info!(subject = AGENT_POLICY_SUBJECT, "the agent policy subscription is set up");
+                // The flush has answered, so a refusal of the SUB is already in the log as an error.
+                // The line says "requested": no refusal is not proof that events arrive.
+                tracing::info!(subject = AGENT_POLICY_SUBJECT, "the agent policy subscription is requested");
                 loop {
                     tokio::select! {
                         () = shutdown.cancelled() => return,
@@ -88,6 +121,76 @@ pub async fn run_invalidation(client: async_nats::Client, source: Arc<CachedAgen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A NATS server that speaks just enough protocol: it answers each PING and, when `refuse`
+    /// is set, answers each SUB with the `Permissions Violation` error of a server that does not
+    /// grant the subject. A real server sends it after the SUB, with no answer to the SUB itself.
+    async fn fake_server(refuse: bool) -> std::net::SocketAddr {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else { return };
+            let (read, mut write) = stream.into_split();
+            let info = format!(
+                "INFO {{\"server_id\":\"fake\",\"version\":\"2.10.0\",\"host\":\"127.0.0.1\",\"port\":{},\"max_payload\":1048576,\"proto\":1,\"headers\":true}}\r\n",
+                addr.port()
+            );
+            if write.write_all(info.as_bytes()).await.is_err() {
+                return;
+            }
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let answer = if line.starts_with("PING") {
+                    "PONG\r\n".to_owned()
+                } else if refuse && line.starts_with("SUB ") {
+                    format!("-ERR 'Permissions Violation for Subscription to \"{AGENT_POLICY_SUBJECT}\"'\r\n")
+                } else {
+                    continue;
+                };
+                if write.write_all(answer.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        addr
+    }
+
+    async fn connect(addr: std::net::SocketAddr) -> async_nats::Client {
+        async_nats::ConnectOptions::new()
+            .event_callback(|event| async move { log_server_event(&event) })
+            .connect(addr.to_string())
+            .await
+            .expect("connect to the fake server")
+    }
+
+    /// SMA-793 sweep, item 2: a subscription that the server refuses is an error in the log by the
+    /// time the subscribe returns. The old code returned at once, and the log said "set up" for a
+    /// subscription that never got a message.
+    #[tokio::test]
+    async fn a_refused_subscription_is_logged_as_an_error() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
+        let client = connect(fake_server(true).await).await;
+        let _subscriber = subscribe_confirmed(&client).await.expect("the client accepts the SUB locally");
+        // The client hands the event to its callback task, so the log line can follow the flush by
+        // a few polls of the runtime.
+        let wait = async {
+            while !logs.text().contains("refused") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), wait).await;
+        let text = logs.text();
+        assert!(text.contains(AGENT_POLICY_SUBJECT) && text.contains("refused"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_accepted_subscription_logs_no_error() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
+        let client = connect(fake_server(false).await).await;
+        let _subscriber = subscribe_confirmed(&client).await.expect("subscribe");
+        assert!(logs.text().is_empty(), "{}", logs.text());
+    }
 
     /// An envelope as the IAM outbox builds it (`CloudEvent::from_domain_event`, with the
     /// payload of `agent_set_published`).

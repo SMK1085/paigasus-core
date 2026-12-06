@@ -259,7 +259,14 @@ pub async fn connect_and_check(cfg: &NatsConfig, channels: &[BoundChannel]) -> R
         None => async_nats::ConnectOptions::new(),
     };
     // The identity may subscribe only on its own inbox prefix. Another prefix times out every request.
-    opts = opts.name(CLIENT_NAME).custom_inbox_prefix(INBOX_PREFIX).retry_on_initial_connect().max_reconnects(None);
+    // The event callback shows a refusal of the agent policy subscription (SMA-793 sweep): the server
+    // answers a refused SUB with an error after the client queued it.
+    opts = opts
+        .name(CLIENT_NAME)
+        .custom_inbox_prefix(INBOX_PREFIX)
+        .retry_on_initial_connect()
+        .max_reconnects(None)
+        .event_callback(|event| async move { super::agent_policy_events::log_server_event(&event) });
     if let Some(ca) = &cfg.ca_file {
         opts = opts.add_root_certificates(PathBuf::from(ca));
     }
