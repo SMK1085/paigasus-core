@@ -5,6 +5,9 @@ layer: 'application'
 language: 'rust'
 
 dependsOn:
+  # SMA-793 Task 18: a `{ workspace = true }` dev-dependency, so this edge is hand-written. The NATS
+  # permission test builds the agent record subject with gateway-core's `agent_subject`.
+  - 'paigasus-gateway-core-rs'
   - 'paigasus-iam-core-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-nats-creds-rs'
@@ -21,6 +24,8 @@ dependsOn:
 # strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams:
+    - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
+    - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-iam-core/src/**/*'
     - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-kernel/src/**/*'
