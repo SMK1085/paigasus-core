@@ -634,9 +634,9 @@ pub struct ModelConfig {
     /// The host treats a run or a flush whose last model call ends with `Length` and reaches this
     /// value as a context-window stop: a run fails as `deterministic`, and a flush ends
     /// `context_exceeded`. Both close the thread. A normal end of the turn does not close it. If
-    /// the stream of the last call has no finish reason, the host uses only the usage. If this
-    /// value is lower than the real window of the provider, a `max_tokens` stop that reaches it
-    /// also closes the thread.
+    /// the stream of the last call has no finish reason, or an unknown (`Other`) one, the host uses
+    /// only the usage. If this value is lower than the real window of the provider, a `max_tokens`
+    /// stop that reaches it also closes the thread.
     pub context_window_tokens: u32,
 }
 

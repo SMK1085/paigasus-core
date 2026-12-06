@@ -428,9 +428,9 @@ fn tool_call_window_stop_reply(stop_reason: &str, output: u64) -> Reply {
     Reply::Sse(with_usage(&with_stop_reason(&cut, stop_reason), 1000, 150_000, 39_000, output))
 }
 
-/// M8: a memory call, then a tool-call turn that stops at the window. The end is `ContextExceeded`,
-/// and the workspace keeps the memory change of the first call, so the compaction commits it before
-/// the close.
+/// M8: a memory call, then a tool-call turn that stops at the window. The test checks that the
+/// flush end is `ContextExceeded`. It also checks that the workspace keeps the memory change of the
+/// first call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_call_turn_stopped_at_the_window_is_context_exceeded() {
     let create = tool_use_sse("toolu_flush", "memory", &json!({"command": "create", "path": "/memories/notes/kept.md", "file_text": "keep this"}));

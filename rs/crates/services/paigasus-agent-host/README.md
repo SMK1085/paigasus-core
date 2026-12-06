@@ -31,7 +31,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
 | `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
 | `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
-| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value also closes the thread (see Known limits). |
+| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value also closes the thread. A last call with no recorded finish, or with an unknown (`Other`) finish, also closes the thread when its usage reaches this value. This applies to a run and a flush only (see Known limits). |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -177,6 +177,7 @@ Each `[[models]]` table has these keys:
 - `max_output_tokens`: required. Range 1 to 128000.
 - `context_window_tokens`: required. It must be at least `max_output_tokens` plus 2 and at most 2000000.
   If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value fails a run as `deterministic`, and a flush ends `context_exceeded`. Both close the thread. A normal end of the turn does not close the thread.
+  A last call with no recorded finish, or with an unknown (`Other`) finish, whose usage reaches this value also closes the thread. This applies to a run and a flush only.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
 The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
@@ -358,6 +359,7 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   A run and a flush record the finish reason and the usage of each model call with a wrapper around the model. The wrapper does not change the request or the stream.
   A normal end of the turn (`end_turn`, or a tool call) does not close the thread, also at or above `context_window_tokens`.
   If the stream of the last call of a run that ends normally, or of a flush that ends normally, has no finish reason, the host uses only the usage.
+  An unknown stop value (the provider maps it to `Other`) is handled like no finish. `MalformedOutput` and `ContentFilter` are normal ends.
   A summary with no finish reason and a tool-call turn with no `Length` finish do not use this fallback. For them the window rule does not apply.
   If `context_window_tokens` is lower than the real window of the provider, a `max_tokens` stop whose sum of input and output tokens reaches the configured value also closes the thread.
   The host does not apply this rule to a model that has no `[[models]]` limits.
@@ -366,6 +368,7 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   closes, as for the stop above.
   A flush ends `context_exceeded` in this case, and commits its memory changes before the close.
   Below the window, the thread of the run stays open, and the flush fails.
+  The run fails as `deterministic` and stores no session rows. So the thread can fail in the same way on each later event.
   This run ends with an error, so it counts no tokens in the token counters. But its model calls
   used tokens.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
@@ -410,7 +413,7 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
-| `Completed` or `Stopped` whose last call ends with `Length` (or has no recorded finish) and fills the window | deterministic, and the thread closes |
+| `Completed` or `Stopped` whose last call ends with `Length` (or has no recorded finish, or an unknown `Other` finish) and fills the window | deterministic, and the thread closes |
 | `ToolCallsNotRun` with `Length` whose last call fills the window | deterministic, and the thread closes |
 | Other error | transient |
 

@@ -25,9 +25,9 @@ pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: 
 /// `CallRecorder` of the run saw of the last model call.
 ///
 /// A run that ends `Completed` or `Stopped` but whose last model call stopped at the context window
-/// (see [`window_stop`]) is a context-window stop (O1). The provider maps the Anthropic stop
-/// `model_context_window_exceeded` to `Length`, so the run looks like a normal end with a cut
-/// output. It is classed as `ModelError::ContextLengthExceeded` is: deterministic, and the thread
+/// (see [`window_stop`]) is a context-window stop (O1). An unknown `Other` finish counts like no
+/// finish. The provider maps the Anthropic stop `model_context_window_exceeded` to `Length`, so
+/// the run looks like a normal end with a cut output. It is classed as `ModelError::ContextLengthExceeded` is: deterministic, and the thread
 /// closes.
 ///
 /// A tool-call turn that `Length` cuts fails the run with `ToolCallsNotRun`, and the run result
@@ -48,12 +48,16 @@ pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>
 }
 
 /// True when the last model call of a finished run stopped at the context window. A recorded
-/// finish other than `Length` is a normal end, also at or above the window: the configured window
-/// can be lower than the real one. With `Length`, or with no recorded finish (a stream with no
-/// `Finish` event, or a caller with no recorder), the usage decides (see [`fills_window`]).
+/// `Stop` or `ToolCalls` finish is a normal end, also at or above the window: the configured
+/// window can be lower than the real one. With `Length`, with an unknown (`Other`) finish, or with
+/// no recorded finish (a stream with no `Finish` event, or a caller with no recorder), the usage
+/// decides (see [`fills_window`]). The Anthropic provider maps an unknown stop value to `Other`.
+/// `MalformedOutput` and `ContentFilter` are not window signals, so they are normal ends. The
+/// last arm is also a normal end, because `FinishReason` is `non_exhaustive`.
 pub fn window_stop(finish: Option<&FinishReason>, usage: Option<&TokenUsage>, context_window: Option<u32>) -> bool {
     match finish {
-        Some(FinishReason::Length) | None => fills_window(usage, context_window),
+        Some(FinishReason::Length | FinishReason::Other(_)) | None => fills_window(usage, context_window),
+        Some(FinishReason::Stop | FinishReason::ToolCalls | FinishReason::MalformedOutput(_) | FinishReason::ContentFilter) => false,
         Some(_) => false,
     }
 }
@@ -620,6 +624,34 @@ mod tests {
         usage.input_tokens = input;
         usage.output_tokens = output;
         LastCall { finish, usage: Some(usage) }
+    }
+
+    #[test]
+    fn window_stop_treats_an_unknown_finish_like_no_finish() {
+        let mut full = TokenUsage::default();
+        full.input_tokens = 190_000;
+        full.output_tokens = 10_000;
+        let other = FinishReason::Other("x".into());
+        assert!(window_stop(Some(&other), Some(&full), Some(WINDOW)), "unknown finish at the window");
+        full.output_tokens = 9_999;
+        assert!(!window_stop(Some(&other), Some(&full), Some(WINDOW)), "one token below");
+    }
+
+    /// An unknown finish at the window closes the thread, in a run and in a flush.
+    #[test]
+    fn an_unknown_finish_at_the_window_closes_the_thread() {
+        let last = recorded(Some(FinishReason::Other("x".into())), 190_000, 10_000);
+        let end = super::classify(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &last);
+        assert_eq!(
+            end,
+            RunEnd::Deterministic {
+                error: CONTEXT_WINDOW_STOP.to_owned(),
+                close_thread: true
+            }
+        );
+        assert_eq!(super::flush_end(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &last), FlushEnd::ContextExceeded);
+        let below = recorded(Some(FinishReason::Other("x".into())), 190_000, 9_999);
+        assert_eq!(label(&super::classify(ended_with(StopReason::Completed, 190_000, 9_999), Some(WINDOW), &below)), "completed");
     }
 
     #[test]
