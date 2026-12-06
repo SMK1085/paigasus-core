@@ -376,6 +376,18 @@ mod tests {
                 .push((caller.clone(), principal_prn.to_owned(), action.to_owned(), resource_prn.to_owned()));
             self.allowed.answer()
         }
+
+        async fn get_compiled_agent_policies(&self, _caller: &CallerCredential, _org_prn: &str) -> Result<crate::adapters::iam::CompiledAgentSet, IamError> {
+            panic!("this fake serves no agent policies");
+        }
+
+        async fn check_agent_principal(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<paigasus_agent_host_core::permission::PrincipalStanding, IamError> {
+            panic!("this fake serves no principal check");
+        }
+
+        async fn check_principal_bind(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<bool, IamError> {
+            panic!("this fake serves no bind check");
+        }
     }
 
     fn key(principal: &str, scope_prn: &str) -> Leg<IntrospectApiKeyResponse> {

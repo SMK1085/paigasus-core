@@ -21,6 +21,11 @@
 //! `Forbidden`, before any id is minted or secret generated — an actor who could not grant even
 //! ONE of the SA's roles to a third party must not be able to mint a key that wields all of them.
 //!
+//! **SMA-793: the checks live in [`KeyIssueGuard`](crate::application::key_issue_guard).** The
+//! guard holds the only copy of steps 1 to 4 of `issue`. The inbox bind check of
+//! `AgentPrincipalService` calls the same guard, so a bind to a service account and a key for it
+//! need the same rights. Change a check there, not here.
+//!
 //! **SMA-646: `issue` confirms the key's scope PRN against storage (step 4).** The caller's
 //! `scope` comes from a parsed wire PRN with an unchecked org slot and region. After the owner
 //! check and D15, `issue` calls
@@ -80,49 +85,30 @@
 use crate::adapters::api_keys::ApiKeyValidationCache;
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::key_issue_guard::{KeyIssueGuard, node_resource_prn};
 use crate::application::pagination::Page;
 use crate::application::tenancy_nodes::TenancyNodes;
 use crate::config::ApiKeyConfig;
 use chrono::{DateTime, Duration, Utc};
-use paigasus_iam_core::authz::model::root_prn;
+// The unit tests below name `GrantScope` through `use super::*`. Since SMA-793, only
+// `KeyIssueGuard` reads a grant scope, and the production code here does not use it.
+#[cfg(test)]
+use paigasus_iam_core::GrantScope;
 use paigasus_iam_core::{
-    Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, GrantScope, IdGenerator, KeyEntropy, NewApiKey, Outbox, PrincipalId,
+    Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, IdGenerator, KeyEntropy, NewApiKey, Outbox, PrincipalId,
     RoleGrantStore, SecretHasher, ServiceAccountRepository, TenancyNodeRef, UnitOfWork, display_prefix, format_token,
 };
 use paigasus_kernel::Prn;
 use std::sync::Arc;
 
-/// The `Prn` a tenancy node represents as an authorization *resource* — mirrors
-/// `roles.rs::scope_resource_prn`'s / `service_accounts.rs::owner_resource_prn`'s node arms
-/// exactly. Shared by [`owner_resource_prn`] (a service account's owner is always a concrete
-/// node, `ck_service_account_owner`, no `Root` arm) and [`grant_scope_resource_prn`] (a
-/// `RoleGrant`'s scope CAN be `Root`, handled separately there).
-fn node_resource_prn(node: &TenancyNodeRef) -> Prn {
-    match node {
-        TenancyNodeRef::Organization(id) => id.prn().clone(),
-        TenancyNodeRef::Team(id) => id.prn().clone(),
-        TenancyNodeRef::Project(id) => id.prn().clone(),
-    }
-}
-
 /// The `Prn` a service account's owner node represents as an authorization *resource* —
 /// identical in shape to `service_accounts.rs::owner_resource_prn` (duplicated rather than
 /// made `pub(crate)` across an unrelated module, mirroring `roles.rs::parse_principal_prn`'s
-/// own "not worth a visibility change" doc rationale for a five-line pure helper).
+/// own "not worth a visibility change" doc rationale for a five-line pure helper). A service
+/// account's owner is always a concrete node (`ck_service_account_owner`), so there is no
+/// `Root` arm.
 fn owner_resource_prn(owner: &TenancyNodeRef) -> Prn {
     node_resource_prn(owner)
-}
-
-/// The `Prn` a `RoleGrant`'s scope represents as an authorization *resource* — mirrors
-/// `roles.rs::scope_resource_prn` exactly (duplicated for the same reason as
-/// [`owner_resource_prn`] above): `root_prn()` for `GrantScope::Root`, else the tenancy node's
-/// own PRN. This is what [`ApiKeyService::issue`]'s D15 check authorizes `actor` against for
-/// EACH of the target SA's grants.
-fn grant_scope_resource_prn(scope: &GrantScope) -> Prn {
-    match scope {
-        GrantScope::Root => root_prn(),
-        GrantScope::Node(node) => node_resource_prn(node),
-    }
 }
 
 /// API-key lifecycle use cases. `grants`/`cache` are shared `Arc<dyn ...>` handles — `grants`
@@ -140,9 +126,11 @@ fn grant_scope_resource_prn(scope: &GrantScope) -> Prn {
 pub struct ApiKeyService<K, S, I, C, H, E> {
     keys: K,
     service_accounts: S,
-    grants: Arc<dyn RoleGrantStore>,
     authorize: Authorize,
-    nodes: TenancyNodes,
+    /// The D15 checks of `issue` (SMA-793). [`ApiKeyService::new`] builds it from the
+    /// `service_accounts`, `grants`, `nodes` and `authorize` of the deps. The bind check of
+    /// `AgentPrincipalService` gets the same guard through [`ApiKeyService::issue_guard`].
+    guard: Arc<KeyIssueGuard>,
     hasher: H,
     entropy: E,
     cache: Arc<dyn ApiKeyValidationCache>,
@@ -180,19 +168,21 @@ pub struct ApiKeyServiceDeps<K, S, I, C, H, E> {
 impl<K, S, I, C, H, E> ApiKeyService<K, S, I, C, H, E>
 where
     K: ApiKeyRepository,
-    S: ServiceAccountRepository,
+    S: ServiceAccountRepository + Clone + 'static,
     I: IdGenerator,
     C: Clock,
     H: SecretHasher,
     E: KeyEntropy,
 {
     pub fn new(deps: ApiKeyServiceDeps<K, S, I, C, H, E>) -> Self {
+        // A clone of `S` shares its storage: the Postgres adapter clones a pool handle, and the
+        // in-memory fake clones `Arc`s. So the guard reads the same service accounts as `revoke`.
+        let guard = KeyIssueGuard::new(Arc::new(deps.service_accounts.clone()), deps.grants, deps.nodes, deps.authorize.clone());
         Self {
             keys: deps.keys,
             service_accounts: deps.service_accounts,
-            grants: deps.grants,
             authorize: deps.authorize,
-            nodes: deps.nodes,
+            guard: Arc::new(guard),
             hasher: deps.hasher,
             entropy: deps.entropy,
             cache: deps.cache,
@@ -232,19 +222,10 @@ where
         scope_actions: Vec<Action>,
         scope_roles: Vec<String>,
     ) -> Result<NewApiKey, TenancyError> {
-        let sa = self.service_accounts.find(sa_id).await?.ok_or(TenancyError::NotFound)?;
-
-        self.authorize.check(actor, Action::IssueApiKey, &owner_resource_prn(&sa.account.owner)).await?;
-
-        let sa_grants = self.grants.list_by_principal(sa_id).await?;
-        for grant in &sa_grants {
-            self.authorize.check(actor, Action::GrantRole, &grant_scope_resource_prn(&grant.scope)).await?;
-        }
-
-        // SMA-646 step 4 (module docs): load the scope node, authorize `IssueApiKey` against its
-        // STORED PRN, refuse a forged scope PRN, and use the STORED node from here on — before
-        // any id is minted or secret generated.
-        let scope = self.nodes.resolve_and_authorize(&self.authorize, actor, Action::IssueApiKey, &scope, "IssueApiKey").await?;
+        // Steps 1 to 4 above. `KeyIssueGuard` holds the only copy of the D15 checks (SMA-793). It
+        // returns the STORED scope node, which the key uses from here on — before any id is
+        // minted or secret generated.
+        let (sa, scope) = self.guard.check(actor, sa_id, &scope, "IssueApiKey").await?;
 
         let id = self.ids.new_api_key_id();
         let secret = self.entropy.new_secret();
@@ -307,6 +288,12 @@ where
         tx.commit().await?;
 
         Ok(NewApiKey { key, plaintext })
+    }
+
+    /// The D15 guard of `issue`, for the bind check of `AgentPrincipalService` (SMA-793 spec
+    /// §5.11). A bind to a service account must pass every check that a key issue passes.
+    pub(crate) fn issue_guard(&self) -> Arc<KeyIssueGuard> {
+        self.guard.clone()
     }
 
     /// `expires_at.or_else`'s fallback: `now + config.default_expiry_days` if configured, else

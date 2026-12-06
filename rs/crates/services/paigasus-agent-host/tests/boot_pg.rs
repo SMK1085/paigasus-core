@@ -20,6 +20,13 @@ use sea_orm_migration::MigratorTrait;
 
 const READY_BUDGET: Duration = Duration::from_secs(90);
 
+/// A test that runs the worker turns it on here. The harness starts every child with it off, and the
+/// worker needs `[permissions]` (SMA-793), so the test also writes the config of a
+/// `support::permissions::PermissionsStack`.
+fn worker_on() -> (&'static str, String) {
+    ("AGENT_HOST_WORKER__ENABLED", "true".to_owned())
+}
+
 async fn applied(db: &sea_orm::DatabaseConnection) -> i64 {
     support::scalar_i64(db, &format!("SELECT count(*)::bigint AS n FROM {MIGRATION_TABLE}")).await
 }
@@ -299,12 +306,18 @@ async fn wait_for_log(child: &support::Child, line: &str) {
 
 #[tokio::test]
 async fn with_no_agents_the_pool_starts_and_takes_nothing() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    // The default `worker.enabled` is true. The database holds no agent row.
-    let (mut child, port) = support::spawn_service_with(&url, &[("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
+    let Some(stack) = support::permissions::PermissionsStack::start("with_no_agents_the_pool_starts_and_takes_nothing", &db).await else {
+        return;
+    };
+    // The worker is on and needs `[permissions]`. The database holds no agent row but the one of the channel inbox.
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    let (mut child, port) = support::spawn_service_in(&url, Some(&dir), &[worker_on(), ("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
     wait_for_log(&child, "paigasus-agent-host started").await;
     let log = child.tail();
@@ -328,7 +341,13 @@ async fn an_active_agent_with_an_unknown_model_logs_a_warning_and_boots() {
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
-    let (mut child, port) = support::spawn_service_with(&url, &[("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
+    let Some(stack) = support::permissions::PermissionsStack::start("an_active_agent_with_an_unknown_model_logs_a_warning_and_boots", &db).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    let (mut child, port) = support::spawn_service_in(&url, Some(&dir), &[worker_on(), ("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
     wait_for_log(&child, "paigasus-agent-host started").await;
     let log = child.tail();
@@ -354,7 +373,7 @@ async fn the_s3_memory_store_with_the_worker_on_fails_the_boot() {
     std::fs::create_dir_all(&dir).expect("create the config dir");
     std::fs::write(dir.join("agent-host.toml"), "[memory]\nbackend = \"s3\"\n[memory.s3]\nbucket = \"paigasus-mem\"\nprefix = \"mem\"\n").expect("write agent-host.toml");
 
-    let (mut child, _port) = support::spawn_service_in(&url, Some(&dir), &[]);
+    let (mut child, _port) = support::spawn_service_in(&url, Some(&dir), &[worker_on()]);
     let started = std::time::Instant::now();
     let exit = loop {
         if let Some(exit) = child.child.try_wait().expect("try_wait") {
@@ -388,8 +407,15 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
+    let Some(stack) = support::permissions::PermissionsStack::start("with_an_agent_the_pool_serves_a_pending_event", &db).await else {
+        return;
+    };
     let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    // The run-start check asks IAM about the inbox principal (SMA-793 spec §5.10). The fake answers
+    // "an active member".
+    let (iam, _iam_server) = support::fake_iam::serve_grpc(support::fake_iam::FakeIam::new("boot-run-token", uuid::Uuid::new_v4())).await;
     // The agent is the row that `insert_inbox` made. No tool call: the model answers `done` at once.
     let script = dir.join("script.json");
     std::fs::write(&script, "[]").expect("write the script");
@@ -399,6 +425,8 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
         Some(&dir),
         &[
             (SCRIPT_ENV, script.display().to_string()),
+            worker_on(),
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
             ("AGENT_HOST_WORKER__POLL_INTERVAL_MS", "100".to_string()),
             ("RUST_LOG", "paigasus_agent_host=info,warn".to_string()),
         ],
@@ -418,6 +446,73 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
         "one completed run must serve the event; log:\n{}",
         child.tail()
     );
+}
+
+/// SMA-852 hard condition at the binary level (SMA-793 spec §5.10): the real wiring of `main.rs`
+/// asks IAM about the INBOX principal and the org of the agent. A denied principal ends the run
+/// before the memory read and before the model.
+#[cfg(feature = "test-model")]
+#[tokio::test]
+async fn a_denied_inbox_principal_ends_the_run_in_the_real_binary() {
+    use paigasus_agent_host::adapters::test_model::SCRIPT_ENV;
+    use paigasus_agent_host::application::worker::run::PRINCIPAL_NOT_ALLOWED;
+
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let (org, inbox, agent, principal, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    support::inbox::insert_inbox(&db, org, inbox, agent, principal).await;
+    support::lease::insert_pending_event(&db, inbox, event, 1).await;
+
+    let Some(stack) = support::permissions::PermissionsStack::start("a_denied_inbox_principal_ends_the_run_in_the_real_binary", &db).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    // The script answers `done` at once. A run that reaches the model would complete.
+    let script = dir.join("script.json");
+    std::fs::write(&script, "[]").expect("write the script");
+    let fake = support::fake_iam::FakeIam::new("boot-denied-token", uuid::Uuid::new_v4());
+    fake.set_standing(false, false);
+    let (iam, _iam_server) = support::fake_iam::serve_grpc(fake.clone()).await;
+
+    let (mut child, port) = support::spawn_service_in(
+        &url,
+        Some(&dir),
+        &[
+            (SCRIPT_ENV, script.display().to_string()),
+            worker_on(),
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_WORKER__POLL_INTERVAL_MS", "100".to_string()),
+            ("RUST_LOG", "paigasus_agent_host=info,warn".to_string()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    // The reason holds an apostrophe, so the SQL literal doubles it.
+    let reason = PRINCIPAL_NOT_ALLOWED.replace('\'', "''");
+    let ended = format!("SELECT count(*) = 1 AS v FROM inbox_event WHERE id = '{event}' AND last_error = '{reason}'");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !support::scalar_bool(&db, &ended).await {
+        assert!(std::time::Instant::now() < deadline, "the event did not get the principal reason; log:\n{}", child.tail());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let log = child.tail();
+    // No model call: no run completed, and the run wrote no session row.
+    assert_eq!(
+        support::scalar_i64(&db, &format!("SELECT count(*) AS n FROM run WHERE inbox_id = '{inbox}' AND status = 'completed'")).await,
+        0,
+        "no completed run; log:\n{log}"
+    );
+    assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM session_event").await, 0, "no session row; log:\n{log}");
+    // The check names the inbox principal and the org of the agent.
+    let checks = fake.principal_checks();
+    assert!(!checks.is_empty(), "IAM got a check; log:\n{log}");
+    let want = (format!("prn:pgs:iam:::principal/{principal}"), format!("prn:pgs:iam:::organization/{org}"));
+    assert!(checks.iter().all(|c| *c == want), "every check is {want:?}, got {checks:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// SMA-852: the binary binds `grpc_addr`, serves `AgentService` after the boot, and drains the

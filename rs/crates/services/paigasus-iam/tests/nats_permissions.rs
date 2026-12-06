@@ -100,6 +100,7 @@ struct Fixture {
     gw_reader: Identity,
     gw_exporter: Identity,
     gw_provisioner: Identity,
+    agent_dec_publisher: Identity,
 }
 
 /// Renders `accounts.conf.tmpl` with freshly minted identities and boots the broker with the
@@ -119,6 +120,7 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
     let gw_reader = mint(dir.path(), "gateway-decision-reader");
     let gw_exporter = mint(dir.path(), "gateway-decision-exporter");
     let gw_provisioner = mint(dir.path(), "gateway-decision-provisioner");
+    let agent_dec_publisher = mint(dir.path(), "agent-host-decision-publisher");
     let sys = mint(dir.path(), "sys");
 
     // The permission lists are read from the COMMITTED template verbatim; only the identities are
@@ -135,7 +137,8 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
         .replace("{{GW_DEC_PUBLISHER_NKEY}}", &gw_publisher.public_key)
         .replace("{{GW_DEC_READER_NKEY}}", &gw_reader.public_key)
         .replace("{{GW_DEC_EXPORTER_NKEY}}", &gw_exporter.public_key)
-        .replace("{{GW_DEC_PROVISIONER_NKEY}}", &gw_provisioner.public_key);
+        .replace("{{GW_DEC_PROVISIONER_NKEY}}", &gw_provisioner.public_key)
+        .replace("{{AGENT_HOST_DEC_PUBLISHER_NKEY}}", &agent_dec_publisher.public_key);
 
     // Named, not inlined: `server_conf` varies per caller (the TLS fixture picks a different file),
     // so a typo must panic with the path it looked for rather than a bare "os error 2".
@@ -166,6 +169,7 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
         gw_reader,
         gw_exporter,
         gw_provisioner,
+        agent_dec_publisher,
     })
 }
 
@@ -1320,4 +1324,110 @@ async fn the_decision_reader_can_read_its_consumer_info() {
         .expect("create the ordered consumer");
     let info = consumer.info().await.expect("the reader grant must cover CONSUMER.INFO on its own consumer");
     assert_eq!(info.stream_name, GW_STREAM);
+}
+
+// ---------------------------------------------------------------------------------------------
+// SMA-793 Task 18: the agent host decision publisher and the agent policy event grant.
+// ---------------------------------------------------------------------------------------------
+
+/// The inbox prefix of `agent-host-decision-publisher` (`AGENT_HOST_DEC_PUBLISHER_INBOX_PREFIX`).
+const AGENT_DEC_PUBLISHER_INBOX: &str = "_INBOX_AGH_DEC";
+
+/// The publisher writes agent records and gets a PubAck. The gateway publisher makes the stream, as
+/// in production, because the agent publisher has no stream grant.
+#[tokio::test]
+async fn the_agent_decision_publisher_publishes_agent_records_with_an_ack() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (gclient, _gevents) = client_for(&fixture, &fixture.gw_publisher, GW_PUBLISHER_INBOX).await;
+    jetstream::new(gclient).get_or_create_stream(gw_stream_config()).await.expect("the gateway publisher makes the stream");
+
+    let (client, _events) = client_for(&fixture, &fixture.agent_dec_publisher, AGENT_DEC_PUBLISHER_INBOX).await;
+    let js = jetstream::new(client);
+    // The shape of the recorder publish: the subject of `agent_subject`, a message id and `Nats-Expected-Stream`.
+    let subject = paigasus_gateway_core::decision_log::agent_subject(Uuid::from_u128(7));
+    let publish = jetstream::message::PublishMessage::build()
+        .message_id("agent-decision-1")
+        .expected_stream(GW_STREAM)
+        .payload("{}".into());
+    let ack = js
+        .send_publish(subject, publish)
+        .await
+        .expect("the publish is accepted locally")
+        .await
+        .expect("the agent publisher grant must deliver a PubAck");
+    assert_eq!(ack.stream, GW_STREAM);
+    assert_eq!(ack.sequence, 1);
+}
+
+/// A8: the agent publisher can never write a gateway record, nor a subject that only looks close.
+#[tokio::test]
+async fn the_agent_decision_publisher_cannot_publish_a_gateway_record() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.agent_dec_publisher, AGENT_DEC_PUBLISHER_INBOX).await;
+    let org = Uuid::from_u128(7);
+    for subject in [
+        format!("gateway.decision.{org}"),
+        format!("gateway.decision.{org}.x"),
+        format!("gateway.decision.{org}.agent.x"),
+        // `*` is one token: an org of two tokens does not match.
+        "gateway.decision.a.b.agent".to_string(),
+    ] {
+        let subject: &'static str = Box::leak(subject.into_boxed_str());
+        expect_publish_denied(&client, &mut events, subject).await;
+    }
+}
+
+/// The agent publisher has no read path on the stream, and no stream, KV or IAM right.
+#[tokio::test]
+async fn the_agent_decision_publisher_cannot_read_the_stream() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.agent_dec_publisher, AGENT_DEC_PUBLISHER_INBOX).await;
+    for subject in [
+        "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.INFO.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.CREATE.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.MSG.GET.GATEWAY_DECISIONS",
+        "$JS.API.INFO",
+        "$KV.GATEWAY_DECISIONS_GEN.k",
+        "iam.role.granted",
+    ] {
+        expect_publish_denied(&client, &mut events, subject).await;
+    }
+    let _sub = client.subscribe("gateway.decision.>").await.expect("accepted locally, then refused");
+    client.flush().await.expect("flush");
+    expect_permissions_violation(&mut events, "gateway.decision.>").await;
+}
+
+/// The agent host consumer reads `iam.agent_policy.>` with a core subscription. A denied subscribe
+/// still returns Ok and then stays silent, so this test proves DELIVERY within a bounded wait.
+#[tokio::test]
+async fn the_agent_host_consumer_reads_agent_policy_events() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    provision(&fixture).await;
+
+    let (client, mut events) = client_for(&fixture, &fixture.agent_host, AGENT_HOST_INBOX).await;
+    let mut sub = client.subscribe("iam.agent_policy.>").await.expect("subscribe is accepted locally");
+    client.flush().await.expect("flush");
+
+    let publisher = NatsEventPublisher::connect(&cfg_for(&fixture, &fixture.publisher, PUBLISHER_INBOX)).await.expect("connect publisher");
+    publisher
+        .publish(&event(1, EventType::AgentPolicySetPublished))
+        .await
+        .expect("a JetStream publish on iam.agent_policy is acked");
+
+    match tokio::time::timeout(VIOLATION_BUDGET, sub.next()).await {
+        Ok(Some(msg)) => assert_eq!(msg.subject.as_str(), "iam.agent_policy.set_published"),
+        Ok(None) => panic!("the subscription closed; events: {:?}", drain(&mut events)),
+        Err(_) => panic!("no iam.agent_policy delivery within {VIOLATION_BUDGET:?}; events: {:?}", drain(&mut events)),
+    }
+}
+
+/// The new grant is narrow: the agent host consumer still cannot read `iam.policy.>`.
+#[tokio::test]
+async fn the_agent_host_consumer_still_cannot_read_iam_policy_events() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.agent_host, AGENT_HOST_INBOX).await;
+    let _sub = client.subscribe("iam.policy.>").await.expect("accepted locally, refused by the server");
+    client.flush().await.expect("flush");
+    expect_permissions_violation(&mut events, "iam.policy.>").await;
 }

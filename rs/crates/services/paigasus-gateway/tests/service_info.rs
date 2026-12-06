@@ -166,6 +166,8 @@ fn unused_openai() -> OpenAiClient {
 fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
     let state = AppState {
         decision_trace: None,
+        agent_export: None,
+        agent_screen: None,
         iam: Arc::new(fake),
         openai: Arc::new(unused_openai()),
         max_request_bytes: 1_048_576,

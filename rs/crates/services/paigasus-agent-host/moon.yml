@@ -7,6 +7,9 @@ language: 'rust'
 dependsOn:
   - 'paigasus-agent-host-core-rs'
   - 'paigasus-cloudevents-rs'
+  # SMA-793: the decision recorder uses the agent record, its subject and the argument digest.
+  # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
+  - 'paigasus-gateway-core-rs'
   - 'paigasus-kernel-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-nats-creds-rs'
@@ -23,6 +26,11 @@ fileGroups:
     - '/rs/crates/libs/paigasus-agent-host-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
     - '/rs/crates/libs/paigasus-cloudevents/Cargo.toml'
+    - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
+    - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
+    # Transitive through gateway-core's `dependsOn` on iam-core (a gateway-core dev-dependency).
+    - '/rs/crates/libs/paigasus-iam-core/src/**/*'
+    - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-kernel/src/**/*'
     - '/rs/crates/libs/paigasus-kernel/Cargo.toml'
     - '/rs/crates/libs/paigasus-logging/src/**/*'

@@ -451,6 +451,31 @@ service AuthorizationService {
   // Root-only, and additionally gated on the iam.authz.cedar capability,
   // mirroring the HTTP route's placement behind caps.authz_admin.
   rpc RetireSystemPolicy(RetireSystemPolicyRequest) returns (RetireSystemPolicyResponse);
+  // SMA-793, spec section 5.10. Run-start check of the principal of an agent run.
+  rpc CheckAgentPrincipal(CheckAgentPrincipalRequest) returns (CheckAgentPrincipalResponse);
+  // SMA-793, spec section 5.11. Check at the inbox bind, with the caller's own credential.
+  rpc CheckPrincipalBind(CheckPrincipalBindRequest) returns (CheckPrincipalBindResponse);
+}
+
+// SMA-793, spec section 5.10. The right is the action CheckAgentPrincipals on the org.
+message CheckAgentPrincipalRequest {
+  string principal_prn = 1;
+  string org_prn = 2;
+}
+
+message CheckAgentPrincipalResponse {
+  bool in_org = 1;
+  bool active = 2;
+}
+
+// SMA-793, spec section 5.11. The answer is the same for "not found" and "not allowed".
+message CheckPrincipalBindRequest {
+  string principal_prn = 1;
+  string org_prn = 2;
+}
+
+message CheckPrincipalBindResponse {
+  bool allowed = 1;
 }
 
 // ServiceAccount is a machine identity: a principal PRN owned by exactly one
@@ -1419,4 +1444,49 @@ service ToolPolicyService {
   rpc AcceptHeldToolPolicyVersion(AcceptHeldToolPolicyVersionRequest) returns (AcceptHeldToolPolicyVersionResponse);
   rpc DiscardHeldToolPolicyVersion(DiscardHeldToolPolicyVersionRequest) returns (DiscardHeldToolPolicyVersionResponse);
   rpc RunToolPolicyRecompile(RunToolPolicyRecompileRequest) returns (RunToolPolicyRecompileResponse);
+  // SMA-793: the agent policy set of an org (Pgs::Agents).
+  rpc PutAgentPolicySet(PutAgentPolicySetRequest) returns (PutAgentPolicySetResponse);
+  rpc GetAgentPolicySet(GetAgentPolicySetRequest) returns (GetAgentPolicySetResponse);
+  rpc GetCompiledAgentPolicies(GetCompiledAgentPoliciesRequest) returns (GetCompiledAgentPoliciesResponse);
+}
+
+// SMA-793: one stored version of the agent policy set of an org.
+message AgentPolicySetVersion {
+  string org_id = 1;
+  uint64 version = 2;
+  string source = 3;
+  uint32 schema_revision = 4;
+  string created_by = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+message PutAgentPolicySetRequest {
+  string org_prn = 1;
+  string source = 2;
+  uint64 expected_version = 3;
+}
+
+message PutAgentPolicySetResponse {
+  oneof result {
+    AgentPolicySetVersion accepted = 1;
+    ToolPolicyRejections rejected = 2;
+  }
+}
+
+message GetAgentPolicySetRequest {
+  string org_prn = 1;
+}
+
+message GetAgentPolicySetResponse {
+  AgentPolicySetVersion set = 1;
+}
+
+message GetCompiledAgentPoliciesRequest {
+  string org_prn = 1;
+}
+
+message GetCompiledAgentPoliciesResponse {
+  uint64 version = 1;
+  string cedar = 2;
+  uint32 schema_revision = 3;
 }

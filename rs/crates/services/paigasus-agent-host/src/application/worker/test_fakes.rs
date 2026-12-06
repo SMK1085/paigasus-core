@@ -17,6 +17,7 @@ use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope};
+use paigasus_agent_host_core::permission::PrincipalStanding;
 use paigasus_agent_host_core::ports::{
     AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCapabilities, RunCommitter,
     SessionReader, SessionTail, StoreError,
@@ -373,6 +374,8 @@ pub(crate) struct FakeRunner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlushSummary {
     pub agent: AgentId,
+    /// The call index that the flush turn took from its counter (one tool call per turn).
+    pub call_index: u64,
     pub turn: UserTurn,
     pub limits: RunLimits,
 }
@@ -464,6 +467,8 @@ impl FakeRunner {
 impl AgentRunner for FakeRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        // One tool call of the run, so that a flush after it continues at index 1.
+        spec.calls.next();
         // No lock is held here, so the panic poisons no mutex.
         assert!(!self.panic_next.swap(false, Ordering::SeqCst), "the fake runner panics once");
         lock(&self.turns).push(spec.turn.clone());
@@ -492,6 +497,7 @@ impl AgentRunner for FakeRunner {
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
         lock(&self.flushes).push(FlushSummary {
             agent: spec.agent.id,
+            call_index: spec.calls.next(),
             turn: spec.turn.clone(),
             limits: spec.limits,
         });
@@ -524,6 +530,8 @@ pub(crate) struct TestMemoryStore {
     /// the flush read after the run commit is slow.
     pub delay_after_apply: bool,
     pub applied: std::sync::atomic::AtomicBool,
+    /// The count of `get` calls.
+    pub gets: AtomicUsize,
     /// Each `get` call hangs and never returns, after `delay_after_apply` as for `get_delay`.
     pub get_blocks: bool,
 }
@@ -531,6 +539,7 @@ pub(crate) struct TestMemoryStore {
 #[async_trait]
 impl MemoryStore for TestMemoryStore {
     async fn get(&self, scope: &MemoryScope, path: &MemoryPath) -> Result<Option<MemoryFile>, MemoryStoreError> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
         let applied = self.applied.load(std::sync::atomic::Ordering::SeqCst);
         if !self.get_delay.is_zero() && (applied || !self.delay_after_apply) {
             tokio::time::sleep(self.get_delay).await;
@@ -787,6 +796,51 @@ pub(crate) fn empty_tail() -> SessionTail {
     }
 }
 
+/// The principal check: it gives the scripted answer and counts its calls.
+pub(crate) struct FakePrincipalCheck {
+    pub answer: Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError>,
+    pub calls: AtomicUsize,
+    pub seen: StdMutex<Vec<(PrincipalId, uuid::Uuid)>>,
+    /// The check hangs and never returns.
+    pub blocks: bool,
+}
+
+impl FakePrincipalCheck {
+    /// An active member of the org.
+    pub fn member() -> Self {
+        Self::answering(Ok(PrincipalStanding { in_org: true, active: true }))
+    }
+
+    pub fn answering(answer: Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError>) -> Self {
+        Self {
+            answer,
+            calls: AtomicUsize::new(0),
+            seen: StdMutex::default(),
+            blocks: false,
+        }
+    }
+
+    /// A check that hangs and never returns.
+    pub fn hung() -> Self {
+        Self { blocks: true, ..Self::member() }
+    }
+}
+
+#[async_trait]
+impl paigasus_agent_host_core::ports::PrincipalCheck for FakePrincipalCheck {
+    async fn check(&self, principal: &PrincipalId, org: uuid::Uuid) -> Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        lock(&self.seen).push((principal.clone(), org));
+        if self.blocks {
+            std::future::pending::<()>().await;
+        }
+        match &self.answer {
+            Ok(s) => Ok(*s),
+            Err(e) => Err(paigasus_agent_host_core::ports::PrincipalCheckError(e.0.clone())),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -800,13 +854,16 @@ mod tests {
 
     use super::{FakeRunner, FakeSummarizer, resolved_agent};
     use crate::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, Summarizer, SummaryEnd, SummarySpec, UserTurn};
-    use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
+    use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId};
     use uuid::Uuid;
 
     fn flush_spec() -> FlushSpec {
         let agent = resolved_agent(AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)), PrincipalId::from_uuid(Uuid::from_u128(3))).definition;
         FlushSpec {
             agent,
+            run: RunId::new(Uuid::from_u128(1), Uuid::from_u128(4)),
+            principal: PrincipalId::from_uuid(Uuid::from_u128(3)),
+            calls: crate::application::worker::ports::CallCounter::default(),
             thread: ThreadId::from_uuid(Uuid::from_u128(5)),
             turn: UserTurn {
                 memory: Some("m".to_owned()),

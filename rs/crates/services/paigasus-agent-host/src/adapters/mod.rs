@@ -11,6 +11,7 @@ pub mod id;
 pub mod memory_commit;
 pub mod memory_s3;
 pub mod nats;
+pub mod permissions;
 pub mod persistence;
 pub mod screen;
 #[cfg(feature = "test-model")]

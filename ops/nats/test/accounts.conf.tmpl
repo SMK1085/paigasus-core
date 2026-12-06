@@ -40,7 +40,7 @@ accounts {
         nkey: "{{AGENT_HOST_CONSUMER_NKEY}}"
         permissions: {
           publish:   { allow: [ "$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.agent-host-inbox", "$JS.API.CONSUMER.INFO.IAM_EVENTS.agent-host-inbox", "$JS.ACK.IAM_EVENTS.agent-host-inbox.>" ] }
-          subscribe: { allow: [ "_INBOX_AGH.>" ] }
+          subscribe: { allow: [ "_INBOX_AGH.>", "iam.agent_policy.>" ] }
         }
       },
       {
@@ -86,6 +86,13 @@ accounts {
         permissions: {
           publish:   { allow: [ "$JS.API.INFO", "$JS.API.STREAM.>" ] }
           subscribe: { allow: [ "_INBOX_GW_PROV.>" ] }
+        }
+      },
+      {
+        nkey: "{{AGENT_HOST_DEC_PUBLISHER_NKEY}}"
+        permissions: {
+          publish:   { allow: [ "gateway.decision.*.agent" ] }
+          subscribe: { allow: [ "_INBOX_AGH_DEC.>" ] }
         }
       }
     ]

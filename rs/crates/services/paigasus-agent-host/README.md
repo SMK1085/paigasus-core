@@ -40,7 +40,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `ingress.max_body_bytes` | `AGENT_HOST_INGRESS__MAX_BODY_BYTES` | `262144` | Largest request body of the ingress. Range 1024 to 4194304. |
 | `iam.grpc_addr` | `AGENT_HOST_IAM__GRPC_ADDR` | none | Address of the IAM gRPC endpoint. Required when you set `[iam]`. |
 | `iam.tls` | `AGENT_HOST_IAM__TLS` | none (required in `[iam]`) | `{ mode = "tls" }` with the optional `ca_cert_path`, `client_cert_path` and `client_key_path`. Or `{ mode = "loopback_insecure" }` for a loopback `iam.grpc_addr` only. A `ca_cert_path` replaces the trust store. Set `client_cert_path` and `client_key_path` together. |
-| `iam.call_timeout_ms` | `AGENT_HOST_IAM__CALL_TIMEOUT_MS` | `2000` | Timeout of one IAM call. Range 100 to 30000. |
+| `iam.call_timeout_ms` | `AGENT_HOST_IAM__CALL_TIMEOUT_MS` | `2000` | Timeout of one IAM call. Range 100 to 30000. With a `[permissions]` section, it must be less than `permissions.decision_timeout_ms`. |
 | `mid_run.policy` | `AGENT_HOST_MID_RUN__POLICY` | `queue` | Only `queue` is valid. The service refuses `fold` and `interrupt` at boot. |
 | `nats.url` | `AGENT_HOST_NATS__URL` | none | NATS server URL. Required when you set `[nats]`. |
 | `nats.creds_file` | `AGENT_HOST_NATS__CREDS_FILE` | none | Credentials file of the `agent-host-consumer` identity. |
@@ -268,7 +268,12 @@ The default threshold is three fifths of the room. At run time, a `compact_at_to
 - `off`. The host does not compact. A run that adds more than the room can still end in `ContextLengthExceeded`, and the thread then closes.
 
 **The flush turn.** The flush turn gives the agent one chance to write to memory what it must keep.
-The turn sends the exact tool definitions of the run, but it runs only the `memory` tool. Any other tool call gets a tool error.
+The turn sends the exact tool definitions of the run, but it runs only the `memory` tool.
+The `memory` call gets the same permission check and the same decision record as a call of a run. The record holds the run id of the run before the compaction.
+A call to any other tool gets a Deny with the reason "this tool is not available", and a record. The model sees a tool error.
+If the permission check of a flush call fails (for example, IAM or the gateway is down), the flush turn fails. The host commits none of its memory changes, and the compaction fails. A Deny by the policy of the org does not fail the flush turn.
+This failure does not count toward the 3 failures that rotate the thread (Ruling RF2). So an outage of the decision path drops no context: the thread keeps all its events until the outage ends or the context overflows. The forced rotate also does not close the thread when its flush fails the check.
+One case closes the thread (Ruling RM1). If the flush ends `context_exceeded` after a failed check, the host commits only the memory writes that were allowed and recorded, then closes the thread, as for any `context_exceeded` flush (see below).
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
 The flush turn can end `context_exceeded`: its last model call fills the window, or the gateway returns the 400 error. The earlier calls of the turn can have changed the memory.
 The host then commits these memory changes first, then closes the thread. Three errors of this commit stop the close:
@@ -296,8 +301,8 @@ The stored size can be near the room, because one run can grow far past the thre
 This does not remove every context-window error. The host checks the size only between runs, so one run can still grow past the room.
 The host also counts `ineffective`, and does not compact, when the estimated size after the compaction is at or above the threshold.
 The host counts one `ineffective` and writes one WARN for each run that waits. So a thread that is stuck gives one WARN line for each run.
-A `failed` outcome adds 1 to the failure count of the thread. A `done` outcome sets it to 0.
-After 3 failures in a row, the host rotates the thread. It tries the flush turn once more first.
+A `failed` outcome adds 1 to the failure count of the thread. A `done` outcome sets it to 0. A flush that fails its permission check is counted as `failed`, but it does not add 1 (Ruling RF2).
+After 3 failures in a row, the host rotates the thread. It tries the flush turn once more first. If that flush fails its permission check, the thread stays open, and the next compaction tries the rotate again.
 For an agent without the `memory` tool, the forced rotate counts `no_memory_tool` a second time.
 The first count has the label `policy="summarize"`. The second count has the label `policy="rotate"`. So the host counts once under each policy label.
 
@@ -376,6 +381,52 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - A run or a flush turn that fails, times out or is cancelled adds no tokens to the token counters.
   A summary call that times out or is cancelled also adds none, also when the model already sent a usage event. So the counters can be lower than the provider bill.
 - The soak and cache figures come from a simulator of the documented cache rules. They do not come from the real API.
+
+### Tool-call permissions
+
+Each tool call of a run goes through a permission check before the tool runs. The agent host has no switch to turn the check off. Each failure on the decision path gives a Deny with the reason "the permission check failed".
+A worker with no `[permissions]` section does not start. The section needs `[iam]`, `[gateway]` and `[nats]`. See `agent-host.toml.example` for the keys.
+
+**The deadline.** One deadline limits the decision of each tool call. The key is `permissions.decision_timeout_ms`. The default is 5000, and the range is 1 to 60000.
+The deadline limits three stages: the policy load, the screen and the evaluation. The policy load includes the compile of the policy text. The compile runs in the blocking thread pool, so the deadline also ends the wait for a long compile (Ruling RC3). A compile that is still running at the deadline finishes in the pool, and the host does not store its result. The record write comes after the deadline and has its own limit (`RECORD_TIMEOUT`, 3 s). So the longest decision time is the deadline plus 3 s.
+An Allow still needs the stored record. If the deadline ends, the host writes a Deny record. If the record write fails or takes longer than 3 s, the call gets a Deny.
+`iam.call_timeout_ms` must be less than `permissions.decision_timeout_ms` (Ruling RF3). If it is not, the config validation refuses the `[permissions]` section, and the message names both keys. The reason: a hung IAM call must end before the deadline, so that the host can still use a stale policy entry.
+The agent host controls only this deadline. The gateway has its own budgets for webhooks and for the judge. By default they are shorter than the deadline.
+When you raise the webhook or judge budgets of the gateway, raise `decision_timeout_ms` too. If you do not, the deadline ends first and the call gets a Deny.
+The deadline of the screen call (5 s) and of the record write (3 s) are fixed in the code.
+
+**The decision record.** The agent host writes one record for each final decision, before the tool runs. The subject is `gateway.decision.<org>.agent`. The record never holds the raw arguments, only a keyed digest and the id of the key.
+Three facts apply to the record:
+
+- The record says what the host decided, not that the tool ran. A run that is cancelled after the record leaves an `allow` record for a tool that did not run.
+- A lost PubAck after the store gives a Deny with a stored `allow` record.
+- If the process panics after the record is stored but before the tool runs, the record shows a decision whose tool did not run.
+- Helikon gives no tool-use id. So you cannot join an agent record to the gateway record of the same call.
+
+A guard deny of Helikon happens before the policy and gets no record.
+
+**The messages of the screen.** The screen reads the instructions of the agent, the first user turn and the latest user turn.
+The first user turn is the first user message that the model reads. After a `summarize` compaction, this is the summary. On a new thread, it is the events of the run.
+The turn number of a record is the user turn since the last compaction. The number can repeat in one thread after a compaction. The run id, the turn number and the call index make each record of a run unique. A flush turn has the run id of the run before it and continues the call index of that run. A second flush of one compaction has the same turn number as the first, because a flush stores no rows.
+
+**The principal check.** At the start of each run the worker asks IAM (`CheckAgentPrincipal`) about the inbox principal, which is the principal that the run acts for, and the org of the agent. The check runs before the memory read and before the first model call.
+If the principal is not in the org, or is not active, the run ends with no model call. The reason text is `the inbox principal is not an active member of the agent's org` (the constant `PRINCIPAL_NOT_ALLOWED`).
+The events of the run go back with the normal retry back-off, as for any deterministic end. They become `dead` after `claim.max_attempts` attempts. A flagged event keeps its own screen end.
+If IAM cannot be reached, the end is transient: the events go back with the back-off. Each IAM outage at run start costs one attempt of each event of the run. An outage is never a pass.
+No flush turn checks the principal again. A flush runs only after a run that passed the check.
+At the inbox bind, a service account must belong to the org of the agent. Otherwise IAM refuses the bind with the same answer as for an unknown principal.
+
+**The deploy order.** Deploy in this order: IAM, then the service account, its key and the grant, then the NATS permissions, then the gateway, then the agent host.
+IAM must have the capability `iam.tool.policies` on: set `[tool_policies] enabled = true`, and give IAM a working policy compiler. Without it, IAM does not serve the policy set, and the boot probe of the agent host fails.
+The grant is the IAM role `agent_host`. It holds the actions `CheckAgentPrincipals`, `ScreenToolCalls` and `ReadCompiledToolPolicies`. Grant it at the organization of the agent host. A grant at Root is refused with `InvalidScope`.
+Grant it through the IAM call `GrantRole`, with the `principal_prn` of the key in `permissions.iam_api_key_file`, the `role_key` `agent_host` and the `scope_prn` of the organization. IAM audits the grant.
+The screen route checks `ScreenToolCalls` for the key in `gateway.api_key_file`. If that key belongs to another principal, grant `agent_host` to that principal too.
+At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.
+The probe also asks IAM about the key in `gateway.api_key_file` (`IntrospectApiKey`). That key must be active and scoped to the organization of the key in `permissions.iam_api_key_file`. If it is scoped to another organization, the boot stops, and the error names both organizations. The reason: the gateway screens a call with the detector settings and the webhook opt-ins of the organization of its key.
+A rollback of the agent host to a version before this change removes the check. A rollback of IAM makes the agent host fail its policy loads. The agent host then denies each call until IAM is back.
+After this upgrade, deploy the new `agent-host-consumer.creds` (see `docs/ops/RUNBOOK-nats.md` §9). Until then, policy changes have an effect only at the next load after the cached set is 30 s old, when that fetch succeeds. The cache has no timer, so with no calls nothing is refreshed. If the fetch fails with an outage, the host can still use a cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
+
+**Known gap.** `CheckAgentPrincipal` answers `NOT_FOUND` for an unknown organization before it checks the authorization of the caller. So an authenticated caller can test whether an organization id exists.
 
 ### Host faults
 
@@ -570,8 +621,14 @@ the grant. An API key must have the scope Root or the organization of the agent.
 id of another organization, a key of another organization and a missing right all give the same
 403 answer.
 
-A bind does not check the principal. A holder of `ManageAgents` can bind an agent to any principal.
-SMA-793 must add a check before a run acts for the principal.
+A bind checks the principal with the credential of the caller (IAM `CheckPrincipalBind`). The caller
+can bind itself when it is an active member of the org of the agent. The caller can bind a service
+account only when the account belongs to the org of the agent and the caller passes every D15 check
+of a key issue at that org. The caller cannot bind another user. A refusal, an unknown principal and
+a service account of another org all give the same answer. A holder of `ManageAgents` alone cannot
+bind an agent to another principal. This limit applies only to other principals: a service account
+needs the D15 checks and the same-org rule, and another user cannot be bound. A caller can still
+bind itself.
 
 ### Rollout
 
@@ -883,7 +940,9 @@ Run `moon run paigasus-agent-host-rs:dev`. The command calls `scripts/dev.sh`.
 
 The script starts a Postgres 16 container on a free port of `127.0.0.1`. Then it runs
 `cargo run --locked -p paigasus-agent-host` with `AGENT_HOST_DATABASE_URL` and
-`AGENT_HOST_HTTP_ADDR=127.0.0.1:<free port>`. The script prints both ports. Press Ctrl-C to stop
+`AGENT_HOST_HTTP_ADDR=127.0.0.1:<free port>`. It also sets `AGENT_HOST_WORKER__ENABLED=false`
+unless you set that variable. The worker needs `[permissions]`, and that section needs IAM, the
+gateway and NATS (SMA-793). The script prints both ports. Press Ctrl-C to stop
 the service. The script then removes its container.
 
 Use `scripts/dev.sh --check` to test the boot. The script builds the service first. Then it starts

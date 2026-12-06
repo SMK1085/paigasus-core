@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 pub use self::error::AdminError;
 use crate::adapters::iam::Iam;
-use crate::application::auth::{Caller, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION, authorize_org, deny_unknown};
+use crate::application::auth::{Caller, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION, authorize_org, check_bind, deny_unknown};
 
 /// The id of a row that a call names. `org` is the org of the PRN over gRPC, and `None` over
 /// REST (a bare uuid). A row of another org is handled exactly as an unknown id.
@@ -122,10 +122,12 @@ impl AgentAdmin {
         Ok(record)
     }
 
-    /// Bind a new inbox of `principal` to an agent.
+    /// Bind a new inbox of `principal` to an agent. IAM first checks that the caller may bind
+    /// the principal (spec 5.11).
     pub async fn create_inbox(&self, caller: &Caller, agent: ResourceKey, principal: PrincipalId) -> Result<InboxRecord, AdminError> {
         let row = self.authorized_agent(caller, agent, MANAGE_AGENTS_ACTION).await?;
         let agent_id = &row.definition.id;
+        check_bind(self.iam.as_ref(), caller, agent_id.org(), &principal).await?;
         let id = InboxId::new(agent_id.org(), self.ids.new_uuid());
         let record = self.registry.create_inbox(&id, agent_id, &principal).await?;
         tracing::info!(

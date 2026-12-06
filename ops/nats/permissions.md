@@ -27,7 +27,7 @@ of truth. If the two ever disagree, `subjects.env` is correct and this file is s
 |---|---|---|---|
 | `iam-publisher` | `paigasus-iam`'s outbox relay (`PublisherConfig`, SMA-471) | `iam.>`, `$JS.API.STREAM.INFO.IAM_EVENTS`, `$JS.API.STREAM.CREATE.IAM_EVENTS` | `_INBOX_IAM_PUB.>` |
 | `gateway-consumer` | the AI Gateway's cache-invalidation client (SMA-492) | `$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.gateway-cache-invalidator`, `$JS.API.CONSUMER.INFO.IAM_EVENTS.gateway-cache-invalidator`, `$JS.ACK.IAM_EVENTS.gateway-cache-invalidator.>` | `_INBOX_GW.>`, `iam.policy.>` |
-| `agent-host-consumer` | the agent host's event inbox (SMA-787) | `$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.agent-host-inbox`, `$JS.API.CONSUMER.INFO.IAM_EVENTS.agent-host-inbox`, `$JS.ACK.IAM_EVENTS.agent-host-inbox.>` | `_INBOX_AGH.>` |
+| `agent-host-consumer` | the agent host's event inbox (SMA-787) | `$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.agent-host-inbox`, `$JS.API.CONSUMER.INFO.IAM_EVENTS.agent-host-inbox`, `$JS.ACK.IAM_EVENTS.agent-host-inbox.>` | `_INBOX_AGH.>`, `iam.agent_policy.>` |
 | `iam-provisioner` | nobody — operator tooling only, see §9 | `$JS.API.INFO`, `$JS.API.STREAM.>`, `$JS.API.CONSUMER.>` | `_INBOX_PROV.>` |
 
 `iam-publisher` never subscribes to `iam.>` (it must not be able to read the graph it writes) and
@@ -42,7 +42,9 @@ the pre-provisioned durable `agent-host-inbox`, whose filter is `iam.organizatio
 own inbox prefix `_INBOX_AGH`, so it cannot read the deliveries of `gateway-consumer`, and
 `gateway-consumer` cannot read its deliveries. It holds `CONSUMER.INFO` for its boot check. It
 holds no `STREAM.INFO`, no `CONSUMER.CREATE` or `UPDATE` in any form, no subscribe on `iam.>` and
-no publish on `iam.>`. The agent host never creates a stream or a consumer. The durable is
+no publish on `iam.>`. Its one subject-level subscribe grant is the core subscription on
+`iam.agent_policy.>` (SMA-793 §5.13). It receives the agent policy events there. It adds no publish right
+and no JetStream API right. The agent host never creates a stream or a consumer. The durable is
 created by `provision.sh` with `--pull`, `--ack explicit`, `--deliver new`, `--max-deliver=-1`
 and `--wait 30s`, and one `--filter` for each entry of `AGENT_HOST_FILTER_SUBJECTS`. As for
 `gateway-consumer`, the filter is binding only because no CREATE verb is granted. The tests are in
@@ -202,7 +204,8 @@ Every user above is granted `subscribe` on exactly one inbox prefix — `_INBOX_
 `iam-publisher`, `_INBOX_GW.>` for `gateway-consumer`, `_INBOX_AGH.>` for `agent-host-consumer`,
 `_INBOX_PROV.>` for `iam-provisioner` — and
 no other inbox (`gateway-consumer`'s only other subscribe grant is the event subject
-`iam.policy.>`, §3.1). That prefix is not decorative: it is what stops one client in the account from
+`iam.policy.>`, §3.1, and the only other subscribe grant of `agent-host-consumer` is the event subject
+`iam.agent_policy.>`, SMA-793). That prefix is not decorative: it is what stops one client in the account from
 reading another client's JetStream acks or pull deliveries, both of which land on the requesting
 client's own inbox rather than on any event subject (§2, §3). The account-side grant only helps if
 the client is actually configured to use that exact prefix. `PublisherConfig.inbox_prefix`
@@ -283,8 +286,8 @@ lists (nothing in CI can reach a running broker to inspect a live stream's confi
 The gateway tool decision log has its own account, `PAIGASUS_GATEWAY`. A full `GATEWAY_DECISIONS`
 stream can then not use the disk of `IAM_EVENTS` (anti-goal A6). The account has its own
 JetStream limits: no memory storage, a disk limit, 2 streams and 32 consumers. The lists of the
-four identities are in `subjects.env` (`GW_DEC_*`). This table renders that file; if they differ,
-`subjects.env` is correct.
+five identities are in `subjects.env` (`GW_DEC_*` for four of them, `AGENT_HOST_DEC_PUBLISHER_*` for
+`agent-host-decision-publisher`). This table renders that file; if they differ, `subjects.env` is correct.
 
 | identity | deployed as | publish (allow) | subscribe (allow) |
 |---|---|---|---|
@@ -292,6 +295,7 @@ four identities are in `subjects.env` (`GW_DEC_*`). This table renders that file
 | `gateway-decision-reader` | the export CLI of an operator; never the gateway | `$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS`, `…CREATE.GATEWAY_DECISIONS.>`, `$JS.API.CONSUMER.DELETE.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.MSG.NEXT.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.INFO.GATEWAY_DECISIONS.*` | `_INBOX_GW_RD.>` |
 | `gateway-decision-exporter` | the gateway export route (SMA-802) | `$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS`, `…CREATE.GATEWAY_DECISIONS.>`, `$JS.API.CONSUMER.DELETE.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.MSG.NEXT.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.INFO.GATEWAY_DECISIONS.*` | `_INBOX_GW_EXP.>` |
 | `gateway-decision-provisioner` | nobody; operator tooling only | `$JS.API.INFO`, `$JS.API.STREAM.>` | `_INBOX_GW_PROV.>` |
+| `agent-host-decision-publisher` | the agent host decision recorder (SMA-793) | `gateway.decision.*.agent` | `_INBOX_AGH_DEC.>` |
 
 - The publisher subscribes only to its inbox, for the PubAck. It cannot read, delete or purge the
   stream. A relay that reads its own stream would give a leak of the decisions a second path.
@@ -325,6 +329,20 @@ four identities are in `subjects.env` (`GW_DEC_*`). This table renders that file
   Without this grant, a NATS reconnect during an export makes the export fail.
 - `provision-decisions.sh` passes `--inbox-prefix _INBOX_GW_PROV` to the `nats` CLI. The provisioner may
   subscribe only to that prefix, so the default `_INBOX` reply subscription would be refused.
+
+### 11.0 The agent host decision publisher (SMA-793)
+
+- `agent-host-decision-publisher` writes the agent decision records. It can write a record for any org,
+  on `gateway.decision.<org>.agent`. It can never write a gateway record (anti-goal A8, risk R2): the
+  subjects `gateway.decision.<org>` and `gateway.decision.<org>.x` are refused. In NATS, `*` matches
+  one token, so the grant covers exactly the shape `gateway.decision.<one token>.agent`.
+- It has no stream, KV, consumer or `$JS.API.INFO` right, and it cannot subscribe to the decision
+  subjects. It cannot read the stream. The gateway relay makes the stream. The host sends each record
+  with `Nats-Expected-Stream`, so a missing stream gives an error and not a new stream.
+- Its subscribe grant is its own inbox prefix `_INBOX_AGH_DEC.>`. The PubAck arrives there. The prefix
+  differs from `_INBOX_AGH` of `agent-host-consumer`, so neither identity reads the other's replies.
+- The agent host pin tests read `subjects.env` and compare it with the Rust constants
+  `DECISION_INBOX_PREFIX` and `AGENT_POLICY_SUBJECT`.
 
 ### 11.1 The generation bucket `GATEWAY_DECISIONS_GEN` (SMA-821)
 

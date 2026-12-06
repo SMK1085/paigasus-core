@@ -4,6 +4,7 @@
 
 use super::untrusted::{close_tag, escape, open_tag};
 use crate::inbox::InboxEvent;
+use crate::json::canonical_json;
 
 /// Escape text for both block kinds, so that no event can close its block or forge a memory block.
 fn safe(text: &str, nonce: &str) -> String {
@@ -57,7 +58,8 @@ pub fn events(events: &[InboxEvent], nonce: &str) -> String {
         .map(|(index, event)| {
             let n = (index + 1).to_string();
             let parts = visible_parts(event);
-            let data = serde_json::to_string(parts.data).unwrap_or_else(|_| "null".to_string());
+            // Canonical key order: the same event gives the same prompt bytes on every turn.
+            let data = serde_json::to_string(&canonical_json(parts.data.clone())).unwrap_or_else(|_| "null".to_string());
             let attrs = [
                 ("n", n),
                 ("type", safe(parts.ce_type, nonce)),

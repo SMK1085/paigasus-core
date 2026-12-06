@@ -26,7 +26,7 @@ paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 # `adapters::persistence::pg_audit_log`, SMA-446 Unit 4).
 paigasus-observability = { workspace = true }
 metrics = { workspace = true }
-paigasus-kernel = { workspace = true }
+paigasus-kernel = { workspace = true, features = ["tool-policy"] }
 # `adapters::authz::policy_snapshot` names `cedar_policy::PolicyId` directly to detect
 # (and `tracing::warn!` on) a role grant whose template `PolicyEngine::compile` silently
 # skipped — the root Cargo.toml already anticipates this crate as cedar-policy's second
@@ -148,6 +148,9 @@ tempfile = "3"
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as
 # a dev-dependency — it's unified into test builds only, never the shipped binary.
 [dev-dependencies]
+# `tests/nats_permissions.rs` builds the agent record subject with `agent_subject`, the call of the agent
+# host recorder, so the test pins the `.agent` suffix against the broker grant (SMA-793 Task 18).
+paigasus-gateway-core = { workspace = true }
 # The KV calls of the gateway decision relay (generation bucket), run in `tests/nats_permissions.rs` (SMA-821).
 async-nats = { workspace = true, features = ["kv"] }
 figment = { workspace = true, features = ["test"] }

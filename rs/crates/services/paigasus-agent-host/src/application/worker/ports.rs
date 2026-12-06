@@ -5,11 +5,12 @@
 //! the Helikon adapter converts from the Helikon types.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_agent_host_core::ids::ThreadId;
+use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow};
 use tokio::sync::Mutex;
@@ -31,9 +32,38 @@ pub struct RunLimits {
     pub timeout: Duration,
 }
 
+/// The call index counter of one run (SMA-793 spec §5.5). The run and every flush turn of its
+/// compaction share one counter, so (run, turn, call index) is unique within the run: a flush turn
+/// has the run id of the run before it, and the turn of that run + 1 (the run's user turn is
+/// stored when the flush reads the turn count).
+#[derive(Debug, Clone, Default)]
+pub struct CallCounter(Arc<AtomicU64>);
+
+impl CallCounter {
+    /// The index of the next tool call. Each call gets a different index, also with parallel calls.
+    pub fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+/// Two counters are equal when they are the same counter, not when they hold the same value.
+impl PartialEq for CallCounter {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CallCounter {}
+
 /// Everything that one run needs.
 pub struct RunSpec {
     pub agent: AgentDefinition,
+    /// The run. Each decision record of the run names it (SMA-793).
+    pub run: RunId,
+    /// The inbox principal. The tool-call policy decides for it (SMA-793 spec §5.5).
+    pub principal: PrincipalId,
+    /// The call index counter of the run. The compaction after the run uses the same counter.
+    pub calls: CallCounter,
     pub thread: ThreadId,
     /// A fresh thread has no committed session events, so the session read is skipped.
     pub fresh_thread: bool,
@@ -110,6 +140,12 @@ impl RunOutput {
 /// before the host removes older context.
 pub struct FlushSpec {
     pub agent: AgentDefinition,
+    /// The run before the compaction. Each decision record of the flush turn names it (T15-2).
+    pub run: RunId,
+    /// The inbox principal. The flush turn runs `memory` for it, under the same policy as a run.
+    pub principal: PrincipalId,
+    /// The call index counter of the run before the compaction. Each flush turn continues it.
+    pub calls: CallCounter,
     pub thread: ThreadId,
     /// The memory text of the flush message. `turn.events` is not read: the runner puts the fixed
     /// host text `FLUSH_REQUEST` in its place, so that no event text reaches the flush turn.
@@ -125,7 +161,11 @@ pub struct FlushSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlushEnd {
     Done,
-    Failed { error: String },
+    /// The turn failed. A failure of the permission check of a tool call also fails the turn,
+    /// so that an outage of the decision path never drops context that the agent could not save.
+    Failed {
+        error: String,
+    },
     ContextExceeded,
     Cancelled,
 }

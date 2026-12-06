@@ -171,6 +171,24 @@ pub struct DetectBatch {
     /// The port that charges the judge tokens to the budget of the request (SMA-857 D10). `new`
     /// sets `None`. `None`: no `[limits]`, no budget, or the store is down; nothing is charged.
     pub charger: Option<Arc<dyn TokenCharger>>,
+    /// Whether every call of the batch counts as an `always_tools` call of the judge (SMA-793
+    /// § 5.4): the screen route sets it for an org that opted in to the judge. `new` sets `false`,
+    /// and with `false` the judge selection does not change.
+    pub judge_all: bool,
+    /// The admission of the judge stage (SMA-793 § 5.4): the screen route sets it to check the
+    /// token budget of the org. The pipeline calls it once per run, only when the judge selected a
+    /// call and a judge is configured, and before the judge runs. `new` sets `None`: the judge
+    /// uses `charger` as it is.
+    pub judge_admission: Option<Arc<dyn JudgeAdmission>>,
+}
+
+/// The admission of the judge stage of one run (SMA-793 § 5.4).
+#[async_trait]
+pub trait JudgeAdmission: Send + Sync {
+    /// Admit the judge. `Ok` gives the charger of the judge tokens (`None`: nothing is charged).
+    /// `Err` gives the finding that each selected call gets in place of a judge call; the judge
+    /// does not run.
+    async fn admit(&self) -> Result<Option<Arc<dyn TokenCharger>>, Finding>;
 }
 
 impl DetectBatch {
@@ -189,6 +207,8 @@ impl DetectBatch {
             webhook_bodies: None,
             messages: None,
             charger: None,
+            judge_all: false,
+            judge_admission: None,
         }
     }
 

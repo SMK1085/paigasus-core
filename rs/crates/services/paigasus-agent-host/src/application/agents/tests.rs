@@ -62,19 +62,47 @@ enum Answer {
     Outage,
 }
 
+/// How the fake IAM answers a bind check (`CheckPrincipalBind`).
+#[derive(Clone, Copy)]
+enum Bind {
+    /// `allowed` for every principal.
+    Allow,
+    /// Allowed for this principal only. IAM gives the same `false` for a principal that exists
+    /// and one that does not.
+    Only(Uuid),
+    /// `Unavailable` for every bind check.
+    Outage,
+}
+
+/// One bind check as IAM received it: `(credential, principal PRN, org PRN)`.
+type BindQuery = (CallerCredential, String, String);
+
 /// A recording fake of the `Iam` port: the shape of `FakeIam` in `adapters::http::auth`. It
 /// records each self-query as `(credential, principal PRN, action, org PRN)`.
 struct RecordingIam {
     answer: Answer,
+    bind: Bind,
     self_queries: Mutex<Vec<SelfQuery>>,
+    bind_queries: Mutex<Vec<BindQuery>>,
 }
 
 impl RecordingIam {
     fn new(answer: Answer) -> Self {
         Self {
             answer,
+            bind: Bind::Allow,
             self_queries: Mutex::new(Vec::new()),
+            bind_queries: Mutex::new(Vec::new()),
         }
+    }
+
+    fn with_bind(mut self, bind: Bind) -> Self {
+        self.bind = bind;
+        self
+    }
+
+    fn bind_queries(&self) -> Vec<BindQuery> {
+        self.bind_queries.lock().unwrap().clone()
     }
 
     fn self_queries(&self) -> Vec<SelfQuery> {
@@ -106,6 +134,23 @@ impl Iam for RecordingIam {
             Answer::GrantsOn(actions, on) => Ok(actions.contains(&action) && resource_prn == org_prn(on)),
             Answer::GrantsEverywhere(actions) => Ok(actions.contains(&action)),
             Answer::Outage => Err(IamError::Rpc(Status::unavailable("fake"))),
+        }
+    }
+
+    async fn get_compiled_agent_policies(&self, _caller: &CallerCredential, _org_prn: &str) -> Result<crate::adapters::iam::CompiledAgentSet, IamError> {
+        panic!("this fake serves no agent policies");
+    }
+
+    async fn check_agent_principal(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<paigasus_agent_host_core::permission::PrincipalStanding, IamError> {
+        panic!("this fake serves no principal check");
+    }
+
+    async fn check_principal_bind(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<bool, IamError> {
+        self.bind_queries.lock().unwrap().push((caller.clone(), principal_prn.to_owned(), org_prn.to_owned()));
+        match self.bind {
+            Bind::Allow => Ok(true),
+            Bind::Only(id) => Ok(principal_prn == self::principal_prn(id)),
+            Bind::Outage => Err(IamError::Rpc(Status::unavailable("fake"))),
         }
     }
 }
@@ -354,6 +399,15 @@ struct Harness {
 
 fn harness(answer: Answer) -> Harness {
     harness_with(answer, GatewayModels::default())
+}
+
+/// A harness whose IAM answers the bind check as `bind` says.
+fn bind_harness(bind: Bind) -> Harness {
+    let mut h = harness_with(Answer::Grants(BOTH), GatewayModels::default());
+    let iam = Arc::new(RecordingIam::new(Answer::Grants(BOTH)).with_bind(bind));
+    h.admin = AgentAdmin::new(h.registry.clone(), Arc::new(FakeCapabilities), iam.clone(), Arc::new(CountingIds::default()), GatewayModels::default());
+    h.iam = iam;
+    h
 }
 
 /// A harness whose gateway models are `g1` and `g2` (SMA-851 D3).
@@ -1197,4 +1251,66 @@ async fn a_caller_without_the_right_gets_forbidden_for_a_bad_budget() {
     assert_eq!(h.admin.create(&user(), org(), bad.clone()).await, Err(AdminError::Forbidden));
     assert_eq!(h.admin.update(&user(), key(agent.uuid()), 1, bad).await, Err(AdminError::Forbidden));
     assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+// ---- the principal check at the inbox bind (SMA-793 spec 5.11) --------------------------------
+
+#[tokio::test]
+async fn binding_the_caller_itself_succeeds() {
+    let h = bind_harness(Bind::Only(caller_id()));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    let inbox = h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(caller_id())).await.expect("bound");
+    assert_eq!(inbox.inbox.principal(), &PrincipalId::from_uuid(caller_id()));
+    assert_eq!(h.iam.bind_queries(), vec![(bearer(), principal_prn(caller_id()), org_prn(org()))]);
+}
+
+#[tokio::test]
+async fn binding_another_user_is_forbidden() {
+    let h = bind_harness(Bind::Only(caller_id()));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    let got = h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(u(0x77))).await;
+    assert_eq!(got, Err(AdminError::Forbidden));
+    assert_eq!(h.iam.bind_queries(), vec![(bearer(), principal_prn(u(0x77)), org_prn(org()))]);
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn a_refused_and_a_missing_principal_give_the_same_error() {
+    // IAM answers `false` for a principal that exists and is refused, and for one that does not
+    // exist. The caller must not tell the two apart.
+    let h = bind_harness(Bind::Only(u(0x78)));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    let refused = h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(u(0x77))).await;
+    let missing = h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(u(0x79))).await;
+    assert_eq!(refused, Err(AdminError::Forbidden));
+    assert_eq!(missing, refused);
+    assert_eq!(h.iam.bind_queries().len(), 2);
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn the_bind_check_uses_the_callers_credential() {
+    let h = bind_harness(Bind::Allow);
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(u(0x77))).await.expect("bound");
+    h.admin.create_inbox(&key_of(org_prn(org())), key(agent.uuid()), PrincipalId::from_uuid(u(0x78))).await.expect("bound");
+    let credentials: Vec<CallerCredential> = h.iam.bind_queries().into_iter().map(|(credential, _, _)| credential).collect();
+    assert_eq!(credentials, vec![bearer(), CallerCredential::ApiKey(TOKEN.to_owned())]);
+}
+
+#[tokio::test]
+async fn a_bind_check_outage_is_iam_unavailable_and_binds_nothing() {
+    let h = bind_harness(Bind::Outage);
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    let got = h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(u(0x77))).await;
+    assert_eq!(got, Err(AdminError::IamUnavailable));
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn no_manage_right_means_no_bind_check() {
+    let h = harness(Answer::Grants(READ_ONLY));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a");
+    assert_eq!(h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(u(0x77))).await, Err(AdminError::Forbidden));
+    assert!(h.iam.bind_queries().is_empty());
 }

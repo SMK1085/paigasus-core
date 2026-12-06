@@ -10,6 +10,7 @@
 use crate::application::tenancy_nodes::TenancyNodes;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::tool_policy::{
     CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn, StoredTool, ToolEntry,
     ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
@@ -2455,6 +2456,28 @@ impl PolicyCompiler for FakePolicyCompiler {
             cedar_schema_json: req.schema_json.clone(),
             conditions: Vec::new(),
         }))
+    }
+}
+
+/// In-memory `AgentPolicyRepository`: the live version of each organization. `insert_live_in`
+/// applies the same rule as the Postgres adapter and ignores `tx`.
+#[derive(Clone, Default)]
+pub struct InMemoryAgentPolicies(pub Arc<Mutex<HashMap<Uuid, AgentPolicyVersion>>>);
+
+#[async_trait]
+impl AgentPolicyRepository for InMemoryAgentPolicies {
+    async fn live(&self, org: Uuid) -> Result<Option<AgentPolicyVersion>, RepositoryError> {
+        Ok(self.0.lock().unwrap().get(&org).cloned())
+    }
+
+    async fn insert_live_in(&self, _tx: &dyn Transaction, expected: u64, v: &AgentPolicyVersion) -> Result<(), RepositoryError> {
+        let mut rows = self.0.lock().unwrap();
+        let live = rows.get(&v.org).map_or(0, |r| r.version);
+        if live != expected || expected.checked_add(1) != Some(v.version) {
+            return Err(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion));
+        }
+        rows.insert(v.org, v.clone());
+        Ok(())
     }
 }
 

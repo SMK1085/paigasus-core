@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use paigasus_gateway::adapters::decision_log::jetstream::MAX_MESSAGE_SIZE;
 use paigasus_gateway::adapters::decision_log::proto::to_event;
-use paigasus_gateway::application::decision_export::{EXPORT_BUDGET_BYTES, Exported, MAX_READ_BYTES, MAX_ROUTE_MAX_EVENTS, TraceQuery, export};
+use paigasus_gateway::application::decision_export::{EXPORT_BUDGET_BYTES, Exported, MAX_READ_BYTES, MAX_ROUTE_MAX_EVENTS, RecordStream, TraceQuery, export};
 use paigasus_gateway::application::decision_trace::build_body;
 use paigasus_gateway_core::decision_log::{CedarDetail, DecisionRecord, FindingRecord, MAX_FIELD_BYTES, RecordHeader, ReportedCall, build_response};
 use paigasus_gateway_core::{Basis, BlockCode, DecisionContext, ReportDecision, ReportEntry};
@@ -188,6 +188,7 @@ fn events_of(template: &DecisionRecord, count: usize) -> Vec<Exported> {
 
 fn query() -> TraceQuery {
     TraceQuery {
+        records: RecordStream::Gateway,
         org: Uuid::try_parse(ORG).unwrap(),
         since: at(T0),
         until: at(T0 + 10),

@@ -27,6 +27,7 @@
 //! not build this service, and each tool policy RPC answers `capability-disabled` (spec section
 //! 6.2, Task 13).
 
+pub mod agent_sets;
 pub mod catalog;
 mod events;
 mod fetch;
@@ -40,6 +41,7 @@ pub mod wire;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use paigasus_iam_core::agent_policy::AgentPolicyRepository;
 use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::tool_policy::{
     CatalogLimits, CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, FailMode, ImportFormat, PROTOCOL_VERSION, PolicyCompiler, RecompileLock, STARTER_TOOL_POLICY_SOURCE, SetKind,
@@ -82,6 +84,8 @@ pub struct ToolPolicyLimits {
 /// The ports and values that [`ToolPolicyService::new`] takes.
 pub struct ToolPolicyServiceDeps<I, C> {
     pub repo: Arc<dyn ToolPolicyRepository>,
+    /// The store of the agent policy set (SMA-793).
+    pub agent_repo: Arc<dyn AgentPolicyRepository>,
     pub orgs: Arc<dyn OrganizationRepository>,
     pub compiler: Arc<dyn PolicyCompiler>,
     pub authorize: Authorize,
@@ -125,6 +129,7 @@ pub struct SettingsAccepted {
 /// The tool catalog and tool policy set use cases.
 pub struct ToolPolicyService<I, C> {
     repo: Arc<dyn ToolPolicyRepository>,
+    agent_repo: Arc<dyn AgentPolicyRepository>,
     orgs: Arc<dyn OrganizationRepository>,
     compiler: Arc<dyn PolicyCompiler>,
     authorize: Authorize,
@@ -148,6 +153,7 @@ impl<I, C> Clone for ToolPolicyService<I, C> {
     fn clone(&self) -> Self {
         Self {
             repo: self.repo.clone(),
+            agent_repo: self.agent_repo.clone(),
             orgs: self.orgs.clone(),
             compiler: self.compiler.clone(),
             authorize: self.authorize.clone(),
@@ -239,6 +245,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     pub fn new(deps: ToolPolicyServiceDeps<I, C>) -> Self {
         Self {
             repo: deps.repo,
+            agent_repo: deps.agent_repo,
             orgs: deps.orgs,
             compiler: deps.compiler,
             authorize: deps.authorize,
@@ -839,7 +846,8 @@ fn set_detail(set: &str, version: Option<&ToolPolicyVersion>, catalog_revision: 
 mod tests {
     use super::*;
     use crate::application::fakes::{
-        ConcurrentChange, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePolicyCompiler, FakeRecompileLock, FakeUnitOfWork, FixedClock, InMemoryOrgs, InMemoryToolPolicies, SeqIds, seed_org,
+        ConcurrentChange, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePolicyCompiler, FakeRecompileLock, FakeUnitOfWork, FixedClock, InMemoryAgentPolicies, InMemoryOrgs, InMemoryToolPolicies,
+        SeqIds, seed_org,
     };
     use crate::application::tool_policies::sets::{CompiledMeta, decode_compiled, encode_compiled};
     use paigasus_iam_core::tool_policy::{CompileOutcome, CompiledOutput, CompilerFailure, Rejection, STARTER_TOOL_POLICY_SOURCE, ToolPolicyRepository, VersionStatus};
@@ -913,6 +921,7 @@ mod tests {
         let orgs = InMemoryOrgs::default();
         let org_id = seed_org(&orgs.0, ORG);
         let repo = InMemoryToolPolicies::default();
+        let agent_repo = InMemoryAgentPolicies::default();
         let compiler = FakePolicyCompiler::default();
         let authz = FakeAuthorizer::default();
         let audit = FakeAuditLog::default();
@@ -922,6 +931,7 @@ mod tests {
         let clock = FixedClock::default();
         let svc = ToolPolicyService::new(ToolPolicyServiceDeps {
             repo: Arc::new(repo.clone()),
+            agent_repo: Arc::new(agent_repo.clone()),
             orgs: Arc::new(orgs),
             compiler: Arc::new(compiler.clone()),
             authorize: Authorize::new(Arc::new(authz.clone())),

@@ -305,12 +305,13 @@ async fn the_reader_stops_with_too_many_above_twice_max_events() {
 // ---- Task 12: the export source (SMA-802) ----
 
 use paigasus_gateway::adapters::decision_log::export_source::{ExportConnection, NatsDecisionSource};
-use paigasus_gateway::application::decision_export::TraceQuery;
+use paigasus_gateway::application::decision_export::{RecordStream, TraceQuery};
 use paigasus_gateway::application::decision_source::DecisionSource;
 use secrecy::SecretString;
 
 fn trace_query(t0: u64, org: &str) -> TraceQuery {
     TraceQuery {
+        records: RecordStream::Gateway,
         org: Uuid::try_parse(org).unwrap(),
         since: SystemTime::UNIX_EPOCH + Duration::from_secs(t0 - 10),
         until: SystemTime::UNIX_EPOCH + Duration::from_secs(t0 + 60),

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package paigasus.gateway.v1;
+
+import "google/protobuf/timestamp.proto";
+import "paigasus/gateway/v1/tool_decision.proto";
+
+// SMA-793. One tool-call decision of an agent run, made in the agent host. It holds no raw
+// arguments and no tool results. `unattended` is unset when InvokeTool did not permit.
+// `tool_risk` is UNSPECIFIED for a tool that the agent does not have.
+enum AgentToolRisk {
+  AGENT_TOOL_RISK_UNSPECIFIED = 0;
+  AGENT_TOOL_RISK_READ_ONLY = 1;
+  AGENT_TOOL_RISK_INTERNAL_WRITE = 2;
+  AGENT_TOOL_RISK_EXTERNAL_WRITE = 3;
+  AGENT_TOOL_RISK_DESTRUCTIVE = 4;
+}
+
+enum AgentDecision {
+  AGENT_DECISION_UNSPECIFIED = 0;
+  AGENT_DECISION_ALLOW = 1;
+  AGENT_DECISION_DENY = 2;
+  AGENT_DECISION_DEFER = 3;
+}
+
+enum AgentDecisionBasis {
+  AGENT_DECISION_BASIS_UNSPECIFIED = 0;
+  AGENT_DECISION_BASIS_POLICY = 1;
+  AGENT_DECISION_BASIS_TOOL_UNAVAILABLE = 2;
+  AGENT_DECISION_BASIS_FAILURE = 3;
+}
+
+enum AgentScreenState {
+  AGENT_SCREEN_STATE_UNSPECIFIED = 0;
+  AGENT_SCREEN_STATE_NOT_NEEDED = 1;
+  AGENT_SCREEN_STATE_ON = 2;
+  AGENT_SCREEN_STATE_DISABLED = 3;
+}
+
+message AgentActionResult {
+  bool permitted = 1;
+  repeated string determining = 2;
+  bool truncated = 3;
+}
+
+message AgentScreen {
+  AgentScreenState state = 1;
+  repeated Finding findings = 2;
+  bool truncated = 3;
+}
+
+message AgentToolDecisionEvent {
+  string decision_id = 1;
+  google.protobuf.Timestamp decided_at = 2;
+  string instance_id = 3;
+  uint64 sequence = 4;
+  string org_id = 5;
+  string principal_prn = 6;
+  string agent_prn = 7;
+  string run_id = 8;
+  string thread_id = 9;
+  int64 turn = 10;
+  uint64 call_index = 11;
+  string tool = 12;
+  bool tool_truncated = 13;
+  AgentToolRisk tool_risk = 14;
+  AgentDecision decision = 15;
+  AgentDecisionBasis basis = 16;
+  AgentActionResult invoke = 17;
+  AgentActionResult unattended = 18;
+  AgentScreen screen = 19;
+  ArgumentDigest arguments = 20;
+  string reason_code = 21;
+}

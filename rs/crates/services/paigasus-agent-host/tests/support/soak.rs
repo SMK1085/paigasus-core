@@ -240,7 +240,7 @@ fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<paigasu
         committer: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), super::permissions::test_policy())),
         memory: Arc::new(PgMemoryStore::new(db.clone())),
         faults: Arc::new(NoFaults),
         nonce: run_nonce,
@@ -248,6 +248,7 @@ fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<paigasu
         summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
         capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
         compacted_row,
+        principals: super::permissions::active_principals(),
     };
     let settings = WorkerSettings {
         claim: ClaimConfig {

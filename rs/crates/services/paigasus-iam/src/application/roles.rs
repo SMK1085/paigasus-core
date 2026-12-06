@@ -620,6 +620,16 @@ mod tests {
         assert_eq!(err, TenancyError::InvalidScope(org_prn(100).canonical()));
     }
 
+    /// SMA-793: `agent_host` is Organization-only, so a grant at Root is rejected before the
+    /// authorizer is consulted.
+    #[tokio::test]
+    async fn grant_rejects_agent_host_at_root() {
+        let svc = new_service(FakeAuthorizer::default());
+        let actor = principal_prn(1);
+        let err = svc.grant(&actor, &principal_prn(2).canonical(), "agent_host", &root_prn().canonical()).await.unwrap_err();
+        assert_eq!(err, TenancyError::InvalidScope(root_prn().canonical()));
+    }
+
     #[tokio::test]
     async fn grant_denies_an_unauthorized_actor() {
         // The authorizer never allows `GrantRole` at `Root` — the actor lacks the authority

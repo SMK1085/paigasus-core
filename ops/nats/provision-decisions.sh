@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Provisions the gateway tool decision log (SMA-755 § 5.10): the PAIGASUS_GATEWAY account, its three
+# Provisions the gateway tool decision log (SMA-755 § 5.10): the PAIGASUS_GATEWAY account, its five
 # users, the GATEWAY_DECISIONS stream and (SMA-821) the GATEWAY_DECISIONS_GEN key-value bucket. Only this script makes the
 # bucket (D20); the relay only gets it. The account
 # allows 2 streams: the decision stream and the stream KV_GATEWAY_DECISIONS_GEN of the bucket use both.
@@ -21,6 +21,7 @@
 #   gateway-decision-reader.creds      for the export CLI only; never deploy with the gateway
 #   gateway-decision-exporter.creds    for the gateway export route; deploy it with the gateway
 #   gateway-decision-provisioner.creds operator artifact; never deploy
+#   agent-host-decision-publisher.creds deploy with the agent host (SMA-793)
 set -euo pipefail
 
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) || {
@@ -103,6 +104,8 @@ add_user gateway-decision-publisher   GW_DEC_PUBLISHER_PUB   GW_DEC_PUBLISHER_SU
 add_user gateway-decision-reader      GW_DEC_READER_PUB      GW_DEC_READER_SUB
 add_user gateway-decision-exporter    GW_DEC_EXPORTER_PUB    GW_DEC_EXPORTER_SUB
 add_user gateway-decision-provisioner GW_DEC_PROVISIONER_PUB GW_DEC_PROVISIONER_SUB
+# SMA-793: the agent host writes its own records with its own identity (A8).
+add_user agent-host-decision-publisher AGENT_HOST_DEC_PUBLISHER_PUB AGENT_HOST_DEC_PUBLISHER_SUB
 
 if [ "${PUSH:-0}" != "1" ]; then
   echo "decision-log account and creds are in $OUT_DIR." \
@@ -189,4 +192,5 @@ else
 fi
 
 echo "provisioned. Deploy gateway-decision-publisher.creds with the gateway."
+echo "Deploy agent-host-decision-publisher.creds with the agent host."
 echo "KEEP gateway-decision-reader.creds and gateway-decision-provisioner.creds OUT of any gateway deployment."

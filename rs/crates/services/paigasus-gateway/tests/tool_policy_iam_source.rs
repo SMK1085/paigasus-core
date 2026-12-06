@@ -96,6 +96,19 @@ fn unimplemented<T>() -> Result<Response<T>, Status> {
 
 #[tonic::async_trait]
 impl ToolPolicyService for Fake {
+    // SMA-793 stub: a later task of the plan serves these rpcs.
+    async fn put_agent_policy_set(&self, _request: Request<pb::PutAgentPolicySetRequest>) -> Result<Response<pb::PutAgentPolicySetResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn get_agent_policy_set(&self, _request: Request<pb::GetAgentPolicySetRequest>) -> Result<Response<pb::GetAgentPolicySetResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn get_compiled_agent_policies(&self, _request: Request<pb::GetCompiledAgentPoliciesRequest>) -> Result<Response<pb::GetCompiledAgentPoliciesResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
     async fn put_tool(&self, _: Request<pb::PutToolRequest>) -> Result<Response<pb::PutToolResponse>, Status> {
         unimplemented()
     }

@@ -1,0 +1,5 @@
+{
+  "detection": "on",
+  "findings": [{"kind": "invalid_args", "severity": "low", "detector": "invalid_args"}],
+  "max_severity": 1
+}

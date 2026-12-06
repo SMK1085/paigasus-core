@@ -522,6 +522,26 @@ async fn create_inbox_wires_and_a_second_bind_is_already_exists_with_the_inbox_m
 }
 
 #[tokio::test]
+async fn create_inbox_for_a_refused_principal_is_permission_denied() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH).binding(false));
+    let registry = seeded(org());
+    let mut client = serve(registry.clone(), &iam, true).await;
+    let status = client
+        .create_inbox(req(
+            CreateInboxRequest {
+                agent_prn: agent_prn(org()),
+                principal_prn: principal_prn(u(0x20)),
+            },
+            Some(TOKEN),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::PermissionDenied);
+    assert_eq!(iam.bind_queries().len(), 1);
+    assert_eq!(iam.bind_queries()[0].1, principal_prn(u(0x20)));
+}
+
+#[tokio::test]
 async fn get_inbox_wires_to_agent_admin() {
     let iam = Arc::new(key_iam().granting(org(), BOTH));
     let mut client = serve(seeded(org()), &iam, true).await;
