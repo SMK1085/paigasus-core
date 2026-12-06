@@ -280,7 +280,10 @@ After a `context_exceeded` flush, the host commits these memory changes first, t
 - `NotCompactable` (an open deferral or a closed thread) ends the compaction with no close.
 
 A different error of this commit (for example a rejected memory change) does not stop the close. The host writes a WARN and closes the thread.
-A last flush call that ends with `Stop` at the window ends the flush `Done`, not `context_exceeded`. The compaction then goes on as for any `Done` flush: with `summarize`, the memory commits and the summary call follows. The flush does not close the thread, but the summary call can still end `context_exceeded` and close it. With `rotate`, the memory commits and the thread closes, as for every rotate.
+A last flush call that ends with `Stop` at the window ends the flush `Done`, not `context_exceeded`. The compaction then goes on as for any `Done` flush, and the memory commits first.
+If that commit fails, the compaction fails: the host does not start the summary, and with `rotate` it does not close the thread.
+After a successful commit, `summarize` starts the summary call. The flush does not close the thread, but the summary call can still end `context_exceeded` and close it.
+After a successful commit, `rotate` closes the thread, as for every rotate.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
@@ -353,7 +356,8 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   For example, 190000 input tokens and 10000 output tokens fill a window of 200000 tokens.
   A run fails as `deterministic` and closes the thread. A flush and a summary end as `context_exceeded`, so a cut summary does not replace the history.
   A normal `max_tokens` stop ends at `max_output_tokens`. It stays below the window when the input is below the room (the window minus `max_output_tokens`).
-  A stop below the window keeps its end: a run is `completed` with the cut output, and a summary is `done`.
+  A stop below the window keeps its end: a run is `completed` with the cut output.
+  A summary is `done` if its text is not empty. A summary that holds only white space fails.
   When the input is equal to the room and the output reaches `max_output_tokens`, the sum is equal to the window. The window rule then applies to that stop too.
   A window-stop run still counts its tokens in the token counters (phase `run`). A run that ends with `ContextLengthExceeded` counts no tokens.
   A run and a flush record the finish reason and the usage of each model call with a wrapper around the model. The wrapper does not change the request or the stream.
