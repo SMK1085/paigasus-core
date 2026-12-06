@@ -247,6 +247,7 @@ impl RunWorker {
                 let class = RunClass::Deterministic {
                     error: PRINCIPAL_NOT_ALLOWED.to_owned(),
                     retry: self.delays(&passed, None),
+                    usage: None,
                 };
                 let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory);
                 return match self.commit(keeper, denied).await {
@@ -345,6 +346,7 @@ impl RunWorker {
                 RunClass::Deterministic {
                     error,
                     retry: self.delays(&passed, None),
+                    usage: None,
                 },
                 Vec::new(),
                 close_thread,
@@ -363,6 +365,7 @@ impl RunWorker {
                     let class = RunClass::Deterministic {
                         error: e.to_string(),
                         retry: self.delays(&passed, None),
+                        usage: None,
                     };
                     let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory);
                     match self.commit(keeper, failure_record).await {
@@ -416,6 +419,7 @@ impl RunWorker {
             token: claim.lease_token,
             error,
             retry: self.delays(targets, retry_after),
+            usage: None,
         };
         match keeper.back_off(back_off).await {
             Ok(()) => {
@@ -437,6 +441,7 @@ impl RunWorker {
             token: claim.lease_token,
             error: error.clone(),
             retry: self.host_fault_delays(targets, retry_after),
+            usage: None,
         };
         match keeper.host_fault(back_off).await {
             Ok(()) => {
@@ -947,7 +952,7 @@ mod tests {
         assert_eq!(r.serve().await, LeaseEnd::Released);
         let commits = r.committer.commits();
         assert_eq!(commits.len(), 1);
-        let RunClass::Deterministic { error, retry } = &commits[0].class else {
+        let RunClass::Deterministic { error, retry, .. } = &commits[0].class else {
             panic!("expected a deterministic class, got {:?}", commits[0].class);
         };
         assert_eq!(error, "max turns (16) exceeded");
@@ -982,7 +987,7 @@ mod tests {
         let want = passed.iter().map(|n| EventId::from_uuid(*n)).collect::<Vec<_>>();
         assert_eq!(commits[0].passed, want, "the run commit names the passed events");
         match &commits[0].class {
-            RunClass::Deterministic { error, retry } => {
+            RunClass::Deterministic { error, retry, .. } => {
                 assert_eq!(error, PRINCIPAL_NOT_ALLOWED);
                 assert_eq!(retry.iter().map(|d| d.event).collect::<Vec<_>>(), want, "the back-off targets are the passed events");
             }
@@ -1228,7 +1233,7 @@ mod tests {
         assert_eq!(r.serve().await, LeaseEnd::Released);
         let commits = r.committer.commits();
         assert_eq!(commits.len(), 2, "{:?}", r.committer.calls());
-        let RunClass::Deterministic { error, retry } = &commits[1].class else {
+        let RunClass::Deterministic { error, retry, .. } = &commits[1].class else {
             panic!("expected a deterministic second commit, got {:?}", commits[1].class);
         };
         assert!(error.contains(UNENCODABLE_PREFIX), "{error}");

@@ -224,6 +224,7 @@ fn failure(s: &Setup, close_thread: bool) -> RunRecord {
                 delay: Duration::from_secs(60),
             })
             .collect(),
+        usage: None,
     };
     record.session = rows();
     record.memory = put_new("/progress.md");
@@ -470,6 +471,7 @@ fn back_off_of(s: &Setup, delay: Duration) -> BackOff {
         token: s.claim.lease_token,
         error: "model unavailable".into(),
         retry: s.claim.events.iter().map(|e| EventDelay { event: e.id, delay }).collect(),
+        usage: None,
     }
 }
 
@@ -980,4 +982,100 @@ async fn commit_marks_only_the_ids_of_the_claim_value() {
     claim.events.truncate(1);
     assert_eq!(b.commit(&claim).await, vec![EventId::from_uuid(u(10))]);
     assert_eq!(status_count(&b.db, "pending").await, 1);
+}
+
+/// Five distinct values, so a swap of two columns shows. Order: input, output, cached, cache creation, reasoning.
+fn usage_7_3_1_2_4() -> RunUsage {
+    RunUsage {
+        input_tokens: 7,
+        output_tokens: 3,
+        cached_input_tokens: 1,
+        cache_creation_input_tokens: 2,
+        reasoning_tokens: 4,
+    }
+}
+
+/// The five token columns of a run, read by name: input, output, cached, reasoning, cache creation.
+async fn token_columns(db: &DatabaseConnection, run: Uuid) -> [Option<i64>; 5] {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!("SELECT input_tokens, output_tokens, cached_input_tokens, reasoning_tokens, cache_creation_input_tokens FROM run WHERE id = '{run}'"),
+        ))
+        .await
+        .expect("query")
+        .expect("row");
+    let get = |name: &str| row.try_get::<Option<i64>>("", name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    [
+        get("input_tokens"),
+        get("output_tokens"),
+        get("cached_input_tokens"),
+        get("reasoning_tokens"),
+        get("cache_creation_input_tokens"),
+    ]
+}
+
+const STORED_7_3_1_2_4: [Option<i64>; 5] = [Some(7), Some(3), Some(1), Some(4), Some(2)];
+
+#[tokio::test]
+async fn a_deterministic_run_stores_its_usage() {
+    let Some(mut s) = setup().await else { return };
+    let run = s.claim.run.uuid();
+    let mut record = failure(&s, false);
+    if let RunClass::Deterministic { usage, .. } = &mut record.class {
+        *usage = Some(usage_7_3_1_2_4());
+    }
+    s.committer.commit_record(&mut s.handle, record).await.expect("commit");
+    assert_eq!(token_columns(&s.db, run).await, STORED_7_3_1_2_4);
+}
+
+#[tokio::test]
+async fn a_deterministic_run_without_usage_stores_nulls() {
+    let Some(mut s) = setup().await else { return };
+    let run = s.claim.run.uuid();
+    let record = failure(&s, false);
+    s.committer.commit_record(&mut s.handle, record).await.expect("commit");
+    assert_eq!(token_columns(&s.db, run).await, [None; 5]);
+}
+
+#[tokio::test]
+async fn a_transient_run_stores_its_usage() {
+    let Some(mut s) = setup().await else { return };
+    let run = s.claim.run.uuid();
+    let b = BackOff {
+        usage: Some(usage_7_3_1_2_4()),
+        ..back_off_of(&s, Duration::from_secs(30))
+    };
+    assert_eq!(s.committer.back_off(&mut s.handle, b).await, Ok(()));
+    assert_eq!(token_columns(&s.db, run).await, STORED_7_3_1_2_4);
+}
+
+#[tokio::test]
+async fn a_transient_run_without_usage_stores_nulls() {
+    let Some(mut s) = setup().await else { return };
+    let run = s.claim.run.uuid();
+    let b = back_off_of(&s, Duration::from_secs(30));
+    assert_eq!(s.committer.back_off(&mut s.handle, b).await, Ok(()));
+    assert_eq!(token_columns(&s.db, run).await, [None; 5]);
+}
+
+#[tokio::test]
+async fn a_host_fault_run_stores_its_usage() {
+    let Some(mut s) = setup().await else { return };
+    let run = s.claim.run.uuid();
+    let b = BackOff {
+        usage: Some(usage_7_3_1_2_4()),
+        ..host_fault_of(&s, Duration::from_secs(30))
+    };
+    assert_eq!(s.committer.host_fault(&mut s.handle, b).await, Ok(()));
+    assert_eq!(token_columns(&s.db, run).await, STORED_7_3_1_2_4);
+}
+
+#[tokio::test]
+async fn a_host_fault_run_without_usage_stores_nulls() {
+    let Some(mut s) = setup().await else { return };
+    let run = s.claim.run.uuid();
+    let b = host_fault_of(&s, Duration::from_secs(30));
+    assert_eq!(s.committer.host_fault(&mut s.handle, b).await, Ok(()));
+    assert_eq!(token_columns(&s.db, run).await, [None; 5]);
 }

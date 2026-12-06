@@ -32,7 +32,7 @@ use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
-use super::{PgRunCommitter, check_handle, db_err, lock_lease, retry_events, stmt};
+use super::{PgRunCommitter, check_handle, db_err, lock_lease, retry_events, stmt, usage_values};
 use crate::adapters::memory_commit::MemoryCommit;
 use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
 use crate::adapters::persistence::session_store::write_session;
@@ -46,9 +46,11 @@ const RUN_DONE_SQL: &str = "UPDATE run SET status = $3, finished_at = now(), fin
      input_tokens = $6, output_tokens = $7, cached_input_tokens = $8, reasoning_tokens = $9, cache_creation_input_tokens = $10 \
      WHERE id = $1 AND status = 'running' AND lease_token = $2 RETURNING thread_id";
 
-/// `$1` = run, `$2` = token, `$3` = error. The token columns stay null: the usage of a failed run
-/// is not known.
-const RUN_FAILED_SQL: &str = "UPDATE run SET status = 'failed', finished_at = now(), error_class = 'deterministic', error = $3 \
+/// `$1` = run, `$2` = token, `$3` = error, `$4`..`$8` = the token usage in the order of
+/// `usage_values`. The token columns hold the usage of the model calls of the run, or null when no
+/// call reported usage (SMA-905).
+const RUN_FAILED_SQL: &str = "UPDATE run SET status = 'failed', finished_at = now(), error_class = 'deterministic', error = $3, \
+     input_tokens = $4, output_tokens = $5, cached_input_tokens = $6, reasoning_tokens = $7, cache_creation_input_tokens = $8 \
      WHERE id = $1 AND status = 'running' AND lease_token = $2 RETURNING thread_id";
 
 /// `$1` = thread, `$2` = inbox. Returns the predecessor of the thread.
@@ -136,7 +138,7 @@ impl PgRunCommitter {
         let run_row = match &r.class {
             RunClass::Completed { output, usage } => txn.query_one_raw(run_done(run, token, "completed", output.clone(), None, usage)).await,
             RunClass::Stopped { output, reason, usage } => txn.query_one_raw(run_done(run, token, "stopped", output.clone(), Some(reason.clone()), usage)).await,
-            RunClass::Deterministic { error, .. } => txn.query_one_raw(stmt(RUN_FAILED_SQL, [run.into(), token.into(), error.clone().into()])).await,
+            RunClass::Deterministic { error, usage, .. } => txn.query_one_raw(run_failed(run, token, error, usage.as_ref())).await,
         }
         .map_err(db_err)?;
         let Some(run_row) = run_row else {
@@ -174,7 +176,7 @@ impl PgRunCommitter {
                     .map(|row| Ok((row.try_get::<Uuid>("", "id").map_err(db_err)?, row.try_get::<i32>("", "attempts").map_err(db_err)?)))
                     .collect()
             }
-            RunClass::Deterministic { error, retry } => {
+            RunClass::Deterministic { error, retry, .. } => {
                 retry_events(txn, run, retry, error).await?;
                 Ok(Vec::new())
             }
@@ -208,7 +210,7 @@ impl PgRunCommitter {
 
 /// The step-2 statement of a full commit.
 fn run_done(run: Uuid, token: i64, status: &str, output: Option<String>, reason: Option<String>, usage: &RunUsage) -> sea_orm::Statement {
-    let big = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let [input, output_tokens, cached, reasoning, cache_creation] = usage_values(Some(usage));
     stmt(
         RUN_DONE_SQL,
         [
@@ -217,13 +219,19 @@ fn run_done(run: Uuid, token: i64, status: &str, output: Option<String>, reason:
             status.into(),
             output.into(),
             reason.into(),
-            big(usage.input_tokens).into(),
-            big(usage.output_tokens).into(),
-            big(usage.cached_input_tokens).into(),
-            big(usage.reasoning_tokens).into(),
-            big(usage.cache_creation_input_tokens).into(),
+            input,
+            output_tokens,
+            cached,
+            reasoning,
+            cache_creation,
         ],
     )
+}
+
+/// The step-2 statement of a deterministic failure.
+fn run_failed(run: Uuid, token: i64, error: &str, usage: Option<&RunUsage>) -> sea_orm::Statement {
+    let [input, output, cached, reasoning, cache_creation] = usage_values(usage);
+    stmt(RUN_FAILED_SQL, [run.into(), token.into(), error.into(), input, output, cached, reasoning, cache_creation])
 }
 
 /// The record with U+0000 replaced in the output, the error and the stop reason. `write_session`
@@ -239,7 +247,11 @@ fn without_nul(mut r: RunRecord) -> RunRecord {
             reason: replace_nul(&reason),
             usage,
         },
-        RunClass::Deterministic { error, retry } => RunClass::Deterministic { error: replace_nul(&error), retry },
+        RunClass::Deterministic { error, retry, usage } => RunClass::Deterministic {
+            error: replace_nul(&error),
+            retry,
+            usage,
+        },
     };
     r
 }
@@ -286,12 +298,14 @@ mod tests {
         let failed = without_nul(record(RunClass::Deterministic {
             error: "c\u{0}".into(),
             retry: Vec::new(),
+            usage: Some(RunUsage::default()),
         }));
         assert_eq!(
             failed.class,
             RunClass::Deterministic {
                 error: "c\u{FFFD}".into(),
                 retry: Vec::new(),
+                usage: Some(RunUsage::default()),
             }
         );
     }
