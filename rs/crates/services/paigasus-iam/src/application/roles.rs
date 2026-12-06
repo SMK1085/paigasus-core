@@ -97,6 +97,27 @@ fn scope_resource_prn(scope: &GrantScope) -> Prn {
     }
 }
 
+/// May `actor` confer `role_key` at `scope`? The ONE copy of the grant rule (SMA-793 sweep).
+/// `RoleService::grant` calls it, and so does step 3 of
+/// [`KeyIssueGuard::check`](crate::application::key_issue_guard::KeyIssueGuard::check) for each
+/// grant of the service account: a key (or an inbox bind) wields every grant of the account, so
+/// it needs the same right as a direct grant of each one (D15).
+///
+/// 1. `actor` must hold `Action::GrantRole` AT the scope (the anti-escalation check).
+/// 2. For `agent_host`, `actor` must also be a platform admin. An org admin holds `GrantRole` at
+///    its org, and would otherwise confer the screen route on its own service account.
+///    `CreateOrganization` is Root-only, so it marks a platform admin (the same in-service Root
+///    check as `SystemRetirementService`).
+///
+/// A denial is `Forbidden`.
+pub(crate) async fn authorize_grant_of(authorize: &Authorize, actor: &Prn, role_key: &str, scope: &GrantScope) -> Result<(), TenancyError> {
+    authorize.check(actor, Action::GrantRole, &scope_resource_prn(scope)).await?;
+    if role_key == AGENT_HOST_ROLE_KEY {
+        authorize.check(actor, Action::CreateOrganization, &root_prn()).await?;
+    }
+    Ok(())
+}
+
 /// A raw wire string, or `None` when the caller left it out or sent only whitespace. A proto3
 /// string field is `""` when absent, so blank and absent are one case on both transports.
 fn non_blank(raw: Option<String>) -> Option<String> {
@@ -261,8 +282,8 @@ where
     /// SMA-676 D9: after step 7, an existing grant for the same (principal, role, scope) is
     /// returned with OK — no event, no audit row, no bump. If the insert loses a race
     /// (AuthzError::DuplicateGrant), the transaction is dropped and the winner's grant is
-    /// returned. SMA-793 sweep: after step 5, a grant of `agent_host` also needs the Root-only
-    /// `CreateOrganization` (a platform admin), else `Forbidden`.
+    /// returned. SMA-793 sweep: step 5 is [`authorize_grant_of`], so a grant of `agent_host` also needs a
+    /// platform admin, else `Forbidden`.
     pub async fn grant(&self, actor: &Prn, principal_prn: &str, role_key: &str, scope_prn: &str) -> Result<RoleGrant, TenancyError> {
         let principal = parse_principal_prn(principal_prn)?;
         let role = authz_roles::role(role_key).ok_or_else(|| TenancyError::UnknownRole(role_key.to_string()))?;
@@ -271,14 +292,7 @@ where
             return Err(TenancyError::InvalidScope(scope_prn.to_string()));
         }
 
-        self.authorize.check(actor, Action::GrantRole, &scope_resource_prn(&scope)).await?;
-        // SMA-793 sweep: only a platform admin grants `agent_host`. An org admin holds
-        // `GrantRole` at its org, and would otherwise grant the screen route to its own service
-        // account. `CreateOrganization` is Root-only, so it marks a platform admin (the same
-        // in-service Root check as `SystemRetirementService`).
-        if role.key == AGENT_HOST_ROLE_KEY {
-            self.authorize.check(actor, Action::CreateOrganization, &root_prn()).await?;
-        }
+        authorize_grant_of(&self.authorize, actor, &role.key, &scope).await?;
         self.resolve_scope(&scope).await?;
         self.resolve_principal(&principal).await?;
 

@@ -555,7 +555,7 @@ file, the decision timeout and the NATS credentials of the decision publisher. (
 check off.
 
 A new system role `agent_host` holds `CheckAgentPrincipals`, `ScreenToolCalls` and
-`ReadCompiledToolPolicies`. An operator grants it **at the agent host's org** (C5), not at Root. Only a platform admin can grant it: `RoleService::grant` refuses `agent_host` with `Forbidden` for any other actor, an org admin included. An org admin could otherwise grant the role to its own service account and call the screen route without bound (SMA-793 sweep).
+`ReadCompiledToolPolicies`. An operator grants it **at the agent host's org** (C5), not at Root. Only a platform admin can grant it: `RoleService::grant` refuses `agent_host` with `Forbidden` for any other actor, an org admin included. An org admin could otherwise grant the role to its own service account and call the screen route without bound (SMA-793 sweep). The rule lives in one helper, `roles::authorize_grant_of`. Step 3 of the D15 key-issue check (`KeyIssueGuard`) calls it for each grant of the service account, so the inbox bind check (§5.11) uses it too. So a platform admin must also issue and rotate the keys of the agent host's service account. An org admin gets `Forbidden` for a key issue, and `false` for an inbox bind to that account.
 None of the three actions is a write. The starter policy revision goes up by one. If the agent
 host's keys use `scope_actions`, they must list these actions; the boot probe finds a missing one.
 

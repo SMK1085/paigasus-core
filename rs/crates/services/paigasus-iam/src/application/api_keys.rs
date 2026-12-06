@@ -695,6 +695,66 @@ mod tests {
         assert!(keys.0.lock().unwrap().contains_key(&new_key.key.id));
     }
 
+    /// SMA-793 sweep: an org admin holds `IssueApiKey` and `GrantRole` at its org, but it may not
+    /// grant `agent_host` (only a platform admin may). So it may not mint a key for a service
+    /// account that holds `agent_host`: that key would wield the role. Without the shared grant
+    /// rule in step 3 this issue succeeds (red).
+    #[tokio::test]
+    async fn issue_denied_for_an_agent_host_account_when_the_actor_is_not_a_platform_admin() {
+        let owner = owner_org(1);
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::IssueApiKey, &owner_resource_prn(&owner));
+        fake.allow(Action::GrantRole, &owner_resource_prn(&owner));
+        let ServiceWithFakes {
+            svc,
+            keys,
+            service_accounts,
+            grants,
+            outbox,
+            audit,
+            ..
+        } = new_service_with_fakes(fake);
+        let sa_id = seed_service_account(&service_accounts, owner.clone(), 210);
+        seed_role_grant(&grants, 910, &sa_id, "agent_host", GrantScope::Node(owner));
+
+        let err = svc.issue(&actor_prn(1), &sa_id, owner_org(1), None, Vec::new(), Vec::new()).await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert!(keys.0.lock().unwrap().is_empty(), "no key is stored");
+        assert!(outbox.0.lock().unwrap().is_empty(), "no event is enqueued");
+        assert!(audit.0.lock().unwrap().is_empty(), "no audit entry is recorded");
+    }
+
+    /// The positive mirror: a platform admin issues (and so rotates) the keys of the agent host.
+    #[tokio::test]
+    async fn issue_allowed_for_an_agent_host_account_when_the_actor_is_a_platform_admin() {
+        let owner = owner_org(1);
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::IssueApiKey, &owner_resource_prn(&owner));
+        fake.allow(Action::GrantRole, &owner_resource_prn(&owner));
+        fake.allow(Action::CreateOrganization, &paigasus_iam_core::authz::model::root_prn());
+        let (svc, keys, service_accounts, grants, _cache) = new_service(fake);
+        let sa_id = seed_service_account(&service_accounts, owner.clone(), 211);
+        seed_role_grant(&grants, 911, &sa_id, "agent_host", GrantScope::Node(owner));
+
+        let new_key = svc.issue(&actor_prn(1), &sa_id, owner_org(1), None, Vec::new(), Vec::new()).await.unwrap();
+        assert!(keys.0.lock().unwrap().contains_key(&new_key.key.id));
+    }
+
+    /// The control: the same org admin still issues a key for an account with an ordinary role.
+    #[tokio::test]
+    async fn issue_allowed_for_an_ordinary_account_of_an_org_admin() {
+        let owner = owner_org(1);
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::IssueApiKey, &owner_resource_prn(&owner));
+        fake.allow(Action::GrantRole, &owner_resource_prn(&owner));
+        let (svc, keys, service_accounts, grants, _cache) = new_service(fake);
+        let sa_id = seed_service_account(&service_accounts, owner.clone(), 212);
+        seed_role_grant(&grants, 912, &sa_id, "org_member", GrantScope::Node(owner));
+
+        let new_key = svc.issue(&actor_prn(1), &sa_id, owner_org(1), None, Vec::new(), Vec::new()).await.unwrap();
+        assert!(keys.0.lock().unwrap().contains_key(&new_key.key.id));
+    }
+
     #[tokio::test]
     async fn issue_missing_service_account_is_not_found() {
         let (svc, ..) = new_service(FakeAuthorizer::default());
