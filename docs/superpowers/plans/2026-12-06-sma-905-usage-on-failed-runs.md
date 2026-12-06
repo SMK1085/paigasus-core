@@ -76,7 +76,7 @@
   - Call 1: `Usage A {input 1000, output 40, cached 600, cache_creation 300, reasoning none}`, a `memory` tool call (`command: view`, `path: /memories`) as `ToolCallDelta` events, `Finish ToolCalls`.
   - Call 2 `TransportError`: `Usage B {input 2000, output 7, cached 1500, cache_creation 0}`, then `Err(ModelError::Transport("cut"))`.
   - Call 2 `Hang`: `Usage B`, then `futures::stream::pending()`.
-  Tests (each asserts the four counters by exact number via `token_counters`, A+B = uncached 1100, cache_read 2100, cache_write 300, output 47):
+  Tests (each asserts the four counters by exact number via `token_counters`, A+B = uncached 600 (A 100 + B 500), cache_read 2100, cache_write 300, output 47):
   - `a_failed_run_records_the_usage_of_its_calls`: `TransportError` → `out.end` is `RunEnd::HostFault`; counters `phase=run` = A+B; `out.usage == Some(RunUsage{input 3000, output 47, cached 2100, cache_creation 300, reasoning 0})`.
   - `a_timed_out_run_records_the_snapshot_it_saw`: `Hang`, `spec.limits.timeout = 300 ms` → end is `Deterministic`; counters = A+B; `out.usage` is `Some`.
   - `a_failed_flush_records_the_usage_of_its_calls`: flush with `TransportError` → `FlushEnd::Failed`; counters `phase=flush` = A+B; no `phase=run` series.
@@ -114,7 +114,7 @@
 - [ ] **Step 2: Run** `PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test run_commit_pg usage` → FAIL to compile.
 - [ ] **Step 3: Implement** the types, `usage_values`, the three statements and their binds. `without_nul` keeps `usage` unchanged. Pass `usage: None` at every constructor outside this task's files (Task 4 wires the real values). Rewrite the doc comment of `RUN_FAILED_SQL` (`commit.rs` ~49) and add the same to the other two: "The token columns hold the usage of the model calls of the run, or null when no call reported usage (SMA-905)."
 - [ ] **Step 4: Run** Step 2's command → PASS. Also `cargo nextest run -p paigasus-agent-host --lib` and `cargo nextest run -p paigasus-agent-host-core` → PASS.
-- [ ] **Step 5: Prove the order bites.** Temporarily swap the `reasoning` and `cache_creation` values in `usage_values` → the six new tests and the existing completed-usage test FAIL. Restore.
+- [ ] **Step 5: Prove the order bites.** Temporarily swap the `reasoning` and `cache_creation` values in `usage_values` → the three new `Some` tests and the existing completed-usage test FAIL. The three `None` tests stay green: a null has no column order. Restore.
 - [ ] **Step 6: Run** clippy and fmt (as Task 2 Step 8) → clean.
 - [ ] **Step 7: Commit** `feat(rs): store the token usage of a failed agent-host run (SMA-905)`.
 
