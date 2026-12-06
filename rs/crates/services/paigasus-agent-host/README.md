@@ -626,7 +626,9 @@ can bind itself when it is an active member of the org of the agent. The caller 
 account only when the account belongs to the org of the agent and the caller passes every D15 check
 of a key issue at that org. The caller cannot bind another user. A refusal, an unknown principal and
 a service account of another org all give the same answer. A holder of `ManageAgents` alone cannot
-bind an agent to any principal.
+bind an agent to another principal. This limit applies only to other principals: a service account
+needs the D15 checks and the same-org rule, and another user cannot be bound. A caller can still
+bind itself.
 
 ### Rollout
 
