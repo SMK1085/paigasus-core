@@ -53,6 +53,9 @@ use paigasus_kernel::Prn;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// The system role of the agent host decision path. Only a platform admin grants it (SMA-793 sweep).
+const AGENT_HOST_ROLE_KEY: &str = "agent_host";
+
 /// Parses a raw principal PRN string: must be syntactically valid (else `InvalidPrn` with the
 /// kernel's stable error-kind token), and must be service `"iam"`, resource type
 /// `"principal"` (else `InvalidPrn` with the PRN's canonical form). Like
@@ -258,7 +261,8 @@ where
     /// SMA-676 D9: after step 7, an existing grant for the same (principal, role, scope) is
     /// returned with OK — no event, no audit row, no bump. If the insert loses a race
     /// (AuthzError::DuplicateGrant), the transaction is dropped and the winner's grant is
-    /// returned.
+    /// returned. SMA-793 sweep: after step 5, a grant of `agent_host` also needs the Root-only
+    /// `CreateOrganization` (a platform admin), else `Forbidden`.
     pub async fn grant(&self, actor: &Prn, principal_prn: &str, role_key: &str, scope_prn: &str) -> Result<RoleGrant, TenancyError> {
         let principal = parse_principal_prn(principal_prn)?;
         let role = authz_roles::role(role_key).ok_or_else(|| TenancyError::UnknownRole(role_key.to_string()))?;
@@ -268,6 +272,13 @@ where
         }
 
         self.authorize.check(actor, Action::GrantRole, &scope_resource_prn(&scope)).await?;
+        // SMA-793 sweep: only a platform admin grants `agent_host`. An org admin holds
+        // `GrantRole` at its org, and would otherwise grant the screen route to its own service
+        // account. `CreateOrganization` is Root-only, so it marks a platform admin (the same
+        // in-service Root check as `SystemRetirementService`).
+        if role.key == AGENT_HOST_ROLE_KEY {
+            self.authorize.check(actor, Action::CreateOrganization, &root_prn()).await?;
+        }
         self.resolve_scope(&scope).await?;
         self.resolve_principal(&principal).await?;
 
@@ -628,6 +639,62 @@ mod tests {
         let actor = principal_prn(1);
         let err = svc.grant(&actor, &principal_prn(2).canonical(), "agent_host", &root_prn().canonical()).await.unwrap_err();
         assert_eq!(err, TenancyError::InvalidScope(root_prn().canonical()));
+    }
+
+    /// A store holding org 700, so a grant at that org passes `resolve_scope`.
+    fn store_with_org_700() -> (TenancyStore, OrganizationId) {
+        let store = TenancyStore::default();
+        let stamp = test_stamp(Utc.timestamp_opt(0, 0).unwrap(), 1);
+        let org = OrganizationId::from_uuid(Uuid::from_u128(700));
+        store
+            .orgs
+            .lock()
+            .unwrap()
+            .insert(org.uuid(), Organization::new(org.clone(), Slug::parse("acme").unwrap(), "Acme", &stamp).unwrap());
+        (store, org)
+    }
+
+    /// SMA-793 sweep: an org admin holds `GrantRole` at its org, but not the Root-only
+    /// platform-admin authority. It must not grant `agent_host`. Without the check this
+    /// grant succeeds (red).
+    #[tokio::test]
+    async fn an_org_admin_cannot_grant_agent_host() {
+        let (store, org) = store_with_org_700();
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::GrantRole, org.prn());
+        let svc = new_service_with_store(fake, store);
+        let target = principal_prn(2);
+
+        let err = svc.grant(&principal_prn(1), &target.canonical(), "agent_host", &org.canonical()).await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert!(svc.list(&target, by_principal(&target.canonical())).await.unwrap().is_empty(), "no grant is stored");
+    }
+
+    /// A platform admin (holds the Root-only `CreateOrganization`) still grants `agent_host`.
+    #[tokio::test]
+    async fn a_platform_admin_can_grant_agent_host() {
+        let (store, org) = store_with_org_700();
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::GrantRole, org.prn());
+        fake.allow(Action::CreateOrganization, &root_prn());
+        let svc = new_service_with_store(fake, store);
+        let target = principal_prn(2);
+
+        let grant = svc.grant(&principal_prn(1), &target.canonical(), "agent_host", &org.canonical()).await.unwrap();
+        assert_eq!(grant.role_key, "agent_host");
+    }
+
+    /// An org admin still grants an ordinary role at its org.
+    #[tokio::test]
+    async fn an_org_admin_can_still_grant_an_ordinary_role() {
+        let (store, org) = store_with_org_700();
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::GrantRole, org.prn());
+        let svc = new_service_with_store(fake, store);
+        let target = principal_prn(2);
+
+        let grant = svc.grant(&principal_prn(1), &target.canonical(), "org_member", &org.canonical()).await.unwrap();
+        assert_eq!(grant.role_key, "org_member");
     }
 
     #[tokio::test]
