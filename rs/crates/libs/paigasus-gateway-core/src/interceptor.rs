@@ -1525,6 +1525,32 @@ mod tests {
         assert_eq!(i.dropped_records(), [1]);
     }
 
+    /// vLLM sends `"tool_calls":null` in every text delta. A text-only record that fails for an
+    /// unrelated reason (a duplicate key) holds no tool data, so it is dropped as before: no notice,
+    /// no blocked call, no stream failure.
+    #[test]
+    fn a_failing_text_record_with_a_null_tool_key_is_dropped_silently() {
+        let bad = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\",\"tool_calls\":null,\"function_call\":null}}],\"a\":1,\"a\":2}\n\n"
+            .to_string();
+        let chunks = [
+            text(0, "a"),
+            bad,
+            text(0, "b"),
+            data(json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})),
+            "data: [DONE]\n\n".into(),
+        ];
+        for l in [limits(), allow_limits()] {
+            let (r, i) = run_format(Format::OpenAiChat, l, &chunks, &allow);
+            assert!(!r.out.contains("(malformed)"), "{}", r.out);
+            assert!(!r.out.contains("unknown"), "{}", r.out);
+            assert!(r.decides.is_empty());
+            assert!(!r.counts.contains(&Metric::OnFailure("malformed")), "{:?}", r.counts);
+            assert!(!r.out.contains(PASS_THROUGH), "{}", r.out);
+            assert!(r.out.contains("\"b\""), "{}", r.out);
+            assert_eq!(i.dropped_records(), [1]);
+        }
+    }
+
     /// SMA-762 § 5.6, final review: a `Deviation` on the FIRST tool-data record, while no hold is
     /// open. Under `block` the record is dropped and the client gets the `(malformed)` notice, never
     /// the call. Under `allow` the record is forwarded as received, after the switch comment.

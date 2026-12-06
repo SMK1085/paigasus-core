@@ -353,7 +353,8 @@ pub(crate) fn index_of(v: Option<&Value>, max: u64) -> Result<u32, Malformed> {
 }
 
 /// A sign of tool data in a raw record (SMA-762 § 5.6): a key, and the string values it must hold
-/// (empty: any value).
+/// (empty: any value). With any value, a key whose value is `null`, `[]` or `{}` is not a sign:
+/// servers such as vLLM send `"tool_calls":null` in every text delta.
 pub(crate) struct ToolKey {
     pub key: &'static [u8],
     pub values: &'static [&'static [u8]],
@@ -366,7 +367,8 @@ pub(crate) struct ToolKey {
 /// values a quoted value after optional whitespace) also when the record is not valid JSON (a
 /// `NaN`, a cut record). A walk of the parsed value finds an escaped key or value, at any depth.
 /// Both compare ASCII-case-insensitively. Text that merely holds the words is not a key: its
-/// quotes are escaped.
+/// quotes are escaped. A key with any value does not count when its value is `null`, an empty
+/// array or an empty object. Any other value counts, a cut value included.
 pub(crate) fn carries_tool_signs(data: &[u8], signs: &[ToolKey]) -> bool {
     scan_tool_signs(data, signs) || serde_json::from_slice::<Value>(data).is_ok_and(|v| walk_tool_signs(&v, signs))
 }
@@ -390,20 +392,51 @@ pub(crate) fn scan_tool_signs(data: &[u8], signs: &[ToolKey]) -> bool {
                 return false;
             }
             let value = skip_space(data, colon + 1);
-            s.values.is_empty() || s.values.iter().any(|v| quoted_at(data, value, v).is_some())
+            if s.values.is_empty() {
+                !empty_value_at(data, value)
+            } else {
+                s.values.iter().any(|v| quoted_at(data, value, v).is_some())
+            }
         })
     })
 }
 
+/// Whether the raw value at `at` is `null` (then a delimiter), `[` and `]`, or `{` and `}`, with
+/// optional whitespace inside the brackets. A cut or other value is not empty: it fails closed.
+fn empty_value_at(data: &[u8], at: usize) -> bool {
+    let rest = &data[at.min(data.len())..];
+    match rest.first() {
+        Some(b'n') => rest.starts_with(b"null") && rest.get(4).is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b',' | b'}' | b']')),
+        Some(b'[') => data.get(skip_space(data, at + 1)) == Some(&b']'),
+        Some(b'{') => data.get(skip_space(data, at + 1)) == Some(&b'}'),
+        _ => false,
+    }
+}
+
 fn walk_tool_signs(v: &Value, signs: &[ToolKey]) -> bool {
     let holds = |k: &str, v: &Value| {
-        signs
-            .iter()
-            .any(|s| k.as_bytes().eq_ignore_ascii_case(s.key) && (s.values.is_empty() || v.as_str().is_some_and(|t| s.values.iter().any(|w| t.as_bytes().eq_ignore_ascii_case(w)))))
+        signs.iter().any(|s| {
+            k.as_bytes().eq_ignore_ascii_case(s.key)
+                && (if s.values.is_empty() {
+                    !is_empty_value(v)
+                } else {
+                    v.as_str().is_some_and(|t| s.values.iter().any(|w| t.as_bytes().eq_ignore_ascii_case(w)))
+                })
+        })
     };
     match v {
         Value::Object(m) => m.iter().any(|(k, v)| holds(k, v) || walk_tool_signs(v, signs)),
         Value::Array(a) => a.iter().any(|v| walk_tool_signs(v, signs)),
+        _ => false,
+    }
+}
+
+/// A JSON `null`, an empty array or an empty object.
+fn is_empty_value(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty(),
+        Value::Object(m) => m.is_empty(),
         _ => false,
     }
 }

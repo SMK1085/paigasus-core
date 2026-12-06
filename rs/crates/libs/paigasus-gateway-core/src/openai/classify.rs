@@ -219,12 +219,14 @@ pub(crate) fn name_args(f: &Map<String, Value>, args_key: &'static str) -> Resul
     })
 }
 
-/// The keys that carry OpenAI tool data in a chunk, with any value.
+/// The keys that carry OpenAI tool data in a chunk, with any value except `null`, `[]` and `{}`
+/// (vLLM sends `"tool_calls":null` in every text delta).
 pub(crate) const TOOL_KEYS: [ToolKey; 2] = [ToolKey { key: b"tool_calls", values: &[] }, ToolKey { key: b"function_call", values: &[] }];
 
 /// Whether a record that failed classification carries OpenAI tool data (SMA-762 § 5.6): a
-/// `tool_calls` or `function_call` key (see [`carries_tool_signs`]). A string value such as
-/// `"finish_reason":"tool_calls"` is not a key, so it is not tool data.
+/// `tool_calls` or `function_call` key (see [`carries_tool_signs`]). A key whose value is `null`,
+/// `[]` or `{}` is not tool data. A string value such as `"finish_reason":"tool_calls"` is not a
+/// key, so it is not tool data.
 pub(crate) fn carries_tool_data(data: &[u8]) -> bool {
     carries_tool_signs(data, &TOOL_KEYS)
 }
@@ -409,11 +411,11 @@ mod tests {
     #[test]
     fn tool_data_scan_sees_case_folded_and_nested_keys() {
         for s in [
-            r#"{"choices":[{"index":0,"delta":{"tool_calls":[]}}],"a":1,"a":2}"#,
-            r#"{"choices":[{"index":0,"delta":{"Tool_Calls":[]}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"__proto__":{"tool_calls":[]}}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{"function_call" :{}}}],"x":NaN}"#,
-            r#"{"x":NaN,"FUNCTION_CALL":{}}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0}]}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"Tool_Calls":[{"index":0}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"__proto__":{"tool_calls":[{"index":0}]}}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"function_call" :{"name":"f"}}}],"x":NaN}"#,
+            r#"{"x":NaN,"FUNCTION_CALL":{"name":"f"}}"#,
         ] {
             assert!(carries_tool_data(s.as_bytes()), "{s}");
         }
@@ -426,13 +428,45 @@ mod tests {
         // `u` is the JSON escape of `_`: a backslash, then `u005f` (or `u005F`).
         let (u, upper) = (concat!("\\", "u005f"), concat!("\\", "u005F"));
         for s in [
-            format!(r#"{{"choices":[{{"index":0,"delta":{{"tool{u}calls":[]}}}}],"a":1,"a":2}}"#),
-            format!(r#"{{"choices":[{{"index":0,"delta":{{"Tool{upper}Calls":[]}}}}],"a":1,"a":2}}"#),
-            format!(r#"{{"choices":[{{"index":0,"delta":{{"function{u}call":{{}}}}}}],"a":1,"a":2}}"#),
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"tool{u}calls":[{{"index":0}}]}}}}],"a":1,"a":2}}"#),
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"Tool{upper}Calls":[{{"index":0}}]}}}}],"a":1,"a":2}}"#),
+            format!(r#"{{"choices":[{{"index":0,"delta":{{"function{u}call":{{"name":"f"}}}}}}],"a":1,"a":2}}"#),
         ] {
             assert!(s.contains(r"\u005"), "{s}");
             assert!(parse_strict(s.as_bytes()).is_err(), "{s}");
             assert!(!scan_tool_signs(s.as_bytes(), &TOOL_KEYS), "{s}");
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_null_or_empty_tool_key_is_not_tool_data() {
+        for s in [
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":null}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls": [ ]}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"function_call":{}}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"function_call" : { }}}],"x":NaN}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":null}}],"x":NaN}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[],"function_call":null}}]}"#,
+            r#"{"id":"x","object":"chat.completion.chunk","tool_calls":null}"#,
+        ] {
+            assert!(!carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_cut_or_filled_tool_key_is_still_tool_data() {
+        for s in [
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0}]}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[null]}}],"a":1,"a":2}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[null]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":"#,
+            r#"{"choices":[{"delta":{"tool_calls": "#,
+            r#"{"choices":[{"delta":{"tool_calls":nul"#,
+            r#"{"choices":[{"delta":{"tool_calls":[ "#,
+            r#"{"choices":[{"delta":{"function_call":{"name":"x"}}}],"x":NaN}"#,
+            r#"{"choices":[{"delta":{"function_call":"x"}}],"x":NaN}"#,
+        ] {
             assert!(carries_tool_data(s.as_bytes()), "{s}");
         }
     }

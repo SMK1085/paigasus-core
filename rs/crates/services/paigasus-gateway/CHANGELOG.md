@@ -54,8 +54,13 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   formats. Before, such a record was removed with no notice when no hold was open. Examples are a
   call id over 1024 bytes, a call in choice 1 of an `n = 2` stream, and one Ollama record that
   holds a whole call with incomplete arguments. With `on_failure = "block"` the client now gets
-  the `(malformed)` notice, which names the call `unknown`. With `on_failure = "allow"` nothing
-  changes: the record reaches the client as received, after the switch comment (SMA-762).
+  the `(malformed)` notice, which names the call `unknown`. With `on_failure = "allow"` this is
+  a change too. Before, the record was removed. Now it reaches the client as received, after the
+  switch comment (SMA-762).
+- A `tool_calls` or `function_call` key does not count as tool data when its value is `null`, an
+  empty array or an empty object. vLLM sends `"tool_calls":null` in every text delta. A text
+  record of that kind that fails for another reason is dropped as before. It gives no notice and
+  no blocked call (SMA-762).
 
 ## [0.4.0] - 2026-12-04
 
