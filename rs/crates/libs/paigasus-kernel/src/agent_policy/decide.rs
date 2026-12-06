@@ -56,7 +56,8 @@ pub struct ActionOutcome {
     /// The `@id` values of the policies that failed to evaluate, sorted.
     pub errored: Vec<String>,
     /// The `@id` values of the policies of `errored` whose effect is `forbid`, sorted. An errored
-    /// `forbid` denies, so `permitted` is false and `determining` then holds only satisfied permits.
+    /// `forbid` denies, so `permitted` is false and `determining` then holds the satisfied
+    /// permits and any satisfied `forbid`.
     /// A policy with no meta entry counts as a `forbid`.
     pub errored_forbids: Vec<String>,
 }

@@ -451,7 +451,7 @@ pub struct AgentActionResult {
     #[prost(bool, tag="3")]
     pub truncated: bool,
     /// The policies that errored on a `forbid`. An errored forbid denies, and `determining` then holds
-    /// only the satisfied permits. `truncated` also covers this list.
+    /// the satisfied permits and any satisfied `forbid`. `truncated` also covers this list.
     #[prost(string, repeated, tag="4")]
     pub errored_forbids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }

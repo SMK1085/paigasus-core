@@ -456,7 +456,7 @@ class AgentActionResult(betterproto2.Message):
     )
     """
     The policies that errored on a `forbid`. An errored forbid denies, and `determining` then holds
-    only the satisfied permits. `truncated` also covers this list.
+    the satisfied permits and any satisfied `forbid`. `truncated` also covers this list.
     """
 
 

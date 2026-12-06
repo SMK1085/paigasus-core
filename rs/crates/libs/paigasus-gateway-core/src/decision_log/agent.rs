@@ -67,7 +67,7 @@ pub struct AgentActionRecord {
     pub permitted: bool,
     pub determining: Vec<String>,
     /// The ids of the policies that errored on a `forbid`. Such a forbid denies, and
-    /// `determining` then holds only the satisfied permits.
+    /// `determining` then holds the satisfied permits and any satisfied `forbid`.
     pub errored_forbids: Vec<String>,
     /// A cut shortened `determining` or `errored_forbids`, or cut one of their ids.
     pub truncated: bool,
