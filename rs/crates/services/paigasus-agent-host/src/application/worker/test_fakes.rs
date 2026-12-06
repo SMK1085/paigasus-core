@@ -291,26 +291,44 @@ impl RunCommitter for FakeCommitter {
     }
 }
 
-/// The resolver: one fixed result.
-pub(crate) struct FakeResolver(pub Result<ResolvedAgent, RepositoryError>);
+/// The resolver: one fixed result, or a read that never ends.
+pub(crate) struct FakeResolver {
+    result: Result<ResolvedAgent, RepositoryError>,
+    /// Each `resolve` call hangs and never returns, as a read that waits on a lock.
+    pub blocks: bool,
+}
+
+impl FakeResolver {
+    pub fn new(result: Result<ResolvedAgent, RepositoryError>) -> Self {
+        Self { result, blocks: false }
+    }
+}
 
 #[async_trait]
 impl AgentResolver for FakeResolver {
     async fn resolve(&self, _inbox: &InboxId) -> Result<ResolvedAgent, RepositoryError> {
-        self.0.clone()
+        if self.blocks {
+            std::future::pending::<()>().await;
+        }
+        self.result.clone()
     }
 }
 
-/// The screen: it flags the chosen events, or fails for every event.
+/// The screen: it flags the chosen events, or fails for every event. With `delay`, each screen
+/// call waits that long first.
 #[derive(Default)]
 pub(crate) struct FakeScreen {
     pub flag: HashSet<EventId>,
     pub fail: bool,
+    pub delay: Option<Duration>,
 }
 
 #[async_trait]
 impl EventScreen for FakeScreen {
     async fn screen(&self, event: &InboxEvent) -> Result<ScreenVerdict, ScreenError> {
+        if let Some(delay) = self.delay {
+            tokio::time::sleep(delay).await;
+        }
         if self.fail {
             return Err(ScreenError("the detector is down".into()));
         }
@@ -514,6 +532,8 @@ pub(crate) struct TestMemoryStore {
     pub applied: std::sync::atomic::AtomicBool,
     /// The count of `get` calls.
     pub gets: AtomicUsize,
+    /// Each `get` call hangs and never returns, after `delay_after_apply` as for `get_delay`.
+    pub get_blocks: bool,
 }
 
 #[async_trait]
@@ -523,6 +543,9 @@ impl MemoryStore for TestMemoryStore {
         let applied = self.applied.load(std::sync::atomic::Ordering::SeqCst);
         if !self.get_delay.is_zero() && (applied || !self.delay_after_apply) {
             tokio::time::sleep(self.get_delay).await;
+        }
+        if self.get_blocks && (applied || !self.delay_after_apply) {
+            std::future::pending::<()>().await;
         }
         if self.get_fails {
             return Err(MemoryStoreError::Store("connection reset".into()));
@@ -696,6 +719,10 @@ pub(crate) struct FakeSessionReader {
     tail_reads: AtomicUsize,
     /// The delay of each `read_guard` call, as test time.
     pub guard_read_delay: Duration,
+    /// Each `read_guard` call hangs and never returns.
+    pub guard_read_blocks: bool,
+    /// Each `read_tail` call hangs and never returns.
+    pub tail_read_blocks: bool,
 }
 
 impl FakeSessionReader {
@@ -706,6 +733,8 @@ impl FakeSessionReader {
             guard_reads: AtomicUsize::new(0),
             tail_reads: AtomicUsize::new(0),
             guard_read_delay: Duration::ZERO,
+            guard_read_blocks: false,
+            tail_read_blocks: false,
         }
     }
 
@@ -722,11 +751,17 @@ impl SessionReader for FakeSessionReader {
         if !self.guard_read_delay.is_zero() {
             tokio::time::sleep(self.guard_read_delay).await;
         }
+        if self.guard_read_blocks {
+            std::future::pending::<()>().await;
+        }
         Ok(self.guard)
     }
 
     async fn read_tail(&self, _thread: &ThreadId) -> Result<SessionTail, StoreError> {
         self.tail_reads.fetch_add(1, Ordering::SeqCst);
+        if self.tail_read_blocks {
+            std::future::pending::<()>().await;
+        }
         Ok(self.tail.clone())
     }
 }

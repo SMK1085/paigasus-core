@@ -28,6 +28,17 @@ use testcontainers_modules::redis::Redis;
 /// is immediate. Matches the 90s ceiling `paigasus-iam`'s `tests/nats_publisher.rs` uses for the same race.
 const PORT_READY_BUDGET: Duration = Duration::from_secs(90);
 
+/// What the container runtime reports about a container after a port probe failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerRunState {
+    /// The container id.
+    pub id: String,
+    /// Whether the runtime reports the container as running.
+    pub running: bool,
+    /// The exit code, when the container has stopped and the runtime reports one.
+    pub exit_code: Option<i64>,
+}
+
 /// Anything that can report a host-side port for a container port.
 ///
 /// Exists so [`mapped_port`]'s retry loop can be tested without Docker: production code uses the
@@ -35,11 +46,72 @@ const PORT_READY_BUDGET: Duration = Duration::from_secs(90);
 /// fails a fixed number of times first.
 pub trait PortSource {
     fn host_port(&self, port: u16) -> impl std::future::Future<Output = Result<u16, String>> + Send;
+
+    /// The run state of the container, or `None` when it is not known. [`try_mapped_port`] reads
+    /// it after a failed probe: a container that is not running never publishes a port, so the
+    /// probe stops at once. The default is `None`, so an implementation written before this
+    /// method still compiles and keeps the old behaviour (retry until the budget ends).
+    fn run_state(&self) -> impl std::future::Future<Output = Option<ContainerRunState>> + Send {
+        async { None }
+    }
 }
 
 impl<I: Image> PortSource for ContainerAsync<I> {
     async fn host_port(&self, port: u16) -> Result<u16, String> {
         self.get_host_port_ipv4(port).await.map_err(|e| e.to_string())
+    }
+
+    async fn run_state(&self) -> Option<ContainerRunState> {
+        // An inspect error tells nothing about the state, so the probe keeps its retry.
+        let running = self.is_running().await.ok()?;
+        let exit_code = if running { None } else { self.exit_code().await.ok().flatten() };
+        Some(ContainerRunState {
+            id: self.id().to_string(),
+            running,
+            exit_code,
+        })
+    }
+}
+
+/// The container part of a [`try_mapped_port`] error.
+fn describe(state: Option<&ContainerRunState>) -> String {
+    match state {
+        Some(s) => format!("container {} (running: {}, exit code: {:?})", s.id, s.running, s.exit_code),
+        None => "container (state unknown)".to_string(),
+    }
+}
+
+/// Resolves a container's mapped host port, retrying until the runtime publishes it or `budget`
+/// ends. Returns `Err` at once when the runtime reports that the container is not running: a
+/// stopped container never publishes a port, so a wait for the budget only delays the failure.
+///
+/// Use this form when the caller can start a new container on `Err`, for example a retry loop
+/// over the container start. The error names the container id, the run state, the exit code and
+/// the last probe error.
+///
+/// Each failed probe also inspects the container, so a failed probe makes 1 or 2 more Docker API
+/// calls (the run state, and the exit code of a stopped container). The remaining budget also
+/// bounds that inspection. An inspection that does not end in time gives an unknown state, so the
+/// deadline check then returns the error.
+pub async fn try_mapped_port(src: &impl PortSource, port: u16, what: &str, budget: Duration) -> Result<u16, String> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let e = match src.host_port(port).await {
+            Ok(mapped) => return Ok(mapped),
+            Err(e) => e,
+        };
+        // A Docker inspect has no timeout of its own, so the remaining budget bounds it.
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let state = tokio::time::timeout(remaining, src.run_state()).await.unwrap_or(None);
+        if let Some(s) = state.as_ref()
+            && !s.running
+        {
+            return Err(format!("{what}: {} is not running, so port {port} is never published; last error: {e}", describe(Some(s))));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("{what}: {} did not publish container port {port} within {budget:?}; last error: {e}", describe(state.as_ref())));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -55,17 +127,15 @@ impl<I: Image> PortSource for ContainerAsync<I> {
 /// budget cannot absorb it — all attempts land inside the same contention burst. Retrying here,
 /// where the race actually is, is the fix; the retry budget is the backstop.
 ///
-/// Panics after [`PORT_READY_BUDGET`] so a genuinely missing port still fails loudly.
+/// Panics after [`PORT_READY_BUDGET`] so a genuinely missing port still fails loudly. Panics at
+/// once when the runtime reports that the container is not running. The panic message is the
+/// error of [`try_mapped_port`]. A caller that can start a new container uses that function.
+/// Each failed probe also inspects the container, so a failed probe makes 1 or 2 more Docker API
+/// calls.
 pub async fn mapped_port(src: &impl PortSource, port: u16, what: &str) -> u16 {
-    let deadline = std::time::Instant::now() + PORT_READY_BUDGET;
-    loop {
-        match src.host_port(port).await {
-            Ok(mapped) => return mapped,
-            Err(e) if std::time::Instant::now() >= deadline => {
-                panic!("{what}: container port {port} was never published within {PORT_READY_BUDGET:?}: {e}")
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
+    match try_mapped_port(src, port, what, PORT_READY_BUDGET).await {
+        Ok(mapped) => mapped,
+        Err(e) => panic!("{e}"),
     }
 }
 

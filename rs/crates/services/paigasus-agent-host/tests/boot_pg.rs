@@ -201,9 +201,12 @@ async fn metrics_count_requests_with_the_agent_host_prefix() {
         support::http_status(port, "/readyz").await.expect("readyz");
     }
     let (_, after_probes) = support::http_status(port, "/metrics").await.expect("metrics");
-    // The scheduler's first pass runs at boot and can end between the snapshots, so skip its series.
-    let probe_samples = |text: &str| -> Vec<String> { agent_host_samples(text).into_iter().filter(|l| !l.starts_with("agent_host_scheduler_")).map(str::to_owned).collect() };
-    assert_eq!(probe_samples(&before), probe_samples(&after_probes), "probes must not add an agent_host_* sample");
+    // Compare only the series of the HTTP metrics layer. The background tasks start after
+    // `/readyz` answers 200 and set their own series on their first pass, which can end between
+    // the snapshots: the scheduler, and the worker pool with `agent_host_inbox_lag_seconds` and
+    // `agent_host_archived_pending_events`.
+    let probe_samples = |text: &str| -> Vec<String> { agent_host_samples(text).into_iter().filter(|l| l.starts_with("agent_host_http_")).map(str::to_owned).collect() };
+    assert_eq!(probe_samples(&before), probe_samples(&after_probes), "probes must not add an agent_host_http_* sample");
 
     let base = request_total(&after_probes);
     let (status, _) = support::http_status(port, "/v1/x").await.expect("app route");

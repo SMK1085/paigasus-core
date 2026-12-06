@@ -456,17 +456,53 @@ async fn a_patch_with_prompt_cache_off_changes_only_it() {
     assert_eq!(read["context"], answer["context"]);
 }
 
-#[tokio::test]
-async fn prompt_cache_10m_is_invalid_request_schema() {
+/// A POST with a bad context value answers `invalid-agent-field` with the field, as gRPC does.
+async fn assert_bad_create(context: Value, field: &str) {
     let iam = Arc::new(key_iam().granting(org(), BOTH));
     let app = router(Arc::new(MemoryRegistry::default()), &iam, true);
     let body = json!({
         "org": org_prn(org()), "name": "helper", "model": "m1", "instructions": "i", "tools": [],
-        "context": { "prompt_cache": "10m" },
+        "context": context,
     });
     let (status, answer) = send(&app, Method::POST, "/v1/agents", Some(&body), Some(TOKEN)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(code(&answer), "invalid-request-schema");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(code(&answer), "invalid-agent-field", "{context}");
+    assert_eq!(answer["error"]["metadata"], json!({ "field": field }), "{context}");
+}
+
+#[tokio::test]
+async fn prompt_cache_10m_is_invalid_agent_field() {
+    assert_bad_create(json!({ "prompt_cache": "10m" }), "context.prompt_cache").await;
+}
+
+#[tokio::test]
+async fn a_non_string_prompt_cache_is_invalid_agent_field() {
+    assert_bad_create(json!({ "prompt_cache": 5 }), "context.prompt_cache").await;
+}
+
+#[tokio::test]
+async fn a_bad_prompt_cache_in_a_patch_is_invalid_agent_field_and_keeps_the_stored_value() {
+    let (app, created) = created_with(Some(json!({ "prompt_cache": "1h" }))).await;
+    for bad in [json!("10m"), json!(5)] {
+        let patch = patch_body(1, Some(json!({ "prompt_cache": bad })));
+        let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(code(&answer), "invalid-agent-field");
+        assert_eq!(answer["error"]["metadata"], json!({ "field": "context.prompt_cache" }));
+    }
+    let (_, read) = send(&app, Method::GET, &agent_path(&created), None, Some(TOKEN)).await;
+    assert_eq!(read["context"]["prompt_cache"], "1h");
+    assert_eq!(read["version"], 1);
+}
+
+#[tokio::test]
+async fn a_patch_without_prompt_cache_or_compaction_keeps_them() {
+    let (app, created) = created_with(Some(json!({ "prompt_cache": "1h", "compaction": "rotate" }))).await;
+    let patch = patch_body(1, Some(json!({ "verbatim_runs": 4 })));
+    let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["context"]["prompt_cache"], "1h");
+    assert_eq!(answer["context"]["compaction"], "rotate");
 }
 
 #[tokio::test]
@@ -520,16 +556,28 @@ async fn a_patch_without_compact_at_tokens_keeps_it() {
 }
 
 #[tokio::test]
-async fn compaction_none_is_invalid_request_schema() {
-    let iam = Arc::new(key_iam().granting(org(), BOTH));
-    let app = router(Arc::new(MemoryRegistry::default()), &iam, true);
-    let body = json!({
-        "org": org_prn(org()), "name": "helper", "model": "m1", "instructions": "i", "tools": [],
-        "context": { "compaction": "none" },
-    });
-    let (status, answer) = send(&app, Method::POST, "/v1/agents", Some(&body), Some(TOKEN)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(code(&answer), "invalid-request-schema");
+async fn compaction_none_is_invalid_agent_field() {
+    assert_bad_create(json!({ "compaction": "none" }), "context.compaction").await;
+}
+
+#[tokio::test]
+async fn a_non_string_compaction_is_invalid_agent_field() {
+    assert_bad_create(json!({ "compaction": 5 }), "context.compaction").await;
+}
+
+#[tokio::test]
+async fn a_bad_compaction_in_a_patch_is_invalid_agent_field_and_keeps_the_stored_value() {
+    let (app, created) = created_with(Some(json!({ "compaction": "rotate" }))).await;
+    for bad in [json!("none"), json!(5)] {
+        let patch = patch_body(1, Some(json!({ "compaction": bad })));
+        let (status, answer) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(code(&answer), "invalid-agent-field");
+        assert_eq!(answer["error"]["metadata"], json!({ "field": "context.compaction" }));
+    }
+    let (_, read) = send(&app, Method::GET, &agent_path(&created), None, Some(TOKEN)).await;
+    assert_eq!(read["context"]["compaction"], "rotate");
+    assert_eq!(read["version"], 1);
 }
 
 #[tokio::test]

@@ -196,7 +196,7 @@ pub struct SummarySpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SummaryEnd {
     /// The model sent a `Finish` event and wrote text. A `Length` finish is also `Done`: the text
-    /// is used as it is.
+    /// is used as it is. A `Length` finish whose call fills the context window is `ContextExceeded`.
     Done {
         text: String,
     },

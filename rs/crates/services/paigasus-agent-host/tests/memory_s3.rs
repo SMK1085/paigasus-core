@@ -89,14 +89,14 @@ async fn exec(node: &ContainerAsync<GenericImage>, cmd: &[&str]) -> (Option<i64>
     (result.exit_code().await.expect("exec exit code"), String::from_utf8_lossy(&stdout).into_owned())
 }
 
-/// Start rustfs and make the bucket.
+/// Start rustfs with no bucket. Returns the container and its host port.
 ///
 /// Start (measured 2026-11-22): the image exposes `9000/tcp`, has the volume `/data`, runs as
 /// the user `rustfs`, and reads `RUSTFS_ACCESS_KEY` and `RUSTFS_SECRET_KEY`. Readiness is a signed
 /// `ListBuckets` from inside the container with the CLI `/usr/bin/rc`: `rc alias set local
 /// http://127.0.0.1:9000 <key> <secret>`, then `rc bucket list local` exits 0. The loop is bounded
-/// by 30 s. By hand, rustfs was ready in about 1 s. The bucket is `rc bucket create local/<bucket>`.
-async fn start_rustfs() -> Option<S3Node> {
+/// by 30 s. By hand, rustfs was ready in about 1 s.
+async fn start_rustfs_server() -> Option<(ContainerAsync<GenericImage>, u16)> {
     let image = GenericImage::new(RUSTFS.0, RUSTFS.1)
         .with_exposed_port(RUSTFS_PORT.tcp())
         .with_env_var("RUSTFS_ACCESS_KEY", ACCESS_KEY)
@@ -116,13 +116,44 @@ async fn start_rustfs() -> Option<S3Node> {
     tokio::time::timeout(READY_BUDGET, ready)
         .await
         .unwrap_or_else(|_| panic!("rustfs was not ready within {READY_BUDGET:?}"));
+    Some((node, port))
+}
+
+/// Start rustfs and make the bucket. The bucket is `rc bucket create local/<bucket>`.
+///
+/// `rc bucket list` proves only that the server answers. It says nothing about the new bucket, so
+/// after the create a signed `list` of the bucket through `build_store` must succeed before the
+/// node goes to a test (`wait_for_bucket`). Without that check the first object call of a test
+/// can get a 404 for the bucket.
+async fn start_rustfs() -> Option<S3Node> {
+    let (node, port) = start_rustfs_server().await?;
     let (created, out) = exec(&node, &["rc", "bucket", "create", &format!("local/{BUCKET}")]).await;
     assert_eq!(created, Some(0), "rc bucket create: {out}");
-    Some(S3Node {
+    let s3 = S3Node {
         node,
         endpoint: format!("http://127.0.0.1:{port}"),
         bucket: BUCKET.to_owned(),
-    })
+    };
+    let store = build_store(&s3_config(&s3), env(&s3)).expect("build the client for the rustfs bucket check");
+    wait_for_bucket(&*store, "rustfs").await;
+    Some(s3)
+}
+
+/// Poll a signed `list` of the bucket of `store` until it succeeds. Panics after `READY_BUDGET`
+/// with the last error. The time limit also covers a `list` that does not end.
+async fn wait_for_bucket(store: &dyn ObjectStore, what: &str) {
+    let mut last = String::from("no list finished");
+    let ready = async {
+        loop {
+            match store.list(None).try_next().await {
+                Ok(_) => break,
+                Err(e) => last = e.to_string(),
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+    let done = tokio::time::timeout(READY_BUDGET, ready).await;
+    assert!(done.is_ok(), "{what}: the bucket did not answer a signed list within {READY_BUDGET:?}; last error: {last}");
 }
 
 /// Start versitygw with the posix backend and one bucket.
@@ -149,16 +180,8 @@ async fn start_versitygw(tag: &str) -> Option<S3Node> {
         endpoint: format!("http://127.0.0.1:{port}"),
         bucket: BUCKET.to_owned(),
     };
-    let store = build_store(&s3_config(&s3), env(&s3)).expect("build the client");
-    // The time limit also covers a `list` that does not end.
-    let ready = async {
-        while store.list(None).try_next().await.is_err() {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    };
-    tokio::time::timeout(READY_BUDGET, ready)
-        .await
-        .unwrap_or_else(|_| panic!("versitygw {tag} was not ready within {READY_BUDGET:?}"));
+    let store = build_store(&s3_config(&s3), env(&s3)).expect("build the client for the versitygw bucket check");
+    wait_for_bucket(&*store, &format!("versitygw {tag}")).await;
     Some(s3)
 }
 
@@ -324,6 +347,35 @@ async fn rustfs_refuses_an_empty_segment_key() {
     assert_eq!(store.list(&scope, &MemoryDir::root()).await.expect("list"), Vec::new());
 }
 
+/// The bucket check of `start_rustfs` waits until a signed `list` of the bucket succeeds. The
+/// test makes the bucket one second late: a signed `list` before the create fails, and the first
+/// `list` after `wait_for_bucket` returns succeeds.
+#[tokio::test]
+async fn rustfs_bucket_check_waits_until_the_bucket_answers() {
+    let Some((node, port)) = start_rustfs_server().await else { return };
+    let late = "paigasus-late";
+    let s3 = S3Node {
+        node,
+        endpoint: format!("http://127.0.0.1:{port}"),
+        bucket: late.to_owned(),
+    };
+    let store = build_store(&s3_config(&s3), env(&s3)).expect("build the client");
+    let before = store.list(None).try_next().await;
+    assert!(before.is_err(), "a signed list of a bucket that does not exist must fail: {before:?}");
+
+    let create = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        exec(&s3.node, &["rc", "bucket", "create", &format!("local/{late}")]).await
+    };
+    let check = async {
+        wait_for_bucket(&*store, "late bucket").await;
+        store.list(None).try_next().await.map(|_| ())
+    };
+    let ((created, out), after) = tokio::join!(create, check);
+    assert_eq!(created, Some(0), "rc bucket create: {out}");
+    assert!(after.is_ok(), "the first signed list after the bucket check must succeed: {after:?}");
+}
+
 /// Ruling P15: `[Put /notes/x Absent, Delete /notes v]` with `/notes` present. On a store that
 /// cannot hold a file and a directory of one name, the `Put` fails, the `Delete` is not sent, and
 /// the error is bare (not `Partial`). On a store with a flat key namespace the set succeeds.
@@ -337,8 +389,16 @@ async fn rustfs_file_and_directory_of_one_name() {
     let Some(node) = start_rustfs().await else { return };
     let (_raw, store, _prefix) = adapter(&node);
     let scope = fresh_scope();
-    store.apply(&commit_set(&scope, vec![put_new("/notes", "file")]), &MemoryCaps::default()).await.expect("create /notes");
-    let v = store.get(&scope, &p("/notes")).await.expect("get").expect("present").version;
+    store
+        .apply(&commit_set(&scope, vec![put_new("/notes", "file")]), &MemoryCaps::default())
+        .await
+        .expect("step 1, apply: create the file /notes");
+    let v = store
+        .get(&scope, &p("/notes"))
+        .await
+        .expect("step 2, get /notes after the create")
+        .expect("step 2, /notes is present after the create")
+        .version;
     let set = commit_set(&scope, vec![put_new("/notes/x", "child"), MemoryChange::Delete { path: p("/notes"), expected: v }]);
     let result = store.apply(&set, &MemoryCaps::default()).await;
     eprintln!("file and directory of one name: {result:?}");

@@ -8,6 +8,7 @@
 
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::run::{BackOff, CommitError, replace_nul};
+use paigasus_observability::names::LeaseLostOperation;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
@@ -15,7 +16,7 @@ use super::{PgRunCommitter, abort, check_handle, db_err, lock_lease, retry_event
 use crate::adapters::persistence::lease_store::commit_or_poison;
 
 /// The operation label of a lost lease.
-const OPERATION: &str = "back_off";
+const OPERATION: LeaseLostOperation = LeaseLostOperation::BackOff;
 
 /// `$1` = run, `$2` = token, `$3` = error. No row means that the lease is lost.
 const RUN_TRANSIENT_SQL: &str = "UPDATE run SET status = 'failed', finished_at = now(), error_class = 'transient', error = $3 \

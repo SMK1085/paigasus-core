@@ -281,7 +281,7 @@ mod tests {
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(claims)),
             committer: Arc::new(FakeCommitter::default()),
-            resolver: Arc::new(FakeResolver(Ok(resolved_agent(AgentId::new(u(1), u(5)), PrincipalId::from_uuid(u(6)))))),
+            resolver: Arc::new(FakeResolver::new(Ok(resolved_agent(AgentId::new(u(1), u(5)), PrincipalId::from_uuid(u(6)))))),
             screen: Arc::new(FakeScreen::default()),
             runner: runner.clone(),
             memory: Arc::new(TestMemoryStore::default()),

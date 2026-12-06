@@ -20,7 +20,7 @@ use paigasus_agent_host::adapters::helikon::session::{PgRunSession, UserTurns, t
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, FlushEnd, FlushSpec, RunEnd, RunLimits, RunSpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, ThreadId};
@@ -884,4 +884,71 @@ async fn the_reader_returns_the_guard_and_the_tail() {
     assert_eq!((summary.sequence, summary.row.kind.as_str()), (seq, "compacted"));
     assert_eq!(tail.covers_through, Some(3));
     assert_eq!(tail.rows.iter().map(|r| r.sequence).collect::<Vec<_>>(), [4, 5]);
+}
+
+/// Hold `LOCK TABLE session_event IN ACCESS EXCLUSIVE MODE` in an open transaction on a second
+/// connection. A read of the session then waits until the transaction ends.
+async fn lock_session_event(db: &DatabaseConnection) -> sea_orm::DatabaseTransaction {
+    let txn = db.begin().await.expect("begin the lock");
+    txn.execute_unprepared("LOCK TABLE session_event IN ACCESS EXCLUSIVE MODE").await.expect("lock session_event");
+    txn
+}
+
+/// F6: the session read before the run waits on a lock. A cancel of the run token (a shutdown or
+/// a lost lease) ends the run as `Cancelled` at once, with no session rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_a_locked_session_read_ends_the_run() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let lock = lock_session_event(&db).await;
+    let (spec, _workspace) = run_spec(&db, fx.thread, false, None);
+    let cancel = spec.cancel.clone();
+    let agent_runner = runner(&db, ScriptedModel::new(vec![]));
+    let run = tokio::spawn(async move { agent_runner.run(spec).await });
+    wait_for_a_lock_waiter(&db).await;
+    cancel.cancel();
+    let out = tokio::time::timeout(Duration::from_secs(2), run)
+        .await
+        .expect("the run ends within 2 s of the cancel")
+        .expect("join the run");
+    assert!(matches!(out.end, RunEnd::Cancelled), "{:?}", out.end);
+    assert!(out.session.is_empty(), "{:?}", out.session);
+    lock.rollback().await.expect("end the lock");
+}
+
+/// F6: the same for the session read before a flush turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_a_locked_session_read_ends_the_flush() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let lock = lock_session_event(&db).await;
+    let (run, workspace) = run_spec(&db, fx.thread, false, None);
+    let spec = FlushSpec {
+        agent: run.agent,
+        run: run.run,
+        principal: run.principal,
+        calls: run.calls,
+        thread: run.thread,
+        turn: run.turn,
+        workspace,
+        cancel: run.cancel,
+        limits: run.limits,
+    };
+    let cancel = spec.cancel.clone();
+    let agent_runner = runner(&db, ScriptedModel::new(vec![]));
+    let flush = tokio::spawn(async move { agent_runner.flush(spec).await });
+    wait_for_a_lock_waiter(&db).await;
+    cancel.cancel();
+    let end = tokio::time::timeout(Duration::from_secs(2), flush)
+        .await
+        .expect("the flush ends within 2 s of the cancel")
+        .expect("join the flush");
+    assert_eq!(end, FlushEnd::Cancelled);
+    lock.rollback().await.expect("end the lock");
 }

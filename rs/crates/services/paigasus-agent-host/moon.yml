@@ -56,8 +56,9 @@ tasks:
     # the file barrier of the SIGKILL test). Deliberately `args:`, NOT `command:`, as in
     # `paigasus-iam/moon.yml`: Moon's default `mergeArgs: append` appends a project task's args
     # onto the inherited `cargo nextest run --locked --no-tests=pass`, so a full `command:` here
-    # would double the command.
-    args: ['--features', 'test-model']
+    # would double the command. `--profile agent-host` writes the JUnit report to its own store
+    # dir (rs/.config/nextest.toml), so no other concurrent nextest run can overwrite it.
+    args: ['--profile', 'agent-host', '--features', 'test-model']
     # `~:build` too (SMA-790, CI run 45141492979): `build` (no feature) and this task both write
     # `rs/target/debug/paigasus-agent-host`. Run in parallel, the plain build could finish last
     # and the boot tests then started a binary with no `scripted` model. With this dep the

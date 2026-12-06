@@ -9,6 +9,7 @@
 //! WARN names it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,11 @@ pub const OVERHEAD_WARN_INTERVAL: Duration = Duration::from_secs(600);
 
 /// Above this number of agents, `OverheadWarnings` drops the entries that are older than
 /// [`OVERHEAD_WARN_INTERVAL`]. It is not a hard limit: newer entries stay, so the map can hold more
-/// agents than this.
+/// agents than this. After a sweep, the next sweep waits until the map holds twice the entries
+/// that stayed (or this number, if that is more), so the cost of the sweeps is amortized O(1) per insert.
+/// The memory bound is relative to the previous peak, not to the agents that breach now: the map
+/// holds at most `max(OVERHEAD_WARN_MAX_AGENTS, 2 * k) + 1` entries, where `k` is the number of
+/// entries that stayed at the last sweep. Old entries stay in the map until the next sweep.
 const OVERHEAD_WARN_MAX_AGENTS: usize = 1024;
 
 /// The phase of a model call that a token counter belongs to.
@@ -118,9 +123,24 @@ pub fn estimate_overhead(instructions: &str, tools: &[ToolDef], memory: Option<&
 }
 
 /// The time of the last WARN of each agent.
-#[derive(Default)]
 pub struct OverheadWarnings {
     last: Mutex<HashMap<Uuid, Instant>>,
+    /// The map length above which the next due insert sweeps. Read and written under the lock of `last`.
+    sweep_at: AtomicUsize,
+    /// The number of sweeps, for the tests.
+    #[cfg(test)]
+    sweeps: AtomicUsize,
+}
+
+impl Default for OverheadWarnings {
+    fn default() -> Self {
+        Self {
+            last: Mutex::default(),
+            sweep_at: AtomicUsize::new(OVERHEAD_WARN_MAX_AGENTS),
+            #[cfg(test)]
+            sweeps: AtomicUsize::new(0),
+        }
+    }
 }
 
 impl OverheadWarnings {
@@ -132,8 +152,12 @@ impl OverheadWarnings {
         if due {
             last.insert(agent, now);
             // An entry older than the interval would warn again anyway, so dropping it changes nothing.
-            if last.len() > OVERHEAD_WARN_MAX_AGENTS {
+            if last.len() > self.sweep_at.load(Ordering::Relaxed) {
+                #[cfg(test)]
+                self.sweeps.fetch_add(1, Ordering::Relaxed);
                 last.retain(|_, at| now.checked_duration_since(*at).is_none_or(|d| d < OVERHEAD_WARN_INTERVAL));
+                // The next sweep waits for the map to double, so each sweep pays for itself.
+                self.sweep_at.store(OVERHEAD_WARN_MAX_AGENTS.max(2 * last.len()), Ordering::Relaxed);
             }
         }
         due
@@ -175,6 +199,8 @@ mod tests {
     use paigasus_helikon::core::{TokenUsage, ToolDef};
     use serde_json::json;
     use uuid::Uuid;
+
+    use std::sync::atomic::Ordering;
 
     use super::{INPUT_KINDS, OVERHEAD_WARN_INTERVAL, OVERHEAD_WARN_MAX_AGENTS, OverheadParts, OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, prime_context_metrics, record_usage};
 
@@ -347,12 +373,53 @@ mod tests {
             assert!(warnings.should_warn(Uuid::from_u128(i), t0));
         }
         assert_eq!(warnings.last.lock().unwrap().len(), OVERHEAD_WARN_MAX_AGENTS + 1);
-        // One more agent at `later` goes over the cap and drops every old entry.
+        // The sweep at the cap kept every entry, so the next sweep waits for the map to double. Fill the map to that point.
+        let mut next = OVERHEAD_WARN_MAX_AGENTS as u128;
+        while warnings.last.lock().unwrap().len() < warnings.sweep_at.load(Ordering::Relaxed) {
+            assert!(warnings.should_warn(Uuid::from_u128(next), t0));
+            next += 1;
+        }
+        // One more agent at `later` goes over the threshold and drops every old entry.
         assert!(warnings.should_warn(Uuid::from_u128(u128::MAX - 1), later));
         let len = warnings.last.lock().unwrap().len();
         assert!(len <= OVERHEAD_WARN_MAX_AGENTS, "the map has {len} entries");
         assert_eq!(len, 2, "only the two recent entries stay");
         assert!(!warnings.should_warn(recent, later), "a recent entry still suppresses the warning");
+    }
+
+    #[test]
+    fn many_recent_agents_cause_only_a_few_sweeps() {
+        let warnings = OverheadWarnings::default();
+        let t0 = Instant::now();
+        for i in 0..4 * OVERHEAD_WARN_MAX_AGENTS as u128 {
+            assert!(warnings.should_warn(Uuid::from_u128(i), t0));
+        }
+        let sweeps = warnings.sweeps.load(Ordering::Relaxed);
+        assert!(sweeps <= 3, "{sweeps} sweeps for 4096 recent agents");
+        assert_eq!(warnings.last.lock().unwrap().len(), 4 * OVERHEAD_WARN_MAX_AGENTS, "recent entries stay");
+    }
+
+    #[test]
+    fn old_entries_are_still_dropped_when_the_map_passes_the_next_threshold() {
+        let warnings = OverheadWarnings::default();
+        let t0 = Instant::now();
+        let later = t0 + OVERHEAD_WARN_INTERVAL * 2;
+        // The first sweep keeps all 1025 entries, which are recent at t0. The next threshold is 2050.
+        for i in 0..=OVERHEAD_WARN_MAX_AGENTS as u128 {
+            assert!(warnings.should_warn(Uuid::from_u128(i), t0));
+        }
+        assert_eq!(warnings.sweeps.load(Ordering::Relaxed), 1);
+        // New agents at `later` fill the map up to the threshold with no sweep, and the next one sweeps.
+        let mut next = 10_000u128;
+        while warnings.last.lock().unwrap().len() < 2 * (OVERHEAD_WARN_MAX_AGENTS + 1) {
+            assert!(warnings.should_warn(Uuid::from_u128(next), later));
+            next += 1;
+        }
+        assert_eq!(warnings.sweeps.load(Ordering::Relaxed), 1, "no sweep at the threshold");
+        assert!(warnings.should_warn(Uuid::from_u128(next), later));
+        assert_eq!(warnings.sweeps.load(Ordering::Relaxed), 2);
+        let len = warnings.last.lock().unwrap().len();
+        assert_eq!(len, (next - 10_000 + 1) as usize, "the 1025 old entries are gone, every new one stays");
     }
 
     #[tokio::test]

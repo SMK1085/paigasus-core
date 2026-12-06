@@ -31,7 +31,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
 | `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
 | `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
-| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. |
+| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. Do not set it lower than the real window of the provider: a run whose last call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread (see Known limits). |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -176,6 +176,7 @@ Each `[[models]]` table has these keys:
 - `model`: the model id that the gateway gets. It is not empty.
 - `max_output_tokens`: required. Range 1 to 128000.
 - `context_window_tokens`: required. It must be at least `max_output_tokens` plus 2 and at most 2000000.
+  Do not set it lower than the real window of the provider. If it is lower, a run whose last model call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
 The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
@@ -272,6 +273,13 @@ The `memory` call gets the same permission check and the same decision record as
 A call to any other tool gets a Deny with the reason "this tool is not available", and a record. The model sees a tool error.
 If the permission check of a flush call fails (for example, IAM or the gateway is down), the flush turn fails. The thread then stays as it was. A Deny by the policy of the org does not fail the flush turn.
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
+The flush turn can end `context_exceeded`: its last model call fills the window, or the gateway returns the 400 error. The earlier calls of the turn can have changed the memory.
+The host then commits these memory changes first, then closes the thread. Three errors of this commit stop the close:
+- A lost lease drops the lease. The host writes nothing more.
+- An unknown outcome of the COMMIT drops the lease, and the host writes nothing more. The counter `agent_host_commit_outcome_unknown_total` goes up.
+- `NotCompactable` (an open deferral or a closed thread) ends the compaction with no close.
+
+A different error of this commit (for example a rejected memory change) does not stop the close. The host writes a WARN and closes the thread.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
@@ -337,12 +345,28 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 **Known limits.**
 
 - The prompt cache looks back at most 20 positions from a breakpoint. In the soak test, each normal run adds 2 positions. A run with many tool calls can pass the limit and miss the cache.
-- A tool-call turn that the model cuts with `Length` is not closed in a deterministic way. A thread can fail in the same way on each event. The maintainer has not yet decided on a fix.
-- The host counts a summary as `done` only after a `Finish` event. A `Length` finish is `done`, so a cut summary can replace the history.
-  The Anthropic stop reason `model_context_window_exceeded` maps to `Length`, so it is `done`. The Bedrock provider maps it to a failure. The providers do not agree.
+- The Anthropic stop reason `model_context_window_exceeded` maps to `Length`. The Bedrock provider 0.3.8 also maps this stop to `Length`.
+  Bedrock signals an input that is over the window with a `ValidationException`, and the provider maps it to `ContextLengthExceeded`.
+  The host finds a stop at the window from the usage of the last model call. The input tokens include the cache reads and the cache writes.
+  When the input tokens and the output tokens are at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
+  A run fails as `deterministic` and closes the thread. A flush and a summary end as `context_exceeded`, so a cut summary does not replace the history.
+  A normal `max_tokens` stop ends at `max_output_tokens`. It stays below the window when the input is below the room (the window minus `max_output_tokens`).
+  When the input is equal to the room and the output reaches `max_output_tokens`, the sum is equal to the window. The window rule then applies to that stop too.
+  It then keeps its end: a run is `completed` with the cut output, and a summary is `done`.
+  A window-stop run still counts its tokens in the token counters (phase `run`). A run that ends with `ContextLengthExceeded` counts no tokens.
+  The run and the flush paths have no finish reason, so the host uses only the usage there. So `context_window_tokens` must not be lower than the real window of the provider.
+  If it is lower, a run whose last call ends at or above the configured value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
+  The future fix is a per-call wrapper that records the finish reason and the usage of the last model call. It would also cover the tool-call `Length` path below.
+  The host does not apply this rule to a model that has no `[[models]]` limits.
+- A tool-call turn that the model cuts with `Length` fails as `deterministic`, and the thread stays open. The rule above does not apply to it.
+  The run result of that path holds no usage of the last model call, so the host cannot measure the window. A thread can fail in the same way on each event.
+  A later change covers it.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
-  The room is `context_window_tokens` minus `max_output_tokens`. The host closes the thread on this error only when the input alone is over the window.
+  The room is `context_window_tokens` minus `max_output_tokens`.
+  The provider reports this error as a 400. The host closes the thread when it gets
+  `ContextLengthExceeded`. The host does not compare the input size with the configured window on
+  this path. The window of the provider can be smaller than the configured window.
   This limit and the limit about a tool-call turn cut with `Length` are linked.
 - When a guard write fails with a Store error, the host writes only a WARN. The thread then tries again on each run.
   The forced rotate cannot trigger while the guard write fails.
@@ -412,6 +436,7 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
+| `Completed` or `Stopped` whose last call fills the window | deterministic, and the thread closes |
 | Other error | transient |
 
 **The pool pause.** The worker pool counts host faults in a row. After `worker.host_fault_pause_after` faults (default 3), every worker waits before its next claim.
@@ -537,14 +562,15 @@ curl -sS -X POST "http://localhost:8086/v1/agents/$AGENT/inboxes" \
   -d '{"principal":"<principal PRN>"}' | jq -r '.inbox | split("/") | last'
 ```
 
-The optional `context` object is the context policy of the agent. `prompt_cache` is `off`, `5m`
-or `1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and the default is
-16000. On create, an absent field gets the default. On update, an absent `context` or an absent
-field keeps the stored value, so a partial update does not reset the policy. Every answer holds
-the full stored `context`. Another `prompt_cache` value is `invalid-request-schema`. A budget out
-of range is `invalid-agent-field` with the field `overhead_budget_tokens`. A negative or non-integer
-budget is `invalid-request-schema`. A field that is `null` is an absent field. A `context` that is
-`null` is `invalid-request-schema`.
+The optional `context` object is the context policy of the agent. `prompt_cache` is `off`, `5m` or
+`1h`, and the default is `5m`. `overhead_budget_tokens` is 1 to 200000, and the default is 16000. On
+create, an absent field gets the default. On update, an absent `context` or an absent field keeps
+the stored value, so a partial update does not reset the policy. Every answer holds the full stored
+`context`. Another `prompt_cache` value, or a value that is not a string, is `invalid-agent-field`
+with the field `context.prompt_cache`. This is the same answer as in gRPC. A budget out of range is
+`invalid-agent-field` with the field `overhead_budget_tokens`. A negative or non-integer budget is
+`invalid-request-schema`. A field that is `null` is an absent field. A `context` that is `null` is
+`invalid-request-schema`.
 
 The budget is for the instructions, the tool definitions and the memory text of the run start. It
 must be less than the input room of the model: `context_window_tokens` minus `max_output_tokens`.
@@ -558,7 +584,8 @@ The `context` object also holds the compaction policy:
 `compaction` is `summarize`, `rotate` or `off`. An absent `compact_at_tokens` keeps the stored value.
 A `compact_at_tokens` of `null` clears it, and the threshold is then three fifths of the input room.
 This differs from `prompt_cache`, where `null` is an absent field. `verbatim_runs` is 0 to 10.
-Another `compaction` value is `invalid-request-schema`. The Compaction section holds the ranges and the room rule.
+Another `compaction` value, or a value that is not a string, is `invalid-agent-field` with the field
+`context.compaction`. The Compaction section holds the ranges and the room rule.
 In gRPC, `compact_at_tokens = 0` clears the stored value.
 
 The `model` must be a model that this host serves. A tool name must be a tool that this host has.
@@ -745,6 +772,33 @@ and `actorprn` from the envelope before the insert.
 
 An inbox has one lease row. The service takes the lease, claims a batch of events, and renews the
 lease with a heartbeat. The worker (SMA-790) runs after it takes the lease.
+
+**Shutdown and a lost lease during a read.** A Postgres read has no timeout, and a lock can make it
+wait. The worker stops each store read before a run and each read of a compaction when a shutdown
+comes or the lease is lost:
+
+- A shutdown during the agent read or the memory read before a run releases the lease and gives
+  the attempt back. The run counts as `agent_host_runs_total{class="shutdown"}`.
+- A lost lease during such a read drops the lease with no write. The run counts as
+  `class="discarded"`.
+- The session read before a model loop stops on the cancel of the run. The run then ends as
+  `Cancelled`, and the two rules above apply.
+- A shutdown during a read of a compaction releases the lease. A lost lease drops it, with a WARN
+  that names the read (`read_guard`, `read_tail` or `flush_memory`).
+
+The event screen is not stopped in this way. It makes no store call, and the worker checks the
+lease and the shutdown after it.
+
+The heartbeat uses a separate lease pool. The take and the release use it too. The claim, the run,
+the commit and the session and memory reads use the main pool. A read that the guard stops keeps
+its main-pool connection busy until the lock goes. sqlx does not cancel the query on the server.
+So many such reads can use all the connections of the main pool. New claims, runs and commits
+then wait for a connection. The heartbeat does not wait, and the lease stays live. When the
+database does not answer, the heartbeats fail, and the lease is lost at the local deadline
+(`lease.ttl_secs` less one heartbeat interval). That stops the read. When the database answers
+the heartbeat but a lock holds a read, the read waits until the lock goes. Only a shutdown stops
+it. The host adds no timeout for this case. The stopped query is not cancelled on the server. Its
+main-pool connection stays busy until the query ends.
 
 ## NATS source
 

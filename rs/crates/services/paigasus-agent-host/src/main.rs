@@ -652,6 +652,9 @@ fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
     }
 }
 
+/// The help text of `AGENT_HOST_LEASE_LOST_TOTAL`. It names every `LeaseLostOperation`.
+const LEASE_LOST_HELP: &str = "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown, deadline, flush, compaction, close_thread or compaction_guard).";
+
 /// Registers the `# HELP` and `# TYPE` text of the metric families of this service. The names
 /// come from `names::`, so they cannot drift from `names::ALL`.
 fn describe_agent_host_metrics() {
@@ -672,10 +675,7 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL,
         "Duplicate inbox inserts whose type or data differ from the stored row, labeled by channel."
     );
-    describe_counter!(
-        names::AGENT_HOST_LEASE_LOST_TOTAL,
-        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown, deadline, flush, compaction, close_thread or compaction_guard)."
-    );
+    describe_counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, LEASE_LOST_HELP);
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
     describe_counter!(
@@ -786,6 +786,7 @@ fn describe_agent_host_metrics() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paigasus_observability::names::LeaseLostOperation;
 
     #[test]
     fn only_the_agents_of_other_orgs_are_listed() {
@@ -796,5 +797,18 @@ mod tests {
         ];
         let other: Vec<_> = agents_outside_org(&agents, host).map(AgentId::uuid).collect();
         assert_eq!(other, [uuid::Uuid::from_u128(11)]);
+    }
+
+    #[test]
+    fn the_lease_lost_help_names_every_operation() {
+        // The values sit between "(" and ")." and are split by ", " and " or ".
+        let list = LEASE_LOST_HELP
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(")."))
+            .map(|(list, _)| list)
+            .expect("a value list in parentheses");
+        let named: std::collections::BTreeSet<&str> = list.split(", ").flat_map(|part| part.split(" or ")).collect();
+        let every: std::collections::BTreeSet<&str> = LeaseLostOperation::ALL.iter().map(|o| o.as_str()).collect();
+        assert_eq!(named, every, "the help text and LeaseLostOperation::ALL name different values");
     }
 }
