@@ -6,7 +6,7 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use paigasus_gateway_core::{Format, Metric, OnFailure};
-use support::driver::{DECIDERS, Outcome, allow_all, block_named, drive, limits};
+use support::driver::{DECIDERS, Outcome, allow_all, block_named, drive, limits, split_points};
 use support::oracle::{as_model_call, check_i1, payloads, runners};
 
 const SETS: [(Format, &str); 4] = [
@@ -64,13 +64,63 @@ fn allow_all_is_payload_identical_for_every_conforming_fixture() {
 fn blocked_canaries_never_appear() {
     // A stream-level failure under `allow` passes the held records through, the blocked ones too.
     let observe_may_leak = ["index_reuse", "fragment_after_blocked_bodyless_entry"];
+    // § 5.6: under `allow` the failing record is forwarded as received. In these fixtures that
+    // record holds the canary, so the canary may appear, but only from that record.
+    let failing_record_leaks = [
+        "nan_record",
+        "case_folded_key",
+        "proto_key",
+        "float_index",
+        "malformed_lone_call",
+        "duplicate_key_mid_hold",
+        "repeated_name",
+        "fragment_after_bodyless_entry",
+        "chunk_without_choices",
+        "choice_without_delta",
+        "choice_without_delta_in_opening_record",
+        "type_null",
+        "chunk_key",
+        "content_delta_type",
+        "array_outside_tool_calls",
+        "function_call_key",
+        "malformed_lone_tool_use",
+        "prefilled_input",
+        "prefilled_message",
+    ];
+    // § 5.6 (Task 2b): the failing record is the switch record, and pass-through then forwards the
+    // later records unclassified. The canary may appear only from that record or a later one.
+    let leaks_from_switch = ["event_mismatch"];
     for (format, rel) in SETS {
         for (name, bytes) in files(rel) {
             let blocked = drive(format, limits(OnFailure::Block), &[&bytes], &block_named);
             assert!(!s(&blocked.out).contains("CANARY"), "{rel}/{name} (block):\n{}", s(&blocked.out));
             let observed = drive(format, limits(OnFailure::Allow), &[&bytes], &block_named);
-            if !observe_may_leak.contains(&name.as_str()) {
-                assert!(!s(&observed.out).contains("CANARY"), "{rel}/{name} (allow):\n{}", s(&observed.out));
+            let out = s(&observed.out);
+            if failing_record_leaks.contains(&name.as_str()) && out.contains("CANARY") {
+                // Under `allow` no record is classified after the switch, so the last rule hit is
+                // the record that caused it. Only that record of the input holds the canary.
+                let input = s(&bytes);
+                let records: Vec<&str> = input.split("\n\n").filter(|r| !r.trim().is_empty()).collect();
+                let switch = observed.rules.last().expect("a rule hit").record;
+                let holders: Vec<usize> = records.iter().enumerate().filter(|(_, r)| r.contains("CANARY")).map(|(i, _)| i).collect();
+                assert_eq!(holders, [switch], "{rel}/{name} (allow): the canary is not only in the failing record");
+                let pass = out.find(PASS_THROUGH).unwrap_or_else(|| panic!("{rel}/{name} (allow): no switch:\n{out}"));
+                assert!(pass < out.find("CANARY").expect("a canary"), "{rel}/{name} (allow):\n{out}");
+            } else if leaks_from_switch.contains(&name.as_str()) && out.contains("CANARY") {
+                // The switch record is the last rule hit (see above). No input record before it
+                // holds the canary, and every canary in the output comes after the switch comment.
+                let input = s(&bytes);
+                let records: Vec<&str> = input.split("\n\n").filter(|r| !r.trim().is_empty()).collect();
+                let switch = observed.rules.last().expect("a rule hit").record;
+                let holders: Vec<usize> = records.iter().enumerate().filter(|(_, r)| r.contains("CANARY")).map(|(i, _)| i).collect();
+                assert!(
+                    !holders.is_empty() && holders.iter().all(|h| *h >= switch),
+                    "{rel}/{name} (allow): a canary before the switch record {switch}: {holders:?}"
+                );
+                let pass = out.find(PASS_THROUGH).unwrap_or_else(|| panic!("{rel}/{name} (allow): no switch:\n{out}"));
+                assert!(pass < out.find("CANARY").expect("a canary"), "{rel}/{name} (allow):\n{out}");
+            } else if !observe_may_leak.contains(&name.as_str()) {
+                assert!(!out.contains("CANARY"), "{rel}/{name} (allow):\n{out}");
             }
         }
     }
@@ -155,11 +205,11 @@ const PASS_THROUGH: &str = ": paigasus-interception pass-through";
 #[test]
 fn malformed_shapes_follow_section_6() {
     let openai: &[Row] = &[
-        row("nan_record", &["\"b\""], &[], &["\"b\""], &[], false),
+        row("nan_record", &["\"b\"", "(malformed)"], &[], &["\"b\"", PASS_THROUGH], &[], true),
         row("duplicate_key_mid_hold", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
-        row("case_folded_key", &["\"ok\""], &[], &["\"ok\""], &[], false),
-        row("proto_key", &["\"ok\""], &[], &["\"ok\""], &[], false),
-        row("float_index", &["\"ok\""], &[], &["\"ok\""], &[], false),
+        row("case_folded_key", &["\"ok\"", "(malformed)"], &[], &["\"ok\"", PASS_THROUGH], &[], true),
+        row("proto_key", &["\"ok\"", "(malformed)"], &[], &["\"ok\"", PASS_THROUGH], &[], true),
+        row("float_index", &["\"ok\"", "(malformed)"], &[], &["\"ok\"", PASS_THROUGH], &[], true),
         row("repeated_name", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
         row("fragment_after_bodyless_entry", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
         row("fragment_after_blocked_bodyless_entry", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
@@ -176,27 +226,55 @@ fn malformed_shapes_follow_section_6() {
         row("error_mid_hold", &["\"terminal\""], &[], &["\"terminal\""], &[], false),
         row("json_body", &[], &["data:", "blocked_json"], &[], &["data:", "blocked_json"], false),
         row("lax_line", &["\"ok\""], &[], &["\"ok\""], &[], false),
+        row(
+            "malformed_lone_call",
+            &["(malformed)", "\"finish_reason\":\"stop\""],
+            &["CANARY"],
+            &[PASS_THROUGH, "CANARY-hidden"],
+            &[],
+            true,
+        ),
+        row("deviation_record_with_fragment", &["(malformed)"], &["FRAG-762"], &[PASS_THROUGH, "FRAG-762"], &[], true),
     ];
     let anthropic: &[Row] = &[
+        // § 5.6 (Task 2b): the notice is now a text content block, so `content_block` is no longer absent.
         row(
             "event_mismatch",
-            &["event: message_start", "event: message_stop"],
-            &["content_block", "blocked_hidden"],
+            &["event: message_start", "event: message_stop", "(malformed)"],
+            &["blocked_hidden", "\"type\":\"tool_use\""],
             &[PASS_THROUGH],
             &[],
             true,
         ),
         row(
+            "malformed_lone_tool_use",
+            &["(malformed)", "\"stop_reason\":\"end_turn\"", "event: message_stop"],
+            &["CANARY", "blocked_lone", "\"type\":\"tool_use\"", "\"stop_reason\":\"tool_use\""],
+            &[PASS_THROUGH, "CANARY-lt"],
+            &[],
+            true,
+        ),
+        // SMA-762 final review: the deviating `tool_use` start now gives the notice block, so
+        // `content_block` is no longer absent; the `tool_use` block still is.
+        row(
             "prefilled_input",
-            &["event: message_start", "event: message_stop"],
-            &["content_block", "blocked_hidden"],
+            &["event: message_start", "event: message_stop", "(malformed)"],
+            &["blocked_hidden", "\"type\":\"tool_use\""],
             &[PASS_THROUGH],
             &[],
             true,
         ),
         row("index_reuse", &["(malformed)"], &[], &[PASS_THROUGH], &[], true),
-        // The deviating `message_start` itself is dropped; the stream still ends.
-        row("prefilled_message", &["event: message_stop"], &["message_start", "blocked_hidden"], &[PASS_THROUGH], &[], true),
+        // The deviating `message_start` itself is dropped; the stream still ends. It holds a
+        // `tool_use` block, so it gives the notice too (SMA-762 final review).
+        row(
+            "prefilled_message",
+            &["event: message_stop", "(malformed)"],
+            &["message_start", "blocked_hidden", "\"type\":\"tool_use\""],
+            &[PASS_THROUGH],
+            &[],
+            true,
+        ),
     ];
     for (format, rel, table) in [(Format::OpenAiChat, "openai/malformed", openai), (Format::AnthropicMessages, "anthropic/malformed", anthropic)] {
         let all = files(rel);
@@ -421,6 +499,8 @@ fn responses_every_split_point_gives_the_same_output() {
 #[test]
 fn responses_malformed_shapes_follow_section_6() {
     let m: &[&str] = &["(malformed)"];
+    let mu: &[&str] = &["(malformed)", r#"tool call \"unknown\" was blocked (malformed)"#];
+    let mu0: &[&str] = &["(malformed)", r#"tool call \"unknown\" was blocked (malformed)"#, "msg_paigasus_0"];
     let none: &[&str] = &[];
     let pt: &[&str] = &[PASS_THROUGH];
     let rows: Vec<Row> = [
@@ -429,47 +509,68 @@ fn responses_malformed_shapes_follow_section_6() {
         "added_not_subset_value",
         "arguments_done_mismatch",
         "arguments_mismatch",
-        "delta_before_added",
         "diff_mismatch",
         "done_trailing",
-        "duplicate_call_id",
-        "duplicate_id",
-        "event_after_done",
         "event_error_name",
-        "index_gap",
         "input_mismatch",
         "invalid_json_arguments",
         "item_id_mismatch",
         "item_interleaved",
         "item_interleaved_no_done",
-        "item_null",
         "repeated_created",
-        "repeated_index",
-        "reserved_id",
         "sequence_not_increasing",
         "shell_command_mismatch",
-        "terminal_args_differ",
-        "terminal_item_never_streamed",
-        "terminal_item_never_streamed_then_unknown_record",
-        "terminal_new_name",
-        "terminal_new_namespace",
         "terminal_output_absent",
         "terminal_output_null",
-        "type_changes_at_done",
-        "type_changes_in_terminal",
         "unknown_type",
-        "wrong_item_type_event",
     ]
     .into_iter()
     .map(|n| row(n, m, &["blocked_hidden"], pt, none, true))
+    // SMA-762 final review: a deviating record with tool data while no client-run item is open
+    // reserves the next index, so these streams get one more notice item, named `unknown`.
+    .chain(
+        [
+            "delta_before_added",
+            "duplicate_call_id",
+            "duplicate_id",
+            "event_after_done",
+            "index_gap",
+            "item_null",
+            "repeated_index",
+            "reserved_id",
+            "terminal_args_differ",
+            "terminal_item_never_streamed",
+            "terminal_item_never_streamed_then_unknown_record",
+            "terminal_new_name",
+            "terminal_new_namespace",
+            "type_changes_at_done",
+            "type_changes_in_terminal",
+            "wrong_item_type_event",
+        ]
+        .into_iter()
+        .map(|n| row(n, mu, &["blocked_hidden"], pt, none, true)),
+    )
     .chain([
-        // The bad record is a lifecycle record: no hold is open, so no hold is blocked by it.
-        row("early_output", none, &["blocked_hidden"], pt, none, true),
-        row("first_not_created", none, &["blocked_hidden"], pt, none, true),
-        row("response_id_changed", none, &["blocked_hidden"], pt, none, true),
+        // The bad record is a lifecycle record, and no hold is open. The first record with tool
+        // data after the failure (for `early_output`, the bad record itself) reserves index 0, so
+        // the client gets one notice item there (SMA-762 final review).
+        row("early_output", mu0, &["blocked_hidden"], pt, none, true),
+        row("first_not_created", mu0, &["blocked_hidden"], pt, none, true),
+        row("response_id_changed", mu0, &["blocked_hidden"], pt, none, true),
         // The renamed record is dropped before any hold: the stream goes on, and the blocked call
         // after it is blocked as usual.
         row("event_error_name_before_hold", &["(policy)", "event: response.created"], &["event: error"], none, none, false),
+        // § 5.6 (Task 2c): a lone malformed `function_call` `added` while nothing is held. The
+        // call gets a notice item at the next index. Under `allow` the failing record and the
+        // call's later records go through after the switch comment.
+        row(
+            "malformed_lone_function_call",
+            &["(malformed)", "msg_paigasus_0", "event: response.completed"],
+            &["blocked_hidden", "blocked_lone", "CANARY", "fc_0", "\"type\":\"function_call\""],
+            &[PASS_THROUGH, "blocked_lone", "CANARY-lf"],
+            none,
+            true,
+        ),
     ])
     .collect();
     let all = files("responses/malformed");
@@ -495,6 +596,152 @@ fn responses_malformed_shapes_follow_section_6() {
         for bad in r.allow_lacks {
             assert!(!a.contains(bad), "responses/malformed/{name} (allow) holds {bad:?}:\n{a}");
         }
+    }
+}
+
+/// § 5.6 (Task 2c): under `block`, the notice item of a lone malformed `function_call` is a valid
+/// Responses event sequence for every Responses client model: the item is added and done at
+/// `output_index` 0, before `response.completed`, and no model raises or runs a call.
+#[test]
+fn responses_lone_malformed_call_notice_is_a_valid_event_sequence() {
+    let bytes = std::fs::read(dir("responses/malformed/malformed_lone_function_call.sse")).unwrap();
+    let o = drive(Format::OpenAiResponses, limits(OnFailure::Block), &[&bytes], &block_named);
+    let out = s(&o.out);
+    let types: Vec<String> = payloads(&o.out)
+        .iter()
+        .filter_map(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
+        .map(|v| format!("{}@{}", v["type"].as_str().unwrap_or(""), v["output_index"]))
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "response.created@null",
+            "response.in_progress@null",
+            "response.output_item.added@0",
+            "response.content_part.added@0",
+            "response.output_text.delta@0",
+            "response.output_item.done@0",
+            "response.completed@null",
+        ],
+        "{out}"
+    );
+    for (model, run) in runners(Format::OpenAiResponses) {
+        let r = run(&o.out);
+        assert!(r.error.is_none(), "{model} raised: {:?}\n{out}", r.error);
+        assert!(r.calls.is_empty(), "{model} runs a call: {:?}\n{out}", r.calls);
+    }
+    // Under `allow` the canary may leak only as `leaks_from_switch` permits: no input record before
+    // the switch record holds it, and it appears only after the switch comment.
+    let observed = drive(Format::OpenAiResponses, limits(OnFailure::Allow), &[&bytes], &block_named);
+    let a = s(&observed.out);
+    let input = s(&bytes);
+    let records: Vec<&str> = input.split("\n\n").filter(|r| !r.trim().is_empty()).collect();
+    let switch = observed.rules.last().expect("a rule hit").record;
+    assert_eq!(switch, 2, "{a}");
+    let holders: Vec<usize> = records.iter().enumerate().filter(|(_, r)| r.contains("CANARY")).map(|(i, _)| i).collect();
+    assert!(!holders.is_empty() && holders.iter().all(|h| *h >= switch), "{holders:?}");
+    assert!(a.find(PASS_THROUGH).expect("switch") < a.find("CANARY").expect("a canary"), "{a}");
+}
+
+/// CodeRabbit round 1 (PR 577): a mismatched `function_call_arguments.delta` with no item before
+/// it reserves index 0. When the upstream terminal event then has an empty `output`, the terminal
+/// is still accepted under `block`: the client gets the notice item and a `response.completed`
+/// whose `output` holds that item, a valid sequence for every Responses client model.
+#[test]
+fn responses_terminal_without_the_reserved_slot_gets_the_notice_item() {
+    let bytes = concat!(
+        "event: response.created\n",
+        r#"data: {"type":"response.created","response":{"id":"resp_1","object":"response","status":"in_progress","output":[]},"sequence_number":0}"#,
+        "\n\nevent: response.in_progress\n",
+        r#"data: {"type":"response.in_progress","response":{"id":"resp_1","object":"response","status":"in_progress","output":[]},"sequence_number":1}"#,
+        "\n\nevent: response.output_text.delta\n",
+        r#"data: {"type":"response.function_call_arguments.delta","delta":"{\"p\":\"CANARY-rs\"}","item_id":"fc_0","output_index":0,"sequence_number":2}"#,
+        "\n\nevent: response.completed\n",
+        r#"data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}},"sequence_number":3}"#,
+        "\n\n",
+    )
+    .as_bytes();
+    let o = drive(Format::OpenAiResponses, limits(OnFailure::Block), &[bytes], &block_named);
+    let out = s(&o.out);
+    let values: Vec<serde_json::Value> = payloads(&o.out).iter().filter_map(|p| serde_json::from_slice(p).ok()).collect();
+    let types: Vec<String> = values.iter().map(|v| format!("{}@{}", v["type"].as_str().unwrap_or(""), v["output_index"])).collect();
+    assert_eq!(
+        types,
+        [
+            "response.created@null",
+            "response.in_progress@null",
+            "response.output_item.added@0",
+            "response.content_part.added@0",
+            "response.output_text.delta@0",
+            "response.output_item.done@0",
+            "response.completed@null",
+        ],
+        "{out}"
+    );
+    let output = values.last().unwrap()["response"]["output"].as_array().unwrap().clone();
+    assert_eq!(output.len(), 1, "{out}");
+    assert_eq!(output[0]["type"], "message", "{out}");
+    assert!(output[0].to_string().contains("(malformed)"), "{out}");
+    assert!(!out.contains("CANARY"), "{out}");
+    for (model, run) in runners(Format::OpenAiResponses) {
+        let r = run(&o.out);
+        assert!(r.error.is_none(), "{model} raised: {:?}\n{out}", r.error);
+        assert!(r.calls.is_empty(), "{model} runs a call: {:?}\n{out}", r.calls);
+    }
+
+    // An upstream item after the reserved slot: the terminal holds only that item, at position 0.
+    // The rewrite inserts the notice at index 0 and keeps the upstream item (blocked) at index 1.
+    let fc = r#"{"type":"function_call","id":"fc_1","status":"completed","call_id":"call_1","name":"blocked_after","arguments":"{\"p\":\"CANARY-ra\"}"}"#;
+    let bytes = format!(
+        concat!(
+            "event: response.created\n",
+            r#"data: {{"type":"response.created","response":{{"id":"resp_1","object":"response","status":"in_progress","output":[]}},"sequence_number":0}}"#,
+            "\n\nevent: response.output_text.delta\n",
+            r#"data: {{"type":"response.function_call_arguments.delta","delta":"{{}}","item_id":"fc_0","output_index":0,"sequence_number":1}}"#,
+            "\n\nevent: response.output_item.added\n",
+            r#"data: {{"type":"response.output_item.added","item":{{"type":"function_call","id":"fc_1","status":"in_progress","call_id":"call_1","name":"blocked_after","arguments":""}},"output_index":1,"sequence_number":2}}"#,
+            "\n\nevent: response.function_call_arguments.delta\n",
+            r#"data: {{"type":"response.function_call_arguments.delta","delta":"{{\"p\":\"CANARY-ra\"}}","item_id":"fc_1","output_index":1,"sequence_number":3}}"#,
+            "\n\nevent: response.function_call_arguments.done\n",
+            r#"data: {{"type":"response.function_call_arguments.done","arguments":"{{\"p\":\"CANARY-ra\"}}","item_id":"fc_1","output_index":1,"sequence_number":4}}"#,
+            "\n\nevent: response.output_item.done\n",
+            r#"data: {{"type":"response.output_item.done","item":{fc},"output_index":1,"sequence_number":5}}"#,
+            "\n\nevent: response.completed\n",
+            r#"data: {{"type":"response.completed","response":{{"id":"resp_1","object":"response","status":"completed","output":[{fc}]}},"sequence_number":6}}"#,
+            "\n\n",
+        ),
+        fc = fc
+    );
+    let o = drive(Format::OpenAiResponses, limits(OnFailure::Block), &[bytes.as_bytes()], &block_named);
+    let out = s(&o.out);
+    let last: serde_json::Value = serde_json::from_slice(payloads(&o.out).last().unwrap()).unwrap();
+    assert_eq!(last["type"], "response.completed", "{:?} {:?}\n{out}", o.rules.iter().map(|r| r.rule).collect::<Vec<_>>(), o.metrics);
+    let items: Vec<String> = payloads(&o.out)
+        .iter()
+        .filter_map(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
+        .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("response.output_item.")))
+        .map(|v| format!("{}@{}", v["type"].as_str().unwrap(), v["output_index"]))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "response.output_item.added@0",
+            "response.output_item.done@0",
+            "response.output_item.added@1",
+            "response.output_item.done@1"
+        ],
+        "{out}"
+    );
+    let output = last["response"]["output"].as_array().unwrap();
+    assert_eq!(output.len(), 2, "{out}");
+    assert!(output.iter().all(|i| i["type"] == "message"), "{out}");
+    assert!(output[0].to_string().contains("\\\"unknown\\\""), "{out}");
+    assert!(output[1].to_string().contains("blocked_after"), "{out}");
+    assert!(!out.contains("CANARY"), "{out}");
+    for (model, run) in runners(Format::OpenAiResponses) {
+        let r = run(&o.out);
+        assert!(r.error.is_none(), "{model} raised: {:?}\n{out}", r.error);
+        assert!(r.calls.is_empty(), "{model} runs a call: {:?}\n{out}", r.calls);
     }
 }
 
@@ -679,27 +926,6 @@ fn structured_output_keys_pass_on_the_stream() {
 /// Whether a recorded file is one of the cut streams (`max_output_tokens` inside a call).
 fn is_cut(name: &str) -> bool {
     name.ends_with("__max_output_tokens_in_call")
-}
-
-/// The split points to try for a recording. A file up to 12 KiB gets every point. A larger one (up
-/// to 185 KB, where one drive costs milliseconds in a debug build, and the cost of all points grows
-/// with the square of the size) gets every point within 48 bytes of a record boundary and of both
-/// ends, and every 499th point.
-fn split_points(bytes: &[u8]) -> Vec<usize> {
-    if bytes.len() <= 12 * 1024 {
-        return (0..=bytes.len()).collect();
-    }
-    let mut at = std::collections::BTreeSet::new();
-    let near = |at: &mut std::collections::BTreeSet<usize>, c: usize| at.extend(c.saturating_sub(48)..=(c + 48).min(bytes.len()));
-    near(&mut at, 0);
-    near(&mut at, bytes.len());
-    for (i, w) in bytes.windows(2).enumerate() {
-        if w == b"\n\n" {
-            near(&mut at, i + 2);
-        }
-    }
-    at.extend((0..=bytes.len()).step_by(499));
-    at.into_iter().collect()
 }
 
 /// Real OpenAI Responses recordings pass the interceptor unchanged (spec § 10.5), but the cut
@@ -899,4 +1125,56 @@ fn anthropic_recordings_hold_no_key() {
         assert!(!bytes.windows(prefix.len()).any(|w| w == prefix.as_bytes()), "{} holds the key prefix", p.display());
     }
     assert!(seen > 0, "no recorded data file was scanned");
+}
+
+/// CodeRabbit round 1 (PR 577): an `input_json_delta` under a wrong event name for an open
+/// `server_tool_use` block is not client tool data. It must not make a synthetic `tool_use`
+/// block at the next index, because the provider's own `web_search_tool_result` block takes that
+/// index. In both modes the result block reaches the client and the stream ends cleanly.
+#[test]
+fn a_mismatched_server_tool_delta_keeps_the_next_block_index() {
+    let events = [
+        (
+            "message_start",
+            r#"{"type":"message_start","message":{"id":"msg_s","type":"message","role":"assistant","content":[],"model":"claude","stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}"#,
+        ),
+        (
+            "ping",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"x\"}"}}"#,
+        ),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":0}"#),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}}"#,
+        ),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":1}"#),
+        ("content_block_start", r#"{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}"#),
+        ("content_block_delta", r#"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"RESULT-SEEN"}}"#),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":2}"#),
+        (
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}"#,
+        ),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ];
+    let bytes: Vec<u8> = events.iter().flat_map(|(e, d)| format!("event: {e}\ndata: {d}\n\n").into_bytes()).collect();
+    for mode in [OnFailure::Block, OnFailure::Allow] {
+        let o = drive(Format::AnthropicMessages, limits(mode), &[&bytes], &block_named);
+        let out = s(&o.out);
+        let rules: Vec<&str> = o.rules.iter().map(|r| r.rule).collect();
+        assert!(out.contains("\"type\":\"web_search_tool_result\""), "{mode:?}: the result block is lost {rules:?}\n{out}");
+        assert!(out.contains("RESULT-SEEN"), "{mode:?}\n{out}");
+        assert!(!out.contains("(malformed)"), "{mode:?}: a server delta gave a notice\n{out}");
+        assert!(!rules.contains(&"block_index"), "{mode:?}: {rules:?}\n{out}");
+        assert!(out.trim_end().ends_with(r#"data: {"type":"message_stop"}"#), "{mode:?}\n{out}");
+        for (model, run) in runners(Format::AnthropicMessages) {
+            let r = run(&o.out);
+            assert!(r.error.is_none(), "{mode:?}: {model} raised: {:?}\n{out}", r.error);
+            assert!(r.calls.is_empty(), "{mode:?}: {model} runs a call: {:?}\n{out}", r.calls);
+        }
+    }
 }

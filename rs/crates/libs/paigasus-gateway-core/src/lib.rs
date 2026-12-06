@@ -27,7 +27,7 @@ mod types;
 
 pub use body::{BodyCalls, parse_body};
 pub use decider::{AllowAll, DecideFuture, DecidedCall, DecisionContext, TokenCharger, ToolCallDecider};
-pub use interceptor::{Action, DeciderError, Interceptor, Metric};
+pub use interceptor::{Action, DeciderError, Interceptor, Metric, RuleClass, RuleHit};
 pub use json::{Malformed, parse_value_strict};
 pub use limits::{Limits, OnFailure};
 pub use message_text::{CUT_MARKER, MessageText, TextRole};

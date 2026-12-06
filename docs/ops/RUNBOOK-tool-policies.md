@@ -1338,3 +1338,251 @@ the gateway stops sending its calls to the judge. No finding shows it. Set the f
 after the next `up`. Roll out the new IAM and the new gateway to every gateway pod before you
 tell a tenant to opt in. An old gateway reads no `judge` field. It ignores the opt-in of the
 tenant and gives no `not_configured` finding.
+
+## 13. Tool interception with vLLM and Ollama upstreams (SMA-762)
+
+Tool interception reads the tool calls in an upstream response. The gateway checks each call
+against the tool policy. SMA-762 recorded real responses from vLLM and Ollama. The test
+`rs/crates/libs/paigasus-gateway-core/tests/upstreams.rs` replays them through the production
+interceptor. This section gives the results and the actions for an operator. The design is in
+`docs/superpowers/specs/2026-12-05-sma-762-vllm-ollama-interception-design.md`.
+
+### What was tested
+
+All captures were recorded on 2026-12-05 on an NVIDIA DGX Spark (GB10, aarch64). The files are in
+`rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/upstreams/`. The `README.md` and the
+`manifest.json` in that directory hold the full provenance. Never edit a capture.
+
+| Field | vLLM | Ollama |
+|---|---|---|
+| Image | `vllm/vllm-openai:latest` | `ollama/ollama:latest` |
+| Image digest | `sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | `sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd` |
+| Server version | 0.34.0 | 0.40.21 |
+| Model | `nvidia/Qwen3.6-35B-A3B-NVFP4` | `qwen3.6:35b-a3b` (Q4_K_M) |
+| Model revision | `491c2f1ea524c639598bf8fa787a93fed5a6fbce` | `sha256:a7eb95c53bcf96b4bdd008d0fab4a5dac88047d9c1a7a9ab88ed453423fbd87c` |
+| Chat template | model default (`chat_template.jinja` in the model revision) | model template |
+| Tool parser | `qwen3_xml` | model template |
+| Reasoning parser | `qwen3` | model template |
+| Thinking switch | `chat_template_kwargs: {"enable_thinking": false}` | `reasoning_effort: "none"` |
+
+The launch commands are in the `README.md` of the capture directory. The vLLM command passes the
+variable `HF_TOKEN` by name, and no value is recorded. The server used MTP speculative decoding, as
+the model card says.
+
+- Each request sets `temperature: 0` and `seed: 762`. The one exception is the vLLM `n2` cell.
+  vLLM refuses `n: 2` at temperature 0 with HTTP 400. So the `n2` captures use `temperature: 0.7`
+  with `seed: 762`, and they are not greedy.
+- On Ollama, `think: false` has no effect on `/v1/chat/completions`. It was measured: a request
+  with `think: false` alone gave 128 reasoning records. A request with `reasoning_effort: "none"`
+  gave 0. The `auto-nothink` cells send both fields.
+- Ollama does not support `n`, so Ollama has no `n2` cell.
+
+Other versions, models and parsers were not tested. The wire format comes from the server code, the
+chat template and the parser. A different version, model or parser can give a different shape.
+Record it again, with the steps in the `README.md`, before you rely on it.
+
+### Results
+
+The test gives 22 `accept` and 4 `reject` for vLLM, and 13 `accept` for Ollama. No capture is
+`not_parsed`. The 4 `reject` captures are all `n2` captures with the rule
+`multi_choice_tool_calls`.
+
+The columns "Client under `block`" and "Client under `allow`" come from the replay of the capture
+with `on_failure = "block"` and `on_failure = "allow"`. A row with `unchanged` means that the
+interceptor changes nothing, except for the decision of the policy for each call. In the rule
+column, `x4` means that the rule fired 4 times. A rule has the class `malformed` or `deviation`.
+In a stream, a failed record gives one `(malformed)` notice under `block`. The `Run` column is the
+run number of the capture. A later run is in this table only when its wire shape is new.
+
+| Server | Configuration | Scenario | Kind | Run | Verdict | Rule (class) | Client under `block` | Client under `allow` | Decision |
+|---|---|---|---|---|---|---|---|---|---|
+| vllm | auto-nothink | parallel_calls | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-nothink | parallel_calls | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-nothink | single_call | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-nothink | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think-nousage | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | n2 | body | 1 | reject | `multi_choice_tool_calls` (malformed) x1 | 502 `tool-interception-malformed-response` | the body, unchecked | keep |
+| vllm | auto-think | n2 | stream | 1 | reject | `multi_choice_tool_calls` (deviation) x4 | 1 `(malformed)` notice; 4 records dropped | failing records forwarded as received; payload identical | keep |
+| vllm | auto-think | n2 | stream | 2 | reject | `multi_choice_tool_calls` (deviation) x4 | 1 `(malformed)` notice; 4 records dropped | failing records forwarded as received; payload identical | keep |
+| vllm | auto-think | n2 | stream | 3 | reject | `multi_choice_tool_calls` (deviation) x4 | 1 `(malformed)` notice; 4 records dropped | failing records forwarded as received; payload identical | keep |
+| vllm | auto-think | parallel_calls | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | parallel_calls | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | parallel_calls | stream | 2 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | single_call | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | text_only | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | text_only | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | text_then_call | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | text_then_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | text_then_call | stream | 2 | accept | none | unchanged | unchanged | - |
+| vllm | auto-think | text_then_call | stream | 3 | accept | none | unchanged | unchanged | - |
+| vllm | named | single_call | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | named | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | required | parallel_calls | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | required | parallel_calls | stream | 1 | accept | none | unchanged | unchanged | - |
+| vllm | required | single_call | body | 1 | accept | none | unchanged | unchanged | - |
+| vllm | required | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-nothink | parallel_calls | body | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-nothink | parallel_calls | stream | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-nothink | single_call | body | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-nothink | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think-nousage | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | parallel_calls | body | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | parallel_calls | stream | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | single_call | body | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | single_call | stream | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | text_only | body | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | text_only | stream | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | text_then_call | body | 1 | accept | none | unchanged | unchanged | - |
+| ollama | auto-think | text_then_call | stream | 1 | accept | none | unchanged | unchanged | - |
+
+The table comes from `manifest.json`. The test `rs/crates/libs/paigasus-gateway-core/tests/upstreams.rs`
+fails when a computed field of the manifest differs from the replay.
+
+Notes on the accepted captures:
+
+- Each `parallel_calls` capture has 4 calls (`get_weather` three times and `read_file`), on both
+  servers and in every configuration.
+- The vLLM `text_then_call` captures do not give a stable text-then-call shape. The body has 6
+  identical `get_weather` calls and no text. The stream runs have 2, 1 and 1 calls. The model made
+  these calls. They are real tool calls, not a parser fallback.
+- On vLLM, `named__single_call` ends with `finish_reason: "stop"`. The other cells with a call end
+  with `tool_calls`. Interception decides the calls in both cases.
+
+### Kept rules
+
+Sven decided at the SMA-762 checkpoint on 2026-12-05 to keep both rows of the rule
+`multi_choice_tool_calls`. The gateway does not relax the rule. It is a known limit of SMA-749
+section 11: `n` greater than 1 with tool calls is not supported.
+
+The gateway decides only choice 0. A relaxation of the stream rule would let a client run a
+tool call from choice 1 that the gateway never decided. The clients openai-python, openai-node and
+LangChain expose every choice. This is the invariant I1. A body rule is never relaxed (spec
+section 5.7, criterion 8).
+
+What the operator sees:
+
+- A stream, `on_failure = "block"`: in each of the three stream captures, the client gets one
+  `(malformed)` notice, in choice 0. The gateway drops the failed records. The captures drop 4
+  records each. In the run `n2__r2.sse` the gateway had already decided one call (`get_weather`)
+  before the failure.
+- In the runs `n2.sse` and `n2__r3.sse`, the notice names the call `unknown`, not
+  `get_weather`. In these runs, choice 1 sends its call before choice 0. That record fails, and
+  it blocks the hold of choice 0 before the call of choice 0 arrives.
+- Choice 1 keeps its records without tool data. Its `finish_reason` can still be `tool_calls`,
+  with no call.
+- A body, `on_failure = "block"`: the client gets the HTTP status 502 with the code
+  `tool-interception-malformed-response`.
+- The counter `gateway_tool_interception_records_dropped_total{reason="malformed"}` rises for each
+  failed record of a stream. The alert `GatewayToolInterceptionMalformedRecords` can fire.
+- The counter `gateway_tool_interception_on_failure_total{code="malformed"}` rises for each failure
+  that takes the `on_failure` path.
+- The log event has the field `rule` with the value `multi_choice_tool_calls`. See "The rule log".
+
+What the operator can do:
+
+- Remove `n` from the request, or set `n` to 1. No server flag that changes the shape is known.
+- Set `[tool_interception] on_failure = "allow"` only where unchecked tool data is acceptable. See
+  the subsection `on_failure = "allow"`.
+
+### Calls the server does not parse
+
+The verdict `not_parsed` means that the server left a tool call in the text of the message. The
+server did not turn it into a `tool_calls` record. Interception reads only the `tool_calls`
+records. It does not see a call that stays in text, and no policy checks it. The gateway gives
+no notice in this case.
+
+No SMA-762 capture is `not_parsed`. The tool parser is part of the server configuration. A wrong
+parser, a wrong chat template or a different model can leave calls in text. If you see such a
+case, check the server flags that name the tool parser first.
+
+### `on_failure = "allow"`
+
+Under `allow`, the gateway forwards a record that fails the stream as received. This is a
+malformed or deviating record that the gateway reads as a stream failure. The gateway forwards it
+after the frames that it released and after the pass-through comment. The tool data in that record
+then reaches the client unchecked. The counter `gateway_tool_interception_records_dropped_total`
+still counts the record.
+
+Under `allow`, the gateway still removes these records. The client does not get them:
+
+- An oversized record (larger than the record limit). The gateway removes it and then switches to
+  pass-through. Only the records after it are forwarded. The counter reason is `oversized`.
+- A malformed record with no client tool data, when the gateway holds no frame. The gateway
+  removes it, and the stream does not fail. The counter reason is `malformed`. A malformed
+  argument delta of an Anthropic server tool (for example `server_tool_use`) is in this group,
+  because it is not client tool data. This exception has limits. See "Anthropic server-tool
+  deltas" below.
+- A record after the end marker or after the terminal event. The counter reason is `after_done`.
+
+The second and the third removal use the classifier. After the switch to pass-through, the
+gateway does not classify a record. So these two removals apply only before the switch:
+
+- After the switch, the gateway forwards a malformed record with no client tool data.
+- After the switch, the gateway forwards a record that comes after the end marker or after the
+  terminal event. The counter does not count it as `after_done`.
+- Exception: when the end marker came before the switch, the gateway still removes every later
+  record as `after_done`.
+
+An oversized record is not classified. The gateway removes it also after the switch.
+
+This holds for all three stream formats:
+
+- OpenAI chat completions.
+- Anthropic Messages.
+- OpenAI Responses.
+
+Under `block`, a record that fails and carries tool data gives the `(malformed)` notice, in all
+three formats. This applies to a malformed record and to a deviating record. The notice can name
+the call `unknown`. Under `allow`, the notice is not sent, and the failing record is in the output.
+
+Some limits remain under `block`. In these cases the client gets no notice for a record, or one
+notice too many:
+
+- A tool key that is JSON-escaped, in a record that is not valid JSON. The gateway does not see
+  the tool data. It removes the record with no notice.
+- OpenAI chat: the hold of choice 0 is already decided, and a later record that fails carries
+  tool data. The gateway removes the record. It does not give a second notice.
+- OpenAI Responses: a lifecycle or terminal record that fails carries tool items, and no
+  client-run item is open. The gateway keeps the next output index for a notice item named
+  `unknown`. The client can get this notice in addition to the notices of its calls.
+- OpenAI Responses: after such a failure, a real item can arrive at the kept index. The gateway
+  changes that item into the notice, and the text of the item is lost.
+
+In each case, no unchecked call reaches the client. The SMA-749 spec, section 11, has the details.
+
+For a body, `allow` gives the unchecked body to the client. Use `"block"`, the default, where
+enforcement matters.
+
+#### Anthropic server-tool deltas
+
+The server-tool exception applies only to a record that the gateway can parse strictly. The
+record must be an `input_json_delta` of an open server-tool block, and it must hold no other tool
+sign. Then it does not make a notice block, and the next provider block keeps its index.
+
+The gateway does not apply the exception to an ambiguous record. A record with a duplicate key
+at any level is ambiguous. A record with a case-folded key (for example `Index`) is ambiguous. An
+escaped key that decodes to a client `tool_use` sign makes a duplicate key, so it is ambiguous
+too. Such a record gets the synthetic `tool_use` block, as a client tool record does.
+
+Known limit: a server-tool delta that is not valid JSON (for example a record with `NaN`) gets
+the synthetic block too, when the tool-sign scan finds `input_json_delta` in it. Under `block`,
+the client gets a `(malformed)` notice block at the next index. The gateway then rejects the
+next provider block, because the notice block holds its index. Under `allow`, the gateway
+forwards the record and switches the stream to pass-through.
+
+### The rule log
+
+Each rule that fires writes one `warn` event with this text:
+
+    tool interception: an upstream record broke a rule
+
+The event has three fields:
+
+- `rule`: the name of the rule, for example `multi_choice_tool_calls`.
+- `class`: `malformed` or `deviation`.
+- `record`: the index of the record in the stream. The field is empty for a body.
+
+A stream writes at most 256 events. The event holds no record content, no tool name and no
+argument. Use the field `rule` to find the cause when the alert
+`GatewayToolInterceptionMalformedRecords` fires.

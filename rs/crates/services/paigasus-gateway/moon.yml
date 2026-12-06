@@ -63,12 +63,16 @@ tasks:
   lint:
     inputs:
       - 'tool-policies/**/*'
+      # SMA-762: tests embed GC captures with `include_bytes!`.
+      - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
       # SMA-856: the worked-example test embeds this file with `include_str!`.
       - '/docs/tool-policies/webhook-protocol.md'
   test:
     deps: ['^:build']
     inputs:
       - 'tool-policies/**/*'
+      # SMA-762: tests embed GC captures with `include_bytes!`.
+      - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
       # SMA-755 Task 11: a unit test pins the decision stream constants to this file.
       - '/ops/nats/subjects.env'
       # SMA-855: the e2e tests read the detector policies of the tenant guide from this file.
