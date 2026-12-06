@@ -731,7 +731,7 @@ mod tests {
         let fake = FakeAuthorizer::default();
         fake.allow(Action::IssueApiKey, &owner_resource_prn(&owner));
         fake.allow(Action::GrantRole, &owner_resource_prn(&owner));
-        fake.allow(Action::CreateOrganization, &paigasus_iam_core::authz::model::root_prn());
+        fake.allow(Action::GrantRole, &paigasus_iam_core::authz::model::root_prn());
         let (svc, keys, service_accounts, grants, _cache) = new_service(fake);
         let sa_id = seed_service_account(&service_accounts, owner.clone(), 211);
         seed_role_grant(&grants, 911, &sa_id, "agent_host", GrantScope::Node(owner));

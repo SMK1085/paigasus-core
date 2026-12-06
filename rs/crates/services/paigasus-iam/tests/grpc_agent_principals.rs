@@ -515,6 +515,27 @@ async fn only_a_platform_admin_issues_a_key_for_the_agent_host_account() {
         .expect("a platform admin issues the key");
 }
 
+/// The grant itself, decided by the real Cedar engine over the starter policy set: the org admin
+/// of A (`GrantRole` at A, no grant at Root) gets `Forbidden` for `agent_host` at A, and a platform
+/// admin (`GrantRole` at Root) gets the grant. Red if the `agent_host` check is removed.
+#[tokio::test]
+async fn only_a_platform_admin_grants_agent_host_with_the_real_engine() {
+    let Some(env) = setup().await else { return };
+    let sa = env.service_account(env.org_a.clone(), "second-host").await;
+    let owner = Prn::parse(&env.owner_prn).unwrap();
+    let err = env.state.roles.grant(&owner, &sa, "agent_host", &env.org_a.canonical()).await.unwrap_err();
+    assert_eq!(err, TenancyError::Forbidden);
+    let ordinary = env.state.roles.grant(&owner, &sa, "org_member", &env.org_a.canonical()).await;
+    assert!(ordinary.is_ok(), "the control: the org admin grants an ordinary role: {ordinary:?}");
+    let grant = env
+        .state
+        .roles
+        .grant(&env.admin, &sa, "agent_host", &env.org_a.canonical())
+        .await
+        .expect("a platform admin grants agent_host");
+    assert_eq!(grant.role_key, "agent_host");
+}
+
 /// The control: the org admin of A still issues a key for an ordinary account of A.
 #[tokio::test]
 async fn an_org_admin_still_issues_a_key_for_an_ordinary_account() {

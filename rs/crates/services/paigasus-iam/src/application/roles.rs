@@ -105,15 +105,18 @@ fn scope_resource_prn(scope: &GrantScope) -> Prn {
 ///
 /// 1. `actor` must hold `Action::GrantRole` AT the scope (the anti-escalation check).
 /// 2. For `agent_host`, `actor` must also be a platform admin. An org admin holds `GrantRole` at
-///    its org, and would otherwise confer the screen route on its own service account.
-///    `CreateOrganization` is Root-only, so it marks a platform admin (the same in-service Root
-///    check as `SystemRetirementService`).
+///    its org, and would otherwise confer the screen route on its own service account. The mark
+///    of a platform admin is `GrantRole` AT Root: "may grant roles at platform scope". In the
+///    starter policy set only `platform_admin` holds it. Every other role is granted below Root,
+///    and Cedar's `resource in ?resource` never puts Root under a lower scope. `tool_policy_reader`
+///    is the only other Root role, and it holds only `ReadCompiledToolPolicies`. A custom Cedar
+///    policy needs `PutPolicy`, which is Root-only.
 ///
 /// A denial is `Forbidden`.
 pub(crate) async fn authorize_grant_of(authorize: &Authorize, actor: &Prn, role_key: &str, scope: &GrantScope) -> Result<(), TenancyError> {
     authorize.check(actor, Action::GrantRole, &scope_resource_prn(scope)).await?;
     if role_key == AGENT_HOST_ROLE_KEY {
-        authorize.check(actor, Action::CreateOrganization, &root_prn()).await?;
+        authorize.check(actor, Action::GrantRole, &root_prn()).await?;
     }
     Ok(())
 }
@@ -684,13 +687,13 @@ mod tests {
         assert!(svc.list(&target, by_principal(&target.canonical())).await.unwrap().is_empty(), "no grant is stored");
     }
 
-    /// A platform admin (holds the Root-only `CreateOrganization`) still grants `agent_host`.
+    /// A platform admin (holds `GrantRole` at Root) still grants `agent_host`.
     #[tokio::test]
     async fn a_platform_admin_can_grant_agent_host() {
         let (store, org) = store_with_org_700();
         let fake = FakeAuthorizer::default();
         fake.allow(Action::GrantRole, org.prn());
-        fake.allow(Action::CreateOrganization, &root_prn());
+        fake.allow(Action::GrantRole, &root_prn());
         let svc = new_service_with_store(fake, store);
         let target = principal_prn(2);
 
