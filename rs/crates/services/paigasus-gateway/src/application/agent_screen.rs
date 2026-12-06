@@ -165,12 +165,16 @@ pub enum OptIns {
     /// global `on_policy_unavailable` and ends after `load_timeout`. No settings give a 503.
     Source { on_unavailable: OnUnavailable, load_timeout: Duration },
     /// The `[[tool_policy.org]]` entries of the TOML: the opt-ins, the mode of each org, and the
-    /// `default_mode` of an org with no entry.
+    /// `default_mode` of an org with no entry. As on the request path, the opt-ins apply only when
+    /// the tenant policy set of the org is available: else the screen answers 503 (ruling RC1),
+    /// with the global `on_policy_unavailable` and `load_timeout`.
     Toml {
         webhooks: HashMap<Uuid, Arc<[String]>>,
         judge: HashSet<Uuid>,
         modes: HashMap<Uuid, TenantMode>,
         default_mode: TenantMode,
+        on_unavailable: OnUnavailable,
+        load_timeout: Duration,
     },
 }
 
@@ -312,7 +316,25 @@ impl AgentScreen {
             judge: false,
         };
         match &self.opt_ins {
-            OptIns::Toml { webhooks, judge, modes, default_mode } => {
+            OptIns::Toml {
+                webhooks,
+                judge,
+                modes,
+                default_mode,
+                on_unavailable,
+                load_timeout,
+            } => {
+                // As on the request path (`opt_ins_apply`) and as with the source opt-ins (RC1):
+                // the opt-ins go out only when the floor and the tenant set of the org are available.
+                let deadline = tokio::time::Instant::now() + *load_timeout;
+                let Lookup::Ready(floor) = cache.floor_until(*on_unavailable, deadline).await else {
+                    tracing::warn!(org = %org, "the tool-policy floor is unavailable; the screen cannot send the opt-ins of the org");
+                    return Err(GatewayError::IamUnavailable);
+                };
+                let Lookup::Ready(_) = cache.tenant_until(org, &floor, *on_unavailable, deadline).await else {
+                    tracing::warn!(org = %org, "the tenant policy set of the org is unavailable; the screen cannot send its opt-ins");
+                    return Err(GatewayError::IamUnavailable);
+                };
                 if !mode_runs_opt_ins(modes.get(&org).copied().unwrap_or(*default_mode)) {
                     return Ok(off());
                 }

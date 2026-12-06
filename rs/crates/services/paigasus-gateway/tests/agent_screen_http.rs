@@ -656,6 +656,8 @@ async fn detection_off_gives_disabled() {
                 judge: HashSet::new(),
                 modes: HashMap::new(),
                 default_mode: TenantMode::Enforce,
+                on_unavailable: OnUnavailable::Closed,
+                load_timeout: Duration::from_secs(5),
             },
             settings(),
         ))),
@@ -800,6 +802,55 @@ async fn the_opt_in_comes_from_the_source_settings_and_a_load_failure_is_503() {
         assert_eq!(got.code(), "iam-unavailable");
     }
     assert_eq!(mock.requests().len(), 1, "no screen runs without the settings");
+}
+
+/// SMA-793 sweep, item 7: with the TOML opt-ins, an org whose tenant policy set is unavailable gets
+/// 503 and no webhook request, as with the source opt-ins (ruling RC1) and as the request path
+/// (`opt_ins_apply`). A tenant set that loads still sends the opt-in.
+#[tokio::test]
+async fn the_toml_opt_ins_answer_503_when_the_tenant_set_is_unavailable() {
+    let dir = policy_dir();
+    let mock = support::webhook_mock::MockProvider::spawn("acme_dlp", WEBHOOK_SECRET, |_, _| support::webhook_mock::Reply::signed(r#"{"findings":[]}"#));
+    let mut gw = Gw::new();
+    gw.webhook_url = Some(mock.url.clone());
+    let (rt, _) = gw.boot(&dir, None);
+    let pipeline = rt.detectors.clone().expect("a pipeline");
+    let tp = paigasus_gateway::config::ToolPolicySettings {
+        enabled: true,
+        default_mode: TenantMode::Enforce,
+        on_policy_unavailable: OnUnavailable::Closed,
+        refresh: Duration::from_secs(30),
+        max_stale: Duration::from_secs(300),
+        idle_evict: Duration::from_secs(3600),
+        load_timeout: Duration::from_secs(5),
+        orgs: HashMap::new(),
+        settings_from_source: false,
+    };
+    let build = |fail_tenant: bool| {
+        let source = SettingsSource {
+            judge: false,
+            fail_floor: false,
+            fail_tenant,
+        };
+        let cache = PolicyCache::new(Arc::new(source), CacheSettings::from_settings(&tp), Arc::new(HmacHistoryDigester::keyless()));
+        let opt = OptIns::Toml {
+            webhooks: HashMap::from([(ORG_A.parse().expect("uuid"), Arc::from(["acme_dlp".to_owned()]) as Arc<[String]>)]),
+            judge: HashSet::new(),
+            modes: HashMap::new(),
+            default_mode: TenantMode::Enforce,
+            on_unavailable: OnUnavailable::Closed,
+            load_timeout: Duration::from_secs(5),
+        };
+        let uc = AgentScreen::new(Some(Arc::clone(&pipeline)), Some(cache), None, opt, settings());
+        app_with(FakeIam::granted(), Some(Arc::new(uc)), None, "http://127.0.0.1:1", MIB)
+    };
+    let ok = screen(&build(false), &body("fetch", json!({"q": 1}))).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(mock.requests().len(), 1, "a tenant set that loads: the opt-in reaches the provider");
+    let down = screen(&build(true), &body("fetch", json!({"q": 2}))).await;
+    assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(down.code(), "iam-unavailable");
+    assert_eq!(mock.requests().len(), 1, "no webhook request goes out for an unavailable tenant set");
 }
 
 /// A source with the tenant settings of `ORG_A`: fail mode `open` and the webhook opt-in

@@ -334,6 +334,8 @@ pub fn build_agent_screen(config: &GatewayConfig, rt: &ToolPolicyRuntime, limits
             judge: tp.org_judge(),
             modes: settings.orgs.iter().map(|(org, (mode, _))| (*org, *mode)).collect(),
             default_mode: settings.default_mode,
+            on_unavailable: settings.on_policy_unavailable,
+            load_timeout: settings.load_timeout,
         }
     };
     let screen = ScreenSettings {
