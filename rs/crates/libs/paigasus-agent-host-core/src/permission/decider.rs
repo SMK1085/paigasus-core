@@ -483,6 +483,25 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
         }
     }
 
+    /// SMA-793 sweep: a deadline or a panic keeps `NotNeeded` for a call that never needed the
+    /// screen, and gives `Failed` for a high-risk call. Always `Failed` would be wrong for the
+    /// first group. The basis is `Failure` for every tier.
+    #[test]
+    fn an_interrupted_evaluation_is_failed_only_for_a_high_risk_call() {
+        for (tier, screen) in [
+            (None, ScreenRecord::NotNeeded),
+            (Some(RiskTier::ReadOnly), ScreenRecord::NotNeeded),
+            (Some(RiskTier::InternalWrite), ScreenRecord::NotNeeded),
+            (Some(RiskTier::ExternalWrite), ScreenRecord::Failed),
+            (Some(RiskTier::Destructive), ScreenRecord::Failed),
+        ] {
+            let e = Evaluation::interrupted(tier);
+            assert_eq!(e.record().screen, screen, "{tier:?}");
+            assert_eq!(e.record().basis, Basis::Failure, "{tier:?}");
+            assert_eq!(e.record().reason_code, code::CHECK_FAILED, "{tier:?}");
+        }
+    }
+
     /// A failure before the screen keeps `NotNeeded`: the decision never reached it.
     #[tokio::test]
     async fn a_policy_load_failure_keeps_the_screen_not_needed() {
