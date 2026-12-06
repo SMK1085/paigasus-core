@@ -102,6 +102,19 @@ pub(crate) async fn self_query(iam: &dyn Iam, caller: &Caller, org: Uuid, action
     }
 }
 
+/// The check at the inbox bind (SMA-793 spec 5.11): `CheckPrincipalBind(principal, org)` with the
+/// caller's own credential. IAM answers `false` for a principal that does not exist and for one
+/// that the caller may not bind, so both give [`AuthError::Forbidden`]. An error maps through
+/// [`authz_error`]. It is never a pass.
+pub(crate) async fn check_bind(iam: &dyn Iam, caller: &Caller, org: Uuid, principal: &PrincipalId) -> Result<(), AuthError> {
+    let (org_prn, _) = self_query_prns(caller, org);
+    match iam.check_principal_bind(&caller.credential, &principal.as_prn().canonical(), &org_prn).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(AuthError::Forbidden),
+        Err(err) => Err(authz_error(err)),
+    }
+}
+
 /// Run a self-query with `action` for its outage only. The verdict and every other error are
 /// ignored: the refusal is already decided. A probe can fail in ways that a real self-query
 /// cannot (a key of another org), and these failures must not change the answer.

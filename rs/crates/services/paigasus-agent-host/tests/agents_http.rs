@@ -681,6 +681,18 @@ async fn a_bad_body_is_400_in_the_envelope() {
 }
 
 #[tokio::test]
+async fn bind_of_a_refused_principal_is_403() {
+    let registry = Arc::new(MemoryRegistry::default());
+    let agent = registry.seed_agent(org(), agent_uuid(), "seeded");
+    let iam = Arc::new(key_iam().granting(org(), BOTH).binding(false));
+    let app = router(registry.clone(), &iam, true);
+    let bind = json!({ "principal": principal_prn(u(0x20)) });
+    let (status, body) = send(&app, Method::POST, &format!("/v1/agents/{}/inboxes", agent.uuid()), Some(&bind), Some(TOKEN)).await;
+    assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"));
+    assert_eq!(iam.bind_queries().len(), 1);
+}
+
+#[tokio::test]
 async fn the_routes_are_not_mounted_without_iam() {
     let iam = Arc::new(key_iam());
     let app = router(Arc::new(UnreachableRegistry), &iam, false);
