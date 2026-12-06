@@ -54,6 +54,7 @@ const MIB: usize = 1 << 20;
 const JUDGE_KEY: &str = "sk-judge-key-screen";
 const SHIPPED_FLOOR: &str = include_str!("../tool-policies/floor.cedar");
 const PERMIT_ALL: &str = r#"@id("p") permit(principal is Pgs::Iam::Principal, action, resource);"#;
+const WEBHOOK_SECRET: &str = "paigasus-webhook-example-secret-0001";
 
 // --- a fake IAM --------------------------------------------------------------------------------
 
@@ -150,6 +151,10 @@ impl Iam for FakeIam {
 /// The config of one test.
 struct Gw {
     judge_url: Option<String>,
+    /// `[tool_policy.detectors.judge] billing`, or the default (`tenant`) when empty.
+    judge_billing: &'static str,
+    /// One webhook provider `acme_dlp` at this URL, with the secret in `ACME_DLP_SECRET`.
+    webhook_url: Option<String>,
     opt_in: bool,
     detectors_on: bool,
     agent_screen: &'static str,
@@ -159,6 +164,8 @@ impl Gw {
     fn new() -> Self {
         Gw {
             judge_url: None,
+            judge_billing: "",
+            webhook_url: None,
             opt_in: false,
             detectors_on: true,
             agent_screen: "",
@@ -175,12 +182,24 @@ impl Gw {
         let judge = self
             .judge_url
             .as_ref()
-            .map(|url| format!("[tool_policy.detectors.judge]\nbase_url = \"{url}\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\n"))
+            .map(|url| {
+                let billing = if self.judge_billing.is_empty() {
+                    String::new()
+                } else {
+                    format!("billing = \"{}\"\n", self.judge_billing)
+                };
+                format!("[tool_policy.detectors.judge]\nbase_url = \"{url}\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\n{billing}")
+            })
+            .unwrap_or_default();
+        let webhook = self
+            .webhook_url
+            .as_ref()
+            .map(|url| format!("[[tool_policy.detectors.webhook]]\nname = \"acme_dlp\"\nurl = {url:?}\norgs = [\"{ORG_A}\"]\nsecret_env = \"ACME_DLP_SECRET\"\nkinds = [\"pii_email\"]\n"))
             .unwrap_or_default();
         format!(
             "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
              [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
-             [tool_policy.detectors]\nenabled = {}\ntimeout_ms = 500\n{judge}\
+             [tool_policy.detectors]\nenabled = {}\ntimeout_ms = 500\n{judge}{webhook}\
              [[tool_policy.org]]\nid = \"{ORG_A}\"\nmode = \"enforce\"\njudge = {}\n\
              {}\n",
             dir.path().display(),
@@ -209,7 +228,7 @@ impl Gw {
     /// The tool policy runtime and the screen, as `main` builds them.
     fn boot(&self, dir: &TempDir, limits: Option<Arc<Limits>>) -> (ToolPolicyRuntime, Arc<AgentScreen>) {
         let cfg = self.config(dir);
-        let env = HashMap::from([("JUDGE_API_KEY".to_owned(), JUDGE_KEY.to_owned())]);
+        let env = HashMap::from([("JUDGE_API_KEY".to_owned(), JUDGE_KEY.to_owned()), ("ACME_DLP_SECRET".to_owned(), WEBHOOK_SECRET.to_owned())]);
         let rt = runtime::build_tool_policy_with_env(&cfg, Arc::new(DecisionRecorder::tracing()), None, &env).expect("builds");
         let screen = runtime::build_agent_screen(&cfg, &rt, limits);
         (rt, screen)
@@ -553,6 +572,35 @@ async fn an_exhausted_budget_adds_no_judge_error_when_the_judge_skips_the_call()
     assert_eq!(*store.checks.lock().unwrap(), 1);
 }
 
+/// CodeRabbit T8: the budget admission applies only with `tenant` judge billing, as on the request
+/// path, where only `tenant` billing charges the judge tokens to the org. With `operator` billing
+/// the org budget is not asked, and an exhausted budget does not skip the judge.
+#[tokio::test]
+async fn the_budget_admission_applies_only_with_tenant_billing() {
+    let dir = policy_dir();
+    for (billing, judged, checks) in [("tenant", false, 1), ("operator", true, 0)] {
+        let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100));
+        let store = Arc::new(CountingBudgetGone::default());
+        let limits = Arc::new(Limits::new(
+            rules(Some(1), Some(1), Some(10)),
+            Arc::clone(&store) as Arc<dyn LimitStore>,
+            Arc::new(FixedClock(at(NOON))),
+        ));
+        let mut gw = Gw::new().judge(&mock, true);
+        gw.judge_billing = billing;
+        let app = gw.app(&dir, FakeIam::granted(), Some(limits));
+        let got = screen(&app, &body("fetch", json!({"q": 1}))).await;
+        assert_eq!(got.status, StatusCode::OK, "{billing}");
+        assert_eq!(*store.checks.lock().unwrap(), checks, "{billing}: the budget checks");
+        assert_eq!(mock.requests().len(), usize::from(judged), "{billing}: the judge calls");
+        if judged {
+            assert!(!got.findings().contains(&judge_error("medium")), "{billing}: no budget failure: {:?}", got.findings());
+        } else {
+            assert_eq!(got.findings(), vec![judge_error("medium")], "{billing}");
+        }
+    }
+}
+
 /// § 5.4: the screen does not count against the request bucket, so it cannot make the agent's
 /// model calls get 429.
 #[tokio::test]
@@ -657,6 +705,7 @@ fn settings() -> ScreenSettings {
         judge_failure_severity: Severity::Medium,
         judge_max_message_bytes: 16_384,
         timeout: Duration::from_millis(500),
+        judge_billing: paigasus_gateway::config::JudgeBilling::Tenant,
     }
 }
 
@@ -744,6 +793,95 @@ async fn the_opt_in_comes_from_the_source_settings_and_a_load_failure_is_503() {
         assert_eq!(got.code(), "iam-unavailable");
     }
     assert_eq!(mock.requests().len(), 1, "no screen runs without the settings");
+}
+
+/// A source with the tenant settings of `ORG_A`: fail mode `open` and the webhook opt-in
+/// `acme_dlp`. After `fail_tenant` is set, each tenant load fails.
+struct StaleSource {
+    fail_tenant: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl PolicySource for StaleSource {
+    async fn floor(&self) -> Result<PolicyText, SourceError> {
+        SettingsSource {
+            judge: false,
+            fail_floor: false,
+            fail_tenant: false,
+        }
+        .floor()
+        .await
+    }
+
+    async fn tenant(&self, _org: Uuid) -> Result<TenantPolicies, SourceError> {
+        if self.fail_tenant.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SourceError::Io("down".to_owned()));
+        }
+        Ok(TenantPolicies {
+            text: PERMIT_ALL.to_owned(),
+            catalog: Vec::new(),
+            version: "t1".to_owned(),
+            settings: Some(TenantSettings {
+                mode: TenantMode::Enforce,
+                on_unavailable: OnUnavailable::Open,
+                webhooks: Arc::from(["acme_dlp".to_owned()]),
+                judge: false,
+            }),
+            conditions: Vec::new(),
+            max_window_ms: 0,
+        })
+    }
+}
+
+/// CodeRabbit T9 (privacy): under fail mode `open`, the last known settings serve for at most
+/// `max_stale`. After that the tenant part is unavailable, and the screen sends no webhook request
+/// (tenant guide, "Webhook providers"), as the request path does (`opt_ins_apply`). The screen then
+/// answers 503, as for any other settings load failure.
+#[tokio::test]
+async fn a_stale_entry_past_max_stale_under_fail_open_sends_no_webhook_request() {
+    let dir = policy_dir();
+    let mock = support::webhook_mock::MockProvider::spawn("acme_dlp", WEBHOOK_SECRET, |_, _| support::webhook_mock::Reply::signed(r#"{"findings":[]}"#));
+    let mut gw = Gw::new();
+    gw.webhook_url = Some(mock.url.clone());
+    let (rt, _) = gw.boot(&dir, None);
+    let pipeline = rt.detectors.clone().expect("a pipeline");
+    let max_stale = Duration::from_millis(100);
+    let tp = paigasus_gateway::config::ToolPolicySettings {
+        enabled: true,
+        default_mode: TenantMode::Enforce,
+        on_policy_unavailable: OnUnavailable::Open,
+        refresh: Duration::from_millis(10),
+        max_stale,
+        idle_evict: Duration::from_secs(3600),
+        load_timeout: Duration::from_secs(5),
+        orgs: HashMap::new(),
+        settings_from_source: true,
+    };
+    let source = Arc::new(StaleSource {
+        fail_tenant: std::sync::atomic::AtomicBool::new(false),
+    });
+    let cache = PolicyCache::new(
+        Arc::clone(&source) as Arc<dyn PolicySource>,
+        CacheSettings::from_settings(&tp),
+        Arc::new(HmacHistoryDigester::keyless()),
+    );
+    let opt = OptIns::Source {
+        on_unavailable: OnUnavailable::Open,
+        load_timeout: Duration::from_secs(5),
+    };
+    let uc = AgentScreen::new(Some(pipeline), Some(cache), None, opt, settings());
+    let app = app_with(FakeIam::granted(), Some(Arc::new(uc)), None, "http://127.0.0.1:1", MIB);
+
+    let got = screen(&app, &body("fetch", json!({"q": 1}))).await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(mock.requests().len(), 1, "a fresh entry: the opt-in reaches the provider");
+
+    source.fail_tenant.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(max_stale * 3).await;
+    let got = screen(&app, &body("fetch", json!({"q": 2}))).await;
+    assert_eq!(mock.requests().len(), 1, "past max_stale, no webhook request goes out");
+    assert_eq!(got.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(got.code(), "iam-unavailable");
 }
 
 // --- fix round 1 -------------------------------------------------------------------------------

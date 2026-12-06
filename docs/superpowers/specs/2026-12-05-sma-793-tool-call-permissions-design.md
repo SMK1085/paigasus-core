@@ -512,6 +512,12 @@ succeeds. If the event is lost and the refresh fails with an outage, the host ca
 cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
 A refused or invalid refresh drops the entry at once, and the call is denied.
 
+A call that is in progress: a decision uses the set that its load gave. A policy change applies to
+every call whose load completes after the event. A load that is in flight when the event arrives
+does not use its answer; it fetches again. If a second event arrives during that fetch, the load
+fails and the call is denied. The screen wait does not read the set again, so a call
+whose load completed before the event keeps the set that it loaded.
+
 ### 5.14 Identity, configuration and rollout
 
 New agent host config section `[permissions]`, required when the worker runs: the IAM API key

@@ -475,14 +475,16 @@ async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>, registry:
     let source = CachedAgentPolicySource::new(Arc::clone(iam), credential.clone(), Arc::new(std::time::Instant::now));
     // The same `agent_host` credential asks IAM about the inbox principal at each run start.
     let principals: Arc<dyn PrincipalCheck> = Arc::new(IamPrincipalCheck::new(Arc::clone(iam), credential.clone()));
-    let screen = GatewayToolCallScreen::new(gateway_model::gateway_client(gateway)?, gateway.base_url.clone(), gateway_model::read_key(&gateway.api_key_file)?);
+    let gateway_key = gateway_model::read_key(&gateway.api_key_file)?;
+    let screen = GatewayToolCallScreen::new(gateway_model::gateway_client(gateway)?, gateway.base_url.clone(), gateway_key.clone());
     let digest_key = gateway_model::read_key(&permissions.digest_key_file).context("read permissions.digest_key_file")?;
     let digest = paigasus_gateway_core::decision_log::DigestKey::new(permissions.digest_key_id.clone(), digest_key.as_str().to_owned().into())
         .map_err(|e| anyhow::anyhow!("permissions.digest_key_file: {e}"))?;
     let recorder = NatsDecisionRecorder::connect(&permissions.decisions, digest).await?;
     // The boot probe (spec §5.14): every dependency of the check, before the pool starts. A failed
-    // step stops the boot. The log holds the principal and the org, never the key.
-    let identity = probe_permissions(&**iam, &credential, &screen, &recorder).await?;
+    // step stops the boot. The log holds the principal and the org, never the key. The gateway key
+    // must be of the org of the IAM key: the gateway screens with the settings of its key's org.
+    let identity = probe_permissions(&**iam, &credential, gateway_key.as_str(), &screen, &recorder).await?;
     tracing::info!(principal = %identity.principal_prn, org = %identity.org, "the permission probe passed");
     // The `agent_host` grant is at one org. A run of an agent of another org fails closed at
     // its first check, so the boot goes on and the log says why. The read is advice, not a check.

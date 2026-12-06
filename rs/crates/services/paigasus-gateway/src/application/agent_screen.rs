@@ -15,7 +15,8 @@
 //! tokens go to the org budget through [`Limits::screen_charger`]. The budget is checked only when
 //! the judge selected the call, before the judge runs (`DetectBatch::judge_admission`). A budget
 //! refusal skips the judge and gives one judge `detector_error`. A call that the judge does not
-//! select gets no budget check and no budget finding.
+//! select gets no budget check and no budget finding. With `operator` judge billing the org pays
+//! no judge tokens, so the budget is not checked, as on the request path.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -34,6 +35,7 @@ use crate::adapters::http::error::GatewayError;
 use crate::application::detectors::DetectorPipeline;
 use crate::application::limits::Limits;
 use crate::application::tool_policy::{Lookup, PolicyCache};
+use crate::config::JudgeBilling;
 use crate::domain::detectors::{Caller, DetectBatch, JudgeAdmission, Subject};
 use crate::domain::judge::DETECTOR_JUDGE;
 
@@ -171,6 +173,9 @@ pub struct ScreenSettings {
     pub judge_max_message_bytes: usize,
     /// `[tool_policy.detectors] timeout_ms`: the webhook budget. The judge budget comes on top.
     pub timeout: Duration,
+    /// `[tool_policy.detectors.judge] billing`. Only `tenant` billing checks the org budget
+    /// before the judge runs.
+    pub judge_billing: JudgeBilling,
 }
 
 /// The screen use case.
@@ -237,7 +242,9 @@ impl AgentScreen {
     ///
     /// `InvalidRequestSchema` for an empty tool name, a tool name over [`MAX_TOOL_NAME_BYTES`],
     /// or a `principal` that is not a stored-form IAM principal PRN. `IamUnavailable` (503) when
-    /// the tenant settings of the org cannot be loaded from the policy source (IAM).
+    /// the tenant settings of the org cannot be loaded from the policy source (IAM), or when the
+    /// cache serves no tenant entry (fail mode `closed` after a failed load, or an entry older than
+    /// `max_stale`). The last known settings are then not used, so no content goes to a webhook.
     pub async fn screen(&self, org: Uuid, req: ScreenRequest) -> Result<ScreenResponse, GatewayError> {
         if req.tool.is_empty() || req.tool.len() > MAX_TOOL_NAME_BYTES || !is_stored_principal(&req.principal) {
             return Err(GatewayError::InvalidRequestSchema);
@@ -262,7 +269,10 @@ impl AgentScreen {
         let mut batch = DetectBatch::for_calls(Some(org), request_id, vec![subject], None, caller);
         if judge {
             batch.judge_all = true;
-            batch.judge_admission = self.limits.as_ref().map(|limits| {
+            // Only `tenant` billing charges the judge tokens to the org, so only then the org
+            // budget admits the judge (as on the request path).
+            let limits = self.limits.as_ref().filter(|_| self.settings.judge_billing == JudgeBilling::Tenant);
+            batch.judge_admission = limits.map(|limits| {
                 Arc::new(BudgetAdmission {
                     limits: Arc::clone(limits),
                     org,
@@ -295,9 +305,13 @@ impl AgentScreen {
                     tracing::warn!(org = %org, "the tool-policy floor is unavailable; the screen cannot read the opt-ins of the org");
                     return Err(GatewayError::IamUnavailable);
                 };
-                // The settings are those of the loaded entry, or the last known ones when the load failed.
-                let (_, settings) = cache.tenant_with_settings_until(org, &floor, *on_unavailable, deadline).await;
-                let Some(settings) = settings else {
+                // The opt-ins apply only when the lookup serves the tenant entry: a fresh load, or
+                // under fail mode `open` the last good entry up to `max_stale`. When it serves
+                // nothing (fail mode `closed`, or past `max_stale`), the tenant part is unavailable,
+                // as on the request path (`opt_ins_apply`): the last known settings are not used,
+                // so no webhook request and no judge call goes out (tenant guide), and the screen
+                // answers 503 as for any other settings load failure.
+                let (Lookup::Ready(_), Some(settings)) = cache.tenant_with_settings_until(org, &floor, *on_unavailable, deadline).await else {
                     tracing::warn!(org = %org, "the tenant settings of the org are unavailable; the screen cannot read its opt-ins");
                     return Err(GatewayError::IamUnavailable);
                 };

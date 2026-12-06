@@ -371,7 +371,7 @@
   - `oversized_messages_are_cut_not_refused` (1 MiB of `ü` in `first_user` → 200)
   - `the_health_call_needs_the_right_and_returns_204`
   - config: `agent_screen_defaults_to_medium`, `an_unknown_agent_screen_key_is_refused`
-- [ ] **Step 2: Run** `cargo nextest run --locked -p paigasus-gateway --test agent_screen_http -E 'test(agent_screen)'` and the config unit tests. Expected: FAIL.
+- [ ] **Step 2: Run** `cargo nextest run --locked -p paigasus-gateway --test agent_screen_http` and the config unit tests. Expected: FAIL.
 - [ ] **Step 3: Implement** the items above. Mount the route (POST and GET) when the gateway serves HTTP; no auth layer, the handler authenticates as `decision_trace.rs` does.
 - [ ] **Step 4: Run** the Step 2 commands, plus `--test tool_interception --test messages_interception` (the `judge_all` change must not change them). Expected: PASS.
 - [ ] **Step 5: Commit** `feat(rs): add the gateway screen route for agent tool calls (SMA-793)`.
@@ -492,7 +492,7 @@
   pub const AGENT_POLICY_SUBJECT: &str = "iam.agent_policy.>";
   pub async fn run_invalidation(client: async_nats::Client, source: Arc<CachedAgentPolicySource>, shutdown: CancellationToken);
   ```
-- Rules (§5.13, §5.3): an entry younger than 30 s is used. From 30 s, the load fetches again; if the fetch fails, an entry younger than 300 s is used; else `PolicyLoadError`. Every RPC error (403, 404, timeout, decode) and every `AgentPolicies::load` error is a `PolicyLoadError`. Only an `Ok` with `version = 0` uses the default, and it comes from IAM, not from a local constant. The event payload `{"org_id": "<uuid>"}` drops that org; a payload that does not parse drops every entry. The subscription is a core subscription on the `[nats]` connection.
+- Rules (§5.13, §5.3, rulings R12a, R12b): an entry younger than 30 s is used. From 30 s, the load fetches again. Only an IAM outage (UNAVAILABLE, a timeout or a transport error) may use the cached entry, and only an entry younger than 300 s; else `PolicyLoadError`. A refused refresh (PERMISSION_DENIED, UNAUTHENTICATED) or an invalid one (NOT_FOUND, INVALID_ARGUMENT, UNIMPLEMENTED, a decode error, an `AgentPolicies::load` error) drops the entry at once, the load fails, and the call is denied; the next load fetches again. Every RPC error and every `AgentPolicies::load` error is a `PolicyLoadError`. Only an `Ok` with `version = 0` uses the default, and it comes from IAM, not from a local constant. The event payload `{"org_id": "<uuid>"}` drops that org; a payload that does not parse drops every entry. The subscription is a core subscription on the `[nats]` connection.
 
 - [ ] **Step 1: Write the failing tests** (inline in `policy_source.rs`, a fake `Iam`, a manual clock): `a_fresh_entry_is_used_without_a_fetch`, `an_entry_is_fetched_again_after_thirty_seconds`, `a_stale_entry_under_three_hundred_seconds_survives_a_failed_fetch`, `an_entry_over_three_hundred_seconds_is_not_used`, `a_permission_denied_read_is_a_load_failure`, `a_newer_schema_revision_is_a_load_failure`, `an_event_drops_only_its_org`, `a_bad_event_payload_drops_every_entry`. Pin test in `adapters/nats/mod.rs`: `the_agent_policy_subject_matches_subjects_env` (Task 18 adds the line; until then assert the constant only, and Task 18 adds the `include_str!` check).
 - [ ] **Step 2: Run** `cargo nextest run --locked --no-tests=pass -p paigasus-agent-host --features test-model -E 'test(policy_source) | test(agent_policy)'`. Expected: FAIL.

@@ -109,6 +109,26 @@ async fn all_probes_pass() {
     assert!(!log.contains(support::fake_iam::HOST_KEY), "the log must hold no key; log:\n{log}");
 }
 
+/// CodeRabbit T7: the gateway key must be of the org of the IAM key. The gateway screens a call
+/// with the settings of the org of its key, so a key of another org stops the boot.
+#[tokio::test]
+async fn a_gateway_key_of_another_org_stops_the_boot() {
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping the probe test: Docker unavailable");
+        return;
+    };
+    let Some(stack) = PermissionsStack::start("a_gateway_key_of_another_org_stops_the_boot", &db).await else {
+        return;
+    };
+    let other = uuid::Uuid::from_u128(0x4057_0999);
+    stack.iam.set_gateway_key_org(other);
+    let message = format!(
+        "the gateway key is scoped to organization {other}, but the IAM key is scoped to organization {}",
+        support::fake_iam::HOST_ORG
+    );
+    assert_boot_stops(&url, &stack, &message).await;
+}
+
 #[tokio::test]
 async fn a_missing_action_stops_the_boot() {
     let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {

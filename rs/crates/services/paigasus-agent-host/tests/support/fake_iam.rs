@@ -27,6 +27,11 @@ use uuid::Uuid;
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const HOST_KEY: &str = "iam-test-key";
 
+/// The prefix of the gateway keys of the tests. The boot probe introspects the gateway key, and
+/// the fake answers each key with this prefix as an active key of the agent host principal, scoped
+/// to [`HOST_ORG`] unless a test sets another org.
+pub const GATEWAY_KEY_PREFIX: &str = "sk-gw-";
+
 /// The principal of [`HOST_KEY`].
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const HOST_PRINCIPAL: Uuid = Uuid::from_u128(0x4057_0001);
@@ -58,6 +63,8 @@ pub struct FakeIam {
     policy_read_fails: std::sync::atomic::AtomicBool,
     /// The answer of `GetCompiledAgentPolicies`. `None`: the default agent set at version 1.
     agent_set: std::sync::Mutex<Option<pb::GetCompiledAgentPoliciesResponse>>,
+    /// The org of the scope of every gateway key ([`GATEWAY_KEY_PREFIX`]). The default is [`HOST_ORG`].
+    gateway_key_org: std::sync::Mutex<Uuid>,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -77,7 +84,14 @@ impl FakeIam {
             denied_actions: std::sync::Mutex::default(),
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
             agent_set: std::sync::Mutex::new(None),
+            gateway_key_org: std::sync::Mutex::new(HOST_ORG),
         })
+    }
+
+    /// Scope every gateway key to `org` (CodeRabbit T7: the boot refuses a gateway key of another
+    /// org than the IAM key).
+    pub fn set_gateway_key_org(&self, org: Uuid) {
+        *self.gateway_key_org.lock().expect("the gateway key org lock") = org;
     }
 
     /// How many `IntrospectApiKey` calls arrived.
@@ -156,6 +170,16 @@ impl AuthnService for Svc {
                 principal_prn: format!("prn:pgs:iam:::principal/{}", HOST_PRINCIPAL),
                 scope_prn: format!("prn:pgs:iam:::organization/{HOST_ORG}"),
                 key_id: "host-key".to_owned(),
+                ..Default::default()
+            }));
+        }
+        if token.starts_with(GATEWAY_KEY_PREFIX) {
+            let org = *self.0.gateway_key_org.lock().expect("the gateway key org lock");
+            return Ok(Response::new(IntrospectApiKeyResponse {
+                status: "active".to_owned(),
+                principal_prn: format!("prn:pgs:iam:::principal/{}", HOST_PRINCIPAL),
+                scope_prn: format!("prn:pgs:iam:::organization/{org}"),
+                key_id: "gateway-key".to_owned(),
                 ..Default::default()
             }));
         }

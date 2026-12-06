@@ -387,7 +387,9 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 Each tool call of a run goes through a permission check before the tool runs. The agent host has no switch to turn the check off. Each failure on the decision path gives a Deny with the reason "the permission check failed".
 A worker with no `[permissions]` section does not start. The section needs `[iam]`, `[gateway]` and `[nats]`. See `agent-host.toml.example` for the keys.
 
-**The deadline.** One deadline limits each tool call. The key is `permissions.decision_timeout_ms`. The default is 5000, and the range is 1 to 60000.
+**The deadline.** One deadline limits the decision of each tool call. The key is `permissions.decision_timeout_ms`. The default is 5000, and the range is 1 to 60000.
+The deadline limits three stages: the policy load, the screen and the evaluation. The record write comes after the deadline and has its own limit (`RECORD_TIMEOUT`, 3 s). So the longest decision time is the deadline plus 3 s.
+An Allow still needs the stored record. If the deadline ends, the host writes a Deny record. If the record write fails or takes longer than 3 s, the call gets a Deny.
 `iam.call_timeout_ms` must be less than `permissions.decision_timeout_ms` (Ruling RF3). If it is not, the config validation refuses the `[permissions]` section, and the message names both keys. The reason: a hung IAM call must end before the deadline, so that the host can still use a stale policy entry.
 The agent host controls only this deadline. The gateway has its own budgets for webhooks and for the judge. By default they are shorter than the deadline.
 When you raise the webhook or judge budgets of the gateway, raise `decision_timeout_ms` too. If you do not, the deadline ends first and the call gets a Deny.
@@ -419,6 +421,7 @@ The grant is the IAM role `agent_host`. It holds the actions `CheckAgentPrincipa
 Grant it through the IAM call `GrantRole`, with the `principal_prn` of the key in `permissions.iam_api_key_file`, the `role_key` `agent_host` and the `scope_prn` of the organization. IAM audits the grant.
 The screen route checks `ScreenToolCalls` for the key in `gateway.api_key_file`. If that key belongs to another principal, grant `agent_host` to that principal too.
 At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.
+The probe also asks IAM about the key in `gateway.api_key_file` (`IntrospectApiKey`). That key must be active and scoped to the organization of the key in `permissions.iam_api_key_file`. If it is scoped to another organization, the boot stops, and the error names both organizations. The reason: the gateway screens a call with the detector settings and the webhook opt-ins of the organization of its key.
 A rollback of the agent host to a version before this change removes the check. A rollback of IAM makes the agent host fail its policy loads. The agent host then denies each call until IAM is back.
 After this upgrade, deploy the new `agent-host-consumer.creds` (see `docs/ops/RUNBOOK-nats.md` §9). Until then, policy changes have an effect only at the next refresh, within 30 s, when that refresh succeeds. If the refresh fails with an outage, the host can still use a cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
 

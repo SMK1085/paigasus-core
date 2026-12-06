@@ -3,8 +3,8 @@
 //! The boot probe of the permission check (SMA-793 spec §5.14).
 //!
 //! Before the worker pool starts, the host checks each dependency of the permission check: its
-//! IAM key, the three rights of the `agent_host` role, the read of the policy set, the screen
-//! route and the decision stream. A failed step stops the boot, so no worker runs a tool with a
+//! IAM key, the three rights of the `agent_host` role, the read of the policy set, the org of the
+//! gateway key, the screen route and the decision stream. A failed step stops the boot, so no worker runs a tool with a
 //! check that cannot work (A2).
 //!
 //! No error text holds the key, a URL or a request body. Each [`ProbeError`] names the step that
@@ -48,6 +48,16 @@ pub enum ProbeError {
     /// The probe message on the decision stream got no PubAck.
     #[error("the probe message on the decision stream failed: {0}")]
     PubAck(String),
+    /// IAM did not report an active gateway key.
+    #[error("the gateway key is not accepted: IAM did not report an active key")]
+    GatewayKeyRejected,
+    /// The scope of the gateway key is not one organization. The screen route refuses such a key.
+    #[error("the gateway key is not scoped to one organization")]
+    GatewayKeyNotOrgScoped,
+    /// The gateway key and the IAM key are scoped to different organizations. The screens would
+    /// use the detector settings of the org of the gateway key.
+    #[error("the gateway key is scoped to organization {gateway}, but the IAM key is scoped to organization {host}; both keys must be of one organization")]
+    GatewayKeyOrg { gateway: Uuid, host: Uuid },
 }
 
 /// The identity that the probe found for the key.
@@ -110,15 +120,40 @@ pub async fn probe_iam(iam: &dyn Iam, credential: &CallerCredential) -> Result<H
     })
 }
 
+/// The gateway key step: the gateway key must be an active key of the org of the IAM key. The
+/// gateway screens a tool call with the settings of the org of its key scope, so a key of another
+/// org would screen with the detector settings and the webhook opt-ins of that org.
+///
+/// # Errors
+///
+/// [`ProbeError::GatewayKeyRejected`], [`ProbeError::GatewayKeyNotOrgScoped`] or
+/// [`ProbeError::GatewayKeyOrg`].
+pub async fn probe_gateway_key(iam: &dyn Iam, gateway_key: &str, host_org: Uuid) -> Result<(), ProbeError> {
+    let key = iam.introspect_api_key(gateway_key).await.map_err(|e| {
+        // The error holds a gRPC status, never the key.
+        tracing::warn!(error = %e, "the introspection of the gateway key failed");
+        ProbeError::GatewayKeyRejected
+    })?;
+    if key.status != "active" {
+        return Err(ProbeError::GatewayKeyRejected);
+    }
+    let gateway = org_of_scope(&key.scope_prn).ok_or(ProbeError::GatewayKeyNotOrgScoped)?;
+    if gateway != host_org {
+        return Err(ProbeError::GatewayKeyOrg { gateway, host: host_org });
+    }
+    Ok(())
+}
+
 /// Probe every dependency of the permission check, in this order: the key and its scope, one
-/// self-query for each of the three rights, the policy read, the screen route and the decision
-/// stream.
+/// self-query for each of the three rights, the policy read, the org of the gateway key, the
+/// screen route and the decision stream.
 ///
 /// # Errors
 ///
 /// [`ProbeError`] for the first step that fails.
-pub async fn probe_permissions(iam: &dyn Iam, credential: &CallerCredential, screen: &GatewayToolCallScreen, recorder: &NatsDecisionRecorder) -> Result<HostIdentity, ProbeError> {
+pub async fn probe_permissions(iam: &dyn Iam, credential: &CallerCredential, gateway_key: &str, screen: &GatewayToolCallScreen, recorder: &NatsDecisionRecorder) -> Result<HostIdentity, ProbeError> {
     let identity = probe_iam(iam, credential).await?;
+    probe_gateway_key(iam, gateway_key, identity.org).await?;
     screen.health().await.map_err(|e| ProbeError::Screen(e.to_string()))?;
     recorder.probe().await.map_err(|e| ProbeError::PubAck(e.to_string()))?;
     Ok(identity)
@@ -142,6 +177,9 @@ mod tests {
     struct Script {
         status: &'static str,
         scope: &'static str,
+        /// The status and the scope that IAM reports for the gateway key.
+        gateway_status: &'static str,
+        gateway_scope: &'static str,
         deny: Option<&'static str>,
         policy_fails: bool,
         self_query_fails: bool,
@@ -154,6 +192,8 @@ mod tests {
             Self {
                 status: "active",
                 scope: SCOPE_ORG,
+                gateway_status: "active",
+                gateway_scope: SCOPE_ORG,
                 deny: None,
                 policy_fails: false,
                 self_query_fails: false,
@@ -165,7 +205,19 @@ mod tests {
 
     #[async_trait]
     impl Iam for Script {
-        async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+        async fn introspect_api_key(&self, key: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            if key == GATEWAY_KEY {
+                self.seen.lock().unwrap().push("gateway-key".to_owned());
+                if self.gateway_status == "unreachable" {
+                    return Err(IamError::Rpc(tonic::Status::unavailable("down")));
+                }
+                return Ok(IntrospectApiKeyResponse {
+                    status: self.gateway_status.to_owned(),
+                    principal_prn: "prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000002".to_owned(),
+                    scope_prn: self.gateway_scope.to_owned(),
+                    ..Default::default()
+                });
+            }
             Ok(IntrospectApiKeyResponse {
                 status: self.status.to_owned(),
                 principal_prn: PRINCIPAL.to_owned(),
@@ -207,6 +259,48 @@ mod tests {
 
     fn key() -> CallerCredential {
         CallerCredential::ApiKey("secret-key".to_owned())
+    }
+
+    const GATEWAY_KEY: &str = "gateway-secret";
+
+    // CodeRabbit T7: the gateway key must be of the org of the IAM key.
+    #[tokio::test]
+    async fn a_gateway_key_of_the_host_org_passes() {
+        let iam = Script::ok();
+        probe_gateway_key(&iam, GATEWAY_KEY, ORG).await.expect("one org");
+        assert_eq!(*iam.seen.lock().unwrap(), ["gateway-key"], "the gateway key is introspected");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_key_of_another_org_stops_the_boot() {
+        let iam = Script {
+            gateway_scope: "prn:pgs:iam:::organization/00000000-0000-0000-0000-00000000000a",
+            ..Script::ok()
+        };
+        let Err(error) = probe_gateway_key(&iam, GATEWAY_KEY, ORG).await else {
+            panic!("the probe must fail")
+        };
+        assert!(
+            matches!(error, ProbeError::GatewayKeyOrg { gateway, host } if gateway == Uuid::from_u128(10) && host == ORG),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(text.contains("both keys must be of one organization"), "{text}");
+        assert!(!text.contains(GATEWAY_KEY) && !text.contains("secret-key"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_key_that_is_not_active_or_not_org_scoped_stops_the_boot() {
+        for status in ["revoked", "unreachable"] {
+            let iam = Script {
+                gateway_status: status,
+                ..Script::ok()
+            };
+            assert!(matches!(probe_gateway_key(&iam, GATEWAY_KEY, ORG).await, Err(ProbeError::GatewayKeyRejected)), "{status}");
+        }
+        let team = "prn:pgs:iam::00000000-0000-0000-0000-000000000009:team/00000000-0000-0000-0000-00000000000b";
+        let iam = Script { gateway_scope: team, ..Script::ok() };
+        assert!(matches!(probe_gateway_key(&iam, GATEWAY_KEY, ORG).await, Err(ProbeError::GatewayKeyNotOrgScoped)));
     }
 
     #[tokio::test]

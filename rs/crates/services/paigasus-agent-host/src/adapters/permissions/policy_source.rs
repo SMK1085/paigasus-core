@@ -191,9 +191,11 @@ impl CachedAgentPolicySource {
                 // An outage. The fetch took time, so read the clock again and use the entry that
                 // is in the map now: an event can have dropped it, and a newer load can have
                 // replaced it. An entry in the map is always of the current generation, because
-                // each generation change drops the entry.
-                let now = (self.clock)();
+                // each generation change drops the entry. The clock is read under the lock: a
+                // fresher entry stored between a clock read and the lock would look expired and
+                // be dropped.
                 let mut state = self.lock();
+                let now = (self.clock)();
                 match state.entries.get(&org) {
                     Some(entry) if age_at(now, entry).is_some_and(|age| age < MAX_AGE) => {
                         tracing::warn!(%org, %error, "the policy fetch failed; the cached set is used");
@@ -229,23 +231,27 @@ fn map_iam_error(error: IamError) -> PolicyLoadError {
 #[async_trait]
 impl AgentPolicySource for CachedAgentPolicySource {
     async fn load(&self, org: Uuid) -> Result<Arc<AgentPolicies>, PolicyLoadError> {
-        let started = (self.clock)();
-        let generation = {
+        // The clock is read under the lock, so that no entry stored after the read is in the map
+        // when the age is checked.
+        let (started, generation) = {
             let state = self.lock();
+            let started = (self.clock)();
             if let Some(entry) = state.entries.get(&org)
                 && age_at(started, entry).is_some_and(|age| age < REFRESH_AFTER)
             {
                 return Ok(Arc::clone(&entry.policies));
             }
-            state.generation(org)
+            (started, state.generation(org))
         };
         if let Fetched::Current(policies) = self.fetch_and_store(org, started, generation).await? {
             return Ok(policies);
         }
         // An invalidation, or a refusal, came during the fetch. The answer can be older than that
         // event, so it is not used. Fetch once more from the new generation.
-        let started = (self.clock)();
-        let generation = self.lock().generation(org);
+        let (started, generation) = {
+            let state = self.lock();
+            ((self.clock)(), state.generation(org))
+        };
         match self.fetch_and_store(org, started, generation).await? {
             Fetched::Current(policies) => Ok(policies),
             Fetched::Superseded => {
@@ -717,5 +723,56 @@ mod tests {
         gate.send(()).unwrap();
         join(slow).await.unwrap();
         assert_eq!(iam.calls().len(), 2, "the load fetched again after invalidate_all");
+    }
+
+    // CodeRabbit T6: the clock is read under the cache lock, on the fast path and in the outage
+    // fallback. Else a fresher entry that another load stores between the clock read and the lock
+    // looks expired (its `fetched_at` is later than the clock read) and is dropped. The hook of
+    // this clock stores such an entry on its first read that is NOT under the lock. A read under
+    // the lock finds the lock taken (`try_lock`), so it stores nothing.
+    #[tokio::test]
+    async fn a_fresher_entry_stored_before_the_lock_is_not_dropped() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{OnceLock, Weak};
+        let iam = Arc::new(FakeIam::default());
+        let manual = Arc::new(Manual {
+            base: Instant::now(),
+            offset: Mutex::new(Duration::ZERO),
+        });
+        let armed = Arc::new(AtomicBool::new(false));
+        let weak: Arc<OnceLock<Weak<CachedAgentPolicySource>>> = Arc::new(OnceLock::new());
+        let clock: Clock = Arc::new({
+            let (m, armed, weak) = (Arc::clone(&manual), Arc::clone(&armed), Arc::clone(&weak));
+            move || {
+                let now = m.base + *m.offset.lock().unwrap();
+                if armed.load(Ordering::SeqCst)
+                    && let Some(source) = weak.get().and_then(Weak::upgrade)
+                    && let Ok(mut state) = source.state.try_lock()
+                {
+                    armed.store(false, Ordering::SeqCst);
+                    // A concurrent load stores a set that it fetched after this read.
+                    let policies = Arc::clone(&state.entries[&org(1)].policies);
+                    state.entries.insert(
+                        org(1),
+                        Entry {
+                            version: 2,
+                            policies,
+                            fetched_at: now + secs(1),
+                            stored_at: now + secs(1),
+                        },
+                    );
+                }
+                now
+            }
+        });
+        let source = CachedAgentPolicySource::new(Arc::clone(&iam) as Arc<dyn Iam>, CallerCredential::ApiKey("host-key".into()), clock);
+        weak.set(Arc::downgrade(&source)).unwrap();
+        iam.push(Ok(set(1)));
+        iam.push(Err(tonic::Status::unavailable("down")));
+        source.load(org(1)).await.unwrap();
+        manual.advance(secs(31));
+        armed.store(true, Ordering::SeqCst);
+        source.load(org(1)).await.expect("the fresher entry is used, not dropped as expired");
+        assert!(source.lock().entries.contains_key(&org(1)), "the fresher entry stays in the cache");
     }
 }

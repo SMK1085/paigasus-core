@@ -45,7 +45,9 @@ use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configu
 use crate::application::limits::Limits;
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
-use crate::config::{DEFAULT_JUDGE_MAX_MESSAGE_BYTES, EnvReader, GatewayConfig, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key, load_webhook_secrets};
+use crate::config::{
+    DEFAULT_JUDGE_MAX_MESSAGE_BYTES, EnvReader, GatewayConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key, load_webhook_secrets,
+};
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
@@ -336,6 +338,7 @@ pub fn build_agent_screen(config: &GatewayConfig, rt: &ToolPolicyRuntime, limits
         judge_failure_severity: config.agent_screen.judge_failure_severity.into(),
         judge_max_message_bytes: tp.detectors.judge.as_ref().map_or(DEFAULT_JUDGE_MAX_MESSAGE_BYTES, |j| j.max_message_bytes),
         timeout: Duration::from_millis(tp.detectors.timeout_ms),
+        judge_billing: tp.detectors.judge.as_ref().map_or(JudgeBilling::Tenant, |j| j.billing),
     };
     let cache = rt.policy.as_ref().map(|(cache, _)| Arc::clone(cache));
     if limits.is_some() {

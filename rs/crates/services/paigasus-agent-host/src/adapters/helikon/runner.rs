@@ -198,10 +198,12 @@ impl AgentRunner for HelikonAgentRunner {
 
 /// The end of a flush turn after its checks (T15-3). A turn that finished after a failure of the
 /// decision path is `Failed`: the summary or the rotate must not drop context that the agent could
-/// not save. A policy Deny is not a failure, so the turn stays `Done`.
+/// not save. A policy Deny is not a failure, so the turn stays `Done`. An ordinary failure (turn
+/// limit, timeout) after a check failure is also `CHECK_FAILED`, so the compaction does not count
+/// it toward its failure limit (RF2). An overflow stays `ContextExceeded` (RM1), and a cancel stays.
 fn flush_outcome(end: FlushEnd, check_failed: bool) -> FlushEnd {
     match end {
-        FlushEnd::Done if check_failed => FlushEnd::Failed { error: CHECK_FAILED.to_owned() },
+        FlushEnd::Done | FlushEnd::Failed { .. } if check_failed => FlushEnd::Failed { error: CHECK_FAILED.to_owned() },
         end => end,
     }
 }
@@ -333,18 +335,29 @@ mod tests {
     }
 
     /// T15-3: a decision-path failure fails a flush turn that finished; a policy Deny does not.
+    /// An ordinary failure (turn limit, timeout) after a check failure also becomes CHECK_FAILED,
+    /// so that the compaction does not count it (RF2). An overflow (RM1) and a cancel stay.
     #[test]
-    fn a_failed_check_fails_a_finished_flush_only() {
+    fn a_failed_check_fails_a_finished_or_failed_flush() {
         use super::flush_outcome;
         use crate::application::worker::ports::FlushEnd;
+        let check_failed = FlushEnd::Failed {
+            error: "the permission check failed".to_owned(),
+        };
+        assert_eq!(flush_outcome(FlushEnd::Done, true), check_failed);
         assert_eq!(
-            flush_outcome(FlushEnd::Done, true),
-            FlushEnd::Failed {
-                error: "the permission check failed".to_owned()
-            }
+            flush_outcome(
+                FlushEnd::Failed {
+                    error: "max turns (1) exceeded".to_owned()
+                },
+                true
+            ),
+            check_failed
         );
         assert_eq!(flush_outcome(FlushEnd::Done, false), FlushEnd::Done);
-        for end in [FlushEnd::Cancelled, FlushEnd::ContextExceeded, FlushEnd::Failed { error: "x".to_owned() }] {
+        let ordinary = FlushEnd::Failed { error: "x".to_owned() };
+        assert_eq!(flush_outcome(ordinary.clone(), false), ordinary);
+        for end in [FlushEnd::Cancelled, FlushEnd::ContextExceeded] {
             assert_eq!(flush_outcome(end.clone(), true), end);
         }
     }
