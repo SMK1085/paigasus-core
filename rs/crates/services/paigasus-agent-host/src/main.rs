@@ -60,6 +60,7 @@ use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
+use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::timer::BundledTzResolver;
@@ -464,15 +465,16 @@ fn worker_pool_task(
 /// The tool-call policy of the worker (SMA-793 spec §5.6, §5.7) and its policy source. The
 /// worker needs `[permissions]`, `[iam]` and `[gateway]` (`Config::validate`); a missing section
 /// stops the boot, so no worker runs a tool with no permission check (A7).
-async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow::Result<(Arc<ToolCallPolicy>, Arc<CachedAgentPolicySource>, Arc<dyn PrincipalCheck>)> {
+async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>, registry: &PgAgentRegistry) -> anyhow::Result<(Arc<ToolCallPolicy>, Arc<CachedAgentPolicySource>, Arc<dyn PrincipalCheck>)> {
     use anyhow::Context;
     let permissions = config.permissions.as_ref().context("the worker needs a [permissions] section")?;
     let iam = iam.context("the worker needs an [iam] section")?;
     let gateway = config.gateway.as_ref().context("the worker needs a [gateway] section")?;
     let iam_key = gateway_model::read_key(&permissions.iam_api_key_file).context("read permissions.iam_api_key_file")?;
-    let source = CachedAgentPolicySource::new(Arc::clone(iam), CallerCredential::ApiKey(iam_key.as_str().to_owned()), Arc::new(std::time::Instant::now));
+    let credential = CallerCredential::ApiKey(iam_key.as_str().to_owned());
+    let source = CachedAgentPolicySource::new(Arc::clone(iam), credential.clone(), Arc::new(std::time::Instant::now));
     // The same `agent_host` credential asks IAM about the inbox principal at each run start.
-    let principals: Arc<dyn PrincipalCheck> = Arc::new(IamPrincipalCheck::new(Arc::clone(iam), CallerCredential::ApiKey(iam_key.as_str().to_owned())));
+    let principals: Arc<dyn PrincipalCheck> = Arc::new(IamPrincipalCheck::new(Arc::clone(iam), credential.clone()));
     let screen = GatewayToolCallScreen::new(gateway_model::gateway_client(gateway)?, gateway.base_url.clone(), gateway_model::read_key(&gateway.api_key_file)?);
     let digest_key = gateway_model::read_key(&permissions.digest_key_file).context("read permissions.digest_key_file")?;
     let digest = paigasus_gateway_core::decision_log::DigestKey::new(permissions.digest_key_id.clone(), digest_key.as_str().to_owned().into())
@@ -480,11 +482,26 @@ async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow
     let recorder = NatsDecisionRecorder::connect(&permissions.decisions, digest).await?;
     // The boot probe (spec §5.14): every dependency of the check, before the pool starts. A failed
     // step stops the boot. The log holds the principal and the org, never the key.
-    let identity = probe_permissions(&**iam, &CallerCredential::ApiKey(iam_key.as_str().to_owned()), &screen, &recorder).await?;
+    let identity = probe_permissions(&**iam, &credential, &screen, &recorder).await?;
     tracing::info!(principal = %identity.principal_prn, org = %identity.org, "the permission probe passed");
+    // The `agent_host` grant is at one org. A run of an agent of another org fails closed at
+    // its first check, so the boot goes on and the log says why. The read is advice, not a check.
+    match registry.active_models().await {
+        Ok(agents) => {
+            for agent in agents_outside_org(&agents, identity.org) {
+                tracing::error!(agent = %agent.as_prn().canonical(), agent_org = %agent.org(), host_org = %identity.org, "an active agent is in another org than the host key; its runs are denied");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "the check of the agent orgs against the host key failed"),
+    }
     let decider = observed_decider(Arc::clone(&source) as _, Arc::new(screen), Arc::new(recorder));
     let policy = ToolCallPolicy::new(Arc::new(decider), Duration::from_millis(permissions.decision_timeout_ms));
     Ok((Arc::new(policy), source, principals))
+}
+
+/// The active agents whose org is not `org`.
+fn agents_outside_org(agents: &[(AgentId, String)], org: uuid::Uuid) -> impl Iterator<Item = &AgentId> {
+    agents.iter().map(|(id, _)| id).filter(move |id| id.org() != org)
 }
 
 /// Everything between the bind and ready: the migration, the NATS boot checks, the build of the
@@ -569,7 +586,7 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
     // `serve` sets `lease_db` only when the pool starts: `worker.enabled` is true.
     let (workers, invalidation) = match lease_db {
         Some(lease_db) => {
-            let (policy, source, principals) = tool_call_policy(config, iam.as_ref()).await?;
+            let (policy, source, principals) = tool_call_policy(config, iam.as_ref(), &registry).await?;
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
             let workers = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals)?;
@@ -764,4 +781,20 @@ fn describe_agent_host_metrics() {
         "agent_host_memory_refusals_total",
         "Memory tool commands that the agent host refused, labeled by kind (conflict, cap, path, sealed, store)."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_agents_of_other_orgs_are_listed() {
+        let host = uuid::Uuid::from_u128(1);
+        let agents = vec![
+            (AgentId::new(host, uuid::Uuid::from_u128(10)), "m".to_owned()),
+            (AgentId::new(uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(11)), "m".to_owned()),
+        ];
+        let other: Vec<_> = agents_outside_org(&agents, host).map(AgentId::uuid).collect();
+        assert_eq!(other, [uuid::Uuid::from_u128(11)]);
+    }
 }

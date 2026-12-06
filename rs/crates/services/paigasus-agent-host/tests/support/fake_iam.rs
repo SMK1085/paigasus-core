@@ -27,6 +27,10 @@ use uuid::Uuid;
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const HOST_KEY: &str = "iam-test-key";
 
+/// The principal of [`HOST_KEY`].
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const HOST_PRINCIPAL: Uuid = Uuid::from_u128(0x4057_0001);
+
 /// The organization of the scope of [`HOST_KEY`].
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const HOST_ORG: Uuid = Uuid::from_u128(0x4057_0126);
@@ -46,6 +50,8 @@ pub struct FakeIam {
     principal_checks: std::sync::Mutex<Vec<(String, String)>>,
     /// The action of each `IsAuthorized` request, in arrival order.
     actions: std::sync::Mutex<Vec<String>>,
+    /// The principal of each `IsAuthorized` request, in arrival order.
+    self_query_principals: std::sync::Mutex<Vec<String>>,
     /// The actions that the self-query refuses.
     denied_actions: std::sync::Mutex<Vec<String>>,
     /// Whether `GetCompiledAgentPolicies` fails.
@@ -65,6 +71,7 @@ impl FakeIam {
             standing: std::sync::Mutex::new((true, true)),
             principal_checks: std::sync::Mutex::default(),
             actions: std::sync::Mutex::default(),
+            self_query_principals: std::sync::Mutex::default(),
             denied_actions: std::sync::Mutex::default(),
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
         })
@@ -93,6 +100,11 @@ impl FakeIam {
     /// The action of each `IsAuthorized` request, in arrival order.
     pub fn actions(&self) -> Vec<String> {
         self.actions.lock().expect("the action lock").clone()
+    }
+
+    /// The principal PRN of each `IsAuthorized` request, in arrival order.
+    pub fn self_query_principals(&self) -> Vec<String> {
+        self.self_query_principals.lock().expect("the principal lock").clone()
     }
 
     /// Make the self-query refuse `action`.
@@ -126,7 +138,7 @@ impl AuthnService for Svc {
         if token == HOST_KEY {
             return Ok(Response::new(IntrospectApiKeyResponse {
                 status: "active".to_owned(),
-                principal_prn: format!("prn:pgs:iam:::principal/{}", Uuid::from_u128(0x4057_0001)),
+                principal_prn: format!("prn:pgs:iam:::principal/{}", HOST_PRINCIPAL),
                 scope_prn: format!("prn:pgs:iam:::organization/{HOST_ORG}"),
                 key_id: "host-key".to_owned(),
                 ..Default::default()
@@ -176,7 +188,9 @@ impl AuthorizationService for Svc {
 
     async fn is_authorized(&self, request: Request<IsAuthorizedRequest>) -> Result<Response<IsAuthorizedResponse>, Status> {
         self.0.authorizations.fetch_add(1, Ordering::SeqCst);
-        let action = request.into_inner().action;
+        let request = request.into_inner();
+        let action = request.action;
+        self.0.self_query_principals.lock().expect("the principal lock").push(request.principal_prn);
         let allowed = !self.0.denied_actions.lock().expect("the denied action lock").contains(&action);
         self.0.actions.lock().expect("the action lock").push(action);
         Ok(Response::new(IsAuthorizedResponse { allowed, ..Default::default() }))

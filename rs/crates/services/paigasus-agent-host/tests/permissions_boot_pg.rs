@@ -75,7 +75,7 @@ async fn a_worker_without_permissions_does_not_start() {
     let exit = wait_for_exit(&mut child, "a worker with no [permissions] must stop the boot").await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!exit.success(), "the boot must fail, got {exit}; log:\n{}", child.tail());
-    wait_for_log(&child, "the worker needs a [permissions] section").await;
+    wait_for_log(&child, "the worker needs a [permissions] section (SMA-793)").await;
 }
 
 #[tokio::test]
@@ -94,10 +94,18 @@ async fn all_probes_pass() {
     let log = child.tail();
     // The probe asks IAM for the three rights, in this order, and reads the policies once.
     assert_eq!(stack.iam.actions(), ["CheckAgentPrincipals", "ScreenToolCalls", "ReadCompiledToolPolicies"], "log:\n{log}");
+    let host = format!("prn:pgs:iam:::principal/{}", support::fake_iam::HOST_PRINCIPAL);
+    assert_eq!(
+        stack.iam.self_query_principals(),
+        [host.clone(), host.clone(), host.clone()],
+        "the self-queries name the introspected principal; log:\n{log}"
+    );
     assert_eq!(stack.iam.agent_policy_loads(), 1, "the probe reads the policies once; log:\n{log}");
     // The boot logs the identity that the probe found, and never the key.
     assert!(log.contains(&support::fake_iam::HOST_ORG.to_string()), "the log names the org of the host key; log:\n{log}");
     assert!(log.contains("the permission probe passed"), "log:\n{log}");
+    // The agent of the channel inbox is in another org than the host key: an error line, no stop.
+    assert!(log.contains("an active agent is in another org than the host key"), "log:\n{log}");
     assert!(!log.contains(support::fake_iam::HOST_KEY), "the log must hold no key; log:\n{log}");
 }
 

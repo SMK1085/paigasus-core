@@ -85,7 +85,13 @@ pub async fn probe_iam(iam: &dyn Iam, credential: &CallerCredential) -> Result<H
     for action in REQUIRED_ACTIONS {
         match iam.is_authorized_self(credential, &key.principal_prn, action, &org_prn).await {
             Ok(true) => {}
-            Ok(false) | Err(_) => return Err(ProbeError::Missing(action)),
+            Ok(false) => return Err(ProbeError::Missing(action)),
+            Err(e) => {
+                // An IAM outage reads as a missing grant in the error, so the log keeps the cause.
+                // The error holds a gRPC status, never the key.
+                tracing::warn!(error = %e, action, "the IAM self-check failed");
+                return Err(ProbeError::Missing(action));
+            }
         }
     }
     iam.get_compiled_agent_policies(credential, &org_prn).await.map_err(|e| ProbeError::PolicyRead(e.to_string()))?;
@@ -121,6 +127,7 @@ mod tests {
     use crate::adapters::iam::{CompiledAgentSet, IamError};
 
     const ORG: Uuid = Uuid::from_u128(9);
+    const PRINCIPAL: &str = "prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000001";
     const SCOPE_ORG: &str = "prn:pgs:iam:::organization/00000000-0000-0000-0000-000000000009";
 
     struct Script {
@@ -128,6 +135,7 @@ mod tests {
         scope: &'static str,
         deny: Option<&'static str>,
         policy_fails: bool,
+        self_query_fails: bool,
         seen: Mutex<Vec<String>>,
     }
 
@@ -138,6 +146,7 @@ mod tests {
                 scope: SCOPE_ORG,
                 deny: None,
                 policy_fails: false,
+                self_query_fails: false,
                 seen: Mutex::default(),
             }
         }
@@ -148,7 +157,7 @@ mod tests {
         async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             Ok(IntrospectApiKeyResponse {
                 status: self.status.to_owned(),
-                principal_prn: "prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000001".to_owned(),
+                principal_prn: PRINCIPAL.to_owned(),
                 scope_prn: self.scope.to_owned(),
                 ..Default::default()
             })
@@ -156,9 +165,13 @@ mod tests {
         async fn introspect_token(&self, _: &str) -> Result<IntrospectResponse, IamError> {
             unimplemented!()
         }
-        async fn is_authorized_self(&self, _: &CallerCredential, _: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
+        async fn is_authorized_self(&self, _: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
             assert_eq!(resource_prn, SCOPE_ORG);
+            assert_eq!(principal_prn, PRINCIPAL, "the self-query names the introspected principal");
             self.seen.lock().unwrap().push(action.to_owned());
+            if self.self_query_fails {
+                return Err(IamError::Rpc(tonic::Status::unavailable("IAM is down")));
+            }
             Ok(self.deny != Some(action))
         }
         async fn get_compiled_agent_policies(&self, _: &CallerCredential, org_prn: &str) -> Result<CompiledAgentSet, IamError> {
@@ -190,7 +203,7 @@ mod tests {
         let iam = Script::ok();
         let identity = probe_iam(&iam, &key()).await.expect("the probe passes");
         assert_eq!(identity.org, ORG);
-        assert_eq!(identity.principal_prn, "prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000001");
+        assert_eq!(identity.principal_prn, PRINCIPAL);
         assert_eq!(*iam.seen.lock().unwrap(), ["CheckAgentPrincipals", "ScreenToolCalls", "ReadCompiledToolPolicies", "policies"]);
     }
 
@@ -228,6 +241,21 @@ mod tests {
                 other => panic!("expected Missing({action}), got {other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_self_query_logs_the_iam_error_and_holds_no_key() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let iam = Script {
+            self_query_fails: true,
+            ..Script::ok()
+        };
+        assert!(matches!(probe_iam(&iam, &key()).await, Err(ProbeError::Missing("CheckAgentPrincipals"))));
+        let text = logs.text();
+        assert!(text.contains("the IAM self-check failed"), "{text}");
+        assert!(text.contains("IAM is down"), "the log names the IAM error: {text}");
+        assert!(text.contains("CheckAgentPrincipals"), "the log names the action: {text}");
+        assert!(!text.contains("secret-key"), "{text}");
     }
 
     #[tokio::test]
