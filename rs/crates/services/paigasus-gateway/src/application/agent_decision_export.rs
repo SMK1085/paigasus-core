@@ -273,8 +273,12 @@ fn build_lines(query: &TraceQuery, events: Vec<Exported>, stopped_at: Option<Sys
         };
         // R10c: a message of another org on this subject is forged or misrouted. It is counted, logged and not
         // exported, and it does not stop the export of the org of the caller.
-        if Uuid::try_parse(&event.org_id).is_ok_and(|o| o != query.org) {
-            error!(decision_id = %event.decision_id, stream_org = %query.org, message_org = %event.org_id, "an agent decision of another org is in the stream of this org; skipped");
+        if let Ok(message_org) = Uuid::try_parse(&event.org_id)
+            && message_org != query.org
+        {
+            // The message is not validated yet: log its decision id only as a parsed UUID, else a fixed marker.
+            let decision_id = Uuid::try_parse(&event.decision_id).map_or_else(|_| "not_a_uuid".to_owned(), |id| id.hyphenated().to_string());
+            error!(%decision_id, stream_org = %query.org, %message_org, "an agent decision of another org is in the stream of this org; skipped");
             skipped += 1;
             continue;
         }
@@ -322,4 +326,61 @@ fn build_lines(query: &TraceQuery, events: Vec<Exported>, stopped_at: Option<Sys
     serde_json::to_writer(&mut buf, &summary).map_err(|_| Blocking::Json)?;
     buf.push(b'\n');
     Ok((buf, kept.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bytes::Bytes;
+
+    use super::*;
+    use crate::application::decision_export::RecordStream;
+
+    const ORG: Uuid = Uuid::from_u128(0xa1);
+    const OTHER: Uuid = Uuid::from_u128(0xb2);
+
+    fn query() -> TraceQuery {
+        TraceQuery {
+            records: RecordStream::Agent,
+            org: ORG,
+            since: SystemTime::UNIX_EPOCH,
+            until: SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000),
+            principal: None,
+            api_key: None,
+            max_lag: Duration::from_secs(1),
+            max_events: 10,
+        }
+    }
+
+    fn event(decision_id: &str) -> Exported {
+        let event = pb::AgentToolDecisionEvent {
+            org_id: OTHER.to_string(),
+            decision_id: decision_id.to_owned(),
+            ..Default::default()
+        };
+        Exported {
+            stored_at: SystemTime::UNIX_EPOCH,
+            bytes: Bytes::from(event.encode_to_vec()),
+        }
+    }
+
+    /// A message of another org is skipped and counted. The log names its decision id only when the id is a
+    /// UUID; any other text of the message is never logged.
+    #[test]
+    fn a_message_of_another_org_logs_a_parsed_decision_id_or_a_fixed_marker() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let id = Uuid::from_u128(0xd1);
+        let forged = "forged\nline-INJECTED-by-the-sender";
+        let Ok((buf, count)) = build_lines(&query(), vec![event(&id.to_string()), event(forged)], None, None) else {
+            panic!("the export goes on")
+        };
+        assert_eq!(count, 0);
+        let summary = String::from_utf8(buf).unwrap();
+        assert!(summary.contains("\"skipped\":2"), "{summary}");
+        let text = logs.text();
+        assert!(text.contains(&id.hyphenated().to_string()), "the parsed id is logged: {text}");
+        assert!(!text.contains("INJECTED"), "the raw id of the message is never logged: {text}");
+        assert!(text.contains("not_a_uuid"), "an id that is not a UUID gives the fixed marker: {text}");
+    }
 }

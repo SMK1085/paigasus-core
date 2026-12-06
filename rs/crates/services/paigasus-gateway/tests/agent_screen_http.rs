@@ -499,6 +499,60 @@ async fn a_token_budget_refusal_is_a_judge_failure() {
     );
 }
 
+/// A store that counts its checks, with the budget always used up.
+#[derive(Default)]
+struct CountingBudgetGone {
+    checks: Mutex<u32>,
+}
+
+#[async_trait]
+impl LimitStore for CountingBudgetGone {
+    async fn check_and_admit(&self, p: &str, o: Option<Uuid>, policy: &LimitPolicy, n: std::time::SystemTime) -> Result<LimitDecision, LimitStoreError> {
+        *self.checks.lock().unwrap() += 1;
+        BudgetGone.check_and_admit(p, o, policy, n).await
+    }
+
+    fn charge(&self, _t: LimitTicket, _tokens: u64, _n: std::time::SystemTime) {}
+}
+
+/// The budget is checked only for a call that the judge selects. A call whose built-in finding is
+/// above the judge's `max` (`medium`) skips the judge: an exhausted budget adds no judge
+/// `detector_error`, and the store is not asked. The built-in finding stays.
+#[tokio::test]
+async fn an_exhausted_budget_adds_no_judge_error_when_the_judge_skips_the_call() {
+    let dir = policy_dir();
+    let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100));
+    let store = Arc::new(CountingBudgetGone::default());
+    let limits = Arc::new(Limits::new(
+        rules(Some(1), Some(1), Some(10)),
+        Arc::clone(&store) as Arc<dyn LimitStore>,
+        Arc::new(FixedClock(at(NOON))),
+    ));
+    let app = Gw::new().judge(&mock, true).app(&dir, FakeIam::granted(), Some(limits));
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let got = screen(&app, &body("fetch", json!({"url": "https://example.com", "token": secret()}))).await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert!(mock.requests().is_empty(), "the judge skips a call above its max");
+    let findings = got.findings();
+    assert!(findings.contains(&("secret_in_args".to_owned(), "high".to_owned(), "secret_in_args".to_owned())), "{findings:?}");
+    assert!(!findings.iter().any(|(_, _, detector)| detector == "judge"), "no judge finding: {findings:?}");
+    assert_eq!(*store.checks.lock().unwrap(), 0, "the budget is not checked for a call that the judge skips");
+    let skips = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .any(|(key, _, _, _)| key.key().name() == paigasus_observability::names::GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL);
+    assert!(!skips, "no budget skip is counted");
+
+    // A call that the judge selects still gets the budget failure, and the store is asked once.
+    let got = screen(&app, &body("fetch", json!({"q": 1}))).await;
+    assert_eq!(got.findings(), vec![judge_error("medium")]);
+    assert!(mock.requests().is_empty(), "the judge does not run with no budget");
+    assert_eq!(*store.checks.lock().unwrap(), 1);
+}
+
 /// § 5.4: the screen does not count against the request bucket, so it cannot make the agent's
 /// model calls get 429.
 #[tokio::test]

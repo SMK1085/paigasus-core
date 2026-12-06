@@ -14,8 +14,13 @@
 //! - [`CachedAgentPolicySource::invalidate`] drops the entry of one org. The invalidation
 //!   subscription calls it when IAM publishes `iam.agent_policy.set_published`.
 //!
-//! A fetch that ends after an invalidation does not store its answer. A newer version is never
-//! replaced by an older one.
+//! Each org has a generation, and the cache has one global generation. An invalidation of an org,
+//! and a refusal or an invalid answer for it, advance the generation of that org.
+//! [`CachedAgentPolicySource::invalidate_all`] advances the global generation. A fetch that ends
+//! in a later generation than the one it started in is superseded: its answer is not stored and
+//! not returned. The load then fetches once more. If that fetch is superseded too, the load fails
+//! with [`PolicyLoadError::Unavailable`], so the call is denied. An invalidation of one org never
+//! supersedes a fetch of another org. A newer version is never replaced by an older one.
 //!
 //! Only an answer from IAM with `version = 0` gives the default set. The text of that set comes
 //! from IAM. The host holds no copy of it, so an error never gives the default set.
@@ -50,12 +55,39 @@ struct Entry {
     stored_at: Instant,
 }
 
+/// The generation of one org: the global generation and the generation of the org. A fetch
+/// whose generation changed while it ran is superseded.
+type Generation = (u64, u64);
+
 #[derive(Default)]
 struct State {
     entries: HashMap<Uuid, Entry>,
-    /// It grows with each invalidation. A fetch that started before an invalidation does not
-    /// store its answer.
-    epoch: u64,
+    /// It grows with each [`CachedAgentPolicySource::invalidate_all`].
+    global: u64,
+    /// The generation of each org. It grows with each invalidation of the org, and with each
+    /// refusal or invalid answer for it. An org that is not here is at generation 0. The map
+    /// holds one `u64` for each org that was ever invalidated or refused.
+    orgs: HashMap<Uuid, u64>,
+}
+
+impl State {
+    fn generation(&self, org: Uuid) -> Generation {
+        (self.global, self.orgs.get(&org).copied().unwrap_or(0))
+    }
+
+    /// Drop the entry of `org` and advance its generation.
+    fn supersede(&mut self, org: Uuid) {
+        self.entries.remove(&org);
+        *self.orgs.entry(org).or_insert(0) += 1;
+    }
+}
+
+/// The result of one fetch.
+enum Fetched {
+    /// The set that the caller must use.
+    Current(Arc<AgentPolicies>),
+    /// The generation changed during the fetch. The answer was not stored and must not be used.
+    Superseded,
 }
 
 /// The policy source of the agent host: IAM reads, with a cache.
@@ -79,18 +111,17 @@ impl CachedAgentPolicySource {
         })
     }
 
-    /// Drop the entry of one org. The next load fetches the set again.
+    /// Drop the entry of one org and advance its generation. The next load fetches the set
+    /// again, and a fetch of this org that is in flight is superseded.
     pub fn invalidate(&self, org: Uuid) {
-        let mut state = self.lock();
-        state.entries.remove(&org);
-        state.epoch += 1;
+        self.lock().supersede(org);
     }
 
-    /// Drop every entry.
+    /// Drop every entry and advance the global generation. Every fetch in flight is superseded.
     pub fn invalidate_all(&self) {
         let mut state = self.lock();
         state.entries.clear();
-        state.epoch += 1;
+        state.global += 1;
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -112,16 +143,17 @@ impl CachedAgentPolicySource {
     }
 
     /// Store a fetched set and return the set that the caller must use. `started` is the time
-    /// before the fetch. The store is skipped when an invalidation happened during the fetch. A
-    /// stored version that is newer wins only if it was stored while this fetch ran: a later
-    /// answer of IAM, even a lower version after a restore, replaces the entry.
-    fn store(&self, org: Uuid, epoch: u64, started: Instant, version: u64, policies: Arc<AgentPolicies>) -> Arc<AgentPolicies> {
+    /// before the fetch, and `generation` the generation of the org then. When the generation
+    /// changed during the fetch, nothing is stored and the answer is superseded. A stored version
+    /// that is newer wins only if it was stored while this fetch ran: a later answer of IAM, even
+    /// a lower version after a restore, replaces the entry.
+    fn store(&self, org: Uuid, generation: Generation, started: Instant, version: u64, policies: Arc<AgentPolicies>) -> Fetched {
         let stored_at = (self.clock)();
         let mut state = self.lock();
-        if state.epoch != epoch {
-            return policies;
+        if state.generation(org) != generation {
+            return Fetched::Superseded;
         }
-        match state.entries.get_mut(&org) {
+        Fetched::Current(match state.entries.get_mut(&org) {
             Some(current) if current.version > version && current.stored_at >= started => Arc::clone(&current.policies),
             Some(current) if current.version == version && current.stored_at >= started => {
                 current.fetched_at = current.fetched_at.max(started);
@@ -139,6 +171,42 @@ impl CachedAgentPolicySource {
                     },
                 );
                 policies
+            }
+        })
+    }
+
+    /// One fetch with its store, or the fallback to the cached set on an outage.
+    async fn fetch_and_store(&self, org: Uuid, started: Instant, generation: Generation) -> Result<Fetched, PolicyLoadError> {
+        match self.fetch(org).await {
+            Ok((version, policies)) => Ok(self.store(org, generation, started, version, policies)),
+            Err(error) => {
+                // A refusal or an invalid set is not an outage: the host may no longer hold the
+                // right to read the set. Drop the entry, advance the generation so that no fetch
+                // that started before is stored, and fail closed (rulings R12a, R12b).
+                if matches!(error, PolicyLoadError::Denied | PolicyLoadError::Invalid(_)) {
+                    self.lock().supersede(org);
+                    tracing::warn!(%org, %error, "the policy refresh was refused or not valid; the cached set is dropped");
+                    return Err(error);
+                }
+                // An outage. The fetch took time, so read the clock again and use the entry that
+                // is in the map now: an event can have dropped it, and a newer load can have
+                // replaced it. An entry in the map is always of the current generation, because
+                // each generation change drops the entry.
+                let now = (self.clock)();
+                let mut state = self.lock();
+                match state.entries.get(&org) {
+                    Some(entry) if age_at(now, entry).is_some_and(|age| age < MAX_AGE) => {
+                        tracing::warn!(%org, %error, "the policy fetch failed; the cached set is used");
+                        Ok(Fetched::Current(Arc::clone(&entry.policies)))
+                    }
+                    Some(_) => {
+                        // The entry is too old to use. Drop it, and say why.
+                        state.entries.remove(&org);
+                        tracing::warn!(%org, %error, "the policy fetch failed and the cached set is expired");
+                        Err(PolicyLoadError::Expired)
+                    }
+                    None => Err(error),
+                }
             }
         }
     }
@@ -162,44 +230,28 @@ fn map_iam_error(error: IamError) -> PolicyLoadError {
 impl AgentPolicySource for CachedAgentPolicySource {
     async fn load(&self, org: Uuid) -> Result<Arc<AgentPolicies>, PolicyLoadError> {
         let started = (self.clock)();
-        let epoch = {
+        let generation = {
             let state = self.lock();
             if let Some(entry) = state.entries.get(&org)
                 && age_at(started, entry).is_some_and(|age| age < REFRESH_AFTER)
             {
                 return Ok(Arc::clone(&entry.policies));
             }
-            state.epoch
+            state.generation(org)
         };
-
-        match self.fetch(org).await {
-            Ok((version, policies)) => Ok(self.store(org, epoch, started, version, policies)),
-            Err(error) => {
-                // A refusal or an invalid set is not an outage: the host may no longer hold the
-                // right to read the set. Drop the entry and fail closed (rulings R12a, R12b).
-                if matches!(error, PolicyLoadError::Denied | PolicyLoadError::Invalid(_)) {
-                    self.lock().entries.remove(&org);
-                    tracing::warn!(%org, %error, "the policy refresh was refused or not valid; the cached set is dropped");
-                    return Err(error);
-                }
-                // An outage. The fetch took time, so read the clock again and use the entry that
-                // is in the map now: an event can have dropped it, and a newer load can have
-                // replaced it.
-                let now = (self.clock)();
-                let mut state = self.lock();
-                match state.entries.get(&org) {
-                    Some(entry) if age_at(now, entry).is_some_and(|age| age < MAX_AGE) => {
-                        tracing::warn!(%org, %error, "the policy fetch failed; the cached set is used");
-                        Ok(Arc::clone(&entry.policies))
-                    }
-                    Some(_) => {
-                        // The entry is too old to use. Drop it, and say why.
-                        state.entries.remove(&org);
-                        tracing::warn!(%org, %error, "the policy fetch failed and the cached set is expired");
-                        Err(PolicyLoadError::Expired)
-                    }
-                    None => Err(error),
-                }
+        if let Fetched::Current(policies) = self.fetch_and_store(org, started, generation).await? {
+            return Ok(policies);
+        }
+        // An invalidation, or a refusal, came during the fetch. The answer can be older than that
+        // event, so it is not used. Fetch once more from the new generation.
+        let started = (self.clock)();
+        let generation = self.lock().generation(org);
+        match self.fetch_and_store(org, started, generation).await? {
+            Fetched::Current(policies) => Ok(policies),
+            Fetched::Superseded => {
+                // Superseded again. Fail closed, so the call is denied (A2).
+                tracing::warn!(%org, "the policy set changed during two fetches; the load fails");
+                Err(PolicyLoadError::Unavailable("the policy set changed during the fetch".to_owned()))
             }
         }
     }
@@ -555,10 +607,64 @@ mod tests {
         assert_eq!(iam.calls().len(), 2, "the cache holds the newer version");
     }
 
+    // Item a: an invalidation of one org does not touch a refresh of another org.
     #[tokio::test]
-    async fn a_fetch_that_started_before_an_invalidation_is_not_stored() {
+    async fn an_invalidation_of_one_org_does_not_stop_the_store_of_another_org() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(1)));
+        let old_b = source.load(org(2)).await.unwrap();
+        clock.advance(secs(31));
+        let gate = iam.push_gated(Ok(set(2)));
+        let refresh_b = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(2)).await }
+        });
+        wait_for_calls(&iam, 2).await;
+        source.invalidate(org(1));
+        gate.send(()).unwrap();
+        let new_b = join(refresh_b).await.unwrap();
+        assert!(!Arc::ptr_eq(&old_b, &new_b), "the refresh gave the new set");
+        // The new set is stored: an outage now serves the new set, not the old one.
+        clock.advance(secs(31));
+        iam.push(Err(tonic::Status::unavailable("down")));
+        let during_outage = source.load(org(2)).await.unwrap();
+        assert!(Arc::ptr_eq(&new_b, &during_outage), "the outage serves the newest set");
+        assert_eq!(iam.calls().len(), 3);
+    }
+
+    // Item b: a refusal advances the generation, so an older delayed fetch is not stored.
+    #[tokio::test]
+    async fn a_fetch_that_started_before_a_refusal_is_not_stored() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(1)));
+        source.load(org(1)).await.unwrap();
+        clock.advance(secs(31));
+        // The first refresh waits. The second refresh is refused.
+        let gate = iam.push_gated(Ok(set(1)));
+        iam.push(Err(tonic::Status::permission_denied("role revoked")));
+        let slow = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        wait_for_calls(&iam, 2).await;
+        assert_eq!(source.load(org(1)).await.expect_err("refused"), PolicyLoadError::Denied);
+        // The slow fetch ends now. Its answer predates the refusal: it is not stored, and the
+        // retry that it makes is refused too.
+        iam.push(Err(tonic::Status::permission_denied("role revoked")));
+        gate.send(()).unwrap();
+        assert_eq!(join(slow).await.expect_err("the refused set is not used"), PolicyLoadError::Denied);
+        // No set is cached: the next load asks IAM.
+        iam.push(Err(tonic::Status::unavailable("down")));
+        assert!(source.load(org(1)).await.is_err(), "no pre-refusal set is cached");
+        assert_eq!(iam.calls().len(), 5);
+    }
+
+    // Item c: a load whose fetch is superseded by an invalidation fetches once more.
+    #[tokio::test]
+    async fn a_load_superseded_by_an_invalidation_fetches_once_more() {
         let (iam, _clock, source) = fixture();
         let gate = iam.push_gated(Ok(set(5)));
+        iam.push(Ok(set(6)));
         let slow = tokio::spawn({
             let source = Arc::clone(&source);
             async move { source.load(org(1)).await }
@@ -566,9 +672,50 @@ mod tests {
         wait_for_call(&iam).await;
         source.invalidate(org(1));
         gate.send(()).unwrap();
-        join(slow).await.unwrap();
-        iam.push(Ok(set(6)));
+        let from_slow = join(slow).await.unwrap();
+        assert_eq!(iam.calls().len(), 2, "the load fetched again after the event");
+        let cached = source.load(org(1)).await.unwrap();
+        assert!(Arc::ptr_eq(&from_slow, &cached), "the caller got the post-event set, and it is cached");
+        assert_eq!(iam.calls().len(), 2);
+    }
+
+    // Item c: a second supersession fails closed.
+    #[tokio::test]
+    async fn a_load_superseded_twice_fails_closed() {
+        let (iam, _clock, source) = fixture();
+        let first = iam.push_gated(Ok(set(5)));
+        let second = iam.push_gated(Ok(set(6)));
+        let slow = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        wait_for_call(&iam).await;
+        source.invalidate(org(1));
+        first.send(()).unwrap();
+        wait_for_calls(&iam, 2).await;
+        source.invalidate(org(1));
+        second.send(()).unwrap();
+        assert!(matches!(join(slow).await.expect_err("superseded twice"), PolicyLoadError::Unavailable(_)));
+        assert_eq!(iam.calls().len(), 2, "the retry is bounded to one");
+        iam.push(Ok(set(7)));
         source.load(org(1)).await.unwrap();
-        assert_eq!(iam.calls().len(), 2, "the load after the event fetched again");
+        assert_eq!(iam.calls().len(), 3, "nothing from the superseded fetches is cached");
+    }
+
+    // Item c with invalidate_all: the global generation also supersedes a fetch.
+    #[tokio::test]
+    async fn a_load_superseded_by_invalidate_all_fetches_once_more() {
+        let (iam, _clock, source) = fixture();
+        let gate = iam.push_gated(Ok(set(5)));
+        iam.push(Ok(set(6)));
+        let slow = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        wait_for_call(&iam).await;
+        source.invalidate_all();
+        gate.send(()).unwrap();
+        join(slow).await.unwrap();
+        assert_eq!(iam.calls().len(), 2, "the load fetched again after invalidate_all");
     }
 }

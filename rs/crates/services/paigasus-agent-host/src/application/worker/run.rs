@@ -171,8 +171,9 @@ impl RunWorker {
 
     /// Step 4 of spec §6.1 for one claim: resolve, screen, run and end the run.
     ///
-    /// The two store reads before the model call (the agent and the memory of the run start) are
-    /// raced against a lost lease and a shutdown (F6, [`guarded`]). The screen is not raced: it is
+    /// The two store reads before the model call (the agent and the memory of the run start) and
+    /// the IAM principal check between them are raced against a lost lease and a shutdown (F6,
+    /// [`guarded`]). The screen is not raced: it is
     /// CPU work with no store call, and the worker yields after each event, so a shutdown or a lost
     /// lease is seen at the check after the screen.
     async fn run_claim(&self, keeper: &LeaseKeeper, inbox: &InboxId, claim: &Claim, shutdown: &CancellationToken, run_started: Instant) -> Step {
@@ -232,10 +233,12 @@ impl RunWorker {
         // active member of the org of the agent. The check is the INBOX principal that the resolver
         // read from the inbox row (`agent.principal`), not the service principal of the agent. It
         // runs before the memory read and before any model call. An IAM error is transient, never
-        // a pass. The result is valid for this run only.
-        match p.principals.check(&agent.principal, agent.definition.id.org()).await {
-            Err(e) => return self.transient(keeper, claim, &passed, e.to_string(), None).await,
-            Ok(standing) if !standing.in_org || !standing.active => {
+        // a pass. The result is valid for this run only. The check is raced against a lost lease
+        // and a shutdown, as the store reads are: an interrupted check is never a pass.
+        match guarded(keeper, shutdown, p.principals.check(&agent.principal, agent.definition.id.org())).await {
+            Err(why) => return interrupted_run(why),
+            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None).await,
+            Ok(Ok(standing)) if !standing.in_org || !standing.active => {
                 tracing::warn!(run = %claim.run.uuid(), inbox = %inbox.uuid(), in_org = standing.in_org, active = standing.active, "the inbox principal is not an active member of the org; the run ends");
                 // The end is deterministic, as the same end of a runner. It is not a full commit, so no
                 // compaction follows. The run read and wrote no memory.
@@ -251,7 +254,7 @@ impl RunWorker {
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None).await,
                 };
             }
-            Ok(_) => {}
+            Ok(Ok(_)) => {}
         }
 
         let scope = MemoryScope::new(agent.definition.id.clone(), agent.principal.clone());
@@ -1488,6 +1491,50 @@ mod tests {
         assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
         assert_eq!(r.leases.releases(), 0);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1);
+    }
+
+    /// A shutdown during a hung principal check ends the run as interrupted: the lease is released,
+    /// the attempt is given back, and no memory read and no model call happen. An interrupted check
+    /// is never a pass.
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_during_a_hung_principal_check_releases_and_refunds() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            principals: FakePrincipalCheck::hung(),
+            ..Parts::default()
+        });
+        let shutdown = CancellationToken::new();
+        let stop = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            shutdown.cancel();
+        };
+        let (end, ()) = bounded(async { tokio::join!(r.worker.serve(handle(), &shutdown), stop) }).await;
+        assert_eq!(end, LeaseEnd::Shutdown);
+        assert_eq!(r.principals.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the check started");
+        assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0, "no memory read");
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
+        assert_eq!(r.leases.releases(), 0);
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1);
+    }
+
+    /// A lease loss during a hung principal check drops the lease with no write, no memory read
+    /// and no model call.
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_loss_during_a_hung_principal_check_drops() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            heartbeat: Err(HeartbeatError::LeaseLost),
+            principals: FakePrincipalCheck::hung(),
+            ..Parts::default()
+        });
+        assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+        assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0, "no memory read");
+        assert_eq!(r.runner.calls(), 0, "no model call on a lost lease");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
     /// F6: the memory read of the run start hangs. The heartbeat at 10 s finds the lease lost, the

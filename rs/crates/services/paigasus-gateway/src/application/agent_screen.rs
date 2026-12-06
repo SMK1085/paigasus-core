@@ -12,15 +12,17 @@
 //! is not "no finding": each judge `detector_error` gets `[agent_screen] judge_failure_severity`.
 //!
 //! The screen never calls `Limits::admit`, so it takes no slot of a request bucket. The judge
-//! tokens go to the org budget through [`Limits::screen_charger`]. A budget refusal skips the judge
-//! and gives one judge `detector_error`.
+//! tokens go to the org budget through [`Limits::screen_charger`]. The budget is checked only when
+//! the judge selected the call, before the judge runs (`DetectBatch::judge_admission`). A budget
+//! refusal skips the judge and gives one judge `detector_error`. A call that the judge does not
+//! select gets no budget check and no budget finding.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway_core::{MessageText, OnUnavailable};
+use paigasus_gateway_core::{MessageText, OnUnavailable, TokenCharger};
 use paigasus_kernel::detect::{DETECTOR_ERROR, Declared, Finding, NO_SEVERITY, Severity, ToolInput};
 use paigasus_kernel::tool_policy::ToolInvocation;
 use paigasus_observability::names;
@@ -32,7 +34,7 @@ use crate::adapters::http::error::GatewayError;
 use crate::application::detectors::DetectorPipeline;
 use crate::application::limits::Limits;
 use crate::application::tool_policy::{Lookup, PolicyCache};
-use crate::domain::detectors::{Caller, DetectBatch, Subject};
+use crate::domain::detectors::{Caller, DetectBatch, JudgeAdmission, Subject};
 use crate::domain::judge::DETECTOR_JUDGE;
 
 /// The IAM action that the caller needs on its org.
@@ -191,6 +193,25 @@ impl fmt::Debug for AgentScreen {
     }
 }
 
+/// The judge admission of one screen: the token budget of the org (§ 5.4).
+struct BudgetAdmission {
+    limits: Arc<Limits>,
+    org: Uuid,
+    failure_severity: Severity,
+}
+
+#[async_trait::async_trait]
+impl JudgeAdmission for BudgetAdmission {
+    async fn admit(&self) -> Result<Option<Arc<dyn TokenCharger>>, Finding> {
+        self.limits.screen_charger(self.org).await.map_err(|refusal| {
+            // A limits refusal of the judge tokens is a judge failure (§ 5.4).
+            tracing::info!(org = %self.org, reason = refusal.label(), "the token budget refused the judge of a screen");
+            metrics::counter!(names::GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL).increment(1);
+            Finding::new(DETECTOR_JUDGE, DETECTOR_ERROR, self.failure_severity, BUDGET_VERSION)
+        })
+    }
+}
+
 /// The opt-ins of one org.
 struct OrgOptIns {
     webhooks: Arc<[String]>,
@@ -230,34 +251,24 @@ impl AgentScreen {
             invocation: ToolInvocation::new(req.tool.as_str(), ToolInput::Json(req.args.to_string()), Declared::Yes),
             schema: req.tool_schema.filter(Value::is_object).map(Arc::new),
         };
-        let mut caller = Caller {
+        let caller = Caller {
             principal: Arc::from(req.principal.as_str()),
             session: req.session.thread.as_deref().and_then(|t| Uuid::try_parse(t).ok()),
             opt_in: opt.webhooks,
             judge: opt.judge,
         };
-        let mut extra = Vec::new();
-        let mut charger = None;
-        if caller.judge
-            && let Some(limits) = &self.limits
-        {
-            match limits.screen_charger(org).await {
-                Ok(c) => charger = c,
-                Err(refusal) => {
-                    // A limits refusal of the judge tokens is a judge failure (§ 5.4).
-                    tracing::info!(org = %org, reason = refusal.label(), "the token budget refused the judge of a screen");
-                    metrics::counter!(names::GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL).increment(1);
-                    caller.judge = false;
-                    extra.push(Finding::new(DETECTOR_JUDGE, DETECTOR_ERROR, self.settings.judge_failure_severity, BUDGET_VERSION));
-                }
-            }
-        }
         let request_id = paigasus_observability::current_ids().map(|ids| ids.request_id.to_string());
         let judge = caller.judge;
         let mut batch = DetectBatch::for_calls(Some(org), request_id, vec![subject], None, caller);
         if judge {
             batch.judge_all = true;
-            batch.charger = charger;
+            batch.judge_admission = self.limits.as_ref().map(|limits| {
+                Arc::new(BudgetAdmission {
+                    limits: Arc::clone(limits),
+                    org,
+                    failure_severity: self.settings.judge_failure_severity,
+                }) as Arc<dyn JudgeAdmission>
+            });
             let m = &req.messages;
             let mut users = vec![vec![m.first_user.as_str()]];
             if let Some(latest) = &m.latest_user {
@@ -267,8 +278,7 @@ impl AgentScreen {
         }
         let deadline = tokio::time::Instant::now() + self.settings.timeout + pipeline.judge_budget();
         let out = pipeline.run(batch, deadline).await;
-        let mut found: Vec<Finding> = out.findings.into_iter().flatten().collect();
-        found.extend(extra);
+        let found: Vec<Finding> = out.findings.into_iter().flatten().collect();
         Ok(self.response(found))
     }
 

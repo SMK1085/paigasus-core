@@ -10,6 +10,7 @@
 //! No error text holds the key, a URL or a request body. Each [`ProbeError`] names the step that
 //! failed.
 
+use paigasus_kernel::agent_policy::AgentPolicies;
 use paigasus_kernel::resource_name::Prn;
 use uuid::Uuid;
 
@@ -37,6 +38,10 @@ pub enum ProbeError {
     /// The read of the compiled agent policies failed.
     #[error("the read of the agent policies failed: {0}")]
     PolicyRead(String),
+    /// IAM sent a compiled set that this host cannot load, for example a newer schema revision.
+    /// Every runtime load would fail the same way, so the boot stops.
+    #[error("the host cannot load the agent policies that IAM sent: {0}")]
+    PolicyLoad(String),
     /// The health call to the screen route failed.
     #[error("the health call to the screen route failed: {0}")]
     Screen(String),
@@ -63,7 +68,7 @@ fn org_of_scope(scope_prn: &str) -> Option<Uuid> {
     Some(prn.resource_id())
 }
 
-/// The IAM steps: the key, the scope, the three rights and the policy read.
+/// The IAM steps: the key, the scope, the three rights and the policy read and load.
 ///
 /// # Errors
 ///
@@ -94,7 +99,11 @@ pub async fn probe_iam(iam: &dyn Iam, credential: &CallerCredential) -> Result<H
             }
         }
     }
-    iam.get_compiled_agent_policies(credential, &org_prn).await.map_err(|e| ProbeError::PolicyRead(e.to_string()))?;
+    let set = iam.get_compiled_agent_policies(credential, &org_prn).await.map_err(|e| ProbeError::PolicyRead(e.to_string()))?;
+    // Load the set with the same call as the runtime policy source. A set that the host cannot
+    // load (for example a newer schema revision) would fail every runtime load, so it stops the
+    // boot here. The error is the load error of the kernel.
+    AgentPolicies::load(&set.cedar, set.schema_revision).map_err(|e| ProbeError::PolicyLoad(e.to_string()))?;
     Ok(HostIdentity {
         principal_prn: key.principal_prn,
         org,
@@ -136,6 +145,7 @@ mod tests {
         deny: Option<&'static str>,
         policy_fails: bool,
         self_query_fails: bool,
+        schema_revision: u32,
         seen: Mutex<Vec<String>>,
     }
 
@@ -147,6 +157,7 @@ mod tests {
                 deny: None,
                 policy_fails: false,
                 self_query_fails: false,
+                schema_revision: 1,
                 seen: Mutex::default(),
             }
         }
@@ -183,7 +194,7 @@ mod tests {
             Ok(CompiledAgentSet {
                 version: 1,
                 cedar: String::new(),
-                schema_revision: 1,
+                schema_revision: self.schema_revision,
             })
         }
         async fn check_agent_principal(&self, _: &CallerCredential, _: &str, _: &str) -> Result<PrincipalStanding, IamError> {
@@ -263,6 +274,18 @@ mod tests {
         let iam = Script { policy_fails: true, ..Script::ok() };
         let Err(error) = probe_iam(&iam, &key()).await else { panic!("the probe must fail") };
         assert!(matches!(error, ProbeError::PolicyRead(_)));
+        assert!(!error.to_string().contains("secret-key"));
+    }
+
+    #[tokio::test]
+    async fn a_policy_set_that_the_host_cannot_load_fails_the_probe() {
+        let iam = Script {
+            schema_revision: paigasus_kernel::agent_policy::AGENT_SCHEMA_REVISION + 1,
+            ..Script::ok()
+        };
+        let Err(error) = probe_iam(&iam, &key()).await else { panic!("the probe must fail") };
+        assert!(matches!(error, ProbeError::PolicyLoad(_)), "{error:?}");
+        assert!(error.to_string().contains("cannot load"), "{error}");
         assert!(!error.to_string().contains("secret-key"));
     }
 }

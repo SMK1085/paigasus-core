@@ -409,13 +409,23 @@ impl DetectorPipeline {
             return (found, false);
         };
         let m = chosen.len();
+        // SMA-793 § 5.4: the admission runs only now, when the judge selected a call. A refusal
+        // gives its finding to each selected call, and the judge does not run.
+        let charger = match &batch.judge_admission {
+            None => batch.charger.clone(),
+            Some(admission) => match tokio::time::timeout_at(deadline, admission.admit()).await {
+                Ok(Ok(charger)) => charger,
+                Ok(Err(finding)) => return (chosen.into_iter().map(|i| (i, vec![finding.clone()])).collect(), false),
+                Err(_) => return (chosen.into_iter().zip(failed(Stage::Judge, stage.detector.as_ref(), DetectorError::Timeout, m)).collect(), false),
+            },
+        };
         let cut = (Instant::now() + stage.timeout).min(deadline);
         let judge_batch = Arc::new(DetectBatch {
             earlier: chosen.iter().map(|&i| findings[i].clone()).collect(),
             caller: batch.caller.clone(),
             deadline: cut,
             messages: batch.messages.clone(),
-            charger: batch.charger.clone(),
+            charger,
             ..DetectBatch::new(
                 batch.side,
                 batch.org,

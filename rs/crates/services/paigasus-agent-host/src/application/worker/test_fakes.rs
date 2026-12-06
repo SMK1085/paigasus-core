@@ -801,6 +801,8 @@ pub(crate) struct FakePrincipalCheck {
     pub answer: Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError>,
     pub calls: AtomicUsize,
     pub seen: StdMutex<Vec<(PrincipalId, uuid::Uuid)>>,
+    /// The check hangs and never returns.
+    pub blocks: bool,
 }
 
 impl FakePrincipalCheck {
@@ -814,7 +816,13 @@ impl FakePrincipalCheck {
             answer,
             calls: AtomicUsize::new(0),
             seen: StdMutex::default(),
+            blocks: false,
         }
+    }
+
+    /// A check that hangs and never returns.
+    pub fn hung() -> Self {
+        Self { blocks: true, ..Self::member() }
     }
 }
 
@@ -823,6 +831,9 @@ impl paigasus_agent_host_core::ports::PrincipalCheck for FakePrincipalCheck {
     async fn check(&self, principal: &PrincipalId, org: uuid::Uuid) -> Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         lock(&self.seen).push((principal.clone(), org));
+        if self.blocks {
+            std::future::pending::<()>().await;
+        }
         match &self.answer {
             Ok(s) => Ok(*s),
             Err(e) => Err(paigasus_agent_host_core::ports::PrincipalCheckError(e.0.clone())),

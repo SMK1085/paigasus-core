@@ -506,8 +506,11 @@ records with the agent export.
 entry on an `iam.agent_policy.>` event. For this, `agent-host-consumer` gets a core subscription
 on `iam.agent_policy.>` (C10); the comment in `subjects.env` and `permissions.md` change to say
 that the host reads these events and cannot publish them. An entry older than 300 s is not used,
-so the call fails closed. A policy change takes effect at once when the event arrives, and within
-30 s if the event is lost.
+so the call fails closed. A policy change takes effect at once when the event arrives. If the
+event is lost, the change takes effect at the next refresh, within 30 s, when that refresh
+succeeds. If the event is lost and the refresh fails with an outage, the host can still use a
+cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
+A refused or invalid refresh drops the entry at once, and the call is denied.
 
 ### 5.14 Identity, configuration and rollout
 

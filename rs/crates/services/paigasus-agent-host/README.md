@@ -420,7 +420,7 @@ Grant it through the IAM call `GrantRole`, with the `principal_prn` of the key i
 The screen route checks `ScreenToolCalls` for the key in `gateway.api_key_file`. If that key belongs to another principal, grant `agent_host` to that principal too.
 At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.
 A rollback of the agent host to a version before this change removes the check. A rollback of IAM makes the agent host fail its policy loads. The agent host then denies each call until IAM is back.
-After this upgrade, deploy the new `agent-host-consumer.creds` (see `docs/ops/RUNBOOK-nats.md` §9). Until then, policy changes have an effect only at the 30 s refresh.
+After this upgrade, deploy the new `agent-host-consumer.creds` (see `docs/ops/RUNBOOK-nats.md` §9). Until then, policy changes have an effect only at the next refresh, within 30 s, when that refresh succeeds. If the refresh fails with an outage, the host can still use a cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
 
 **Known gap.** `CheckAgentPrincipal` answers `NOT_FOUND` for an unknown organization before it checks the authorization of the caller. So an authenticated caller can test whether an organization id exists.
 
