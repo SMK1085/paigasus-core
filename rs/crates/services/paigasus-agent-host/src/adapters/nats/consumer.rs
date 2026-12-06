@@ -226,6 +226,21 @@ pub async fn handle_message(channels: &[BoundChannel], inboxes: &dyn InboxReposi
     }
 }
 
+/// The connect options of the consumer client, on top of its auth. `connect_and_check` uses them,
+/// and a test connects with them, so the production wiring of the event callback is pinned.
+///
+/// The identity may subscribe only on its own inbox prefix. Another prefix times out every request.
+/// The event callback shows a refusal of the agent policy subscription (SMA-793 sweep): the server
+/// answers a refused SUB with an error after the client queued it. `main` passes this client to
+/// the invalidation loop.
+pub(crate) fn consumer_connect_options(opts: async_nats::ConnectOptions) -> async_nats::ConnectOptions {
+    opts.name(CLIENT_NAME)
+        .custom_inbox_prefix(INBOX_PREFIX)
+        .retry_on_initial_connect()
+        .max_reconnects(None)
+        .event_callback(|event| async move { super::agent_policy_events::log_server_event(&event) })
+}
+
 /// A connected client with the checked durable.
 pub struct NatsSource {
     client: async_nats::Client,
@@ -258,15 +273,7 @@ pub async fn connect_and_check(cfg: &NatsConfig, channels: &[BoundChannel]) -> R
         }
         None => async_nats::ConnectOptions::new(),
     };
-    // The identity may subscribe only on its own inbox prefix. Another prefix times out every request.
-    // The event callback shows a refusal of the agent policy subscription (SMA-793 sweep): the server
-    // answers a refused SUB with an error after the client queued it.
-    opts = opts
-        .name(CLIENT_NAME)
-        .custom_inbox_prefix(INBOX_PREFIX)
-        .retry_on_initial_connect()
-        .max_reconnects(None)
-        .event_callback(|event| async move { super::agent_policy_events::log_server_event(&event) });
+    opts = consumer_connect_options(opts);
     if let Some(ca) = &cfg.ca_file {
         opts = opts.add_root_certificates(PathBuf::from(ca));
     }

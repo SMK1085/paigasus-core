@@ -214,6 +214,24 @@ mod tests {
         assert!(text.contains(AGENT_POLICY_SUBJECT) && text.contains("refused"), "{text}");
     }
 
+    /// Review M4: the consumer client of production logs the refusal too. The test connects with
+    /// the connect options of `connect_and_check`, so it fails if their event callback is removed.
+    #[tokio::test]
+    async fn the_consumer_client_logs_a_refused_subscription() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
+        let opts = crate::adapters::nats::consumer::consumer_connect_options(async_nats::ConnectOptions::new());
+        let client = opts.connect(fake_server(true).await.to_string()).await.expect("connect to the fake server");
+        let _subscriber = subscribe_confirmed(&client).await.expect("the client accepts the SUB locally");
+        let wait = async {
+            while !logs.text().contains("refused") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), wait).await;
+        let text = logs.text();
+        assert!(text.contains(AGENT_POLICY_SUBJECT) && text.contains("refused"), "{text}");
+    }
+
     /// The control: the same wait as above, at WARN level, and the log stays empty.
     #[tokio::test]
     async fn an_accepted_subscription_logs_no_error() {
