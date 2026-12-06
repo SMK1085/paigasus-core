@@ -42,7 +42,9 @@ the pre-provisioned durable `agent-host-inbox`, whose filter is `iam.organizatio
 own inbox prefix `_INBOX_AGH`, so it cannot read the deliveries of `gateway-consumer`, and
 `gateway-consumer` cannot read its deliveries. It holds `CONSUMER.INFO` for its boot check. It
 holds no `STREAM.INFO`, no `CONSUMER.CREATE` or `UPDATE` in any form, no subscribe on `iam.>` and
-no publish on `iam.>`. The agent host never creates a stream or a consumer. The durable is
+no publish on `iam.>`. Its one subject-level subscribe grant is the core subscription on
+`iam.agent_policy.>` (SMA-793 §5.13). It receives the agent policy events there. It adds no publish right
+and no JetStream API right. The agent host never creates a stream or a consumer. The durable is
 created by `provision.sh` with `--pull`, `--ack explicit`, `--deliver new`, `--max-deliver=-1`
 and `--wait 30s`, and one `--filter` for each entry of `AGENT_HOST_FILTER_SUBJECTS`. As for
 `gateway-consumer`, the filter is binding only because no CREATE verb is granted. The tests are in
@@ -202,7 +204,8 @@ Every user above is granted `subscribe` on exactly one inbox prefix — `_INBOX_
 `iam-publisher`, `_INBOX_GW.>` for `gateway-consumer`, `_INBOX_AGH.>` for `agent-host-consumer`,
 `_INBOX_PROV.>` for `iam-provisioner` — and
 no other inbox (`gateway-consumer`'s only other subscribe grant is the event subject
-`iam.policy.>`, §3.1). That prefix is not decorative: it is what stops one client in the account from
+`iam.policy.>`, §3.1, and the only other subscribe grant of `agent-host-consumer` is the event subject
+`iam.agent_policy.>`, SMA-793). That prefix is not decorative: it is what stops one client in the account from
 reading another client's JetStream acks or pull deliveries, both of which land on the requesting
 client's own inbox rather than on any event subject (§2, §3). The account-side grant only helps if
 the client is actually configured to use that exact prefix. `PublisherConfig.inbox_prefix`
@@ -283,8 +286,8 @@ lists (nothing in CI can reach a running broker to inspect a live stream's confi
 The gateway tool decision log has its own account, `PAIGASUS_GATEWAY`. A full `GATEWAY_DECISIONS`
 stream can then not use the disk of `IAM_EVENTS` (anti-goal A6). The account has its own
 JetStream limits: no memory storage, a disk limit, 2 streams and 32 consumers. The lists of the
-four identities are in `subjects.env` (`GW_DEC_*`). This table renders that file; if they differ,
-`subjects.env` is correct.
+five identities are in `subjects.env` (`GW_DEC_*` for four of them, `AGENT_HOST_DEC_PUBLISHER_*` for
+`agent-host-decision-publisher`). This table renders that file; if they differ, `subjects.env` is correct.
 
 | identity | deployed as | publish (allow) | subscribe (allow) |
 |---|---|---|---|

@@ -1343,8 +1343,18 @@ async fn the_agent_decision_publisher_publishes_agent_records_with_an_ack() {
 
     let (client, _events) = client_for(&fixture, &fixture.agent_dec_publisher, AGENT_DEC_PUBLISHER_INBOX).await;
     let js = jetstream::new(client);
-    let subject = format!("gateway.decision.{}.agent", Uuid::from_u128(7));
-    let ack = gw_publish(&js, &subject, "agent-decision-1").await;
+    // The shape of the recorder publish: the subject of `agent_subject`, a message id and `Nats-Expected-Stream`.
+    let subject = paigasus_gateway_core::decision_log::agent_subject(Uuid::from_u128(7));
+    let publish = jetstream::message::PublishMessage::build()
+        .message_id("agent-decision-1")
+        .expected_stream(GW_STREAM)
+        .payload("{}".into());
+    let ack = js
+        .send_publish(subject, publish)
+        .await
+        .expect("the publish is accepted locally")
+        .await
+        .expect("the agent publisher grant must deliver a PubAck");
     assert_eq!(ack.stream, GW_STREAM);
     assert_eq!(ack.sequence, 1);
 }
@@ -1355,7 +1365,13 @@ async fn the_agent_decision_publisher_cannot_publish_a_gateway_record() {
     let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
     let (client, mut events) = client_for(&fixture, &fixture.agent_dec_publisher, AGENT_DEC_PUBLISHER_INBOX).await;
     let org = Uuid::from_u128(7);
-    for subject in [format!("gateway.decision.{org}"), format!("gateway.decision.{org}.x"), format!("gateway.decision.{org}.agent.x")] {
+    for subject in [
+        format!("gateway.decision.{org}"),
+        format!("gateway.decision.{org}.x"),
+        format!("gateway.decision.{org}.agent.x"),
+        // `*` is one token: an org of two tokens does not match.
+        "gateway.decision.a.b.agent".to_string(),
+    ] {
         let subject: &'static str = Box::leak(subject.into_boxed_str());
         expect_publish_denied(&client, &mut events, subject).await;
     }

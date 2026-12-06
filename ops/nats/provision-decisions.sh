@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Provisions the gateway tool decision log (SMA-755 § 5.10): the PAIGASUS_GATEWAY account, its three
+# Provisions the gateway tool decision log (SMA-755 § 5.10): the PAIGASUS_GATEWAY account, its five
 # users, the GATEWAY_DECISIONS stream and (SMA-821) the GATEWAY_DECISIONS_GEN key-value bucket. Only this script makes the
 # bucket (D20); the relay only gets it. The account
 # allows 2 streams: the decision stream and the stream KV_GATEWAY_DECISIONS_GEN of the bucket use both.

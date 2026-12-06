@@ -91,7 +91,7 @@ add_user agent-host-consumer AGENT_HOST_CONSUMER_PUB AGENT_HOST_CONSUMER_SUB edi
 add_user iam-provisioner  PROVISIONER_PUB PROVISIONER_SUB
 
 # --- 2b. The gateway decision-log account (SMA-755) ----------------------------------------------
-# A separate account with its own limits and three users. It is a child run of the same bash, with the
+# A separate account with its own limits and five users. It is a child run of the same bash, with the
 # same OPERATOR, OUT_DIR, NATS_URL and PUSH. It is idempotent, so a re-run of this script is safe. On
 # pass two (PUSH=1) it also pushes its account and makes the GATEWAY_DECISIONS stream. It runs before the
 # resolver config below, so that the config holds both accounts.
