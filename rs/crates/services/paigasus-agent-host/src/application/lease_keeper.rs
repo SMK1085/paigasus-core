@@ -680,6 +680,7 @@ mod tests {
             token: LeaseToken(1),
             error: "model unavailable".into(),
             retry: Vec::new(),
+            usage: None,
         }
     }
 

@@ -145,6 +145,7 @@ fn output(end: RunEnd, context: Option<u64>) -> RunOutput {
         end,
         session: Vec::new(),
         last_call_usage: context.map(|input_tokens| RunUsage { input_tokens, ..RunUsage::default() }),
+        usage: None,
         overhead_tokens: 100,
     }
 }

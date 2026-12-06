@@ -748,11 +748,11 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_INPUT_TOKENS_TOTAL,
-        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run, flush or summary). A failed run reports no usage."
+        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run, flush or summary). A failed run adds the usage of the model calls that reported usage."
     );
     describe_counter!(
         names::AGENT_HOST_OUTPUT_TOKENS_TOTAL,
-        "Output tokens of agent model calls, labeled by phase (run, flush or summary). A failed run reports no usage."
+        "Output tokens of agent model calls, labeled by phase (run, flush or summary). A failed run adds the usage of the model calls that reported usage."
     );
     describe_histogram!(
         names::AGENT_HOST_RUN_OVERHEAD_TOKENS,

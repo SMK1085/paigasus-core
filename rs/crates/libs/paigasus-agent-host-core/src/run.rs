@@ -99,9 +99,21 @@ pub struct EventDelay {
 /// How a run ended, as the committer records it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunClass {
-    Completed { output: Option<String>, usage: RunUsage },
-    Stopped { output: Option<String>, reason: String, usage: RunUsage },
-    Deterministic { error: String, retry: Vec<EventDelay> },
+    Completed {
+        output: Option<String>,
+        usage: RunUsage,
+    },
+    Stopped {
+        output: Option<String>,
+        reason: String,
+        usage: RunUsage,
+    },
+    /// `usage` is the usage of the model calls of the run. `None` writes null token columns.
+    Deterministic {
+        error: String,
+        retry: Vec<EventDelay>,
+        usage: Option<RunUsage>,
+    },
 }
 
 /// Everything that one run commit writes.
@@ -158,6 +170,8 @@ pub struct BackOff {
     pub token: LeaseToken,
     pub error: String,
     pub retry: Vec<EventDelay>,
+    /// The usage of the model calls of the run. `None` writes null token columns.
+    pub usage: Option<RunUsage>,
 }
 
 /// The memory changes of a flush turn. The flush runs before a compaction (SMA-884).
