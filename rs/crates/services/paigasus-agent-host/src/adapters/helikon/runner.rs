@@ -16,9 +16,10 @@ use paigasus_helikon::runtime_tokio::TokioRunner;
 use sea_orm::DatabaseConnection;
 use tokio_util::sync::CancellationToken;
 
+use super::call_recorder::CallRecorder;
 use super::classify::{classify, flush_end, last_call_usage};
 use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
-use super::model_registry::ModelRegistry;
+use super::model_registry::{ModelRegistry, SharedModel};
 use super::permissions::{RunCtx, ToolCallPolicy, ToolTiers, run_context};
 use super::session::{PgRunSession, UserTurns, to_session_row};
 use super::{build_agent, build_flush_agent};
@@ -108,7 +109,9 @@ impl AgentRunner for HelikonAgentRunner {
             }
         };
         let limits = self.models.limits(&spec.agent.model_id);
-        let (agent, tools) = match build_agent(&spec.agent, model, limits.map(|l| l.max_output_tokens), history_len, spec.workspace) {
+        // One recorder for this run only: its record cannot reach another run (M8).
+        let recorder = CallRecorder::new(model);
+        let (agent, tools) = match build_agent(&spec.agent, SharedModel::new(recorder.clone()), limits.map(|l| l.max_output_tokens), history_len, spec.workspace) {
             Ok(built) => built,
             Err(e) => {
                 return RunOutput::of_end(RunEnd::Deterministic {
@@ -140,7 +143,7 @@ impl AgentRunner for HelikonAgentRunner {
             record_usage(UsagePhase::Run, &r.usage);
         }
         let last_call = last_call_usage(&result);
-        let end = classify(result, limits.map(|l| l.context_window_tokens));
+        let end = classify(result, limits.map(|l| l.context_window_tokens), &recorder.last_call());
         finish(end, last_call, overhead.total(), &session.take_buffer(), to_session_row)
     }
 
@@ -165,7 +168,9 @@ impl AgentRunner for HelikonAgentRunner {
             }
         };
         let limits = self.models.limits(&spec.agent.model_id);
-        let (agent, tools) = match build_flush_agent(&spec.agent, model, limits.map(|l| l.max_output_tokens), history_len, spec.workspace) {
+        // One recorder for this flush only (M8).
+        let recorder = CallRecorder::new(model);
+        let (agent, tools) = match build_flush_agent(&spec.agent, SharedModel::new(recorder.clone()), limits.map(|l| l.max_output_tokens), history_len, spec.workspace) {
             Ok(built) => built,
             Err(e) => return FlushEnd::Failed { error: e.to_string() },
         };
@@ -192,7 +197,7 @@ impl AgentRunner for HelikonAgentRunner {
         if let Ok(r) = &result {
             record_usage(UsagePhase::Flush, &r.usage);
         }
-        flush_outcome(flush_end(result, limits.map(|l| l.context_window_tokens)), run_ctx.check_failed())
+        flush_outcome(flush_end(result, limits.map(|l| l.context_window_tokens), &recorder.last_call()), run_ctx.check_failed())
     }
 }
 

@@ -677,11 +677,12 @@ pub struct ModelConfig {
     pub max_output_tokens: u32,
     /// The context window of the model, in tokens. Required. It is at least
     /// `max_output_tokens` plus 2 and at most 2000000. A smaller room admits no overhead budget.
-    /// Do not set it lower than the real window of the provider. The host treats a run or a flush
-    /// whose last model call reaches this value as a context-window stop: a run fails as
-    /// `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the
-    /// provider ended the turn normally. The run and the flush paths have no finish reason, so the
-    /// host uses only the usage there.
+    /// The host treats a run or a flush whose last model call ends with `Length` and reaches this
+    /// value as a context-window stop: a run fails as `deterministic`, and a flush ends
+    /// `context_exceeded`. Both close the thread. A normal end of the turn does not close it. If
+    /// the stream of the last call has no finish reason, or an unknown (`Other`) one, the host uses
+    /// only the usage. If this value is lower than the real window of the provider, a `max_tokens`
+    /// stop that reaches it also closes the thread.
     pub context_window_tokens: u32,
 }
 

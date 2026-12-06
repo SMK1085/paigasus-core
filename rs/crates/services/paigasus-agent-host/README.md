@@ -31,7 +31,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
 | `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
 | `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
-| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. Do not set it lower than the real window of the provider: a run whose last call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread (see Known limits). |
+| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value also closes the thread. A last call with no recorded finish, or with an unknown (`Other`) finish, also closes the thread when its usage reaches this value. This applies to a run and a flush only (see Known limits). |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -176,7 +176,8 @@ Each `[[models]]` table has these keys:
 - `model`: the model id that the gateway gets. It is not empty.
 - `max_output_tokens`: required. Range 1 to 128000.
 - `context_window_tokens`: required. It must be at least `max_output_tokens` plus 2 and at most 2000000.
-  Do not set it lower than the real window of the provider. If it is lower, a run whose last model call reaches this value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
+  If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value fails a run as `deterministic`, and a flush ends `context_exceeded`. Both close the thread. A normal end of the turn does not close the thread.
+  A last call with no recorded finish, or with an unknown (`Other`) finish, whose usage reaches this value also closes the thread. This applies to a run and a flush only.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
 The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
@@ -275,13 +276,19 @@ If the permission check of a flush call fails (for example, IAM or the gateway i
 This failure does not count toward the 3 failures that rotate the thread (Ruling RF2). So an outage of the decision path drops no context: the thread keeps all its events until the outage ends or the context overflows. The forced rotate also does not close the thread when its flush fails the check.
 One case closes the thread (Ruling RM1). If the flush ends `context_exceeded` after a failed check, the host commits only the memory writes that were allowed and recorded, then closes the thread, as for any `context_exceeded` flush (see below).
 It has at most 5 model calls and the run timeout. It stores no session events. Its memory changes commit before the summary call starts.
-The flush turn can end `context_exceeded`: its last model call fills the window, or the gateway returns the 400 error. The earlier calls of the turn can have changed the memory.
-The host then commits these memory changes first, then closes the thread. Three errors of this commit stop the close:
+The flush turn can end `context_exceeded`: its last model call ends with `Length` (or has no
+recorded finish) and fills the window, or the gateway returns the 400 error. The earlier calls of
+the turn can have changed the memory.
+After a `context_exceeded` flush, the host commits these memory changes first, then closes the thread. Three errors of this commit stop the close:
 - A lost lease drops the lease. The host writes nothing more.
 - An unknown outcome of the COMMIT drops the lease, and the host writes nothing more. The counter `agent_host_commit_outcome_unknown_total` goes up.
 - `NotCompactable` (an open deferral or a closed thread) ends the compaction with no close.
 
 A different error of this commit (for example a rejected memory change) does not stop the close. The host writes a WARN and closes the thread.
+A last flush call that ends with `Stop` at the window ends the flush `Done`, not `context_exceeded`. The compaction then goes on as for any `Done` flush, and the memory commits first.
+If that commit fails, the compaction fails: the host does not start the summary, and with `rotate` it does not close the thread.
+After a successful commit, `summarize` starts the summary call. The flush does not close the thread, but the summary call can still end `context_exceeded` and close it.
+After a successful commit, `rotate` closes the thread, as for every rotate.
 An agent without the `memory` tool gets no flush turn. The host counts the outcome `no_memory_tool` and goes on with the summary or the rotate.
 
 **The summary.** The summary call has the run timeout. It covers all events before the kept runs, an earlier summary included.
@@ -349,20 +356,30 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - The prompt cache looks back at most 20 positions from a breakpoint. In the soak test, each normal run adds 2 positions. A run with many tool calls can pass the limit and miss the cache.
 - The Anthropic stop reason `model_context_window_exceeded` maps to `Length`. The Bedrock provider 0.3.8 also maps this stop to `Length`.
   Bedrock signals an input that is over the window with a `ValidationException`, and the provider maps it to `ContextLengthExceeded`.
-  The host finds a stop at the window from the usage of the last model call. The input tokens include the cache reads and the cache writes.
-  When the input tokens and the output tokens are at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
+  The host finds a stop at the window from the finish reason and the usage of the last model call. The input tokens include the cache reads and the cache writes.
+  When the finish reason is `Length` and the sum of the input tokens and the output tokens is at least `context_window_tokens`, the host treats the end as `ContextLengthExceeded`.
+  For example, 190000 input tokens and 10000 output tokens fill a window of 200000 tokens.
   A run fails as `deterministic` and closes the thread. A flush and a summary end as `context_exceeded`, so a cut summary does not replace the history.
   A normal `max_tokens` stop ends at `max_output_tokens`. It stays below the window when the input is below the room (the window minus `max_output_tokens`).
+  A stop below the window keeps its end: a run is `completed` with the cut output.
+  A summary is `done` if its text is not empty. A summary that holds only white space fails.
   When the input is equal to the room and the output reaches `max_output_tokens`, the sum is equal to the window. The window rule then applies to that stop too.
-  It then keeps its end: a run is `completed` with the cut output, and a summary is `done`.
   A window-stop run still counts its tokens in the token counters (phase `run`). A run that ends with `ContextLengthExceeded` counts no tokens.
-  The run and the flush paths have no finish reason, so the host uses only the usage there. So `context_window_tokens` must not be lower than the real window of the provider.
-  If it is lower, a run whose last call ends at or above the configured value fails as `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the provider ended the turn normally.
-  The future fix is a per-call wrapper that records the finish reason and the usage of the last model call. It would also cover the tool-call `Length` path below.
+  A run and a flush record the finish reason and the usage of each model call with a wrapper around the model. The wrapper does not change the request or the stream.
+  A normal end of the turn (`end_turn`, or a tool call) does not close the thread, also at or above `context_window_tokens`.
+  If the stream of the last call of a run that ends normally, or of a flush that ends normally, has no finish reason, the host uses only the usage.
+  An unknown stop value (the provider maps it to `Other`) is handled like no finish. `MalformedOutput` and `ContentFilter` are normal ends.
+  A summary with no finish reason and a tool-call turn with no `Length` finish do not use this fallback. For them the window rule does not apply.
+  If `context_window_tokens` is lower than the real window of the provider, a `max_tokens` stop whose sum of input and output tokens reaches the configured value also closes the thread.
   The host does not apply this rule to a model that has no `[[models]]` limits.
-- A tool-call turn that the model cuts with `Length` fails as `deterministic`, and the thread stays open. The rule above does not apply to it.
-  The run result of that path holds no usage of the last model call, so the host cannot measure the window. A thread can fail in the same way on each event.
-  A later change covers it.
+- A tool-call turn that the model cuts with `Length` fails as `deterministic`. When the sum of the
+  input tokens and the output tokens of that call is at least `context_window_tokens`, the thread
+  closes, as for the stop above.
+  A flush ends `context_exceeded` in this case, and commits its memory changes before the close.
+  Below the window, the thread of the run stays open, and the flush fails.
+  The run fails as `deterministic` and stores no session rows. So the thread can fail in the same way on each later event.
+  This run ends with an error, so it counts no tokens in the token counters. But its model calls
+  used tokens.
 - Thinking is not supported together with compaction. No request carries a thinking setting, and a wire test enforces this.
 - One run that adds more than the space above the threshold still ends in `ContextLengthExceeded`, and the thread closes with no flush.
   The room is `context_window_tokens` minus `max_output_tokens`.
@@ -451,7 +468,8 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
-| `Completed` or `Stopped` whose last call fills the window | deterministic, and the thread closes |
+| `Completed` or `Stopped` whose last call ends with `Length` (or has no recorded finish, or an unknown `Other` finish) and fills the window | deterministic, and the thread closes |
+| `ToolCallsNotRun` with `Length` whose last call fills the window | deterministic, and the thread closes |
 | Other error | transient |
 
 **The pool pause.** The worker pool counts host faults in a row. After `worker.host_fault_pause_after` faults (default 3), every worker waits before its next claim.

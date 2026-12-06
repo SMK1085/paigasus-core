@@ -406,6 +406,47 @@ async fn a_max_tokens_stop_one_token_below_the_window_completes_the_run() {
     assert!(!closed, "the thread is closed");
 }
 
+/// A normal end at the window keeps its end (M8): the run records the finish reason `Stop`, and
+/// the configured window can be lower than the real one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_turn_stop_at_the_window_completes_the_run() {
+    let Some((rig, got)) = class_case(vec![window_stop_reply("end_turn", 10_000)], completed_want(1)).await else {
+        return;
+    };
+    assert_eq!(got.final_output.as_deref(), Some("a cut answ"));
+    let closed = support::scalar_bool(&rig.db, &format!("SELECT closed AS v FROM thread WHERE id = '{}'", got.thread_id)).await;
+    assert!(!closed, "the thread is closed");
+}
+
+/// A tool call that the model cuts at the window: 1000 uncached, 150000 cache-read and 39000
+/// cache-write input tokens and `output` output tokens. The window of `register_on` is 200000.
+fn tool_call_window_stop_reply(stop_reason: &str, output: u64) -> Reply {
+    let sse = tool_use_sse("toolu_cut", "memory", &json!({"command": "view", "path": "/memories"}));
+    Reply::Sse(with_usage(&with_stop_reason(&sse, stop_reason), 1000, 150_000, 39_000, output))
+}
+
+/// M8: a tool-call turn that stops at the window fails the run with `ToolCallsNotRun`. The usage of
+/// the last call is recorded per run, so the host closes the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_turn_stopped_at_the_context_window_closes_the_thread() {
+    let Some((rig, got)) = class_case(vec![tool_call_window_stop_reply("model_context_window_exceeded", 10_000)], deterministic_want()).await else {
+        return;
+    };
+    assert!(got.error.as_deref().is_some_and(|e| e.starts_with("the model stopped at the context window")), "{got:?}");
+    let closed = support::scalar_bool(&rig.db, &format!("SELECT closed AS v FROM thread WHERE id = '{}'", got.thread_id)).await;
+    assert!(closed, "the thread is not closed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_turn_cut_one_token_below_the_window_keeps_the_thread_open() {
+    let Some((rig, got)) = class_case(vec![tool_call_window_stop_reply("max_tokens", 9_999)], deterministic_want()).await else {
+        return;
+    };
+    assert!(got.error.as_deref().is_some_and(|e| !e.starts_with("the model stopped at the context window")), "{got:?}");
+    let closed = support::scalar_bool(&rig.db, &format!("SELECT closed AS v FROM thread WHERE id = '{}'", got.thread_id)).await;
+    assert!(!closed, "the thread is closed");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_429_billing_error_is_a_host_fault_with_its_retry_after() {
     let Some((_rig, got)) = class_case(vec![error_reply(429, "billing_error", "budget used", Some(120))], host_fault_want(1)).await else {
