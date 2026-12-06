@@ -36,12 +36,18 @@ enum AgentScreenState {
   AGENT_SCREEN_STATE_NOT_NEEDED = 1;
   AGENT_SCREEN_STATE_ON = 2;
   AGENT_SCREEN_STATE_DISABLED = 3;
+  // The screen was needed and did not finish: an error, or the decision deadline ended first.
+  // The call is denied (A2).
+  AGENT_SCREEN_STATE_FAILED = 4;
 }
 
 message AgentActionResult {
   bool permitted = 1;
   repeated string determining = 2;
   bool truncated = 3;
+  // The policies that errored on a `forbid`. An errored forbid denies, and `determining` then holds
+  // only the satisfied permits. `truncated` also covers this list.
+  repeated string errored_forbids = 4;
 }
 
 message AgentScreen {

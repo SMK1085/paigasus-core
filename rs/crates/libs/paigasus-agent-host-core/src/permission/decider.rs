@@ -16,6 +16,7 @@ use paigasus_kernel::to_cedar_uid;
 
 use super::ports::{AgentPolicySource, DecisionRecorder, Detection, ScreenFinding, Severity, ToolCall, ToolCallScreen};
 use super::reasons::{APPROVAL_NEEDED, CHECK_FAILED, POLICY_DENIED, TOOL_NOT_AVAILABLE, UNSAFE_CALL, code, finding_text};
+use super::tier::RiskTier;
 
 /// The final decision for one call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,12 +43,16 @@ pub enum Basis {
 /// The screen state of the record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScreenRecord {
-    /// The tier is not high risk, or the decision did not reach the screen.
+    /// The tier is not high risk, or the decision did not reach the screen (a tool that is not
+    /// available, a policy load error).
     NotNeeded,
     /// The screen ran with detection on, with these findings.
     On(Vec<ScreenFinding>),
     /// The screen ran with detection off for the org.
     Disabled,
+    /// The call needed the screen and it did not finish: a screen error, or the decision deadline
+    /// or a panic of the evaluation of a high-risk call. The call is denied (A2).
+    Failed,
 }
 
 /// The decision facts that go into the decision record. It never holds the raw arguments.
@@ -74,11 +79,23 @@ pub struct Evaluation {
 }
 
 impl Evaluation {
-    /// A failure of the decision path: Deny with "the permission check failed". Use it also when
-    /// the decision deadline expires.
+    /// A failure of the decision path before the screen: Deny with "the permission check failed".
+    /// For the deadline or a panic use [`Evaluation::interrupted`].
     #[must_use]
     pub fn failure() -> Self {
         Self::failed(ScreenRecord::NotNeeded)
+    }
+
+    /// A failure that ended the evaluation from outside: the decision deadline or a panic. The
+    /// host cannot know how far the screen got. A high-risk call needed the screen and has no
+    /// result of it, so the record says `Failed`. A lower tier never needed it.
+    #[must_use]
+    pub fn interrupted(tier: Option<RiskTier>) -> Self {
+        Self::failed(if tier.is_some_and(RiskTier::is_high_risk) {
+            ScreenRecord::Failed
+        } else {
+            ScreenRecord::NotNeeded
+        })
     }
 
     /// A failure that keeps the screen state that the decision reached.
@@ -182,7 +199,7 @@ fn screen_facts(screen: &ScreenRecord) -> (BTreeSet<String>, i64, bool) {
             let max = findings.iter().map(|f| f.severity.as_long()).max().unwrap_or(-1);
             (kinds, max, true)
         }
-        ScreenRecord::NotNeeded | ScreenRecord::Disabled => (BTreeSet::new(), -1, false),
+        ScreenRecord::NotNeeded | ScreenRecord::Disabled | ScreenRecord::Failed => (BTreeSet::new(), -1, false),
     }
 }
 
@@ -219,7 +236,7 @@ impl ToolCallDecider {
                     Detection::On => ScreenRecord::On(result.findings),
                     Detection::Disabled => ScreenRecord::Disabled,
                 },
-                Err(_) => return Evaluation::failure(),
+                Err(_) => return Evaluation::failed(ScreenRecord::Failed),
             }
         } else {
             ScreenRecord::NotNeeded
@@ -461,8 +478,36 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
                 let records = r.recorder.records();
                 assert_eq!(records[0].basis, Basis::Failure);
                 assert_eq!(records[0].reason_code, code::CHECK_FAILED);
+                assert_eq!(records[0].screen, ScreenRecord::Failed, "{error:?} {tier:?}: a failed screen is not `not_needed`");
             }
         }
+    }
+
+    /// A failure before the screen keeps `NotNeeded`: the decision never reached it.
+    #[tokio::test]
+    async fn a_policy_load_failure_keeps_the_screen_not_needed() {
+        let r = rig(FixedPolicySource::err(PolicyLoadError::Denied), FixedScreen::clean(), MemoryRecorder::new());
+        r.decide(&call(Some(RiskTier::ExternalWrite), 0)).await;
+        assert_eq!(r.screen.calls(), 0);
+        assert_eq!(r.recorder.records()[0].screen, ScreenRecord::NotNeeded);
+    }
+
+    /// SMA-793 sweep (Option B): an errored `forbid` still denies on basis `policy`, and the
+    /// verdict in the record names it.
+    #[tokio::test]
+    async fn an_errored_forbid_denies_on_policy_and_the_record_names_it() {
+        let set = r#"@id("p") permit(principal, action, resource);
+@id("f") forbid(principal, action == Pgs::Agents::Action::"InvokeTool", resource) when { context.session.turn + 9223372036854775807 > 0 };"#;
+        // The turn is 1, so the sum overflows and the forbid errors at run time.
+        let r = rig(FixedPolicySource::ok(policies(set)), FixedScreen::clean(), MemoryRecorder::new());
+        let outcome = r.decide(&call(Some(RiskTier::ReadOnly), 0)).await;
+        assert_eq!(outcome, denied(POLICY_DENIED));
+        let record = &r.recorder.records()[0];
+        assert_eq!(record.basis, Basis::Policy);
+        assert_eq!(record.decision, FinalDecision::Deny);
+        let invoke = &record.verdict.as_ref().expect("a policy verdict").invoke;
+        assert_eq!(invoke.determining, ["p"]);
+        assert_eq!(invoke.errored_forbids, ["f"]);
     }
 
     #[test]
@@ -473,6 +518,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
                 permitted: false,
                 determining: Vec::new(),
                 errored: Vec::new(),
+                errored_forbids: Vec::new(),
             },
             unattended: None,
             failed: true,
@@ -787,6 +833,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
                 permitted: false,
                 determining: Vec::new(),
                 errored: Vec::new(),
+                errored_forbids: Vec::new(),
             },
             unattended: None,
             failed: true,

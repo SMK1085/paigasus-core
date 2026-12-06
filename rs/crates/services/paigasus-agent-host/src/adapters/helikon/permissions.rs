@@ -185,11 +185,11 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
             Ok(Ok(evaluation)) => evaluation,
             Ok(Err(_)) => {
                 tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %tool_field, "the tool-call evaluation panicked; the call is denied");
-                Evaluation::failure()
+                Evaluation::interrupted(call.tier)
             }
             Err(_) => {
                 tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %tool_field, "the tool-call decision did not finish before its deadline; the call is denied");
-                Evaluation::failure()
+                Evaluation::interrupted(call.tier)
             }
         };
         let outcome = match AssertUnwindSafe(self.decider.commit(&call, evaluation)).catch_unwind().await {
@@ -262,7 +262,7 @@ mod tests {
     use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
     use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
     use paigasus_agent_host_core::permission::{
-        APPROVAL_NEEDED, Basis, CHECK_FAILED, DecisionRecorder, Detection, RecordError, ScreenCallError, ScreenResult, TOOL_NOT_AVAILABLE, ToolCallRecord, ToolCallScreen,
+        APPROVAL_NEEDED, Basis, CHECK_FAILED, DecisionRecorder, Detection, RecordError, ScreenCallError, ScreenRecord, ScreenResult, TOOL_NOT_AVAILABLE, ToolCallRecord, ToolCallScreen,
     };
     use paigasus_helikon::core::{AgentInput, ContentPart, Item, LlmAgent, MemorySession, PermissionMode, RunConfig, Runner, SessionEvent, Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
     use paigasus_helikon::runtime_tokio::TokioRunner;
@@ -513,6 +513,7 @@ mod tests {
         let records = recorder.records();
         assert_eq!(records.len(), 1, "the failure has a record");
         assert_eq!(records[0].basis, Basis::Failure);
+        assert_eq!(records[0].screen, ScreenRecord::Failed, "the deadline ended a screen of a high-risk call");
         assert!(ctx.check_failed());
         let deny = snapshotter.snapshot().into_vec().into_iter().find_map(|(key, _, _, value)| {
             let labels: Vec<String> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();

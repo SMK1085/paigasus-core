@@ -413,6 +413,7 @@ When you raise the webhook or judge budgets of the gateway, raise `decision_time
 The deadline of the screen call (5 s) and of the record write (3 s) are fixed in the code.
 
 **The decision record.** The agent host writes one record for each final decision, before the tool runs. The subject is `gateway.decision.<org>.agent`. The record never holds the raw arguments, only a keyed digest and the id of the key.
+The record of an action holds the determining policy ids and `errored_forbids`, the ids of the policies that errored on a `forbid`. An errored forbid denies the call, and `determining` then holds only the satisfied permits. The `screen` state is `not_needed`, `on`, `disabled` or `failed`. `failed` means that a high-risk call needed the screen and got no result: a screen error, or a deadline or a panic during the evaluation of a high-risk call. The call is denied and `basis` is `failure`. A failure before the screen keeps `not_needed`. Each list holds at most 16 ids, each cut to 128 bytes, and one `truncated` flag covers both lists.
 Three facts apply to the record:
 
 - The record says what the host decided, not that the tool ran. A run that is cancelled after the record leaves an `allow` record for a tool that did not run.

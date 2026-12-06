@@ -138,6 +138,12 @@ class AgentScreenState(betterproto2.Enum):
 
     DISABLED = 3
 
+    FAILED = 4
+    """
+    The screen was needed and did not finish: an error, or the decision deadline ended first.
+    The call is denied (A2).
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -145,6 +151,7 @@ class AgentScreenState(betterproto2.Enum):
             1: "AGENT_SCREEN_STATE_NOT_NEEDED",
             2: "AGENT_SCREEN_STATE_ON",
             3: "AGENT_SCREEN_STATE_DISABLED",
+            4: "AGENT_SCREEN_STATE_FAILED",
         }
 
     @classmethod
@@ -154,6 +161,7 @@ class AgentScreenState(betterproto2.Enum):
             "AGENT_SCREEN_STATE_NOT_NEEDED": 1,
             "AGENT_SCREEN_STATE_ON": 2,
             "AGENT_SCREEN_STATE_DISABLED": 3,
+            "AGENT_SCREEN_STATE_FAILED": 4,
         }
 
 
@@ -441,6 +449,14 @@ class AgentActionResult(betterproto2.Message):
     )
 
     truncated: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
+
+    errored_forbids: "list[str]" = betterproto2.field(
+        4, betterproto2.TYPE_STRING, repeated=True
+    )
+    """
+    The policies that errored on a `forbid`. An errored forbid denies, and `determining` then holds
+    only the satisfied permits. `truncated` also covers this list.
+    """
 
 
 default_message_pool.register_message(
