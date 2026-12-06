@@ -140,8 +140,9 @@ class AgentScreenState(betterproto2.Enum):
 
     FAILED = 4
     """
-    The screen was needed and did not finish: an error, or the decision deadline ended first.
-    The call is denied (A2).
+    The screen was needed and gave no result: a screen error, or a deadline or a panic of the
+    decision of a high-risk call. A deadline during the policy load of a high-risk call also
+    gives this state, although the screen has not started. The call is denied (A2).
     """
 
     @classmethod
