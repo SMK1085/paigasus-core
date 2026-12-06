@@ -788,7 +788,9 @@ async fn a_timed_out_run_records_the_snapshot_it_saw() {
     let recorder = DebuggingRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
     let (mut spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
-    spec.limits.timeout = Duration::from_millis(300);
+    // The deadline covers the whole run: call 1, the memory tool call and its database work, then
+    // call 2. It must be long enough for that work under load, and finite, because call 2 hangs.
+    spec.limits.timeout = Duration::from_secs(2);
     let out = two_call_runner(&db, Second::Hang).run(spec).await;
     assert!(matches!(out.end, RunEnd::Deterministic { .. }), "{:?}", out.end);
     assert_two_call_counters(&token_counters(&recorder), "run");
