@@ -260,6 +260,13 @@ Deploy the new `gateway-consumer.creds` with the gateway. Then restart the gatew
 reads the permissions from the user JWT when the client connects. Check that the log has no new
 `ServerError` line. Do not look for a metric: none exists.
 
+**The agent host (SMA-793).** The `agent-host-consumer` identity now also subscribes to
+`iam.agent_policy.>`, the agent policy events. For an existing user, `ops/nats/provision.sh` runs
+`nsc edit user`, and that re-issues the user JWT. After this upgrade, deploy the new
+`agent-host-consumer.creds` with the agent host, then restart the agent host. Until then the server
+refuses the subscription to the policy events. The agent host still works, but a policy change has an
+effect only at the next 30 s refresh of its policy cache.
+
 ---
 
 ## 10. The gateway decision log: account, stream and identities (SMA-755)

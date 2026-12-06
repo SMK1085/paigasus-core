@@ -72,7 +72,7 @@
 # grpc_addr = "https://iam.internal.example.com:9090"
 # tls = { mode = "tls" }    # optional: ca_cert_path (REPLACES the trust store), and
 #                           # client_cert_path with client_key_path (mTLS: both or neither)
-# call_timeout_ms = 2000    # 100 to 30000
+# call_timeout_ms = 2000    # 100 to 30000. With [permissions], less than permissions.decision_timeout_ms
 # For a loopback grpc_addr only: tls = { mode = "loopback_insecure" }
 
 # Tool-call permissions. The worker needs this section, so a host with worker.enabled = true
@@ -82,6 +82,7 @@
 # [permissions]
 # iam_api_key_file = "/etc/agent-host/iam.key"        # the API key for the policy set of the agents. One line
 # decision_timeout_ms = 5000                          # 1 to 60000. The deadline of one decision. Raise it when the gateway webhook or judge budgets go up
+#                                                     # It must be greater than iam.call_timeout_ms, or the config is refused
 # digest_key_file = "/etc/agent-host/digest.key"      # the key of the digest of the tool arguments
 # digest_key_id = "k1"                                # the id of that key. Each record holds it. Change it when the key changes
 #

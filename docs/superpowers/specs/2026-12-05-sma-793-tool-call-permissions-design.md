@@ -393,7 +393,7 @@ gateway fields (side, ingress, model, scope, key id, block code) have no meaning
 |---|---|
 | `decision_id` | a new v7 id; also the `Nats-Msg-Id`, so a retry inside 120 s is stored once |
 | `decided_at` | the time of the decision |
-| `instance_id`, `sequence` | one id for each worker process, and a dense counter in that process; a failed publish leaves a visible gap |
+| `instance_id`, `sequence` | one id for each worker process, and a dense counter for each org in that process; a failed publish leaves a visible gap |
 | `org` | the agent's org |
 | `principal_prn` | the inbox principal |
 | `agent_prn` | the agent |
