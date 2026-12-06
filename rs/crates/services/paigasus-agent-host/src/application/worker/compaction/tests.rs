@@ -521,6 +521,84 @@ async fn the_third_failure_rotates() {
     assert_eq!(total_compactions(&counters), 2);
 }
 
+/// Ruling RF2: a flush that ends with a failed permission check does not count toward
+/// `MAX_COMPACTION_FAILURES`. Three such flushes in a row (guard failures 0, 1 and 2 before each)
+/// write no failure to the guard and do not rotate the thread, so an outage drops no context.
+#[tokio::test(start_paused = true)]
+async fn three_check_failed_flushes_in_a_row_do_not_rotate_the_thread() {
+    for failures in 0..3 {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![FlushEnd::Failed {
+                error: paigasus_agent_host_core::permission::CHECK_FAILED.to_owned(),
+            }]),
+            guard: ThreadGuard { failures, ..ThreadGuard::default() },
+            // If the guard were written, it would return the next failure count.
+            compaction_results: vec![Ok(failures + 1)],
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert!(r.summarizer.calls().is_empty());
+        assert_eq!(r.runner.flush_specs().len(), 1, "no forced rotate flush (failures before: {failures})");
+        assert_eq!(r.calls(), ["Commit"], "no guard write and no close (failures before: {failures})");
+        let counters = Counters::take(&recorder);
+        assert_eq!(compactions(&counters, "summarize", "failed"), 1, "the failed compaction is still counted");
+        assert_eq!(total_compactions(&counters), 1);
+    }
+}
+
+/// Ruling RF2, the other side: a flush failure that is not a failed check still counts, and the
+/// third one rotates the thread.
+#[tokio::test(start_paused = true)]
+async fn a_third_non_check_flush_failure_still_rotates() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![FlushEnd::Failed { error: "refused".into() }, FlushEnd::Done]),
+        guard: ThreadGuard {
+            failures: 2,
+            ..ThreadGuard::default()
+        },
+        compaction_results: vec![Ok(3)],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Released);
+    assert_eq!(r.calls(), ["Commit", "Guard(Failed)", "CloseThread"]);
+    let counters = Counters::take(&recorder);
+    assert_eq!(compactions(&counters, "summarize", "failed"), 1);
+    assert_eq!(compactions(&counters, "rotate", "done"), 1);
+}
+
+/// Ruling RF2 in the forced rotate: after three counted failures, a flush that fails its permission
+/// check does not close the thread. The thread keeps its context; the count stays, so the next
+/// compaction tries the rotate again.
+#[tokio::test(start_paused = true)]
+async fn a_check_failed_flush_before_the_forced_rotate_keeps_the_thread() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![
+            FlushEnd::Failed { error: "refused".into() },
+            FlushEnd::Failed {
+                error: paigasus_agent_host_core::permission::CHECK_FAILED.to_owned(),
+            },
+        ]),
+        guard: ThreadGuard {
+            failures: 2,
+            ..ThreadGuard::default()
+        },
+        compaction_results: vec![Ok(3)],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Released);
+    assert_eq!(r.runner.flush_specs().len(), 2, "the forced rotate tried the flush");
+    assert_eq!(r.calls(), ["Commit", "Guard(Failed)"], "no close after a check-failed flush");
+    let counters = Counters::take(&recorder);
+    assert_eq!(compactions(&counters, "summarize", "failed"), 1);
+    assert_eq!(compactions(&counters, "rotate", "done"), 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn context_exceeded_in_the_flush_closes_the_thread() {
     let recorder = DebuggingRecorder::new();

@@ -176,17 +176,23 @@ pub struct CanonicalRequest<M>(pub M);
 /// request stays as it is and a `warn` line says so: the request still goes out, but its bytes
 /// can then depend on map order.
 fn canonical_request(request: ModelRequest) -> ModelRequest {
+    canonical_round_trip(request)
+}
+
+/// The JSON round trip of [`canonical_request`], for any value.
+fn canonical_round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(request: T) -> T {
     let value = match serde_json::to_value(&request) {
         Ok(value) => value,
-        Err(e) => {
-            tracing::warn!(error = %e, "the model request was sent without canonical key order: it does not serialize");
+        // The serde error text can quote request content, so only a fixed text goes into the log.
+        Err(_) => {
+            tracing::warn!("the model request was sent without canonical key order: it does not serialize");
             return request;
         }
     };
     match serde_json::from_value(canonical_json(value)) {
         Ok(canonical) => canonical,
-        Err(e) => {
-            tracing::warn!(error = %e, "the model request was sent without canonical key order: it does not deserialize");
+        Err(_) => {
+            tracing::warn!("the model request was sent without canonical key order: it does not deserialize");
             request
         }
     }
@@ -668,6 +674,31 @@ mod tests {
         let key = write(&dir, "k", KEY.as_bytes());
         let mut models = ModelRegistry::default();
         register(&mut models, &gateway(base_url, &key, None), &[]).unwrap()
+    }
+
+    /// C-M3: the serde error text can quote request content, so the warn line holds a fixed text
+    /// only. The type serializes as a string and reads back only as a number, so the read fails
+    /// with an error that quotes the string.
+    #[test]
+    fn a_failed_round_trip_logs_no_request_content() {
+        const MARKER: &str = "zq-request-marker-5e1a";
+        #[derive(Debug, PartialEq)]
+        struct OneWay(String);
+        impl serde::Serialize for OneWay {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(&self.0)
+            }
+        }
+        impl<'de> serde::Deserialize<'de> for OneWay {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                <u64 as serde::Deserialize>::deserialize(d).map(|n| Self(n.to_string()))
+            }
+        }
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        assert_eq!(canonical_round_trip(OneWay(MARKER.to_owned())), OneWay(MARKER.to_owned()), "the value goes out as it is");
+        let text = logs.text();
+        assert!(text.contains("the model request was sent without canonical key order: it does not deserialize"), "{text}");
+        assert!(!text.contains(MARKER), "the log line quotes the request: {text}");
     }
 
     #[tokio::test]

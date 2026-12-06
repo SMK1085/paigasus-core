@@ -138,6 +138,8 @@ impl AgentDecisionRecord {
     /// char boundary.
     #[must_use]
     pub fn capped(mut self) -> Self {
+        // `thread_id`, `run_id` and `reason_code` are not cut: the agent host makes them (a UUID,
+        // a canonical PRN, a fixed code). Any free-text input that goes into them must be cut here.
         self.tool_truncated |= cut(&mut self.tool, AGENT_TOOL_MAX_BYTES);
         cap_action(&mut self.invoke);
         cap_action(&mut self.unattended);

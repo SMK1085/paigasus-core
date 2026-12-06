@@ -172,6 +172,37 @@ async fn the_sequence_is_dense_in_one_process() {
     assert_eq!(last.sequence, 0);
 }
 
+/// B-I1: one worker serves many orgs. The sequence is per org, so the export of each org (one
+/// org's stream) sees a dense sequence, and no org sees the decision volume of another org.
+#[tokio::test]
+async fn the_sequence_is_dense_per_org_when_two_orgs_interleave() {
+    let Some(b) = broker("the_sequence_is_dense_per_org_when_two_orgs_interleave", Some(DECISION_STREAM)).await else {
+        return;
+    };
+    let rec = recorder(&b.url).await;
+    let org_b = Uuid::from_u128(0x0190_a100_0000_7000_8000_0000_0000_00b2);
+    let call_b = || {
+        let mut c = call();
+        c.agent = AgentId::new(org_b, Uuid::from_u128(0xb6));
+        c.run = RunId::new(org_b, Uuid::from_u128(0xb7));
+        c
+    };
+    // A A B A B B A: the order that one worker can give for two orgs.
+    for to_b in [false, false, true, false, true, true, false] {
+        let c = if to_b { call_b() } else { call() };
+        rec.record(&c, &denied()).await.expect("publishes");
+    }
+    let records: Vec<_> = stored(&b.js)
+        .await
+        .into_iter()
+        .map(|(_, _, p)| from_agent_event(pb::AgentToolDecisionEvent::decode(p.as_slice()).unwrap()).unwrap())
+        .collect();
+    let of = |o: Uuid| records.iter().filter(|r| r.org == o).map(|r| r.sequence).collect::<Vec<_>>();
+    assert_eq!(of(org()), vec![0, 1, 2, 3], "org A has a dense sequence from the start value");
+    assert_eq!(of(org_b), vec![0, 1, 2], "org B has its own dense sequence from the start value");
+    assert!(records.iter().all(|r| r.instance_id == records[0].instance_id), "one instance id for the process");
+}
+
 #[tokio::test]
 async fn the_record_holds_the_digest_not_the_arguments() {
     let Some(b) = broker("the_record_holds_the_digest_not_the_arguments", Some(DECISION_STREAM)).await else {

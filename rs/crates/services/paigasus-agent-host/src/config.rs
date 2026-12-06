@@ -898,6 +898,10 @@ pub enum ConfigError {
     PermissionsNeedNats,
     #[error("{0} must not be blank")]
     PermissionsBlank(&'static str),
+    /// Ruling RF3: a hung IAM call must end before the decision deadline, so the stale policy
+    /// entry can still be used.
+    #[error("iam.call_timeout_ms ({iam}) must be less than permissions.decision_timeout_ms ({decision}): a hung IAM call must end before the decision deadline, so the stale policy can still be used")]
+    IamCallTimeoutNotBelowDecisionTimeout { iam: u64, decision: u64 },
     #[error("`[[agents]]` is removed; use the agent API (SMA-852)")]
     AgentsRemoved,
     #[error("grpc_addr needs an [iam] section")]
@@ -1356,6 +1360,15 @@ impl Config {
                 value,
                 min,
                 max,
+            });
+        }
+        // `validate_permissions` returned above when `[iam]` is missing.
+        if let Some(iam) = &self.iam
+            && iam.call_timeout_ms >= perm.decision_timeout_ms
+        {
+            return Err(ConfigError::IamCallTimeoutNotBelowDecisionTimeout {
+                iam: iam.call_timeout_ms,
+                decision: perm.decision_timeout_ms,
             });
         }
         Ok(())
@@ -3097,7 +3110,10 @@ mod tests {
         for (ms, ok) in [(0_u64, false), (1, true), (60_000, true), (60_001, false)] {
             let section = PERM_SECTION.replacen("digest_key_id = \"k1\"\n", &format!("digest_key_id = \"k1\"\ndecision_timeout_ms = {ms}\n"), 1);
             let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, &section]);
-            let want = if ok {
+            let want = if ok && ms <= 2000 {
+                // In the range, but not above the default iam.call_timeout_ms (Ruling RF3).
+                Err(ConfigError::IamCallTimeoutNotBelowDecisionTimeout { iam: 2000, decision: ms })
+            } else if ok {
                 Ok(())
             } else {
                 Err(ConfigError::ValueOutOfRange {
@@ -3109,6 +3125,31 @@ mod tests {
             };
             assert_eq!(cfg.validate(), want, "decision_timeout_ms = {ms}");
         }
+    }
+
+    /// Ruling RF3: an IAM call must end before the decision deadline, or a hung IAM ends the
+    /// decision before the stale-entry fallback can work.
+    #[test]
+    fn an_iam_call_timeout_at_or_over_the_decision_timeout_is_refused() {
+        for (iam_ms, decision_ms, ok) in [(2000_u64, 2000_u64, false), (2000, 1999, false), (2000, 2001, true), (5000, 5000, false), (100, 101, true)] {
+            let iam = format!("{PERM_IAM}call_timeout_ms = {iam_ms}\n");
+            let section = PERM_SECTION.replacen("digest_key_id = \"k1\"\n", &format!("digest_key_id = \"k1\"\ndecision_timeout_ms = {decision_ms}\n"), 1);
+            let got = perm_cfg(&[GATEWAY, MODEL, &iam, PERM_NATS, &section]).validate();
+            if ok {
+                assert_eq!(got, Ok(()), "iam {iam_ms} ms, decision {decision_ms} ms");
+            } else {
+                let text = got.expect_err("refused").to_string();
+                assert_eq!(
+                    text,
+                    format!(
+                        "iam.call_timeout_ms ({iam_ms}) must be less than permissions.decision_timeout_ms ({decision_ms}): a hung IAM call must end before the decision deadline, so the stale policy can still be used"
+                    ),
+                    "iam {iam_ms} ms, decision {decision_ms} ms"
+                );
+            }
+        }
+        // The defaults (2000 and 5000) pass.
+        assert_eq!(perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, PERM_SECTION]).validate(), Ok(()));
     }
 
     #[test]

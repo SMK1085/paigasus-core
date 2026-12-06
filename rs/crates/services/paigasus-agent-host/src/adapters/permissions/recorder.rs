@@ -17,8 +17,9 @@
 //! subject stores nothing. The client uses the inbox prefix [`DECISION_INBOX_PREFIX`], the only
 //! inbox that the `agent-host-decision-publisher` identity can read.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use async_nats::jetstream::{self, context::PublishErrorKind, message::PublishMessage};
@@ -54,7 +55,7 @@ pub struct RecordHeader {
     pub decided_at: SystemTime,
     /// The id of this worker process.
     pub instance_id: Uuid,
-    /// The dense counter of this process.
+    /// The dense counter of the org of the record in this process.
     pub sequence: u64,
 }
 
@@ -209,7 +210,11 @@ async fn publish_acked(js: &jetstream::Context, subject: String, msg: PublishMes
 pub struct NatsDecisionRecorder {
     js: jetstream::Context,
     instance_id: Uuid,
-    sequence: AtomicU64,
+    /// The next sequence number of each org. One worker serves many orgs, and the export of an
+    /// org reads only that org's records, so each org has its own dense counter from 0. A
+    /// counter for the whole process would show false gaps in an org's export and leak the
+    /// decision volume of the other orgs (B-I1).
+    sequences: Mutex<HashMap<Uuid, u64>>,
     digest: DigestKey,
 }
 
@@ -249,7 +254,7 @@ impl NatsDecisionRecorder {
         Ok(Self {
             js: jetstream::new(client),
             instance_id: mint_uuid(),
-            sequence: AtomicU64::new(0),
+            sequences: Mutex::new(HashMap::new()),
             digest,
         })
     }
@@ -264,8 +269,8 @@ impl NatsDecisionRecorder {
         publish_acked(&self.js, AGENT_PROBE_SUBJECT.to_owned(), msg).await
     }
 
-    /// The record of one call, with a new decision id and the next sequence number. A failed
-    /// publish leaves a gap in the sequence, which the export shows.
+    /// The record of one call, with a new decision id and the next sequence number of its org. A
+    /// failed publish leaves a gap in the sequence of that org, which the export shows.
     ///
     /// # Errors
     ///
@@ -275,9 +280,19 @@ impl NatsDecisionRecorder {
             decision_id: mint_uuid(),
             decided_at: SystemTime::now(),
             instance_id: self.instance_id,
-            sequence: self.sequence.fetch_add(1, Ordering::SeqCst),
+            sequence: self.next_sequence(call.agent.org()),
         };
         build_record(call, record, header, &self.digest)
+    }
+
+    /// The next sequence number of `org`, from 0. A poisoned lock still gives a number: the map
+    /// holds only counters, so no half-written state can be in it.
+    fn next_sequence(&self, org: Uuid) -> u64 {
+        let mut sequences = self.sequences.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next = sequences.entry(org).or_insert(0);
+        let sequence = *next;
+        *next += 1;
+        sequence
     }
 
     /// Publish one record on `gateway.decision.<org>.agent` and wait for the PubAck.

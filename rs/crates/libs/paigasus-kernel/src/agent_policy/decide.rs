@@ -120,7 +120,8 @@ fn evaluate(call: &AgentCall, action: &str, policies: &AgentPolicies) -> Option<
         .errors()
         .map(|e| {
             let AuthorizationError::PolicyEvaluationError(pe) = e;
-            errored_forbid |= policies.meta.get(pe.policy_id()).is_some_and(|(_, effect)| *effect == Effect::Forbid);
+            // A policy with no meta entry has an unknown effect: count it as a forbid (fail closed).
+            errored_forbid |= policies.meta.get(pe.policy_id()).is_none_or(|(_, effect)| *effect == Effect::Forbid);
             name(pe.policy_id())
         })
         .collect();
@@ -166,5 +167,46 @@ pub fn decide_agent_call(call: &AgentCall, policies: &AgentPolicies) -> AgentVer
         invoke,
         unattended: Some(unattended),
         failed: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::agent_policy::AGENT_SCHEMA_REVISION;
+
+    fn call() -> AgentCall {
+        AgentCall {
+            principal: CedarUid {
+                entity_type: "Pgs::Iam::Principal".to_owned(),
+                entity_id: "0190a1d4-0000-7000-8000-000000000003".to_owned(),
+            },
+            org: uuid::Uuid::from_u128(0xaa),
+            agent: "prn:pgs:agents:::agent/a".to_owned(),
+            tool: "t".to_owned(),
+            tool_risk: "read_only".to_owned(),
+            findings: BTreeSet::new(),
+            max_severity: -1,
+            screened: true,
+            thread: "thread-1".to_owned(),
+            turn: 1,
+        }
+    }
+
+    /// A-M2: an errored policy with no meta entry counts as a forbid, so the code fails closed on
+    /// its own and does not trust that `load` filled the meta map for every policy.
+    #[test]
+    fn an_errored_policy_with_no_meta_entry_denies() {
+        let text = r#"@id("p") permit(principal, action, resource);
+@id("e") permit(principal, action, resource) when { context.tool < 3 };"#;
+        let mut policies = AgentPolicies::load(text, AGENT_SCHEMA_REVISION).expect("the set loads");
+        // Keep the meta entry of the clean permit only.
+        policies.meta = policies.meta.into_iter().filter(|(_, (id, _))| id == "p").collect::<BTreeMap<_, _>>();
+        let v = decide_agent_call(&call(), &policies);
+        assert_eq!(v.invoke.errored.len(), 1, "{v:?}");
+        assert!(!v.invoke.permitted, "an errored policy of unknown effect must not let the call through: {v:?}");
+        assert_eq!(v.decision, AgentDecision::Deny);
     }
 }

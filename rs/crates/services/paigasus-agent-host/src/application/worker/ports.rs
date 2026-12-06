@@ -34,7 +34,8 @@ pub struct RunLimits {
 
 /// The call index counter of one run (SMA-793 spec §5.5). The run and every flush turn of its
 /// compaction share one counter, so (run, turn, call index) is unique within the run: a flush turn
-/// has the run id and the turn of the run before it.
+/// has the run id of the run before it, and the turn of that run + 1 (the run's user turn is
+/// stored when the flush reads the turn count).
 #[derive(Debug, Clone, Default)]
 pub struct CallCounter(Arc<AtomicU64>);
 
