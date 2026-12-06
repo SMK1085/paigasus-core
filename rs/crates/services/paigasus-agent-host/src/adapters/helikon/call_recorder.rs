@@ -54,8 +54,11 @@ impl CallRecorder {
     /// call sent a usage event. The stream does not need to be read to its end.
     #[must_use]
     pub fn total(&self) -> Option<TokenUsage> {
+        // Lock `last` first, then `done`, in the same order as `invoke`. Both reads happen under
+        // one hold of `last`, so a call cannot move between the two values.
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         let done = *self.done.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = self.last.lock().unwrap_or_else(PoisonError::into_inner).usage;
+        let current = last.usage;
         match (done, current) {
             (Some(a), Some(b)) => Some(add(&a, &b)),
             (a, b) => a.or(b),
