@@ -15,12 +15,21 @@
 //!   subscription calls it when IAM publishes `iam.agent_policy.set_published`.
 //!
 //! Each org has a generation, and the cache has one global generation. An invalidation of an org,
-//! and a refusal or an invalid answer for it, advance the generation of that org.
-//! [`CachedAgentPolicySource::invalidate_all`] advances the global generation. A fetch that ends
-//! in a later generation than the one it started in is superseded: its answer is not stored and
-//! not returned. The load then fetches once more. If that fetch is superseded too, the load fails
-//! with [`PolicyLoadError::Unavailable`], so the call is denied. An invalidation of one org never
-//! supersedes a fetch of another org. A newer version is never replaced by an older one.
+//! and a refusal or an invalid answer for it in the current generation, advance the generation of
+//! that org. [`CachedAgentPolicySource::invalidate_all`] advances the global generation. A fetch
+//! that ends in a later generation than the one it started in is superseded (ruling RC2):
+//!
+//! - A superseded set is not stored and not returned. The load fetches once more. If that fetch
+//!   is superseded too, the load fails with [`PolicyLoadError::Unavailable`].
+//! - A superseded refusal or invalid answer fails the load. It does not drop the entry, because
+//!   that entry came after the event.
+//! - A superseded outage fails the load, with no retry and no cached set.
+//!
+//! A failed load denies the call. An invalidation of one org never supersedes a fetch of another
+//! org. A newer version is never replaced by an older one.
+//!
+//! The policy text is compiled in the blocking pool, so that the decision deadline also bounds
+//! the compile (ruling RC3).
 //!
 //! Only an answer from IAM with `version = 0` gives the default set. The text of that set comes
 //! from IAM. The host holds no copy of it, so an error never gives the default set.
@@ -44,6 +53,10 @@ pub const MAX_AGE: Duration = Duration::from_secs(300);
 /// The source of the current time. It must be monotonic. An entry whose `fetched_at` is later
 /// than the clock is treated as expired. A test sets its own.
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// The compile of a policy text. Production code uses [`AgentPolicies::load`]. A test sets its
+/// own, to make a compile that blocks or panics.
+type Compile = Arc<dyn Fn(&str, u32) -> Result<AgentPolicies, String> + Send + Sync>;
 
 /// A cached set.
 struct Entry {
@@ -95,6 +108,7 @@ pub struct CachedAgentPolicySource {
     iam: Arc<dyn Iam>,
     credential: CallerCredential,
     clock: Clock,
+    compile: Compile,
     state: Mutex<State>,
 }
 
@@ -103,10 +117,20 @@ impl CachedAgentPolicySource {
     /// the cache. Production code passes `Arc::new(Instant::now)`.
     #[must_use]
     pub fn new(iam: Arc<dyn Iam>, credential: CallerCredential, clock: Clock) -> Arc<Self> {
+        Self::with_compile(
+            iam,
+            credential,
+            clock,
+            Arc::new(|cedar: &str, revision: u32| AgentPolicies::load(cedar, revision).map_err(|e| e.to_string())),
+        )
+    }
+
+    fn with_compile(iam: Arc<dyn Iam>, credential: CallerCredential, clock: Clock, compile: Compile) -> Arc<Self> {
         Arc::new(CachedAgentPolicySource {
             iam,
             credential,
             clock,
+            compile,
             state: Mutex::new(State::default()),
         })
     }
@@ -130,7 +154,10 @@ impl CachedAgentPolicySource {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Fetch the set from IAM and compile it.
+    /// Fetch the set from IAM and compile it. The compile runs in the blocking pool, not on the
+    /// async worker, so that the decision deadline also ends a long compile (ruling RC3). When
+    /// the deadline ends the load, the compile finishes in the blocking pool and its result is
+    /// dropped: only this future stores a result. A panic in the compile is a load failure.
     async fn fetch(&self, org: Uuid) -> Result<(u64, Arc<AgentPolicies>), PolicyLoadError> {
         let set = self
             .iam
@@ -138,7 +165,15 @@ impl CachedAgentPolicySource {
             .await
             .map_err(map_iam_error)?;
         let CompiledAgentSet { version, cedar, schema_revision } = set;
-        let policies = AgentPolicies::load(&cedar, schema_revision).map_err(|e| PolicyLoadError::Invalid(e.to_string()))?;
+        let compile = Arc::clone(&self.compile);
+        let policies = match tokio::task::spawn_blocking(move || compile(&cedar, schema_revision)).await {
+            Ok(compiled) => compiled.map_err(PolicyLoadError::Invalid)?,
+            Err(error) if error.is_panic() => {
+                tracing::error!(%org, "the policy compile panicked; the load fails");
+                return Err(PolicyLoadError::Invalid("the policy compile panicked".to_owned()));
+            }
+            Err(error) => return Err(PolicyLoadError::Unavailable(format!("the policy compile did not finish: {error}"))),
+        };
         Ok((version, Arc::new(policies)))
     }
 
@@ -181,21 +216,32 @@ impl CachedAgentPolicySource {
         match self.fetch(org).await {
             Ok((version, policies)) => Ok(self.store(org, generation, started, version, policies)),
             Err(error) => {
+                let mut state = self.lock();
+                let current = state.generation(org) == generation;
                 // A refusal or an invalid set is not an outage: the host may no longer hold the
-                // right to read the set. Drop the entry, advance the generation so that no fetch
-                // that started before is stored, and fail closed (rulings R12a, R12b).
+                // right to read the set. The call that received it is always denied (rulings
+                // R12a, R12b, RC2). If the generation is still the one that the fetch started in,
+                // drop the entry and advance the generation, so that no fetch that started
+                // before is stored. If an event superseded the fetch, the entry in the map came
+                // after the event, and a late refusal must not remove it.
                 if matches!(error, PolicyLoadError::Denied | PolicyLoadError::Invalid(_)) {
-                    self.lock().supersede(org);
-                    tracing::warn!(%org, %error, "the policy refresh was refused or not valid; the cached set is dropped");
+                    if current {
+                        state.supersede(org);
+                        tracing::warn!(%org, %error, "the policy refresh was refused or not valid; the cached set is dropped");
+                    } else {
+                        tracing::warn!(%org, %error, "a superseded policy refresh was refused or not valid; the call is denied");
+                    }
                     return Err(error);
                 }
-                // An outage. The fetch took time, so read the clock again and use the entry that
-                // is in the map now: an event can have dropped it, and a newer load can have
-                // replaced it. An entry in the map is always of the current generation, because
-                // each generation change drops the entry. The clock is read under the lock: a
-                // fresher entry stored between a clock read and the lock would look expired and
-                // be dropped.
-                let mut state = self.lock();
+                // An outage of a superseded fetch: the call is denied with no retry (ruling RC2).
+                if !current {
+                    tracing::warn!(%org, %error, "the policy fetch failed and an event superseded it; the call is denied");
+                    return Err(error);
+                }
+                // An outage of a current fetch. The fetch took time, so read the clock again and
+                // use the entry that is in the map now: a newer load of the same generation can
+                // have replaced it. The clock is read under the lock: a fresher entry stored
+                // between a clock read and the lock would look expired and be dropped.
                 let now = (self.clock)();
                 match state.entries.get(&org) {
                     Some(entry) if age_at(now, entry).is_some_and(|age| age < MAX_AGE) => {
@@ -815,5 +861,113 @@ mod tests {
         source.load(org(1)).await.unwrap(); // the outage fallback
         assert_eq!(iam.calls().len(), 3);
         assert_eq!(unlocked.load(Ordering::SeqCst), 0, "a clock read outside the cache lock");
+    }
+
+    // CodeRabbit round 2, ruling RC2 (a): a refusal whose fetch an event superseded still denies
+    // its call. It does not evict the entry that a newer load stored after the event.
+    #[tokio::test]
+    async fn a_superseded_refusal_denies_its_call_and_keeps_the_newer_entry() {
+        let (iam, _clock, source) = fixture();
+        let gate = iam.push_gated(Err(tonic::Status::permission_denied("role revoked")));
+        let slow = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        wait_for_call(&iam).await;
+        source.invalidate(org(1));
+        iam.push(Ok(set(2)));
+        let newer = source.load(org(1)).await.unwrap();
+        gate.send(()).unwrap();
+        assert_eq!(join(slow).await.expect_err("the refusal denies its call"), PolicyLoadError::Denied);
+        // A spare answer, so that a wrong eviction shows as a failed assertion, not a panic.
+        iam.push(Ok(set(3)));
+        let cached = source.load(org(1)).await.unwrap();
+        assert!(Arc::ptr_eq(&newer, &cached), "the late refusal did not evict the newer entry");
+        assert_eq!(iam.calls().len(), 2, "the newer entry was used with no fetch");
+    }
+
+    // Ruling RC2 (b): a refusal of the current generation denies its call, evicts the entry and
+    // supersedes a fetch that started before it.
+    #[tokio::test]
+    async fn a_current_refusal_denies_and_evicts() {
+        let (iam, clock, source) = fixture();
+        iam.push(Ok(set(1)));
+        source.load(org(1)).await.unwrap();
+        clock.advance(secs(31));
+        iam.push(Err(tonic::Status::permission_denied("role revoked")));
+        assert_eq!(source.load(org(1)).await.expect_err("refused"), PolicyLoadError::Denied);
+        assert!(!source.lock().entries.contains_key(&org(1)), "the refusal evicted the entry");
+        // The entry is gone: an outage now denies, and does not serve the old set.
+        iam.push(Err(tonic::Status::unavailable("down")));
+        assert!(matches!(source.load(org(1)).await.expect_err("no entry"), PolicyLoadError::Unavailable(_)));
+    }
+
+    // Ruling RC2: an outage answer whose fetch an event superseded is denied with no retry, also
+    // when a newer load stored an entry after the event.
+    #[tokio::test]
+    async fn a_superseded_outage_is_denied_without_a_retry() {
+        let (iam, _clock, source) = fixture();
+        let gate = iam.push_gated(Err(tonic::Status::unavailable("down")));
+        let slow = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        wait_for_call(&iam).await;
+        source.invalidate(org(1));
+        iam.push(Ok(set(2)));
+        let newer = source.load(org(1)).await.unwrap();
+        gate.send(()).unwrap();
+        assert!(matches!(join(slow).await.expect_err("a superseded outage is denied"), PolicyLoadError::Unavailable(_)));
+        assert_eq!(iam.calls().len(), 2, "no retry");
+        let cached = source.load(org(1)).await.unwrap();
+        assert!(Arc::ptr_eq(&newer, &cached), "the newer entry stays");
+    }
+
+    fn fixture_with_compile(compile: Compile) -> (Arc<FakeIam>, Arc<CachedAgentPolicySource>) {
+        let iam = Arc::new(FakeIam::default());
+        let clock: Clock = Arc::new(Instant::now);
+        let source = CachedAgentPolicySource::with_compile(Arc::clone(&iam) as Arc<dyn Iam>, CallerCredential::ApiKey("host-key".into()), clock, compile);
+        (iam, source)
+    }
+
+    // CodeRabbit round 2, ruling RC3: the compile runs off the async worker, so the decision
+    // deadline (a `tokio::time::timeout` around the load, as in `ToolCallPolicy::check`) ends a
+    // compile that blocks. The test runtime has one worker thread: a compile on that thread
+    // blocks the timer too.
+    #[tokio::test]
+    async fn a_compile_that_blocks_past_the_deadline_is_cut_by_the_deadline() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let compile: Compile = Arc::new(move |cedar: &str, revision: u32| {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(3));
+            AgentPolicies::load(cedar, revision).map_err(|e| e.to_string())
+        });
+        let (iam, source) = fixture_with_compile(compile);
+        iam.push(Ok(set(1)));
+        let deadline = Duration::from_millis(100);
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(deadline, source.load(org(1))).await;
+        let elapsed = started.elapsed();
+        assert!(outcome.is_err(), "the deadline ended the load");
+        assert!(elapsed < Duration::from_secs(1), "the deadline ended the load in time: {elapsed:?}");
+        // The compile ends now in the blocking pool. Its caller is gone, so nothing is stored.
+        release.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!source.lock().entries.contains_key(&org(1)), "the late compile stored nothing");
+    }
+
+    // Ruling RC3: a panic in the compile is a load failure, and the call is denied.
+    #[tokio::test]
+    async fn a_panic_in_the_compile_is_a_load_failure() {
+        let compile: Compile = Arc::new(|_: &str, _: u32| panic!("the compile panicked"));
+        let (iam, source) = fixture_with_compile(compile);
+        iam.push(Ok(set(1)));
+        let task = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.load(org(1)).await }
+        });
+        let outcome = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the load ended");
+        let error = outcome.expect("the panic stays inside the compile").expect_err("a panic is a load failure");
+        assert!(matches!(error, PolicyLoadError::Invalid(_)), "{error:?}");
     }
 }

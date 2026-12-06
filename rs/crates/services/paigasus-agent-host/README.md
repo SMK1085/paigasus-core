@@ -388,7 +388,7 @@ Each tool call of a run goes through a permission check before the tool runs. Th
 A worker with no `[permissions]` section does not start. The section needs `[iam]`, `[gateway]` and `[nats]`. See `agent-host.toml.example` for the keys.
 
 **The deadline.** One deadline limits the decision of each tool call. The key is `permissions.decision_timeout_ms`. The default is 5000, and the range is 1 to 60000.
-The deadline limits three stages: the policy load, the screen and the evaluation. The record write comes after the deadline and has its own limit (`RECORD_TIMEOUT`, 3 s). So the longest decision time is the deadline plus 3 s.
+The deadline limits three stages: the policy load, the screen and the evaluation. The policy load includes the compile of the policy text. The compile runs in the blocking thread pool, so the deadline also ends the wait for a long compile (Ruling RC3). A compile that is still running at the deadline finishes in the pool, and the host does not store its result. The record write comes after the deadline and has its own limit (`RECORD_TIMEOUT`, 3 s). So the longest decision time is the deadline plus 3 s.
 An Allow still needs the stored record. If the deadline ends, the host writes a Deny record. If the record write fails or takes longer than 3 s, the call gets a Deny.
 `iam.call_timeout_ms` must be less than `permissions.decision_timeout_ms` (Ruling RF3). If it is not, the config validation refuses the `[permissions]` section, and the message names both keys. The reason: a hung IAM call must end before the deadline, so that the host can still use a stale policy entry.
 The agent host controls only this deadline. The gateway has its own budgets for webhooks and for the judge. By default they are shorter than the deadline.

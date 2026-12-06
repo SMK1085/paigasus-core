@@ -506,17 +506,27 @@ records with the agent export.
 entry on an `iam.agent_policy.>` event. For this, `agent-host-consumer` gets a core subscription
 on `iam.agent_policy.>` (C10); the comment in `subjects.env` and `permissions.md` change to say
 that the host reads these events and cannot publish them. An entry older than 300 s is not used,
-so the call fails closed. A policy change takes effect at once when the event arrives. If the
-event is lost, the change takes effect at the next refresh, within 30 s, when that refresh
-succeeds. If the event is lost and the refresh fails with an outage, the host can still use a
-cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
-A refused or invalid refresh drops the entry at once, and the call is denied.
+so the call fails closed. If the event is lost, the change takes effect at the next refresh,
+within 30 s, when that refresh succeeds. If the event is lost and the refresh fails with an
+outage, the host can still use a cached set that is younger than 300 s. After that, every call is
+denied until a refresh succeeds.
 
-A call that is in progress: a decision uses the set that its load gave. A policy change applies to
-every call whose load completes after the event. A load that is in flight when the event arrives
-does not use its answer; it fetches again. If a second event arrives during that fetch, the load
-fails and the call is denied. The screen wait does not read the set again, so a call
-whose load completed before the event keeps the set that it loaded.
+**The boundary of a change.** A change takes effect for every load that selects its set after the
+event. A load selects its set under the cache lock: it reads a fresh entry, or it stores or reads
+the answer of its fetch. A load that selected its set before the event can still return that set.
+A decision uses the set that its load gave. The screen wait does not read the set again.
+
+**The answer of a fetch.** The event and each refused or invalid answer of the current generation
+advance the org's generation. A fetch is *current* when the generation did not change while it
+ran. Else it is *superseded*. Each answer has one outcome (rulings R12a, R12b, RC2):
+
+| Answer | Current fetch | Superseded fetch |
+|---|---|---|
+| Success | Store the set and use it. A newer version that a load stored during the fetch wins. | Do not store or use it. Fetch once more. If that fetch is superseded too, deny the call. |
+| Refused or invalid | Deny the call. Drop the entry and advance the generation. | Deny the call. Keep the entry: it came after the event. |
+| Outage | Use the entry if it is younger than 300 s, else deny the call. | Deny the call. No retry, and no cached set. |
+
+The retry after a superseded success also follows this table.
 
 ### 5.14 Identity, configuration and rollout
 
