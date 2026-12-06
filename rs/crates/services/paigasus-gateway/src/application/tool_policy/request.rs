@@ -239,7 +239,13 @@ pub struct RequestToolPolicy {
 /// `log_only` or `enforce` and the tenant part is evaluated.
 fn opt_ins_apply(set: &PolicySet, mode: TenantMode) -> bool {
     let evaluated = matches!(set, PolicySet::Available { tenant: TenantPart::Evaluated, .. });
-    evaluated && matches!(mode, TenantMode::LogOnly | TenantMode::Enforce)
+    evaluated && mode_runs_opt_ins(mode)
+}
+
+/// The mode half of [`opt_ins_apply`]: the webhook and judge opt-ins run only in mode `log_only`
+/// or `enforce`. The agent screen applies the same rule (SMA-793).
+pub(crate) fn mode_runs_opt_ins(mode: TenantMode) -> bool {
+    matches!(mode, TenantMode::LogOnly | TenantMode::Enforce)
 }
 
 /// The opt-in list that a snapshot holds (SMA-856 D8): the list of the org only when

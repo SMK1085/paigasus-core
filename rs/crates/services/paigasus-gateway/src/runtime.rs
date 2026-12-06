@@ -332,6 +332,8 @@ pub fn build_agent_screen(config: &GatewayConfig, rt: &ToolPolicyRuntime, limits
         OptIns::Toml {
             webhooks: tp.org_webhooks(),
             judge: tp.org_judge(),
+            modes: settings.orgs.iter().map(|(org, (mode, _))| (*org, *mode)).collect(),
+            default_mode: settings.default_mode,
         }
     };
     let screen = ScreenSettings {

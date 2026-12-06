@@ -155,6 +155,8 @@ struct Gw {
     judge_billing: &'static str,
     /// One webhook provider `acme_dlp` at this URL, with the secret in `ACME_DLP_SECRET`.
     webhook_url: Option<String>,
+    /// The `mode` of the `[[tool_policy.org]]` entry of `ORG_A`.
+    org_mode: &'static str,
     opt_in: bool,
     detectors_on: bool,
     agent_screen: &'static str,
@@ -166,6 +168,7 @@ impl Gw {
             judge_url: None,
             judge_billing: "",
             webhook_url: None,
+            org_mode: "enforce",
             opt_in: false,
             detectors_on: true,
             agent_screen: "",
@@ -196,14 +199,16 @@ impl Gw {
             .as_ref()
             .map(|url| format!("[[tool_policy.detectors.webhook]]\nname = \"acme_dlp\"\nurl = {url:?}\norgs = [\"{ORG_A}\"]\nsecret_env = \"ACME_DLP_SECRET\"\nkinds = [\"pii_email\"]\n"))
             .unwrap_or_default();
+        let org_webhooks = if self.webhook_url.is_some() { "webhooks = [\"acme_dlp\"]\n" } else { "" };
         format!(
             "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
              [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
              [tool_policy.detectors]\nenabled = {}\ntimeout_ms = 500\n{judge}{webhook}\
-             [[tool_policy.org]]\nid = \"{ORG_A}\"\nmode = \"enforce\"\njudge = {}\n\
+             [[tool_policy.org]]\nid = \"{ORG_A}\"\nmode = \"{}\"\njudge = {}\n{org_webhooks}\
              {}\n",
             dir.path().display(),
             self.detectors_on,
+            self.org_mode,
             self.opt_in,
             self.agent_screen,
         )
@@ -649,6 +654,8 @@ async fn detection_off_gives_disabled() {
             OptIns::Toml {
                 webhooks: HashMap::new(),
                 judge: HashSet::new(),
+                modes: HashMap::new(),
+                default_mode: TenantMode::Enforce,
             },
             settings(),
         ))),
@@ -799,6 +806,9 @@ async fn the_opt_in_comes_from_the_source_settings_and_a_load_failure_is_503() {
 /// `acme_dlp`. After `fail_tenant` is set, each tenant load fails.
 struct StaleSource {
     fail_tenant: std::sync::atomic::AtomicBool,
+    /// The tenant mode and the judge opt-in.
+    mode: TenantMode,
+    judge: bool,
 }
 
 #[async_trait]
@@ -822,10 +832,10 @@ impl PolicySource for StaleSource {
             catalog: Vec::new(),
             version: "t1".to_owned(),
             settings: Some(TenantSettings {
-                mode: TenantMode::Enforce,
+                mode: self.mode,
                 on_unavailable: OnUnavailable::Open,
                 webhooks: Arc::from(["acme_dlp".to_owned()]),
-                judge: false,
+                judge: self.judge,
             }),
             conditions: Vec::new(),
             max_window_ms: 0,
@@ -859,6 +869,8 @@ async fn a_stale_entry_past_max_stale_under_fail_open_sends_no_webhook_request()
     };
     let source = Arc::new(StaleSource {
         fail_tenant: std::sync::atomic::AtomicBool::new(false),
+        mode: TenantMode::Enforce,
+        judge: false,
     });
     let cache = PolicyCache::new(
         Arc::clone(&source) as Arc<dyn PolicySource>,
@@ -882,6 +894,73 @@ async fn a_stale_entry_past_max_stale_under_fail_open_sends_no_webhook_request()
     assert_eq!(mock.requests().len(), 1, "past max_stale, no webhook request goes out");
     assert_eq!(got.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(got.code(), "iam-unavailable");
+}
+
+/// The webhook and judge requests of one screen of `ORG_A` with the tenant mode `mode`, the
+/// webhook opt-in `acme_dlp` and the judge opt-in. `from_source` reads the opt-ins and the mode
+/// from the tenant settings of the policy source; otherwise from the `[[tool_policy.org]]` entry.
+async fn opt_in_requests(mode: TenantMode, from_source: bool) -> (StatusCode, usize, usize, Vec<(String, String, String)>, Value) {
+    let dir = policy_dir();
+    let hook = support::webhook_mock::MockProvider::spawn("acme_dlp", WEBHOOK_SECRET, |_, _| support::webhook_mock::Reply::signed(r#"{"findings":[]}"#));
+    let judge = JudgeMock::spawn(|_, _| JudgeReply::verdict(true, "exfiltration", 100));
+    let mut gw = Gw::new().judge(&judge, true);
+    gw.webhook_url = Some(hook.url.clone());
+    gw.org_mode = mode.as_str();
+    let app = if from_source {
+        let (rt, _) = gw.boot(&dir, None);
+        let tp = paigasus_gateway::config::ToolPolicySettings {
+            enabled: true,
+            default_mode: TenantMode::Enforce,
+            on_policy_unavailable: OnUnavailable::Open,
+            refresh: Duration::from_secs(30),
+            max_stale: Duration::from_secs(300),
+            idle_evict: Duration::from_secs(3600),
+            load_timeout: Duration::from_secs(5),
+            orgs: HashMap::new(),
+            settings_from_source: true,
+        };
+        let source = StaleSource {
+            fail_tenant: std::sync::atomic::AtomicBool::new(false),
+            mode,
+            judge: true,
+        };
+        let cache = PolicyCache::new(Arc::new(source), CacheSettings::from_settings(&tp), Arc::new(HmacHistoryDigester::keyless()));
+        let opt = OptIns::Source {
+            on_unavailable: OnUnavailable::Open,
+            load_timeout: Duration::from_secs(5),
+        };
+        let uc = AgentScreen::new(rt.detectors.clone(), Some(cache), None, opt, settings());
+        app_with(FakeIam::granted(), Some(Arc::new(uc)), None, "http://127.0.0.1:1", MIB)
+    } else {
+        gw.app(&dir, FakeIam::granted(), None)
+    };
+    let got = screen(&app, &body("fetch", json!({"q": 1}))).await;
+    let (findings, detection) = if got.status == StatusCode::OK {
+        (got.findings(), got.json()["detection"].clone())
+    } else {
+        (Vec::new(), Value::Null)
+    };
+    (got.status, hook.requests().len(), judge.requests().len(), findings, detection)
+}
+
+/// The tenant mode applies to the screen as on the request path (`opt_ins_apply`): the webhook and
+/// judge opt-ins run only in mode `log_only` or `enforce`. In mode `off` the screen sends no
+/// webhook and no judge request. It runs the built-in stage only and answers 200, `detection = on`,
+/// with the built-in findings. Both opt-in sources: the TOML entry and the tenant settings.
+#[tokio::test]
+async fn the_opt_ins_apply_only_in_mode_log_only_or_enforce() {
+    for from_source in [false, true] {
+        for mode in [TenantMode::Off, TenantMode::LogOnly, TenantMode::Enforce] {
+            let (status, hooks, judged, findings, detection) = opt_in_requests(mode, from_source).await;
+            let case = format!("mode {} from_source {from_source}", mode.as_str());
+            assert_eq!(status, StatusCode::OK, "{case}");
+            assert_eq!(detection, "on", "{case}");
+            let on = mode != TenantMode::Off;
+            assert_eq!(hooks, usize::from(on), "{case}: webhook requests");
+            assert_eq!(judged, usize::from(on), "{case}: judge requests");
+            assert_eq!(findings.iter().any(|(_, _, d)| d == "judge"), on, "{case}: {findings:?}");
+        }
+    }
 }
 
 // --- fix round 1 -------------------------------------------------------------------------------

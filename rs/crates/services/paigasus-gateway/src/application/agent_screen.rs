@@ -15,7 +15,10 @@
 //! tokens go to the org budget through [`Limits::screen_charger`]. The budget is checked only when
 //! the judge selected the call, before the judge runs (`DetectBatch::judge_admission`). A budget
 //! refusal skips the judge and gives one judge `detector_error`. A call that the judge does not
-//! select gets no budget check and no budget finding. With `operator` judge billing the org pays
+//! select gets no budget check and no budget finding.
+//!
+//! The opt-ins follow the tenant mode as on the request path: in mode `off` the screen sends no
+//! webhook and no judge request, and answers with the built-in findings only. With `operator` judge billing the org pays
 //! no judge tokens, so the budget is not checked, as on the request path.
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +26,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway_core::{MessageText, OnUnavailable, TokenCharger};
+use paigasus_gateway_core::{MessageText, OnUnavailable, TenantMode, TokenCharger};
 use paigasus_kernel::detect::{DETECTOR_ERROR, Declared, Finding, NO_SEVERITY, Severity, ToolInput};
 use paigasus_kernel::tool_policy::ToolInvocation;
 use paigasus_observability::names;
@@ -34,6 +37,7 @@ use uuid::Uuid;
 use crate::adapters::http::error::GatewayError;
 use crate::application::detectors::DetectorPipeline;
 use crate::application::limits::Limits;
+use crate::application::tool_policy::request::mode_runs_opt_ins;
 use crate::application::tool_policy::{Lookup, PolicyCache};
 use crate::config::JudgeBilling;
 use crate::domain::detectors::{Caller, DetectBatch, JudgeAdmission, Subject};
@@ -160,8 +164,14 @@ pub enum OptIns {
     /// The tenant settings of the policy source (`settings_from_source`). The lookup uses the
     /// global `on_policy_unavailable` and ends after `load_timeout`. No settings give a 503.
     Source { on_unavailable: OnUnavailable, load_timeout: Duration },
-    /// The `[[tool_policy.org]]` entries of the TOML.
-    Toml { webhooks: HashMap<Uuid, Arc<[String]>>, judge: HashSet<Uuid> },
+    /// The `[[tool_policy.org]]` entries of the TOML: the opt-ins, the mode of each org, and the
+    /// `default_mode` of an org with no entry.
+    Toml {
+        webhooks: HashMap<Uuid, Arc<[String]>>,
+        judge: HashSet<Uuid>,
+        modes: HashMap<Uuid, TenantMode>,
+        default_mode: TenantMode,
+    },
 }
 
 /// The fixed settings of the screen.
@@ -292,13 +302,25 @@ impl AgentScreen {
         Ok(self.response(found))
     }
 
-    /// The opt-ins of `org`.
+    /// The opt-ins of `org`. As on the request path (`opt_ins_apply`), they run only in tenant mode
+    /// `log_only` or `enforce`. In mode `off` both are empty: the screen sends no webhook and no
+    /// judge request, runs the built-in stage only, and answers 200 with `detection = on` and the
+    /// built-in findings.
     async fn opt_ins_of(&self, cache: &Arc<PolicyCache>, org: Uuid) -> Result<OrgOptIns, GatewayError> {
+        let off = || OrgOptIns {
+            webhooks: Arc::from(Vec::<String>::new()),
+            judge: false,
+        };
         match &self.opt_ins {
-            OptIns::Toml { webhooks, judge } => Ok(OrgOptIns {
-                webhooks: webhooks.get(&org).cloned().unwrap_or_else(|| Arc::from(Vec::<String>::new())),
-                judge: judge.contains(&org),
-            }),
+            OptIns::Toml { webhooks, judge, modes, default_mode } => {
+                if !mode_runs_opt_ins(modes.get(&org).copied().unwrap_or(*default_mode)) {
+                    return Ok(off());
+                }
+                Ok(OrgOptIns {
+                    webhooks: webhooks.get(&org).cloned().unwrap_or_else(|| Arc::from(Vec::<String>::new())),
+                    judge: judge.contains(&org),
+                })
+            }
             OptIns::Source { on_unavailable, load_timeout } => {
                 let deadline = tokio::time::Instant::now() + *load_timeout;
                 let Lookup::Ready(floor) = cache.floor_until(*on_unavailable, deadline).await else {
@@ -315,6 +337,9 @@ impl AgentScreen {
                     tracing::warn!(org = %org, "the tenant settings of the org are unavailable; the screen cannot read its opt-ins");
                     return Err(GatewayError::IamUnavailable);
                 };
+                if !mode_runs_opt_ins(settings.mode) {
+                    return Ok(off());
+                }
                 Ok(OrgOptIns {
                     webhooks: settings.webhooks,
                     judge: settings.judge,

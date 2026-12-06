@@ -148,8 +148,9 @@ impl CachedAgentPolicySource {
     /// that is newer wins only if it was stored while this fetch ran: a later answer of IAM, even
     /// a lower version after a restore, replaces the entry.
     fn store(&self, org: Uuid, generation: Generation, started: Instant, version: u64, policies: Arc<AgentPolicies>) -> Fetched {
-        let stored_at = (self.clock)();
+        // The clock is read under the lock, as on every other path.
         let mut state = self.lock();
+        let stored_at = (self.clock)();
         if state.generation(org) != generation {
             return Fetched::Superseded;
         }
@@ -774,5 +775,45 @@ mod tests {
         armed.store(true, Ordering::SeqCst);
         source.load(org(1)).await.expect("the fresher entry is used, not dropped as expired");
         assert!(source.lock().entries.contains_key(&org(1)), "the fresher entry stays in the cache");
+    }
+
+    // Every read of the cache clock is under the cache lock: the fast path, the store after a
+    // fetch, and the outage fallback. The clock of this test counts each read that finds the lock
+    // free (`try_lock` succeeds), which is a read outside the lock.
+    #[tokio::test]
+    async fn every_clock_read_is_under_the_cache_lock() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{OnceLock, Weak};
+        let iam = Arc::new(FakeIam::default());
+        let manual = Arc::new(Manual {
+            base: Instant::now(),
+            offset: Mutex::new(Duration::ZERO),
+        });
+        let unlocked = Arc::new(AtomicUsize::new(0));
+        let weak: Arc<OnceLock<Weak<CachedAgentPolicySource>>> = Arc::new(OnceLock::new());
+        let clock: Clock = Arc::new({
+            let (m, unlocked, weak) = (Arc::clone(&manual), Arc::clone(&unlocked), Arc::clone(&weak));
+            move || {
+                if let Some(source) = weak.get().and_then(Weak::upgrade)
+                    && source.state.try_lock().is_ok()
+                {
+                    unlocked.fetch_add(1, Ordering::SeqCst);
+                }
+                m.base + *m.offset.lock().unwrap()
+            }
+        });
+        let source = CachedAgentPolicySource::new(Arc::clone(&iam) as Arc<dyn Iam>, CallerCredential::ApiKey("host-key".into()), clock);
+        weak.set(Arc::downgrade(&source)).unwrap();
+        iam.push(Ok(set(1)));
+        iam.push(Ok(set(2)));
+        iam.push(Err(tonic::Status::unavailable("down")));
+        source.load(org(1)).await.unwrap(); // a fetch and a store
+        source.load(org(1)).await.unwrap(); // the fast path
+        manual.advance(secs(31));
+        source.load(org(1)).await.unwrap(); // a refresh and a store
+        manual.advance(secs(31));
+        source.load(org(1)).await.unwrap(); // the outage fallback
+        assert_eq!(iam.calls().len(), 3);
+        assert_eq!(unlocked.load(Ordering::SeqCst), 0, "a clock read outside the cache lock");
     }
 }
