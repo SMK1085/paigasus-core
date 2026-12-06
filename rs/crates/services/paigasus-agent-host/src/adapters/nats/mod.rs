@@ -32,4 +32,18 @@ mod tests {
         assert!(SUBJECTS_ENV.contains(&format!("AGENT_HOST_DURABLE_NAME=\"{DURABLE_NAME}\"")));
         assert!(SUBJECTS_ENV.contains(&format!("STREAM_NAME=\"{STREAM_NAME}\"")));
     }
+
+    #[test]
+    fn the_decision_inbox_prefix_matches_subjects_env() {
+        assert!(SUBJECTS_ENV.contains(&format!("AGENT_HOST_DEC_PUBLISHER_INBOX_PREFIX=\"{DECISION_INBOX_PREFIX}\"")));
+        // The prefix must differ from the consumer prefix, or one identity could read the other's replies.
+        assert_ne!(DECISION_INBOX_PREFIX, INBOX_PREFIX);
+    }
+
+    #[test]
+    fn the_agent_policy_subject_matches_subjects_env() {
+        use super::agent_policy_events::AGENT_POLICY_SUBJECT;
+        assert!(SUBJECTS_ENV.contains(&format!("AGENT_POLICY_EVENTS_SUBJECT=\"{AGENT_POLICY_SUBJECT}\"")));
+        assert!(SUBJECTS_ENV.contains("AGENT_HOST_CONSUMER_SUB=( \"$AGENT_HOST_INBOX_PREFIX.>\" \"$AGENT_POLICY_EVENTS_SUBJECT\" )"));
+    }
 }
