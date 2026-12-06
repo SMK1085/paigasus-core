@@ -11,7 +11,7 @@ use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
-use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryScope, MemoryWorkspace};
+use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommitSet, MemoryScope, MemoryWorkspace};
 use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
@@ -230,7 +230,7 @@ impl RunWorker {
                 tracing::warn!(run = %claim.run.uuid(), inbox = %inbox.uuid(), in_org = standing.in_org, active = standing.active, "the inbox principal is not an active member of the org; the run ends");
                 // The end is deterministic, as the same end of a runner. It is not a full commit, so no
                 // compaction follows. The run read and wrote no memory.
-                let memory = MemoryWorkspace::new(p.memory.clone(), MemoryScope::new(agent.definition.id.clone(), agent.principal.clone()), self.settings.caps).take_changes();
+                let memory = MemoryCommitSet::new(MemoryScope::new(agent.definition.id.clone(), agent.principal.clone()), MemoryChangeSet::new());
                 let ids = passed.iter().map(|e| e.id).collect::<Vec<_>>();
                 let class = RunClass::Deterministic {
                     error: PRINCIPAL_NOT_ALLOWED.to_owned(),
@@ -934,17 +934,47 @@ mod tests {
         r
     }
 
-    fn assert_principal_denied(r: &Rig) {
+    /// The run ended deterministic with the principal reason, for the events `passed` only.
+    fn assert_principal_denied_for(r: &Rig, passed: &[Uuid]) {
         assert_eq!(r.runner.calls(), 0, "no model call");
         assert_eq!(r.principals.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let commits = r.committer.commits();
         assert_eq!(commits.len(), 1);
+        let want = passed.iter().map(|n| EventId::from_uuid(*n)).collect::<Vec<_>>();
+        assert_eq!(commits[0].passed, want, "the run commit names the passed events");
         match &commits[0].class {
-            RunClass::Deterministic { error, .. } => assert_eq!(error, PRINCIPAL_NOT_ALLOWED),
+            RunClass::Deterministic { error, retry } => {
+                assert_eq!(error, PRINCIPAL_NOT_ALLOWED);
+                assert_eq!(retry.iter().map(|d| d.event).collect::<Vec<_>>(), want, "the back-off targets are the passed events");
+            }
             other => panic!("expected a deterministic end, got {other:?}"),
         }
         assert!(!commits[0].close_thread);
         assert!(commits[0].session.is_empty());
+        assert!(commits[0].memory.is_empty(), "no memory change");
+    }
+
+    fn assert_principal_denied(r: &Rig) {
+        assert_principal_denied_for(r, &[u(101), u(102)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flagged_event_keeps_its_own_end_when_the_principal_is_denied() {
+        let r = rig(Parts {
+            screen: FakeScreen {
+                flag: HashSet::from([EventId::from_uuid(u(101))]),
+                ..FakeScreen::default()
+            },
+            principals: FakePrincipalCheck::answering(Ok(PrincipalStanding { in_org: true, active: false })),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        // The flagged event went out through the screen path. The denied end covers the other one.
+        let outs = r.committer.screen_outs();
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].flagged.iter().map(|f| f.event).collect::<Vec<_>>(), vec![EventId::from_uuid(u(101))]);
+        assert!(!outs[0].all);
+        assert_principal_denied_for(&r, &[u(102)]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -976,7 +1006,13 @@ mod tests {
         assert_eq!(r.serve().await, LeaseEnd::Released);
         assert_eq!(r.runner.calls(), 0);
         assert!(r.committer.commits().is_empty(), "no run commit: the error is not a pass and not a deterministic end");
-        assert_eq!(r.committer.back_offs().len(), 1);
+        let back_offs = r.committer.back_offs();
+        assert_eq!(back_offs.len(), 1);
+        assert_eq!(
+            back_offs[0].retry.iter().map(|d| d.event).collect::<Vec<_>>(),
+            vec![EventId::from_uuid(u(101)), EventId::from_uuid(u(102))],
+            "the back-off targets are the passed events"
+        );
     }
 
     #[tokio::test(start_paused = true)]

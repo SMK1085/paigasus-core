@@ -30,6 +30,10 @@ pub struct FakeIam {
     introspections: AtomicUsize,
     authorizations: AtomicUsize,
     agent_policy_loads: AtomicUsize,
+    /// The answer of `CheckAgentPrincipal`: `(in_org, active)`.
+    standing: std::sync::Mutex<(bool, bool)>,
+    /// The `(principal_prn, org_prn)` of each `CheckAgentPrincipal` request, in arrival order.
+    principal_checks: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -42,6 +46,8 @@ impl FakeIam {
             introspections: AtomicUsize::new(0),
             authorizations: AtomicUsize::new(0),
             agent_policy_loads: AtomicUsize::new(0),
+            standing: std::sync::Mutex::new((true, true)),
+            principal_checks: std::sync::Mutex::default(),
         })
     }
 
@@ -53,6 +59,16 @@ impl FakeIam {
     /// How many `IsAuthorized` calls arrived.
     pub fn authorizations(&self) -> usize {
         self.authorizations.load(Ordering::SeqCst)
+    }
+
+    /// Set the answer of `CheckAgentPrincipal` to `(in_org, active)`. The default is `(true, true)`.
+    pub fn set_standing(&self, in_org: bool, active: bool) {
+        *self.standing.lock().expect("the standing lock") = (in_org, active);
+    }
+
+    /// The `(principal_prn, org_prn)` of each `CheckAgentPrincipal` request, in arrival order.
+    pub fn principal_checks(&self) -> Vec<(String, String)> {
+        self.principal_checks.lock().expect("the principal check lock").clone()
     }
 
     /// How many `GetCompiledAgentPolicies` calls arrived.
@@ -91,13 +107,16 @@ impl AuthnService for Svc {
 
 #[tonic::async_trait]
 impl AuthorizationService for Svc {
-    /// Every principal is an active member of every org, so the worker tests pass the run-start
-    /// check (SMA-793 spec §5.10).
+    /// The answer is the standing that the test set (default: an active member of every org). The
+    /// request is recorded.
     async fn check_agent_principal(
         &self,
-        _request: Request<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalRequest>,
+        request: Request<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalRequest>,
     ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse>, Status> {
-        Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse { in_org: true, active: true }))
+        let request = request.into_inner();
+        self.0.principal_checks.lock().expect("the principal check lock").push((request.principal_prn, request.org_prn));
+        let (in_org, active) = *self.0.standing.lock().expect("the standing lock");
+        Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse { in_org, active }))
     }
 
     async fn check_principal_bind(

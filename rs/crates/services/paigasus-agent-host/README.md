@@ -379,6 +379,12 @@ A guard deny of Helikon happens before the policy and gets no record.
 The first user turn is the first user message that the model reads. After a `summarize` compaction, this is the summary. On a new thread, it is the events of the run.
 The turn number of a record is the user turn since the last compaction. The number can repeat in one thread after a compaction. The run id, the turn number and the call index make each record of a run unique. A flush turn has the run id of the run before it and continues the call index of that run. A second flush of one compaction has the same turn number as the first, because a flush stores no rows.
 
+**The principal check.** At the start of each run the worker asks IAM (`CheckAgentPrincipal`) about the inbox principal, which is the principal that the run acts for, and the org of the agent. The check runs before the memory read and before the first model call.
+If the principal is not in the org, or is not active, the run ends with no model call. The reason text is `the inbox principal is not an active member of the agent's org` (the constant `PRINCIPAL_NOT_ALLOWED`).
+The events of the run go back with the normal retry back-off, as for any deterministic end. They become `dead` after `claim.max_attempts` attempts. A flagged event keeps its own screen end.
+If IAM cannot be reached, the end is transient: the events go back with the back-off. Each IAM outage at run start costs one attempt of each event of the run. An outage is never a pass.
+No flush turn checks the principal again. A flush runs only after a run that passed the check.
+
 **The deploy order.** Deploy in this order: IAM, then the service account, its key and the grant, then the NATS permissions, then the gateway, then the agent host.
 At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.
 A rollback of the agent host to a version before this change removes the check. A rollback of IAM makes the agent host fail its policy loads. The agent host then denies each call until IAM is back.
