@@ -3,7 +3,7 @@
 //! A fake IAM gRPC server for the tests that need a real gRPC link (the latency test). It serves
 //! `IntrospectApiKey` and `IsAuthorized` on plaintext h2c at `127.0.0.1:0`. It also serves
 //! `GetCompiledAgentPolicies` with the default agent set (SMA-793), because every tool call of
-//! the real binary loads that set. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
+//! the real binary loads that set. A test can set another answer with `set_agent_set`. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -56,6 +56,8 @@ pub struct FakeIam {
     denied_actions: std::sync::Mutex<Vec<String>>,
     /// Whether `GetCompiledAgentPolicies` fails.
     policy_read_fails: std::sync::atomic::AtomicBool,
+    /// The answer of `GetCompiledAgentPolicies`. `None`: the default agent set at version 1.
+    agent_set: std::sync::Mutex<Option<pb::GetCompiledAgentPoliciesResponse>>,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -74,6 +76,7 @@ impl FakeIam {
             self_query_principals: std::sync::Mutex::default(),
             denied_actions: std::sync::Mutex::default(),
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
+            agent_set: std::sync::Mutex::new(None),
         })
     }
 
@@ -115,6 +118,18 @@ impl FakeIam {
     /// Make `GetCompiledAgentPolicies` fail.
     pub fn fail_policy_reads(&self) {
         self.policy_read_fails.store(true, Ordering::SeqCst);
+    }
+
+    /// Set the answer of `GetCompiledAgentPolicies` for every org: a fixture file of
+    /// `tests/fixtures/agent_policies/` (`version`, `cedar`, `schema_revision`).
+    pub fn set_agent_set(&self, fixture: &serde_json::Value) {
+        let field = |name: &str| fixture.get(name).unwrap_or_else(|| panic!("the fixture has no {name}"));
+        let set = pb::GetCompiledAgentPoliciesResponse {
+            version: field("version").as_u64().expect("version is a u64"),
+            cedar: field("cedar").as_str().expect("cedar is a string").to_owned(),
+            schema_revision: u32::try_from(field("schema_revision").as_u64().expect("schema_revision is a u64")).expect("schema_revision fits a u32"),
+        };
+        *self.agent_set.lock().expect("the agent set lock") = Some(set);
     }
 
     /// How many `GetCompiledAgentPolicies` calls arrived.
@@ -237,11 +252,14 @@ impl ToolPolicyService for Svc {
     async fn get_agent_policy_set(&self, _: Request<pb::GetAgentPolicySetRequest>) -> Result<Response<pb::GetAgentPolicySetResponse>, Status> {
         not_served()
     }
-    /// The default agent set, at version 1, for every org.
+    /// The set of `set_agent_set`, else the default agent set at version 1, for every org.
     async fn get_compiled_agent_policies(&self, _: Request<pb::GetCompiledAgentPoliciesRequest>) -> Result<Response<pb::GetCompiledAgentPoliciesResponse>, Status> {
         self.0.agent_policy_loads.fetch_add(1, Ordering::SeqCst);
         if self.0.policy_read_fails.load(Ordering::SeqCst) {
             return Err(Status::internal("the policy read is set to fail"));
+        }
+        if let Some(set) = self.0.agent_set.lock().expect("the agent set lock").clone() {
+            return Ok(Response::new(set));
         }
         let compiled = paigasus_kernel::agent_policy::compile(paigasus_kernel::agent_policy::DEFAULT_AGENT_POLICY).expect("the default agent set compiles");
         Ok(Response::new(pb::GetCompiledAgentPoliciesResponse {
