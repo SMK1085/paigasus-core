@@ -432,6 +432,25 @@ async fn a_service_account_is_refused_when_the_caller_cannot_issue_keys_at_the_o
     assert!(!env.bind(&env.owner_b, &sa, &env.org_a).await);
 }
 
+/// The owner-org rule: the caller holds every right at A and at B, so D15 passes, but the
+/// account belongs to B and the agent belongs to A. The bind is refused, with the answer of a
+/// missing principal. A service account of the agent's own org still binds (the control).
+#[tokio::test]
+async fn a_service_account_of_another_org_is_refused_when_the_caller_holds_every_right_at_both() {
+    let Some(env) = setup().await else { return };
+    let (token, caller) = env.user("both-orgs-admin").await;
+    support::seed_org_role(&env.state, &caller, &env.org_a.canonical(), "org_admin").await;
+    support::seed_org_role(&env.state, &caller, &env.org_b.canonical(), "org_admin").await;
+    let own = env.service_account(env.org_a.clone(), "own-bot").await;
+    let other = env.service_account(env.org_b.clone(), "other-bot").await;
+    assert!(env.bind(&token, &own, &env.org_a).await, "the control: an account of A binds at A");
+    assert!(env.bind(&token, &other, &env.org_b).await, "the control: an account of B binds at B");
+    assert!(!env.bind(&token, &other, &env.org_a).await);
+    let missing = env.bind_answer(&token, &missing_principal(), &env.org_a).await;
+    let refused = env.bind_answer(&token, &other, &env.org_a).await;
+    assert_eq!(missing, refused, "the answer does not tell which principals exist");
+}
+
 /// The stored-PRN rule at the bind: the same account passes D15, but a PRN with an org slot is
 /// not the stored PRN, so the bind is refused.
 #[tokio::test]

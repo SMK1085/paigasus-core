@@ -414,6 +414,7 @@ If the principal is not in the org, or is not active, the run ends with no model
 The events of the run go back with the normal retry back-off, as for any deterministic end. They become `dead` after `claim.max_attempts` attempts. A flagged event keeps its own screen end.
 If IAM cannot be reached, the end is transient: the events go back with the back-off. Each IAM outage at run start costs one attempt of each event of the run. An outage is never a pass.
 No flush turn checks the principal again. A flush runs only after a run that passed the check.
+At the inbox bind, a service account must belong to the org of the agent. Otherwise IAM refuses the bind with the same answer as for an unknown principal.
 
 **The deploy order.** Deploy in this order: IAM, then the service account, its key and the grant, then the NATS permissions, then the gateway, then the agent host.
 IAM must have the capability `iam.tool.policies` on: set `[tool_policies] enabled = true`, and give IAM a working policy compiler. Without it, IAM does not serve the policy set, and the boot probe of the agent host fails.

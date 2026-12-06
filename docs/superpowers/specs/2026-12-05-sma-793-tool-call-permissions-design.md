@@ -470,7 +470,8 @@ If IAM archives the principal during a long run, the run keeps going until the r
 `CreateInbox(agent, principal)` accepts the principal only in one of these cases:
 
 - the principal is the caller itself, and the run-start rule of §5.10 holds for the agent's org; or
-- the principal is a service account, and the caller passes **every** D15 check that
+- the principal is a service account that belongs to the agent's org (its owner node is the org or
+  under it, the same test as at run start), and the caller passes **every** D15 check that
   `ApiKeyService::issue` makes for a key of that service account at the agent's org (C9).
 
 A new IAM RPC does this check with the caller's own credential:
@@ -481,7 +482,9 @@ message CheckPrincipalBindRequest { string principal_prn = 1; string org_prn = 2
 message CheckPrincipalBindResponse { bool allowed = 1; }
 ```
 
-The service account branch reuses the D15 code of `issue` (it does not copy it). The answer is the
+The service account branch reuses the D15 code of `issue` (it does not copy it). The owner-org
+check runs before D15. A service account of another org is refused with the same answer as "not
+found", so the RPC does not show that the account exists in another org. The answer is the
 same for "not found" and "not allowed", so the RPC tells no more than today. The agent host calls
 it with the caller's credential, so the bind gets no new right. An org admin cannot bind another
 user (Sven, 2026-12-05). A grant that the service account gets later also widens what its inboxes

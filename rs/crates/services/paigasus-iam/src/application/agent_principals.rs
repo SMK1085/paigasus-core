@@ -32,7 +32,8 @@
 //! **The bind answer (§5.11).** The caller itself passes when the standing rule holds, with no
 //! `CheckAgentPrincipals`. A service account passes when the caller passes every D15 check of a
 //! key issue at the organization ([`KeyIssueGuard`], the same code as `ApiKeyService::issue`).
-//! Every other principal is refused: an organization admin cannot bind another user. "Not found"
+//! The owner of the service account must be in the organization of the agent (the run-start
+//! test), or the bind is refused before D15 runs. Every other principal is refused: an organization admin cannot bind another user. "Not found"
 //! and "not allowed" give the same `false`, so the answer does not tell which principals exist.
 //! Other errors (a storage failure) go up.
 
@@ -135,6 +136,11 @@ impl AgentPrincipalService {
             return Ok(standing.in_org && standing.active);
         }
         if !is_stored_form(principal) {
+            return Ok(false);
+        }
+        // The owner-org rule: a service account of another org is refused before D15 runs, with
+        // the same `false` as a missing one. The test is the one of the run start.
+        if !self.service_account_in_org(principal, org_view.node.id.uuid()).await? {
             return Ok(false);
         }
         let scope = TenancyNodeRef::Organization(org_view.node.id.clone());
