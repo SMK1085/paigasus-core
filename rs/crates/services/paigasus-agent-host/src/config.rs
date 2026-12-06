@@ -83,6 +83,8 @@ pub struct Config {
     #[serde(default)]
     pub nats: Option<NatsConfig>,
     pub memory: MemoryConfig,
+    /// The screen of inbox events (SMA-853).
+    pub screen: ScreenConfig,
     pub timers: TimersConfig,
     /// The run limits of the worker (spec §6.12).
     pub run: RunSettings,
@@ -101,6 +103,60 @@ pub struct Config {
     /// The models that an agent can name. `scripted` is reserved and is not listed.
     #[serde(default)]
     pub models: Vec<ModelConfig>,
+}
+
+/// The event screen (SMA-853). `min_severity` has no effect with `adapter = "allow_all"`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenConfig {
+    pub adapter: ScreenAdapter,
+    pub min_severity: ScreenSeverity,
+}
+
+/// The event screen adapters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenAdapter {
+    /// Pass every event.
+    AllowAll,
+    /// Flag an event that holds an injection marker.
+    InjectionMarkers,
+}
+
+/// The lowest severity that flags an event. A copy of the kernel enum, so that the config does
+/// not depend on the serde form of the kernel type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenSeverity {
+    Info,
+    Low,
+    Medium,
+    High,
+}
+
+impl ScreenSeverity {
+    /// The config spelling of the value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// The kernel severity.
+    #[must_use]
+    pub fn to_severity(self) -> paigasus_agent_host_core::screen::Severity {
+        use paigasus_agent_host_core::screen::Severity;
+        match self {
+            Self::Info => Severity::Info,
+            Self::Low => Severity::Low,
+            Self::Medium => Severity::Medium,
+            Self::High => Severity::High,
+        }
+    }
 }
 
 /// The timers (spec §9.1, §9.2). Every number has a range that [`Config::validate`] checks.
@@ -575,6 +631,11 @@ pub struct ModelConfig {
     pub max_output_tokens: u32,
     /// The context window of the model, in tokens. Required. It is at least
     /// `max_output_tokens` plus 2 and at most 2000000. A smaller room admits no overhead budget.
+    /// Do not set it lower than the real window of the provider. The host treats a run or a flush
+    /// whose last model call reaches this value as a context-window stop: a run fails as
+    /// `deterministic`, and a flush ends `context_exceeded`. Both close the thread, also when the
+    /// provider ended the turn normally. The run and the flush paths have no finish reason, so the
+    /// host uses only the usage there.
     pub context_window_tokens: u32,
 }
 
@@ -835,6 +896,7 @@ struct Defaults {
     ingress: IngressConfig,
     mid_run: MidRunConfig,
     memory: MemoryDefaults,
+    screen: ScreenConfig,
     timers: TimersConfig,
     run: RunSettings,
     retry: RetrySettings,
@@ -1028,6 +1090,10 @@ impl Config {
                     max_store_files: 512,
                     max_loaded_file_bytes: 8_192,
                 },
+            },
+            screen: ScreenConfig {
+                adapter: ScreenAdapter::InjectionMarkers,
+                min_severity: ScreenSeverity::Medium,
             },
             timers: TimersConfig {
                 enabled: true,
@@ -1275,7 +1341,7 @@ impl Config {
 #[cfg(test)]
 #[allow(clippy::result_large_err)]
 mod tests {
-    use paigasus_agent_host_core::context::{ContextPolicy, ModelLimits, OVERHEAD_BUDGET_TOKENS_MIN};
+    use paigasus_agent_host_core::context::{Compaction, ContextPolicy, ModelLimits, OVERHEAD_BUDGET_TOKENS_MIN};
 
     use super::*;
 
@@ -1402,6 +1468,85 @@ mod tests {
             assert_eq!(caps, MemoryCaps::default());
             assert_eq!(cfg.memory.s3, None);
             assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn screen_defaults() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let cfg = with_url();
+            assert_eq!(
+                cfg.screen,
+                ScreenConfig {
+                    adapter: ScreenAdapter::InjectionMarkers,
+                    min_severity: ScreenSeverity::Medium
+                }
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn screen_from_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_SCREEN__ADAPTER", "allow_all");
+            jail.set_env("AGENT_HOST_SCREEN__MIN_SEVERITY", "high");
+            let cfg = with_url();
+            assert_eq!(cfg.screen.adapter, ScreenAdapter::AllowAll);
+            assert_eq!(cfg.screen.min_severity, ScreenSeverity::High);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn screen_from_toml() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", "[screen]\nadapter = \"allow_all\"\nmin_severity = \"low\"\n")?;
+            let cfg = with_url();
+            assert_eq!(cfg.screen.adapter, ScreenAdapter::AllowAll);
+            assert_eq!(cfg.screen.min_severity, ScreenSeverity::Low);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn screen_rejects_unknown_values_and_keys() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", "[screen]\nadapter = \"deny_all\"\n")?;
+            assert!(Config::figment().extract::<Config>().is_err());
+            jail.create_file("agent-host.toml", "[screen]\nmin_severty = \"high\"\n")?;
+            assert!(Config::figment().extract::<Config>().is_err());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn screen_severity_maps_to_the_kernel() {
+        use paigasus_agent_host_core::screen::Severity;
+        assert_eq!(ScreenSeverity::Info.to_severity(), Severity::Info);
+        assert_eq!(ScreenSeverity::Low.to_severity(), Severity::Low);
+        assert_eq!(ScreenSeverity::Medium.to_severity(), Severity::Medium);
+        assert_eq!(ScreenSeverity::High.to_severity(), Severity::High);
+    }
+
+    #[test]
+    fn screen_severity_as_str_matches_serde() {
+        for v in [ScreenSeverity::Info, ScreenSeverity::Low, ScreenSeverity::Medium, ScreenSeverity::High] {
+            assert_eq!(serde_json::to_string(&v).unwrap(), format!("\"{}\"", v.as_str()));
+        }
+    }
+
+    #[test]
+    fn screen_rejects_unknown_env_key() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_SCREEN__MIN_SEVERTY", "high");
+            assert!(Config::figment().extract::<Config>().is_err());
             Ok(())
         });
     }
@@ -2676,6 +2821,8 @@ mod tests {
             };
             let policy = ContextPolicy {
                 overhead_budget_tokens: OVERHEAD_BUDGET_TOKENS_MIN,
+                // `Off` keeps the compaction threshold rule out of this budget check.
+                compaction: Compaction::Off,
                 ..ContextPolicy::default()
             };
             policy.validate(Some(limits)).is_ok()

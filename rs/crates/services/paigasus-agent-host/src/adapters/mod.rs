@@ -12,6 +12,7 @@ pub mod memory_commit;
 pub mod memory_s3;
 pub mod nats;
 pub mod persistence;
+pub mod screen;
 #[cfg(feature = "test-model")]
 pub mod test_model;
 pub mod timer_event;

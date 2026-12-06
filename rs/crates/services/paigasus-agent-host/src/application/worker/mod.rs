@@ -3,6 +3,8 @@
 //! The worker run loop (spec §6.1): the ports that hold a tokio type, the run worker and the pool.
 
 pub mod breaker;
+pub mod compaction;
+pub(crate) mod guard;
 pub mod pool;
 pub mod ports;
 pub mod run;

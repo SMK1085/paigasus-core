@@ -12,12 +12,16 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
+use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::gateway_model::ProbeOutcome;
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
+use paigasus_agent_host::adapters::helikon::session::compacted_row;
+use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::application::lease_keeper::KeeperTiming;
 use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::ports::RunLimits;
@@ -32,7 +36,7 @@ use paigasus_agent_host_core::screen::AllowAll;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::json;
 use support::commit::committer;
-use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TEXT_STREAM, counting_listener, error_body, text_sse, tool_use_sse, with_stop_reason};
+use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TEXT_STREAM, counting_listener, error_body, text_sse, tool_use_sse, with_stop_reason, with_usage};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
 use support::session::{KEY, register_on};
@@ -89,16 +93,21 @@ async fn rig_with(replies: Vec<Reply>, read_timeout_ms: u64) -> Option<Rig> {
 
 fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
     let db = &rig.db;
+    let models = Arc::new(rig.models.clone());
     let ports = WorkerPorts {
         leases: store.clone(),
         claims: store,
         committer: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::new(rig.models.clone()))),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
         memory: Arc::new(PgMemoryStore::new(db.clone())),
         faults: Arc::new(NoFaults),
         nonce: run_nonce,
+        sessions: Arc::new(PgSessionReader { db: db.clone() }),
+        summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
+        capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
+        compacted_row,
     };
     let settings = WorkerSettings {
         claim: ClaimConfig {
@@ -366,6 +375,34 @@ async fn a_long_prompt_is_deterministic_and_closes_the_thread() {
     };
     let closed = support::scalar_bool(&rig.db, &format!("SELECT closed AS v FROM thread WHERE id = '{}'", got.thread_id)).await;
     assert!(closed, "the thread is not closed");
+}
+
+/// A cut text whose call has 1000 uncached, 150000 cache-read and 39000 cache-write input tokens
+/// and `output` output tokens. The window of `register_on` is 200000.
+fn window_stop_reply(stop_reason: &str, output: u64) -> Reply {
+    Reply::Sse(with_usage(&with_stop_reason(&text_sse("a cut answ"), stop_reason), 1000, 150_000, 39_000, output))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_at_the_context_window_is_deterministic_and_closes_the_thread() {
+    let Some((rig, got)) = class_case(vec![window_stop_reply("model_context_window_exceeded", 10_000)], deterministic_want()).await else {
+        return;
+    };
+    assert!(got.error.as_deref().is_some_and(|e| e.starts_with("the model stopped at the context window")), "{got:?}");
+    assert_eq!(got.final_output, None, "the cut output is not committed; {got:?}");
+    let closed = support::scalar_bool(&rig.db, &format!("SELECT closed AS v FROM thread WHERE id = '{}'", got.thread_id)).await;
+    assert!(closed, "the thread is not closed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_max_tokens_stop_one_token_below_the_window_completes_the_run() {
+    let Some((rig, got)) = class_case(vec![window_stop_reply("max_tokens", 9_999)], completed_want(1)).await else {
+        return;
+    };
+    assert_eq!(got.final_output.as_deref(), Some("a cut answ"));
+    assert_eq!(got.input_tokens, Some(190_000), "the input holds the cache reads and writes");
+    let closed = support::scalar_bool(&rig.db, &format!("SELECT closed AS v FROM thread WHERE id = '{}'", got.thread_id)).await;
+    assert!(!closed, "the thread is closed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

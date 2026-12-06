@@ -9,10 +9,12 @@
 
 mod back_off;
 mod commit;
+mod compaction;
 mod host_fault;
 mod screen;
 mod shutdown;
 
+pub use compaction::prime_lost_metrics;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -21,7 +23,10 @@ use paigasus_agent_host_core::ids::RunId;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::RunCommitter;
-use paigasus_agent_host_core::run::{BackOff, CommitError, Committed, EventDelay, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX};
+use paigasus_agent_host_core::run::{
+    BackOff, CloseThread, CommitError, Committed, CompactionRecord, EventDelay, FlushRecord, GuardUpdate, LeaseToken, RunRecord, ScreenOut, ScreenResult, UNENCODABLE_PREFIX,
+};
+use paigasus_observability::names::LeaseLostOperation;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, RuntimeErr, Statement, Value};
 use uuid::Uuid;
 
@@ -76,11 +81,27 @@ impl RunCommitter for PgRunCommitter {
     async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError> {
         self.release_shutdown(h).await
     }
+
+    async fn commit_flush(&self, h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        self.flush_memory(h, r).await
+    }
+
+    async fn commit_compaction(&self, h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
+        self.compact_thread(h, r).await
+    }
+
+    async fn close_thread(&self, h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError> {
+        self.close_thread_of(h, r).await
+    }
+
+    async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
+        self.write_guard(h, r).await
+    }
 }
 
 /// The check of a handle before a fenced write of `operation`. A poisoned handle sends no SQL and
 /// counts nothing. A run or a token that is not the open claim of the handle is a lost lease.
-fn check_handle(h: &LeaseHandle, run: &RunId, token: LeaseToken, operation: &'static str) -> Result<(), CommitError> {
+fn check_handle(h: &LeaseHandle, run: &RunId, token: LeaseToken, operation: LeaseLostOperation) -> Result<(), CommitError> {
     if h.is_poisoned() {
         return Err(CommitError::LeaseLost);
     }
@@ -101,7 +122,7 @@ async fn lock_lease(txn: &DatabaseTransaction, inbox: Uuid, token: LeaseToken) -
 
 /// Roll back after a failed step of `operation`, and return its error. A `LeaseLost` counts one
 /// lost lease.
-async fn abort(txn: DatabaseTransaction, e: CommitError, operation: &'static str) -> CommitError {
+async fn abort(txn: DatabaseTransaction, e: CommitError, operation: LeaseLostOperation) -> CommitError {
     let _ = txn.rollback().await;
     if matches!(e, CommitError::LeaseLost) {
         lost(operation);
@@ -145,6 +166,45 @@ fn db_err(err: DbErr) -> CommitError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prime_sets_every_lost_series_to_zero() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, prime_lost_metrics);
+        let series: Vec<(String, u64)> = recorder
+            .snapshotter()
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _, _, value)| match value {
+                DebugValue::Counter(n) => Some((
+                    format!("{}{:?}", key.key().name(), key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect::<Vec<_>>()),
+                    n,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(series.len(), 12, "{series:?}");
+        let every = [
+            "heartbeat",
+            "claim",
+            "commit",
+            "screen_out",
+            "back_off",
+            "host_fault",
+            "release_after_shutdown",
+            "deadline",
+            "flush",
+            "compaction",
+            "close_thread",
+            "compaction_guard",
+        ];
+        for operation in every {
+            let key = format!("{}[\"operation={operation}\"]", paigasus_observability::names::AGENT_HOST_LEASE_LOST_TOTAL);
+            assert!(series.contains(&(key.clone(), 0)), "{key} in {series:?}");
+        }
+    }
 
     #[test]
     fn an_error_with_no_sqlstate_is_a_plain_store_error() {

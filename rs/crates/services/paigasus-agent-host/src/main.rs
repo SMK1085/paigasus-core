@@ -28,6 +28,8 @@ use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
+use paigasus_agent_host::adapters::helikon::session::compacted_row;
+use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
 use paigasus_agent_host::adapters::iam::{Iam, IamClient};
 use paigasus_agent_host::adapters::id::MintIds;
@@ -38,17 +40,20 @@ use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxReposit
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
+use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
+use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
+use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
-use paigasus_agent_host::config::Config;
+use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
-use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
@@ -113,6 +118,8 @@ async fn serve() -> anyhow::Result<()> {
     if metrics_handle.is_some() {
         describe_agent_host_metrics();
         prime_context_metrics();
+        prime_lost_metrics();
+        prime_compaction_metrics();
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
@@ -358,16 +365,27 @@ fn worker_pool_task(db: &DatabaseConnection, lease_db: DatabaseConnection, confi
     let resolver = PgAgentResolver::new(db.clone());
     // The store takes the inboxes of the active agents whose model this host serves.
     let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(HelikonCapabilities::new(Arc::clone(&models)).model_ids()));
+    let screen = event_screen(&config.screen)?;
+    match config.screen.adapter {
+        ScreenAdapter::InjectionMarkers => {
+            tracing::info!(adapter = "injection_markers", min_severity = config.screen.min_severity.as_str(), "the event screen is on");
+        }
+        ScreenAdapter::AllowAll => tracing::warn!(adapter = "allow_all", "the event screen is off"),
+    }
     let ports = WorkerPorts {
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
         committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
         resolver: Arc::new(resolver),
-        screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), models)),
+        screen,
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
         memory: memory.store(),
         faults,
         nonce: run_nonce,
+        sessions: Arc::new(PgSessionReader { db: db.clone() }),
+        summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
+        capabilities: Arc::new(HelikonCapabilities::new(models)),
+        compacted_row,
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -525,6 +543,9 @@ fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
     }
 }
 
+/// The help text of `AGENT_HOST_LEASE_LOST_TOTAL`. It names every `LeaseLostOperation`.
+const LEASE_LOST_HELP: &str = "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown, deadline, flush, compaction, close_thread or compaction_guard).";
+
 /// Registers the `# HELP` and `# TYPE` text of the metric families of this service. The names
 /// come from `names::`, so they cannot drift from `names::ALL`.
 fn describe_agent_host_metrics() {
@@ -545,10 +566,7 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL,
         "Duplicate inbox inserts whose type or data differ from the stored row, labeled by channel."
     );
-    describe_counter!(
-        names::AGENT_HOST_LEASE_LOST_TOTAL,
-        "Inbox leases found lost, labeled by operation (heartbeat, claim, commit, screen_out, back_off, host_fault, release_after_shutdown or deadline)."
-    );
+    describe_counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, LEASE_LOST_HELP);
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
     describe_counter!(
@@ -594,7 +612,10 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
-    describe_counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, "Run commits whose COMMIT statement failed, so the outcome is unknown.");
+    describe_counter!(
+        names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
+        "Run commits and compaction writes whose COMMIT statement failed, so the outcome is unknown."
+    );
     describe_counter!(names::AGENT_HOST_WORKER_RESTARTS_TOTAL, "Restarts of a worker task of the pool.");
     describe_gauge!(names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED, "1 while the worker pool pauses after host faults in a row, else 0.");
     describe_gauge!(
@@ -616,11 +637,11 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_INPUT_TOKENS_TOTAL,
-        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run). A failed run reports no usage."
+        "Input tokens of agent model calls, labeled by kind (uncached, cache_read, cache_write) and phase (run, flush or summary). A failed run reports no usage."
     );
     describe_counter!(
         names::AGENT_HOST_OUTPUT_TOKENS_TOTAL,
-        "Output tokens of agent model calls, labeled by phase (run). A failed run reports no usage."
+        "Output tokens of agent model calls, labeled by phase (run, flush or summary). A failed run reports no usage."
     );
     describe_histogram!(
         names::AGENT_HOST_RUN_OVERHEAD_TOKENS,
@@ -630,9 +651,32 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
         "Runs whose estimated fixed overhead is above the overhead budget of the agent."
     );
+    describe_counter!(
+        names::AGENT_HOST_COMPACTIONS_TOTAL,
+        "Compactions of agent threads after a run, labeled by policy (summarize or rotate, the mode that ran) and outcome (done, failed, ineffective, context_exceeded or no_memory_tool)."
+    );
     // The name is provisional until SMA-798 moves it to `names::`.
     describe_counter!(
         "agent_host_memory_refusals_total",
         "Memory tool commands that the agent host refused, labeled by kind (conflict, cap, path, sealed, store)."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paigasus_observability::names::LeaseLostOperation;
+
+    #[test]
+    fn the_lease_lost_help_names_every_operation() {
+        // The values sit between "(" and ")." and are split by ", " and " or ".
+        let list = LEASE_LOST_HELP
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(")."))
+            .map(|(list, _)| list)
+            .expect("a value list in parentheses");
+        let named: std::collections::BTreeSet<&str> = list.split(", ").flat_map(|part| part.split(" or ")).collect();
+        let every: std::collections::BTreeSet<&str> = LeaseLostOperation::ALL.iter().map(|o| o.as_str()).collect();
+        assert_eq!(named, every, "the help text and LeaseLostOperation::ALL name different values");
+    }
 }

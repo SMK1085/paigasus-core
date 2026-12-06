@@ -5,11 +5,11 @@
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
-use paigasus_agent_host_core::context::{ContextPolicyPatch, PromptCache};
+use paigasus_agent_host_core::context::{Compaction, ContextPolicyPatch, PromptCache};
 use paigasus_agent_host_core::registry::{AgentRecord, AgentWrite, InboxRecord};
 use paigasus_kernel::resource_name::Prn;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -33,7 +33,7 @@ pub struct CreateBody {
 
 impl CreateBody {
     /// The fields that the caller sets.
-    pub fn write(&self) -> AgentWrite {
+    pub fn write(&self) -> Result<AgentWrite, AdminError> {
         write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
     }
 }
@@ -53,7 +53,7 @@ pub struct UpdateBody {
 
 impl UpdateBody {
     /// The fields that the caller sets.
-    pub fn write(&self) -> AgentWrite {
+    pub fn write(&self) -> Result<AgentWrite, AdminError> {
         write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
     }
 }
@@ -63,29 +63,26 @@ impl UpdateBody {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextBody {
-    pub prompt_cache: Option<PromptCacheBody>,
+    /// Read as a JSON value, so a wrong value is the invalid field `context.prompt_cache` and not a
+    /// schema error. This is the answer of gRPC. A `null` is an absent field.
+    pub prompt_cache: Option<Value>,
     pub overhead_budget_tokens: Option<u32>,
+    /// Read as a JSON value, as `prompt_cache` is. A wrong value is the invalid field
+    /// `context.compaction`. A `null` is an absent field.
+    pub compaction: Option<Value>,
+    /// Absent keeps the stored value, `null` clears it (the threshold is then three fifths of the
+    /// input room) and a number sets it. This differs on purpose from `prompt_cache`, where `null`
+    /// is an absent field.
+    #[serde(default, deserialize_with = "present")]
+    pub compact_at_tokens: Option<Option<u32>>,
+    pub verbatim_runs: Option<u32>,
+    pub summary_max_tokens: Option<u32>,
 }
 
-/// The prompt cache values of the REST API. Another value fails the body parse.
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub enum PromptCacheBody {
-    #[serde(rename = "off")]
-    Off,
-    #[serde(rename = "5m")]
-    FiveMinutes,
-    #[serde(rename = "1h")]
-    OneHour,
-}
-
-impl From<PromptCacheBody> for PromptCache {
-    fn from(body: PromptCacheBody) -> Self {
-        match body {
-            PromptCacheBody::Off => PromptCache::Off,
-            PromptCacheBody::FiveMinutes => PromptCache::FiveMinutes,
-            PromptCacheBody::OneHour => PromptCache::OneHour,
-        }
-    }
+/// Wrap a present value in `Some`, so a `null` becomes `Some(None)`. An absent key stays `None`
+/// through `#[serde(default)]`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// The body of `POST /v1/agents/{agent}/inboxes`.
@@ -112,17 +109,29 @@ pub struct PageQuery {
     pub page_token: Option<String>,
 }
 
-fn write(name: &str, model: &str, instructions: &str, tools: &[String], context: &ContextBody) -> AgentWrite {
-    AgentWrite {
+fn write(name: &str, model: &str, instructions: &str, tools: &[String], context: &ContextBody) -> Result<AgentWrite, AdminError> {
+    let prompt_cache = match &context.prompt_cache {
+        None => None,
+        Some(value) => Some(value.as_str().and_then(PromptCache::parse).ok_or(AdminError::InvalidField("context.prompt_cache"))?),
+    };
+    let compaction = match &context.compaction {
+        None => None,
+        Some(value) => Some(value.as_str().and_then(Compaction::parse).ok_or(AdminError::InvalidField("context.compaction"))?),
+    };
+    Ok(AgentWrite {
         name: name.to_owned(),
         model_id: model.to_owned(),
         instructions: instructions.to_owned(),
         tool_names: tools.to_vec(),
         context: ContextPolicyPatch {
-            prompt_cache: context.prompt_cache.map(PromptCache::from),
+            prompt_cache,
             overhead_budget_tokens: context.overhead_budget_tokens,
+            compaction,
+            compact_at_tokens: context.compact_at_tokens,
+            verbatim_runs: context.verbatim_runs,
+            summary_max_tokens: context.summary_max_tokens,
         },
-    }
+    })
 }
 
 /// The page size of a query. Absent is `0`, which means the default. A value that is not a
@@ -190,6 +199,10 @@ pub fn agent_json(record: &AgentRecord) -> Value {
         "context": {
             "prompt_cache": def.context.prompt_cache.as_str(),
             "overhead_budget_tokens": def.context.overhead_budget_tokens,
+            "compaction": def.context.compaction.as_str(),
+            "compact_at_tokens": def.context.compact_at_tokens,
+            "verbatim_runs": def.context.verbatim_runs,
+            "summary_max_tokens": def.context.summary_max_tokens,
         },
         "version": record.version,
         "created_at": record.created_at.to_string(),
@@ -218,7 +231,7 @@ pub fn page_json(items: Vec<Value>, next: Option<String>) -> Value {
 #[cfg(test)]
 mod tests {
     use paigasus_agent_host_core::agent::AgentDefinition;
-    use paigasus_agent_host_core::context::ContextPolicy;
+    use paigasus_agent_host_core::context::{Compaction, ContextPolicy};
     use paigasus_agent_host_core::ids::AgentId;
 
     use super::*;
@@ -233,28 +246,30 @@ mod tests {
 
     #[test]
     fn an_absent_context_is_an_empty_patch() {
-        let write = create(json!({})).expect("parses").write();
+        let write = create(json!({})).expect("parses").write().expect("valid");
         assert_eq!(write.context, ContextPolicyPatch::default());
-        let write = create(json!({ "context": {} })).expect("parses").write();
+        let write = create(json!({ "context": {} })).expect("parses").write().expect("valid");
         assert_eq!(write.context, ContextPolicyPatch::default());
     }
 
     #[test]
     fn a_context_with_one_field_sets_only_that_field() {
-        let write = create(json!({ "context": { "prompt_cache": "1h" } })).expect("parses").write();
+        let write = create(json!({ "context": { "prompt_cache": "1h" } })).expect("parses").write().expect("valid");
         assert_eq!(
             write.context,
             ContextPolicyPatch {
                 prompt_cache: Some(PromptCache::OneHour),
-                overhead_budget_tokens: None
+                overhead_budget_tokens: None,
+                ..ContextPolicyPatch::default()
             }
         );
-        let write = create(json!({ "context": { "overhead_budget_tokens": 800 } })).expect("parses").write();
+        let write = create(json!({ "context": { "overhead_budget_tokens": 800 } })).expect("parses").write().expect("valid");
         assert_eq!(
             write.context,
             ContextPolicyPatch {
                 prompt_cache: None,
-                overhead_budget_tokens: Some(800)
+                overhead_budget_tokens: Some(800),
+                ..ContextPolicyPatch::default()
             }
         );
     }
@@ -266,17 +281,18 @@ mod tests {
         let stored = ContextPolicy {
             prompt_cache: PromptCache::OneHour,
             overhead_budget_tokens: 700,
+            ..ContextPolicy::default()
         };
         for context in [
             json!({ "overhead_budget_tokens": null }),
             json!({ "prompt_cache": null }),
             json!({ "prompt_cache": null, "overhead_budget_tokens": null }),
         ] {
-            let patch = update(context.clone()).expect("parses").write().context;
+            let patch = update(context.clone()).expect("parses").write().expect("valid").context;
             assert_eq!(patch, ContextPolicyPatch::default(), "{context}");
             assert_eq!(patch.apply_to(&stored), stored, "{context}: the stored value stays");
             assert_eq!(
-                create(json!({ "context": context.clone() })).expect("parses").write().context,
+                create(json!({ "context": context.clone() })).expect("parses").write().expect("valid").context,
                 ContextPolicyPatch::default(),
                 "{context}"
             );
@@ -288,10 +304,64 @@ mod tests {
         }
     }
 
+    fn patch_of(context: Value) -> ContextPolicyPatch {
+        create(json!({ "context": context })).expect("parses").write().expect("valid").context
+    }
+
+    #[test]
+    fn an_absent_compact_at_tokens_keeps() {
+        assert_eq!(patch_of(json!({ "verbatim_runs": 3 })).compact_at_tokens, None);
+    }
+
+    #[test]
+    fn a_null_compact_at_tokens_clears() {
+        assert_eq!(patch_of(json!({ "compact_at_tokens": null })).compact_at_tokens, Some(None));
+    }
+
+    #[test]
+    fn a_number_compact_at_tokens_sets() {
+        assert_eq!(patch_of(json!({ "compact_at_tokens": 9000 })).compact_at_tokens, Some(Some(9000)));
+        assert!(create(json!({ "context": { "compact_at_tokens": -1 } })).is_err());
+        assert!(create(json!({ "context": { "compact_at_tokens": "9" } })).is_err());
+    }
+
+    #[test]
+    fn the_compaction_fields_map() {
+        let patch = patch_of(json!({ "compaction": "rotate", "verbatim_runs": 4, "summary_max_tokens": 512 }));
+        assert_eq!(
+            patch,
+            ContextPolicyPatch {
+                compaction: Some(Compaction::Rotate),
+                verbatim_runs: Some(4),
+                summary_max_tokens: Some(512),
+                ..ContextPolicyPatch::default()
+            }
+        );
+        for (text, mode) in [("summarize", Compaction::Summarize), ("off", Compaction::Off)] {
+            assert_eq!(patch_of(json!({ "compaction": text })).compaction, Some(mode));
+        }
+        assert_eq!(
+            create(json!({ "context": { "compaction": "none" } })).expect("parses").write().unwrap_err(),
+            AdminError::InvalidField("context.compaction")
+        );
+        assert!(create(json!({ "context": { "compaction": null } })).is_ok());
+    }
+
+    /// An unknown or non-string value is the invalid field, as in gRPC. It is no schema error.
+    #[test]
+    fn a_bad_prompt_cache_or_compaction_is_an_invalid_field() {
+        for (key, field) in [("prompt_cache", "context.prompt_cache"), ("compaction", "context.compaction")] {
+            for bad in [json!("10m"), json!("none"), json!("OFF"), json!(5), json!(true), json!([]), json!({})] {
+                let err = create(json!({ "context": { key: bad.clone() } })).expect("parses").write().unwrap_err();
+                assert_eq!(err, AdminError::InvalidField(field), "{key} {bad}");
+            }
+        }
+    }
+
     #[test]
     fn an_unknown_context_key_is_refused() {
-        assert!(create(json!({ "context": { "compaction": true } })).is_err());
-        assert!(create(json!({ "context": { "prompt_cache": "10m" } })).is_err());
+        assert!(create(json!({ "context": { "compaction_mode": true } })).is_err());
+        assert!(create(json!({ "context": { "prompt_cache": "10m" } })).is_ok(), "a bad value is no schema error");
     }
 
     #[test]
@@ -306,6 +376,7 @@ mod tests {
                 context: ContextPolicy {
                     prompt_cache: PromptCache::Off,
                     overhead_budget_tokens: 700,
+                    ..ContextPolicy::default()
                 },
             },
             version: 1,
@@ -313,6 +384,42 @@ mod tests {
             updated_at: jiff::Timestamp::UNIX_EPOCH,
             archived_at: None,
         };
-        assert_eq!(agent_json(&record)["context"], json!({ "prompt_cache": "off", "overhead_budget_tokens": 700 }));
+        assert_eq!(
+            agent_json(&record)["context"],
+            json!({
+                "prompt_cache": "off", "overhead_budget_tokens": 700,
+                "compaction": "summarize", "compact_at_tokens": null, "verbatim_runs": 2, "summary_max_tokens": 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn the_agent_json_holds_the_compaction_fields() {
+        let mut record = AgentRecord {
+            definition: AgentDefinition {
+                id: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
+                name: "n".into(),
+                model_id: "m".into(),
+                instructions: "i".into(),
+                tool_names: Vec::new(),
+                context: ContextPolicy {
+                    compaction: Compaction::Rotate,
+                    compact_at_tokens: Some(9000),
+                    verbatim_runs: 5,
+                    summary_max_tokens: 300,
+                    ..ContextPolicy::default()
+                },
+            },
+            version: 1,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+            updated_at: jiff::Timestamp::UNIX_EPOCH,
+            archived_at: None,
+        };
+        let context = agent_json(&record)["context"].clone();
+        assert_eq!(context["compaction"], "rotate");
+        assert_eq!(context["compact_at_tokens"], 9000);
+        assert_eq!((context["verbatim_runs"].clone(), context["summary_max_tokens"].clone()), (json!(5), json!(300)));
+        record.definition.context.compact_at_tokens = None;
+        assert_eq!(agent_json(&record)["context"]["compact_at_tokens"], Value::Null);
     }
 }

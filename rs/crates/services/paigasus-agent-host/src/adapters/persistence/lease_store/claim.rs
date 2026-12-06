@@ -12,7 +12,7 @@ use paigasus_agent_host_core::ids::{InboxId, RunId, ThreadId};
 use paigasus_agent_host_core::lease::{ClaimError, LeaseHandle};
 use paigasus_agent_host_core::ports::ClaimRepository;
 use paigasus_agent_host_core::run::LeaseToken;
-use paigasus_observability::names;
+use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
@@ -117,7 +117,7 @@ impl PgLeaseStore {
         match claim_in(&txn, handle, cfg).await? {
             Step::Lost => {
                 txn.rollback().await.map_err(store)?;
-                lost("claim");
+                lost(LeaseLostOperation::Claim);
                 Err(ClaimError::LeaseLost)
             }
             Step::Commit { token, dead, claim } => {

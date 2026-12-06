@@ -12,6 +12,11 @@ manifest sets `publish = false`.
 
 ### Added
 
+- The metric `agent_host_lease_lost_total` now starts at zero for every value of its `operation`
+  label (12 values). The first lost lease of each kind is now visible to `increase()`.
+- The event screen `injection_markers`. It is on by default. It flags an inbox event that holds an
+  injection marker, and the event goes to `dead`. Config: `[screen]` with `adapter` and
+  `min_severity` (default `medium`). To switch it off, set `AGENT_HOST_SCREEN__ADAPTER=allow_all`.
 - The gateway model. An agent can name a `[[models]]` entry. The agent host calls Claude
   through the gateway route `POST /v1/messages`, with the `[gateway]` and `[[models]]` config sections.
 - The context policy of an agent: `prompt_cache` (`off`, `5m` or `1h`) and `overhead_budget_tokens`.
@@ -26,6 +31,32 @@ manifest sets `publish = false`.
   moves an event to `dead`. The run row has `error_class = 'host_fault'`.
 - The config keys `worker.host_fault_pause_after` and `worker.host_fault_pause_secs`. The worker
   pool pauses its claims after host faults in a row.
+- Thread compaction. The context policy has four new fields: `compaction` (`summarize`, `rotate` or
+  `off`), `compact_at_tokens`, `verbatim_runs` and `summary_max_tokens`. The host runs a flush turn
+  and a summary call, or rotates the thread. The migration `m0008_add_compaction` stores the policy,
+  the guard state of a thread and the cover of a `compacted` session event. An older binary does not
+  start on a database that has m0008. Roll back m0008 before m0007. See "Rollback" in the README.
+  Upgrade rule: stop every pod of the previous release before the first new pod serves (a
+  `Recreate` rollout). The previous release has no `compaction` field, so you cannot set it to
+  `off` before the upgrade. After the rollout, an operator can set `compaction = off` on chosen
+  agents. An old pod reads a `compacted` row with Helikon `project`. It then drops the
+  newest verbatim runs and puts the summary in the system role. The upgrade turns on `summarize`
+  for every existing agent, which adds flush and summary model calls. A stored `compacted` row is
+  not a valid Helikon compaction log. After m0008, an update of an agent on a model with too small
+  a room is refused with `InvalidField("compact_at_tokens")` until `compaction = off`.
+  The bound `summary_max_tokens` at most `max_output_tokens` applies only to `summarize`. m0008 gives
+  every existing agent 4096. An agent on a model with a smaller output can change to `off` or
+  `rotate`. An update that keeps `summarize` is refused with `InvalidField("summary_max_tokens")`.
+  After a compaction that does not bring the context below the threshold, the host waits.
+  The wait ends at the stored size plus one fifth of the threshold, or at five sixths of the room,
+  whichever is lower. The host waits only while the context is below that wait end. If five sixths
+  of the room is below the threshold, the host uses the threshold instead. Then a run at or above the
+  threshold starts the next compaction at once. The host checks the size only between runs, so one
+  run can still grow past the room.
+- The counter `agent_host_compactions_total{policy, outcome}`. The `phase` label of the token
+  counters has the new values `flush` and `summary`. The label `operation` of
+  `agent_host_lease_lost_total` has the new values `flush`, `compaction`, `close_thread` and
+  `compaction_guard`. `agent_host_commit_outcome_unknown_total` also counts compaction writes.
 - The label `class="host_fault"` of `agent_host_runs_total` and the gauge
   `agent_host_worker_host_fault_paused`.
 - The boot probe of the gateway. A failed probe writes one `warn` line and does not stop the boot.
@@ -51,6 +82,28 @@ manifest sets `publish = false`.
 
 ### Changed
 
+- A model call that fills the context window now closes the thread. The Anthropic stop
+  `model_context_window_exceeded` maps to `Length`. Before, the host committed the cut output as a
+  `completed` run, and the thread stayed open. Now, when the input tokens and the output tokens of
+  the last model call are at least `context_window_tokens`, the host treats the end as
+  `ContextLengthExceeded`. A run fails as `deterministic` and closes the thread. A flush or a summary
+  ends as `context_exceeded`, so a cut summary does not replace the history. A normal `max_tokens`
+  stop below the window keeps its end. A tool-call turn that `Length` cuts is not changed. Do not
+  set `context_window_tokens` below the real window of the provider.
+- A flush turn that ends `context_exceeded` now commits its memory changes before the host closes
+  the thread. This applies to a stop at the window and to the 400 error. Before, the host closed the
+  thread and the memory that the earlier calls of the turn wrote was lost.
+- An unknown `prompt_cache` or `compaction` value in the REST agent API is now `invalid-agent-field`
+  with the `field` `context.prompt_cache` or `context.compaction`. A value that is not a string gives
+  the same answer. Before, the answer was `invalid-request-schema`. gRPC is not changed.
+- A shutdown or a lost lease now stops the store reads of the worker. These are the agent read and
+  the memory read before a run, the session read before a model loop, and the guard, tail and memory
+  reads of a compaction. Before, a read that waited on a lock held the worker. Then the 10 s drain
+  could stop the worker before the release, and the attempt was not given back. Now a shutdown
+  during a read before a run releases the lease and gives the attempt back
+  (`agent_host_runs_total{class="shutdown"}`). A lost lease during such a read drops the lease
+  (`class="discarded"`). During a compaction read, a shutdown releases the lease and a lost lease
+  drops it.
 - **Breaking for a config with `[[models]]`:** each `[[models]]` entry needs the new key
   `context_window_tokens`. It must be at least `max_output_tokens` plus 2 and at most 2000000. The
   service does not start without it. An existing config must add the key before the new image

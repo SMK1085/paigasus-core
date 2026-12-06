@@ -187,8 +187,9 @@ fields.
   policy.
 - Each PR adds its own columns in its own migration (`m0007`, `m0008`). The columns are `NOT NULL`
   with the defaults above, except `compact_at_tokens`, which is nullable.
-- **Model window.** `[[models]]` config gets a required `context_window_tokens` (greater than
-  `max_output_tokens`) in PR A, not in PR B. `RunCapabilities` gets
+- **Model window.** `[[models]]` config gets a required `context_window_tokens` (at least
+  `max_output_tokens` + 2 and at most 2000000, so the input room is at least 2 and admits the smallest
+  overhead budget, which is at least 1 and less than the room) in PR A, not in PR B. `RunCapabilities` gets
   `model_limits(model) -> Option<ModelLimits>`. `ModelLimits` holds `max_output_tokens` and
   `context_window_tokens`. Its `input_room()` is the window minus `max_output_tokens`. A model
   without limits (a test model, `HOST/src/adapters/helikon/model_registry.rs:53-57`) never
@@ -539,3 +540,7 @@ The verdict of the spec-challenger was NEEDS REWORK: 2 BLOCKER, 12 MAJOR, 12 MIN
 
 - A flush before the stop-gap close of a normal run's `ContextLengthExceeded`: the flush request would be over the window too (R6, N6).
 - A new `ModelEvent` variant instead of a new field: all users of the variant are in the Helikon workspace and change in the same PR, so a field is the clearer contract.
+
+**Sweep changes:**
+
+- A32: the window bound now matches config.rs.

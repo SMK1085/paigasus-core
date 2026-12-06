@@ -303,9 +303,44 @@ async fn cancel_after_a_fire_is_not_active() {
     env.db.execute_unprepared(&format!("UPDATE timer SET status = 'done' WHERE id = '{id}'")).await.expect("set done");
 
     let r = apply(&env, &x, &TimerCaps::default(), cancel(id, TimerOrigin::Agent)).await.expect("apply");
-    assert_eq!(r.cancels, [(TimerId::from_uuid(id), CancelOutcome::NotActive)]);
-    assert_eq!(support::timer::timer_state(&env.db, id).await.status, "done");
-    assert_eq!(support::lease::counter(&recorder, paigasus_observability::names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, None), 1);
+    // Read every diagnostic once before the first assertion: a snapshot drains the counters, and
+    // each message prints all three, so a failure shows the whole state.
+    let row = support::timer::timer_state(&env.db, id).await;
+    let counters = counter_snapshot(&recorder);
+    let not_active: u64 = counters
+        .iter()
+        .filter(|(name, _)| name.split('{').next() == Some(paigasus_observability::names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL))
+        .map(|(_, n)| n)
+        .sum();
+    let state = format!("report: {r:?}\nrow: {row:?}\ncounters: {counters:?}");
+    assert_eq!(r.cancels, [(TimerId::from_uuid(id), CancelOutcome::NotActive)], "the cancel outcome\n{state}");
+    assert_eq!(row.status, "done", "the row status\n{state}");
+    assert_eq!(not_active, 1, "the not-active counter\n{state}");
+}
+
+/// Every counter in one snapshot of `recorder`, as (name with labels, value). A snapshot drains
+/// the counters, so read it once.
+fn counter_snapshot(recorder: &DebuggingRecorder) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = recorder
+        .snapshotter()
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter_map(|(key, _, _, v)| match v {
+            metrics_util::debugging::DebugValue::Counter(n) => {
+                let labels: Vec<String> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
+                let name = if labels.is_empty() {
+                    key.key().name().to_owned()
+                } else {
+                    format!("{}{{{}}}", key.key().name(), labels.join(","))
+                };
+                Some((name, n))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 #[tokio::test]

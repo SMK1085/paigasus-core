@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
+use paigasus_agent_host_core::context::{Compaction, ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::inbox::Inbox;
 use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
@@ -21,7 +21,7 @@ const NAME_INDEX: &str = "agent_org_name_active";
 /// The columns that `row_to_agent` reads. Times cross the boundary as epoch microseconds.
 macro_rules! agent_columns {
     () => {
-        "id, org_id, name, model, instructions, tools, prompt_cache, overhead_budget_tokens, version, \
+        "id, org_id, name, model, instructions, tools, prompt_cache, overhead_budget_tokens, compaction, compact_at_tokens, verbatim_runs, summary_max_tokens, version, \
          (EXTRACT(EPOCH FROM created_at) * 1000000)::bigint AS created_us, \
          (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint AS updated_us, \
          (EXTRACT(EPOCH FROM archived_at) * 1000000)::bigint AS archived_us"
@@ -29,7 +29,7 @@ macro_rules! agent_columns {
 }
 
 const INSERT_AGENT_SQL: &str = concat!(
-    "INSERT INTO agent (id, org_id, name, model, instructions, tools, prompt_cache, overhead_budget_tokens) VALUES ($2, $1, $3, $4, $5, $6, $7, $8) RETURNING ",
+    "INSERT INTO agent (id, org_id, name, model, instructions, tools, prompt_cache, overhead_budget_tokens, compaction, compact_at_tokens, verbatim_runs, summary_max_tokens) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING ",
     agent_columns!()
 );
 
@@ -44,7 +44,7 @@ const LIST_AGENTS_SQL: &str = concat!(
 );
 
 const UPDATE_AGENT_SQL: &str = concat!(
-    "UPDATE agent SET name = $4, model = $5, instructions = $6, tools = $7, prompt_cache = $8, overhead_budget_tokens = $9, version = version + 1, updated_at = now() \
+    "UPDATE agent SET name = $4, model = $5, instructions = $6, tools = $7, prompt_cache = $8, overhead_budget_tokens = $9, compaction = $10, compact_at_tokens = $11, verbatim_runs = $12, summary_max_tokens = $13, version = version + 1, updated_at = now() \
      WHERE org_id = $1 AND id = $2 AND version = $3 AND archived_at IS NULL RETURNING ",
     agent_columns!()
 );
@@ -166,6 +166,16 @@ fn policy_budget(fields: &AgentFields) -> Result<i32, RegistryError> {
     i32::try_from(fields.context.overhead_budget_tokens).map_err(|_| RegistryError::Invalid("overhead_budget_tokens"))
 }
 
+/// `verbatim_runs` as the `integer` column takes it. The caller checks the range before the write.
+fn policy_verbatim_runs(fields: &AgentFields) -> Result<i32, RegistryError> {
+    i32::try_from(fields.context.verbatim_runs).map_err(|_| RegistryError::Invalid("verbatim_runs"))
+}
+
+/// `compact_at_tokens` as the `bigint` column takes it.
+fn policy_compact_at(fields: &AgentFields) -> Option<i64> {
+    fields.context.compact_at_tokens.map(i64::from)
+}
+
 fn opt_time(us: Option<i64>) -> Result<Option<Timestamp>, RegistryError> {
     us.map(|us| from_micros(us).map_err(store)).transpose()
 }
@@ -176,6 +186,10 @@ fn row_to_agent(row: &QueryResult) -> Result<AgentRecord, RegistryError> {
     let version: i64 = row.try_get("", "version").map_err(store)?;
     let prompt_cache: String = row.try_get("", "prompt_cache").map_err(store)?;
     let budget: i32 = row.try_get("", "overhead_budget_tokens").map_err(store)?;
+    let compaction: String = row.try_get("", "compaction").map_err(store)?;
+    let compact_at: Option<i64> = row.try_get("", "compact_at_tokens").map_err(store)?;
+    let verbatim_runs: i32 = row.try_get("", "verbatim_runs").map_err(store)?;
+    let summary_max: i64 = row.try_get("", "summary_max_tokens").map_err(store)?;
     Ok(AgentRecord {
         definition: AgentDefinition {
             id: AgentId::new(org, id),
@@ -186,6 +200,12 @@ fn row_to_agent(row: &QueryResult) -> Result<AgentRecord, RegistryError> {
             context: ContextPolicy {
                 prompt_cache: PromptCache::parse(&prompt_cache).ok_or_else(|| RegistryError::Store(format!("unknown prompt_cache: {prompt_cache}")))?,
                 overhead_budget_tokens: u32::try_from(budget).map_err(|_| RegistryError::Store(format!("overhead_budget_tokens out of range: {budget}")))?,
+                compaction: Compaction::parse(&compaction).ok_or_else(|| RegistryError::Store(format!("unknown compaction: {compaction}")))?,
+                compact_at_tokens: compact_at
+                    .map(|v| u32::try_from(v).map_err(|_| RegistryError::Store(format!("compact_at_tokens out of range: {v}"))))
+                    .transpose()?,
+                verbatim_runs: u32::try_from(verbatim_runs).map_err(|_| RegistryError::Store(format!("verbatim_runs out of range: {verbatim_runs}")))?,
+                summary_max_tokens: u32::try_from(summary_max).map_err(|_| RegistryError::Store(format!("summary_max_tokens out of range: {summary_max}")))?,
             },
         },
         version: u64::try_from(version).map_err(|_| RegistryError::Store(format!("version out of range: {version}")))?,
@@ -242,6 +262,10 @@ impl AgentRegistry for PgAgentRegistry {
             fields.tool_names.clone().into(),
             fields.context.prompt_cache.as_str().into(),
             policy_budget(fields)?.into(),
+            fields.context.compaction.as_str().into(),
+            policy_compact_at(fields).into(),
+            policy_verbatim_runs(fields)?.into(),
+            i64::from(fields.context.summary_max_tokens).into(),
         ];
         let record = match tx.query_one_raw(stmt(INSERT_AGENT_SQL, values)).await {
             Ok(Some(row)) => row_to_agent(&row)?,
@@ -302,6 +326,10 @@ impl AgentRegistry for PgAgentRegistry {
             fields.tool_names.clone().into(),
             fields.context.prompt_cache.as_str().into(),
             policy_budget(&fields)?.into(),
+            fields.context.compaction.as_str().into(),
+            policy_compact_at(&fields).into(),
+            policy_verbatim_runs(&fields)?.into(),
+            i64::from(fields.context.summary_max_tokens).into(),
         ];
         let record = match tx.query_one_raw(stmt(UPDATE_AGENT_SQL, values)).await {
             Ok(Some(row)) => row_to_agent(&row)?,

@@ -18,15 +18,17 @@ use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
 use paigasus_agent_host::adapters::helikon::session::{PgRunSession, to_session_row};
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
+use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, RunSpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, ThreadId};
 use paigasus_agent_host_core::memory::conformance::fresh_scope;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
+use paigasus_agent_host_core::ports::SessionReader;
 use paigasus_agent_host_core::run::SessionRow;
-use paigasus_helikon::core::{ContentPart, ConversationSnapshot, FinishReason, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest, SequenceId, Session, SessionError, SessionEvent};
+use paigasus_helikon::core::{ContentPart, ConversationSnapshot, FinishReason, Item, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest, SequenceId, Session, SessionError, SessionEvent};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, SqlErr, Statement, TransactionTrait};
 use serde_json::json;
 use support::inbox::migrated_postgres;
@@ -636,4 +638,253 @@ async fn a_failed_run_records_no_token_usage() {
     assert!(!matches!(end, RunEnd::Completed { .. }), "{end:?}");
     let counters = token_counters(&recorder);
     assert!(counters.values().all(|n| *n == 0), "{counters:?}");
+}
+
+// ---- Compaction: the read path and the projection of a compacted row (SMA-884 Task 6) ----
+
+/// Write `m0..m{n-1}` as the rows 0..n of the fixture thread.
+async fn write_plain(db: &DatabaseConnection, fx: &Fixture, n: usize) {
+    let rows: Vec<SessionRow> = (0..n).map(row).collect();
+    let txn = db.begin().await.expect("begin");
+    write_session(&txn, fx.inbox, fx.thread, fx.run, "N", &rows).await.expect("write rows");
+    txn.commit().await.expect("commit rows");
+}
+
+/// Append a `compacted` row with `summary` that covers through `covers`. Return its sequence.
+async fn write_compacted(db: &DatabaseConnection, fx: &Fixture, summary: &str, covers: i64) -> i64 {
+    let payload = json!({"type": "compacted", "summary": summary, "original_count": covers + 1, "ts": "2026-11-22T00:00:00Z"});
+    let next = sequences(db, fx.thread).await.last().map_or(0, |s| s + 1);
+    let stmt = Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload, covers_through_sequence) VALUES ($1, $2, $3, $4, 'compacted', $5::jsonb, $6)",
+        [fx.inbox.into(), fx.thread.into(), next.into(), fx.run.into(), payload.to_string().into(), covers.into()],
+    );
+    db.execute_raw(stmt).await.expect("insert the compacted row");
+    next
+}
+
+fn item_texts(snapshot: &ConversationSnapshot) -> Vec<String> {
+    snapshot
+        .messages
+        .iter()
+        .map(|i| match i {
+            Item::UserMessage { content } => match content.first() {
+                Some(ContentPart::Text { text }) => text.clone(),
+                other => panic!("expected a text part, got {other:?}"),
+            },
+            other => panic!("expected a user item, got {other:?}"),
+        })
+        .collect()
+}
+
+fn session_of(db: &DatabaseConnection, fx: &Fixture) -> PgRunSession {
+    PgRunSession::new(db.clone(), ThreadId::from_uuid(fx.thread), false)
+}
+
+#[tokio::test]
+async fn a_thread_without_a_summary_reads_every_row() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 4).await;
+    let snapshot = session_of(&db, &fx).snapshot().await.expect("snapshot");
+    assert_eq!(item_texts(&snapshot), ["m0", "m1", "m2", "m3"]);
+}
+
+#[tokio::test]
+async fn the_summary_is_the_first_item_although_its_sequence_is_last() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    assert_eq!(write_compacted(&db, &fx, "SUMMARY-S1", 3).await, 6);
+    let snapshot = session_of(&db, &fx).snapshot().await.expect("snapshot");
+    assert_eq!(item_texts(&snapshot), ["SUMMARY-S1", "m4", "m5"]);
+    assert!(!snapshot.messages.iter().any(|i| matches!(i, Item::System { .. })), "no system item: {:?}", snapshot.messages);
+}
+
+#[tokio::test]
+async fn rows_covered_by_the_summary_are_not_read() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    write_compacted(&db, &fx, "S1", 3).await;
+    let events = session_of(&db, &fx).events(None).await.expect("events");
+    let all = texts(&events[1..]);
+    for covered in ["m0", "m1", "m2", "m3"] {
+        assert!(!all.iter().any(|t| t == covered), "{covered} was read");
+    }
+}
+
+#[tokio::test]
+async fn only_the_latest_summary_is_used() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    write_compacted(&db, &fx, "FIRST-SUMMARY", 3).await;
+    write_compacted(&db, &fx, "SECOND-SUMMARY", 5).await;
+    let snapshot = session_of(&db, &fx).snapshot().await.expect("snapshot");
+    assert_eq!(item_texts(&snapshot), ["SECOND-SUMMARY"]);
+}
+
+#[tokio::test]
+async fn two_snapshots_give_byte_identical_summary_items() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    write_compacted(&db, &fx, "S1", 3).await;
+    let (a, b) = (session_of(&db, &fx), session_of(&db, &fx));
+    // Two runs with two different nonces: each adds its own user turn to the buffer.
+    a.append(&[buffered("<event-NONCE-A>x</event-NONCE-A>")]).await.expect("append a");
+    b.append(&[buffered("<event-NONCE-B>x</event-NONCE-B>")]).await.expect("append b");
+    let (sa, sb) = (a.snapshot().await.expect("snapshot a"), b.snapshot().await.expect("snapshot b"));
+    assert_eq!(serde_json::to_vec(&sa.messages[0]).expect("a"), serde_json::to_vec(&sb.messages[0]).expect("b"));
+    assert_ne!(item_texts(&sa), item_texts(&sb));
+}
+
+#[tokio::test]
+async fn history_len_counts_the_summary_item() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    write_compacted(&db, &fx, "S1", 3).await;
+    // The summary and the rows 4 and 5 are 3 items.
+    assert_eq!(session_of(&db, &fx).history_len().await.expect("history_len"), 3);
+}
+
+#[tokio::test]
+async fn a_bounded_session_reads_up_to_the_cut() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    let bounded = PgRunSession::bounded(db.clone(), ThreadId::from_uuid(fx.thread), 3);
+    assert_eq!(item_texts(&bounded.snapshot().await.expect("snapshot")), ["m0", "m1", "m2", "m3"]);
+}
+
+#[tokio::test]
+async fn a_bounded_session_of_a_second_compaction_uses_the_earlier_summary() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    write_compacted(&db, &fx, "S1", 3).await;
+    let thread = || ThreadId::from_uuid(fx.thread);
+    let bounded = PgRunSession::bounded(db.clone(), thread(), 5);
+    assert_eq!(item_texts(&bounded.snapshot().await.expect("snapshot")), ["S1", "m4", "m5"]);
+
+    write_compacted(&db, &fx, "S2", 5).await;
+    let bounded = PgRunSession::bounded(db.clone(), thread(), 4);
+    assert_eq!(item_texts(&bounded.snapshot().await.expect("snapshot")), ["S1", "m4"]);
+    assert_eq!(item_texts(&session_of(&db, &fx).snapshot().await.expect("snapshot")), ["S2"]);
+}
+
+#[tokio::test]
+async fn the_reader_returns_the_guard_and_the_tail() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    write_plain(&db, &fx, 6).await;
+    let seq = write_compacted(&db, &fx, "S1", 3).await;
+    db.execute_unprepared(&format!(
+        "UPDATE thread SET compaction_failures = 2, compacted_at_tokens = 7000, open_deferral = true WHERE id = '{}'",
+        fx.thread
+    ))
+    .await
+    .expect("set the guard columns");
+    let reader = PgSessionReader { db: db.clone() };
+    let thread = ThreadId::from_uuid(fx.thread);
+    let guard = reader.read_guard(&thread).await.expect("guard");
+    assert_eq!((guard.failures, guard.compacted_at_tokens, guard.open_deferral, guard.closed), (2, Some(7000), true, false));
+    let tail = reader.read_tail(&thread).await.expect("tail");
+    let summary = tail.summary.expect("a summary");
+    assert_eq!((summary.sequence, summary.row.kind.as_str()), (seq, "compacted"));
+    assert_eq!(tail.covers_through, Some(3));
+    assert_eq!(tail.rows.iter().map(|r| r.sequence).collect::<Vec<_>>(), [4, 5]);
+}
+
+/// Hold `LOCK TABLE session_event IN ACCESS EXCLUSIVE MODE` in an open transaction on a second
+/// connection. A read of the session then waits until the transaction ends.
+async fn lock_session_event(db: &DatabaseConnection) -> sea_orm::DatabaseTransaction {
+    let txn = db.begin().await.expect("begin the lock");
+    txn.execute_unprepared("LOCK TABLE session_event IN ACCESS EXCLUSIVE MODE").await.expect("lock session_event");
+    txn
+}
+
+/// F6: the session read before the run waits on a lock. A cancel of the run token (a shutdown or
+/// a lost lease) ends the run as `Cancelled` at once, with no session rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_a_locked_session_read_ends_the_run() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let lock = lock_session_event(&db).await;
+    let (spec, _workspace) = run_spec(&db, fx.thread, false, None);
+    let cancel = spec.cancel.clone();
+    let agent_runner = runner(&db, ScriptedModel::new(vec![]));
+    let run = tokio::spawn(async move { agent_runner.run(spec).await });
+    wait_for_a_lock_waiter(&db).await;
+    cancel.cancel();
+    let out = tokio::time::timeout(Duration::from_secs(2), run)
+        .await
+        .expect("the run ends within 2 s of the cancel")
+        .expect("join the run");
+    assert!(matches!(out.end, RunEnd::Cancelled), "{:?}", out.end);
+    assert!(out.session.is_empty(), "{:?}", out.session);
+    lock.rollback().await.expect("end the lock");
+}
+
+/// F6: the same for the session read before a flush turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_a_locked_session_read_ends_the_flush() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let lock = lock_session_event(&db).await;
+    let (run, workspace) = run_spec(&db, fx.thread, false, None);
+    let spec = FlushSpec {
+        agent: run.agent,
+        thread: run.thread,
+        turn: run.turn,
+        workspace,
+        cancel: run.cancel,
+        limits: run.limits,
+    };
+    let cancel = spec.cancel.clone();
+    let agent_runner = runner(&db, ScriptedModel::new(vec![]));
+    let flush = tokio::spawn(async move { agent_runner.flush(spec).await });
+    wait_for_a_lock_waiter(&db).await;
+    cancel.cancel();
+    let end = tokio::time::timeout(Duration::from_secs(2), flush)
+        .await
+        .expect("the flush ends within 2 s of the cancel")
+        .expect("join the flush");
+    assert_eq!(end, FlushEnd::Cancelled);
+    lock.rollback().await.expect("end the lock");
 }
