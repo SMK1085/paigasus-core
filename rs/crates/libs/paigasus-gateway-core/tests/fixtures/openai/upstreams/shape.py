@@ -28,7 +28,9 @@ def records(raw: bytes) -> list[str]:
     out = []
     for event in re.split(r"\r?\n\r?\n", raw.decode("utf-8", "replace")):
         data = []
-        for line in event.splitlines():
+        # An SSE line ends at CRLF, CR or LF only. `str.splitlines()` also splits at U+2028,
+        # U+2029, U+0085, \x0b, \x0c and \x1c-\x1e, which can occur inside a JSON string.
+        for line in re.split(r"\r\n|\r|\n", event):
             if line.startswith("data:"):
                 v = line[5:]
                 data.append(v[1:] if v.startswith(" ") else v)
@@ -128,6 +130,9 @@ def select(scratch: pathlib.Path, into: pathlib.Path) -> list[str]:
                 req = src.with_name(src.name + ".request.json")
                 if req.exists():
                     shutil.copyfile(req, into / (new + ".request.json"))
+                else:
+                    # No request for this response: an old sidecar would pair it with another request.
+                    (into / (new + ".request.json")).unlink(missing_ok=True)
                 key = f"{into.name}/{new}"
                 entry = {
                     "file": key,
@@ -211,6 +216,19 @@ def self_test() -> int:
     check(base != signature(_stream(3, "aaa", "{}", extra_key=True), "stream"), "extra key differs")
     check(base != signature(_stream(3, "aaa", "{}", obj="chat.completion"), "stream"), "object value differs")
     check(base[-1] == "DONE", "DONE record")
+
+    # A U+2028 inside a JSON string is not an SSE line end: the record must still parse.
+    ls = chr(0x2028)
+
+    def sep_stream(args: dict) -> bytes:
+        call = {"index": 0, "function": {"name": "f", "arguments": args}}
+        rec = {"choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": None}]}
+        return ("data: " + json.dumps(rec, ensure_ascii=False) + "\n\n").encode()
+
+    sep = sep_stream({"a": f"x{ls}y\u0085z\x0b"})
+    check(len(records(sep)) == 1 and ls in records(sep)[0], "line separators stay inside the record")
+    check(signature(sep, "stream") != [["NOT_JSON"]], "U+2028 record parses")
+    check(signature(sep, "stream") != signature(sep_stream({"a": f"x{ls}y", "b": 1}), "stream"), "extra key differs")
     body = signature(b'{"choices":[{"message":{"content":"hi"}}]}', "body")
     check(body == ["choices[]", "choices[].message", "choices[].message.content"], "body shape")
     with tempfile.TemporaryDirectory() as d:
@@ -291,7 +309,8 @@ def self_test() -> int:
         check("x__r3.sse" not in names and "x__r3.sse.request.json" not in names, f"stale capture removed {sorted(names)}")
         check("vllm/x__r3.sse" not in files, f"stale entry removed {sorted(files)}")
         check("removed x__r3.sse (2 rule decisions)" in lines, f"removal line {lines}")
-        check("x.sse" in names and "x.sse.request.json" in names and "vllm/x.sse" in files, "kept x stays")
+        check("x.sse" in names and "vllm/x.sse" in files, "kept x stays")
+        check("x.sse.request.json" not in names, "old sidecar removed when the new source has none")
         check("x__r3.sse.error.json" in names, "error file stays")
         check({"y__r3.sse", "y__r3.sse.request.json"} <= names and "vllm/y__r3.sse" in files, "cell not in scratch stays")
         check("ollama/x__r3.sse" in files, "other directory entry stays")
