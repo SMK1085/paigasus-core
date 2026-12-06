@@ -505,12 +505,13 @@ records with the agent export.
 
 ### 5.13 Policy cache and freshness
 
-`AgentPolicySource` caches the org's compiled agent set. It refreshes every 30 s. It drops the
+`AgentPolicySource` caches the org's compiled agent set. The refresh is driven by load, not by a timer: `CachedAgentPolicySource::load` fetches again on the
+next load after the entry is 30 s old (`REFRESH_AFTER`). It drops the
 entry on an `iam.agent_policy.>` event. For this, `agent-host-consumer` gets a core subscription
 on `iam.agent_policy.>` (C10); the comment in `subjects.env` and `permissions.md` change to say
 that the host reads these events and cannot publish them. An entry older than 300 s is not used,
-so the call fails closed. If the event is lost, the change takes effect at the next refresh,
-within 30 s, when that refresh succeeds. If the event is lost and the refresh fails with an
+so the call fails closed. If the event is lost, the change takes effect at the next load after
+the entry is 30 s old, when that fetch succeeds. With a lost event and no calls, nothing is refreshed. If the event is lost and the refresh fails with an
 outage, the host can still use a cached set that is younger than 300 s. After that, every call is
 denied until a refresh succeeds.
 

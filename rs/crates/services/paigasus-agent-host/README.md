@@ -424,7 +424,7 @@ The screen route checks `ScreenToolCalls` for the key in `gateway.api_key_file`.
 At boot the worker probes IAM, the screen route and the record stream. A failed probe stops the boot.
 The probe also asks IAM about the key in `gateway.api_key_file` (`IntrospectApiKey`). That key must be active and scoped to the organization of the key in `permissions.iam_api_key_file`. If it is scoped to another organization, the boot stops, and the error names both organizations. The reason: the gateway screens a call with the detector settings and the webhook opt-ins of the organization of its key.
 A rollback of the agent host to a version before this change removes the check. A rollback of IAM makes the agent host fail its policy loads. The agent host then denies each call until IAM is back.
-After this upgrade, deploy the new `agent-host-consumer.creds` (see `docs/ops/RUNBOOK-nats.md` §9). Until then, policy changes have an effect only at the next refresh, within 30 s, when that refresh succeeds. If the refresh fails with an outage, the host can still use a cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
+After this upgrade, deploy the new `agent-host-consumer.creds` (see `docs/ops/RUNBOOK-nats.md` §9). Until then, policy changes have an effect only at the next load after the cached set is 30 s old, when that fetch succeeds. The cache has no timer, so with no calls nothing is refreshed. If the fetch fails with an outage, the host can still use a cached set that is younger than 300 s. After that, every call is denied until a refresh succeeds.
 
 **Known gap.** `CheckAgentPrincipal` answers `NOT_FOUND` for an unknown organization before it checks the authorization of the caller. So an authenticated caller can test whether an organization id exists.
 
@@ -621,8 +621,12 @@ the grant. An API key must have the scope Root or the organization of the agent.
 id of another organization, a key of another organization and a missing right all give the same
 403 answer.
 
-A bind does not check the principal. A holder of `ManageAgents` can bind an agent to any principal.
-SMA-793 must add a check before a run acts for the principal.
+A bind checks the principal with the credential of the caller (IAM `CheckPrincipalBind`). The caller
+can bind itself when it is an active member of the org of the agent. The caller can bind a service
+account only when the account belongs to the org of the agent and the caller passes every D15 check
+of a key issue at that org. The caller cannot bind another user. A refusal, an unknown principal and
+a service account of another org all give the same answer. A holder of `ManageAgents` alone cannot
+bind an agent to any principal.
 
 ### Rollout
 
