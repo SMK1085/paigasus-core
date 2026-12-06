@@ -91,6 +91,9 @@ fi
 http_port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 export AGENT_HOST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${pg_port}/postgres"
 export AGENT_HOST_HTTP_ADDR="127.0.0.1:${http_port}"
+# SMA-793: the worker needs [permissions], and [permissions] needs IAM, the gateway and NATS.
+# This script starts only Postgres, so the worker is off unless the caller sets the variable.
+export AGENT_HOST_WORKER__ENABLED="${AGENT_HOST_WORKER__ENABLED:-false}"
 echo "dev.sh: container=$container postgres=127.0.0.1:${pg_port} http=${AGENT_HOST_HTTP_ADDR}"
 
 cd "$rs_dir"

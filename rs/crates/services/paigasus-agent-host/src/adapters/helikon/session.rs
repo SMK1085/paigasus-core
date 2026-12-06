@@ -11,11 +11,38 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use paigasus_agent_host_core::ids::ThreadId;
 use paigasus_agent_host_core::run::SessionRow;
-use paigasus_helikon::core::{ConversationSnapshot, SequenceId, Session, SessionError, SessionEvent, project};
+use paigasus_helikon::core::{ContentPart, ConversationSnapshot, SequenceId, Session, SessionError, SessionEvent, project};
 use sea_orm::DatabaseConnection;
 use tokio::sync::OnceCell;
 
 use crate::adapters::persistence::session_store::read_session;
+
+/// The committed events of a thread, as the model reads them.
+struct Committed {
+    events: Vec<SessionEvent>,
+    /// The first event is the synthetic user message of the stored summary.
+    summary: bool,
+}
+
+/// The user turns of the history that the model reads (SMA-793 spec §5.5, T15-7, T15-8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserTurns {
+    /// The text of the first user message: the stored summary when one exists. `None` when the
+    /// history has no user message (a fresh thread).
+    pub first: Option<String>,
+    /// The number of user messages, without the synthetic summary message.
+    pub count: usize,
+}
+
+/// The text of a stored user message: its last text part. A run message holds the memory text
+/// first (when present) and the events last, so this is the events text. A summary message has
+/// one part.
+fn user_text(content: &[ContentPart]) -> Option<String> {
+    content.iter().rev().find_map(|part| match part {
+        ContentPart::Text { text } => Some(text.clone()),
+        _ => None,
+    })
+}
 
 /// The session of one run: the committed events of the thread, then the buffer of this run.
 pub struct PgRunSession {
@@ -25,8 +52,9 @@ pub struct PgRunSession {
     fresh: bool,
     /// The history up to and with this sequence (the summary call), or all of it.
     until: Option<i64>,
-    /// The committed events, read once. `events`, `snapshot` and `history_len` share this read.
-    committed: OnceCell<Vec<SessionEvent>>,
+    /// The committed events, read once. `events`, `snapshot`, `history_len` and `user_turns`
+    /// share this read.
+    committed: OnceCell<Committed>,
     buffer: Mutex<Vec<SessionEvent>>,
 }
 
@@ -64,17 +92,24 @@ impl PgRunSession {
     /// The committed events. The first call reads them; a later call returns the same list.
     /// A failed read is not kept, so the next call tries again.
     async fn committed(&self) -> Result<&[SessionEvent], SessionError> {
-        let events = self
+        Ok(&self.read().await?.events)
+    }
+
+    /// The committed read, with the summary flag.
+    async fn read(&self) -> Result<&Committed, SessionError> {
+        let committed = self
             .committed
             .get_or_try_init(|| async {
                 if self.fresh {
-                    return Ok::<_, SessionError>(Vec::new());
+                    return Ok::<_, SessionError>(Committed { events: Vec::new(), summary: false });
                 }
                 let read = read_session(&self.db, self.thread.uuid(), self.until).await.map_err(SessionError::backend)?;
                 // The summary is one user message, first. A `compacted` row never goes to `project`:
                 // it would make a system item.
                 let mut events = Vec::with_capacity(read.rows.len() + 1);
+                let mut summary = false;
                 if let (Some(text), Some((_, _, _, payload))) = (&read.summary, &read.summary_row) {
+                    summary = true;
                     let ts = payload.get("ts").cloned().unwrap_or(serde_json::Value::Null);
                     let event = serde_json::json!({"type": "user_message", "content": [{"type": "text", "text": text}], "ts": ts});
                     events.push(serde_json::from_value::<SessionEvent>(event).map_err(SessionError::backend)?);
@@ -82,10 +117,27 @@ impl PgRunSession {
                 for (_, _, _, payload) in read.rows {
                     events.push(serde_json::from_value::<SessionEvent>(payload).map_err(SessionError::backend)?);
                 }
-                Ok(events)
+                Ok(Committed { events, summary })
             })
             .await?;
-        Ok(events)
+        Ok(committed)
+    }
+
+    /// The user turns of the committed history. It reuses the read of `history_len`.
+    pub async fn user_turns(&self) -> Result<UserTurns, SessionError> {
+        let committed = self.read().await?;
+        let users: Vec<&Vec<ContentPart>> = committed
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::UserMessage { content, .. } => Some(content),
+                _ => None,
+            })
+            .collect();
+        Ok(UserTurns {
+            first: users.first().and_then(|content| user_text(content)),
+            count: users.len().saturating_sub(usize::from(committed.summary)),
+        })
     }
 
     /// The number of items that `project` makes from the committed events. It reads the

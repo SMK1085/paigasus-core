@@ -4,4 +4,4 @@
 
 pub mod client;
 
-pub use client::{CallerCredential, Iam, IamClient, IamError};
+pub use client::{CallerCredential, CompiledAgentSet, Iam, IamClient, IamError};

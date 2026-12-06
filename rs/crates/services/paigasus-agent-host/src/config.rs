@@ -103,6 +103,10 @@ pub struct Config {
     /// The models that an agent can name. `scripted` is reserved and is not listed.
     #[serde(default)]
     pub models: Vec<ModelConfig>,
+    /// The tool-call permission check (SMA-793). The worker needs it. It needs `[iam]`,
+    /// `[gateway]` and `[nats]`.
+    #[serde(default)]
+    pub permissions: Option<PermissionsConfig>,
 }
 
 /// The event screen (SMA-853). `min_severity` has no effect with `adapter = "allow_all"`.
@@ -390,6 +394,48 @@ pub struct NatsConfig {
     pub stream: String,
     pub durable: String,
     pub channels: Vec<ChannelConfig>,
+}
+
+/// The NATS connection of the decision recorder (SMA-793 spec §5.8): the identity
+/// `agent-host-decision-publisher` in the `PAIGASUS_GATEWAY` account. The `[permissions]` section
+/// holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionsNatsConfig {
+    pub url: RedactedUrl,
+    /// The credentials file of the `agent-host-decision-publisher` identity.
+    #[serde(default)]
+    pub creds_file: Option<String>,
+    /// A CA bundle for the NATS TLS link. The bundle REPLACES the system root certificates, so it
+    /// must hold every root that the server chain needs.
+    #[serde(default)]
+    pub ca_file: Option<String>,
+}
+
+/// The default of `permissions.decision_timeout_ms` (SMA-793 spec §5.7).
+pub const DEFAULT_DECISION_TIMEOUT_MS: u64 = 5000;
+
+fn default_decision_timeout_ms() -> u64 {
+    DEFAULT_DECISION_TIMEOUT_MS
+}
+
+/// The `[permissions]` section (SMA-793 spec §5.7, §5.8). No key holds a secret: each `*_file`
+/// key names a file that the boot reads once.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionsConfig {
+    /// The IAM API key file for the policy source. One line.
+    pub iam_api_key_file: String,
+    /// The deadline of one decision, in ms. Range 1 to 60000. Raise it when the webhook or judge
+    /// budgets of the gateway go up.
+    #[serde(default = "default_decision_timeout_ms")]
+    pub decision_timeout_ms: u64,
+    /// The file that holds the key of the argument digest.
+    pub digest_key_file: String,
+    /// The id of the digest key. The record holds it.
+    pub digest_key_id: String,
+    /// The NATS link of the decision recorder.
+    pub decisions: DecisionsNatsConfig,
 }
 
 /// One channel: one subject filter that feeds exactly one inbox (spec §9.1).
@@ -842,6 +888,20 @@ pub enum ConfigError {
     ValueOutOfRange { key: &'static str, value: u64, min: u64, max: u64 },
     #[error("retry.max_delay_secs ({max}) must be at least retry.base_delay_secs ({base})")]
     RetryMaxBelowBase { base: u64, max: u64 },
+    #[error("the worker needs a [permissions] section (SMA-793)")]
+    PermissionsMissing,
+    #[error("[permissions] needs an [iam] section")]
+    PermissionsNeedIam,
+    #[error("[permissions] needs a [gateway] section")]
+    PermissionsNeedGateway,
+    #[error("[permissions] needs a [nats] section")]
+    PermissionsNeedNats,
+    #[error("{0} must not be blank")]
+    PermissionsBlank(&'static str),
+    /// Ruling RF3: a hung IAM call must end before the decision deadline, so the stale policy
+    /// entry can still be used.
+    #[error("iam.call_timeout_ms ({iam}) must be less than permissions.decision_timeout_ms ({decision}): a hung IAM call must end before the decision deadline, so the stale policy can still be used")]
+    IamCallTimeoutNotBelowDecisionTimeout { iam: u64, decision: u64 },
     #[error("`[[agents]]` is removed; use the agent API (SMA-852)")]
     AgentsRemoved,
     #[error("grpc_addr needs an [iam] section")]
@@ -1264,6 +1324,53 @@ impl Config {
         if matches!(self.memory.backend, MemoryBackend::S3) && self.worker.enabled {
             return Err(ConfigError::WorkerNeedsPostgresMemory);
         }
+        self.validate_permissions()
+    }
+
+    /// The rules of `[permissions]`. `validate` calls it last.
+    fn validate_permissions(&self) -> Result<(), ConfigError> {
+        let Some(perm) = &self.permissions else {
+            return if self.worker.enabled { Err(ConfigError::PermissionsMissing) } else { Ok(()) };
+        };
+        if self.iam.is_none() {
+            return Err(ConfigError::PermissionsNeedIam);
+        }
+        if self.gateway.is_none() {
+            return Err(ConfigError::PermissionsNeedGateway);
+        }
+        if self.nats.is_none() {
+            return Err(ConfigError::PermissionsNeedNats);
+        }
+        let decisions = &perm.decisions;
+        for (key, text) in [
+            ("permissions.iam_api_key_file", Some(perm.iam_api_key_file.as_str())),
+            ("permissions.digest_key_file", Some(perm.digest_key_file.as_str())),
+            ("permissions.digest_key_id", Some(perm.digest_key_id.as_str())),
+            ("permissions.decisions.creds_file", decisions.creds_file.as_deref()),
+            ("permissions.decisions.ca_file", decisions.ca_file.as_deref()),
+        ] {
+            if text.is_some_and(|t| t.trim().is_empty()) {
+                return Err(ConfigError::PermissionsBlank(key));
+            }
+        }
+        let (value, min, max) = (perm.decision_timeout_ms, 1, 60_000);
+        if !(min..=max).contains(&value) {
+            return Err(ConfigError::ValueOutOfRange {
+                key: "permissions.decision_timeout_ms",
+                value,
+                min,
+                max,
+            });
+        }
+        // `validate_permissions` returned above when `[iam]` is missing.
+        if let Some(iam) = &self.iam
+            && iam.call_timeout_ms >= perm.decision_timeout_ms
+        {
+            return Err(ConfigError::IamCallTimeoutNotBelowDecisionTimeout {
+                iam: iam.call_timeout_ms,
+                decision: perm.decision_timeout_ms,
+            });
+        }
         Ok(())
     }
 
@@ -1345,8 +1452,20 @@ mod tests {
 
     use super::*;
 
-    fn with_url() -> Config {
+    /// The config as the loader gives it: the worker is on by default.
+    fn raw_url() -> Config {
         Config::figment().extract().expect("config")
+    }
+
+    /// Like [`raw_url`], with the worker off when the test names no `[permissions]` and no S3
+    /// store. The worker needs `[permissions]` (SMA-793), and these tests check other rules.
+    /// The S3 store stays, because its refusal needs the worker on.
+    fn with_url() -> Config {
+        let mut cfg = raw_url();
+        if cfg.permissions.is_none() && cfg.memory.s3.is_none() {
+            cfg.worker.enabled = false;
+        }
+        cfg
     }
 
     #[test]
@@ -1439,7 +1558,7 @@ mod tests {
     fn the_new_defaults_match_the_spec() {
         figment::Jail::expect_with(|jail| {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
-            let cfg = with_url();
+            let cfg = raw_url();
             assert!(cfg.worker.enabled);
             assert_eq!(cfg.lease.ttl_secs, 30);
             assert_eq!(cfg.lease.heartbeat_interval_secs, 10);
@@ -1449,6 +1568,9 @@ mod tests {
             assert_eq!(cfg.ingress.max_body_bytes, 262_144);
             assert_eq!(cfg.mid_run.policy, MidRunPolicy::Queue);
             assert_eq!(cfg.iam, None);
+            // The worker is on by default and needs `[permissions]`; this test checks other rules.
+            let mut cfg = cfg;
+            cfg.worker.enabled = false;
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
@@ -2104,6 +2226,7 @@ mod tests {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             jail.create_file("agent-host.toml", "[mid_run]\npolicy = \"fold\"\n")?;
             let mut cfg = Config::load()?;
+            cfg.worker.enabled = false; // the worker needs `[permissions]`; this test checks other rules
             let err = cfg.validate().expect_err("fold is refused");
             assert_eq!(err, ConfigError::MidRunPolicyNotSupported(MidRunPolicy::Fold));
             assert!(err.to_string().contains("turn-boundary"), "{err}");
@@ -2126,7 +2249,8 @@ mod tests {
         figment::Jail::expect_with(|jail| {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             jail.create_file("agent-host.toml", "[iam]\ngrpc_addr = \"http://127.0.0.1:9090\"\ntls = { mode = \"loopback_insecure\" }\n")?;
-            let cfg = Config::load()?;
+            let mut cfg = Config::load()?;
+            cfg.worker.enabled = false; // the worker needs `[permissions]`; this test checks other rules
             assert_eq!(cfg.iam, Some(loopback_iam()));
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
@@ -2447,7 +2571,8 @@ mod tests {
                 "agent-host.toml",
                 "[nats]\nurl = \"nats://h:4222\"\nstream = \"IAM_EVENTS\"\ndurable = \"agent-host-inbox\"\n\n[[nats.channels]]\nsubject = \"iam.organization.>\"\ninbox = \"00000000-0000-0000-0000-000000000001\"\nsource = \"urn:paigasus:agents:nats:iam-org\"\n",
             )?;
-            let cfg = Config::load()?;
+            let mut cfg = Config::load()?;
+            cfg.worker.enabled = false; // the worker needs `[permissions]`; this test checks other rules
             let nats = cfg.nats.as_ref().expect("nats");
             assert_eq!(nats.channels.len(), 1);
             assert_eq!(nats.channels[0].inbox, Uuid::from_u128(1));
@@ -2901,6 +3026,189 @@ mod tests {
             // Positive control: the host and the key path stay visible.
             assert!(debug.contains("gw.example") && debug.contains("key.txt"), "{debug}");
             assert!(json.contains("gw.example") && json.contains("key.txt"), "{json}");
+            Ok(())
+        });
+    }
+
+    /// P7: the decision publisher config parses, keeps the URL out of `Debug` and `Serialize`, and
+    /// refuses an unknown key.
+    #[test]
+    fn the_decisions_nats_config_redacts_the_url_and_refuses_an_unknown_key() {
+        let cfg: DecisionsNatsConfig = serde_json::from_value(serde_json::json!({
+            "url": "nats://user:s3cret@nats.example:4222",
+            "creds_file": "/run/creds/decisions.creds",
+            "ca_file": "/etc/nats/ca.pem",
+        }))
+        .expect("parses");
+        assert_eq!(cfg.url.as_str(), "nats://user:s3cret@nats.example:4222");
+        assert_eq!(cfg.creds_file.as_deref(), Some("/run/creds/decisions.creds"));
+        assert_eq!(cfg.ca_file.as_deref(), Some("/etc/nats/ca.pem"));
+        let debug = format!("{cfg:?}");
+        let json = serde_json::to_string(&cfg).unwrap();
+        for text in [&debug, &json] {
+            assert!(!text.contains("s3cret") && !text.contains("nats.example"), "{text}");
+        }
+        let bare: DecisionsNatsConfig = serde_json::from_value(serde_json::json!({"url": "nats://n:4222"})).expect("parses");
+        assert_eq!((bare.creds_file, bare.ca_file), (None, None));
+        let unknown = serde_json::from_value::<DecisionsNatsConfig>(serde_json::json!({"url": "nats://n:4222", "stream": "X"}));
+        assert!(unknown.is_err(), "an unknown key is refused");
+    }
+
+    // ---- [permissions] (SMA-793 task 14) ----
+
+    const PERM_IAM: &str = "[iam]\ngrpc_addr = \"https://iam.example:9090\"\ntls = { mode = \"tls\" }\n";
+    const PERM_NATS: &str = "[nats]\nurl = \"nats://n:4222\"\nstream = \"IAM_EVENTS\"\ndurable = \"agent-host-inbox\"\n\n[[nats.channels]]\nsubject = \"iam.organization.>\"\ninbox = \"00000000-0000-0000-0000-000000000000\"\nsource = \"urn:paigasus:agents:nats:iam-org\"\n";
+    const PERM_SECTION: &str =
+        "[permissions]\niam_api_key_file = \"/run/secrets/iam.key\"\ndigest_key_file = \"/run/secrets/digest.key\"\ndigest_key_id = \"k1\"\n\n[permissions.decisions]\nurl = \"nats://n:4222\"\n";
+
+    /// A config with the gateway, `[iam]` and `[nats]`, and the parts that the caller names.
+    fn perm_cfg(parts: &[&str]) -> Config {
+        let mut cfg = None;
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", &parts.concat())?;
+            cfg = Some(raw_url());
+            Ok(())
+        });
+        cfg.expect("config")
+    }
+
+    #[test]
+    fn a_worker_without_permissions_does_not_validate() {
+        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS]);
+        assert!(cfg.worker.enabled && cfg.permissions.is_none());
+        assert_eq!(cfg.validate(), Err(ConfigError::PermissionsMissing));
+        // Positive control: the same config validates with the section, and with the worker off.
+        assert_eq!(perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, PERM_SECTION]).validate(), Ok(()));
+        assert_eq!(perm_cfg(&["[worker]\nenabled = false\n", GATEWAY, MODEL, PERM_IAM, PERM_NATS]).validate(), Ok(()));
+    }
+
+    #[test]
+    fn permissions_without_iam_or_gateway_does_not_validate() {
+        let no_iam = perm_cfg(&[GATEWAY, MODEL, PERM_NATS, PERM_SECTION]);
+        assert_eq!(no_iam.validate(), Err(ConfigError::PermissionsNeedIam));
+        let no_gateway = perm_cfg(&[PERM_IAM, PERM_NATS, PERM_SECTION]);
+        assert_eq!(no_gateway.validate(), Err(ConfigError::PermissionsNeedGateway));
+    }
+
+    #[test]
+    fn permissions_without_nats_does_not_validate() {
+        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_SECTION]);
+        assert_eq!(cfg.validate(), Err(ConfigError::PermissionsNeedNats));
+    }
+
+    #[test]
+    fn the_decision_timeout_defaults_to_5000() {
+        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, PERM_SECTION]);
+        let perm = cfg.permissions.as_ref().expect("permissions");
+        assert_eq!(perm.decision_timeout_ms, 5000);
+        assert_eq!(perm.decision_timeout_ms, DEFAULT_DECISION_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn a_zero_decision_timeout_is_refused() {
+        for (ms, ok) in [(0_u64, false), (1, true), (60_000, true), (60_001, false)] {
+            let section = PERM_SECTION.replacen("digest_key_id = \"k1\"\n", &format!("digest_key_id = \"k1\"\ndecision_timeout_ms = {ms}\n"), 1);
+            let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, &section]);
+            let want = if ok && ms <= 2000 {
+                // In the range, but not above the default iam.call_timeout_ms (Ruling RF3).
+                Err(ConfigError::IamCallTimeoutNotBelowDecisionTimeout { iam: 2000, decision: ms })
+            } else if ok {
+                Ok(())
+            } else {
+                Err(ConfigError::ValueOutOfRange {
+                    key: "permissions.decision_timeout_ms",
+                    value: ms,
+                    min: 1,
+                    max: 60_000,
+                })
+            };
+            assert_eq!(cfg.validate(), want, "decision_timeout_ms = {ms}");
+        }
+    }
+
+    /// Ruling RF3: an IAM call must end before the decision deadline, or a hung IAM ends the
+    /// decision before the stale-entry fallback can work.
+    #[test]
+    fn an_iam_call_timeout_at_or_over_the_decision_timeout_is_refused() {
+        for (iam_ms, decision_ms, ok) in [(2000_u64, 2000_u64, false), (2000, 1999, false), (2000, 2001, true), (5000, 5000, false), (100, 101, true)] {
+            let iam = format!("{PERM_IAM}call_timeout_ms = {iam_ms}\n");
+            let section = PERM_SECTION.replacen("digest_key_id = \"k1\"\n", &format!("digest_key_id = \"k1\"\ndecision_timeout_ms = {decision_ms}\n"), 1);
+            let got = perm_cfg(&[GATEWAY, MODEL, &iam, PERM_NATS, &section]).validate();
+            if ok {
+                assert_eq!(got, Ok(()), "iam {iam_ms} ms, decision {decision_ms} ms");
+            } else {
+                let text = got.expect_err("refused").to_string();
+                assert_eq!(
+                    text,
+                    format!(
+                        "iam.call_timeout_ms ({iam_ms}) must be less than permissions.decision_timeout_ms ({decision_ms}): a hung IAM call must end before the decision deadline, so the stale policy can still be used"
+                    ),
+                    "iam {iam_ms} ms, decision {decision_ms} ms"
+                );
+            }
+        }
+        // The defaults (2000 and 5000) pass.
+        assert_eq!(perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, PERM_SECTION]).validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_blank_permissions_file_path_is_refused() {
+        for (from, to, key) in [
+            ("iam_api_key_file = \"/run/secrets/iam.key\"", "iam_api_key_file = \" \"", "permissions.iam_api_key_file"),
+            ("digest_key_file = \"/run/secrets/digest.key\"", "digest_key_file = \"\"", "permissions.digest_key_file"),
+            ("digest_key_id = \"k1\"", "digest_key_id = \"\"", "permissions.digest_key_id"),
+        ] {
+            let section = PERM_SECTION.replacen(from, to, 1);
+            let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, &section]);
+            assert_eq!(cfg.validate(), Err(ConfigError::PermissionsBlank(key)), "{key}");
+        }
+        let section = format!("{PERM_SECTION}creds_file = \"\"\n");
+        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, &section]);
+        assert_eq!(cfg.validate(), Err(ConfigError::PermissionsBlank("permissions.decisions.creds_file")));
+    }
+
+    #[test]
+    fn an_unknown_permissions_key_is_refused() {
+        let section = PERM_SECTION.replacen("digest_key_id", "judge_budget = 3\ndigest_key_id", 1);
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", &section)?;
+            let err = Config::figment().extract::<Config>().expect_err("an unknown key is refused");
+            assert!(err.to_string().contains("judge_budget"), "{err}");
+            Ok(())
+        });
+    }
+
+    /// Uncomments the sections of the example file that a worker host needs, then loads it.
+    #[test]
+    fn the_example_file_parses_and_validates() {
+        const OPEN: [&str; 6] = ["[gateway]", "[[models]]", "[iam]", "[nats]", "[[nats.channels]]", "[permissions]"];
+        let text = include_str!("../agent-host.toml.example");
+        let mut on = false;
+        let mut out = String::new();
+        for line in text.lines() {
+            let bare = line.strip_prefix("# ").unwrap_or(line);
+            let bare_key = |b: &str| b.starts_with('[') || b.starts_with(char::is_whitespace) || b.split_once(" = ").is_some_and(|(k, _)| k.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+            if line.starts_with("# ") && OPEN.iter().any(|h| bare.trim_end() == *h || bare.starts_with(&format!("{h} "))) {
+                on = true;
+            } else if line.trim().is_empty() {
+                on = false;
+            }
+            if on && line.starts_with("# ") && bare_key(bare) {
+                out.push_str(bare);
+            } else {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        assert!(out.contains("\n[permissions]\n"), "the example must hold a [permissions] section");
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", &out)?;
+            let cfg = raw_url();
+            assert!(cfg.worker.enabled && cfg.permissions.is_some());
+            assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
     }

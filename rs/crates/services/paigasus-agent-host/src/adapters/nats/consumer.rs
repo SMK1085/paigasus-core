@@ -228,6 +228,7 @@ pub async fn handle_message(channels: &[BoundChannel], inboxes: &dyn InboxReposi
 
 /// A connected client with the checked durable.
 pub struct NatsSource {
+    client: async_nats::Client,
     consumer: PullConsumer,
     channels: Vec<BoundChannel>,
 }
@@ -263,7 +264,7 @@ pub async fn connect_and_check(cfg: &NatsConfig, channels: &[BoundChannel]) -> R
         opts = opts.add_root_certificates(PathBuf::from(ca));
     }
     let client = opts.connect(cfg.url.as_str()).await.map_err(|e| NatsBootError::Connect(e.kind()))?;
-    let js = jetstream::new(client);
+    let js = jetstream::new(client.clone());
 
     let consumer = tokio::time::timeout(CONSUMER_INFO_BUDGET, consumer_info(&js, &cfg.stream, &cfg.durable))
         .await
@@ -278,6 +279,7 @@ pub async fn connect_and_check(cfg: &NatsConfig, channels: &[BoundChannel]) -> R
     check_delivery(&cfg.durable, &info.config)?;
     tracing::info!(stream = %cfg.stream, durable = %cfg.durable, channels = channels.len(), "the NATS durable is checked");
     Ok(NatsSource {
+        client,
         consumer,
         channels: channels.to_vec(),
     })
@@ -306,6 +308,13 @@ async fn consumer_info(js: &jetstream::Context, stream: &str, durable: &str) -> 
 }
 
 impl NatsSource {
+    /// The `[nats]` connection. The invalidation of the agent policy cache subscribes on it
+    /// (SMA-793 spec §5.13).
+    #[must_use]
+    pub fn client(&self) -> async_nats::Client {
+        self.client.clone()
+    }
+
     /// Read the messages until the shutdown watch fires. Each message is handled in full before
     /// the next one, so a shutdown does not cut a message in half. A message that is not acked
     /// (an ack lost on the wire, a stop) is delivered again after the ack wait, and the dedup

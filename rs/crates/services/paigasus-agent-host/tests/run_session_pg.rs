@@ -16,11 +16,11 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
-use paigasus_agent_host::adapters::helikon::session::{PgRunSession, to_session_row};
+use paigasus_agent_host::adapters::helikon::session::{PgRunSession, UserTurns, to_session_row};
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, RunSpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, FlushEnd, FlushSpec, RunEnd, RunLimits, RunSpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::context::ContextPolicy;
 use paigasus_agent_host_core::ids::{AgentId, ThreadId};
@@ -319,7 +319,7 @@ fn scripted_agent() -> AgentDefinition {
 fn runner(db: &DatabaseConnection, model: ScriptedModel) -> HelikonAgentRunner {
     let mut models = ModelRegistry::default();
     models.register("scripted", SharedModel::new(model));
-    HelikonAgentRunner::new(db.clone(), Arc::new(models))
+    HelikonAgentRunner::new(db.clone(), Arc::new(models), support::permissions::test_policy())
 }
 
 /// A run spec on `thread` with a fresh workspace. It also returns the workspace.
@@ -328,6 +328,9 @@ fn run_spec(db: &DatabaseConnection, thread: Uuid, fresh_thread: bool, memory: O
     let workspace = Arc::new(tokio::sync::Mutex::new(MemoryWorkspace::new(store, fresh_scope(), MemoryCaps::default())));
     let spec = RunSpec {
         agent: scripted_agent(),
+        run: support::permissions::any_run(),
+        principal: support::permissions::any_principal(),
+        calls: CallCounter::default(),
         thread: ThreadId::from_uuid(thread),
         fresh_thread,
         turn: UserTurn {
@@ -477,7 +480,7 @@ async fn a_cut_model_turn_has_the_class_of_its_finish_reason() {
         let mut models = ModelRegistry::default();
         models.register("scripted", SharedModel::new(model));
         let (spec, workspace) = run_spec(&db, Uuid::new_v4(), true, None);
-        let out = HelikonAgentRunner::new(db.clone(), Arc::new(models)).run(spec).await;
+        let out = HelikonAgentRunner::new(db.clone(), Arc::new(models), support::permissions::test_policy()).run(spec).await;
         let (error, is_deterministic) = match &out.end {
             RunEnd::Transient { error, retry_after: None } => (error.as_str(), false),
             RunEnd::Deterministic { error, close_thread: false } => (error.as_str(), true),
@@ -501,7 +504,9 @@ async fn an_unregistered_model_is_transient() {
         return;
     };
     let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
-    let out = HelikonAgentRunner::new(db.clone(), Arc::new(ModelRegistry::default())).run(spec).await;
+    let out = HelikonAgentRunner::new(db.clone(), Arc::new(ModelRegistry::default()), support::permissions::test_policy())
+        .run(spec)
+        .await;
     assert_eq!(
         out.end,
         RunEnd::Transient {
@@ -602,7 +607,7 @@ fn token_counters(recorder: &DebuggingRecorder) -> std::collections::HashMap<Str
 fn usage_runner(db: &DatabaseConnection, fail: bool) -> HelikonAgentRunner {
     let mut models = ModelRegistry::default();
     models.register("scripted", SharedModel::new(UsageModel { fail }));
-    HelikonAgentRunner::new(db.clone(), Arc::new(models))
+    HelikonAgentRunner::new(db.clone(), Arc::new(models), support::permissions::test_policy())
 }
 
 /// A completed run adds its usage to the token counters, split by kind. The default current-thread
@@ -768,6 +773,62 @@ async fn history_len_counts_the_summary_item() {
     assert_eq!(session_of(&db, &fx).history_len().await.expect("history_len"), 3);
 }
 
+/// SMA-793 T15-7 and T15-8: the first user turn is the first user message that the model reads
+/// (the summary after a compaction), and the count leaves out the summary message. A message with
+/// a memory part gives its last text part, the events.
+#[tokio::test]
+async fn user_turns_read_the_summary_first_and_do_not_count_it() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let fresh = PgRunSession::new(db.clone(), ThreadId::from_uuid(fx.thread), true);
+    assert_eq!(fresh.user_turns().await.expect("user_turns"), UserTurns { first: None, count: 0 });
+
+    write_plain(&db, &fx, 6).await;
+    assert_eq!(
+        session_of(&db, &fx).user_turns().await.expect("user_turns"),
+        UserTurns {
+            first: Some("m0".to_owned()),
+            count: 6
+        }
+    );
+
+    write_compacted(&db, &fx, "S1", 3).await;
+    // The summary, then the rows 4 and 5.
+    assert_eq!(
+        session_of(&db, &fx).user_turns().await.expect("user_turns"),
+        UserTurns {
+            first: Some("S1".to_owned()),
+            count: 2
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_first_user_turn_is_the_events_part_of_a_run_message() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let fx = fixture(&db).await;
+    let rows = vec![SessionRow {
+        kind: "user_message".into(),
+        payload: json!({"type": "user_message", "content": [{"type": "text", "text": "<memory-N>notes</memory-N>"}, {"type": "text", "text": "the events"}], "ts": "2026-11-22T00:00:00Z"}),
+    }];
+    let txn = db.begin().await.expect("begin");
+    write_session(&txn, fx.inbox, fx.thread, fx.run, "N", &rows).await.expect("write rows");
+    txn.commit().await.expect("commit rows");
+    assert_eq!(
+        session_of(&db, &fx).user_turns().await.expect("user_turns"),
+        UserTurns {
+            first: Some("the events".to_owned()),
+            count: 1
+        }
+    );
+}
+
 #[tokio::test]
 async fn a_bounded_session_reads_up_to_the_cut() {
     let Some((_node, _url, db)) = migrated_postgres().await else {
@@ -870,6 +931,9 @@ async fn a_cancel_during_a_locked_session_read_ends_the_flush() {
     let (run, workspace) = run_spec(&db, fx.thread, false, None);
     let spec = FlushSpec {
         agent: run.agent,
+        run: run.run,
+        principal: run.principal,
+        calls: run.calls,
         thread: run.thread,
         turn: run.turn,
         workspace,

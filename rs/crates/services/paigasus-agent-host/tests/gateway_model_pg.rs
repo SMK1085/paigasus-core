@@ -100,7 +100,7 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
         committer: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models))),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), support::permissions::test_policy())),
         memory: Arc::new(PgMemoryStore::new(db.clone())),
         faults: Arc::new(NoFaults),
         nonce: run_nonce,
@@ -108,6 +108,7 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
         summarizer: Arc::new(HelikonSummarizer::new(db.clone(), Arc::clone(&models))),
         capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
         compacted_row,
+        principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
         claim: ClaimConfig {

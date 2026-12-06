@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::memory::{MemoryWorkspace, execute, parse_command};
+use paigasus_agent_host_core::permission::RiskTier;
 use paigasus_helikon::core::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+
+use super::permissions::TieredTool;
 
 /// The description the model reads: the memory protocol, the rules of §6.9 and §6.10 of the
 /// SMA-789 spec, and the standard layout.
@@ -87,6 +90,13 @@ impl MemoryTool {
             "required": ["command"]
         });
         MemoryTool { ws, schema: Arc::new(schema) }
+    }
+}
+
+/// `memory` changes state inside the agent host only (spec §5.1).
+impl TieredTool for MemoryTool {
+    fn risk_tier(&self) -> RiskTier {
+        RiskTier::InternalWrite
     }
 }
 

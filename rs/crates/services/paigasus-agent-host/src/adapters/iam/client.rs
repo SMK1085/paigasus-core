@@ -15,9 +15,14 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use paigasus_agent_host_core::permission::PrincipalStanding;
 use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
-use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest};
+use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicyServiceClient;
+use paigasus_proto::paigasus::iam::v1::{
+    CheckAgentPrincipalRequest, CheckPrincipalBindRequest, GetCompiledAgentPoliciesRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse,
+    IsAuthorizedRequest,
+};
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
@@ -59,6 +64,18 @@ impl std::fmt::Debug for CallerCredential {
     }
 }
 
+/// The compiled agent policy set of an org, as IAM serves it (SMA-793). An org with no stored set
+/// gets `version = 0` and the default text from IAM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledAgentSet {
+    /// The version of the stored set. `0` means that the org has none.
+    pub version: u64,
+    /// The compiled Cedar text.
+    pub cedar: String,
+    /// The schema revision of the text.
+    pub schema_revision: u32,
+}
+
 /// The IAM calls of the ingress. The port is a trait object (`dyn Iam`), so it uses
 /// `#[async_trait]`. The unit tests of `http::auth` use a fake.
 #[async_trait]
@@ -73,6 +90,16 @@ pub trait Iam: Send + Sync {
     /// The self-query `IsAuthorized`. `caller` is the `authorization` metadata, and
     /// `principal_prn` must be the principal of that same credential.
     async fn is_authorized_self(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError>;
+
+    /// Read the compiled agent policy set of an org (`GetCompiledAgentPolicies`). The caller needs
+    /// `ReadCompiledToolPolicies` at the org.
+    async fn get_compiled_agent_policies(&self, caller: &CallerCredential, org_prn: &str) -> Result<CompiledAgentSet, IamError>;
+
+    /// The run-start check of the principal of an agent run (`CheckAgentPrincipal`).
+    async fn check_agent_principal(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<PrincipalStanding, IamError>;
+
+    /// The check at the inbox bind (`CheckPrincipalBind`). `true` means the bind is allowed.
+    async fn check_principal_bind(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<bool, IamError>;
 }
 
 /// The real IAM adapter. One lazy `tonic` channel serves both generated clients.
@@ -80,6 +107,7 @@ pub trait Iam: Send + Sync {
 pub struct IamClient {
     authn: AuthnServiceClient<Channel>,
     authz: AuthorizationServiceClient<Channel>,
+    policies: ToolPolicyServiceClient<Channel>,
     /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
     call_timeout: Duration,
 }
@@ -96,7 +124,8 @@ impl IamClient {
         let channel = build_channel(cfg)?;
         Ok(IamClient {
             authn: AuthnServiceClient::new(channel.clone()),
-            authz: AuthorizationServiceClient::new(channel),
+            authz: AuthorizationServiceClient::new(channel.clone()),
+            policies: ToolPolicyServiceClient::new(channel),
             call_timeout: Duration::from_millis(cfg.call_timeout_ms),
         })
     }
@@ -121,6 +150,45 @@ impl Iam for IamClient {
         let mut authz = self.authz.clone();
         let resp = bounded(self.call_timeout, authz.is_authorized(req)).await?;
         Ok(resp.into_inner().allowed)
+    }
+
+    async fn get_compiled_agent_policies(&self, caller: &CallerCredential, org_prn: &str) -> Result<CompiledAgentSet, IamError> {
+        let req = caller_request(caller, GetCompiledAgentPoliciesRequest { org_prn: org_prn.to_owned() })?;
+        let mut policies = self.policies.clone();
+        let resp = bounded(self.call_timeout, policies.get_compiled_agent_policies(req)).await?.into_inner();
+        Ok(CompiledAgentSet {
+            version: resp.version,
+            cedar: resp.cedar,
+            schema_revision: resp.schema_revision,
+        })
+    }
+
+    async fn check_agent_principal(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<PrincipalStanding, IamError> {
+        let req = caller_request(
+            caller,
+            CheckAgentPrincipalRequest {
+                principal_prn: principal_prn.to_owned(),
+                org_prn: org_prn.to_owned(),
+            },
+        )?;
+        let mut authz = self.authz.clone();
+        let resp = bounded(self.call_timeout, authz.check_agent_principal(req)).await?.into_inner();
+        Ok(PrincipalStanding {
+            in_org: resp.in_org,
+            active: resp.active,
+        })
+    }
+
+    async fn check_principal_bind(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<bool, IamError> {
+        let req = caller_request(
+            caller,
+            CheckPrincipalBindRequest {
+                principal_prn: principal_prn.to_owned(),
+                org_prn: org_prn.to_owned(),
+            },
+        )?;
+        let mut authz = self.authz.clone();
+        Ok(bounded(self.call_timeout, authz.check_principal_bind(req)).await?.into_inner().allowed)
     }
 }
 
@@ -166,12 +234,24 @@ fn token_introspect_request(token: &str) -> Request<IntrospectRequest> {
 /// A credential that cannot be a metadata value gives [`IamError::Connect`]. The message names
 /// no credential.
 fn self_authorize_request(caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str) -> Result<Request<IsAuthorizedRequest>, IamError> {
-    let mut req = with_correlation(Request::new(IsAuthorizedRequest {
-        principal_prn: principal_prn.to_owned(),
-        action: action.to_owned(),
-        resource_prn: resource_prn.to_owned(),
-        context: Default::default(),
-    }));
+    caller_request(
+        caller,
+        IsAuthorizedRequest {
+            principal_prn: principal_prn.to_owned(),
+            action: action.to_owned(),
+            resource_prn: resource_prn.to_owned(),
+            context: Default::default(),
+        },
+    )
+}
+
+/// A request that carries the caller's credential as `authorization: Bearer <secret>`, and the
+/// correlation id of the current request.
+///
+/// A credential that cannot be a metadata value gives [`IamError::Connect`]. The message names
+/// no credential.
+fn caller_request<T>(caller: &CallerCredential, body: T) -> Result<Request<T>, IamError> {
+    let mut req = with_correlation(Request::new(body));
     let secret = match caller {
         CallerCredential::ApiKey(secret) | CallerCredential::Bearer(secret) => secret,
     };

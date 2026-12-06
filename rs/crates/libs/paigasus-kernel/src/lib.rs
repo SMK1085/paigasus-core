@@ -15,7 +15,10 @@
 //! `detect` (feature `detectors`): the finding types of the tool call detectors (SMA-855).
 //!
 //! `tool_policy` (feature `tool-policy`): the InvokeTool decision of ADR-0027 (e).
+//! `agent_policy` (feature `tool-policy`): the tool-call decision of an unattended agent (SMA-793).
 
+#[cfg(feature = "tool-policy")]
+pub mod agent_policy;
 pub mod cedar;
 #[cfg(feature = "detectors")]
 pub mod detect;

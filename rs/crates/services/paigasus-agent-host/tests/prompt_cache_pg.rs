@@ -14,7 +14,7 @@ use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, ThreadId};
@@ -118,6 +118,9 @@ fn spec(rig: &Rig, policy: PromptCache, fresh_thread: bool) -> RunSpec {
                 ..ContextPolicy::default()
             },
         },
+        run: support::permissions::any_run(),
+        principal: support::permissions::any_principal(),
+        calls: CallCounter::default(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         fresh_thread,
         turn: UserTurn {
@@ -136,7 +139,9 @@ fn spec(rig: &Rig, policy: PromptCache, fresh_thread: bool) -> RunSpec {
 /// Run one turn and return the parsed body and the raw bytes of its (only new) request.
 async fn run_once(rig: &Rig, policy: PromptCache, fresh_thread: bool) -> (Value, Vec<u8>) {
     let before = rig.fake.requests().len();
-    let out = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone()).run(spec(rig, policy, fresh_thread)).await;
+    let out = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), support::permissions::test_policy())
+        .run(spec(rig, policy, fresh_thread))
+        .await;
     assert!(matches!(out.end, RunEnd::Completed { .. }), "{:?}", out.end);
     let requests = rig.fake.requests();
     assert_eq!(requests.len(), before + 1, "one request for each run");

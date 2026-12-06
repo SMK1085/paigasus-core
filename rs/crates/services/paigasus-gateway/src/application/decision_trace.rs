@@ -30,7 +30,7 @@ use crate::adapters::decision_log::reader::ReaderError;
 use crate::adapters::http::auth::authz_error;
 use crate::adapters::http::error::{GatewayError, RangeRefusal};
 use crate::adapters::iam::{CallerCredential, Iam, IamError};
-use crate::application::decision_export::{Audience, DEFAULT_MAX_LAG, Export, ExportError, Filters, ItemKind, TraceQuery, export};
+use crate::application::decision_export::{Audience, DEFAULT_MAX_LAG, Export, ExportError, Exported, Filters, ItemKind, RecordStream, TraceQuery, export};
 use crate::application::decision_source::DecisionSource;
 
 /// The warning for a range that ends in the last 10 minutes.
@@ -138,12 +138,12 @@ pub struct DecisionTraceExport {
     cpu_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-struct Failure {
-    err: GatewayError,
-    outcome: &'static str,
+pub(crate) struct Failure {
+    pub(crate) err: GatewayError,
+    pub(crate) outcome: &'static str,
 }
 
-fn fail(err: GatewayError, outcome: &'static str) -> Failure {
+pub(crate) fn fail(err: GatewayError, outcome: &'static str) -> Failure {
     Failure { err, outcome }
 }
 
@@ -151,14 +151,29 @@ fn busy() -> Failure {
     fail(GatewayError::RateLimited { retry_after_secs: RETRY_AFTER_SECS }, "busy")
 }
 
-fn rfc3339(t: SystemTime) -> String {
+pub(crate) fn rfc3339(t: SystemTime) -> String {
     OffsetDateTime::from(t).format(&Rfc3339).unwrap_or_else(|_| "?".to_owned())
 }
 
 /// The failure of the CPU stage.
-enum Blocking {
+pub(crate) enum Blocking {
     Export(ExportError),
     Json,
+}
+
+/// The CPU stage of one export: it gets the query, the events, the time bound that ended the read, and whether
+/// the range ends in the last 10 minutes. It returns the body bytes and the number of lines.
+pub(crate) type Build = Box<dyn FnOnce(&TraceQuery, Vec<Exported>, Option<SystemTime>, bool) -> Result<(Vec<u8>, usize), Blocking> + Send>;
+
+/// What differs between the exports that share the steps of [`DecisionTraceExport::run_plan`].
+pub(crate) struct Plan {
+    pub(crate) records: RecordStream,
+    pub(crate) since: SystemTime,
+    pub(crate) until: SystemTime,
+    pub(crate) filters: Filters,
+    /// Audit detail that the filters do not hold.
+    pub(crate) extra_detail: BTreeMap<String, String>,
+    pub(crate) build: Build,
 }
 
 impl DecisionTraceExport {
@@ -197,7 +212,20 @@ impl DecisionTraceExport {
     pub async fn run(&self, caller: &ExportCaller, req: TraceRequest) -> Result<ExportBody, GatewayError> {
         let started = Instant::now();
         let (since_in, until_in) = (rfc3339(req.since), rfc3339(req.until));
-        let result = self.run_inner(caller, req).await;
+        let plan = Plan {
+            records: RecordStream::Gateway,
+            since: req.since,
+            until: req.until,
+            filters: req.filters,
+            extra_detail: BTreeMap::new(),
+            build: Box::new(|query, events, stopped_at, recent| {
+                let mut out = export(query, events).map_err(Blocking::Export)?;
+                out.summary.read_stopped_at = stopped_at;
+                let lines = out.lines.len();
+                build_body(&out, recent).map(|bytes| (bytes, lines)).map_err(|()| Blocking::Json)
+            }),
+        };
+        let result = self.run_plan(caller, plan).await;
         let (outcome, lines) = match &result {
             Ok((_, lines)) => ("ok", *lines),
             Err(f) => (f.outcome, 0),
@@ -217,7 +245,8 @@ impl DecisionTraceExport {
         result.map(|(body, _)| body).map_err(|f| f.err)
     }
 
-    async fn run_inner(&self, caller: &ExportCaller, req: TraceRequest) -> Result<(ExportBody, usize), Failure> {
+    /// The steps that every export shares: input, limits, audited authorization, read, CPU stage.
+    pub(crate) async fn run_plan(&self, caller: &ExportCaller, req: Plan) -> Result<(ExportBody, usize), Failure> {
         // 1. Input.
         let now = (self.clock)();
         let until = req.until.min(now);
@@ -237,7 +266,7 @@ impl DecisionTraceExport {
         }
         let recent = now.duration_since(until).is_ok_and(|d| d < Duration::from_secs(RECENT_SECS));
 
-        let mut detail = BTreeMap::new();
+        let mut detail = req.extra_detail;
         detail.insert("since".to_owned(), rfc3339(req.since));
         detail.insert("until".to_owned(), rfc3339(until));
         if let Some(p) = &req.filters.principal {
@@ -295,6 +324,7 @@ impl DecisionTraceExport {
         let max_events = u32::try_from(self.limits.max_events).unwrap_or(u32::MAX);
         let too_many = move || fail(GatewayError::DecisionExportTooLarge { max_events }, "too_many");
         let query = TraceQuery {
+            records: req.records,
             org: caller.org,
             since: req.since,
             until,
@@ -305,6 +335,7 @@ impl DecisionTraceExport {
         };
         let source = Arc::clone(&self.source);
         let cpu_hook = self.cpu_hook.clone();
+        let build = req.build;
         let work = async move {
             let read = source.read(&query).await.map_err(|e| match e {
                 ReaderError::TooMany => too_many(),
@@ -321,10 +352,7 @@ impl DecisionTraceExport {
                 if let Some(h) = &hook {
                     h();
                 }
-                let mut out = export(&query, events).map_err(Blocking::Export)?;
-                out.summary.read_stopped_at = stopped_at;
-                let lines = out.lines.len();
-                build_body(&out, recent).map(|bytes| (ExportBody { bytes, slot }, lines)).map_err(|()| Blocking::Json)
+                build(&query, events, stopped_at, recent).map(|(bytes, lines)| (ExportBody { bytes, slot }, lines))
             })
             .await;
             match joined {

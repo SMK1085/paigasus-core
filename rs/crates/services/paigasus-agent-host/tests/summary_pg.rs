@@ -15,7 +15,7 @@ use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
-use paigasus_agent_host::application::worker::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
+use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::compaction::SUMMARY_REQUEST;
 use paigasus_agent_host_core::context::{ContextPolicy, PromptCache};
@@ -29,6 +29,7 @@ use serde_json::Value;
 use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_STREAM, text_sse, text_sse_without_stop, text_then_tool_use_sse, with_stop_reason, with_usage};
 use support::inbox::migrated_postgres;
 use support::session::{Fixture, fixture, register_on};
+use support::wire::{Span, items, member_span, message_spans, other_members};
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 use tokio::sync::Mutex;
@@ -152,6 +153,9 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
     let workspace = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(rig.db.clone())), fresh_scope(), MemoryCaps::default())));
     let spec = RunSpec {
         agent: definition(policy),
+        run: support::permissions::any_run(),
+        principal: support::permissions::any_principal(),
+        calls: CallCounter::default(),
         thread: ThreadId::from_uuid(rig.fx.thread),
         fresh_thread: false,
         turn: UserTurn {
@@ -165,7 +169,7 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
             timeout: Duration::from_secs(60),
         },
     };
-    let out = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone()).run(spec).await;
+    let out = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), support::permissions::test_policy()).run(spec).await;
     assert!(matches!(out.end, RunEnd::Completed { .. }), "{:?}", out.end);
     let requests = rig.fake.requests();
     assert_eq!(requests.len(), before + 1, "one request for each run");
@@ -184,23 +188,13 @@ fn blocks(message: &Value) -> &Vec<Value> {
     message["content"].as_array().expect("the content of a message is a block list")
 }
 
-/// The bytes of the member `name` of the top-level object, which starts at `"name":`.
-fn member<'a>(raw: &'a [u8], name: &str) -> &'a [u8] {
-    let key = format!("\"{name}\":");
-    let at = raw
-        .windows(key.len())
-        .position(|w| w == key.as_bytes())
-        .unwrap_or_else(|| panic!("no member {name}: {}", String::from_utf8_lossy(raw)));
-    &raw[at..]
-}
-
-/// The position of the first occurrence of `needle` in `hay`, from `from`.
-fn find(hay: &[u8], needle: &str, from: usize) -> usize {
-    hay[from..]
-        .windows(needle.len())
-        .position(|w| w == needle.as_bytes())
-        .map(|p| p + from)
-        .unwrap_or_else(|| panic!("no {needle:?} after {from}: {}", String::from_utf8_lossy(hay)))
+/// The span of the text block that holds `text`, in the messages of a request body.
+fn block_span(raw: &[u8], text: &str) -> Span {
+    message_spans(raw)
+        .into_iter()
+        .flat_map(|m| items(raw, member_span(raw, m, "content")))
+        .find(|b| serde_json::from_slice::<Value>(&raw[b.clone()]).expect("a block")["text"] == text)
+        .unwrap_or_else(|| panic!("no block holds {text:?}: {}", String::from_utf8_lossy(raw)))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -243,10 +237,11 @@ async fn the_summary_request_reads_the_cache_entry_of_the_cut() {
 
     // The raw bytes, with the markers: both requests put `after_message` at the end of B. The
     // prefix ends with the block that carries the marker, the last text block of B.
-    let tail_at = find(&run.raw, "b-tail", 0);
-    let block_end = find(&run.raw, r#""type":"text"}"#, tail_at) + r#""type":"text"}"#.len();
+    // R11a: the key order of the envelope, message and block objects is the provider's. The test
+    // must not depend on it, so it finds each span by reading the JSON bytes, not by a substring.
+    let block_end = block_span(&run.raw, "b-tail").end;
     let prefix = &run.raw[..block_end];
-    assert!(prefix.len() > RUN_MAX_TOKENS.to_string().len() + 80, "positive control: the prefix holds the four messages of A and B");
+    assert!(prefix.len() > message_spans(&run.raw)[0].start + 80, "positive control: the prefix holds the four messages of A and B");
     assert!(
         summary.raw.starts_with(prefix),
         "the bytes up to the marker of B differ:\n{}\n{}",
@@ -256,7 +251,11 @@ async fn the_summary_request_reads_the_cache_entry_of_the_cut() {
     assert_eq!(count(prefix, "cache_control"), 1, "the marker of B is the only marker of the prefix");
 
     // The model, the system block and the tools are the same bytes too.
-    assert!(member(&run.raw, "model") == member(&summary.raw, "model"), "the model, system and tools bytes differ");
+    assert_eq!(
+        other_members(&run.raw, &["messages"]),
+        other_members(&summary.raw, &["messages"]),
+        "the model, system and tools bytes differ"
+    );
     assert!(!run.body["tools"].as_array().expect("tools").is_empty(), "positive control: the run has a tool");
     assert_eq!(run.body["tools"], summary.body["tools"]);
 }

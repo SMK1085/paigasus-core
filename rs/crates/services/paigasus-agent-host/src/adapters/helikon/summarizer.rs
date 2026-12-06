@@ -28,6 +28,7 @@ use super::build_agent;
 use super::classify::fills_window;
 use super::context_metrics::{UsagePhase, record_usage};
 use super::model_registry::ModelRegistry;
+use super::permissions::RunCtx;
 use super::runner::MODEL_NOT_REGISTERED;
 use super::session::PgRunSession;
 use crate::adapters::persistence::memory::PgMemoryStore;
@@ -68,7 +69,11 @@ impl HelikonSummarizer {
         let scope = MemoryScope::new(spec.agent.id.clone(), PrincipalId::from_uuid(Uuid::new_v4()));
         let sealed = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(self.db.clone())), scope, MemoryCaps::default())));
         let context_window = self.models.limits(&spec.agent.model_id).map(|l| l.context_window_tokens);
-        let agent = build_agent(&spec.agent, model.clone(), Some(spec.max_tokens), history_len, sealed);
+        // The call runs no tool, so it needs no permission policy. The tier map is not used.
+        let agent = match build_agent(&spec.agent, model.clone(), Some(spec.max_tokens), history_len, sealed) {
+            Ok((agent, _tiers)) => agent,
+            Err(e) => return SummaryEnd::Failed { error: e.to_string() },
+        };
 
         let mut request = ModelRequest::new();
         if !spec.agent.instructions.is_empty() {
@@ -82,7 +87,7 @@ impl HelikonSummarizer {
         request.messages.push(Item::UserMessage {
             content: vec![ContentPart::Text { text: SUMMARY_REQUEST.to_owned() }],
         });
-        request.tools = agent.tools.iter().map(|t| ToolDef::from_tool::<(), _>(t.as_ref())).collect();
+        request.tools = agent.tools.iter().map(|t| ToolDef::from_tool::<RunCtx, _>(t.as_ref())).collect();
         request.model_settings = agent.model_settings.clone();
 
         let stream = match model.invoke(request, spec.cancel.clone()).await {

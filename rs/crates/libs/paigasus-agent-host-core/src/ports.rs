@@ -351,6 +351,19 @@ pub trait TzResolver: Send + Sync {
     fn resolve(&self, name: &str) -> Result<jiff::tz::TimeZone, TzError>;
 }
 
+/// The principal check could not give an answer. The worker treats it as transient.
+#[derive(Debug, thiserror::Error)]
+#[error("the principal check failed: {0}")]
+pub struct PrincipalCheckError(pub String);
+
+/// The check of the inbox principal at the start of a run (SMA-793 spec §5.10). Owner: SMA-793.
+/// Used inside a run: one call at the start of each run.
+#[async_trait]
+pub trait PrincipalCheck: Send + Sync {
+    /// The standing of `principal` in the org `org`. An error is never a pass.
+    async fn check(&self, principal: &PrincipalId, org: Uuid) -> Result<crate::permission::PrincipalStanding, PrincipalCheckError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

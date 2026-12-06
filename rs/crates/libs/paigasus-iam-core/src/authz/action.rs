@@ -103,6 +103,12 @@ pub enum Action {
     ManageToolPolicyRecompile,
     /// Read the tool decision trace of an org, SMA-802. Audited on allow too.
     ExportToolDecisions,
+    /// Screen the tool calls of an unattended agent run, SMA-793. A read: it decides, it stores
+    /// nothing. Held by the `agent_host` role.
+    ScreenToolCalls,
+    /// Check that the principals of an agent run are valid for an organization, SMA-793. A read.
+    /// Held by the `agent_host` role.
+    CheckAgentPrincipals,
 }
 
 impl Action {
@@ -166,6 +172,8 @@ impl Action {
         Action::ReadCompiledToolPolicies,
         Action::ManageToolPolicyRecompile,
         Action::ExportToolDecisions,
+        Action::ScreenToolCalls,
+        Action::CheckAgentPrincipals,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -231,6 +239,8 @@ impl Action {
             Action::ReadCompiledToolPolicies => "ReadCompiledToolPolicies",
             Action::ManageToolPolicyRecompile => "ManageToolPolicyRecompile",
             Action::ExportToolDecisions => "ExportToolDecisions",
+            Action::ScreenToolCalls => "ScreenToolCalls",
+            Action::CheckAgentPrincipals => "CheckAgentPrincipals",
         }
     }
 
@@ -279,7 +289,9 @@ impl Action {
             | Action::ReadToolPolicyFloor
             | Action::ReadCompiledToolPolicies
             | Action::ReadAgents
-            | Action::ExportToolDecisions => false,
+            | Action::ExportToolDecisions
+            | Action::ScreenToolCalls
+            | Action::CheckAgentPrincipals => false,
             Action::CreateOrganization
             | Action::RenameOrganization
             | Action::ArchiveOrganization
@@ -423,7 +435,9 @@ mod tests {
                 | Action::ManageToolPolicyRecompile
                 | Action::ManageAgents
                 | Action::ReadAgents
-                | Action::ExportToolDecisions => {}
+                | Action::ExportToolDecisions
+                | Action::ScreenToolCalls
+                | Action::CheckAgentPrincipals => {}
             }
         }
         for a in Action::ALL {
@@ -431,9 +445,21 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            58,
-            "27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions"
+            60,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions"
         );
+    }
+    /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
+    #[test]
+    fn the_agent_permission_actions_are_classified_and_round_trip() {
+        for a in [Action::ScreenToolCalls, Action::CheckAgentPrincipals] {
+            assert_eq!(Action::parse(a.as_wire()), Some(a), "{} must round-trip", a.as_wire());
+            assert!(Action::ALL.contains(&a), "{} must be in ALL", a.as_wire());
+            assert!(!a.is_write(), "{} is not a write", a.as_wire());
+            assert!(!a.is_restore());
+        }
+        assert_eq!(Action::ScreenToolCalls.as_wire(), "ScreenToolCalls");
+        assert_eq!(Action::CheckAgentPrincipals.as_wire(), "CheckAgentPrincipals");
     }
     #[test]
     fn the_agent_registry_actions_are_classified_and_round_trip() {

@@ -559,6 +559,7 @@ fn service_with(db: &DatabaseConnection, compiler: GatedCompiler) -> paigasus_ia
 
     ToolPolicyService::new(ToolPolicyServiceDeps {
         repo: std::sync::Arc::new(PgToolPolicies::new(db.clone())),
+        agent_repo: std::sync::Arc::new(paigasus_iam::adapters::persistence::PgAgentPolicyRepository::new(db.clone())),
         orgs: std::sync::Arc::new(PgOrganizationRepository::new(db.clone(), Generations::memory())),
         compiler: std::sync::Arc::new(compiler),
         authorize: Authorize::new(std::sync::Arc::new(AllowAll)),

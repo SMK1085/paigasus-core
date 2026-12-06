@@ -9,6 +9,8 @@
 //! SMA-505) is a THIRD, separately-protected group: it authenticates via [`auth::require_authenticated`]
 //! but never authorizes, and carries no body limit.
 
+pub mod agent_decisions;
+pub mod agent_screen;
 pub mod anthropic_error;
 pub mod anthropic_passthrough;
 pub mod anthropic_usage;
@@ -98,6 +100,13 @@ pub struct AppState {
     /// SMA-802: the tenant export of the decision trace, or `None` when `[decision_log.export]` is
     /// absent. [`router`] mounts `GET /v1/decisions/trace` only when this is `Some`.
     pub decision_trace: Option<Arc<crate::application::decision_trace::DecisionTraceExport>>,
+    /// SMA-793: the screen of agent tool calls. [`router`] mounts `POST` and `GET`
+    /// `/v1/agent-tool-calls/screen` only when this is `Some`. `main` always sets it; with the
+    /// tool policy or the detectors off, each screen answers `detection = disabled`.
+    pub agent_screen: Option<Arc<crate::application::agent_screen::AgentScreen>>,
+    /// SMA-793 5.9: the tenant export of the agent decision records, or `None` when
+    /// `[decision_log.export]` is absent. [`router`] mounts `GET /v1/decisions/agent` only when this is `Some`.
+    pub agent_export: Option<Arc<crate::application::agent_decision_export::AgentDecisionExport>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -246,6 +255,30 @@ pub fn router(state: AppState) -> Router {
         None => Router::new(),
     };
 
+    // SMA-793 5.9: the agent export follows the trace export: its own authentication, no auth layer, no HEAD.
+    let agent_decisions = match &state.agent_export {
+        Some(_) => Router::new().route(
+            agent_decisions::ROUTE,
+            get(agent_decisions::get_agent_decisions).head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }),
+        ),
+        None => Router::new(),
+    };
+
+    // SMA-793 § 5.4: the screen route authenticates in its handler (no `InvokeModel` ask; the right
+    // is `ScreenToolCalls`), so it has no auth layer. The body limit applies only when the handler
+    // reads the body, after the right check. HEAD is refused before any IAM call, as on the export.
+    let agent_screen = match &state.agent_screen {
+        Some(_) => Router::new()
+            .route(
+                agent_screen::ROUTE,
+                post(agent_screen::post_screen)
+                    .get(agent_screen::get_screen_health)
+                    .head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }),
+            )
+            .route_layer(DefaultBodyLimit::max(state.max_request_bytes)),
+        None => Router::new(),
+    };
+
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
@@ -255,6 +288,8 @@ pub fn router(state: AppState) -> Router {
         .merge(models)
         .merge(discovery)
         .merge(decision_trace)
+        .merge(agent_decisions)
+        .merge(agent_screen)
         .layer(paigasus_observability::http_metrics_layer("gateway"))
         // SMA-504 D10: mirrors IAM's placement exactly — outermost, so an auth rejection is
         // attributable. Note this router DOES include /healthz and /readyz (unlike IAM's, which
@@ -427,6 +462,8 @@ mod tests {
     fn state_with_iam(iam: Arc<dyn Iam>) -> AppState {
         AppState {
             decision_trace: None,
+            agent_export: None,
+            agent_screen: None,
             iam,
             openai: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,

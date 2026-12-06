@@ -19,6 +19,8 @@ const NON_DOCKER: &[&str] = &[
     "agents_http",
     // The ingress routes run in process with a fake inbox store and a stub IAM.
     "ingress_http",
+    // The screen contract test runs a fake gateway on a loopback port.
+    "agent_screen_contract",
     // The prompt cache simulator self-tests need no Postgres.
     "cache_sim_selftest",
     // The retry helper test of the Docker support code starts no container.

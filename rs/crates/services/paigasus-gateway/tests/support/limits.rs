@@ -242,6 +242,8 @@ fn build(
 ) -> Router {
     router(AppState {
         decision_trace: None,
+        agent_export: None,
+        agent_screen: None,
         iam,
         openai: Arc::new(openai(base_url, first_byte)),
         max_request_bytes: 1_048_576,
