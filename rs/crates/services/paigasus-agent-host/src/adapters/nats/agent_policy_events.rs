@@ -67,10 +67,12 @@ pub fn log_server_event(event: &async_nats::Event) {
     }
 }
 
-/// Subscribe to [`AGENT_POLICY_SUBJECT`] and wait until the server has processed the SUB.
+/// Subscribe to [`AGENT_POLICY_SUBJECT`] and wait until the client has written the SUB to the
+/// server.
 ///
-/// `Client::subscribe` only queues the SUB. The flush returns after the server answered the PING
-/// that follows it, so a refusal of the SUB has reached the event callback by then.
+/// `Client::subscribe` only queues the SUB. The flush returns after the client wrote it to the
+/// socket. It does not wait for an answer of the server, so a refusal reaches the event callback
+/// a little later. While the connection is down the flush waits for the reconnect.
 ///
 /// # Errors
 ///
@@ -81,17 +83,34 @@ pub async fn subscribe_confirmed(client: &async_nats::Client) -> Result<async_na
     Ok(subscriber)
 }
 
+/// How long the flush after the subscribe may take. A longer wait is treated as a failed
+/// subscription: the loop logs it and tries again. The cache refresh (30 s) still applies.
+const SUBSCRIBE_FLUSH_BUDGET: Duration = Duration::from_secs(5);
+
+/// [`subscribe_confirmed`], bounded by `budget` and by `shutdown`. `None` means that the shutdown
+/// came first. While the connection is down the flush waits for a reconnect, so without this bound
+/// a shutdown would wait for NATS.
+async fn subscribe_bounded(client: &async_nats::Client, shutdown: &CancellationToken, budget: Duration) -> Option<Result<async_nats::Subscriber, String>> {
+    tokio::select! {
+        () = shutdown.cancelled() => None,
+        result = tokio::time::timeout(budget, subscribe_confirmed(client)) => Some(result.unwrap_or_else(|_| Err(format!("the flush did not end within {budget:?}")))),
+    }
+}
+
 /// Run the subscription until `shutdown`. Each event drops its org. Each new subscription drops
 /// every entry first. The client resubscribes by itself after a reconnect, so the cache refresh
 /// (30 s) covers an event that was lost while the connection was down. This loop only starts the
 /// subscription again if it ended or could not start.
 pub async fn run_invalidation(client: async_nats::Client, source: Arc<CachedAgentPolicySource>, shutdown: CancellationToken) {
     loop {
-        match subscribe_confirmed(&client).await {
+        let Some(subscribed) = subscribe_bounded(&client, &shutdown, SUBSCRIBE_FLUSH_BUDGET).await else {
+            return;
+        };
+        match subscribed {
             Ok(mut subscriber) => {
                 source.invalidate_all();
-                // The flush has answered, so a refusal of the SUB is already in the log as an error.
-                // The line says "requested": no refusal is not proof that events arrive.
+                // The SUB is written, but the server has not answered. A refusal shows later as an error
+                // from the event callback. The line says "requested": it does not claim delivery.
                 tracing::info!(subject = AGENT_POLICY_SUBJECT, "the agent policy subscription is requested");
                 loop {
                     tokio::select! {
@@ -126,6 +145,12 @@ mod tests {
     /// is set, answers each SUB with the `Permissions Violation` error of a server that does not
     /// grant the subject. A real server sends it after the SUB, with no answer to the SUB itself.
     async fn fake_server(refuse: bool) -> std::net::SocketAddr {
+        fake_server_with(refuse, false).await
+    }
+
+    /// With `stall`, the server drops the connection after the handshake and accepts no new one. The
+    /// client then waits for a reconnect, and a flush does not end.
+    async fn fake_server_with(refuse: bool, stall: bool) -> std::net::SocketAddr {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -140,8 +165,10 @@ mod tests {
                 return;
             }
             let mut lines = BufReader::new(read).lines();
+            let mut pings = 0;
             while let Ok(Some(line)) = lines.next_line().await {
                 let answer = if line.starts_with("PING") {
+                    pings += 1;
                     "PONG\r\n".to_owned()
                 } else if refuse && line.starts_with("SUB ") {
                     format!("-ERR 'Permissions Violation for Subscription to \"{AGENT_POLICY_SUBJECT}\"'\r\n")
@@ -149,6 +176,10 @@ mod tests {
                     continue;
                 };
                 if write.write_all(answer.as_bytes()).await.is_err() {
+                    return;
+                }
+                if stall && pings == 1 {
+                    // Drop the connection and the listener: the client cannot reconnect.
                     return;
                 }
             }
@@ -164,9 +195,8 @@ mod tests {
             .expect("connect to the fake server")
     }
 
-    /// SMA-793 sweep, item 2: a subscription that the server refuses is an error in the log by the
-    /// time the subscribe returns. The old code returned at once, and the log said "set up" for a
-    /// subscription that never got a message.
+    /// SMA-793 sweep, item 2: a subscription that the server refuses shows as an error in the
+    /// log. The old code logged "set up" at once for a subscription that never got a message.
     #[tokio::test]
     async fn a_refused_subscription_is_logged_as_an_error() {
         let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
@@ -184,12 +214,42 @@ mod tests {
         assert!(text.contains(AGENT_POLICY_SUBJECT) && text.contains("refused"), "{text}");
     }
 
+    /// The control: the same wait as above, at WARN level, and the log stays empty.
     #[tokio::test]
     async fn an_accepted_subscription_logs_no_error() {
-        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
         let client = connect(fake_server(false).await).await;
         let _subscriber = subscribe_confirmed(&client).await.expect("subscribe");
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(logs.text().is_empty(), "{}", logs.text());
+    }
+
+    /// Review I2: a flush that never ends (NATS down) does not hold a shutdown.
+    #[tokio::test]
+    async fn a_shutdown_during_a_stalled_flush_returns_at_once() {
+        let client = connect(fake_server_with(false, true).await).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let shutdown = CancellationToken::new();
+        let cancel = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        });
+        let got = tokio::time::timeout(Duration::from_secs(2), subscribe_bounded(&client, &shutdown, Duration::from_secs(30)))
+            .await
+            .expect("the shutdown ends the wait");
+        assert!(got.is_none(), "the shutdown came first");
+    }
+
+    /// A flush that does not end within the budget is an error, so the loop logs it and tries again.
+    #[tokio::test]
+    async fn a_stalled_flush_times_out_as_an_error() {
+        let client = connect(fake_server_with(false, true).await).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let got = tokio::time::timeout(Duration::from_secs(2), subscribe_bounded(&client, &CancellationToken::new(), Duration::from_millis(100)))
+            .await
+            .expect("the budget ends the wait");
+        assert!(matches!(got, Some(Err(_))), "{:?}", got.map(|r| r.map(|_| ())));
     }
 
     /// An envelope as the IAM outbox builds it (`CloudEvent::from_domain_event`, with the
