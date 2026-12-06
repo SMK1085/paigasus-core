@@ -17,7 +17,8 @@
 //! `ServiceAccountService`'s `owner_resource_prn` posture) **AND**, for every one of the SA's
 //! `RoleGrant`s (fetched via `grants: Arc<dyn RoleGrantStore>::list_by_principal`, exactly how
 //! `RoleService` shares the same store — module docs there), `Action::GrantRole` AT that grant's
-//! own scope. A single denied grant anywhere in the SA's grant set fails the WHOLE issuance,
+//! own scope (and for the system role `agent_host` also AT Root: `roles::authorize_grant_of`,
+//! SMA-793 sweep). A single denied grant anywhere in the SA's grant set fails the WHOLE issuance,
 //! `Forbidden`, before any id is minted or secret generated — an actor who could not grant even
 //! ONE of the SA's roles to a third party must not be able to mint a key that wields all of them.
 //!
@@ -201,8 +202,10 @@ where
     /// 1. The service account must exist (`NotFound` if absent).
     /// 2. `actor` must be authorized for `Action::IssueApiKey` AT the SA's owner node.
     /// 3. For EVERY `RoleGrant` the SA currently holds (`grants.list_by_principal`), `actor`
-    ///    must ALSO be authorized for `Action::GrantRole` AT that grant's own scope — any single
-    ///    denial fails the whole call, `Forbidden`, before anything is minted.
+    ///    must ALSO be authorized to confer that grant (`roles::authorize_grant_of`: `GrantRole`
+    ///    AT the grant's own scope, and for the system role `agent_host` also `GrantRole` AT Root,
+    ///    SMA-793 sweep) — any single denial fails the whole call, `Forbidden`, before anything
+    ///    is minted.
     /// 4. SMA-646: the key's `scope` must name an existing node (`NotFound`), `actor` must be
     ///    authorized for `Action::IssueApiKey` AT that node's STORED PRN (`Forbidden`), and the
     ///    caller's scope PRN must equal the stored one (`PrnMismatch`). The key carries the
