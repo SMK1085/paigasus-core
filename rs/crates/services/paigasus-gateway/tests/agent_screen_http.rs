@@ -655,6 +655,7 @@ async fn detection_off_gives_disabled() {
                 webhooks: HashMap::new(),
                 judge: HashSet::new(),
                 modes: HashMap::new(),
+                unavailable_overrides: HashMap::new(),
                 default_mode: TenantMode::Enforce,
                 on_unavailable: OnUnavailable::Closed,
                 load_timeout: Duration::from_secs(5),
@@ -837,6 +838,7 @@ async fn the_toml_opt_ins_answer_503_when_the_tenant_set_is_unavailable() {
             webhooks: HashMap::from([(ORG_A.parse().expect("uuid"), Arc::from(["acme_dlp".to_owned()]) as Arc<[String]>)]),
             judge: HashSet::new(),
             modes: HashMap::new(),
+            unavailable_overrides: HashMap::new(),
             default_mode,
             on_unavailable: OnUnavailable::Closed,
             load_timeout: Duration::from_secs(5),
@@ -861,6 +863,65 @@ async fn the_toml_opt_ins_answer_503_when_the_tenant_set_is_unavailable() {
     assert_eq!(mock.requests().len(), 1, "mode off sends no webhook request");
 }
 
+/// CodeRabbit round 1, T9: the TOML screen resolves the effective `on_policy_unavailable` of the org
+/// for the tenant lookup, as the request path does (D34). With the global value `closed` and an org
+/// override `open`, a tenant reload that fails inside `max_stale` serves the last good set (200).
+/// Without the override the same failure gives 503.
+#[tokio::test]
+async fn the_toml_screen_uses_the_org_override_of_on_policy_unavailable() {
+    let dir = policy_dir();
+    let mock = support::webhook_mock::MockProvider::spawn("acme_dlp", WEBHOOK_SECRET, |_, _| support::webhook_mock::Reply::signed(r#"{"findings":[]}"#));
+    let mut gw = Gw::new();
+    gw.webhook_url = Some(mock.url.clone());
+    let (rt, _) = gw.boot(&dir, None);
+    let pipeline = rt.detectors.clone().expect("a pipeline");
+    let org: Uuid = ORG_A.parse().expect("uuid");
+    let tp = paigasus_gateway::config::ToolPolicySettings {
+        enabled: true,
+        default_mode: TenantMode::Enforce,
+        on_policy_unavailable: OnUnavailable::Closed,
+        refresh: Duration::from_secs(30),
+        max_stale: Duration::from_secs(300),
+        idle_evict: Duration::from_secs(3600),
+        load_timeout: Duration::from_secs(5),
+        orgs: HashMap::from([(org, (TenantMode::Enforce, Some(OnUnavailable::Open)))]),
+        settings_from_source: false,
+    };
+    let build = |overrides: HashMap<Uuid, OnUnavailable>| {
+        let source = Arc::new(StaleSource {
+            fail_tenant: std::sync::atomic::AtomicBool::new(false),
+            mode: TenantMode::Enforce,
+            judge: false,
+            with_settings: false,
+        });
+        let cache = PolicyCache::new(
+            Arc::clone(&source) as Arc<dyn PolicySource>,
+            CacheSettings::from_settings(&tp),
+            Arc::new(HmacHistoryDigester::keyless()),
+        );
+        let opt = OptIns::Toml {
+            webhooks: HashMap::from([(org, Arc::from(["acme_dlp".to_owned()]) as Arc<[String]>)]),
+            judge: HashSet::new(),
+            modes: HashMap::new(),
+            unavailable_overrides: overrides,
+            default_mode: TenantMode::Enforce,
+            on_unavailable: OnUnavailable::Closed,
+            load_timeout: Duration::from_secs(5),
+        };
+        let uc = AgentScreen::new(Some(Arc::clone(&pipeline)), Some(Arc::clone(&cache)), None, opt, settings());
+        (source, cache, app_with(FakeIam::granted(), Some(Arc::new(uc)), None, "http://127.0.0.1:1", MIB))
+    };
+    for (overrides, want) in [(HashMap::from([(org, OnUnavailable::Open)]), StatusCode::OK), (HashMap::new(), StatusCode::SERVICE_UNAVAILABLE)] {
+        let (source, cache, app) = build(overrides);
+        assert_eq!(screen(&app, &body("fetch", json!({"q": 1}))).await.status, StatusCode::OK, "a fresh entry");
+        // An event invalidates the entry. The reload then fails, and the fail mode decides.
+        source.fail_tenant.store(true, std::sync::atomic::Ordering::SeqCst);
+        cache.invalidate_all();
+        let got = screen(&app, &body("fetch", json!({"q": 2}))).await;
+        assert_eq!(got.status, want, "a failed reload inside max_stale");
+    }
+}
+
 /// A source with the tenant settings of `ORG_A`: fail mode `open` and the webhook opt-in
 /// `acme_dlp`. After `fail_tenant` is set, each tenant load fails.
 struct StaleSource {
@@ -868,6 +929,8 @@ struct StaleSource {
     /// The tenant mode and the judge opt-in.
     mode: TenantMode,
     judge: bool,
+    /// Whether the tenant answer carries settings (the IAM source). The TOML sources carry none.
+    with_settings: bool,
 }
 
 #[async_trait]
@@ -890,7 +953,7 @@ impl PolicySource for StaleSource {
             text: PERMIT_ALL.to_owned(),
             catalog: Vec::new(),
             version: "t1".to_owned(),
-            settings: Some(TenantSettings {
+            settings: self.with_settings.then(|| TenantSettings {
                 mode: self.mode,
                 on_unavailable: OnUnavailable::Open,
                 webhooks: Arc::from(["acme_dlp".to_owned()]),
@@ -930,6 +993,7 @@ async fn a_stale_entry_past_max_stale_under_fail_open_sends_no_webhook_request()
         fail_tenant: std::sync::atomic::AtomicBool::new(false),
         mode: TenantMode::Enforce,
         judge: false,
+        with_settings: true,
     });
     let cache = PolicyCache::new(
         Arc::clone(&source) as Arc<dyn PolicySource>,
@@ -982,6 +1046,7 @@ async fn opt_in_requests(mode: TenantMode, from_source: bool) -> (StatusCode, us
             fail_tenant: std::sync::atomic::AtomicBool::new(false),
             mode,
             judge: true,
+            with_settings: true,
         };
         let cache = PolicyCache::new(Arc::new(source), CacheSettings::from_settings(&tp), Arc::new(HmacHistoryDigester::keyless()));
         let opt = OptIns::Source {

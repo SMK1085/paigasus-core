@@ -167,11 +167,14 @@ pub enum OptIns {
     /// The `[[tool_policy.org]]` entries of the TOML: the opt-ins, the mode of each org, and the
     /// `default_mode` of an org with no entry. As on the request path, the opt-ins apply only in
     /// mode `log_only` or `enforce`, and then only when the tenant policy set of the org is available: else the screen answers 503 (ruling RC1),
-    /// with the global `on_policy_unavailable` and `load_timeout`.
+    /// with `load_timeout`. The floor lookup uses the global `on_policy_unavailable`; the tenant lookup uses
+    /// the override of the org when it has one.
     Toml {
         webhooks: HashMap<Uuid, Arc<[String]>>,
         judge: HashSet<Uuid>,
         modes: HashMap<Uuid, TenantMode>,
+        /// The per-org `on_policy_unavailable` overrides. They apply to the tenant lookup only.
+        unavailable_overrides: HashMap<Uuid, OnUnavailable>,
         default_mode: TenantMode,
         on_unavailable: OnUnavailable,
         load_timeout: Duration,
@@ -321,6 +324,7 @@ impl AgentScreen {
                 webhooks,
                 judge,
                 modes,
+                unavailable_overrides,
                 default_mode,
                 on_unavailable,
                 load_timeout,
@@ -337,7 +341,10 @@ impl AgentScreen {
                     tracing::warn!(org = %org, "the tool-policy floor is unavailable; the screen cannot send the opt-ins of the org");
                     return Err(GatewayError::IamUnavailable);
                 };
-                let Lookup::Ready(_) = cache.tenant_until(org, &floor, *on_unavailable, deadline).await else {
+                // The tenant lookup uses the fail mode of the org, as the request path does (D34).
+                // The floor lookup above keeps the global value: a floor outage follows it.
+                let tenant_mode = unavailable_overrides.get(&org).copied().unwrap_or(*on_unavailable);
+                let Lookup::Ready(_) = cache.tenant_until(org, &floor, tenant_mode, deadline).await else {
                     tracing::warn!(org = %org, "the tenant policy set of the org is unavailable; the screen cannot send its opt-ins");
                     return Err(GatewayError::IamUnavailable);
                 };

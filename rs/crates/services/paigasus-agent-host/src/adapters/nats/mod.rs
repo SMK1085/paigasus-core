@@ -56,7 +56,8 @@ mod tests {
             out
         }
 
-        /// The tokens of one line, and whether an unquoted `)` ended them. Quoted parts join the
+        /// The tokens of one line, and whether an unquoted `)` ended them. Such a `)` ends the token
+        /// before it, with or without a space. Quoted parts join the
         /// token they touch. Single quotes do not expand. An unquoted `#` at a token start
         /// begins a comment.
         fn tokenize(line: &str, vars: &HashMap<String, Vec<String>>) -> (Vec<String>, bool) {
@@ -76,7 +77,12 @@ mod tests {
                         current.push_str(&if c == '"' { expand(&quoted, vars) } else { quoted });
                     }
                     '#' if !open => break,
-                    ')' if !open => return (tokens, true),
+                    ')' => {
+                        if open {
+                            tokens.push(current);
+                        }
+                        return (tokens, true);
+                    }
                     c if c.is_whitespace() => {
                         if open {
                             tokens.push(std::mem::take(&mut current));
@@ -140,6 +146,12 @@ mod tests {
         assert_eq!(tokens(multi, "S"), ["p.>", "x"], "a multi-line array expands its variables");
         let single = "S=( 'lit' \"a\" )\n";
         assert_eq!(tokens(single, "S"), ["lit", "a"]);
+        let tight = "S=(\"a\")\nT=(\n  \"b\" \"c\")\nU=( x)\nV=\"y\"\n";
+        assert_eq!(tokens(tight, "S"), ["a"], "a `)` right after a quoted token ends the array");
+        assert_eq!(tokens(tight, "T"), ["b", "c"]);
+        assert_eq!(tokens(tight, "U"), ["x"]);
+        assert_eq!(tokens(tight, "V"), ["y"], "the next assignment is not read as array data");
+        assert_eq!(tokens("S=( \"a)\" )\n", "S"), ["a)"], "a quoted `)` stays literal");
     }
 
     #[test]
