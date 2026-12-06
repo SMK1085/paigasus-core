@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The boot probe of the permission check (SMA-793 spec §5.14).
+//!
+//! Before the worker pool starts, the host checks each dependency of the permission check: its
+//! IAM key, the three rights of the `agent_host` role, the read of the policy set, the screen
+//! route and the decision stream. A failed step stops the boot, so no worker runs a tool with a
+//! check that cannot work (A2).
+//!
+//! No error text holds the key, a URL or a request body. Each [`ProbeError`] names the step that
+//! failed.
+
+use paigasus_kernel::resource_name::Prn;
+use uuid::Uuid;
+
+use crate::adapters::iam::{CallerCredential, Iam};
+use crate::adapters::permissions::recorder::NatsDecisionRecorder;
+use crate::adapters::permissions::screen_client::GatewayToolCallScreen;
+use crate::application::auth::{IAM_SERVICE, ORGANIZATION};
+
+/// The IAM actions that the `agent_host` role must hold at the org of the key. Each is the wire
+/// form of an `Action` of `paigasus-iam-core`.
+const REQUIRED_ACTIONS: [&str; 3] = ["CheckAgentPrincipals", "ScreenToolCalls", "ReadCompiledToolPolicies"];
+
+/// A failed probe step.
+#[derive(Debug, thiserror::Error)]
+pub enum ProbeError {
+    /// IAM did not answer for the key, or the key is not active.
+    #[error("the IAM key is not accepted: IAM did not report an active key")]
+    KeyRejected,
+    /// The scope of the key is not one organization.
+    #[error("the IAM key is not scoped to one organization")]
+    NotOrgScoped,
+    /// The self-query for this action did not allow it.
+    #[error("the IAM self-check did not allow the action {0}")]
+    Missing(&'static str),
+    /// The read of the compiled agent policies failed.
+    #[error("the read of the agent policies failed: {0}")]
+    PolicyRead(String),
+    /// The health call to the screen route failed.
+    #[error("the health call to the screen route failed: {0}")]
+    Screen(String),
+    /// The probe message on the decision stream got no PubAck.
+    #[error("the probe message on the decision stream failed: {0}")]
+    PubAck(String),
+}
+
+/// The identity that the probe found for the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostIdentity {
+    /// The canonical PRN of the service principal of the agent host.
+    pub principal_prn: String,
+    /// The organization of the key scope. The `agent_host` role is granted here.
+    pub org: Uuid,
+}
+
+/// The organization in the scope PRN of a key, or `None` when the scope is not one organization.
+fn org_of_scope(scope_prn: &str) -> Option<Uuid> {
+    let prn = Prn::parse(scope_prn).ok()?;
+    if prn.service() != IAM_SERVICE || !prn.region().is_empty() || prn.org().is_some() || prn.resource_type() != ORGANIZATION {
+        return None;
+    }
+    Some(prn.resource_id())
+}
+
+/// The IAM steps: the key, the scope, the three rights and the policy read.
+///
+/// # Errors
+///
+/// [`ProbeError`] for the first step that fails.
+pub async fn probe_iam(iam: &dyn Iam, credential: &CallerCredential) -> Result<HostIdentity, ProbeError> {
+    let CallerCredential::ApiKey(key) = credential else {
+        return Err(ProbeError::KeyRejected);
+    };
+    let key = iam.introspect_api_key(key).await.map_err(|e| {
+        // The error holds a gRPC status, never the key.
+        tracing::warn!(error = %e, "the introspection of the IAM key failed");
+        ProbeError::KeyRejected
+    })?;
+    if key.status != "active" {
+        return Err(ProbeError::KeyRejected);
+    }
+    let org = org_of_scope(&key.scope_prn).ok_or(ProbeError::NotOrgScoped)?;
+    let org_prn = format!("prn:pgs:iam:::organization/{org}");
+    for action in REQUIRED_ACTIONS {
+        match iam.is_authorized_self(credential, &key.principal_prn, action, &org_prn).await {
+            Ok(true) => {}
+            Ok(false) | Err(_) => return Err(ProbeError::Missing(action)),
+        }
+    }
+    iam.get_compiled_agent_policies(credential, &org_prn).await.map_err(|e| ProbeError::PolicyRead(e.to_string()))?;
+    Ok(HostIdentity {
+        principal_prn: key.principal_prn,
+        org,
+    })
+}
+
+/// Probe every dependency of the permission check, in this order: the key and its scope, one
+/// self-query for each of the three rights, the policy read, the screen route and the decision
+/// stream.
+///
+/// # Errors
+///
+/// [`ProbeError`] for the first step that fails.
+pub async fn probe_permissions(iam: &dyn Iam, credential: &CallerCredential, screen: &GatewayToolCallScreen, recorder: &NatsDecisionRecorder) -> Result<HostIdentity, ProbeError> {
+    let identity = probe_iam(iam, credential).await?;
+    screen.health().await.map_err(|e| ProbeError::Screen(e.to_string()))?;
+    recorder.probe().await.map_err(|e| ProbeError::PubAck(e.to_string()))?;
+    Ok(identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use paigasus_agent_host_core::permission::PrincipalStanding;
+    use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+
+    use super::*;
+    use crate::adapters::iam::{CompiledAgentSet, IamError};
+
+    const ORG: Uuid = Uuid::from_u128(9);
+    const SCOPE_ORG: &str = "prn:pgs:iam:::organization/00000000-0000-0000-0000-000000000009";
+
+    struct Script {
+        status: &'static str,
+        scope: &'static str,
+        deny: Option<&'static str>,
+        policy_fails: bool,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Script {
+        fn ok() -> Self {
+            Self {
+                status: "active",
+                scope: SCOPE_ORG,
+                deny: None,
+                policy_fails: false,
+                seen: Mutex::default(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Iam for Script {
+        async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            Ok(IntrospectApiKeyResponse {
+                status: self.status.to_owned(),
+                principal_prn: "prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000001".to_owned(),
+                scope_prn: self.scope.to_owned(),
+                ..Default::default()
+            })
+        }
+        async fn introspect_token(&self, _: &str) -> Result<IntrospectResponse, IamError> {
+            unimplemented!()
+        }
+        async fn is_authorized_self(&self, _: &CallerCredential, _: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
+            assert_eq!(resource_prn, SCOPE_ORG);
+            self.seen.lock().unwrap().push(action.to_owned());
+            Ok(self.deny != Some(action))
+        }
+        async fn get_compiled_agent_policies(&self, _: &CallerCredential, org_prn: &str) -> Result<CompiledAgentSet, IamError> {
+            assert_eq!(org_prn, SCOPE_ORG);
+            self.seen.lock().unwrap().push("policies".to_owned());
+            if self.policy_fails {
+                return Err(IamError::Rpc(tonic::Status::unavailable("down")));
+            }
+            Ok(CompiledAgentSet {
+                version: 1,
+                cedar: String::new(),
+                schema_revision: 1,
+            })
+        }
+        async fn check_agent_principal(&self, _: &CallerCredential, _: &str, _: &str) -> Result<PrincipalStanding, IamError> {
+            unimplemented!()
+        }
+        async fn check_principal_bind(&self, _: &CallerCredential, _: &str, _: &str) -> Result<bool, IamError> {
+            unimplemented!()
+        }
+    }
+
+    fn key() -> CallerCredential {
+        CallerCredential::ApiKey("secret-key".to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_good_key_gives_the_identity_after_the_four_iam_steps() {
+        let iam = Script::ok();
+        let identity = probe_iam(&iam, &key()).await.expect("the probe passes");
+        assert_eq!(identity.org, ORG);
+        assert_eq!(identity.principal_prn, "prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000001");
+        assert_eq!(*iam.seen.lock().unwrap(), ["CheckAgentPrincipals", "ScreenToolCalls", "ReadCompiledToolPolicies", "policies"]);
+    }
+
+    #[tokio::test]
+    async fn an_inactive_key_is_rejected() {
+        let iam = Script { status: "revoked", ..Script::ok() };
+        assert!(matches!(probe_iam(&iam, &key()).await, Err(ProbeError::KeyRejected)));
+        assert!(iam.seen.lock().unwrap().is_empty(), "no later step runs");
+    }
+
+    #[tokio::test]
+    async fn a_bearer_credential_is_rejected() {
+        assert!(matches!(probe_iam(&Script::ok(), &CallerCredential::Bearer("t".to_owned())).await, Err(ProbeError::KeyRejected)));
+    }
+
+    #[tokio::test]
+    async fn a_scope_that_is_not_one_organization_is_refused() {
+        for scope in [
+            "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000",
+            "prn:pgs:iam:::team/00000000-0000-0000-0000-000000000009",
+            "garbage",
+            "",
+        ] {
+            let iam = Script { scope, ..Script::ok() };
+            assert!(matches!(probe_iam(&iam, &key()).await, Err(ProbeError::NotOrgScoped)), "scope {scope:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_missing_action_is_named() {
+        for action in REQUIRED_ACTIONS {
+            let iam = Script { deny: Some(action), ..Script::ok() };
+            match probe_iam(&iam, &key()).await {
+                Err(ProbeError::Missing(named)) => assert_eq!(named, action),
+                other => panic!("expected Missing({action}), got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_policy_read_is_named_and_holds_no_key() {
+        let iam = Script { policy_fails: true, ..Script::ok() };
+        let Err(error) = probe_iam(&iam, &key()).await else { panic!("the probe must fail") };
+        assert!(matches!(error, ProbeError::PolicyRead(_)));
+        assert!(!error.to_string().contains("secret-key"));
+    }
+}

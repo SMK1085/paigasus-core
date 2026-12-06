@@ -6,7 +6,11 @@
 //! JetStream, makes the two streams as `ops/nats/provision.sh` does, binds one channel inbox in the
 //! database, and writes the config sections with key files in a test directory.
 //!
-//! No test that uses it asserts a permission behaviour yet. The values only need to validate and boot.
+//! The boot probe (SMA-793 task 19) checks the dependencies before the pool starts, so the stack
+//! also starts the fakes that the probe needs: a gRPC fake IAM (the `[iam]` address; it knows the
+//! key of `iam_api_key_file` and scopes it to `fake_iam::HOST_ORG`) and a gateway that answers
+//! the `GET` health call of the screen route with 204. A test sets `iam` and `screen_status` to
+//! make one probe step fail, and calls `delete_decision_stream` to fail the PubAck step.
 //!
 //! The in-process tests that build a `HelikonAgentRunner` get their tool-call policy from
 //! [`policy_with`] or [`test_policy`].
@@ -14,6 +18,8 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use async_nats::jetstream::{self, consumer};
 use paigasus_agent_host::adapters::helikon::permissions::ToolCallPolicy;
@@ -31,11 +37,28 @@ const FILTER: &str = "iam.organization.>";
 /// The inbox that the one NATS channel feeds.
 const CHANNEL_INBOX: Uuid = Uuid::from_u128(0x7e57_c0de);
 
-/// A running NATS with the streams that the boot needs.
+/// A running NATS with the streams that the boot needs, a fake IAM and a screen health route.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub struct PermissionsStack {
     _nats: ContainerAsync<Nats>,
     pub nats_url: String,
+    js: jetstream::Context,
+    /// The fake IAM that `[iam] grpc_addr` names. A test that sets `AGENT_HOST_IAM__GRPC_ADDR`
+    /// uses its own fake instead.
+    pub iam: Arc<super::fake_iam::FakeIam>,
+    iam_addr: std::net::SocketAddr,
+    /// The HTTP status that the screen health route answers. The default is 204.
+    pub screen_status: Arc<AtomicU16>,
+    screen_addr: std::net::SocketAddr,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for PermissionsStack {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -80,7 +103,25 @@ impl PermissionsStack {
         .await
         .expect("the decision stream is made");
         super::inbox::insert_inbox(db, Uuid::new_v4(), CHANNEL_INBOX, Uuid::new_v4(), Uuid::new_v4()).await;
-        Some(Self { _nats: nats, nats_url })
+        let iam = super::fake_iam::FakeIam::new("stack-token", Uuid::new_v4());
+        let (iam_addr, iam_task) = super::fake_iam::serve_grpc(iam.clone()).await;
+        let screen_status = Arc::new(AtomicU16::new(204));
+        let (screen_addr, screen_task) = serve_screen_health(screen_status.clone()).await;
+        Some(Self {
+            _nats: nats,
+            nats_url,
+            js,
+            iam,
+            iam_addr,
+            screen_status,
+            screen_addr,
+            tasks: vec![iam_task, screen_task],
+        })
+    }
+
+    /// Delete the decision stream, so that the PubAck step of the probe fails.
+    pub async fn delete_decision_stream(&self) {
+        self.js.delete_stream(DECISION_STREAM).await.expect("the decision stream is deleted");
     }
 
     /// Writes the key files into `dir` and returns the TOML of `[iam]`, `[nats]` and
@@ -93,20 +134,22 @@ impl PermissionsStack {
             std::fs::write(&path, text).expect("write a key file");
             path.display().to_string()
         };
-        let (iam_key, digest_key) = (file("iam.key", "iam-test-key"), file("digest.key", &"d".repeat(32)));
+        let (iam_key, digest_key) = (file("iam.key", super::fake_iam::HOST_KEY), file("digest.key", &"d".repeat(32)));
         let mut out = format!(
-            "[iam]\ngrpc_addr = \"http://127.0.0.1:1\"\ntls = {{ mode = \"loopback_insecure\" }}\n\n\
+            "[iam]\ngrpc_addr = \"http://{iam_addr}\"\ntls = {{ mode = \"loopback_insecure\" }}\n\n\
              [nats]\nurl = \"{url}\"\nstream = \"{STREAM_NAME}\"\ndurable = \"{DURABLE_NAME}\"\n\n\
              [[nats.channels]]\nsubject = \"{FILTER}\"\ninbox = \"{CHANNEL_INBOX}\"\nsource = \"urn:paigasus:agents:nats:iam-org\"\n\n\
              [permissions]\niam_api_key_file = \"{iam_key}\"\ndigest_key_file = \"{digest_key}\"\ndigest_key_id = \"test-1\"\n\n\
              [permissions.decisions]\nurl = \"{url}\"\n\n",
             url = self.nats_url,
+            iam_addr = self.iam_addr,
         );
         if with_gateway {
             let gateway_key = file("gateway.key", "sk-gw-test-0123456789abcdef");
             out.push_str(&format!(
-                "[gateway]\nbase_url = \"http://127.0.0.1:1\"\napi_key_file = \"{gateway_key}\"\n\n\
-                 [[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n\n"
+                "[gateway]\nbase_url = \"http://{screen}\"\napi_key_file = \"{gateway_key}\"\n\n\
+                 [[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n\n",
+                screen = self.screen_addr,
             ));
         }
         out
@@ -117,6 +160,23 @@ impl PermissionsStack {
         let text = format!("{}{extra}", self.toml(dir, with_gateway));
         std::fs::write(dir.join("agent-host.toml"), text).expect("write agent-host.toml");
     }
+}
+
+/// A gateway that answers `GET` on the screen route with the status in `status`, and nothing else.
+async fn serve_screen_health(status: Arc<AtomicU16>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let app = axum::Router::new().route(
+        paigasus_agent_host::adapters::permissions::screen_client::SCREEN_PATH,
+        axum::routing::get(move || {
+            let code = axum::http::StatusCode::from_u16(status.load(Ordering::SeqCst)).expect("a valid status");
+            async move { code }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind the screen health route");
+    let addr = listener.local_addr().expect("local addr");
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("the screen health route");
+    });
+    (addr, task)
 }
 
 /// The deadline of one decision in the in-process tests: the default of `decision_timeout_ms`.

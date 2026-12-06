@@ -102,7 +102,11 @@ impl FakeGateway {
             requests: Mutex::default(),
             models_requests: Mutex::default(),
         });
-        let app = Router::new().route("/v1/messages", post(messages)).route("/v1/models", get(models_route)).with_state(inner.clone());
+        let app = Router::new()
+            .route("/v1/messages", post(messages))
+            .route("/v1/models", get(models_route))
+            .route("/v1/agent-tool-calls/screen", get(screen_health))
+            .with_state(inner.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind the fake gateway");
         let addr = listener.local_addr().expect("local addr");
         tokio::spawn(async move { axum::serve(listener, app).await.expect("serve the fake gateway") });
@@ -180,6 +184,11 @@ fn redirect(location: &str) -> Response {
         .header("location", location)
         .body(Body::empty())
         .expect("response")
+}
+
+/// The health call of the screen route (the boot probe of SMA-793): 204, as the real gateway does.
+async fn screen_health() -> axum::http::StatusCode {
+    axum::http::StatusCode::NO_CONTENT
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]

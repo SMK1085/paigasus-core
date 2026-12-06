@@ -22,7 +22,17 @@ use tokio::task::JoinHandle;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-/// One active API key. The self-query allows every action.
+/// The IAM key that `PermissionsStack` writes for the agent host (`[permissions] iam_api_key_file`).
+/// The fake answers its introspection with a key scoped to [`HOST_ORG`] (the boot probe, SMA-793).
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const HOST_KEY: &str = "iam-test-key";
+
+/// The organization of the scope of [`HOST_KEY`].
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const HOST_ORG: Uuid = Uuid::from_u128(0x4057_0126);
+
+/// One active API key, and the host key of the permission check. The self-query allows every
+/// action, except the actions that a test denies.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub struct FakeIam {
     token: String,
@@ -34,6 +44,12 @@ pub struct FakeIam {
     standing: std::sync::Mutex<(bool, bool)>,
     /// The `(principal_prn, org_prn)` of each `CheckAgentPrincipal` request, in arrival order.
     principal_checks: std::sync::Mutex<Vec<(String, String)>>,
+    /// The action of each `IsAuthorized` request, in arrival order.
+    actions: std::sync::Mutex<Vec<String>>,
+    /// The actions that the self-query refuses.
+    denied_actions: std::sync::Mutex<Vec<String>>,
+    /// Whether `GetCompiledAgentPolicies` fails.
+    policy_read_fails: std::sync::atomic::AtomicBool,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -48,6 +64,9 @@ impl FakeIam {
             agent_policy_loads: AtomicUsize::new(0),
             standing: std::sync::Mutex::new((true, true)),
             principal_checks: std::sync::Mutex::default(),
+            actions: std::sync::Mutex::default(),
+            denied_actions: std::sync::Mutex::default(),
+            policy_read_fails: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -71,6 +90,21 @@ impl FakeIam {
         self.principal_checks.lock().expect("the principal check lock").clone()
     }
 
+    /// The action of each `IsAuthorized` request, in arrival order.
+    pub fn actions(&self) -> Vec<String> {
+        self.actions.lock().expect("the action lock").clone()
+    }
+
+    /// Make the self-query refuse `action`.
+    pub fn deny_action(&self, action: &str) {
+        self.denied_actions.lock().expect("the denied action lock").push(action.to_owned());
+    }
+
+    /// Make `GetCompiledAgentPolicies` fail.
+    pub fn fail_policy_reads(&self) {
+        self.policy_read_fails.store(true, Ordering::SeqCst);
+    }
+
     /// How many `GetCompiledAgentPolicies` calls arrived.
     pub fn agent_policy_loads(&self) -> usize {
         self.agent_policy_loads.load(Ordering::SeqCst)
@@ -88,7 +122,17 @@ impl AuthnService for Svc {
 
     async fn introspect_api_key(&self, request: Request<IntrospectApiKeyRequest>) -> Result<Response<IntrospectApiKeyResponse>, Status> {
         self.0.introspections.fetch_add(1, Ordering::SeqCst);
-        if request.into_inner().token != self.0.token {
+        let token = request.into_inner().token;
+        if token == HOST_KEY {
+            return Ok(Response::new(IntrospectApiKeyResponse {
+                status: "active".to_owned(),
+                principal_prn: format!("prn:pgs:iam:::principal/{}", Uuid::from_u128(0x4057_0001)),
+                scope_prn: format!("prn:pgs:iam:::organization/{HOST_ORG}"),
+                key_id: "host-key".to_owned(),
+                ..Default::default()
+            }));
+        }
+        if token != self.0.token {
             return Err(Status::unauthenticated("unknown key"));
         }
         Ok(Response::new(IntrospectApiKeyResponse {
@@ -130,9 +174,12 @@ impl AuthorizationService for Svc {
         Err(Status::unimplemented("AuthorizeAudited"))
     }
 
-    async fn is_authorized(&self, _request: Request<IsAuthorizedRequest>) -> Result<Response<IsAuthorizedResponse>, Status> {
+    async fn is_authorized(&self, request: Request<IsAuthorizedRequest>) -> Result<Response<IsAuthorizedResponse>, Status> {
         self.0.authorizations.fetch_add(1, Ordering::SeqCst);
-        Ok(Response::new(IsAuthorizedResponse { allowed: true, ..Default::default() }))
+        let action = request.into_inner().action;
+        let allowed = !self.0.denied_actions.lock().expect("the denied action lock").contains(&action);
+        self.0.actions.lock().expect("the action lock").push(action);
+        Ok(Response::new(IsAuthorizedResponse { allowed, ..Default::default() }))
     }
 
     async fn put_policy(&self, _request: Request<PutPolicyRequest>) -> Result<Response<PutPolicyResponse>, Status> {
@@ -179,6 +226,9 @@ impl ToolPolicyService for Svc {
     /// The default agent set, at version 1, for every org.
     async fn get_compiled_agent_policies(&self, _: Request<pb::GetCompiledAgentPoliciesRequest>) -> Result<Response<pb::GetCompiledAgentPoliciesResponse>, Status> {
         self.0.agent_policy_loads.fetch_add(1, Ordering::SeqCst);
+        if self.0.policy_read_fails.load(Ordering::SeqCst) {
+            return Err(Status::internal("the policy read is set to fail"));
+        }
         let compiled = paigasus_kernel::agent_policy::compile(paigasus_kernel::agent_policy::DEFAULT_AGENT_POLICY).expect("the default agent set compiles");
         Ok(Response::new(pb::GetCompiledAgentPoliciesResponse {
             version: 1,

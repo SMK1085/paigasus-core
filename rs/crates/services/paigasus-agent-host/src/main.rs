@@ -40,6 +40,7 @@ use paigasus_agent_host::adapters::nats::consumer::{NatsSource, bind_channels, c
 use paigasus_agent_host::adapters::permissions::observed::observed_decider;
 use paigasus_agent_host::adapters::permissions::policy_source::CachedAgentPolicySource;
 use paigasus_agent_host::adapters::permissions::principal_check::IamPrincipalCheck;
+use paigasus_agent_host::adapters::permissions::probe::probe_permissions;
 use paigasus_agent_host::adapters::permissions::recorder::NatsDecisionRecorder;
 use paigasus_agent_host::adapters::permissions::screen_client::GatewayToolCallScreen;
 use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
@@ -477,6 +478,10 @@ async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow
     let digest = paigasus_gateway_core::decision_log::DigestKey::new(permissions.digest_key_id.clone(), digest_key.as_str().to_owned().into())
         .map_err(|e| anyhow::anyhow!("permissions.digest_key_file: {e}"))?;
     let recorder = NatsDecisionRecorder::connect(&permissions.decisions, digest).await?;
+    // The boot probe (spec §5.14): every dependency of the check, before the pool starts. A failed
+    // step stops the boot. The log holds the principal and the org, never the key.
+    let identity = probe_permissions(&**iam, &CallerCredential::ApiKey(iam_key.as_str().to_owned()), &screen, &recorder).await?;
+    tracing::info!(principal = %identity.principal_prn, org = %identity.org, "the permission probe passed");
     let decider = observed_decider(Arc::clone(&source) as _, Arc::new(screen), Arc::new(recorder));
     let policy = ToolCallPolicy::new(Arc::new(decider), Duration::from_millis(permissions.decision_timeout_ms));
     Ok((Arc::new(policy), source, principals))
