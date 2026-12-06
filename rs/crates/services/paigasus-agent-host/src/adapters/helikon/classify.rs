@@ -12,28 +12,66 @@
 use std::time::Duration;
 
 use paigasus_agent_host_core::run::{RunUsage, replace_nul};
-use paigasus_helikon::core::{AgentError, ModelError, RunError, RunResult, StopReason, TokenUsage};
+use paigasus_helikon::core::{AgentError, FinishReason, ModelError, RunError, RunResult, StopReason, TokenUsage};
 
+use super::call_recorder::LastCall;
 use crate::application::worker::ports::{FlushEnd, RunEnd};
 
 /// The error text of a run that stopped at the context window (O1).
 pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: the input and the output of the last model call fill the window";
 
 /// Map the result of `TokioRunner::run` to its class. `context_window` is the
-/// `context_window_tokens` of the model, `None` when the model has no limits.
+/// `context_window_tokens` of the model, `None` when the model has no limits. `last` is what the
+/// `CallRecorder` of the run saw of the last model call.
 ///
-/// A run that ends `Completed` or `Stopped` but whose last model call fills the context window is
-/// a context-window stop (O1). The provider maps the Anthropic stop `model_context_window_exceeded`
-/// to `Length`, so the run looks like a normal end with a cut output. It is classed as
-/// `ModelError::ContextLengthExceeded` is: deterministic, and the thread closes.
-pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>) -> RunEnd {
+/// A run that ends `Completed` or `Stopped` but whose last model call stopped at the context window
+/// (see [`window_stop`]) is a context-window stop (O1). An unknown `Other` finish counts like no
+/// finish. The provider maps the Anthropic stop `model_context_window_exceeded` to `Length`, so
+/// the run looks like a normal end with a cut output. It is classed as `ModelError::ContextLengthExceeded` is: deterministic, and the thread
+/// closes.
+///
+/// A tool-call turn that `Length` cuts fails the run with `ToolCallsNotRun`, and the run result
+/// is lost. When the recorded usage of that call fills the window, it is a context-window stop too
+/// (M8). Below the window it keeps its class: deterministic, and the thread stays open.
+pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>, last: &LastCall) -> RunEnd {
     match result {
-        Ok(r) if matches!(r.stop_reason, StopReason::Completed | StopReason::Stopped { .. }) && fills_window(r.last_call_usage.as_ref(), context_window) => {
+        Ok(r) if matches!(r.stop_reason, StopReason::Completed | StopReason::Stopped { .. }) && window_stop(last.finish.as_ref(), r.last_call_usage.as_ref(), context_window) => {
             deterministic(CONTEXT_WINDOW_STOP.to_owned(), true)
         }
         Ok(r) => outcome(r),
+        Err(e) if tool_call_window_stop(&e, last, context_window) => {
+            let text = replace_nul(&format!("{CONTEXT_WINDOW_STOP}; {e}"));
+            deterministic(text, true)
+        }
         Err(e) => run_error(e),
     }
+}
+
+/// True when the last model call of a finished run stopped at the context window. A recorded
+/// `Stop` or `ToolCalls` finish is a normal end, also at or above the window: the configured
+/// window can be lower than the real one. With `Length`, with an unknown (`Other`) finish, or with
+/// no recorded finish (a stream with no `Finish` event, or a caller with no recorder), the usage
+/// decides (see [`fills_window`]). The Anthropic provider maps an unknown stop value to `Other`.
+/// `MalformedOutput` and `ContentFilter` are not window signals, so they are normal ends. The
+/// last arm is also a normal end, because `FinishReason` is `non_exhaustive`.
+pub fn window_stop(finish: Option<&FinishReason>, usage: Option<&TokenUsage>, context_window: Option<u32>) -> bool {
+    match finish {
+        Some(FinishReason::Length | FinishReason::Other(_)) | None => fills_window(usage, context_window),
+        Some(FinishReason::Stop | FinishReason::ToolCalls | FinishReason::MalformedOutput(_) | FinishReason::ContentFilter) => false,
+        Some(_) => false,
+    }
+}
+
+/// True for a tool-call turn that `Length` cut when the recorded usage of that call fills the
+/// window (M8).
+fn tool_call_window_stop(e: &RunError, last: &LastCall, context_window: Option<u32>) -> bool {
+    matches!(
+        e,
+        RunError::Agent(AgentError::ToolCallsNotRun {
+            finish_reason: Some(FinishReason::Length),
+            ..
+        })
+    ) && fills_window(last.usage.as_ref(), context_window)
 }
 
 /// True when the input and the output of one model call fill the context window. Since Helikon
@@ -53,16 +91,18 @@ pub fn last_call_usage(result: &Result<RunResult, RunError>) -> Option<RunUsage>
     result.as_ref().ok().and_then(|r| r.last_call_usage.as_ref()).map(usage)
 }
 
-/// The end of a flush turn. A run that finishes is `Done`, unless its last model call fills the
-/// context window (O1): that is `ContextExceeded`, as `ModelError::ContextLengthExceeded` is. The
-/// turn limit, a timeout, a refusal and every other error are `Failed`: a failed flush never
-/// blocks the compaction, the worker decides.
-pub fn flush_end(result: Result<RunResult, RunError>, context_window: Option<u32>) -> FlushEnd {
+/// The end of a flush turn. A run that finishes is `Done`, unless its last model call stopped at
+/// the context window (O1, [`window_stop`]): that is `ContextExceeded`, as
+/// `ModelError::ContextLengthExceeded` is. A tool-call turn that `Length` cut at the window is
+/// `ContextExceeded` too (M8). The turn limit, a timeout, a refusal and every other error are
+/// `Failed`: a failed flush never blocks the compaction, the worker decides.
+pub fn flush_end(result: Result<RunResult, RunError>, context_window: Option<u32>, last: &LastCall) -> FlushEnd {
     match result {
-        Ok(r) if fills_window(r.last_call_usage.as_ref(), context_window) => FlushEnd::ContextExceeded,
+        Ok(r) if window_stop(last.finish.as_ref(), r.last_call_usage.as_ref(), context_window) => FlushEnd::ContextExceeded,
         Ok(_) => FlushEnd::Done,
         Err(RunError::Cancelled) => FlushEnd::Cancelled,
         Err(RunError::Agent(AgentError::Model(ModelError::ContextLengthExceeded))) => FlushEnd::ContextExceeded,
+        Err(e) if tool_call_window_stop(&e, last, context_window) => FlushEnd::ContextExceeded,
         Err(e) => FlushEnd::Failed { error: replace_nul(&e.to_string()) },
     }
 }
@@ -206,11 +246,30 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
 
 #[cfg(test)]
 mod tests {
-    use paigasus_agent_host_core::run::RunUsage;
-    use paigasus_helikon::core::{AgentError, GuardrailKind, InvalidResume, ModelError, RunError, RunResult, SessionError, StopReason, TokenUsage, ToolError};
+    use std::sync::Arc;
 
-    use super::{CONTEXT_WINDOW_STOP, GatewayBackOff, classify, fills_window, flush_end, last_call_usage};
+    use futures::stream::BoxStream;
+    use paigasus_agent_host_core::run::RunUsage;
+    use paigasus_helikon::core::{
+        AgentError, AgentInput, CancellationToken, ContentPart, FinishReason, GuardrailKind, HookRegistry, InvalidResume, Item, LlmAgent, MemorySession, Model, ModelCapabilities, ModelError,
+        ModelEvent, ModelRequest, RunConfig, RunContext, RunError, RunResult, Runner, Session, SessionError, StopReason, TokenUsage, ToolError, TracerHandle,
+    };
+    use paigasus_helikon::runtime_tokio::TokioRunner;
+
+    use super::{CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, window_stop};
+    use crate::adapters::helikon::call_recorder::{CallRecorder, LastCall};
+    use crate::adapters::helikon::model_registry::SharedModel;
     use crate::application::worker::ports::{FlushEnd, RunEnd};
+
+    /// `classify` with no record of the last call: the usage alone decides the window rule.
+    fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>) -> RunEnd {
+        super::classify(result, context_window, &LastCall::default())
+    }
+
+    /// `flush_end` with no record of the last call.
+    fn flush_end(result: Result<RunResult, RunError>, context_window: Option<u32>) -> FlushEnd {
+        super::flush_end(result, context_window, &LastCall::default())
+    }
 
     fn ok(stop_reason: StopReason) -> Result<RunResult, RunError> {
         let mut r = RunResult::default();
@@ -557,5 +616,176 @@ mod tests {
         );
         assert_eq!(flush_end(ended_with(StopReason::Completed, 190_000, 9_999), Some(WINDOW)), FlushEnd::Done);
         assert_eq!(flush_end(ended_with(StopReason::Completed, 190_000, 10_000), None), FlushEnd::Done);
+    }
+
+    /// The record of a last call that ended with `finish` and used `input` plus `output` tokens.
+    fn recorded(finish: Option<FinishReason>, input: u64, output: u64) -> LastCall {
+        let mut usage = TokenUsage::default();
+        usage.input_tokens = input;
+        usage.output_tokens = output;
+        LastCall { finish, usage: Some(usage) }
+    }
+
+    #[test]
+    fn window_stop_treats_an_unknown_finish_like_no_finish() {
+        let mut full = TokenUsage::default();
+        full.input_tokens = 190_000;
+        full.output_tokens = 10_000;
+        let other = FinishReason::Other("x".into());
+        assert!(window_stop(Some(&other), Some(&full), Some(WINDOW)), "unknown finish at the window");
+        full.output_tokens = 9_999;
+        assert!(!window_stop(Some(&other), Some(&full), Some(WINDOW)), "one token below");
+    }
+
+    /// An unknown finish at the window closes the thread, in a run and in a flush.
+    #[test]
+    fn an_unknown_finish_at_the_window_closes_the_thread() {
+        let last = recorded(Some(FinishReason::Other("x".into())), 190_000, 10_000);
+        let end = super::classify(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &last);
+        assert_eq!(
+            end,
+            RunEnd::Deterministic {
+                error: CONTEXT_WINDOW_STOP.to_owned(),
+                close_thread: true
+            }
+        );
+        assert_eq!(super::flush_end(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &last), FlushEnd::ContextExceeded);
+        let below = recorded(Some(FinishReason::Other("x".into())), 190_000, 9_999);
+        assert_eq!(label(&super::classify(ended_with(StopReason::Completed, 190_000, 9_999), Some(WINDOW), &below)), "completed");
+    }
+
+    #[test]
+    fn window_stop_needs_a_length_finish_when_one_is_recorded() {
+        let mut full = TokenUsage::default();
+        full.input_tokens = 190_000;
+        full.output_tokens = 10_000;
+        assert!(window_stop(Some(&FinishReason::Length), Some(&full), Some(WINDOW)));
+        assert!(window_stop(None, Some(&full), Some(WINDOW)), "no recorded finish: the usage decides");
+        for finish in [FinishReason::Stop, FinishReason::ToolCalls, FinishReason::ContentFilter] {
+            assert!(!window_stop(Some(&finish), Some(&full), Some(WINDOW)), "{finish:?}");
+        }
+        full.output_tokens = 9_999;
+        assert!(!window_stop(Some(&FinishReason::Length), Some(&full), Some(WINDOW)), "one token below");
+    }
+
+    /// A normal end at or above the configured window does not close the thread: the configured
+    /// window can be lower than the real one (M8).
+    #[test]
+    fn a_stop_at_the_window_does_not_close_the_thread() {
+        for stop in [StopReason::Completed, StopReason::Stopped { reason: "r".into() }] {
+            let want = if matches!(stop, StopReason::Completed) { "completed" } else { "stopped" };
+            for (input, output) in [(190_000, 10_000), (250_000, 1)] {
+                let end = super::classify(ended_with(stop.clone(), input, output), Some(WINDOW), &recorded(Some(FinishReason::Stop), input, output));
+                assert_eq!(label(&end), want, "{stop:?} {input}+{output}: {end:?}");
+            }
+        }
+        let flush = super::flush_end(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &recorded(Some(FinishReason::Stop), 190_000, 10_000));
+        assert_eq!(flush, FlushEnd::Done);
+    }
+
+    #[test]
+    fn a_length_stop_at_the_window_closes_the_thread() {
+        let last = recorded(Some(FinishReason::Length), 190_000, 10_000);
+        let end = super::classify(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &last);
+        assert_eq!(
+            end,
+            RunEnd::Deterministic {
+                error: CONTEXT_WINDOW_STOP.to_owned(),
+                close_thread: true
+            }
+        );
+        let below = recorded(Some(FinishReason::Length), 190_000, 9_999);
+        assert_eq!(label(&super::classify(ended_with(StopReason::Completed, 190_000, 9_999), Some(WINDOW), &below)), "completed");
+        assert_eq!(super::flush_end(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &last), FlushEnd::ContextExceeded);
+    }
+
+    /// A model that plays one fixed turn on each call.
+    struct OneTurn(Vec<ModelEvent>);
+
+    #[async_trait::async_trait]
+    impl Model for OneTurn {
+        async fn invoke(&self, _request: ModelRequest, _cancel: CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+            Ok(Box::pin(futures::stream::iter(self.0.clone().into_iter().map(Ok))))
+        }
+
+        fn capabilities(&self) -> ModelCapabilities {
+            ModelCapabilities::default()
+        }
+    }
+
+    /// A tool-call turn cut with `finish` whose call used `input` plus `output` tokens, through the
+    /// real run loop. `ToolCallsNotRun` is `#[non_exhaustive]`, so only the loop can make it.
+    async fn cut_tool_call(finish: FinishReason, input: u32, output: u32) -> (Result<RunResult, RunError>, LastCall) {
+        let events = vec![
+            ModelEvent::ToolCallDelta {
+                call_id: "call-1".into(),
+                name: Some("probe".into()),
+                args_delta: "{\"a\": \"cu".into(),
+            },
+            ModelEvent::Usage {
+                input_tokens: input,
+                output_tokens: output,
+                cached_input_tokens: Some(input / 2),
+                cache_creation_input_tokens: None,
+                reasoning_tokens: None,
+            },
+            ModelEvent::Finish { reason: finish },
+        ];
+        let recorder = CallRecorder::new(SharedModel::new(OneTurn(events)));
+        let agent = LlmAgent::builder::<()>().name("cut").model(SharedModel::new(recorder.clone())).instructions("i").build();
+        let ctx = RunContext::new(
+            Arc::new(()),
+            Arc::new(MemorySession::new()) as Arc<dyn Session>,
+            HookRegistry::new(),
+            TracerHandle::default(),
+            CancellationToken::new(),
+        )
+        .with_deferred_tool_calls(false);
+        let mut input_items = AgentInput::new();
+        input_items.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text: "go".to_owned() }],
+        }];
+        let result = TokioRunner.run(&agent, ctx, input_items, RunConfig::new()).await;
+        (result, recorder.last_call())
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_turn_cut_at_the_window_closes_the_thread() {
+        let (result, last) = cut_tool_call(FinishReason::Length, 190_000, 10_000).await;
+        assert!(
+            matches!(
+                &result,
+                Err(RunError::Agent(AgentError::ToolCallsNotRun {
+                    finish_reason: Some(FinishReason::Length),
+                    ..
+                }))
+            ),
+            "{result:?}"
+        );
+        match super::classify(result, Some(WINDOW), &last) {
+            RunEnd::Deterministic { error, close_thread: true } => {
+                assert!(error.starts_with(CONTEXT_WINDOW_STOP), "{error}");
+                assert!(error.contains("probe"), "the text names the tool call that did not run: {error}");
+            }
+            other => panic!("expected a deterministic end that closes the thread, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_turn_cut_one_token_below_the_window_keeps_its_class() {
+        let (result, last) = cut_tool_call(FinishReason::Length, 190_000, 9_999).await;
+        assert_eq!(label(&super::classify(result, Some(WINDOW), &last)), "deterministic");
+        let (result, last) = cut_tool_call(FinishReason::Length, 190_000, 10_000).await;
+        assert_eq!(label(&super::classify(result, None, &last)), "deterministic", "no limits, no window");
+        let (result, last) = cut_tool_call(FinishReason::ContentFilter, 190_000, 10_000).await;
+        assert_eq!(label(&super::classify(result, Some(WINDOW), &last)), "deterministic", "only `Length` is a window stop");
+    }
+
+    #[tokio::test]
+    async fn a_flush_tool_call_turn_cut_at_the_window_is_context_exceeded() {
+        let (result, last) = cut_tool_call(FinishReason::Length, 190_000, 10_000).await;
+        assert_eq!(super::flush_end(result, Some(WINDOW), &last), FlushEnd::ContextExceeded);
+        let (result, last) = cut_tool_call(FinishReason::Length, 190_000, 9_999).await;
+        assert!(matches!(super::flush_end(result, Some(WINDOW), &last), FlushEnd::Failed { .. }), "one token below fails the flush");
     }
 }

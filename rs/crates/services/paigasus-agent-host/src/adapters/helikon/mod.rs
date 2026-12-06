@@ -3,6 +3,7 @@
 //! The Helikon adapter: the only place where the agent host meets the agent runtime.
 
 pub mod cache;
+pub mod call_recorder;
 pub mod capabilities;
 pub mod classify;
 pub mod context_metrics;

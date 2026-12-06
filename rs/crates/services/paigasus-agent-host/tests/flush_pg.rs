@@ -421,6 +421,44 @@ async fn context_length_after_a_memory_call_keeps_the_memory_change() {
     assert_eq!(ws.lock().await.take_changes().changes.len(), 1, "the memory file is in the workspace");
 }
 
+/// A memory tool call that the model cuts with `stop_reason`, with 190000 input tokens and `output`
+/// output tokens. The window of `register_on` is 200000.
+fn tool_call_window_stop_reply(stop_reason: &str, output: u64) -> Reply {
+    let cut = tool_use_sse("toolu_cut", "memory", &json!({"command": "view", "path": "/memories"}));
+    Reply::Sse(with_usage(&with_stop_reason(&cut, stop_reason), 1000, 150_000, 39_000, output))
+}
+
+/// M8: a memory call, then a tool-call turn that stops at the window. The test checks that the
+/// flush end is `ContextExceeded`. It also checks that the workspace keeps the memory change of the
+/// first call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_turn_stopped_at_the_window_is_context_exceeded() {
+    let create = tool_use_sse("toolu_flush", "memory", &json!({"command": "create", "path": "/memories/notes/kept.md", "file_text": "keep this"}));
+    let rig = rig_or_skip!(vec![Reply::Sse(create), tool_call_window_stop_reply("model_context_window_exceeded", 10_000)]);
+    store(&rig, &run_b()).await;
+    let (end, requests, ws) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert_eq!(end, FlushEnd::ContextExceeded);
+    assert_eq!(requests.len(), 2, "the memory call, then the cut tool call");
+    assert_eq!(ws.lock().await.take_changes().changes.len(), 1, "the memory file is in the workspace");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_turn_cut_one_token_below_the_window_fails_the_flush() {
+    let rig = rig_or_skip!(vec![tool_call_window_stop_reply("max_tokens", 9_999)]);
+    store(&rig, &run_b()).await;
+    let (end, _, _) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert!(matches!(end, FlushEnd::Failed { .. }), "{end:?}");
+}
+
+/// M8: a normal end at the window is `Done`. The configured window can be lower than the real one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_end_turn_stop_at_the_window_is_done() {
+    let rig = rig_or_skip!(vec![window_stop_reply("end_turn", 10_000)]);
+    store(&rig, &run_b()).await;
+    let (end, _, _) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    assert_eq!(end, FlushEnd::Done);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flush_max_tokens_stop_one_token_below_the_window_is_done() {
     let rig = rig_or_skip!(vec![window_stop_reply("max_tokens", 9_999)]);
