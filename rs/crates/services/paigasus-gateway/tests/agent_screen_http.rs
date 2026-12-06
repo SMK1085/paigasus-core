@@ -826,7 +826,7 @@ async fn the_toml_opt_ins_answer_503_when_the_tenant_set_is_unavailable() {
         orgs: HashMap::new(),
         settings_from_source: false,
     };
-    let build = |fail_tenant: bool| {
+    let build = |fail_tenant: bool, default_mode: TenantMode| {
         let source = SettingsSource {
             judge: false,
             fail_floor: false,
@@ -837,20 +837,28 @@ async fn the_toml_opt_ins_answer_503_when_the_tenant_set_is_unavailable() {
             webhooks: HashMap::from([(ORG_A.parse().expect("uuid"), Arc::from(["acme_dlp".to_owned()]) as Arc<[String]>)]),
             judge: HashSet::new(),
             modes: HashMap::new(),
-            default_mode: TenantMode::Enforce,
+            default_mode,
             on_unavailable: OnUnavailable::Closed,
             load_timeout: Duration::from_secs(5),
         };
         let uc = AgentScreen::new(Some(Arc::clone(&pipeline)), Some(cache), None, opt, settings());
         app_with(FakeIam::granted(), Some(Arc::new(uc)), None, "http://127.0.0.1:1", MIB)
     };
-    let ok = screen(&build(false), &body("fetch", json!({"q": 1}))).await;
+    let ok = screen(&build(false, TenantMode::Enforce), &body("fetch", json!({"q": 1}))).await;
     assert_eq!(ok.status, StatusCode::OK);
     assert_eq!(mock.requests().len(), 1, "a tenant set that loads: the opt-in reaches the provider");
-    let down = screen(&build(true), &body("fetch", json!({"q": 2}))).await;
-    assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(down.code(), "iam-unavailable");
+    for mode in [TenantMode::Enforce, TenantMode::LogOnly] {
+        let down = screen(&build(true, mode), &body("fetch", json!({"q": 2}))).await;
+        assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE, "mode {}", mode.as_str());
+        assert_eq!(down.code(), "iam-unavailable");
+    }
     assert_eq!(mock.requests().len(), 1, "no webhook request goes out for an unavailable tenant set");
+    // Review I1: the TOML mode is gateway config. Mode `off` needs no tenant set, as on the request
+    // path (P-4), so an unloadable set gives 200 with the built-in stage only and no webhook request.
+    let off = screen(&build(true, TenantMode::Off), &body("fetch", json!({"q": 3}))).await;
+    assert_eq!(off.status, StatusCode::OK, "mode off does not read the tenant set");
+    assert_eq!(off.json()["detection"], "on");
+    assert_eq!(mock.requests().len(), 1, "mode off sends no webhook request");
 }
 
 /// A source with the tenant settings of `ORG_A`: fail mode `open` and the webhook opt-in

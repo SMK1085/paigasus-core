@@ -165,8 +165,8 @@ pub enum OptIns {
     /// global `on_policy_unavailable` and ends after `load_timeout`. No settings give a 503.
     Source { on_unavailable: OnUnavailable, load_timeout: Duration },
     /// The `[[tool_policy.org]]` entries of the TOML: the opt-ins, the mode of each org, and the
-    /// `default_mode` of an org with no entry. As on the request path, the opt-ins apply only when
-    /// the tenant policy set of the org is available: else the screen answers 503 (ruling RC1),
+    /// `default_mode` of an org with no entry. As on the request path, the opt-ins apply only in
+    /// mode `log_only` or `enforce`, and then only when the tenant policy set of the org is available: else the screen answers 503 (ruling RC1),
     /// with the global `on_policy_unavailable` and `load_timeout`.
     Toml {
         webhooks: HashMap<Uuid, Arc<[String]>>,
@@ -256,8 +256,9 @@ impl AgentScreen {
     ///
     /// `InvalidRequestSchema` for an empty tool name, a tool name over [`MAX_TOOL_NAME_BYTES`],
     /// or a `principal` that is not a stored-form IAM principal PRN. `IamUnavailable` (503) when
-    /// the tenant settings of the org cannot be loaded from the policy source (IAM), or when the
-    /// cache serves no tenant entry (fail mode `closed` after a failed load, or an entry older than
+    /// the tenant settings of the org cannot be loaded from the policy source (IAM), when the
+    /// tenant policy set of an org in mode `log_only` or `enforce` is unavailable with TOML opt-ins,
+    /// or when the cache serves no tenant entry (fail mode `closed` after a failed load, or an entry older than
     /// `max_stale`). The last known settings are then not used, so no content goes to a webhook.
     pub async fn screen(&self, org: Uuid, req: ScreenRequest) -> Result<ScreenResponse, GatewayError> {
         if req.tool.is_empty() || req.tool.len() > MAX_TOOL_NAME_BYTES || !is_stored_principal(&req.principal) {
@@ -324,8 +325,13 @@ impl AgentScreen {
                 on_unavailable,
                 load_timeout,
             } => {
-                // As on the request path (`opt_ins_apply`) and as with the source opt-ins (RC1):
-                // the opt-ins go out only when the floor and the tenant set of the org are available.
+                // The mode is gateway config here, so mode `off` needs no lookup (the request path does
+                // not read the tenant set in mode `off` either, P-4). In `log_only` and `enforce`, as
+                // on the request path (`opt_ins_apply`) and as with the source opt-ins (RC1), the
+                // opt-ins go out only when the floor and the tenant set of the org are available.
+                if !mode_runs_opt_ins(modes.get(&org).copied().unwrap_or(*default_mode)) {
+                    return Ok(off());
+                }
                 let deadline = tokio::time::Instant::now() + *load_timeout;
                 let Lookup::Ready(floor) = cache.floor_until(*on_unavailable, deadline).await else {
                     tracing::warn!(org = %org, "the tool-policy floor is unavailable; the screen cannot send the opt-ins of the org");
@@ -335,9 +341,6 @@ impl AgentScreen {
                     tracing::warn!(org = %org, "the tenant policy set of the org is unavailable; the screen cannot send its opt-ins");
                     return Err(GatewayError::IamUnavailable);
                 };
-                if !mode_runs_opt_ins(modes.get(&org).copied().unwrap_or(*default_mode)) {
-                    return Ok(off());
-                }
                 Ok(OrgOptIns {
                     webhooks: webhooks.get(&org).cloned().unwrap_or_else(|| Arc::from(Vec::<String>::new())),
                     judge: judge.contains(&org),
