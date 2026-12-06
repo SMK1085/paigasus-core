@@ -407,8 +407,8 @@ gateway fields (side, ingress, model, scope, key id, block code) have no meaning
 | `arguments` | the HMAC-SHA256 digest and the key id, as in the gateway; never the raw arguments |
 | `reason_code` | the row of the deny-reason table, not the text |
 
-An errored `forbid` still denies. The record keeps `basis` `policy`, and `determining` holds the
-satisfied permits and any satisfied `forbid`. `errored_forbids` names the forbid (SMA-793 sweep, item 1; the gateway records the
+An errored `forbid` still denies. The record keeps `basis` `policy`, and `determining` follows Cedar:
+the satisfied `forbid` policies if one is satisfied, else the satisfied permits. `errored_forbids` names the forbid (SMA-793 sweep, item 1; the gateway records the
 same fact as `errored_forbid`). The state `failed` means that a high-risk call needed the screen and
 the screen gave no result: a screen error, or the decision deadline or a panic of the evaluation of a
 high-risk call. The call is denied (A2), `basis` is `failure`. A failure before the screen (a policy
@@ -528,7 +528,7 @@ denied until a refresh succeeds.
 
 The refresh has no single-flight. After `REFRESH_AFTER`, concurrent tool calls of one org can each
 fetch from IAM. The extra fetches are bounded by the worker concurrency and the parallel calls of a
-turn, and an outage can use a cached entry younger than 300 s. Only a superseded fetch denies on an outage (SMA-793 sweep, item 4; table below).
+turn, and an outage can use a cached entry younger than 300 s. On an outage, a current fetch denies only when no cached entry younger than 300 s exists. A superseded fetch always denies (SMA-793 sweep, item 4; table below).
 
 **The boundary of a change.** A change takes effect for every load that selects its set after the
 event. A load selects its set under the cache lock: it reads a fresh entry, or it stores or reads

@@ -51,13 +51,14 @@ pub enum AgentDecision {
 pub struct ActionOutcome {
     /// Whether the action is permitted. An error never permits.
     pub permitted: bool,
-    /// The `@id` values of the policies that decided, sorted.
+    /// The `@id` values of the policies that decided, sorted. This is Cedar's determining set: the
+    /// satisfied `forbid` policies if one is satisfied, else the satisfied permits.
     pub determining: Vec<String>,
     /// The `@id` values of the policies that failed to evaluate, sorted.
     pub errored: Vec<String>,
     /// The `@id` values of the policies of `errored` whose effect is `forbid`, sorted. An errored
     /// `forbid` denies, so `permitted` is false and `determining` then holds the satisfied
-    /// permits and any satisfied `forbid`.
+    /// `forbid` policies if one is satisfied, else the satisfied permits.
     /// A policy with no meta entry counts as a `forbid`.
     pub errored_forbids: Vec<String>,
 }

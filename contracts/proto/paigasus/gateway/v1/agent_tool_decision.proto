@@ -47,7 +47,7 @@ message AgentActionResult {
   repeated string determining = 2;
   bool truncated = 3;
   // The policies that errored on a `forbid`. An errored forbid denies, and `determining` then holds
-  // the satisfied permits and any satisfied `forbid`. `truncated` also covers this list.
+  // the satisfied `forbid` policies if one is satisfied, else the satisfied permits. `truncated` also covers this list.
   repeated string errored_forbids = 4;
 }
 
