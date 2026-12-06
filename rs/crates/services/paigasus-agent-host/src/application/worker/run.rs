@@ -791,6 +791,7 @@ mod tests {
             end: completed(),
             session: vec![session_row()],
             last_call_usage: None,
+            usage: None,
             overhead_tokens: 0,
         });
         runner.write = Some(("/tasks/t1.md", "step 1 done"));
@@ -938,6 +939,7 @@ mod tests {
             },
             session: vec![session_row()],
             last_call_usage: None,
+            usage: None,
             overhead_tokens: 0,
         });
         runner.write = Some(("/tasks/t1.md", "progress"));
@@ -1214,6 +1216,7 @@ mod tests {
             end: completed(),
             session: vec![session_row()],
             last_call_usage: None,
+            usage: None,
             overhead_tokens: 0,
         });
         runner.write = Some(("/tasks/t1.md", "progress"));
@@ -1334,6 +1337,7 @@ mod tests {
             end: completed(),
             session: vec![session_row()],
             last_call_usage: None,
+            usage: None,
             overhead_tokens: 0,
         });
         runner.wait_for_cancel = true;

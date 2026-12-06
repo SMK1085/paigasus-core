@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
@@ -27,7 +28,7 @@ use paigasus_agent_host_core::ids::{AgentId, ThreadId};
 use paigasus_agent_host_core::memory::conformance::fresh_scope;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
 use paigasus_agent_host_core::ports::SessionReader;
-use paigasus_agent_host_core::run::SessionRow;
+use paigasus_agent_host_core::run::{RunUsage, SessionRow};
 use paigasus_helikon::core::{ContentPart, ConversationSnapshot, FinishReason, Item, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest, SequenceId, Session, SessionError, SessionEvent};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, SqlErr, Statement, TransactionTrait};
 use serde_json::json;
@@ -621,7 +622,19 @@ async fn a_completed_run_records_its_token_usage() {
     let recorder = DebuggingRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
     let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
-    assert!(matches!(usage_runner(&db, false).run(spec).await.end, RunEnd::Completed { .. }));
+    let out = usage_runner(&db, false).run(spec).await;
+    let RunEnd::Completed { usage, .. } = &out.end else {
+        panic!("{:?}", out.end);
+    };
+    let expected = RunUsage {
+        input_tokens: 1000,
+        output_tokens: 50,
+        cached_input_tokens: 600,
+        cache_creation_input_tokens: 300,
+        reasoning_tokens: 0,
+    };
+    assert_eq!(out.usage, Some(expected));
+    assert_eq!(Some(*usage), out.usage);
     let counters = token_counters(&recorder);
     assert_eq!(counters.get("agent_host_input_tokens_total{kind=uncached,phase=run}"), Some(&100));
     assert_eq!(counters.get("agent_host_input_tokens_total{kind=cache_read,phase=run}"), Some(&600));
@@ -629,9 +642,10 @@ async fn a_completed_run_records_its_token_usage() {
     assert_eq!(counters.get("agent_host_output_tokens_total{phase=run}"), Some(&50));
 }
 
-/// A run that ends in `Err` reports no usage: the counters stay empty.
+/// A run that fails before any call reports usage records no usage: the counters stay empty and
+/// `out.usage` is `None`.
 #[tokio::test]
-async fn a_failed_run_records_no_token_usage() {
+async fn a_run_whose_calls_report_no_usage_records_none() {
     let Some((_node, _url, db)) = migrated_postgres().await else {
         eprintln!("skipping run_session_pg: Docker unavailable");
         return;
@@ -639,10 +653,182 @@ async fn a_failed_run_records_no_token_usage() {
     let recorder = DebuggingRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
     let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
-    let end = usage_runner(&db, true).run(spec).await.end;
-    assert!(!matches!(end, RunEnd::Completed { .. }), "{end:?}");
+    let out = usage_runner(&db, true).run(spec).await;
+    assert!(!matches!(out.end, RunEnd::Completed { .. }), "{:?}", out.end);
     let counters = token_counters(&recorder);
     assert!(counters.values().all(|n| *n == 0), "{counters:?}");
+    assert_eq!(out.usage, None);
+}
+
+/// How the second call of `TwoCallModel` ends.
+#[derive(Clone, Copy)]
+enum Second {
+    TransportError,
+    Hang,
+}
+
+/// A model with two calls. Call 1 reports usage A, asks for one `memory` call and ends with
+/// `ToolCalls`. Call 2 reports usage B, then fails or hangs.
+struct TwoCallModel {
+    second: Second,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl TwoCallModel {
+    fn new(second: Second) -> Self {
+        Self {
+            second,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl Model for TwoCallModel {
+    async fn invoke(&self, _request: ModelRequest, _cancel: paigasus_helikon::core::CancellationToken) -> Result<futures::stream::BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            let events = vec![
+                ModelEvent::Usage {
+                    input_tokens: 1000,
+                    output_tokens: 40,
+                    cached_input_tokens: Some(600),
+                    cache_creation_input_tokens: Some(300),
+                    reasoning_tokens: None,
+                },
+                ModelEvent::ToolCallDelta {
+                    call_id: "c1".to_owned(),
+                    name: Some("memory".to_owned()),
+                    args_delta: json!({"command": "view", "path": "/memories"}).to_string(),
+                },
+                ModelEvent::Finish { reason: FinishReason::ToolCalls },
+            ];
+            return Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))));
+        }
+        let usage = ModelEvent::Usage {
+            input_tokens: 2000,
+            output_tokens: 7,
+            cached_input_tokens: Some(1500),
+            cache_creation_input_tokens: Some(0),
+            reasoning_tokens: None,
+        };
+        let head = futures::stream::iter(vec![Ok(usage)]);
+        match self.second {
+            Second::TransportError => Ok(Box::pin(head.chain(futures::stream::iter(vec![Err(ModelError::Transport("cut".to_owned()))])))),
+            Second::Hang => Ok(Box::pin(head.chain(futures::stream::pending()))),
+        }
+    }
+
+    fn capabilities(&self) -> ModelCapabilities {
+        ModelCapabilities::default()
+    }
+}
+
+fn two_call_runner(db: &DatabaseConnection, second: Second) -> HelikonAgentRunner {
+    let mut models = ModelRegistry::default();
+    models.register("scripted", SharedModel::new(TwoCallModel::new(second)));
+    HelikonAgentRunner::new(db.clone(), Arc::new(models), support::permissions::test_policy())
+}
+
+/// A flush spec built from a run spec.
+fn flush_spec(run: RunSpec, workspace: Arc<tokio::sync::Mutex<MemoryWorkspace>>) -> FlushSpec {
+    FlushSpec {
+        agent: run.agent,
+        run: run.run,
+        principal: run.principal,
+        calls: run.calls,
+        thread: run.thread,
+        turn: run.turn,
+        workspace,
+        cancel: run.cancel,
+        limits: run.limits,
+    }
+}
+
+/// The counters of the two calls A and B in `phase`: uncached 600, cache read 2100, cache write
+/// 300 and output 47.
+fn assert_two_call_counters(counters: &std::collections::HashMap<String, u64>, phase: &str) {
+    assert_eq!(counters.get(&format!("agent_host_input_tokens_total{{kind=uncached,phase={phase}}}")), Some(&600), "{counters:?}");
+    assert_eq!(counters.get(&format!("agent_host_input_tokens_total{{kind=cache_read,phase={phase}}}")), Some(&2100), "{counters:?}");
+    assert_eq!(counters.get(&format!("agent_host_input_tokens_total{{kind=cache_write,phase={phase}}}")), Some(&300), "{counters:?}");
+    assert_eq!(counters.get(&format!("agent_host_output_tokens_total{{phase={phase}}}")), Some(&47), "{counters:?}");
+}
+
+/// A run that fails in its second call counts both calls (SMA-905 D4).
+#[tokio::test]
+async fn a_failed_run_records_the_usage_of_its_calls() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    let out = two_call_runner(&db, Second::TransportError).run(spec).await;
+    assert!(matches!(out.end, RunEnd::HostFault { .. }), "{:?}", out.end);
+    assert_two_call_counters(&token_counters(&recorder), "run");
+    assert_eq!(
+        out.usage,
+        Some(RunUsage {
+            input_tokens: 3000,
+            output_tokens: 47,
+            cached_input_tokens: 2100,
+            cache_creation_input_tokens: 300,
+            reasoning_tokens: 0,
+        })
+    );
+}
+
+/// A run that times out while call 2 hangs counts the snapshot that call 2 sent before.
+#[tokio::test]
+async fn a_timed_out_run_records_the_snapshot_it_saw() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (mut spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    spec.limits.timeout = Duration::from_millis(300);
+    let out = two_call_runner(&db, Second::Hang).run(spec).await;
+    assert!(matches!(out.end, RunEnd::Deterministic { .. }), "{:?}", out.end);
+    assert_two_call_counters(&token_counters(&recorder), "run");
+    assert!(out.usage.is_some());
+}
+
+/// A flush that fails counts the usage of its calls, in the `flush` phase only.
+#[tokio::test]
+async fn a_failed_flush_records_the_usage_of_its_calls() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (run, workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    let end = two_call_runner(&db, Second::TransportError).flush(flush_spec(run, workspace)).await;
+    assert!(matches!(end, FlushEnd::Failed { .. }), "{end:?}");
+    let counters = token_counters(&recorder);
+    assert_two_call_counters(&counters, "flush");
+    assert!(counters.keys().all(|k| !k.contains("phase=run")), "{counters:?}");
+}
+
+/// A flush that finishes counts its usage.
+#[tokio::test]
+async fn a_finished_flush_records_its_usage() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (run, workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    let end = usage_runner(&db, false).flush(flush_spec(run, workspace)).await;
+    assert_eq!(end, FlushEnd::Done);
+    let counters = token_counters(&recorder);
+    assert_eq!(counters.get("agent_host_input_tokens_total{kind=uncached,phase=flush}"), Some(&100));
+    assert_eq!(counters.get("agent_host_input_tokens_total{kind=cache_read,phase=flush}"), Some(&600));
+    assert_eq!(counters.get("agent_host_input_tokens_total{kind=cache_write,phase=flush}"), Some(&300));
+    assert_eq!(counters.get("agent_host_output_tokens_total{phase=flush}"), Some(&50));
 }
 
 // ---- Compaction: the read path and the projection of a compacted row (SMA-884 Task 6) ----

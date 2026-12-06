@@ -17,7 +17,7 @@ use sea_orm::DatabaseConnection;
 use tokio_util::sync::CancellationToken;
 
 use super::call_recorder::CallRecorder;
-use super::classify::{classify, flush_end, last_call_usage};
+use super::classify::{classify, flush_end, last_call_usage, run_usage, to_run_usage};
 use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
 use super::model_registry::{ModelRegistry, SharedModel};
 use super::permissions::{RunCtx, ToolCallPolicy, ToolTiers, run_context};
@@ -138,13 +138,14 @@ impl AgentRunner for HelikonAgentRunner {
         config.max_turns = spec.limits.max_turns;
 
         let result = TokioRunner.run(&agent, ctx, input, config).await;
-        // A failed run reports no usage.
-        if let Ok(r) = &result {
-            record_usage(UsagePhase::Run, &r.usage);
+        // A failed run counts the calls that reported usage (spec D4).
+        let usage = run_usage(&result, recorder.total());
+        if let Some(u) = &usage {
+            record_usage(UsagePhase::Run, u);
         }
         let last_call = last_call_usage(&result);
         let end = classify(result, limits.map(|l| l.context_window_tokens), &recorder.last_call());
-        finish(end, last_call, overhead.total(), &session.take_buffer(), to_session_row)
+        finish(end, last_call, usage.as_ref().map(to_run_usage), overhead.total(), &session.take_buffer(), to_session_row)
     }
 
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
@@ -194,8 +195,8 @@ impl AgentRunner for HelikonAgentRunner {
         config.max_turns = spec.limits.max_turns;
 
         let result = TokioRunner.run(&agent, ctx, input, config).await;
-        if let Ok(r) = &result {
-            record_usage(UsagePhase::Flush, &r.usage);
+        if let Some(u) = &run_usage(&result, recorder.total()) {
+            record_usage(UsagePhase::Flush, u);
         }
         flush_outcome(flush_end(result, limits.map(|l| l.context_window_tokens), &recorder.last_call()), run_ctx.check_failed())
     }
@@ -232,13 +233,21 @@ async fn read_or_cancel(session: &PgRunSession, cancel: &CancellationToken) -> O
 /// §6.8), so only those ends carry rows, and only for them a serialize error makes the end
 /// transient. Every other end carries no rows, and its class does not change. `to_row` is a
 /// parameter so that a test can make a serialize error: a real `SessionEvent` does not fail.
-/// The usage of the last model call and the overhead estimate go into every output: they describe
+/// The usage of the last model call, the usage of all calls and the overhead estimate go into every output: they describe
 /// what the run did, whatever its end.
-fn finish(end: RunEnd, last_call_usage: Option<RunUsage>, overhead_tokens: u64, events: &[SessionEvent], to_row: impl Fn(&SessionEvent) -> Result<SessionRow, serde_json::Error>) -> RunOutput {
+fn finish(
+    end: RunEnd,
+    last_call_usage: Option<RunUsage>,
+    usage: Option<RunUsage>,
+    overhead_tokens: u64,
+    events: &[SessionEvent],
+    to_row: impl Fn(&SessionEvent) -> Result<SessionRow, serde_json::Error>,
+) -> RunOutput {
     let output = |end, session| RunOutput {
         end,
         session,
         last_call_usage,
+        usage,
         overhead_tokens,
     };
     if !matches!(end, RunEnd::Completed { .. } | RunEnd::Stopped { .. }) {
@@ -373,7 +382,7 @@ mod tests {
             error: "max turns (1) exceeded".into(),
             close_thread: false,
         };
-        let out = finish(end.clone(), None, 0, &[event()], failing);
+        let out = finish(end.clone(), None, None, 0, &[event()], failing);
         assert_eq!(out.end, end);
         assert!(out.session.is_empty());
     }
@@ -381,7 +390,7 @@ mod tests {
     #[test]
     fn a_transient_or_cancelled_end_has_no_rows() {
         for end in [RunEnd::Transient { error: "x".into(), retry_after: None }, RunEnd::Cancelled] {
-            let out = finish(end.clone(), None, 0, &[event()], to_session_row);
+            let out = finish(end.clone(), None, None, 0, &[event()], to_session_row);
             assert_eq!(out.end, end);
             assert!(out.session.is_empty());
         }
@@ -389,7 +398,7 @@ mod tests {
 
     #[test]
     fn a_completed_end_carries_its_rows() {
-        let out = finish(completed(), None, 0, &[event()], to_session_row);
+        let out = finish(completed(), None, None, 0, &[event()], to_session_row);
         assert_eq!(out.end, completed());
         assert_eq!(out.session.len(), 1);
         assert_eq!(out.session[0].kind, "user_message");
@@ -397,7 +406,7 @@ mod tests {
 
     #[test]
     fn a_serialize_error_makes_a_completed_end_transient() {
-        let out = finish(completed(), None, 0, &[event()], failing);
+        let out = finish(completed(), None, None, 0, &[event()], failing);
         match out.end {
             RunEnd::Transient { error, retry_after: None } => assert!(error.starts_with("the session of the run cannot be serialized"), "{error}"),
             other => panic!("expected a transient end, got {other:?}"),
@@ -420,10 +429,14 @@ mod tests {
             },
         ];
         for end in ends {
-            let out = finish(end.clone(), Some(usage), 42, &[event()], to_session_row);
-            assert_eq!((out.last_call_usage, out.overhead_tokens), (Some(usage), 42), "{end:?}");
+            let out = finish(end.clone(), Some(usage), Some(usage), 42, &[event()], to_session_row);
+            assert_eq!((out.last_call_usage, out.usage, out.overhead_tokens), (Some(usage), Some(usage), 42), "{end:?}");
         }
-        let failed = finish(completed(), Some(usage), 42, &[event()], failing);
-        assert_eq!((failed.last_call_usage, failed.overhead_tokens), (Some(usage), 42), "a serialize error keeps them too");
+        let failed = finish(completed(), Some(usage), Some(usage), 42, &[event()], failing);
+        assert_eq!(
+            (failed.last_call_usage, failed.usage, failed.overhead_tokens),
+            (Some(usage), Some(usage), 42),
+            "a serialize error keeps them too"
+        );
     }
 }
