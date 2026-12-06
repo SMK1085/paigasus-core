@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use bytes::Bytes;
-use paigasus_gateway_core::{Action, BlockCode, DecidedCall, Decision, Format, Interceptor, Limits, Metric, OnFailure, ToolCall};
+use paigasus_gateway_core::{Action, BlockCode, DecidedCall, Decision, Format, Interceptor, Limits, Metric, OnFailure, RuleHit, ToolCall};
 
 pub const TERMINAL: &[u8] = b"\n\ndata: {\"error\":{\"message\":\"terminal\"}}\n\n";
 
@@ -21,6 +21,10 @@ pub struct Outcome {
     /// Whether the interceptor aborted (749 D17): it emitted its terminal frame. An abort counts
     /// no metric.
     pub aborted: bool,
+    /// Every rule hit, in order (SMA-762).
+    pub rules: Vec<RuleHit>,
+    /// The record index of every dropped record (SMA-762).
+    pub dropped: Vec<usize>,
 }
 
 impl Outcome {
@@ -57,6 +61,12 @@ pub fn block_all(_: &ToolCall) -> Decision {
     Decision::Block { code: BlockCode::Policy }
 }
 
+/// The block-by-position decider (SMA-762): the call at position 1 is refused, every other call is
+/// allowed.
+pub fn block_second(c: &ToolCall) -> Decision {
+    if c.position == 1 { Decision::Block { code: BlockCode::Policy } } else { Decision::Allow }
+}
+
 pub type Decider = fn(&ToolCall) -> Decision;
 
 /// The three deciders spec § 8.1 runs every generated stream under.
@@ -73,6 +83,8 @@ pub fn drive(format: Format, limits: Limits, chunks: &[&[u8]], decide: &dyn Fn(&
         finished: false,
         metrics: Vec::new(),
         aborted: false,
+        rules: Vec::new(),
+        dropped: Vec::new(),
     };
     let mut pending = Vec::new();
     for c in chunks {
@@ -82,6 +94,8 @@ pub fn drive(format: Format, limits: Limits, chunks: &[&[u8]], decide: &dyn Fn(&
     pending.extend(i.finish(now));
     run(&mut i, &mut pending, &mut o, decide, now, terminal);
     o.finished = i.is_finished();
+    o.rules = i.rule_hits().to_vec();
+    o.dropped = i.dropped_records().to_vec();
     o
 }
 
@@ -123,4 +137,25 @@ pub fn cut<'a>(bytes: &'a [u8], cuts: &[usize]) -> Vec<&'a [u8]> {
     }
     out.push(&bytes[prev..]);
     out
+}
+
+/// The split points to try for a recording. A file up to 12 KiB gets every point. A larger one (up
+/// to 185 KB, where one drive costs milliseconds in a debug build, and the cost of all points grows
+/// with the square of the size) gets every point within 48 bytes of a record boundary and of both
+/// ends, and every 499th point.
+pub fn split_points(bytes: &[u8]) -> Vec<usize> {
+    if bytes.len() <= 12 * 1024 {
+        return (0..=bytes.len()).collect();
+    }
+    let mut at = std::collections::BTreeSet::new();
+    let near = |at: &mut std::collections::BTreeSet<usize>, c: usize| at.extend(c.saturating_sub(48)..=(c + 48).min(bytes.len()));
+    near(&mut at, 0);
+    near(&mut at, bytes.len());
+    for (i, w) in bytes.windows(2).enumerate() {
+        if w == b"\n\n" {
+            near(&mut at, i + 2);
+        }
+    }
+    at.extend((0..=bytes.len()).step_by(499));
+    at.into_iter().collect()
 }

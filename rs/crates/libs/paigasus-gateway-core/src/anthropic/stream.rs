@@ -17,9 +17,9 @@
 use bytes::Bytes;
 use serde_json::{Value, json};
 
-use crate::json::{MAX_ANTHROPIC_INDEX, Malformed, check_numbers, index_of, opt_str, parse_strict, parse_value_strict};
+use crate::json::{MAX_ANTHROPIC_INDEX, Malformed, ToolKey, carries_tool_signs, check_numbers, index_of, opt_str, parse_strict, parse_value_strict};
 use crate::protocol::{Deviation, Frame, MAX_IDENTIFIER_BYTES, Protocol, Step, StepError, Verdict, Verdicts, raw_len};
-use crate::report::{ReportDecision, ReportEntry, notice_line};
+use crate::report::{Blocked, ReportDecision, ReportEntry, notice_line};
 use crate::sse::{self, Record};
 use crate::types::{HoldKey, ToolCall, ToolCallKind};
 
@@ -33,6 +33,20 @@ const EVENTS: [&str; 8] = [
     "content_block_delta",
     "content_block_stop",
 ];
+
+/// Anthropic tool data: a `type` of `tool_use` (a client tool's `content_block`) or of
+/// `input_json_delta` (its arguments). `server_tool_use` is not here: the gateway reports a server
+/// tool as unenforceable and never holds it.
+const TOOL_SIGNS: [ToolKey; 1] = [ToolKey {
+    key: b"type",
+    values: &[b"tool_use", b"input_json_delta"],
+}];
+
+/// Whether a record that failed classification carries Anthropic tool data (SMA-762 § 5.6), at any
+/// depth (see [`carries_tool_signs`]). A `"stop_reason":"tool_use"` alone is not tool data.
+pub(crate) fn carries_tool_data(data: &[u8]) -> bool {
+    carries_tool_signs(data, &TOOL_SIGNS)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -55,6 +69,9 @@ struct BlockState {
     /// An observed block outgrew the cap: it keeps nothing and is never decided (§ 5.3, D13).
     overflowed: bool,
     notice_done: bool,
+    /// The client never got this block's start: the gateway made the block for a malformed record
+    /// with tool data (SMA-762 § 5.6). Its notice then comes with a text start of its own.
+    start_owed: bool,
 }
 
 /// A tool-call id or name over `MAX_IDENTIFIER_BYTES` is a deviation.
@@ -129,6 +146,20 @@ fn stop_frame(i: u32) -> Bytes {
     sse::frame(Some("content_block_stop"), json!({"type": "content_block_stop", "index": i}).to_string().as_bytes())
 }
 
+/// The blocked block `i` as the client sees it: its notice and its stop, after a text start if the
+/// client never got the block's start.
+fn notice_frames(b: &mut BlockState, i: u32, blocked: Blocked) -> Vec<Bytes> {
+    b.notice_done = true;
+    let mut out = Vec::new();
+    if std::mem::take(&mut b.start_owed) {
+        let v = json!({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}});
+        out.push(sse::frame(Some("content_block_start"), v.to_string().as_bytes()));
+    }
+    out.push(text_delta(i, &notice_line(&b.name, blocked.code, blocked.reference)));
+    out.push(stop_frame(i));
+    out
+}
+
 impl AnthropicStream {
     pub(crate) fn with_cap(cap: usize) -> Self {
         AnthropicStream { blocks: Vec::new(), cap }
@@ -145,6 +176,45 @@ impl AnthropicStream {
 
     fn open_block(&mut self, i: u32) -> Result<&mut BlockState, StepError> {
         self.blocks.get_mut(i as usize).filter(|b| b.open).ok_or(StepError::Deviation("unknown_block"))
+    }
+
+    /// Whether a failing record is an `input_json_delta` of an open server-tool block (CodeRabbit
+    /// round 1, PR 577). A server tool is not client tool data: the gateway reports it as
+    /// unenforceable and never holds it. Such a record must not make a synthetic `tool_use` block,
+    /// because the provider's next block (its `*_tool_result`) takes the next index. The read is
+    /// lenient, but narrow: the record must parse, hold a `delta` of type `input_json_delta`, hold
+    /// no other tool sign, and name an open server block (or, with no readable index, the only
+    /// open block must be a server block). Any other record keeps the synthetic path. The raw
+    /// bytes must hold no `tool_use` sign either, and the record must pass the strict parse (no
+    /// duplicate key, no case-folded classifier key, at any depth): the lenient parse keeps the
+    /// last of two duplicate keys, and the raw scan does not decode an escaped key.
+    fn server_delta(&self, data: &[u8]) -> bool {
+        const CLIENT_TOOL: [ToolKey; 1] = [ToolKey { key: b"type", values: &[b"tool_use"] }];
+        if carries_tool_signs(data, &CLIENT_TOOL) {
+            return false;
+        }
+        // The strict parse (CodeRabbit round 2): an ambiguous record is not exempt. A duplicate
+        // key at any depth (an escaped `type` of `tool_use`, then a plain `type`, which the lenient
+        // parse and the walk read as one) or a case-folded classifier key fails it.
+        let Ok(Value::Object(mut v)) = parse_strict(data) else { return false };
+        if v.contains_key("content_block") {
+            return false;
+        }
+        let Some(Value::Object(d)) = v.get_mut("delta") else { return false };
+        if d.remove("type").as_ref().and_then(Value::as_str) != Some("input_json_delta") {
+            return false;
+        }
+        if carries_tool_data(Value::Object(v.clone()).to_string().as_bytes()) {
+            return false;
+        }
+        let open_server = |b: &BlockState| b.open && b.kind == Kind::Server;
+        match v.get("index").and_then(Value::as_u64) {
+            Some(i) => usize::try_from(i).ok().and_then(|i| self.blocks.get(i)).is_some_and(open_server),
+            None => {
+                let mut open = self.blocks.iter().filter(|b| b.open);
+                matches!((open.next(), open.next()), (Some(b), None) if open_server(b))
+            }
+        }
     }
 
     /// The completed call. Moves the buffers out: a completed block keeps no arguments.
@@ -178,7 +248,7 @@ impl Protocol for AnthropicStream {
         let ev: &'static str = EVENTS.iter().copied().find(|e| *e == ty).ok_or(Malformed("unknown_event"))?;
         // The splitter yields an empty `event:` value as `Some("")`; that is an absent name, not a mismatch.
         if rec.event.as_deref().filter(|e| !e.is_empty()).is_some_and(|e| e != ev) {
-            return Err(StepError::Malformed);
+            return Err(StepError::Malformed("event_mismatch"));
         }
         match ev {
             "ping" => Ok(plain(ev, rec, value, Vec::new())),
@@ -234,6 +304,7 @@ impl Protocol for AnthropicStream {
                     retained: 0,
                     overflowed: false,
                     notice_done: false,
+                    start_owed: false,
                 };
                 let (mut touches, mut opened, mut reports) = (Vec::new(), Vec::new(), Vec::new());
                 match kind {
@@ -316,7 +387,7 @@ impl Protocol for AnthropicStream {
                         touches.push(key(i));
                     }
                     (Kind::Text, "text_delta" | "citations_delta") | (Kind::Thinking, "thinking_delta" | "signature_delta") | (Kind::Server, "input_json_delta") => {}
-                    _ => return Err(StepError::Malformed),
+                    _ => return Err(StepError::Malformed("delta_type")),
                 }
                 Ok(plain(ev, rec, value, touches))
             }
@@ -388,8 +459,7 @@ impl Protocol for AnthropicStream {
                     "content_block_delta" => Vec::new(),
                     _ => {
                         let Some(b) = self.blocks.get_mut(i as usize) else { return vec![original()] };
-                        b.notice_done = true;
-                        vec![text_delta(i, &notice_line(&b.name, blocked.code, blocked.reference)), stop_frame(i)]
+                        notice_frames(b, i, blocked)
                     }
                 }
             }
@@ -422,9 +492,7 @@ impl Protocol for AnthropicStream {
                 && b.open
                 && !b.notice_done
             {
-                b.notice_done = true;
-                out.push(text_delta(i, &notice_line(&b.name, blocked.code, blocked.reference)));
-                out.push(stop_frame(i));
+                out.extend(notice_frames(b, i, blocked));
             }
         }
         out
@@ -439,6 +507,39 @@ impl Protocol for AnthropicStream {
 
     fn unframed(&self, rec: Record) -> Bytes {
         sse::frame(rec.event.as_deref(), &rec.data)
+    }
+
+    /// The hold for a failing record (`Malformed` or `Deviation`) with tool data (SMA-762 § 5.6).
+    /// `step` returns each deviation before it changes a block. Blocks never interleave,
+    /// so at most one hold block is open: if one is, the record belongs to it. Otherwise the record
+    /// would start a `tool_use` block, or add to one that the client cannot see. The index in the
+    /// record is not used: a failing record can name any index, and a new block must take the
+    /// next one. So the gateway opens a `tool_use` block named `unknown` at the next index, and
+    /// the client gets that block as a text block with the notice.
+    fn failed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
+        if !carries_tool_data(data) {
+            return None;
+        }
+        if let Some(i) = self.blocks.iter().position(|b| b.open && b.is_hold()) {
+            return Some(key(u32::try_from(i).expect("index is bounded")));
+        }
+        if self.server_delta(data) {
+            return None;
+        }
+        let i = u32::try_from(self.blocks.len()).expect("index is bounded");
+        self.blocks.push(BlockState {
+            kind: Kind::ToolUse,
+            open: true,
+            id: None,
+            name: "unknown".to_owned(),
+            args: String::new(),
+            raws: Vec::new(),
+            retained: 0,
+            overflowed: false,
+            notice_done: false,
+            start_owed: true,
+        });
+        Some(key(i))
     }
 
     #[cfg(test)]
@@ -704,7 +805,7 @@ mod tests {
             Ok(Step::Frame { completed, .. }) => Ok(completed[0].1[0].arguments.clone()),
             Ok(_) => panic!("not a frame"),
             Err(StepError::Deviation(d)) => Err(d),
-            Err(StepError::Malformed) => Err("malformed"),
+            Err(StepError::Malformed(_)) => Err("malformed"),
             Err(StepError::AfterEnd) => Err("after_end"),
         }
     }
@@ -740,7 +841,7 @@ mod tests {
         match p.step(rec(tool_start(0, id, name)), &Verdicts::new()) {
             Ok(_) => Ok(()),
             Err(StepError::Deviation(d)) => Err(d),
-            Err(StepError::Malformed) => Err("malformed"),
+            Err(StepError::Malformed(_)) => Err("malformed"),
             Err(StepError::AfterEnd) => Err("after_end"),
         }
     }
@@ -889,6 +990,106 @@ mod tests {
         .ok()
         .unwrap();
         assert!(matches!(q.step(rec(stop(0)), &v), Err(StepError::Deviation("lossy_number"))));
+    }
+
+    // SMA-762 § 5.6.
+    #[test]
+    fn tool_data_scan_sees_a_tool_use_block_and_an_input_json_delta() {
+        for s in [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"rm","input":{}},"x":NaN}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type" : "input_json_delta","partial_json":"{}"},"a":1,"a":2}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"Type":"TOOL_USE","name":"rm"}}"#,
+            r#"{"type":"content_block_delta","delta":{"TYPE":"Input_Json_Delta"},"index":NaN}"#,
+        ] {
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn tool_data_walk_sees_an_escaped_key_or_value() {
+        // A JSON escape (`y`, `_`, `Y`), made at run time so that no tool changes it. A duplicate
+        // key makes each record malformed; `serde_json` still parses it.
+        let (y, u, upper) = (concat!("\\", "u0079"), concat!("\\", "u005f"), concat!("\\", "u0059"));
+        for s in [
+            format!(r#"{{"type":"content_block_start","index":0,"content_block":{{"t{y}pe":"tool_use","name":"rm","input":{{}}}},"a":1,"a":2}}"#),
+            format!(r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool{u}use","name":"rm","input":{{}}}},"a":1,"a":2}}"#),
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"T{upper}PE":"input_json_delta","partial_json":"{{}}"}},"a":1,"a":2}}"#),
+        ] {
+            assert!(s.contains(r"\u00"), "{s}");
+            assert!(parse_strict(s.as_bytes()).is_err(), "{s}");
+            assert!(!crate::json::scan_tool_signs(s.as_bytes(), &TOOL_SIGNS), "{s}");
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_tool_use_stop_reason_or_text_is_not_tool_data() {
+        for s in [
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"x":NaN}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"say \"type\":\"tool_use\" or tool_use"},"a":1,"a":1}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s","name":"web_search","input":{}},"x":NaN}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"input_json_delta"},"x":NaN}"#,
+        ] {
+            assert!(!carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    /// CodeRabbit round 1 (PR 577): only an `input_json_delta` of an open server block skips the
+    /// synthetic block. A client `tool_use` sign, a delta for another index, and a record that
+    /// does not parse still open the synthetic `tool_use` block (G5).
+    #[test]
+    fn only_a_server_block_delta_skips_the_synthetic_block() {
+        let server = || {
+            let mut p = AnthropicStream::default();
+            let start = json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s","name":"web_search","input":{}}});
+            p.step(rec(start), &Verdicts::new()).ok().unwrap();
+            p
+        };
+        for s in [
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+        ] {
+            assert_eq!(server().failed_tool_hold(s.as_bytes()), None, "{s}");
+        }
+        for s in [
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"rm","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"tool_use","type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"},"x":NaN}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"TYPE":"input_json_delta","partial_json":"{}"}}"#,
+        ] {
+            assert_eq!(server().failed_tool_hold(s.as_bytes()), Some(HoldKey::Block(1)), "{s}");
+        }
+        let mut p = server();
+        p.step(rec(stop(0)), &Verdicts::new()).ok().unwrap();
+        let s = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#;
+        assert_eq!(p.failed_tool_hold(s.as_bytes()), Some(HoldKey::Block(1)), "a closed server block");
+    }
+
+    /// CodeRabbit round 2 (PR 577): an ambiguous record is not a server delta. An escaped `type` key
+    /// with the value `tool_use`, then a plain `type` of `input_json_delta`: the raw scan does not
+    /// decode the escape, and the lenient parse keeps only the last `type`. A duplicate key at any
+    /// level, or a case-folded classifier key, keeps the synthetic `tool_use` block (G5).
+    #[test]
+    fn an_ambiguous_server_block_delta_keeps_the_synthetic_block() {
+        let server = || {
+            let mut p = AnthropicStream::default();
+            let start = json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s","name":"web_search","input":{}}});
+            p.step(rec(start), &Verdicts::new()).ok().unwrap();
+            p
+        };
+        // A JSON escape (`y`, `Y`), made at run time so that no tool changes it.
+        let (y, upper) = (concat!("\\", "u0079"), concat!("\\", "u0059"));
+        for s in [
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"t{y}pe":"tool_use","type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"t{y}pe":"TOOL_USE","type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{{"T{upper}PE":"Tool_Use","type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            format!(r#"{{"t{y}pe":"content_block_start","type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":"{{}}"}}}}"#),
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"},"a":1,"a":2}"#.to_owned(),
+            r#"{"type":"content_block_delta","Index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#.to_owned(),
+        ] {
+            assert_eq!(server().failed_tool_hold(s.as_bytes()), Some(HoldKey::Block(1)), "{s}");
+        }
     }
 
     #[test]

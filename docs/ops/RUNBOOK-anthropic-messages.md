@@ -129,8 +129,8 @@ Do these steps when the alert fires:
 2. Read the `anthropic_beta` field of those lines. The gateway does not log the Claude Code
    version. A new beta value, or a Claude Code update in your team at that time, can send a block
    or event type that the gateway does not know.
-3. Check if the user sees a lost tool call or a stopped stream. A dropped record is not
-   forwarded to the caller.
+3. Check if the user sees a lost tool call or a stopped stream. Under `on_failure = "block"`, a
+   dropped record is not forwarded to the caller.
 4. If the cause is a new Anthropic type, report it to the gateway team. The fix is a code change.
    As a short-term action, you can set `[tool_policy] enabled = false` and
    `[tool_interception] enabled = false` in the same change. The configuration check refuses
@@ -141,3 +141,6 @@ Do these steps when the alert fires:
 
 A conforming upstream keeps this counter at 0. The series `reason="oversized"` does not fire
 this alert. Raise `max_record_bytes` only after you find the cause of an oversized record.
+
+For vLLM and Ollama upstreams, and for the log field `rule` that names the rule, see
+`RUNBOOK-tool-policies.md` section 13.

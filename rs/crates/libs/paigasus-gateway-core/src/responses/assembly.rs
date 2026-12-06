@@ -290,6 +290,9 @@ struct Seen {
     done: bool,
     /// The hash of a client-run item's `done` item, for R10.
     done_hash: Option<Hash>,
+    /// The index is reserved for a client-run item that a malformed record carried (SMA-762
+    /// § 5.6): its identity is not known, so R9 does not check it.
+    reserved: bool,
 }
 
 fn identity(item: &Map<String, Value>) -> [Option<Value>; 5] {
@@ -494,6 +497,11 @@ pub(crate) struct Assembly {
     hold_open: bool,
     truncated: bool,
     overflowed: bool,
+    /// The index reserved by [`Assembly::reserve`], if any.
+    reserved: Option<u32>,
+    /// The terminal event's `output` has no entry at the reserved index (CodeRabbit round 1,
+    /// PR 577): the upstream never sent that item. The rewrite inserts the notice item there.
+    terminal_lacks_reserved: bool,
     /// The bytes of the open `added` item and of the calls' arguments.
     held: usize,
 }
@@ -519,6 +527,8 @@ impl Assembly {
             hold_open: false,
             truncated: false,
             overflowed: false,
+            reserved: None,
+            terminal_lacks_reserved: false,
             held: 0,
         }
     }
@@ -605,11 +615,18 @@ impl Assembly {
             return Err(Deviation("terminal_output_missing"));
         };
         let mismatch = Deviation("terminal_output_mismatch");
-        if output.len() != self.items.len() {
+        // A reserved index is the gateway's notice slot, not an upstream item: the upstream may
+        // send it (any item, replaced by the rewrite) or leave it out (the rewrite inserts the
+        // notice item). Every upstream item must still be there, in order.
+        let lacks = self.reserved.is_some() && output.len() + 1 == self.items.len();
+        if output.len() != self.items.len() && !lacks {
             return Err(mismatch);
         }
-        for (seen, v) in self.items.iter().zip(output) {
+        for (seen, v) in self.items.iter().filter(|s| !(lacks && s.reserved)).zip(output) {
             let Value::Object(item) = v else { return Err(mismatch) };
+            if seen.reserved {
+                continue;
+            }
             if identity(item) != seen.identity {
                 return Err(Deviation("item_identity_changed"));
             }
@@ -623,6 +640,7 @@ impl Assembly {
             }
             self.held -= open.added.as_ref().map_or(0, raw_len);
         }
+        self.terminal_lacks_reserved = lacks;
         self.ended = true;
         Ok(Effect { terminal: true, ..Effect::other() })
     }
@@ -702,6 +720,7 @@ impl Assembly {
             identity: identity(item),
             done: false,
             done_hash: None,
+            reserved: false,
         });
         self.open = Some(Open {
             index,
@@ -789,24 +808,36 @@ impl Assembly {
         if identity(item) != self.items[index as usize].identity {
             return Err(Deviation("item_identity_changed"));
         }
-        let open = self.open.take().expect("locate found the open item");
-        let mut client = false;
-        if let ItemClass::ClientRun(kind) = open.class {
-            client = true;
-            let added_value = open.added.as_ref().expect("a client-run item keeps its added item");
-            let added = added_value.as_object().expect("item_shape checked the added item");
-            // R15: a `done` whose `status` is not `"completed"` is a truncation. An absent `status`
-            // is one too, except for an item type whose model has no `status` field (T4b).
-            let completed = is_completed(item, item_type);
-            check_client(kind, &open, added, item, completed)?;
-            if !subset(added, item, true) {
-                return Err(Deviation("added_done_differ"));
+        // Every check runs before the item is taken: a deviating `done` leaves the item open, so
+        // the hold of a failing record is still that item's (SMA-762 § 5.6).
+        let checked = {
+            let open = self.open.as_ref().expect("locate found the open item");
+            match open.class {
+                ItemClass::ClientRun(kind) => {
+                    let added_value = open.added.as_ref().expect("a client-run item keeps its added item");
+                    let added = added_value.as_object().expect("item_shape checked the added item");
+                    // R15: a `done` whose `status` is not `"completed"` is a truncation. An absent
+                    // `status` is one too, except for an item type whose model has no `status`
+                    // field (T4b).
+                    let completed = is_completed(item, item_type);
+                    check_client(kind, open, added, item, completed)?;
+                    if !subset(added, item, true) {
+                        return Err(Deviation("added_done_differ"));
+                    }
+                    let call = tool_call(index, item, kind).map_err(|m| Deviation(if m.0 == "lossy_number" { "lossy_number" } else { "item_shape" }))?;
+                    Some((call, completed, raw_len(added_value)))
+                }
+                _ => None,
             }
-            let call = tool_call(index, item, kind).map_err(|m| Deviation(if m.0 == "lossy_number" { "lossy_number" } else { "item_shape" }))?;
+        };
+        self.open = None;
+        let mut client = false;
+        if let Some((call, completed, added_len)) = checked {
+            client = true;
             if !completed {
                 self.truncated = true;
             }
-            self.held -= raw_len(added_value);
+            self.held -= added_len;
             if let Some(n) = self.names.last_mut() {
                 *n = (index, call.display_name());
             }
@@ -854,10 +885,48 @@ impl Assembly {
     /// The end-of-stream rule of the response hold, read at the terminal event, at `[DONE]` and at
     /// EOF: the hold opened and cannot be decided as complete. It is cut when no terminal event
     /// arrived (R3; also R15 when a client-run item has no `done`), when the stream is truncated
-    /// (R15), or when the calls outgrew the cap (749 D13, ruling T4d). A cut hold is never decided
+    /// (R15), when the calls outgrew the cap (749 D13, ruling T4d), or when an index is reserved
+    /// for a malformed record's call (SMA-762 § 5.6). A cut hold is never decided
     /// on [`Assembly::hold_calls`]: the interceptor applies `on_failure` to it.
     pub(crate) fn hold_cut(&self) -> bool {
-        self.hold_open && (!self.ended || self.truncated() || self.overflowed())
+        self.hold_open && (!self.ended || self.truncated() || self.overflowed() || self.reserved.is_some())
+    }
+
+    /// Whether a client-run item is open: its `added` came, its `done` did not.
+    pub(crate) fn client_item_open(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| matches!(o.class, ItemClass::ClientRun(_)))
+    }
+
+    /// SMA-762 § 5.6: reserve the next `output_index` for the client-run item of a malformed
+    /// record, named `unknown`, and open the hold. The index is the next one, not the record's: a
+    /// malformed record can name any index, and the client has seen every earlier one. A later
+    /// event at the index does not reach [`Assembly::accept`]: the stream routes it to the
+    /// reserved item, and the rewrite drops a second `added` there, because the notice item has
+    /// started. The terminal event may hold any item there (R9 is not checked); and the hold is
+    /// cut, so it is never decided on [`Assembly::hold_calls`].
+    pub(crate) fn reserve(&mut self) -> u32 {
+        let index = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        self.items.push(Seen {
+            identity: Default::default(),
+            done: false,
+            done_hash: None,
+            reserved: true,
+        });
+        self.client.push(index);
+        self.names.push((index, "unknown".to_owned()));
+        self.hold_open = true;
+        self.reserved = Some(index);
+        index
+    }
+
+    /// The index reserved by [`Assembly::reserve`], if any.
+    pub(crate) fn reserved(&self) -> Option<u32> {
+        self.reserved
+    }
+
+    /// The reserved index, when the accepted terminal event's `output` has no entry for it.
+    pub(crate) fn terminal_lacks_reserved(&self) -> Option<u32> {
+        self.reserved.filter(|_| self.terminal_lacks_reserved)
     }
 
     /// The completed calls, in `output_index` order. Moves them out. Empty after an overflow.

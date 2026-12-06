@@ -335,6 +335,31 @@ async fn a_malformed_non_stream_body_is_a_502_with_block_and_forwarded_with_allo
     assert_eq!(sent.text(), bad);
 }
 
+/// SMA-762: a real vLLM answer (auto tool choice, `n = 2`) that the body rules reject with
+/// `multi_choice_tool_calls`. Block maps it to a 502. Allow forwards the bytes unchecked.
+const REJECTED_CAPTURE: &[u8] = include_bytes!("../../../libs/paigasus-gateway-core/tests/fixtures/openai/upstreams/vllm/auto-think__n2.json");
+
+#[tokio::test]
+async fn a_rejected_upstream_body_capture_maps_like_a_malformed_body() {
+    let capture = std::str::from_utf8(REJECTED_CAPTURE).expect("a capture is UTF-8");
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, capture).await;
+    let block = app_with_interception(ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN), &mock.base_url, None, ti(Arc::new(AllowAll)));
+    let sent = send(&block, NON_STREAM_BODY).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(sent.json()["error"]["code"], "tool-interception-malformed-response");
+    let observe = ti_with(
+        Limits {
+            on_failure: paigasus_gateway_core::OnFailure::Allow,
+            ..Limits::defaults()
+        },
+        Arc::new(AllowAll),
+    );
+    let allow = app_with_interception(ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN), &mock.base_url, None, observe);
+    let sent = send(&allow, NON_STREAM_BODY).await;
+    assert_eq!(sent.status, StatusCode::OK);
+    assert_eq!(sent.text().as_bytes(), REJECTED_CAPTURE);
+}
+
 #[tokio::test]
 async fn a_non_2xx_answer_is_forwarded_as_today() {
     let err = r#"{"error":{"message":"bad","type":"invalid_request_error","param":null,"code":null}}"#;

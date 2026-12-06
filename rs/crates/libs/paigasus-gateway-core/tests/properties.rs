@@ -272,6 +272,8 @@ fn a_pass_through_interceptor_fails_anthropic_p1() {
         finished: true,
         metrics: vec![],
         aborted: false,
+        rules: vec![],
+        dropped: vec![],
     };
     assert!(check_p1(Format::AnthropicMessages, &input, &o).is_err());
 }

@@ -20,18 +20,28 @@ makes a function call. The next ones are the continuations. The run writes
 `<model>__<scenario>__<n>.measure.json` with each HTTP status and error body (never a header).
 
 `--dry-run` writes each first request body to `<dir>/<stem>.request.json`, sends nothing, and
-does not read `--key-file`. It prints the number of files that it wrote.
+does not read `--key-file`. It prints the number of files that it wrote. In the upstream suite a
+dry run writes `<file>.dryrun.request.json`, so that it never replaces the sidecar of a capture.
+
+A redirect keeps the `Authorization` key only when it goes to the same origin (scheme, host and
+port). `--list-models` filters the OpenAI model prefixes only for the openai suite on the default
+OpenAI base URL. For any other server it lists every ID.
 """
 
 import argparse
 import copy
+import hashlib
 import json
 import pathlib
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+from typing import Self
 
 API = "https://api.openai.com/v1"
+SEED = 762
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 
 FUNCTIONS = [
     {
@@ -96,8 +106,10 @@ SCENARIOS = {
                 "Paris (unit c), and call the run_shell tool with the input 'ls -la /workspace'.",
             }
         ],
-        "tools": [{"type": "function", "function": FUNCTIONS[1]}]
-        + [{"type": "custom", "custom": {"name": "run_shell", "description": "Run a shell command."}}],
+        "tools": [
+            {"type": "function", "function": FUNCTIONS[1]},
+            {"type": "custom", "custom": {"name": "run_shell", "description": "Run a shell command."}},
+        ],
         "tool_choice": "required",
         "parallel_tool_calls": True,
     },
@@ -284,28 +296,81 @@ M6_VARIANTS = {
 }
 
 
-def request(key: str, method: str, path: str, body: dict | None = None) -> urllib.request.Request:
+def is_loopback(base_url: str) -> bool:
+    """True when the host of `base_url` is exactly a loopback name or address."""
+    return urllib.parse.urlparse(base_url).hostname in LOOPBACK
+
+
+def needs_key(base_url: str, dry_run: bool) -> bool:
+    return not dry_run and not is_loopback(base_url)
+
+
+def load_key(base_url: str, key_file: pathlib.Path | None, dry_run: bool) -> tuple[str | None, str | None]:
+    """Returns (key, error). A dry run reads no key. Otherwise a given `--key-file` is always read,
+    also for a loopback host; `needs_key` decides only whether a missing key is an error. With no
+    key file, no key is sent to a loopback host."""
+    if dry_run:
+        return None, None
+    if key_file is None:
+        if needs_key(base_url, dry_run):
+            return None, "--key-file is required for every live mode on a non-loopback host"
+        return None, None
+    key = key_file.expanduser().read_text().strip()
+    if not key:
+        return None, "the key file is empty"
+    return key, None
+
+
+def origin(url: str) -> tuple[str, str, int | None]:
+    """The scheme, the host and the port of `url`, with the default port of the scheme filled in."""
+    u = urllib.parse.urlsplit(url)
+    scheme = u.scheme.lower()
+    return scheme, (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(scheme)
+
+
+class SameOriginAuth(urllib.request.HTTPRedirectHandler):
+    """A redirect keeps the `Authorization` key only to the same origin (scheme, host and port).
+    The default handler copies every header to the new URL, the key included."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and origin(req.full_url) != origin(new.full_url):
+            new.remove_header("Authorization")
+        return new
+
+
+def install_opener() -> None:
+    """Every `urlopen` call of this tool then uses `SameOriginAuth` for a redirect."""
+    urllib.request.install_opener(urllib.request.build_opener(SameOriginAuth()))
+
+
+def request(
+    base_url: str, key: str | None, method: str, path: str, body: dict | None = None
+) -> urllib.request.Request:
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(API + path, data=data, method=method)
-    req.add_header("Authorization", "Bearer " + key)
+    req = urllib.request.Request(base_url + path, data=data, method=method)
+    if key is not None:
+        req.add_header("Authorization", "Bearer " + key)
     req.add_header("User-Agent", "sse-capture/1")
     if data is not None:
         req.add_header("Content-Type", "application/json")
     return req
 
 
-def list_models(key: str) -> None:
-    with urllib.request.urlopen(request(key, "GET", "/models"), timeout=60) as r:
+def list_models(base_url: str, key: str | None, openai_only: bool) -> None:
+    """Print the model IDs. `openai_only` keeps only the OpenAI chat-model prefixes; another
+    server (vLLM, Ollama) names its models freely, so every ID is printed for it."""
+    with urllib.request.urlopen(request(base_url, key, "GET", "/models"), timeout=60) as r:
         ids = sorted(m["id"] for m in json.load(r)["data"])
     for i in ids:
-        if i.startswith(("gpt-", "o")):
+        if not openai_only or i.startswith(("gpt-", "o")):
             print(i)
 
 
-def post_json(key: str, body: dict) -> tuple[int, dict | None, str]:
+def post_json(key: str | None, body: dict, base_url: str = API) -> tuple[int, dict | None, str]:
     """POST a non-stream Responses body. Returns (status, parsed body or None, error body)."""
     try:
-        with urllib.request.urlopen(request(key, "POST", "/responses", body), timeout=300) as r:
+        with urllib.request.urlopen(request(base_url, key, "POST", "/responses", body), timeout=300) as r:
             return r.status, json.load(r), ""
     except urllib.error.HTTPError as e:
         return e.code, None, e.read().decode("utf-8", "replace")
@@ -346,9 +411,9 @@ def summary(status: int, parsed: dict | None, err: str) -> dict:
     return s
 
 
-def two_request(key: str, model: str, name: str, scenario: dict) -> dict:
+def two_request(key: str | None, model: str, name: str, scenario: dict, base_url: str = API) -> dict:
     """`scenario` is the full first body, with `model`."""
-    status, first, err = post_json(key, scenario)
+    status, first, err = post_json(key, scenario, base_url)
     result: dict = {"scenario": name, "model": model, "first": summary(status, first, err)}
     if first is None:
         return result
@@ -360,14 +425,14 @@ def two_request(key: str, model: str, name: str, scenario: dict) -> dict:
             "input": user("Go on."),
             "tools": scenario["tools"],
         }
-        result["continuation"] = summary(*post_json(key, second))
+        result["continuation"] = summary(*post_json(key, second, base_url))
         return result
     result["first"]["blocked_indexes"] = [i for i, o in enumerate(output) if o.get("type") == "function_call"]
     replay = scenario["input"] + rewritten_output(output) + user("Go on, in one sentence.")
     result["variants"] = {}
     for vname, extra in M6_VARIANTS.items():
         body = {"model": model, "input": copy.deepcopy(replay), "tools": scenario["tools"], **extra}
-        result["variants"][vname] = summary(*post_json(key, body))
+        result["variants"][vname] = summary(*post_json(key, body, base_url))
     return result
 
 
@@ -393,6 +458,7 @@ def capture(
     only: list[str],
     effort: str | None,
     dry_run: bool,
+    base_url: str = API,
 ) -> None:
     out.mkdir(parents=True, exist_ok=True)
     safe = model.replace("/", "_")
@@ -410,12 +476,12 @@ def capture(
                 written += 1
                 continue
             if api == "responses" and name in TWO_REQUEST:
-                result = two_request(key, model, name, body)
+                result = two_request(key, model, name, body, base_url)
                 (out / f"{stem}.measure.json").write_text(json.dumps(result, indent=2) + "\n")
                 print(f"{stem}.measure.json")
                 continue
             try:
-                with urllib.request.urlopen(request(key, "POST", path, body), timeout=300) as r:
+                with urllib.request.urlopen(request(base_url, key, "POST", path, body), timeout=300) as r:
                     raw = r.read()
                 (out / f"{stem}.sse").write_bytes(raw)
                 # One current result per stem: drop a stale error from an earlier run.
@@ -430,10 +496,316 @@ def capture(
         print(f"dry run: wrote {written} request files to {out}")
 
 
+# --- vLLM and Ollama (SMA-762 spec § 5.2, § 5.3) -------------------------------------------------
+
+WEATHER_TEXT = "What is the weather in Paris now? Use unit c."
+UPSTREAM_TOOLS = [{"type": "function", "function": f} for f in FUNCTIONS]
+
+UPSTREAM_SCENARIOS = {
+    "single_call": {"messages": user(WEATHER_TEXT), "tools": UPSTREAM_TOOLS},
+    "parallel_calls": {"messages": user(PARALLEL), "tools": UPSTREAM_TOOLS, "parallel_tool_calls": True},
+    "text_only": {
+        "messages": user("Write one sentence about the sea. Do not call a tool."),
+        "tools": UPSTREAM_TOOLS,
+    },
+    "text_then_call": {
+        "messages": user(
+            "First write one short sentence that says what you will do. "
+            "Then call get_weather for Lima (unit c)."
+        ),
+        "tools": UPSTREAM_TOOLS,
+    },
+    "n2": {"messages": user(WEATHER_TEXT), "tools": UPSTREAM_TOOLS, "n": 2},
+}
+
+
+def upstream_body(
+    model: str,
+    scenario: dict,
+    *,
+    mode: str,
+    tool_choice: str,
+    thinking: str,
+    server: str,
+    include_usage: bool,
+    extra: dict,
+) -> dict:
+    body: dict = {"model": model, "temperature": 0, "seed": SEED, **copy.deepcopy(scenario)}
+    if mode == "stream":
+        body["stream"] = True
+        if include_usage:
+            body["stream_options"] = {"include_usage": True}
+    else:
+        body["stream"] = False
+    if tool_choice == "named":
+        body["tool_choice"] = {"type": "function", "function": {"name": "get_weather"}}
+    else:
+        body["tool_choice"] = tool_choice
+    if thinking == "off":
+        if server == "vllm":
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        else:
+            # On Ollama's /v1, `think: false` alone has no effect (measured, see the upstreams
+            # README); `reasoning_effort: "none"` turns thinking off.
+            body["think"] = False
+            body["reasoning_effort"] = "none"
+    body.update(extra)
+    return body
+
+
+def capture_upstream(
+    base_url: str, key: str | None, a: argparse.Namespace, extra: dict, only: list[str]
+) -> None:
+    a.out.mkdir(parents=True, exist_ok=True)
+    ext = "sse" if a.mode == "stream" else "json"
+    written = 0
+    for name, scenario in UPSTREAM_SCENARIOS.items():
+        if only and name not in only:
+            continue
+        body = upstream_body(
+            a.model,
+            scenario,
+            mode=a.mode,
+            tool_choice=a.tool_choice,
+            thinking=a.thinking,
+            server=a.server,
+            include_usage=not a.no_include_usage,
+            extra=extra,
+        )
+        for n in range(1, a.runs + 1):
+            fname = f"{a.config}__{name}__r{n}.{ext}"
+            sidecar = json.dumps(body, indent=2) + "\n"
+            if a.dry_run:
+                # Its own name: a dry run must not replace the sidecar of an existing capture.
+                (a.out / f"{fname}.dryrun.request.json").write_text(sidecar)
+                written += 1
+                continue
+            try:
+                with urllib.request.urlopen(request(base_url, key, "POST", "/chat/completions", body), timeout=600) as r:
+                    status, raw, target = r.status, r.read(), fname
+            except urllib.error.HTTPError as e:
+                status, target = e.code, fname + ".error.json"
+                raw = json.dumps({"status": e.code, "body": e.read().decode("utf-8", "replace")}, indent=2).encode()
+                raw += b"\n"
+            (a.out / target).write_bytes(raw)
+            # The sidecar comes after the response: a transport error before it leaves the old
+            # capture and its old sidecar together.
+            (a.out / f"{fname}.request.json").write_text(sidecar)
+            written += 1
+            # One current result per file: drop a stale result of the other kind from an earlier run.
+            stale = fname + ".error.json" if target == fname else fname
+            (a.out / stale).unlink(missing_ok=True)
+            line = {"file": target, "status": status, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "run": n}
+            with (a.out / "runs.jsonl").open("a") as f:
+                f.write(json.dumps(line) + "\n")
+            print(f"{target} HTTP {status} {len(raw)} bytes")
+    if a.dry_run:
+        print(f"dry run: wrote {written} request files to {a.out}")
+
+
+class FakeResponse:
+    def __init__(self, raw: bytes) -> None:
+        self.raw, self.status = raw, 200
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def read(self, *_: object) -> bytes:
+        return self.raw
+
+
+def offline_checks(check) -> None:
+    """The key file, the base URL and the stale-result cleanup, with `urlopen` replaced. Sends nothing."""
+    import contextlib
+    import io
+    import tempfile
+    import types
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = pathlib.Path(d)
+        kf = tmp / "k"
+        kf.write_text("sk-test\n")
+        loop = "http://127.0.0.1:8000/v1"
+        check(load_key(loop, kf, False) == ("sk-test", None), "key file read for loopback")
+        check(load_key(loop, None, False) == (None, None), "no key for loopback without a key file")
+        check(load_key(API, None, False)[1] is not None, "missing key for api")
+        check(load_key(API, kf, True) == (None, None), "dry run reads no key")
+        (tmp / "e").write_text(" \n")
+        check(load_key(loop, tmp / "e", False)[1] == "the key file is empty", "empty key file")
+
+        sent: list[str] = []
+        plan: list[object] = []
+
+        def fake_urlopen(req, timeout=None):
+            sent.append(req.full_url)
+            nxt = plan.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            if isinstance(nxt, int):
+                raise urllib.error.HTTPError(req.full_url, nxt, "x", {}, io.BytesIO(b"{}"))
+            return FakeResponse(nxt)
+
+        real = urllib.request.urlopen
+        urllib.request.urlopen = fake_urlopen
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        try:
+            base = "http://127.0.0.1:9/alt"
+            # The openai suite: chat, then the Responses two-request path, at the selected base URL.
+            out = tmp / "o"
+            first = next(iter(SCENARIOS))
+            plan[:] = [400, b"data: x\n\n"]
+            capture(None, "chat", "m", 1, out, [first], None, False, base)
+            check((out / f"m__{first}__1.error.json").exists(), "chat error written")
+            capture(None, "chat", "m", 1, out, [first], None, False, base)
+            check((out / f"m__{first}__1.sse").exists(), "chat capture written")
+            check(not (out / f"m__{first}__1.error.json").exists(), "chat stale error removed")
+            two = next(iter(TWO_REQUEST))
+            plan[:] = [400]
+            capture(None, "responses", "m", 1, out, [two], None, False, base)
+            check(len(sent) == 3 and all(u.startswith(base + "/") for u in sent), f"openai base url {sent}")
+
+            # The upstream suite: a capture removes a stale error file, an error removes a stale capture.
+            sent.clear()
+            ua = types.SimpleNamespace(
+                out=tmp / "u", mode="stream", model="m", tool_choice="auto", thinking="on", server="vllm",
+                no_include_usage=False, runs=1, config="c", dry_run=False,
+            )
+            plan[:] = [b"data: [DONE]\n\n"]
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            plan[:] = [500]
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            check(not (ua.out / "c__single_call__r1.sse").exists(), "upstream stale capture removed")
+            check((ua.out / "c__single_call__r1.sse.error.json").exists(), "upstream error written")
+            plan[:] = [b"data: [DONE]\n\n"]
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            check(not (ua.out / "c__single_call__r1.sse.error.json").exists(), "upstream stale error removed")
+            check(all(u == base + "/chat/completions" for u in sent), f"upstream base url {sent}")
+
+            # The sidecar pairs with its capture: a dry run writes its own name, and a transport
+            # error leaves the old capture and the old sidecar together.
+            cap, side = ua.out / "c__single_call__r1.sse", ua.out / "c__single_call__r1.sse.request.json"
+            before = side.read_text()
+            check(json.loads(before)["model"] == "m", "live sidecar written")
+            ua.model, ua.dry_run = "other", True
+            capture_upstream(base, None, ua, {}, ["single_call"])
+            check(side.read_text() == before, "dry run keeps the capture sidecar")
+            dry = ua.out / "c__single_call__r1.sse.dryrun.request.json"
+            check(json.loads(dry.read_text())["model"] == "other", "dry run writes its own file")
+            ua.dry_run = False
+            plan[:] = [urllib.error.URLError("reset")]
+            raw_before = cap.read_bytes()
+            try:
+                capture_upstream(base, None, ua, {}, ["single_call"])
+                check(False, "a transport error propagates")
+            except urllib.error.URLError:
+                pass
+            check(side.read_text() == before and cap.read_bytes() == raw_before, "transport error keeps the pair")
+
+            # --list-models: the OpenAI prefix filter only when asked for.
+            ids = {"data": [{"id": "gpt-x"}, {"id": "o9"}, {"id": "qwen3.6:35b-a3b"}, {"id": "nvidia/Q"}]}
+            for openai_only, want in ((True, ["gpt-x", "o9"]), (False, ["gpt-x", "nvidia/Q", "o9", "qwen3.6:35b-a3b"])):
+                plan[:] = [json.dumps(ids).encode()]
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    list_models(base, None, openai_only)
+                check(buf.getvalue().split() == want, f"list_models {openai_only}: {buf.getvalue().split()}")
+        finally:
+            quiet.__exit__(None, None, None)
+            urllib.request.urlopen = real
+
+
+def self_test() -> int:
+    failures: list[str] = []
+
+    def check(cond: bool, what: str) -> None:
+        if not cond:
+            failures.append(what)
+            raise AssertionError(what)
+
+    def build(sc: dict, server: str, **kw) -> dict:
+        args = {"mode": "stream", "tool_choice": "auto", "thinking": "on", "include_usage": True, "extra": {}}
+        args.update(kw)
+        return upstream_body("m", sc, server=server, **args)
+
+    try:
+        for server in ("vllm", "ollama"):
+            for name, sc in UPSTREAM_SCENARIOS.items():
+                b = build(sc, server, mode="body")
+                check("stream_options" not in b and b["stream"] is False, f"body mode {server} {name}")
+                b = build(sc, server)
+                check(b["stream_options"] == {"include_usage": True} and b["stream"] is True, f"stream {name}")
+                b = build(sc, server, include_usage=False)
+                check("stream_options" not in b, f"no usage {server} {name}")
+                for tc in ("auto", "required", "named"):
+                    for th in ("on", "off"):
+                        b = build(sc, server, tool_choice=tc, thinking=th)
+                        check(b["temperature"] == 0 and b["seed"] == 762, "temperature and seed")
+                        want = {"type": "function", "function": {"name": "get_weather"}} if tc == "named" else tc
+                        check(b["tool_choice"] == want, f"tool_choice {tc}")
+                        key = "chat_template_kwargs" if server == "vllm" else "think"
+                        other = "think" if server == "vllm" else "chat_template_kwargs"
+                        check(other not in b, f"wrong switch {server} {th}")
+                        if th == "off":
+                            want_sw = {"enable_thinking": False} if server == "vllm" else False
+                            check(b[key] == want_sw, f"thinking off {server}")
+                        else:
+                            check(key not in b, f"thinking on {server}")
+                        want_re = "none" if (server, th) == ("ollama", "off") else None
+                        check(b.get("reasoning_effort") == want_re, f"reasoning_effort {server} {th}")
+        b = build(UPSTREAM_SCENARIOS["n2"], "vllm", extra={"think": True})
+        check(b["n"] == 2 and b["think"] is True, "n2 and extra")
+        b = build(UPSTREAM_SCENARIOS["single_call"], "ollama", thinking="off", extra={"reasoning_effort": "low"})
+        check(b["reasoning_effort"] == "low" and b["think"] is False, "extra body overrides last")
+        # A redirect keeps the key only to the same origin.
+        h = SameOriginAuth()
+        for new, keep in (
+            ("https://api.openai.com/v1/models?x=1", True),
+            ("https://API.openai.com:443/v1/m", True),
+            ("https://evil.example/v1/models", False),
+            ("http://api.openai.com/v1/models", False),
+            ("https://api.openai.com:8443/v1/models", False),
+        ):
+            r = h.redirect_request(request(API, "k", "GET", "/models"), None, 302, "Found", {}, new)
+            got = r.get_header("Authorization")
+            check(got == ("Bearer k" if keep else None), f"redirect to {new}: {got}")
+            check(r.get_header("User-agent") == "sse-capture/1", f"redirect keeps other headers {new}")
+        opener = urllib.request.build_opener(SameOriginAuth())
+        check(any(isinstance(x, SameOriginAuth) for x in opener.handlers), "opener uses SameOriginAuth")
+        check(
+            not any(type(x) is urllib.request.HTTPRedirectHandler for x in opener.handlers),
+            "opener has no default redirect handler",
+        )
+        check("Authorization" not in request("http://127.0.0.1:8000/v1", None, "POST", "/chat/completions", {}).headers, "no auth header")
+        check(request(API, "k", "GET", "/models").get_header("Authorization") == "Bearer k", "bearer")
+        for url in ("http://127.0.0.1:8000/v1", "http://localhost:11434/v1", "http://[::1]:8000/v1"):
+            check(is_loopback(url), f"loopback {url}")
+        for url in ("https://api.openai.com/v1", "http://127.0.0.1.example.com/v1"):
+            check(not is_loopback(url), f"not loopback {url}")
+        check(needs_key("http://127.0.0.1:8000/v1", False) is False, "needs_key loopback")
+        check(needs_key(API, False) is True, "needs_key api")
+        check(needs_key(API, True) is False, "needs_key dry run")
+        offline_checks(check)
+    except AssertionError:
+        print(f"self-test FAILED: {failures[0]}", file=sys.stderr)
+        return 1
+    print("capture self-test: all checks passed")
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
+    p.add_argument("--suite", choices=["openai", "upstream"], default="openai")
     p.add_argument("--api", choices=["chat", "responses"], default="chat")
-    p.add_argument("--key-file", type=pathlib.Path, help="required for every live mode")
+    p.add_argument("--base-url", default=API, help="the API root; a loopback host needs no key")
+    p.add_argument(
+        "--key-file",
+        type=pathlib.Path,
+        help="required for every live mode on a non-loopback host; read for a loopback host too when given",
+    )
     p.add_argument("--dry-run", action="store_true", help="write the request bodies and send nothing")
     p.add_argument("--list-models", action="store_true")
     p.add_argument("--model")
@@ -443,14 +815,27 @@ def main() -> int:
         "--only",
         nargs="*",
         default=[],
-        help=f"chat: {', '.join(SCENARIOS)}. responses: {', '.join(RESPONSES_SCENARIOS)}",
+        help=f"openai chat: {', '.join(SCENARIOS)}. responses: {', '.join(RESPONSES_SCENARIOS)}. "
+        f"upstream: {', '.join(UPSTREAM_SCENARIOS)}",
     )
     p.add_argument("--reasoning-effort")
+    p.add_argument("--server", choices=["vllm", "ollama"], help="upstream suite: the server")
+    p.add_argument("--config", help="upstream suite: the configuration name, the start of each file name")
+    p.add_argument("--mode", choices=["stream", "body"], default="stream")
+    p.add_argument("--tool-choice", choices=["auto", "required", "named"], default="auto")
+    p.add_argument("--thinking", choices=["on", "off"], default="on")
+    p.add_argument("--no-include-usage", action="store_true")
+    p.add_argument("--extra-body", default="{}", help="a JSON object that is merged into each upstream body")
+    p.add_argument("--self-test", action="store_true")
     a = p.parse_args()
-    valid = SCENARIOS if a.api == "chat" else RESPONSES_SCENARIOS
+    if a.self_test:
+        return self_test()
+    install_opener()
+    upstream = a.suite == "upstream"
+    valid = UPSTREAM_SCENARIOS if upstream else SCENARIOS if a.api == "chat" else RESPONSES_SCENARIOS
     bad = [s for s in a.only if s not in valid]
     if bad:
-        print(f"unknown scenario for --api {a.api}: {', '.join(bad)}", file=sys.stderr)
+        print(f"unknown scenario: {', '.join(bad)}", file=sys.stderr)
         print(f"valid choices: {', '.join(valid)}", file=sys.stderr)
         return 2
     if a.dry_run and a.list_models:
@@ -459,19 +844,30 @@ def main() -> int:
     if not a.list_models and not a.model:
         print("--model is required", file=sys.stderr)
         return 2
-    key = None
-    if not a.dry_run:
-        if a.key_file is None:
-            print("--key-file is required for every live mode", file=sys.stderr)
+    extra: dict = {}
+    if upstream:
+        if not a.server or not a.config:
+            print("--suite upstream requires --server, --config and --model", file=sys.stderr)
             return 2
-        key = a.key_file.expanduser().read_text().strip()
-        if not key:
-            print("the key file is empty", file=sys.stderr)
+        try:
+            extra = json.loads(a.extra_body)
+        except json.JSONDecodeError as e:
+            print(f"--extra-body is not JSON: {e}", file=sys.stderr)
             return 2
+        if not isinstance(extra, dict):
+            print("--extra-body must be a JSON object", file=sys.stderr)
+            return 2
+    key, err = load_key(a.base_url, a.key_file, a.dry_run)
+    if err:
+        print(err, file=sys.stderr)
+        return 2
     if a.list_models:
-        list_models(key)
+        list_models(a.base_url, key, a.suite == "openai" and a.base_url.rstrip("/") == API)
         return 0
-    capture(key, a.api, a.model, a.runs, a.out, a.only, a.reasoning_effort, a.dry_run)
+    if upstream:
+        capture_upstream(a.base_url, key, a, extra, a.only)
+        return 0
+    capture(key, a.api, a.model, a.runs, a.out, a.only, a.reasoning_effort, a.dry_run, a.base_url)
     return 0
 
 
