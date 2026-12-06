@@ -940,7 +940,9 @@ Run `moon run paigasus-agent-host-rs:dev`. The command calls `scripts/dev.sh`.
 
 The script starts a Postgres 16 container on a free port of `127.0.0.1`. Then it runs
 `cargo run --locked -p paigasus-agent-host` with `AGENT_HOST_DATABASE_URL` and
-`AGENT_HOST_HTTP_ADDR=127.0.0.1:<free port>`. The script prints both ports. Press Ctrl-C to stop
+`AGENT_HOST_HTTP_ADDR=127.0.0.1:<free port>`. It also sets `AGENT_HOST_WORKER__ENABLED=false`
+unless you set that variable. The worker needs `[permissions]`, and that section needs IAM, the
+gateway and NATS (SMA-793). The script prints both ports. Press Ctrl-C to stop
 the service. The script then removes its container.
 
 Use `scripts/dev.sh --check` to test the boot. The script builds the service first. Then it starts
