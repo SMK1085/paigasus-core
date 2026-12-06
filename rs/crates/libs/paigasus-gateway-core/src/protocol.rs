@@ -101,15 +101,16 @@ pub(crate) enum Step {
 }
 
 pub(crate) enum StepError {
-    Malformed,
+    /// The name of the rule that failed (SMA-762).
+    Malformed(&'static str),
     Deviation(&'static str),
     /// A record after the terminal event (SMA-769 R3): dropped and counted, never a failure.
     AfterEnd,
 }
 
 impl From<Malformed> for StepError {
-    fn from(_: Malformed) -> Self {
-        StepError::Malformed
+    fn from(m: Malformed) -> Self {
+        StepError::Malformed(m.0)
     }
 }
 
@@ -148,6 +149,14 @@ pub(crate) trait Protocol: Send {
     fn known_calls(&self, hold: HoldKey) -> Vec<(u32, String)>;
     /// Pass-through framing, with no classification (P-4).
     fn unframed(&self, rec: Record) -> Bytes;
+    /// SMA-762 § 5.6: for a failing record (`Malformed` or `Deviation`) that carries tool data,
+    /// mark the hold of the data open and return its key, so that a block can give its notice.
+    /// `None`: no tool data. `step` changed no state for the record, so the hold is the one the
+    /// data would have had. Every stream format implements it; the default is for a format without
+    /// the rule.
+    fn failed_tool_hold(&mut self, _data: &[u8]) -> Option<HoldKey> {
+        None
+    }
     /// The argument and raw-entry bytes the protocol still holds, measured exactly. Tests only.
     #[cfg(test)]
     fn retained(&self) -> usize;

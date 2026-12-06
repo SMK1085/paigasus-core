@@ -2664,6 +2664,64 @@ pub mod authorization_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn check_agent_principal(
+            &mut self,
+            request: impl tonic::IntoRequest<super::CheckAgentPrincipalRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CheckAgentPrincipalResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.AuthorizationService/CheckAgentPrincipal",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.AuthorizationService",
+                        "CheckAgentPrincipal",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn check_principal_bind(
+            &mut self,
+            request: impl tonic::IntoRequest<super::CheckPrincipalBindRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CheckPrincipalBindResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.AuthorizationService/CheckPrincipalBind",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.AuthorizationService",
+                        "CheckPrincipalBind",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -2740,6 +2798,20 @@ pub mod authorization_service_server {
             request: tonic::Request<super::RetireSystemPolicyRequest>,
         ) -> std::result::Result<
             tonic::Response<super::RetireSystemPolicyResponse>,
+            tonic::Status,
+        >;
+        async fn check_agent_principal(
+            &self,
+            request: tonic::Request<super::CheckAgentPrincipalRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CheckAgentPrincipalResponse>,
+            tonic::Status,
+        >;
+        async fn check_principal_bind(
+            &self,
+            request: tonic::Request<super::CheckPrincipalBindRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CheckPrincipalBindResponse>,
             tonic::Status,
         >;
     }
@@ -3228,6 +3300,104 @@ pub mod authorization_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = RetireSystemPolicySvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.AuthorizationService/CheckAgentPrincipal" => {
+                    #[allow(non_camel_case_types)]
+                    struct CheckAgentPrincipalSvc<T: AuthorizationService>(pub Arc<T>);
+                    impl<
+                        T: AuthorizationService,
+                    > tonic::server::UnaryService<super::CheckAgentPrincipalRequest>
+                    for CheckAgentPrincipalSvc<T> {
+                        type Response = super::CheckAgentPrincipalResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CheckAgentPrincipalRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AuthorizationService>::check_agent_principal(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CheckAgentPrincipalSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.AuthorizationService/CheckPrincipalBind" => {
+                    #[allow(non_camel_case_types)]
+                    struct CheckPrincipalBindSvc<T: AuthorizationService>(pub Arc<T>);
+                    impl<
+                        T: AuthorizationService,
+                    > tonic::server::UnaryService<super::CheckPrincipalBindRequest>
+                    for CheckPrincipalBindSvc<T> {
+                        type Response = super::CheckPrincipalBindResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CheckPrincipalBindRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AuthorizationService>::check_principal_bind(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CheckPrincipalBindSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -4411,6 +4581,7 @@ pub mod user_service_client {
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
+    ///
     #[derive(Debug, Clone)]
     pub struct UserServiceClient<T> {
         inner: tonic::client::Grpc<T>,
@@ -4491,6 +4662,7 @@ pub mod user_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
+        ///
         pub async fn create_user(
             &mut self,
             request: impl tonic::IntoRequest<super::CreateUserRequest>,
@@ -4515,6 +4687,7 @@ pub mod user_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.UserService", "CreateUser"));
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn find_user_by_email(
             &mut self,
             request: impl tonic::IntoRequest<super::FindUserByEmailRequest>,
@@ -4640,6 +4813,7 @@ pub mod user_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with UserServiceServer.
     #[async_trait]
     pub trait UserService: std::marker::Send + std::marker::Sync + 'static {
+        ///
         async fn create_user(
             &self,
             request: tonic::Request<super::CreateUserRequest>,
@@ -4647,6 +4821,7 @@ pub mod user_service_server {
             tonic::Response<super::CreateUserResponse>,
             tonic::Status,
         >;
+        ///
         async fn find_user_by_email(
             &self,
             request: tonic::Request<super::FindUserByEmailRequest>,
@@ -4676,6 +4851,7 @@ pub mod user_service_server {
             tonic::Status,
         >;
     }
+    ///
     #[derive(Debug)]
     pub struct UserServiceServer<T> {
         inner: Arc<T>,
@@ -6126,6 +6302,95 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /** SMA-793: the agent policy set of an org (Pgs::Agents).
+*/
+        pub async fn put_agent_policy_set(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PutAgentPolicySetRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutAgentPolicySetResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/PutAgentPolicySet",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ToolPolicyService",
+                        "PutAgentPolicySet",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn get_agent_policy_set(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetAgentPolicySetRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetAgentPolicySetResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/GetAgentPolicySet",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ToolPolicyService",
+                        "GetAgentPolicySet",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn get_compiled_agent_policies(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetCompiledAgentPoliciesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetCompiledAgentPoliciesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/GetCompiledAgentPolicies",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ToolPolicyService",
+                        "GetCompiledAgentPolicies",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -6264,6 +6529,29 @@ pub mod tool_policy_service_server {
             request: tonic::Request<super::RunToolPolicyRecompileRequest>,
         ) -> std::result::Result<
             tonic::Response<super::RunToolPolicyRecompileResponse>,
+            tonic::Status,
+        >;
+        /** SMA-793: the agent policy set of an org (Pgs::Agents).
+*/
+        async fn put_agent_policy_set(
+            &self,
+            request: tonic::Request<super::PutAgentPolicySetRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutAgentPolicySetResponse>,
+            tonic::Status,
+        >;
+        async fn get_agent_policy_set(
+            &self,
+            request: tonic::Request<super::GetAgentPolicySetRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetAgentPolicySetResponse>,
+            tonic::Status,
+        >;
+        async fn get_compiled_agent_policies(
+            &self,
+            request: tonic::Request<super::GetCompiledAgentPoliciesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetCompiledAgentPoliciesResponse>,
             tonic::Status,
         >;
     }
@@ -7117,6 +7405,155 @@ pub mod tool_policy_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = RunToolPolicyRecompileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/PutAgentPolicySet" => {
+                    #[allow(non_camel_case_types)]
+                    struct PutAgentPolicySetSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::PutAgentPolicySetRequest>
+                    for PutAgentPolicySetSvc<T> {
+                        type Response = super::PutAgentPolicySetResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::PutAgentPolicySetRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::put_agent_policy_set(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PutAgentPolicySetSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/GetAgentPolicySet" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetAgentPolicySetSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::GetAgentPolicySetRequest>
+                    for GetAgentPolicySetSvc<T> {
+                        type Response = super::GetAgentPolicySetResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetAgentPolicySetRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::get_agent_policy_set(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetAgentPolicySetSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/GetCompiledAgentPolicies" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetCompiledAgentPoliciesSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::GetCompiledAgentPoliciesRequest>
+                    for GetCompiledAgentPoliciesSvc<T> {
+                        type Response = super::GetCompiledAgentPoliciesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::GetCompiledAgentPoliciesRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::get_compiled_agent_policies(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetCompiledAgentPoliciesSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

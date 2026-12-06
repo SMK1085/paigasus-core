@@ -138,6 +138,8 @@ async fn serve() -> anyhow::Result<()> {
     let decision_log = runtime::build_decision_log(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
     let tool_policy_runtime = runtime::build_tool_policy(&config, decision_log.recorder, history.history)?;
     let tool_interception = runtime::tool_interception(&config, &tool_policy_runtime);
+    // SMA-793: the screen route of the agent host, over the same pipeline, cache and limits.
+    let agent_screen = runtime::build_agent_screen(&config, &tool_policy_runtime, limits.limits.clone());
     let tool_policy = tool_policy_runtime.policy;
 
     // SMA-750 D3, D4: the Anthropic client and the `/v1/messages` group, only with
@@ -183,13 +185,21 @@ async fn serve() -> anyhow::Result<()> {
                 timeout: Duration::from_secs(export.timeout_secs),
             };
             tracing::info!("the decision trace export route is on (SMA-802)");
-            Some(Arc::new(DecisionTraceExport::new(Arc::new(source), Arc::clone(&iam), limits, Arc::new(std::time::SystemTime::now))))
+            let source = Arc::new(source);
+            let clock: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync> = Arc::new(std::time::SystemTime::now);
+            // One export core: both routes share its org slots and its semaphore (the consumer budget of SMA-802).
+            let trace = Arc::new(DecisionTraceExport::new(source, Arc::clone(&iam), limits, clock));
+            let agent = paigasus_gateway::application::agent_decision_export::AgentDecisionExport::new(Arc::clone(&trace));
+            (Some(trace), Some(Arc::new(agent)))
         }
-        None => None,
+        None => (None, None),
     };
+    let (decision_trace, agent_export) = decision_trace;
 
     let state = AppState {
         decision_trace,
+        agent_export,
+        agent_screen: Some(agent_screen),
         iam,
         openai: Arc::new(openai),
         max_request_bytes: config.max_request_bytes,

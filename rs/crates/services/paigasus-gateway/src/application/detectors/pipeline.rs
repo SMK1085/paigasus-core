@@ -119,6 +119,13 @@ impl JudgeSelect {
             _ => self.always_tools.contains(tool),
         }
     }
+
+    /// Whether a call counts as an `always_tools` call (SMA-793 § 5.4, `DetectBatch::judge_all`):
+    /// no earlier finding is above `max`.
+    #[must_use]
+    pub fn selects_always(&self, earlier: &[Finding]) -> bool {
+        earlier.iter().map(|f| f.severity).max().is_none_or(|s| s <= self.max)
+    }
 }
 
 /// The judge of the pipeline (SMA-857 PD1): the detector, its own stage budget (D6) and its
@@ -380,6 +387,8 @@ impl DetectorPipeline {
             .iter()
             .copied()
             .filter(|&i| match &batch.subjects[i] {
+                // SMA-793 § 5.4: with `judge_all`, every call is an `always_tools` call.
+                Subject::Call { .. } if batch.judge_all => select.selects_always(&findings[i]),
                 Subject::Call { invocation, .. } => select.selects(&invocation.name, &findings[i]),
                 Subject::Result { .. } => false,
             })
@@ -400,13 +409,23 @@ impl DetectorPipeline {
             return (found, false);
         };
         let m = chosen.len();
+        // SMA-793 § 5.4: the admission runs only now, when the judge selected a call. A refusal
+        // gives its finding to each selected call, and the judge does not run.
+        let charger = match &batch.judge_admission {
+            None => batch.charger.clone(),
+            Some(admission) => match tokio::time::timeout_at(deadline, admission.admit()).await {
+                Ok(Ok(charger)) => charger,
+                Ok(Err(finding)) => return (chosen.into_iter().map(|i| (i, vec![finding.clone()])).collect(), false),
+                Err(_) => return (chosen.into_iter().zip(failed(Stage::Judge, stage.detector.as_ref(), DetectorError::Timeout, m)).collect(), false),
+            },
+        };
         let cut = (Instant::now() + stage.timeout).min(deadline);
         let judge_batch = Arc::new(DetectBatch {
             earlier: chosen.iter().map(|&i| findings[i].clone()).collect(),
             caller: batch.caller.clone(),
             deadline: cut,
             messages: batch.messages.clone(),
-            charger: batch.charger.clone(),
+            charger,
             ..DetectBatch::new(
                 batch.side,
                 batch.org,
@@ -1585,6 +1604,35 @@ mod tests {
         assert!(s.selects("t", &[info]), "below the band, a listed tool still selects");
         assert!(!s.selects("t", &[low(), high()].concat()), "the highest severity decides");
         assert!(!s.selects("t ", &[]) && !s.selects("", &[]), "exact");
+    }
+
+    /// SMA-793 § 5.4: with `judge_all`, every call counts as an `always_tools` call. A call with no
+    /// finding, or a finding below the band, goes to the judge. A call above `max` still does not.
+    /// Without `judge_all`, the band rules stay as they are.
+    #[tokio::test]
+    async fn judge_all_makes_every_call_an_always_tools_call() {
+        async fn selected_all(judge_all: bool, found: Vec<Vec<Finding>>) -> Option<Vec<usize>> {
+            let judge = RecordingDetector::new("judge", vec![]);
+            let n = found.len();
+            let p = pipeline(
+                Arc::new(FixedStage(found)),
+                vec![],
+                Some(stage(judge.clone() as Arc<dyn Detector>, 500, &[])),
+                Duration::from_millis(500),
+            );
+            let mut batch = judged((0..n).map(|i| call(i, "{}")).collect(), Some(org_a()), &[], true);
+            batch.judge_all = judge_all;
+            p.run(batch, far()).await;
+            judge.batches().first().map(|b| indices(b))
+        }
+        let info = || vec![Finding::new(DETECTOR_KERNEL, "unparsed_arguments", Severity::Info, "")];
+        let low = || vec![built(INVALID_ARGS, Severity::Low)];
+        let high = || vec![built(SECRET_IN_ARGS, Severity::High)];
+        assert_eq!(selected_all(true, vec![vec![], info(), low(), high()]).await, Some(vec![0, 1, 2]));
+        assert_eq!(selected_all(false, vec![vec![], info(), low(), high()]).await, Some(vec![2]), "without judge_all the band decides");
+        assert!(!DetectBatch::new(Side::Response, None, None, vec![], None).judge_all, "new sets judge_all = false");
+        let s = JudgeSelect::default();
+        assert!(s.selects_always(&[]) && s.selects_always(&info()) && !s.selects_always(&high()));
     }
 
     /// D4: when no call is selected, the judge stage does not run: no batch, no timer, no metric,

@@ -4,6 +4,7 @@
 //! No I/O, no SeaORM, no axum/tonic — the service crate provides adapters (ADR-0005,
 //! hexagonal). IDs/PRNs come from `paigasus-kernel`; time/entropy are injected via ports.
 
+pub mod agent_policy;
 pub mod api_key;
 pub mod audit;
 pub mod authn;

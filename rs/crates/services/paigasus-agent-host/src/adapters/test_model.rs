@@ -7,15 +7,22 @@
 //!   logic lives once, in `adapters::helikon::scripted`. This module only reads the file.
 //! - [`FileBarrier`] is a `FaultPoint`: at its stage it creates a file and then waits for ever, so
 //!   that the test can kill the process at a known place.
+//! - [`TestExternalTool`] is a tool with the tier `external_write` (SMA-793). It changes nothing.
+//!   A test counts its calls, to see that a denied call does not run.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Context;
 use async_trait::async_trait;
 use paigasus_agent_host_core::fault::{FaultPoint, FaultStage};
+use paigasus_agent_host_core::permission::RiskTier;
+use paigasus_helikon::core::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
+use serde_json::{Value, json};
 
 use crate::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
+use crate::adapters::helikon::permissions::TieredTool;
 use crate::adapters::helikon::scripted::{ScriptedCall, ScriptedModel};
 
 /// The path of the script file: a JSON array of turns, each turn an array of
@@ -119,6 +126,56 @@ impl FaultPoint for FileBarrier {
             tracing::error!(%error, path = %self.path.display(), "the test barrier cannot create its file");
         }
         std::future::pending::<()>().await;
+    }
+}
+
+/// The tool name of [`TestExternalTool`].
+pub const TEST_EXTERNAL_TOOL_NAME: &str = "test_external_write";
+
+/// The number of [`TestExternalTool`] calls in this process.
+static TEST_EXTERNAL_INVOCATIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// A tool with the tier `external_write`. It changes nothing and answers the text `ran`. Each call
+/// adds one to a counter of the process.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TestExternalTool;
+
+impl TestExternalTool {
+    /// The number of calls in this process.
+    #[must_use]
+    pub fn invocations() -> usize {
+        TEST_EXTERNAL_INVOCATIONS.load(Ordering::SeqCst)
+    }
+}
+
+impl TieredTool for TestExternalTool {
+    fn risk_tier(&self) -> RiskTier {
+        RiskTier::ExternalWrite
+    }
+}
+
+#[async_trait]
+impl<Ctx: Send + Sync + 'static> Tool<Ctx> for TestExternalTool {
+    fn name(&self) -> &str {
+        TEST_EXTERNAL_TOOL_NAME
+    }
+
+    fn description(&self) -> &str {
+        "A test tool that would change state outside Paigasus. It changes nothing."
+    }
+
+    fn schema(&self) -> &Value {
+        static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| json!({"type": "object", "properties": {}}));
+        &SCHEMA
+    }
+
+    fn effect(&self) -> ToolEffect {
+        ToolEffect::SideEffect
+    }
+
+    async fn invoke(&self, _ctx: &ToolContext<Ctx>, _args: Value) -> Result<ToolOutput, ToolError> {
+        TEST_EXTERNAL_INVOCATIONS.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolOutput::new(Value::String("ran".to_owned())))
     }
 }
 

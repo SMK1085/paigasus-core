@@ -5,6 +5,9 @@ layer: 'application'
 language: 'rust'
 
 dependsOn:
+  # SMA-793 Task 18: a `{ workspace = true }` dev-dependency, so this edge is hand-written. The NATS
+  # permission test builds the agent record subject with gateway-core's `agent_subject`.
+  - 'paigasus-gateway-core-rs'
   - 'paigasus-iam-core-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-nats-creds-rs'
@@ -21,6 +24,8 @@ dependsOn:
 # strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams:
+    - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
+    - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-iam-core/src/**/*'
     - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-kernel/src/**/*'
@@ -76,6 +81,9 @@ tasks:
       # SMA-787 — `the_cloudevents_crate_fixtures_are_this_encoders_bytes` reads these files with
       # `include_bytes!`. They belong to another project, so they are inputs here.
       - '/rs/crates/libs/paigasus-cloudevents/tests/fixtures/**/*'
+      # SMA-793 — `the_agent_policy_fixtures_match_iam_output` compares these files with the answers
+      # of IAM. They belong to the agent host project, so they are inputs here.
+      - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_policies/**/*'
     # This task and the two console e2e tasks share one CI runner. This task runs about 520 s of
     # Docker-backed nextest suites, Keycloak e2e included. Overlap starves the browser, so React
     # never hydrates in the console e2e tasks (SMA-718). The mutex stops the three tasks from
@@ -106,5 +114,8 @@ tasks:
       # SMA-787 — `the_cloudevents_crate_fixtures_are_this_encoders_bytes` reads these files with
       # `include_bytes!`. They belong to another project, so they are inputs here.
       - '/rs/crates/libs/paigasus-cloudevents/tests/fixtures/**/*'
+      # SMA-793 — `the_agent_policy_fixtures_match_iam_output` compares these files with the answers
+      # of IAM. They belong to the agent host project, so they are inputs here.
+      - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_policies/**/*'
     options:
       cache: false

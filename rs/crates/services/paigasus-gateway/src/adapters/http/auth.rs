@@ -376,8 +376,14 @@ async fn api_key_caller(iam: &dyn Iam, token: &str, resp: IntrospectApiKeyRespon
 /// The D9 self-query, shared by every credential: the caller's OWN credential, the caller's OWN
 /// introspected principal, `InvokeModel`, and the resolved scope.
 async fn authorize_self(iam: &dyn Iam, caller: &CallerCredential, principal_prn: &str, scope_prn: &str, key_id: Option<&str>) -> Result<(), GatewayError> {
+    authorize_self_for(iam, caller, principal_prn, INVOKE_MODEL_ACTION, scope_prn, key_id).await
+}
+
+/// The self-query of `action` on `scope_prn`, with the metric, the error map and the error log of
+/// the `InvokeModel` ask. The screen route (SMA-793) asks `ScreenToolCalls` with it.
+pub(crate) async fn authorize_self_for(iam: &dyn Iam, caller: &CallerCredential, principal_prn: &str, action: &str, scope_prn: &str, key_id: Option<&str>) -> Result<(), GatewayError> {
     let started = Instant::now();
-    match iam.is_authorized_self(caller, principal_prn, INVOKE_MODEL_ACTION, scope_prn).await {
+    match iam.is_authorized_self(caller, principal_prn, action, scope_prn).await {
         Ok(true) => {
             record_iam_call("authorize", "ok", started);
             Ok(())

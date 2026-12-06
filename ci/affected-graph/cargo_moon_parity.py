@@ -599,7 +599,8 @@ UPSTREAM_INPUT_TASKS = ("build", "test", "lint")
 
 # Consumer -> upstream pairs deliberately declared in `fileGroups.upstreams` WITHOUT being in the
 # crate's Moon closure. A6 is strict-equality (SMA-429's default-deny model), so an intentional
-# over-approximation needs an entry here with a non-empty reason. Three entries today (SMA-787 twice, SMA-851).
+# over-approximation needs an entry here with a non-empty reason. Six entries today (SMA-787 twice, SMA-851, SMA-762,
+# SMA-793 twice).
 #
 # MIND THE KEY SHAPE: it is (moon id, upstream SOURCE DIR) — e.g.
 # ("paigasus-iam-rs", "rs/crates/libs/paigasus-kernel") — NOT the (moon id, moon id) shape
@@ -623,6 +624,21 @@ ALLOW_OVER_APPROXIMATION = {
     # `paigasus-gateway` (`tests/fixtures/`, not `src/`) with `include_str!`.
     ("paigasus-agent-host-rs", "rs/crates/services/paigasus-gateway"): (
         "the gateway model tests read the SMA-750 Anthropic fixtures with include_str!"
+    ),
+    # SMA-762: the gateway's tool_interception.rs test reads the vLLM n2 body capture of
+    # `paigasus-gateway-core` (`tests/fixtures/`, not `src/`) with `include_bytes!`.
+    ("paigasus-gateway-rs", "rs/crates/libs/paigasus-gateway-core"): (
+        "the tool_interception.rs test reads the SMA-762 vLLM n2 body capture of paigasus-gateway-core with include_bytes!"
+    ),
+    # SMA-793 Task 7: the fixture test of `paigasus-iam` compares the compiled agent policy files of
+    # the agent host (`tests/fixtures/`, not `src/`) with the answers of IAM. IAM does not depend on it.
+    ("paigasus-iam-rs", "rs/crates/services/paigasus-agent-host"): (
+        "the agent_policy_fixtures test reads and writes the agent host agent_policies fixtures"
+    ),
+    # SMA-793 Task 13: the gateway half of the screen contract test reads the request and response
+    # fixtures of the agent host (`tests/fixtures/agent_screen/`, not `src/`) with `include_str!`.
+    ("paigasus-gateway-rs", "rs/crates/services/paigasus-agent-host"): (
+        "the agent_screen_contract test reads the agent host agent_screen fixtures with include_str!"
     ),
 }
 

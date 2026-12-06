@@ -81,6 +81,28 @@ pub struct GatewayConfig {
     /// means no history and no Redis connection (D12). The `Defaults` layer has no entry on purpose.
     #[serde(default)]
     pub tool_history: Option<ToolHistoryConfig>,
+    /// SMA-793: the screen route `POST /v1/agent-tool-calls/screen` of the agent host. The table
+    /// is optional; every key has a default.
+    #[serde(default)]
+    pub agent_screen: AgentScreenConfig,
+}
+
+/// `[agent_screen]` (SMA-793 § 5.4): the settings of the screen route for agent tool calls.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentScreenConfig {
+    /// The severity of each judge `detector_error` finding of a screen. The screen route sets it
+    /// after the pipeline, in place of `[tool_policy.detectors.judge] failure_severity`. Default
+    /// `medium`: under the default bundle, a failed judge does not deny by itself.
+    pub judge_failure_severity: FailureSeverityConfig,
+}
+
+impl Default for AgentScreenConfig {
+    fn default() -> Self {
+        Self {
+            judge_failure_severity: FailureSeverityConfig::Medium,
+        }
+    }
 }
 
 /// The IAM gRPC client endpoint G4 dials (`Introspect`/authorization calls). `tls` governs
@@ -1036,7 +1058,7 @@ pub enum WebhookOrgs {
 }
 
 /// The severity of the finding that a failed provider gives (D16). The variants are in rising order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureSeverityConfig {
     Info,
@@ -1200,8 +1222,11 @@ fn default_judge_max_severity() -> FailureSeverityConfig {
 fn default_judge_billing() -> JudgeBilling {
     JudgeBilling::Tenant
 }
+/// The default of `[tool_policy.detectors.judge] max_message_bytes`.
+pub const DEFAULT_JUDGE_MAX_MESSAGE_BYTES: usize = 16_384;
+
 fn default_judge_max_message_bytes() -> usize {
-    16_384
+    DEFAULT_JUDGE_MAX_MESSAGE_BYTES
 }
 fn default_judge_max_argument_bytes() -> usize {
     65_536
@@ -4185,6 +4210,42 @@ mod tests {
             let ok = format!("[decision_log.export]\n{base}\n{limits}");
             assert!(dl_validate(&ok).is_ok(), "{limits}");
         }
+    }
+
+    // --- SMA-793: `[agent_screen]` -----------------------------------------------------------
+
+    #[test]
+    fn agent_screen_defaults_to_medium() {
+        let cfg = tp_load(valid_toml()).expect("loads");
+        assert_eq!(cfg.agent_screen.judge_failure_severity, FailureSeverityConfig::Medium);
+        let set = tp_load(&format!("{}\n[agent_screen]\njudge_failure_severity = \"high\"\n", valid_toml())).expect("loads");
+        assert_eq!(set.agent_screen.judge_failure_severity, FailureSeverityConfig::High);
+        let empty = tp_load(&format!("{}\n[agent_screen]\n", valid_toml())).expect("an empty table loads");
+        assert_eq!(empty.agent_screen.judge_failure_severity, FailureSeverityConfig::Medium);
+    }
+
+    #[test]
+    fn an_unknown_agent_screen_key_is_refused() {
+        let err = tp_load(&format!("{}\n[agent_screen]\njudge_failure_severty = \"high\"\n", valid_toml())).expect_err("a misspelt key fails");
+        assert!(err.contains("judge_failure_severty"), "{err}");
+        assert!(
+            tp_load(&format!("{}\n[agent_screen]\njudge_failure_severity = \"severe\"\n", valid_toml())).is_err(),
+            "an unknown severity fails"
+        );
+    }
+
+    #[test]
+    fn the_example_agent_screen_block_parses() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("# [agent_screen]").expect("the example holds the agent screen block");
+        let block: Vec<String> = example[start..]
+            .lines()
+            .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty())
+            .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+            .collect();
+        let cfg = tp_load(&format!("{}\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        assert_eq!(cfg.agent_screen.judge_failure_severity, FailureSeverityConfig::Medium);
     }
 
     #[test]

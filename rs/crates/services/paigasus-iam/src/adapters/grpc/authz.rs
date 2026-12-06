@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `AuthzGrpc`: the `AuthorizationService` gRPC server (7 RPCs from SMA-444 Task 19, plus
-//! `RetireSystemPolicy` from SMA-501) — a thin
+//! `RetireSystemPolicy` from SMA-501, plus `CheckAgentPrincipal` and `CheckPrincipalBind` from
+//! SMA-793, which call `AppState.agent_principals`) — a thin
 //! adapter over the same `AppState.authorize`/`policies`/`roles` use cases the HTTP
 //! `/v1/authz/*` surface (`adapters::http::authz`) drives: parse the wire request -> call the
 //! application service with the bearer-resolved actor -> convert the result, no business
@@ -27,14 +28,14 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use paigasus_iam_core::authz::model::{ContextValue, PolicyKind};
-use paigasus_iam_core::{AccessRequest, Action, AuditEntry, AuditOutcome, AuthnError, Effect, IdGenerator, PolicyDocument, ProofDefect, RequestContext};
+use paigasus_iam_core::{AccessRequest, Action, AuditEntry, AuditOutcome, AuthnError, Effect, IdGenerator, PolicyDocument, PrincipalId, ProofDefect, RequestContext};
 use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::AuthorizationService;
 use paigasus_proto::paigasus::iam::v1::{
-    AuthorizeAuditedRequest, AuthorizeAuditedResponse, DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest,
-    ListPoliciesResponse, ListRoleGrantsRequest, ListRoleGrantsResponse, PutPolicyRequest, PutPolicyResponse, RetireSystemPolicyRequest, RetireSystemPolicyResponse, RevokeRoleRequest,
-    RevokeRoleResponse,
+    AuthorizeAuditedRequest, AuthorizeAuditedResponse, CheckAgentPrincipalRequest, CheckAgentPrincipalResponse, CheckPrincipalBindRequest, CheckPrincipalBindResponse, DeletePolicyRequest,
+    DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IsAuthorizedRequest, IsAuthorizedResponse, ListPoliciesRequest, ListPoliciesResponse, ListRoleGrantsRequest, ListRoleGrantsResponse,
+    PutPolicyRequest, PutPolicyResponse, RetireSystemPolicyRequest, RetireSystemPolicyResponse, RevokeRoleRequest, RevokeRoleResponse,
 };
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -71,6 +72,13 @@ fn actor_context<T>(request: &Request<T>) -> Result<AuthContext, Status> {
 /// `parse_principal_prn`).
 fn parse_prn(raw: &str) -> Result<Prn, TenancyError> {
     Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))
+}
+
+/// A wire principal PRN (SMA-793): an `iam` PRN of type `principal`, else `InvalidPrn`. The
+/// service checks it against the stored form.
+fn parse_principal(raw: &str) -> Result<PrincipalId, Status> {
+    convert::node_uuid(raw, "principal")?;
+    parse_prn(raw).map(PrincipalId::from_prn).map_err(convert::status_to_grpc)
 }
 
 /// Mirrors `adapters::http::authz::parse_policy_kind`.
@@ -126,6 +134,43 @@ fn follow_up_self_query(is_follow_up: bool, actor: &Prn, principal: &Prn) -> Res
 
 #[tonic::async_trait]
 impl AuthorizationService for AuthzGrpc {
+    /// `CheckAgentPrincipal` (SMA-793, spec §5.10): the run-start check of the agent host. Needs
+    /// `CheckAgentPrincipals` on the organization. No capability gate, like `IsAuthorized`.
+    async fn check_agent_principal(&self, request: Request<CheckAgentPrincipalRequest>) -> Result<Response<CheckAgentPrincipalResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<CheckAgentPrincipalResponse>, Status> = async {
+            let actor = actor_context(&request)?.principal_id.prn().clone();
+            let req = request.into_inner();
+            let principal = parse_principal(&req.principal_prn)?;
+            let (org, _) = convert::node_uuid(&req.org_prn, "organization")?;
+            let standing = self.state.agent_principals.check_agent_principal(&actor, &principal, org).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(CheckAgentPrincipalResponse {
+                in_org: standing.in_org,
+                active: standing.active,
+            }))
+        }
+        .await;
+        record_grpc("Authorization", "CheckAgentPrincipal", started, &result);
+        result
+    }
+
+    /// `CheckPrincipalBind` (SMA-793, spec §5.11): the inbox-bind check, with the caller's own
+    /// credential. "Not found" and "not allowed" both answer `allowed = false`.
+    async fn check_principal_bind(&self, request: Request<CheckPrincipalBindRequest>) -> Result<Response<CheckPrincipalBindResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<CheckPrincipalBindResponse>, Status> = async {
+            let actor = actor_context(&request)?.principal_id.prn().clone();
+            let req = request.into_inner();
+            let principal = parse_principal(&req.principal_prn)?;
+            let (org, _) = convert::node_uuid(&req.org_prn, "organization")?;
+            let allowed = self.state.agent_principals.check_principal_bind(&actor, &principal, org).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(CheckPrincipalBindResponse { allowed }))
+        }
+        .await;
+        record_grpc("Authorization", "CheckPrincipalBind", started, &result);
+        result
+    }
+
     /// `AuthorizeAudited` (SMA-802): a self-only decision that writes exactly one audit row per
     /// call. The handler calls `decide_unaudited`, so a deny does not also reach the denial
     /// buffer. An allow whose row cannot be written is never returned (fail closed).

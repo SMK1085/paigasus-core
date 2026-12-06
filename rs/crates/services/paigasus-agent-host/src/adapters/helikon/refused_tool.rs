@@ -28,7 +28,7 @@ impl RefusedTool {
     /// Copy the name, the description, the schemas, the effect and the provider types of `inner`.
     /// A wrapper must forward `provider_types`: the request serializes it.
     #[must_use]
-    pub fn like(inner: &dyn Tool<()>) -> Self {
+    pub fn like<Ctx: Send + Sync + 'static>(inner: &dyn Tool<Ctx>) -> Self {
         Self {
             name: inner.name().to_owned(),
             description: inner.description().to_owned(),
@@ -41,7 +41,7 @@ impl RefusedTool {
 }
 
 #[async_trait]
-impl Tool<()> for RefusedTool {
+impl<Ctx: Send + Sync + 'static> Tool<Ctx> for RefusedTool {
     fn name(&self) -> &str {
         &self.name
     }
@@ -66,7 +66,7 @@ impl Tool<()> for RefusedTool {
         &self.provider_types
     }
 
-    async fn invoke(&self, _ctx: &ToolContext<()>, _args: Value) -> Result<ToolOutput, ToolError> {
+    async fn invoke(&self, _ctx: &ToolContext<Ctx>, _args: Value) -> Result<ToolOutput, ToolError> {
         Ok(ToolOutput::new(Value::String(FLUSH_REFUSAL.to_owned())))
     }
 }
@@ -141,7 +141,8 @@ mod tests {
     #[test]
     fn a_refused_tool_keeps_the_name_and_schema() {
         let inner = Probe::new();
-        let refused = RefusedTool::like(&inner);
+        let refused = RefusedTool::like::<()>(&inner);
+        let refused: &dyn Tool<()> = &refused;
         assert_eq!(refused.name(), "probe");
         assert_eq!(refused.description(), "A probe tool.");
         assert_eq!(serde_json::to_vec(refused.schema()).expect("json"), serde_json::to_vec(&inner.schema).expect("json"));
@@ -153,8 +154,8 @@ mod tests {
     #[tokio::test]
     async fn a_refused_tool_answers_the_refusal_text() {
         let inner = Probe::new();
-        let refused = RefusedTool::like(&inner);
-        let out = refused.invoke(&context(), json!({"a": "x"})).await.expect("the refusal is an Ok answer");
+        let refused = RefusedTool::like::<()>(&inner);
+        let out = Tool::<()>::invoke(&refused, &context(), json!({"a": "x"})).await.expect("the refusal is an Ok answer");
         assert_eq!(out.content, Value::String(FLUSH_REFUSAL.to_owned()));
         assert_eq!(inner.calls.load(Ordering::SeqCst), 0, "the inner tool did not run");
     }
@@ -166,7 +167,7 @@ mod tests {
         let inner = Probe::new();
         let calls = inner.calls.clone();
         let model = SharedModel::new(ScriptedModel::new(vec![vec![("call-1".to_owned(), "probe".to_owned(), json!({"a": "x"}))]]));
-        let agent = LlmAgent::builder::<()>().name("flush").model(model).instructions("i").tool(RefusedTool::like(&inner)).build();
+        let agent = LlmAgent::builder::<()>().name("flush").model(model).instructions("i").tool(RefusedTool::like::<()>(&inner)).build();
         let session = Arc::new(MemorySession::new());
         let ctx = RunContext::new(
             Arc::new(()),

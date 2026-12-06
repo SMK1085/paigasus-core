@@ -194,12 +194,76 @@ fn catalog_result(r: Result<WriteResult<CatalogAccepted>, TenancyError>) -> Resu
     }
 }
 
+/// The wire form of an agent set version. Version 0 is the default set: it has no creation time.
+fn agent_version_to_pb(v: &paigasus_iam_core::agent_policy::AgentPolicyVersion) -> pb::AgentPolicySetVersion {
+    pb::AgentPolicySetVersion {
+        org_id: v.org.to_string(),
+        version: v.version,
+        source: v.source.clone(),
+        schema_revision: v.schema_revision,
+        created_by: v.created_by.clone(),
+        created_at: (v.version > 0).then(|| convert::ts(v.created_at)),
+    }
+}
+
 fn single_rejection(rejection: ToolPolicyRejection) -> pb::ToolPolicyRejections {
     rejections_to_pb(&[rejection])
 }
 
 #[tonic::async_trait]
 impl ToolPolicyService for ToolPolicyGrpc {
+    async fn put_agent_policy_set(&self, request: Request<pb::PutAgentPolicySetRequest>) -> Result<Response<pb::PutAgentPolicySetResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::PutAgentPolicySetResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let org = org_uuid(&req.org_prn)?;
+            let result = match svc.put_agent_set(&actor, org, &req.source, req.expected_version).await.map_err(convert::status_to_grpc)? {
+                WriteResult::Accepted(v) => pb::put_agent_policy_set_response::Result::Accepted(agent_version_to_pb(&v)),
+                WriteResult::Rejected(rejections) => pb::put_agent_policy_set_response::Result::Rejected(rejections_to_pb(&rejections)),
+            };
+            Ok(Response::new(pb::PutAgentPolicySetResponse { result: Some(result) }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "PutAgentPolicySet", started, &result);
+        result
+    }
+
+    async fn get_agent_policy_set(&self, request: Request<pb::GetAgentPolicySetRequest>) -> Result<Response<pb::GetAgentPolicySetResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::GetAgentPolicySetResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let org = org_uuid(&req.org_prn)?;
+            let v = svc.get_agent_set(&actor, org).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(pb::GetAgentPolicySetResponse { set: Some(agent_version_to_pb(&v)) }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "GetAgentPolicySet", started, &result);
+        result
+    }
+
+    async fn get_compiled_agent_policies(&self, request: Request<pb::GetCompiledAgentPoliciesRequest>) -> Result<Response<pb::GetCompiledAgentPoliciesResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::GetCompiledAgentPoliciesResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let org = org_uuid(&req.org_prn)?;
+            let v = svc.get_compiled_agent_set(&actor, org).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(pb::GetCompiledAgentPoliciesResponse {
+                version: v.version,
+                cedar: v.cedar,
+                schema_revision: v.schema_revision,
+            }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "GetCompiledAgentPolicies", started, &result);
+        result
+    }
+
     async fn put_tool(&self, request: Request<pb::PutToolRequest>) -> Result<Response<pb::PutToolResponse>, Status> {
         let started = Instant::now();
         let result: Result<Response<pb::PutToolResponse>, Status> = async {

@@ -35,15 +35,19 @@ use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::ExtraCaError;
+use crate::application::agent_screen::{AgentScreen, OptIns, ScreenSettings};
 use crate::application::decision_log::DecisionRecorder;
 use crate::application::detectors::DetectorPipeline;
 use crate::application::detectors::judge::JudgeDetector;
 use crate::application::detectors::judge_cache::JudgeCache;
 use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
+use crate::application::limits::Limits;
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
-use crate::config::{EnvReader, GatewayConfig, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key, load_webhook_secrets};
+use crate::config::{
+    DEFAULT_JUDGE_MAX_MESSAGE_BYTES, EnvReader, GatewayConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key, load_webhook_secrets,
+};
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
@@ -309,6 +313,41 @@ pub fn tool_interception(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> Opti
             history: rt.history.clone(),
         })
     })
+}
+
+/// The screen of agent tool calls (SMA-793 § 5.4) over the pipeline and the cache of `rt`. With the
+/// tool policy or the detectors off, every screen answers `detection = disabled`. The opt-ins of an
+/// org come from the policy source when it holds the tenant settings, else from the TOML. The judge
+/// tokens go to the budget of `limits`.
+#[must_use]
+pub fn build_agent_screen(config: &GatewayConfig, rt: &ToolPolicyRuntime, limits: Option<Arc<Limits>>) -> Arc<AgentScreen> {
+    let tp = &config.tool_policy;
+    let settings = tp.settings();
+    let opt_ins = if settings.settings_from_source {
+        OptIns::Source {
+            on_unavailable: settings.on_policy_unavailable,
+            load_timeout: settings.load_timeout,
+        }
+    } else {
+        OptIns::Toml {
+            webhooks: tp.org_webhooks(),
+            judge: tp.org_judge(),
+            modes: settings.orgs.iter().map(|(org, (mode, _))| (*org, *mode)).collect(),
+            default_mode: settings.default_mode,
+        }
+    };
+    let screen = ScreenSettings {
+        judge_failure_severity: config.agent_screen.judge_failure_severity.into(),
+        judge_max_message_bytes: tp.detectors.judge.as_ref().map_or(DEFAULT_JUDGE_MAX_MESSAGE_BYTES, |j| j.max_message_bytes),
+        timeout: Duration::from_millis(tp.detectors.timeout_ms),
+        judge_billing: tp.detectors.judge.as_ref().map_or(JudgeBilling::Tenant, |j| j.billing),
+    };
+    let cache = rt.policy.as_ref().map(|(cache, _)| Arc::clone(cache));
+    if limits.is_some() {
+        // Prime at 0, so the first skip is a visible increase.
+        metrics::counter!(paigasus_observability::names::GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL).increment(0);
+    }
+    Arc::new(AgentScreen::new(rt.detectors.clone(), cache, limits, opt_ins, screen))
 }
 
 /// Build the tool policy from a config that passed [`GatewayConfig::validate`]: `settings()` panics

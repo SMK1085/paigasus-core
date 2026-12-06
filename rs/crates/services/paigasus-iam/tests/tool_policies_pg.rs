@@ -686,6 +686,7 @@ async fn two_concurrent_first_enables_write_one_starter() {
     let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
     let svc = ToolPolicyService::new(ToolPolicyServiceDeps {
         repo: std::sync::Arc::new(PgToolPolicies::new(db.clone())),
+        agent_repo: std::sync::Arc::new(paigasus_iam::adapters::persistence::PgAgentPolicyRepository::new(db.clone())),
         orgs: std::sync::Arc::new(PgOrganizationRepository::new(db.clone(), Generations::memory())),
         compiler: std::sync::Arc::new(BarrierIdentityCompiler(tokio::sync::Barrier::new(2))),
         authorize: Authorize::new(std::sync::Arc::new(AllowAll)),

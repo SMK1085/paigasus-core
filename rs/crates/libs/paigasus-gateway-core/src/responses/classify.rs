@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use crate::json::{Malformed, ResponsesDoc, parse_strict_responses};
+use crate::json::{Malformed, ResponsesDoc, ToolKey, carries_tool_signs, parse_strict_responses};
 use crate::sse::Record;
 use crate::types::ToolCallKind;
 
@@ -124,6 +124,38 @@ pub(crate) fn item_class(item_type: &str) -> ItemClass {
         "mcp_approval_request" => ItemClass::ClientRun(ToolCallKind::McpApprovalRequest),
         _ => ItemClass::ClientRun(ToolCallKind::Other),
     }
+}
+
+/// Responses tool data (SMA-762 § 5.6): a `type` that names a client-run item (the `ClientRun`
+/// types of [`item_class`] with a known kind) or an event that streams the arguments of one.
+/// A provider-run item is not here: the gateway reports it as unenforceable and never holds it.
+const TOOL_SIGNS: [ToolKey; 1] = [ToolKey {
+    key: b"type",
+    values: &[
+        b"function_call",
+        b"custom_tool_call",
+        b"computer_call",
+        b"local_shell_call",
+        b"shell_call",
+        b"apply_patch_call",
+        b"tool_search_call",
+        b"mcp_approval_request",
+        b"response.function_call_arguments.delta",
+        b"response.function_call_arguments.done",
+        b"response.custom_tool_call_input.delta",
+        b"response.custom_tool_call_input.done",
+        b"response.apply_patch_call_operation_diff.delta",
+        b"response.apply_patch_call_operation_diff.done",
+        b"response.shell_call_command.added",
+        b"response.shell_call_command.delta",
+        b"response.shell_call_command.done",
+    ],
+}];
+
+/// Whether a record that failed classification carries Responses tool data (SMA-762 § 5.6), at
+/// any depth (see [`carries_tool_signs`]). The words inside text are not tool data.
+pub(crate) fn carries_tool_data(data: &[u8]) -> bool {
+    carries_tool_signs(data, &TOOL_SIGNS)
 }
 
 /// Where an event type sits in the stream (spec § 6.1).
@@ -363,6 +395,65 @@ mod tests {
         }
         for t in ["function_call_output", "custom_tool_call_output", "mcp_approval_response", "never_seen", ""] {
             assert_eq!(item_class(t), ItemClass::ClientRun(ToolCallKind::Other), "{t}");
+        }
+    }
+
+    // SMA-762 § 5.6 (Task 2c).
+    #[test]
+    fn tool_data_scan_sees_a_function_call_item_and_an_arguments_event() {
+        for s in [
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","name":"rm","arguments":""},"x":NaN}"#,
+            r#"{"type" : "response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{}","a":1,"a":2}"#,
+            r#"{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{}"}"#,
+            r#"{"type":"response.output_item.added","item":{"Type":"FUNCTION_CALL","name":"rm"}}"#,
+            r#"{"TYPE":"Response.Custom_Tool_Call_Input.Delta","delta":"x","output_index":NaN}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"shell_call","id":"sh"},"output_index":NaN}"#,
+        ] {
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn tool_data_walk_sees_an_escaped_key_or_value() {
+        // A JSON escape (`y`, `_`, `Y`), made at run time so that no tool changes it. A duplicate
+        // key makes each record malformed; `serde_json` still parses it.
+        let (y, u, upper) = (concat!("\\", "u0079"), concat!("\\", "u005f"), concat!("\\", "u0059"));
+        for s in [
+            format!(r#"{{"type":"response.output_item.added","output_index":0,"item":{{"t{y}pe":"function_call","id":"fc"}},"a":1,"a":2}}"#),
+            format!(r#"{{"type":"response.output_item.added","output_index":0,"item":{{"type":"function{u}call","id":"fc"}},"a":1,"a":2}}"#),
+            format!(r#"{{"T{upper}PE":"response.function_call_arguments.delta","output_index":0,"delta":"x","a":1,"a":2}}"#),
+        ] {
+            assert!(s.contains(r"\u00"), "{s}");
+            assert!(parse_strict_responses(s.as_bytes(), ResponsesDoc::Event).is_err(), "{s}");
+            assert!(!crate::json::scan_tool_signs(s.as_bytes(), &TOOL_SIGNS), "{s}");
+            assert!(carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    #[test]
+    fn function_call_text_or_a_provider_item_is_not_tool_data() {
+        for s in [
+            r#"{"type":"response.output_text.delta","output_index":0,"item_id":"m","delta":"say \"type\":\"function_call\" or function_call","x":NaN}"#,
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"web_search_call","id":"ws"},"x":NaN}"#,
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m","content":[{"type":"output_text","text":"function_call"}]},"x":NaN}"#,
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call_output","id":"o"},"x":NaN}"#,
+            r#"{"type":"response.in_progress","response":{"id":"r","output":[]},"name":"function_call"}"#,
+        ] {
+            assert!(!carries_tool_data(s.as_bytes()), "{s}");
+        }
+    }
+
+    /// Every item type in the table is client-run with a known kind, and every such kind is there.
+    #[test]
+    fn the_tool_item_types_are_the_client_run_types() {
+        let items: Vec<&str> = TOOL_SIGNS[0].values.iter().map(|v| std::str::from_utf8(v).unwrap()).filter(|v| !v.starts_with("response.")).collect();
+        for t in &items {
+            assert!(matches!(item_class(t), ItemClass::ClientRun(k) if k != ToolCallKind::Other), "{t}");
+        }
+        assert_eq!(items.len(), 8);
+        for ev in TOOL_SIGNS[0].values.iter().map(|v| std::str::from_utf8(v).unwrap()).filter(|v| v.starts_with("response.")) {
+            assert!(STREAM_EVENT_TYPES.contains(&ev), "{ev}");
+            assert!(matches!(scope_of(STREAM_EVENT_TYPES.iter().find(|t| **t == ev).unwrap()), Scope::Item(i) if items.contains(&i)), "{ev}");
         }
     }
 

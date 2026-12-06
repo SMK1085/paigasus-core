@@ -319,6 +319,14 @@
 # cache_ttl_secs       = 600                                          # at least 1
 # # extra_ca_bundle_path = "/etc/ssl/judge-ca.pem"                    # ADDS to the trust store; roots only
 
+# --- SMA-793: the screen route of the agent host (POST /v1/agent-tool-calls/screen) ---
+# The route runs the detectors over one agent tool call. The org comes from the key scope only.
+# The caller needs ScreenToolCalls on that org. The judge runs only for an org that opted in to it.
+# A judge failure becomes a judge detector_error finding with this severity, in place of
+# [tool_policy.detectors.judge] failure_severity. The table is optional.
+# [agent_screen]
+# judge_failure_severity = "medium"                                   # info | low | medium | high
+
 # --- SMA-755: the tool decision log (§ 5.12) ---
 # Records each tool-policy decision in a Redis stream, and a relay publishes it to NATS.
 # enabled = true needs [tool_policy] enabled = true, redis_url, digest_key, digest_key_id and [decision_log.nats].

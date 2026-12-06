@@ -39,3 +39,5 @@ tasks:
       - '/rs/tools/paigasus-policy-compiler/corpus/**/*'
       # SMA-815: `tests/replay_schema.rs` relaxes the golden tenant schema.
       - '/rs/tools/paigasus-policy-compiler/tests/golden/tenant_schema.json'
+      # SMA-793: the size test of the agent decision record reads `DECISIONS_MAX_MSG_SIZE`.
+      - '/ops/nats/subjects.env'

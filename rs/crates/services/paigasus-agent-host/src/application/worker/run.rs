@@ -11,8 +11,8 @@ use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
-use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryScope, MemoryWorkspace};
-use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, RunCapabilities, RunCommitter, SessionReader};
+use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommitSet, MemoryScope, MemoryWorkspace};
+use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, ScreenOut, ScreenResult, SessionRow};
@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
 use super::guard::{Interrupted, guarded};
-use super::ports::{AgentRunner, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
+use super::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
 
 /// The longest delay of a host fault, `retry_after` included.
@@ -70,7 +70,13 @@ pub struct WorkerPorts {
     /// `SessionEvent::compacted(summary, original_count)` in its stored form, so the application
     /// layer names no adapter (the pattern of `nonce`).
     pub compacted_row: fn(String, u64) -> SessionRow,
+    /// The check of the inbox principal at the start of each run (SMA-793 spec §5.10).
+    pub principals: Arc<dyn PrincipalCheck>,
 }
+
+/// The reason of the deterministic end when the inbox principal is not an active member of the
+/// org of the agent. It is user-facing text.
+pub const PRINCIPAL_NOT_ALLOWED: &str = "the inbox principal is not an active member of the agent's org";
 
 /// How the worker ended one lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,8 +171,9 @@ impl RunWorker {
 
     /// Step 4 of spec §6.1 for one claim: resolve, screen, run and end the run.
     ///
-    /// The two store reads before the model call (the agent and the memory of the run start) are
-    /// raced against a lost lease and a shutdown (F6, [`guarded`]). The screen is not raced: it is
+    /// The two store reads before the model call (the agent and the memory of the run start) and
+    /// the IAM principal check between them are raced against a lost lease and a shutdown (F6,
+    /// [`guarded`]). The screen is not raced: it is
     /// CPU work with no store call, and the worker yields after each event, so a shutdown or a lost
     /// lease is seen at the check after the screen.
     async fn run_claim(&self, keeper: &LeaseKeeper, inbox: &InboxId, claim: &Claim, shutdown: &CancellationToken, run_started: Instant) -> Step {
@@ -222,6 +229,34 @@ impl RunWorker {
             return Step::Drop;
         }
 
+        // SMA-852 hard condition (SMA-793 spec §5.10): the principal that the run acts for must be an
+        // active member of the org of the agent. The check is the INBOX principal that the resolver
+        // read from the inbox row (`agent.principal`), not the service principal of the agent. It
+        // runs before the memory read and before any model call. An IAM error is transient, never
+        // a pass. The result is valid for this run only. The check is raced against a lost lease
+        // and a shutdown, as the store reads are: an interrupted check is never a pass.
+        match guarded(keeper, shutdown, p.principals.check(&agent.principal, agent.definition.id.org())).await {
+            Err(why) => return interrupted_run(why),
+            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None).await,
+            Ok(Ok(standing)) if !standing.in_org || !standing.active => {
+                tracing::warn!(run = %claim.run.uuid(), inbox = %inbox.uuid(), in_org = standing.in_org, active = standing.active, "the inbox principal is not an active member of the org; the run ends");
+                // The end is deterministic, as the same end of a runner. It is not a full commit, so no
+                // compaction follows. The run read and wrote no memory.
+                let memory = MemoryCommitSet::new(MemoryScope::new(agent.definition.id.clone(), agent.principal.clone()), MemoryChangeSet::new());
+                let ids = passed.iter().map(|e| e.id).collect::<Vec<_>>();
+                let class = RunClass::Deterministic {
+                    error: PRINCIPAL_NOT_ALLOWED.to_owned(),
+                    retry: self.delays(&passed, None),
+                };
+                let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory);
+                return match self.commit(keeper, denied).await {
+                    Committed::Yes(step) => step,
+                    Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None).await,
+                };
+            }
+            Ok(Ok(_)) => {}
+        }
+
         let scope = MemoryScope::new(agent.definition.id.clone(), agent.principal.clone());
         let ws = Arc::new(Mutex::new(MemoryWorkspace::new(p.memory.clone(), scope, self.settings.caps)));
         let nonce = (p.nonce)();
@@ -250,8 +285,12 @@ impl RunWorker {
         let cancel = keeper.cancellation();
         // What the compaction after a full commit needs. The run takes the definition.
         let definition = agent.definition.clone();
+        let calls = CallCounter::default();
         let spec = RunSpec {
             agent: agent.definition,
+            run: claim.run.clone(),
+            principal: agent.principal.clone(),
+            calls: calls.clone(),
             thread: claim.thread,
             fresh_thread: claim.fresh_thread,
             turn,
@@ -292,6 +331,7 @@ impl RunWorker {
             thread: claim.thread,
             agent: definition,
             principal: agent.principal,
+            calls,
             context_tokens: out.last_call_usage.as_ref().map(|u| u.input_tokens),
             overhead_tokens: out.overhead_tokens,
         };
@@ -530,14 +570,17 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
-    use super::{LeaseEnd, RunWorker, WorkerPorts, WorkerSettings};
+    use paigasus_agent_host_core::permission::PrincipalStanding;
+    use paigasus_agent_host_core::ports::PrincipalCheckError;
+
+    use super::{LeaseEnd, PRINCIPAL_NOT_ALLOWED, RunWorker, WorkerPorts, WorkerSettings};
     use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
     use crate::application::worker::breaker::HostFaultSettings;
     use crate::application::worker::ports::{RunEnd, RunLimits, RunOutput, SummaryEnd};
     use crate::application::worker::test_fakes::{
-        CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore, counter,
-        empty_tail, resolved_agent,
+        CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakePrincipalCheck, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore,
+        counter, empty_tail, resolved_agent,
     };
 
     const NONCE: &str = "N1";
@@ -643,6 +686,7 @@ mod tests {
         committer: Arc<FakeCommitter>,
         runner: Arc<FakeRunner>,
         memory: Arc<TestMemoryStore>,
+        principals: Arc<FakePrincipalCheck>,
         worker: RunWorker,
     }
 
@@ -654,6 +698,7 @@ mod tests {
         screen: FakeScreen,
         runner: FakeRunner,
         memory: TestMemoryStore,
+        principals: FakePrincipalCheck,
         max_runs_per_lease: u32,
         /// The resolver read hangs and never returns.
         resolver_blocks: bool,
@@ -669,6 +714,7 @@ mod tests {
                 screen: FakeScreen::default(),
                 runner: FakeRunner::ending(completed()),
                 memory: TestMemoryStore::default(),
+                principals: FakePrincipalCheck::member(),
                 max_runs_per_lease: 8,
                 resolver_blocks: false,
             }
@@ -680,6 +726,7 @@ mod tests {
         let committer = Arc::new(parts.committer);
         let runner = Arc::new(parts.runner);
         let memory = Arc::new(parts.memory);
+        let principals = Arc::new(parts.principals);
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
@@ -696,8 +743,10 @@ mod tests {
             summarizer: Arc::new(FakeSummarizer::new(vec![SummaryEnd::Failed { error: "not used".into() }])),
             capabilities: Arc::new(FakeCapabilities(None)),
             compacted_row,
+            principals: principals.clone(),
         };
         Rig {
+            principals,
             leases,
             committer,
             runner,
@@ -907,6 +956,117 @@ mod tests {
         assert_eq!(commits[0].memory.changes.len(), 1);
         assert!(!commits[0].close_thread);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deterministic"))), 1);
+    }
+
+    async fn denied_run(standing: Result<PrincipalStanding, PrincipalCheckError>, get_fails: bool) -> Rig {
+        let r = rig(Parts {
+            principals: FakePrincipalCheck::answering(standing),
+            memory: TestMemoryStore {
+                get_fails,
+                ..TestMemoryStore::default()
+            },
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        r
+    }
+
+    /// The run ended deterministic with the principal reason, for the events `passed` only.
+    fn assert_principal_denied_for(r: &Rig, passed: &[Uuid]) {
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        assert_eq!(r.principals.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1);
+        let want = passed.iter().map(|n| EventId::from_uuid(*n)).collect::<Vec<_>>();
+        assert_eq!(commits[0].passed, want, "the run commit names the passed events");
+        match &commits[0].class {
+            RunClass::Deterministic { error, retry } => {
+                assert_eq!(error, PRINCIPAL_NOT_ALLOWED);
+                assert_eq!(retry.iter().map(|d| d.event).collect::<Vec<_>>(), want, "the back-off targets are the passed events");
+            }
+            other => panic!("expected a deterministic end, got {other:?}"),
+        }
+        assert!(!commits[0].close_thread);
+        assert!(commits[0].session.is_empty());
+        assert!(commits[0].memory.is_empty(), "no memory change");
+    }
+
+    fn assert_principal_denied(r: &Rig) {
+        assert_principal_denied_for(r, &[u(101), u(102)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flagged_event_keeps_its_own_end_when_the_principal_is_denied() {
+        let r = rig(Parts {
+            screen: FakeScreen {
+                flag: HashSet::from([EventId::from_uuid(u(101))]),
+                ..FakeScreen::default()
+            },
+            principals: FakePrincipalCheck::answering(Ok(PrincipalStanding { in_org: true, active: false })),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        // The flagged event went out through the screen path. The denied end covers the other one.
+        let outs = r.committer.screen_outs();
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].flagged.iter().map(|f| f.event).collect::<Vec<_>>(), vec![EventId::from_uuid(u(101))]);
+        assert!(!outs[0].all);
+        assert_principal_denied_for(&r, &[u(102)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_principal_outside_the_org_ends_the_run_with_no_model_call() {
+        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: false }), false).await;
+        assert_principal_denied(&r);
+        // The check names the INBOX principal and the org of the agent.
+        assert_eq!(*r.principals.seen.lock().unwrap(), vec![(principal(), u(1))]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_in_org_flag_alone_is_not_enough() {
+        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: true }), false).await;
+        assert_principal_denied(&r);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_inactive_principal_ends_the_run_with_no_model_call() {
+        let r = denied_run(Ok(PrincipalStanding { in_org: true, active: false }), false).await;
+        assert_principal_denied(&r);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_iam_error_at_run_start_is_transient() {
+        let r = rig(Parts {
+            principals: FakePrincipalCheck::answering(Err(PrincipalCheckError("iam down".into()))),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 0);
+        assert!(r.committer.commits().is_empty(), "no run commit: the error is not a pass and not a deterministic end");
+        let back_offs = r.committer.back_offs();
+        assert_eq!(back_offs.len(), 1);
+        assert_eq!(
+            back_offs[0].retry.iter().map(|d| d.event).collect::<Vec<_>>(),
+            vec![EventId::from_uuid(u(101)), EventId::from_uuid(u(102))],
+            "the back-off targets are the passed events"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_check_runs_before_the_memory_read() {
+        let r = denied_run(Ok(PrincipalStanding { in_org: true, active: false }), false).await;
+        assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // With a failing memory store, a denied principal still ends deterministic, not transient.
+        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: false }), true).await;
+        assert_principal_denied(&r);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_active_member_runs_and_reads_memory() {
+        let r = rig(Parts::default());
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 1);
+        assert!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst) > 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1331,6 +1491,50 @@ mod tests {
         assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
         assert_eq!(r.leases.releases(), 0);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1);
+    }
+
+    /// A shutdown during a hung principal check ends the run as interrupted: the lease is released,
+    /// the attempt is given back, and no memory read and no model call happen. An interrupted check
+    /// is never a pass.
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_during_a_hung_principal_check_releases_and_refunds() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            principals: FakePrincipalCheck::hung(),
+            ..Parts::default()
+        });
+        let shutdown = CancellationToken::new();
+        let stop = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            shutdown.cancel();
+        };
+        let (end, ()) = bounded(async { tokio::join!(r.worker.serve(handle(), &shutdown), stop) }).await;
+        assert_eq!(end, LeaseEnd::Shutdown);
+        assert_eq!(r.principals.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the check started");
+        assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0, "no memory read");
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
+        assert_eq!(r.leases.releases(), 0);
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1);
+    }
+
+    /// A lease loss during a hung principal check drops the lease with no write, no memory read
+    /// and no model call.
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_loss_during_a_hung_principal_check_drops() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            heartbeat: Err(HeartbeatError::LeaseLost),
+            principals: FakePrincipalCheck::hung(),
+            ..Parts::default()
+        });
+        assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+        assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0, "no memory read");
+        assert_eq!(r.runner.calls(), 0, "no model call on a lost lease");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
     /// F6: the memory read of the run start hangs. The heartbeat at 10 s finds the lease lost, the

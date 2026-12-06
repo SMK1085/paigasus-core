@@ -332,7 +332,7 @@ async fn reconcile_system_converges_a_code_change_without_reporting_an_edit() {
 }
 
 #[tokio::test]
-async fn a_revision_9_org_admin_converges_to_revision_10_with_export_tool_decisions() {
+async fn a_revision_9_org_admin_converges_to_the_current_revision_with_export_tool_decisions() {
     use paigasus_iam::adapters::persistence::entities::policy;
     use paigasus_iam_core::SystemPolicyReconciler;
     use paigasus_iam_core::authz::reconcile::{StarterPolicyOutcome, content_fingerprint};
@@ -360,8 +360,8 @@ async fn a_revision_9_org_admin_converges_to_revision_10_with_export_tool_decisi
     assert_eq!(store.reconcile_system(&doc, STARTER_POLICY_REVISION).await.unwrap(), StarterPolicyOutcome::Reconciled);
 
     let stored = policy::Entity::find_by_id(doc.policy_id.clone()).one(&db).await.unwrap().unwrap();
-    assert_eq!(STARTER_POLICY_REVISION, 10);
-    assert_eq!(stored.starter_revision, Some(10));
+    const { assert!(STARTER_POLICY_REVISION >= 10) };
+    assert_eq!(stored.starter_revision, Some(i32::try_from(STARTER_POLICY_REVISION).unwrap()));
     assert!(stored.source.contains("\"ExportToolDecisions\""));
 }
 

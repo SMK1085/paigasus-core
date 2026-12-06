@@ -119,7 +119,8 @@ check_identity iam-provisioner  '{{PROVISIONER_NKEY}}' PROVISIONER_PUB PROVISION
 check_identity gateway-decision-publisher   '{{GW_DEC_PUBLISHER_NKEY}}'   GW_DEC_PUBLISHER_PUB   GW_DEC_PUBLISHER_SUB   '{{GW_DEC_READER_NKEY}}'
 check_identity gateway-decision-reader      '{{GW_DEC_READER_NKEY}}'      GW_DEC_READER_PUB      GW_DEC_READER_SUB      '{{GW_DEC_EXPORTER_NKEY}}'
 check_identity gateway-decision-exporter    '{{GW_DEC_EXPORTER_NKEY}}'    GW_DEC_EXPORTER_PUB    GW_DEC_EXPORTER_SUB    '{{GW_DEC_PROVISIONER_NKEY}}'
-check_identity gateway-decision-provisioner '{{GW_DEC_PROVISIONER_NKEY}}' GW_DEC_PROVISIONER_PUB GW_DEC_PROVISIONER_SUB ''
+check_identity gateway-decision-provisioner '{{GW_DEC_PROVISIONER_NKEY}}' GW_DEC_PROVISIONER_PUB GW_DEC_PROVISIONER_SUB '{{AGENT_HOST_DEC_PUBLISHER_NKEY}}'
+check_identity agent-host-decision-publisher '{{AGENT_HOST_DEC_PUBLISHER_NKEY}}' AGENT_HOST_DEC_PUBLISHER_PUB AGENT_HOST_DEC_PUBLISHER_SUB ''
 
 if [ "$fail" -ne 0 ]; then
   echo "ops/nats: accounts.conf.tmpl and subjects.env disagree" >&2

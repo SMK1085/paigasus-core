@@ -97,6 +97,10 @@ pub const GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL: &str = "gateway_tool_policy_jud
 /// Judge model tokens (SMA-857 D10, D18). `billing` = `tenant` | `operator`: who pays. No label
 /// carries tenant content.
 pub const GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL: &str = "gateway_tool_policy_judge_tokens_total";
+/// Judges that the agent screen route skipped because the org token budget refused them
+/// (SMA-793). The screen still answers 200 with a judge `detector_error` finding, so the skip is
+/// not a request refusal and is not in `gateway_limit_refusals_total`. No label.
+pub const GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL: &str = "gateway_agent_screen_judge_budget_skips_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -233,6 +237,17 @@ pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead
 /// Compactions of agent threads. Labels: `policy` (`summarize`, `rotate`), `outcome` (`done`,
 /// `failed`, `ineffective`, `context_exceeded`, `no_memory_tool`). No label holds an agent.
 pub const AGENT_HOST_COMPACTIONS_TOTAL: &str = "agent_host_compactions_total";
+// Agent host tool-call permissions (SMA-793 spec §5.7). No label holds a tool name, an org or an
+// argument.
+/// Final decisions of agent tool calls. Labels: `decision` (`allow`, `deny`, `defer`), `tier`
+/// (`read_only`, `internal_write`, `external_write`, `destructive`, or `none` for a tool that the
+/// agent does not have).
+pub const AGENT_HOST_TOOL_DECISIONS_TOTAL: &str = "agent_host_tool_decisions_total";
+/// The time of one tool-call decision, from the start of the check to the end of the record
+/// write, in seconds. A histogram. No label.
+pub const AGENT_HOST_TOOL_DECISION_SECONDS: &str = "agent_host_tool_decision_seconds";
+/// Decision records that the agent host could not write. Each one gave a Deny. No label.
+pub const AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL: &str = "agent_host_tool_decision_record_failures_total";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -576,6 +591,9 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
     AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
     AGENT_HOST_COMPACTIONS_TOTAL,
+    AGENT_HOST_TOOL_DECISIONS_TOTAL,
+    AGENT_HOST_TOOL_DECISION_SECONDS,
+    AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -611,6 +629,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
+    GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -685,6 +704,13 @@ mod tests {
             AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
             AGENT_HOST_COMPACTIONS_TOTAL,
         ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_tool_decision_families_are_registered() {
+        for name in [AGENT_HOST_TOOL_DECISIONS_TOTAL, AGENT_HOST_TOOL_DECISION_SECONDS, AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
     }
@@ -782,6 +808,7 @@ mod tests {
             GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,
             GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
             GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
+            GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

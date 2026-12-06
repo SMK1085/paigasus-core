@@ -6,11 +6,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use paigasus_agent_host_core::permission::RiskTier;
 use paigasus_agent_host_core::timer::{TimerToolName, TimerWorkspace, run_tool};
 use paigasus_helikon::core::{Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
 use paigasus_observability::names;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+
+use super::permissions::TieredTool;
 
 /// The description of `schedule_follow_up`.
 pub const SCHEDULE_FOLLOW_UP_DESCRIPTION: &str = "\
@@ -104,6 +107,22 @@ impl TimerTool {
     }
 }
 
+/// `list_timers` reads only. The other three timer tools change state inside the agent host
+/// (spec §5.1).
+impl TieredTool for TimerTool {
+    fn risk_tier(&self) -> RiskTier {
+        tier_of(self.name)
+    }
+}
+
+/// The tier of one timer tool.
+fn tier_of(name: TimerToolName) -> RiskTier {
+    match name {
+        TimerToolName::ListTimers => RiskTier::ReadOnly,
+        TimerToolName::ScheduleFollowUp | TimerToolName::CreateSchedule | TimerToolName::CancelTimer => RiskTier::InternalWrite,
+    }
+}
+
 #[async_trait]
 impl<Ctx: Send + Sync + 'static> Tool<Ctx> for TimerTool {
     fn name(&self) -> &str {
@@ -180,6 +199,26 @@ mod tests {
     fn tools() -> ([TimerTool; 4], Arc<Mutex<TimerWorkspace>>) {
         let ws = workspace();
         (TimerTool::all(ws.clone()), ws)
+    }
+
+    /// SMA-793 spec §5.1: `list_timers` reads only; the other three write inside the host.
+    #[test]
+    fn the_timer_tool_tiers_match_the_spec_table() {
+        use paigasus_agent_host_core::permission::RiskTier;
+
+        use crate::adapters::helikon::permissions::TieredTool;
+
+        let (tools, _) = tools();
+        let tiers: Vec<(&str, RiskTier)> = tools.iter().map(|t| (Tool::<()>::name(t), t.risk_tier())).collect();
+        assert_eq!(
+            tiers,
+            [
+                ("schedule_follow_up", RiskTier::InternalWrite),
+                ("create_schedule", RiskTier::InternalWrite),
+                ("list_timers", RiskTier::ReadOnly),
+                ("cancel_timer", RiskTier::InternalWrite),
+            ]
+        );
     }
 
     #[test]

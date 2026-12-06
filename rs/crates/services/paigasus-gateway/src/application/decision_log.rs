@@ -7,51 +7,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hmac::{Hmac, KeyInit, Mac};
 use paigasus_gateway_core::decision_log::{ArgumentDigest, CedarDetail, DecisionRecord, RecordHeader, ReportedCall, build_refusal, build_request, build_response, build_screen, response_org};
 use paigasus_gateway_core::{DecisionContext, RequestEntry, ScreenRecord, TenantMode};
 use paigasus_kernel::mint_uuid7;
-use secrecy::{ExposeSecret, SecretString};
-use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::domain::decision_log::{DecisionLog, Entropy, OsEntropy, TracingDecisionLog, log_line};
 use crate::domain::limits::{Clock, SystemClock};
 use crate::domain::org_of;
 
-/// The least key length in bytes (the SHA-256 output size).
-const MIN_KEY_BYTES: usize = 32;
-
-/// The key of the keyed argument digest, with its public id.
-pub struct DigestKey {
-    id: String,
-    key: SecretString,
-}
-
-impl std::fmt::Debug for DigestKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DigestKey").field("id", &self.id).finish_non_exhaustive()
-    }
-}
-
-impl DigestKey {
-    /// # Errors
-    /// The key is shorter than 32 bytes.
-    pub fn new(id: String, key: SecretString) -> Result<Self, String> {
-        if key.expose_secret().len() < MIN_KEY_BYTES {
-            return Err(format!("the digest key must hold at least {MIN_KEY_BYTES} bytes"));
-        }
-        Ok(Self { id, key })
-    }
-
-    /// HMAC-SHA256 of the arguments. Never a plain hash (A1).
-    #[must_use]
-    pub fn digest(&self, arguments: &[u8]) -> ArgumentDigest {
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.key.expose_secret().as_bytes()).expect("HMAC accepts a key of any length");
-        mac.update(arguments);
-        ArgumentDigest::new(mac.finalize().into_bytes().into(), self.id.clone())
-    }
-}
+/// The keyed digest key is shared with the agent host, so it lives in the core (SMA-793).
+pub use paigasus_gateway_core::decision_log::DigestKey;
 
 /// Builds the record of each report entry and hands it to the log.
 pub struct DecisionRecorder {
@@ -174,7 +140,6 @@ mod tests {
     use paigasus_gateway_core::decision_log::{DecisionDetail, RecordBasis};
     use paigasus_gateway_core::{Basis, BlockCode, ReportDecision, ReportEntry};
     use paigasus_logging::test_support::capture_logs_at;
-    use sha2::Digest;
 
     struct FixedEntropy(u8);
 
@@ -510,26 +475,6 @@ mod tests {
             0,
             "decided_at must be read under the sequence lock"
         );
-    }
-
-    #[test]
-    fn the_digest_is_hmac_not_sha256() {
-        let args = r#"{"secret":"s3cr3t-canary"}"#;
-        let d = key().digest(args.as_bytes());
-        // `printf '%s' '{"secret":"s3cr3t-canary"}' | openssl dgst -sha256 -hmac <32 x k>`
-        let want = "a5a8105ba35977481bd4bf8edc32b49774ac718def3dae8db86a122eb6376bf2";
-        let got: String = d.hmac_sha256.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(got, want);
-        assert_eq!(d.key_id, "k1");
-        let plain: [u8; 32] = Sha256::digest(args.as_bytes()).into();
-        assert_ne!(d.hmac_sha256, plain);
-    }
-
-    #[test]
-    fn a_short_digest_key_is_refused() {
-        assert!(DigestKey::new("id".into(), "short".into()).is_err());
-        assert!(DigestKey::new("id".into(), "k".repeat(31).into()).is_err());
-        assert!(DigestKey::new("id".into(), "k".repeat(32).into()).is_ok());
     }
 
     #[test]

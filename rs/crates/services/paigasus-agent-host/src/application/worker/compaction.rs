@@ -18,13 +18,14 @@ use paigasus_agent_host_core::context::Compaction;
 use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
 use paigasus_agent_host_core::memory::{MEMORY_TOOL_NAME, MemoryScope, MemoryWorkspace};
+use paigasus_agent_host_core::permission::CHECK_FAILED;
 use paigasus_agent_host_core::run::{CloseThread, CommitError, CompactionRecord, FlushRecord, GuardUpdate, GuardWrite, LeaseToken};
 use paigasus_observability::names;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::guard::{Interrupted, guarded};
-use super::ports::{FlushEnd, FlushSpec, RunLimits, SummaryEnd, SummarySpec, UserTurn};
+use super::ports::{CallCounter, FlushEnd, FlushSpec, RunLimits, SummaryEnd, SummarySpec, UserTurn};
 use super::run::RunWorker;
 use crate::application::lease_keeper::LeaseKeeper;
 
@@ -63,6 +64,8 @@ pub struct CompactionJob {
     pub thread: ThreadId,
     pub agent: AgentDefinition,
     pub principal: PrincipalId,
+    /// The call index counter of the run. Each flush turn of the compaction continues it.
+    pub calls: CallCounter,
     /// The `input_tokens` of the last model call of the run, or `None` when no call finished.
     pub context_tokens: Option<u64>,
     /// The estimated fixed overhead of the run.
@@ -102,6 +105,10 @@ enum Flushed {
     Done,
     /// The turn failed, or its commit failed. The text is the cause.
     Failed(String),
+    /// The turn ended after a failed permission check (an outage of the decision path). Ruling
+    /// RF2: it does not count toward `MAX_COMPACTION_FAILURES`, so an outage drops no context. The
+    /// memory changes of the turn are not committed.
+    CheckFailed,
     /// The history of the thread does not fit in the context window of the model. The memory
     /// changes of the turn (if any) are committed first. A lost lease or an unknown outcome of
     /// that commit ends the compaction with `CompactionStep::Drop`, and `NotCompactable` ends it
@@ -290,6 +297,15 @@ impl RunWorker {
         match self.flush(keeper, job, mode, shutdown).await? {
             Flushed::Done => {}
             Flushed::Failed(error) => return self.failed(keeper, job, mode, error, shutdown).await,
+            Flushed::CheckFailed => {
+                count(mode, FAILED);
+                tracing::warn!(
+                    agent = %job.agent.id.as_prn().canonical(),
+                    thread = %job.thread.uuid(),
+                    "the flush turn ended after a failed permission check; the compaction failed, the failure is not counted, and the thread keeps its context"
+                );
+                return Ok(());
+            }
             Flushed::ContextExceeded => return self.close(keeper, job, mode, CONTEXT_EXCEEDED, shutdown).await,
         }
         match cut {
@@ -349,6 +365,9 @@ impl RunWorker {
         let cancel = keeper.cancellation();
         let spec = FlushSpec {
             agent: job.agent.clone(),
+            run: job.run.clone(),
+            principal: job.principal.clone(),
+            calls: job.calls.clone(),
             thread: job.thread,
             turn: UserTurn {
                 memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),
@@ -375,6 +394,7 @@ impl RunWorker {
         check(job, "flush", keeper, shutdown)?;
         match end {
             FlushEnd::Done => {}
+            FlushEnd::Failed { error } if error == CHECK_FAILED => return Ok(Flushed::CheckFailed),
             FlushEnd::Failed { error } => return Ok(Flushed::Failed(error)),
             FlushEnd::ContextExceeded => {
                 // The turns before the stop can have written memory. Commit it before the close.
@@ -493,6 +513,8 @@ impl RunWorker {
     /// Step 8, a failed compaction (spec §13.6): count it and add one to the failures of the
     /// thread. The thread stays as it was. At `MAX_COMPACTION_FAILURES` failures in a row the
     /// thread rotates (D7): the flush is tried once more, and its failure does not stop the close.
+    /// The exception is a flush that fails its permission check (Ruling RF2): the thread then
+    /// stays open with its context, and the next compaction tries the rotate again.
     async fn failed(&self, keeper: &LeaseKeeper, job: &CompactionJob, mode: Mode, error: String, shutdown: &CancellationToken) -> Flow<()> {
         count(mode, FAILED);
         tracing::warn!(agent = %job.agent.id.as_prn().canonical(), thread = %job.thread.uuid(), %error, "a compaction failed; the thread stays as it was");
@@ -511,6 +533,10 @@ impl RunWorker {
         match self.flush(keeper, job, Mode::Rotate, shutdown).await? {
             Flushed::Done => {}
             Flushed::Failed(error) => tracing::warn!(thread = %job.thread.uuid(), %error, "the flush before the forced rotate failed; the thread closes anyway"),
+            Flushed::CheckFailed => {
+                tracing::warn!(thread = %job.thread.uuid(), "the flush before the forced rotate ended after a failed permission check; the thread stays open with its context");
+                return Ok(());
+            }
             Flushed::ContextExceeded => tracing::warn!(thread = %job.thread.uuid(), "the flush before the forced rotate does not fit the context; the thread closes anyway"),
         }
         before_write(shutdown)?;

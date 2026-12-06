@@ -60,6 +60,7 @@ add_user() {
   local name="$1"; shift
   local -n pub_ref="$1"; shift
   local -n sub_ref="$1"; shift
+  local edit="${1:-}"
 
   local args=()
   for s in "${pub_ref[@]}"; do args+=(--allow-pub "$s"); done
@@ -74,17 +75,23 @@ add_user() {
   # re-runnable (and pass two re-runs this same code path before reaching the phase split below),
   # so a user that already exists is not a failure.
   nsc add user --account PAIGASUS_IAM --name "$name" "${args[@]}" 2>/dev/null || echo "user $name already exists"
+  # `nsc add user` fails for a user that exists, so that user keeps its old grants. With `edit`, add the
+  # grants now. SMA-793 gave `agent-host-consumer` the subscribe grant `iam.agent_policy.>`. `nsc edit
+  # user` only adds grants and is idempotent.
+  if [ "$edit" = "edit" ]; then
+    nsc edit user --account PAIGASUS_IAM --name "$name" "${args[@]}"
+  fi
   nsc generate creds --account PAIGASUS_IAM --name "$name" > "$OUT_DIR/$name.creds"
   chmod 600 "$OUT_DIR/$name.creds"
 }
 
 add_user iam-publisher    PUBLISHER_PUB   PUBLISHER_SUB
 add_user gateway-consumer CONSUMER_PUB    CONSUMER_SUB
-add_user agent-host-consumer AGENT_HOST_CONSUMER_PUB AGENT_HOST_CONSUMER_SUB
+add_user agent-host-consumer AGENT_HOST_CONSUMER_PUB AGENT_HOST_CONSUMER_SUB edit
 add_user iam-provisioner  PROVISIONER_PUB PROVISIONER_SUB
 
 # --- 2b. The gateway decision-log account (SMA-755) ----------------------------------------------
-# A separate account with its own limits and three users. It is a child run of the same bash, with the
+# A separate account with its own limits and five users. It is a child run of the same bash, with the
 # same OPERATOR, OUT_DIR, NATS_URL and PUSH. It is idempotent, so a re-run of this script is safe. On
 # pass two (PUSH=1) it also pushes its account and makes the GATEWAY_DECISIONS stream. It runs before the
 # resolver config below, so that the config holds both accounts.

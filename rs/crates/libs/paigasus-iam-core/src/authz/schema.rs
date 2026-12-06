@@ -28,7 +28,8 @@ namespace Pgs::Iam {
          CreateUser, GetUser, LinkExternalIdentity, UnlinkExternalIdentity, ChangeUserEmail,
          ManageToolCatalog, ReadToolCatalog, ManageToolPolicies, ReadToolPolicies,
          ManageToolPolicyFloor, ReadToolPolicyFloor, ManageToolPolicySettings,
-         ReadCompiledToolPolicies, ManageToolPolicyRecompile, ExportToolDecisions
+         ReadCompiledToolPolicies, ManageToolPolicyRecompile, ExportToolDecisions,
+         ScreenToolCalls, CheckAgentPrincipals
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 }
 "#;
@@ -102,6 +103,14 @@ mod tests {
             "ReadCompiledToolPolicies",
             "ManageToolPolicyRecompile",
         ] {
+            let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
+            assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
+        }
+    }
+    /// SMA-793: the two agent permission actions must be declared in `SCHEMA_SRC`.
+    #[test]
+    fn the_agent_permission_actions_validate_against_the_embedded_schema() {
+        for name in ["ScreenToolCalls", "CheckAgentPrincipals"] {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }

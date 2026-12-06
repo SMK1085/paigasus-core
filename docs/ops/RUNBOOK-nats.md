@@ -260,6 +260,13 @@ Deploy the new `gateway-consumer.creds` with the gateway. Then restart the gatew
 reads the permissions from the user JWT when the client connects. Check that the log has no new
 `ServerError` line. Do not look for a metric: none exists.
 
+**The agent host (SMA-793).** The `agent-host-consumer` identity now also subscribes to
+`iam.agent_policy.>`, the agent policy events. For an existing user, `ops/nats/provision.sh` runs
+`nsc edit user`, and that re-issues the user JWT. After this upgrade, deploy the new
+`agent-host-consumer.creds` with the agent host, then restart the agent host. Until then the server
+refuses the subscription to the policy events. The agent host still works, but a policy change has an
+effect only at the next 30 s refresh of its policy cache.
+
 ---
 
 ## 10. The gateway decision log: account, stream and identities (SMA-755)
@@ -277,6 +284,7 @@ stop `IAM_EVENTS`. The reasons for each grant are in
 | `gateway-decision-reader` | the export CLI | **never** with the gateway; give it to the person who runs the export |
 | `gateway-decision-exporter` | the gateway export route | **yes**, with the gateway, as `[decision_log.export] creds_file` |
 | `gateway-decision-provisioner` | makes the stream | **never**; an operator artifact |
+| `agent-host-decision-publisher` | the agent host decision recorder (SMA-793) | **yes**, with the agent host only; it writes `gateway.decision.<org>.agent` and nothing else. It cannot create the `GATEWAY_DECISIONS` stream: the gateway relay or an operator must create it first, or the agent host boot probe fails |
 
 **Stream.** Name `GATEWAY_DECISIONS`, subjects `gateway.decision.>`, file storage, retention
 limits, `max-age` 30 days, `max-bytes` 90 % of the account disk, `discard old`, duplicate window

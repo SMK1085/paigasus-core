@@ -37,6 +37,7 @@ pub enum EventType {
     ToolPolicySetPublished,
     ToolFloorPublished,
     ToolPolicySettingsChanged,
+    AgentPolicySetPublished,
 }
 
 impl EventType {
@@ -46,7 +47,7 @@ impl EventType {
     /// test cannot see a `#[cfg(test)]` constant. Kept exhaustive by
     /// `all_lists_every_event_type`, whose wildcard-free match stops compiling when a variant is
     /// added.
-    pub const ALL: [EventType; 25] = [
+    pub const ALL: [EventType; 26] = [
         Self::PrincipalCreated,
         Self::PrincipalArchived,
         Self::RoleGranted,
@@ -72,6 +73,7 @@ impl EventType {
         Self::ToolPolicySetPublished,
         Self::ToolFloorPublished,
         Self::ToolPolicySettingsChanged,
+        Self::AgentPolicySetPublished,
     ];
 
     pub fn as_wire(&self) -> &'static str {
@@ -101,6 +103,7 @@ impl EventType {
             Self::ToolPolicySetPublished => "iam.policy.tool_set.published",
             Self::ToolFloorPublished => "iam.policy.tool_floor.published",
             Self::ToolPolicySettingsChanged => "iam.policy.tool_settings.changed",
+            Self::AgentPolicySetPublished => "iam.agent_policy.set_published",
         }
     }
 
@@ -131,6 +134,7 @@ impl EventType {
             "iam.policy.tool_set.published" => Some(Self::ToolPolicySetPublished),
             "iam.policy.tool_floor.published" => Some(Self::ToolFloorPublished),
             "iam.policy.tool_settings.changed" => Some(Self::ToolPolicySettingsChanged),
+            "iam.agent_policy.set_published" => Some(Self::AgentPolicySetPublished),
             _ => None,
         }
     }
@@ -207,10 +211,11 @@ mod tests {
                 | EventType::MembershipDetached
                 | EventType::ToolPolicySetPublished
                 | EventType::ToolFloorPublished
-                | EventType::ToolPolicySettingsChanged => {}
+                | EventType::ToolPolicySettingsChanged
+                | EventType::AgentPolicySetPublished => {}
             }
         }
-        assert_eq!(EventType::ALL.len(), 25);
+        assert_eq!(EventType::ALL.len(), 26);
     }
 
     #[test]
@@ -220,6 +225,16 @@ mod tests {
             assert!(w.starts_with("iam.policy."));
             assert_eq!(w.split('.').count(), 4);
         }
+    }
+
+    /// SMA-793: the agent policy event is not under `iam.policy.`, so a consumer that matches
+    /// the tool policy subjects does not receive it.
+    #[test]
+    fn the_agent_policy_event_is_under_iam_agent_policy() {
+        let w = EventType::AgentPolicySetPublished.as_wire();
+        assert_eq!(w, "iam.agent_policy.set_published");
+        assert!(!w.starts_with("iam.policy."));
+        assert_eq!(EventType::parse(w), Some(EventType::AgentPolicySetPublished));
     }
 
     #[test]

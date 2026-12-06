@@ -51,6 +51,10 @@ pub struct StubIam {
     key: Leg<IntrospectApiKeyResponse>,
     token: Leg<IntrospectResponse>,
     allowed: Leg<bool>,
+    /// The answer of `CheckPrincipalBind`. The default allows.
+    bind: Leg<bool>,
+    /// Each bind check, in order: `(credential, principal PRN, org PRN)`.
+    bind_queries: Mutex<Vec<(CallerCredential, String, String)>>,
     /// When set, the self-query answers from this table and not from `allowed`. An error leg of
     /// `allowed` still wins, so an outage stays an outage.
     grants: Option<Grants>,
@@ -89,6 +93,8 @@ impl StubIam {
             key,
             token,
             allowed: Leg::Ok(true),
+            bind: Leg::Ok(true),
+            bind_queries: Mutex::new(Vec::new()),
             grants: None,
             calls: Mutex::new(Vec::new()),
             self_queries: Mutex::new(Vec::new()),
@@ -126,6 +132,17 @@ impl StubIam {
     pub fn allowing(mut self, allowed: bool) -> Self {
         self.allowed = Leg::Ok(allowed);
         self
+    }
+
+    /// The answer of the bind check (`CheckPrincipalBind`). The default allows.
+    pub fn binding(mut self, allowed: bool) -> Self {
+        self.bind = Leg::Ok(allowed);
+        self
+    }
+
+    /// Every bind check, in order: `(credential, principal PRN, org PRN)`.
+    pub fn bind_queries(&self) -> Vec<(CallerCredential, String, String)> {
+        self.bind_queries.lock().unwrap().clone()
     }
 
     /// Grant `actions` on `org` only. Every other action or org is denied. An outage set by
@@ -195,5 +212,19 @@ impl Iam for StubIam {
             Some(g) => Ok(g.actions.contains(&action) && g.org_prn == resource_prn),
             None => Ok(allowed),
         }
+    }
+
+    async fn get_compiled_agent_policies(&self, _caller: &CallerCredential, _org_prn: &str) -> Result<paigasus_agent_host::adapters::iam::CompiledAgentSet, IamError> {
+        panic!("this fake serves no agent policies");
+    }
+
+    async fn check_agent_principal(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<paigasus_agent_host_core::permission::PrincipalStanding, IamError> {
+        panic!("this fake serves no principal check");
+    }
+
+    async fn check_principal_bind(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<bool, IamError> {
+        self.calls.lock().unwrap().push("check_principal_bind");
+        self.bind_queries.lock().unwrap().push((caller.clone(), principal_prn.to_owned(), org_prn.to_owned()));
+        self.bind.answer()
     }
 }

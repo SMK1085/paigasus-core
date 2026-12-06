@@ -1187,8 +1187,12 @@ smoke_agent_host() {
     --health-cmd 'pg_isready -U postgres' --health-interval=1s \
     -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=agent_host "$POSTGRES_16_ALPINE_DIGEST" >/dev/null
   wait_healthy "$AH_PG_NAME"
+  # SMA-793: the worker needs [permissions], and [permissions] needs IAM, the gateway and NATS.
+  # This smoke has only Postgres, so it runs with the worker off. The scheduler and the probes
+  # that it checks do not need the worker.
   docker run -d --name "$AH_NAME" --network "$NET" \
     -e AGENT_HOST_DATABASE_URL="postgres://postgres:smoke@${AH_PG_NAME}:5432/agent_host" \
+    -e AGENT_HOST_WORKER__ENABLED=false \
     paigasus-agent-host:dev >/dev/null
   wait_healthy "$AH_NAME"
   wait_ready "$AH_NAME" "http://${AH_NAME}:8086/readyz"

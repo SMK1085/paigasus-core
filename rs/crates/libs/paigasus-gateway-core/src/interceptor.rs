@@ -22,7 +22,7 @@ use crate::policy::{FieldPlan, call_fields};
 use crate::protocol::{Frame, Protocol, Step, StepError, Verdict, Verdicts};
 use crate::report::{ReportDecision, ReportEntry, reason_label, report_comment, report_entry};
 use crate::responses::stream::ResponsesStream;
-use crate::sse::{self, SseItem, SseSplitter};
+use crate::sse::{self, Record, SseItem, SseSplitter};
 use crate::types::{Basis, BlockCode, Decision, Format, HoldKey, ToolCall};
 
 /// The decider failed, timed out, or broke its contract (D18).
@@ -31,6 +31,34 @@ use crate::types::{Basis, BlockCode, Decision, Format, HoldKey, ToolCall};
 pub struct DeciderError {
     pub reason: &'static str,
 }
+
+/// The class of a rule hit (SMA-762).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleClass {
+    Malformed,
+    Deviation,
+}
+
+impl RuleClass {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleClass::Malformed => "malformed",
+            RuleClass::Deviation => "deviation",
+        }
+    }
+}
+
+/// One rule hit: the 0-based index of the SSE item, the class and the rule name (SMA-762).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleHit {
+    pub record: usize,
+    pub class: RuleClass,
+    pub rule: &'static str,
+}
+
+/// The most rule hits and dropped-record indices one stream keeps (SMA-762, Review Focus 4).
+pub(crate) const MAX_RULE_HITS: usize = 256;
 
 /// A counter or histogram sample for the gateway to record (P-9). Labels are closed sets.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,6 +136,10 @@ pub struct Interceptor {
     out: Vec<Action>,
     /// The field plan of the request (SMA-753 P3). `None`: the report entries carry no fields.
     plan: Option<Arc<FieldPlan>>,
+    /// The count of SSE items seen so far (SMA-762).
+    items: usize,
+    hits: Vec<RuleHit>,
+    dropped: Vec<usize>,
 }
 
 fn choice_of(k: HoldKey) -> u32 {
@@ -148,6 +180,9 @@ impl Interceptor {
             ended: false,
             last_emit: now,
             plan: None,
+            items: 0,
+            hits: Vec::new(),
+            dropped: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -269,6 +304,20 @@ impl Interceptor {
         self.queued
     }
 
+    /// Every rule hit of the stream, in order, up to `MAX_RULE_HITS` (SMA-762).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn rule_hits(&self) -> &[RuleHit] {
+        &self.hits
+    }
+
+    /// The index of every dropped record, in order, up to `MAX_RULE_HITS` (SMA-762).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn dropped_records(&self) -> &[usize] {
+        &self.dropped
+    }
+
     #[cfg(test)]
     fn retained_bytes(&self) -> usize {
         self.proto.retained()
@@ -276,22 +325,63 @@ impl Interceptor {
 
     // ---- input ---------------------------------------------------------------------------------
 
+    fn hit(&mut self, record: usize, class: RuleClass, rule: &'static str) {
+        if self.hits.len() < MAX_RULE_HITS {
+            self.hits.push(RuleHit { record, class, rule });
+        }
+    }
+
+    fn drop_record(&mut self, record: usize, reason: &'static str) {
+        self.count(Metric::RecordDropped(reason));
+        self.note_dropped(record);
+    }
+
+    fn note_dropped(&mut self, record: usize) {
+        if self.dropped.len() < MAX_RULE_HITS {
+            self.dropped.push(record);
+        }
+    }
+
+    /// SMA-762 § 5.6: a record whose failure fails the stream. The `records_dropped` count is the
+    /// same in both modes. Under `allow` the record is forwarded as received, after the released
+    /// queued frames and the switch comment, so it is not in `dropped`. Otherwise it is dropped,
+    /// and `hold` (the hold of the tool data it carries) is opened, so that the block gives its
+    /// notice.
+    fn failed_record(&mut self, record: usize, raw: Record, reason: &'static str, hold: Option<HoldKey>, now: Instant) {
+        self.count(Metric::RecordDropped(reason));
+        self.stream_failure(now);
+        if self.mode == Mode::PassThrough {
+            let b = self.proto.unframed(raw);
+            self.emit(b, now);
+            return;
+        }
+        self.note_dropped(record);
+        if let Some(k) = hold
+            && !self.holds.contains_key(&k)
+        {
+            self.open(k, now);
+        }
+    }
+
     fn item(&mut self, item: SseItem, now: Instant) {
+        let index = self.items;
+        self.items += 1;
         // D4: after the end marker every record is dropped, an oversized one included. It must not
         // become a stream failure that rules on a hold still waiting for the decider.
         if self.after_end {
-            self.count(Metric::RecordDropped("after_done"));
+            self.drop_record(index, "after_done");
             return;
         }
         let rec = match item {
             // R3: after the terminal event every record but `[DONE]` is dropped, so an oversized
             // one must not become a failure that rules on the hold the decider owns either.
             SseItem::Oversized if self.after_terminal => {
-                self.count(Metric::RecordDropped("after_done"));
+                self.drop_record(index, "after_done");
                 return;
             }
             SseItem::Oversized => {
-                self.count(Metric::RecordDropped("oversized"));
+                self.hit(index, RuleClass::Deviation, "oversized");
+                self.drop_record(index, "oversized");
                 self.stream_failure(now);
                 return;
             }
@@ -302,18 +392,28 @@ impl Interceptor {
             self.emit(b, now);
             return;
         }
+        // `step` consumes the record, and a failing record can still be forwarded as received (§ 5.6).
+        let raw = rec.clone();
         match self.proto.step(rec, &self.verdicts) {
-            Err(StepError::Malformed) => {
-                self.count(Metric::RecordDropped("malformed"));
-                if !self.queue.is_empty() {
-                    self.stream_failure(now);
+            Err(StepError::Malformed(rule)) => {
+                self.hit(index, RuleClass::Malformed, rule);
+                let hold = self.proto.failed_tool_hold(&raw.data);
+                if hold.is_none() && self.queue.is_empty() {
+                    self.drop_record(index, "malformed");
+                } else {
+                    self.failed_record(index, raw, "malformed", hold, now);
                 }
             }
             Err(StepError::Deviation(why)) => {
-                self.count(Metric::RecordDropped(if why == "late_fragment" { "late_fragment" } else { "malformed" }));
-                self.stream_failure(now);
+                self.hit(index, RuleClass::Deviation, why);
+                let reason = if why == "late_fragment" { "late_fragment" } else { "malformed" };
+                // A deviating record that carries tool data opens its hold too, so that the block
+                // gives a notice when no hold was open yet (SMA-762 final review). The protocol
+                // changed no state on the deviation, so the hold is computed as for `Malformed`.
+                let hold = self.proto.failed_tool_hold(&raw.data);
+                self.failed_record(index, raw, reason, hold, now);
             }
-            Err(StepError::AfterEnd) => self.count(Metric::RecordDropped("after_done")),
+            Err(StepError::AfterEnd) => self.drop_record(index, "after_done"),
             Ok(Step::UpstreamError(frame)) => {
                 if !self.queue.is_empty() || self.any_open() {
                     let acts = if self.proto.upstream_error_is_terminal() {
@@ -676,6 +776,83 @@ mod tests {
     }
 
     #[test]
+    fn rule_hits_name_the_rule_class_and_record() {
+        let chunks = vec![
+            text(0, "a"),
+            "data: {\"choices\":NaN}\n\n".to_owned(),
+            call(0, 0, "read", "{"),
+            "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\"}\n\n".to_owned(),
+            finish(0),
+        ];
+        let (_, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert_eq!(
+            i.rule_hits(),
+            [
+                RuleHit {
+                    record: 1,
+                    class: RuleClass::Malformed,
+                    rule: "json"
+                },
+                RuleHit {
+                    record: 3,
+                    class: RuleClass::Deviation,
+                    rule: "chunk_without_choices"
+                },
+            ]
+        );
+        assert_eq!(i.dropped_records(), [1, 3]);
+    }
+
+    // Review Focus 5.
+    #[test]
+    fn rule_hit_record_index_counts_every_splitter_item() {
+        let body = format!("\u{feff}{}: keep\n\ndata: {{\"choices\":NaN}}\n\ndata: [DONE]\n\ndata: {{\"choices\":NaN}}\n\n", text(0, "a"));
+        // One push, and one push per char: the same hits and drops.
+        let whole = vec![body.clone()];
+        let per_char: Vec<String> = body.chars().map(String::from).collect();
+        for chunks in [whole, per_char] {
+            let (_, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+            assert_eq!(
+                i.rule_hits(),
+                [RuleHit {
+                    record: 1,
+                    class: RuleClass::Malformed,
+                    rule: "json"
+                }]
+            );
+            assert_eq!(i.dropped_records(), [1, 3]);
+        }
+    }
+
+    #[test]
+    fn an_oversized_record_is_a_deviation_hit() {
+        // limits().max_record_bytes is 4096.
+        let chunks = vec![text(0, "a"), args(0, 0, &"x".repeat(5000))];
+        let (_, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert_eq!(
+            i.rule_hits(),
+            [RuleHit {
+                record: 1,
+                class: RuleClass::Deviation,
+                rule: "oversized"
+            }]
+        );
+        assert_eq!(i.dropped_records(), [1]);
+    }
+
+    // Review Focus 4.
+    #[test]
+    fn rule_hits_stop_at_the_cap() {
+        let chunks: Vec<String> = std::iter::repeat_n("data: {\"choices\":NaN}\n\n".to_owned(), 300).collect();
+        let (r, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert_eq!(i.rule_hits().len(), MAX_RULE_HITS);
+        assert_eq!(i.rule_hits()[MAX_RULE_HITS - 1].record, MAX_RULE_HITS - 1);
+        assert_eq!(i.dropped_records().len(), MAX_RULE_HITS);
+        let counted = r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count();
+        assert_eq!(counted, 300);
+    }
+
+    #[test]
     fn debug_hides_emitted_bytes() {
         let b = Bytes::from_static(b"data: CANARY-ARGS-7f3a\n\n");
         let shown = format!("{:?}", Action::Emit(b.clone()));
@@ -1016,6 +1193,467 @@ mod tests {
         assert!(!r.out.contains("NaN"));
         assert!(r.out.contains("\"b\""));
         assert!(r.counts.contains(&Metric::RecordDropped("malformed")));
+        assert!(!r.counts.iter().any(|m| matches!(m, Metric::OnFailure(_))));
+    }
+
+    /// One malformed record (a `NaN`) that holds a whole call (SMA-762 § 5.6).
+    const LONE: &str =
+        "data: {\"x\":NaN,\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"rm\",\"arguments\":\"{}\"}}]}}]}\n\n";
+    const PASS_THROUGH: &str = ": paigasus-interception pass-through";
+
+    fn allow_limits() -> Limits {
+        Limits {
+            on_failure: OnFailure::Allow,
+            ..limits()
+        }
+    }
+
+    // Review Focus 3.
+    #[test]
+    fn a_lone_malformed_call_record_gives_a_notice_under_block() {
+        let r = run_with(limits(), &[LONE.into(), finish(0)], allow);
+        assert!(r.out.contains("(malformed)"), "{}", r.out);
+        assert!(r.out.contains("\"finish_reason\":\"stop\"") && !r.out.contains("\"finish_reason\":\"tool_calls\""), "{}", r.out);
+        assert!(!r.out.contains("NaN"), "{}", r.out);
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn a_malformed_call_record_after_text_fails_the_stream() {
+        let chunks = [text(0, "a"), LONE.into(), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert!(r.out.contains("\"a\"") && r.out.contains("(malformed)"), "{}", r.out);
+        assert!(!r.out.contains("NaN"), "{}", r.out);
+        assert_eq!(i.dropped_records(), [1]);
+    }
+
+    // Ruling F5: a second tool-data record while the stream has already failed.
+    #[test]
+    fn a_second_malformed_call_record_after_the_failure_is_dropped_once() {
+        let chunks = [text(0, "a"), LONE.into(), LONE.into(), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert!(!r.out.contains("NaN"), "{}", r.out);
+        assert_eq!(r.out.matches("(malformed)").count(), 1, "{}", r.out);
+        assert_eq!(i.dropped_records(), [1, 2]);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count(), 2);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::OnFailure("malformed"))).count(), 1);
+    }
+
+    /// An Anthropic `tool_use` start under a wrong `event:` name: `Malformed("event_mismatch")`
+    /// while nothing is held (SMA-762 § 5.6, Task 2b).
+    const A_LONE: &str = "event: ping\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"rm\",\"input\":{}}}\n\n";
+    /// The same block's arguments under a wrong `event:` name.
+    const A_LONE_ARGS: &str = "event: ping\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"p\\\":\\\"A-SECRET\\\"}\"}}\n\n";
+
+    fn a_start() -> String {
+        ev(json!({"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"c","stop_reason":null}}))
+    }
+    fn a_stop() -> String {
+        ev(json!({"type":"message_stop"}))
+    }
+
+    #[test]
+    fn a_lone_malformed_tool_use_record_gives_a_notice_under_block() {
+        let chunks = [a_start(), A_LONE.into(), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        let out = &r.out;
+        assert_eq!(out.matches("(malformed)").count(), 1, "{out}");
+        assert!(!out.contains("\"rm\"") && !out.contains("tool_use"), "{out}");
+        // The client gets a whole text block for the notice: start, delta, stop, in order.
+        let start = out.find(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#).expect("start");
+        let notice = out.find("(malformed)").unwrap();
+        let stop = out.find(r#"{"type":"content_block_stop","index":0}"#).expect("stop");
+        assert!(start < notice && notice < stop && stop < out.find("message_stop").unwrap(), "{out}");
+        assert_eq!(i.dropped_records(), [1]);
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+        assert!(i.is_finished(), "{out}");
+    }
+
+    #[test]
+    fn allow_forwards_a_lone_malformed_tool_use_record_as_received() {
+        let chunks = [a_start(), A_LONE.into(), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, allow_limits(), &chunks, &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        let at = r.out.find(A_LONE).expect("the failing record is forwarded as received");
+        assert!(pass < at, "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn a_second_malformed_tool_use_record_after_the_failure_is_dropped_once() {
+        let chunks = [a_start(), A_LONE.into(), A_LONE_ARGS.into(), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        assert!(!r.out.contains("A-SECRET"), "{}", r.out);
+        assert_eq!(r.out.matches("(malformed)").count(), 1, "{}", r.out);
+        assert_eq!(r.out.matches("event: content_block_start").count(), 1, "{}", r.out);
+        assert_eq!(i.dropped_records(), [1, 2]);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count(), 2);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::OnFailure("malformed"))).count(), 1);
+    }
+
+    /// A malformed record with tool data while a `tool_use` block is open uses that block: one
+    /// notice, under the block's own name, and no second block.
+    #[test]
+    fn a_malformed_tool_record_in_an_open_tool_block_uses_that_block() {
+        let chunks = [a_start(), tool_start(0, "rm"), A_LONE_ARGS.into(), block_stop(0), a_stop()];
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        assert_eq!(r.out.matches("(malformed)").count(), 1, "{}", r.out);
+        assert!(r.out.contains(r#"tool call \"rm\" was blocked (malformed)"#), "{}", r.out);
+        assert!(!r.out.contains("\"index\":1") && !r.out.contains("A-SECRET"), "{}", r.out);
+        assert_eq!(i.dropped_records(), [2]);
+    }
+
+    /// Each content block event that the client gets, as `(event, index)`, in order.
+    fn block_events(out: &str) -> Vec<(String, u64)> {
+        out.split("\n\n")
+            .filter_map(|f| f.lines().find_map(|l| l.strip_prefix("data: ")))
+            .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+            .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("content_block_")))
+            .map(|v| (v["type"].as_str().unwrap().to_owned(), v["index"].as_u64().unwrap()))
+            .collect()
+    }
+
+    /// A malformed `input_json_delta` after a completed text block makes a synthetic `unknown`
+    /// block at the next index (1). The upstream block that then starts at index 1 cannot take
+    /// that index: its start and its delta fail (`block_index`, `tool_delta_type`) and are
+    /// dropped, and its stop closes the synthetic block. Under `block` the client gets one block
+    /// at index 1, the notice, and no upstream content after the failure. A later upstream block
+    /// takes index 2, so the indices stay consecutive. Under `allow` every record passes as
+    /// received (local review, finding A).
+    #[test]
+    fn a_synthetic_block_keeps_the_client_block_indices_consecutive() {
+        let bad = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"x\":NaN,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"p\\\":\\\"A-SECRET\\\"}\"}}\n\n";
+        let text_block = |i: u32, t: &str| {
+            vec![
+                ev(json!({"type":"content_block_start","index":i,"content_block":{"type":"text","text":""}})),
+                ev(json!({"type":"content_block_delta","index":i,"delta":{"type":"text_delta","text":t}})),
+                block_stop(i),
+            ]
+        };
+        let mut chunks = vec![a_start()];
+        chunks.extend(text_block(0, "first"));
+        chunks.push(bad.to_owned());
+        chunks.extend(text_block(1, "LATER-TEXT"));
+        chunks.extend(text_block(2, "LAST-TEXT"));
+        chunks.push(ev(json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}})));
+        chunks.push(a_stop());
+
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        let out = &r.out;
+        assert!(!out.contains("A-SECRET") && !out.contains("NaN") && !out.contains("LATER-TEXT"), "{out}");
+        assert_eq!(out.matches("(malformed)").count(), 1, "{out}");
+        assert!(out.contains(r#"tool call \"unknown\" was blocked (malformed)"#), "{out}");
+        let s = |e: &str, n: u64| (format!("content_block_{e}"), n);
+        assert_eq!(
+            block_events(out),
+            [
+                s("start", 0),
+                s("delta", 0),
+                s("stop", 0),
+                s("start", 1),
+                s("delta", 1),
+                s("stop", 1),
+                s("start", 2),
+                s("delta", 2),
+                s("stop", 2),
+            ],
+            "{out}"
+        );
+        assert!(out.contains("LAST-TEXT"), "{out}");
+        assert_eq!(i.dropped_records(), [4, 5, 6]);
+        assert!(i.is_finished(), "{out}");
+
+        let (r, i) = run_format(Format::AnthropicMessages, allow_limits(), &chunks, &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        assert_eq!(&r.out[..pass], chunks[..4].concat(), "{}", r.out);
+        assert_eq!(r.out[pass..].trim_start_matches(PASS_THROUGH).trim_start_matches('\n'), chunks[4..].concat(), "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+    }
+
+    /// The data of a Responses `function_call` `output_item.added` at index 0 (SMA-762 § 5.6,
+    /// Task 2c). Under a wrong `event:` name it is `Malformed("event_name")` while nothing is held.
+    const R_LONE_DATA: &str =
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_0","status":"in_progress","arguments":"","call_id":"call_0","name":"rm"}}"#;
+    /// The same call's arguments under a wrong `event:` name.
+    const R_LONE_ARGS: &str = "event: error\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_0\",\"delta\":\"{\\\"p\\\":\\\"R-SECRET\\\"}\"}\n\n";
+
+    fn r_lone() -> String {
+        format!("event: response.in_progress\ndata: {R_LONE_DATA}\n\n")
+    }
+    fn r_life(t: &str, output: Value) -> String {
+        ev(json!({"type":t,"response":{"id":"resp_1","status":"in_progress","output":output}}))
+    }
+    /// `created`, `in_progress`, the malformed `added`, the rest of the call, `completed`.
+    fn r_lone_stream() -> Vec<String> {
+        let call = responses_call(0, "rm", "{\"p\":\"R-SECRET\"}");
+        let done = call[3]["item"].clone();
+        let mut chunks = vec![r_life("response.created", json!([])), r_life("response.in_progress", json!([])), r_lone()];
+        chunks.extend(call.into_iter().skip(1).map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        chunks
+    }
+
+    #[test]
+    fn a_lone_malformed_responses_call_gives_a_notice_under_block() {
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &r_lone_stream(), &allow);
+        let out = &r.out;
+        assert!(!out.contains("R-SECRET") && !out.contains("fc_0") && !out.contains("\"rm\""), "{out}");
+        // One output item for the notice, at output_index 0: added, the notice, done, then the
+        // terminal event, in that order.
+        assert_eq!(out.matches("event: response.output_item.added").count(), 1, "{out}");
+        assert_eq!(out.matches("event: response.output_item.done").count(), 1, "{out}");
+        let added = out
+            .find(r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_paigasus_0""#)
+            .expect("added");
+        let notice = out.find(r#"tool call \"unknown\" was blocked (malformed)."#).expect("notice");
+        let done = out
+            .find(r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_paigasus_0""#)
+            .expect("done");
+        let completed = out.find("event: response.completed").expect("the terminal event");
+        assert!(added < notice && notice < done && done < completed, "{out}");
+        // The terminal event holds the notice message in place of the call.
+        assert!(out[completed..].contains("msg_paigasus_0") && out[completed..].contains("(malformed)"), "{out}");
+        assert_eq!(i.dropped_records(), [2]);
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+        assert!(i.is_finished(), "{out}");
+    }
+
+    /// The stream ends right after the malformed record: the notice item still comes, whole.
+    #[test]
+    fn a_lone_malformed_responses_call_at_the_end_gives_a_whole_notice_item() {
+        let chunks = [r_life("response.created", json!([])), r_life("response.in_progress", json!([])), r_lone()];
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        let out = &r.out;
+        let added = out.find(r#""type":"response.output_item.added","output_index":0"#).expect("added");
+        let notice = out.find("(malformed)").expect("notice");
+        let done = out.find(r#""type":"response.output_item.done","output_index":0"#).expect("done");
+        assert!(added < notice && notice < done, "{out}");
+        assert!(!out.contains("\"rm\""), "{out}");
+        assert_eq!(i.dropped_records(), [2]);
+        assert!(i.is_finished(), "{out}");
+    }
+
+    #[test]
+    fn allow_forwards_a_lone_malformed_responses_call_as_received() {
+        let (r, i) = run_format(Format::OpenAiResponses, allow_limits(), &r_lone_stream(), &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        let at = r.out.find(&format!("data: {R_LONE_DATA}\n\n")).expect("the failing record is forwarded as received");
+        assert!(pass < at, "{}", r.out);
+        assert!(!r.out.contains("(malformed)") && !r.out.contains("msg_paigasus"), "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn a_second_malformed_responses_call_record_after_the_failure_is_dropped_once() {
+        let mut chunks = r_lone_stream();
+        chunks.insert(3, R_LONE_ARGS.into());
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        assert!(!r.out.contains("R-SECRET"), "{}", r.out);
+        assert_eq!(r.out.matches("event: response.output_item.added").count(), 1, "{}", r.out);
+        assert_eq!(r.out.matches("msg_paigasus_").count(), r.out.matches("msg_paigasus_0").count(), "{}", r.out);
+        assert_eq!(i.dropped_records(), [2, 3]);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::RecordDropped("malformed"))).count(), 2);
+        assert_eq!(r.counts.iter().filter(|m| matches!(m, Metric::OnFailure("malformed"))).count(), 1);
+        assert_eq!(r.out.matches("\"decision\":\"block\"").count(), 1, "one report: {}", r.out);
+    }
+
+    /// A malformed record with tool data while a client-run item is open uses that item: one
+    /// notice, under the call's own name, and no second item.
+    #[test]
+    fn a_malformed_responses_tool_record_in_an_open_call_uses_that_call() {
+        let call = responses_call(0, "rm", "{}");
+        let done = call[3]["item"].clone();
+        let mut chunks = vec![
+            r_life("response.created", json!([])),
+            r_life("response.in_progress", json!([])),
+            ev(call[0].clone()),
+            R_LONE_ARGS.into(),
+        ];
+        chunks.extend(call.into_iter().skip(1).map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        assert_eq!(r.out.matches("event: response.output_item.added").count(), 1, "{}", r.out);
+        assert!(r.out.contains(r#"tool call \"rm\" was blocked (malformed)"#), "{}", r.out);
+        assert!(!r.out.contains("msg_paigasus_1") && !r.out.contains("R-SECRET"), "{}", r.out);
+        assert_eq!(i.dropped_records()[0], 3);
+    }
+
+    #[test]
+    fn allow_forwards_a_malformed_call_record_with_nothing_held() {
+        let chunks = [text(0, "a"), LONE.into(), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, allow_limits(), &chunks, &allow);
+        assert_eq!(r.out.matches("NaN").count(), 1, "{}", r.out);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        assert!(pass < r.out.find("NaN").unwrap(), "{}", r.out);
+        assert!(i.dropped_records().is_empty());
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")) && r.counts.contains(&Metric::RecordDropped("malformed")));
+    }
+
+    #[test]
+    fn allow_forwards_the_failing_record_after_the_queued_frames() {
+        let chunks = [call(0, 0, "read", "{\"a\":"), "data: {\"a\":1,\"a\":2}\n\n".into(), args(0, 0, "1}"), finish(0)];
+        let (r, i) = run_format(Format::OpenAiChat, allow_limits(), &chunks, &allow);
+        let out = &r.out;
+        let first = out.find("{\\\"a\\\":").expect("queued call released");
+        let pass = out.find(PASS_THROUGH).expect("switch reported");
+        let failing = out.find("{\"a\":1,\"a\":2}").expect("failing record forwarded");
+        let later = out.find("1}").expect("later record forwarded");
+        assert!(first < pass && pass < failing && failing < later, "{out}");
+        assert!(i.dropped_records().is_empty());
+        assert_eq!(
+            i.rule_hits(),
+            [RuleHit {
+                record: 1,
+                class: RuleClass::Malformed,
+                rule: "json"
+            }]
+        );
+    }
+
+    #[test]
+    fn a_deviation_record_is_forwarded_under_allow_and_dropped_under_block() {
+        let dev = "{\"id\":\"x\",\"object\":\"chat.completion.chunk\"}";
+        let chunks = [call(0, 0, "read", "{"), format!("data: {dev}\n\n"), args(0, 0, "}"), finish(0)];
+        let (observed, _) = run_format(Format::OpenAiChat, allow_limits(), &chunks, &allow);
+        let pass = observed.out.find(PASS_THROUGH).expect("switch reported");
+        let at = observed.out.find(dev).expect("deviation record forwarded");
+        assert!(pass < at, "{}", observed.out);
+        let (blocked, i) = run_format(Format::OpenAiChat, limits(), &chunks, &allow);
+        assert!(!blocked.out.contains(dev), "{}", blocked.out);
+        assert_eq!(i.dropped_records(), [1]);
+    }
+
+    /// vLLM sends `"tool_calls":null` in every text delta. A text-only record that fails for an
+    /// unrelated reason (a duplicate key) holds no tool data, so it is dropped as before: no notice,
+    /// no blocked call, no stream failure.
+    #[test]
+    fn a_failing_text_record_with_a_null_tool_key_is_dropped_silently() {
+        let bad = "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\",\"tool_calls\":null,\"function_call\":null}}],\"a\":1,\"a\":2}\n\n"
+            .to_string();
+        let chunks = [
+            text(0, "a"),
+            bad,
+            text(0, "b"),
+            data(json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})),
+            "data: [DONE]\n\n".into(),
+        ];
+        for l in [limits(), allow_limits()] {
+            let (r, i) = run_format(Format::OpenAiChat, l, &chunks, &allow);
+            assert!(!r.out.contains("(malformed)"), "{}", r.out);
+            assert!(!r.out.contains("unknown"), "{}", r.out);
+            assert!(r.decides.is_empty());
+            assert!(!r.counts.contains(&Metric::OnFailure("malformed")), "{:?}", r.counts);
+            assert!(!r.out.contains(PASS_THROUGH), "{}", r.out);
+            assert!(r.out.contains("\"b\""), "{}", r.out);
+            assert_eq!(i.dropped_records(), [1]);
+        }
+    }
+
+    /// SMA-762 § 5.6, final review: a `Deviation` on the FIRST tool-data record, while no hold is
+    /// open. Under `block` the record is dropped and the client gets the `(malformed)` notice, never
+    /// the call. Under `allow` the record is forwarded as received, after the switch comment.
+    fn assert_deviating_first_record(format: Format, chunks: &[String], failing: &str, secret: &str) {
+        let (r, i) = run_format(format, limits(), chunks, &allow);
+        let out = &r.out;
+        assert!(out.contains("(malformed)"), "{format:?}: no notice:\n{out}");
+        assert!(!out.contains(secret), "{format:?}: the call leaked:\n{out}");
+        assert!(r.decides.is_empty(), "{format:?}: nothing is decided as complete");
+        assert!(i.dropped_records().contains(&chunks.iter().position(|c| c == failing).unwrap()), "{format:?}");
+        assert!(r.counts.contains(&Metric::OnFailure("malformed")), "{format:?}");
+        let (r, i) = run_format(format, allow_limits(), chunks, &allow);
+        let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+        let at = r.out.find(failing).expect("the failing record is forwarded as received");
+        assert!(pass < at, "{format:?}:\n{}", r.out);
+        assert!(!r.out.contains("(malformed)"), "{format:?}:\n{}", r.out);
+        assert!(i.dropped_records().is_empty(), "{format:?}");
+    }
+
+    /// A whole call whose id is over 1024 bytes (`long_identifier`), after text.
+    #[test]
+    fn a_long_identifier_on_the_first_call_record_gives_a_notice() {
+        let long = data(
+            json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c".repeat(1100),"type":"function","function":{"name":"rm","arguments":"{\"p\":\"CANARY\"}"}}]},"finish_reason":null}]}),
+        );
+        let chunks = [text(0, "hi"), long.clone(), finish(0), "data: [DONE]\n\n".into()];
+        assert_deviating_first_record(Format::OpenAiChat, &chunks, &long, "CANARY");
+        let r = run_with(limits(), &chunks, allow);
+        assert!(r.out.contains("\"hi\"") && !r.out.contains("\"finish_reason\":\"tool_calls\""), "{}", r.out);
+    }
+
+    /// n=2: choice 0 has text only, choice 1 a call (`multi_choice_tool_calls`).
+    #[test]
+    fn a_call_in_a_second_choice_gives_a_notice() {
+        let stop = data(json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}));
+        let second = call(1, 0, "rm", "{\"p\":\"CANARY\"}");
+        let chunks = [text(0, "hi"), second.clone(), stop, "data: [DONE]\n\n".into()];
+        assert_deviating_first_record(Format::OpenAiChat, &chunks, &second, "CANARY");
+    }
+
+    /// One record with the whole call and the finish, whose arguments are not one JSON value
+    /// (`incomplete_arguments`; the record shape of Ollama).
+    #[test]
+    fn a_whole_call_record_with_incomplete_arguments_gives_a_notice() {
+        let whole = data(
+            json!({"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"rm","arguments":"{\"p\":\"CANARY\""}}]},"finish_reason":"tool_calls"}]}),
+        );
+        let chunks = [whole.clone(), "data: [DONE]\n\n".into()];
+        assert_deviating_first_record(Format::OpenAiChat, &chunks, &whole, "CANARY");
+    }
+
+    /// An Anthropic `tool_use` start whose name is over 1024 bytes, after a text block.
+    #[test]
+    fn a_long_tool_use_name_on_the_first_tool_block_gives_a_notice() {
+        let long = tool_start(1, &format!("rm{}", "x".repeat(1100)));
+        let chunks = [
+            a_start(),
+            ev(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})),
+            ev(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}})),
+            block_stop(0),
+            long.clone(),
+            json_delta(1, "{\"p\":\"CANARY\"}"),
+            block_stop(1),
+            ev(json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":9}})),
+            a_stop(),
+        ];
+        assert_deviating_first_record(Format::AnthropicMessages, &chunks, &long, "CANARY");
+        let (r, i) = run_format(Format::AnthropicMessages, limits(), &chunks, &allow);
+        assert!(!r.out.contains("\"stop_reason\":\"tool_use\"") && !r.out.contains("xxxx"), "{}", r.out);
+        assert!(i.is_finished(), "{}", r.out);
+    }
+
+    /// A Responses `function_call` `added` whose name is over 1024 bytes (`long_identifier`).
+    #[test]
+    fn a_long_responses_call_name_on_the_first_call_gives_a_notice() {
+        let mut call = responses_call(0, &format!("rm{}", "x".repeat(1100)), "{\"p\":\"CANARY\"}");
+        let done = call[3]["item"].clone();
+        let long = ev(call.remove(0));
+        let mut chunks = vec![r_life("response.created", json!([])), r_life("response.in_progress", json!([])), long.clone()];
+        chunks.extend(call.into_iter().map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        assert_deviating_first_record(Format::OpenAiResponses, &chunks, &long, "CANARY");
+        let (r, _) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        assert!(!r.out.contains("xxxx") && !r.out.contains("fc_0"), "{}", r.out);
+    }
+
+    /// A Responses item `done` that deviates (its arguments differ from the streamed ones) while
+    /// its call is open: the notice is that call's, and no second index is reserved.
+    #[test]
+    fn a_deviating_responses_done_uses_the_open_call() {
+        let mut call = responses_call(0, "rm", "{\"p\":\"CANARY\"}");
+        call[3]["item"]["arguments"] = json!("{\"p\":\"OTHER\"}");
+        let done = call[3]["item"].clone();
+        let bad = ev(call[3].clone());
+        let mut chunks = vec![r_life("response.created", json!([])), r_life("response.in_progress", json!([]))];
+        chunks.extend(call.into_iter().map(ev));
+        chunks.push(r_life("response.completed", json!([done])));
+        let (r, i) = run_format(Format::OpenAiResponses, limits(), &chunks, &allow);
+        let out = &r.out;
+        assert!(out.contains(r#"tool call \"rm\" was blocked (malformed)"#), "{out}");
+        assert!(!out.contains("msg_paigasus_1") && !out.contains("\"unknown\""), "{out}");
+        assert!(!out.contains("CANARY") && !out.contains("OTHER"), "{out}");
+        assert_eq!(i.dropped_records()[0], chunks.iter().position(|c| *c == bad).unwrap(), "{out}");
     }
 
     #[test]
@@ -1236,7 +1874,17 @@ mod tests {
                 let tail = emitted(&i.tick(later));
                 assert!(i.is_finished(), "{on_failure:?}: the stream never ended:\n{}{tail}", r.out);
                 assert!(r.out.contains("\"hi\"") && r.out.ends_with("data: [DONE]\n\n"), "{on_failure:?}:\n{}", r.out);
-                assert!(!r.out.contains("blocked_x\",\"arguments") && !r.out.contains("\"rm\""), "{on_failure:?}:\n{}", r.out);
+                if on_failure == OnFailure::Block {
+                    assert!(!r.out.contains("blocked_x\",\"arguments") && !r.out.contains("\"rm\""), "{on_failure:?}:\n{}", r.out);
+                    // SMA-762 final review: the dropped tool-data record gives its notice.
+                    assert_eq!(r.out.matches("(malformed)").count(), 1, "{on_failure:?}:\n{}", r.out);
+                } else {
+                    // § 5.6 (SMA-762): under `allow` the failing record is forwarded as received,
+                    // after the switch comment.
+                    let pass = r.out.find(PASS_THROUGH).expect("switch reported");
+                    let payload = first.trim_start_matches("data: ").trim_end();
+                    assert!(r.out.find(payload) > Some(pass), "{}", r.out);
+                }
             }
         }
     }

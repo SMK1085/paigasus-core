@@ -63,12 +63,19 @@ tasks:
   lint:
     inputs:
       - 'tool-policies/**/*'
+      # SMA-762: tests embed GC captures with `include_bytes!`.
+      - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
       # SMA-856: the worked-example test embeds this file with `include_str!`.
       - '/docs/tool-policies/webhook-protocol.md'
+      # SMA-793: Clippy compiles the screen contract test, which embeds these fixtures with
+      # `include_str!`.
+      - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
   test:
     deps: ['^:build']
     inputs:
       - 'tool-policies/**/*'
+      # SMA-762: tests embed GC captures with `include_bytes!`.
+      - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
       # SMA-755 Task 11: a unit test pins the decision stream constants to this file.
       - '/ops/nats/subjects.env'
       # SMA-855: the e2e tests read the detector policies of the tenant guide from this file.
@@ -77,6 +84,8 @@ tasks:
       - '/docs/tool-policies/webhook-protocol.md'
       # SMA-857: an example test reads the binding line of each committed judge bench result file.
       - '/docs/evals/sma-857-judge-bench/**/*'
+      # SMA-793: the screen contract test reads the agent host's request and response fixtures.
+      - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
     # SMA-677 D22. This task now starts Redis containers. It shares one CI runner with the two
     # console e2e tasks, and SMA-718 showed that such overlap starves the browser, so it takes the
     # same mutex as paigasus-iam-rs:test.

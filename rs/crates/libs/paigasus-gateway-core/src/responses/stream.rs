@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::protocol::{Frame, Protocol, Step, StepError, Verdict, Verdicts};
 use crate::report::{Blocked, notice_line};
 use crate::responses::assembly::Assembly;
-use crate::responses::classify::{Event, Scope, classify, scope_of};
+use crate::responses::classify::{Event, Scope, carries_tool_data, classify, scope_of};
 use crate::responses::rewrite::{added_events, completed_message, done_event};
 use crate::sse::{self, Record};
 use crate::types::HoldKey;
@@ -47,6 +47,15 @@ pub(crate) struct ResponsesStream {
     owed: Option<Owed>,
     /// The blocked items whose `output_item.done` the client already has.
     closed: HashSet<u32>,
+    /// The index reserved for a malformed record's call (SMA-762 § 5.6) whose notice item has not
+    /// started yet. It starts before the first frame stepped after that record ([`Self::mark`]).
+    pending: Option<u32>,
+    /// The number of frames stepped before the malformed record that reserved [`Self::pending`].
+    mark: u64,
+    /// Frames handed out by `step`, and frames given to `release`. Every frame is released once,
+    /// in step order, unless the stream aborts.
+    stepped: u64,
+    released: u64,
 }
 
 impl ResponsesStream {
@@ -57,7 +66,28 @@ impl ResponsesStream {
             completed: false,
             owed: None,
             closed: HashSet::new(),
+            pending: None,
+            mark: 0,
+            stepped: 0,
+            released: 0,
         }
+    }
+
+    /// The start of the notice item at the reserved index (SMA-762 § 5.6), once the hold is
+    /// blocked: the `added` events, with `seq` as the rewrite repeats it. Its `done` is then owed.
+    /// Under `allow` the hold is never blocked, so nothing is emitted.
+    fn reserved_start(&mut self, verdicts: &Verdicts, seq: Option<&Value>) -> Vec<Bytes> {
+        let Some(index) = self.pending else { return Vec::new() };
+        let Some(slot) = self.asm.slot_of(index) else { return Vec::new() };
+        let Some(blocked) = verdicts.get(&HoldKey::Response).and_then(|v| v.blocked(slot)) else {
+            return Vec::new();
+        };
+        self.pending = None;
+        let mut out = self.owed_done();
+        let notice = self.notice(slot, blocked);
+        out.extend(added_events(index, &notice, seq).iter().map(event_frame));
+        self.owed = Some(Owed { index, notice, seq: seq.cloned() });
+        out
     }
 
     /// The notice of the call in `slot`, by its qualified name (§ 6.6).
@@ -78,9 +108,13 @@ impl ResponsesStream {
     fn rewrite_item(&mut self, value: &Value, index: u32, slot: usize, blocked: Blocked) -> Vec<Bytes> {
         let seq = value.get("sequence_number");
         match value.get("type").and_then(Value::as_str) {
+            // A second `added` at a reserved index: the notice item already started.
+            Some("response.output_item.added") if self.closed.contains(&index) || self.owed.as_ref().is_some_and(|o| o.index == index) => Vec::new(),
             Some("response.output_item.added") => {
+                // A reserved notice item has no upstream `done`: close it before the next item.
+                let mut out = self.owed_done();
                 let notice = self.notice(slot, blocked);
-                let out = added_events(index, &notice, seq).iter().map(event_frame).collect();
+                out.extend(added_events(index, &notice, seq).iter().map(event_frame));
                 self.owed = Some(Owed { index, notice, seq: seq.cloned() });
                 out
             }
@@ -101,9 +135,27 @@ impl ResponsesStream {
         let mut v = value.clone();
         let output = v.get_mut("response").and_then(|r| r.get_mut("output")).and_then(Value::as_array_mut)?;
         let mut changed = false;
+        // The upstream left the reserved notice slot out: insert the notice item there, so that
+        // `output` holds the item the client got (CodeRabbit round 1, PR 577). Without a blocked
+        // verdict for the slot nothing is inserted, and every later index is one lower.
+        let mut shift = None;
+        if let Some(r) = self.asm.terminal_lacks_reserved() {
+            match self.asm.slot_of(r).and_then(|slot| verdict.blocked(slot)) {
+                Some(_) => {
+                    output.insert((r as usize).min(output.len()), Value::Null);
+                    changed = true;
+                }
+                None => shift = Some(r),
+            }
+        }
         for (slot, (index, name)) in self.asm.known().iter().enumerate() {
             let Some(blocked) = verdict.blocked(slot) else { continue };
-            if let Some(item) = output.get_mut(*index as usize) {
+            let pos = match shift {
+                Some(r) if *index == r => continue,
+                Some(r) if *index > r => *index as usize - 1,
+                _ => *index as usize,
+            };
+            if let Some(item) = output.get_mut(pos) {
                 *item = completed_message(*index, &notice_line(name, blocked.code, blocked.reference));
                 changed = true;
             }
@@ -122,13 +174,19 @@ fn event_of(v: &Value) -> Option<&str> {
     v.get("type").and_then(Value::as_str).filter(|t| safe_event(t))
 }
 
+/// Whether an item event belongs to the item at `index`: an `added`, a `done` or an item-scoped
+/// event whose `output_index` is `index`.
+fn at_index(ty: &'static str, v: &Value, index: u32) -> bool {
+    matches!(scope_of(ty), Scope::ItemAdded | Scope::ItemDone | Scope::Item(_)) && v.get("output_index").and_then(Value::as_u64) == Some(u64::from(index))
+}
+
 /// One gateway-built event, framed with its type.
 fn event_frame(v: &Value) -> Bytes {
     sse::frame(event_of(v), &serde_json::to_vec(v).expect("a Value always serializes"))
 }
 
-impl Protocol for ResponsesStream {
-    fn step(&mut self, rec: Record, _verdicts: &Verdicts) -> Result<Step, StepError> {
+impl ResponsesStream {
+    fn step_record(&mut self, rec: Record) -> Result<Step, StepError> {
         // R3: after the terminal event only `[DONE]` may follow. Checked first, so a malformed
         // late record cannot become a failure either.
         if self.asm.ended() && rec.data != b"[DONE]" {
@@ -153,6 +211,22 @@ impl Protocol for ResponsesStream {
             }
             Event::Known { ty, value } => (ty, value),
         };
+        if let Some(n) = self.asm.reserved()
+            && at_index(ty, &value, n)
+        {
+            // An event of the reserved item: the hold is blocked, so the release rewrites it.
+            return Ok(Step::Frame {
+                frame: Frame {
+                    event: Some(ty),
+                    payload: rec.data,
+                    value: Some(value),
+                    touches: vec![HoldKey::Response],
+                },
+                opened: Vec::new(),
+                completed: Vec::new(),
+                reports: Vec::new(),
+            });
+        }
         let effect = self.asm.accept(ty, &value)?;
         // The terminal frame carries the hold's calls in `output`, once the hold has opened.
         let holds = effect.item.is_some() || (effect.terminal && self.asm.hold_open());
@@ -182,11 +256,7 @@ impl Protocol for ResponsesStream {
         })
     }
 
-    fn incomplete(&self) -> Vec<HoldKey> {
-        if self.asm.hold_cut() && !self.completed { vec![HoldKey::Response] } else { Vec::new() }
-    }
-
-    fn release(&mut self, frame: Frame, verdicts: &Verdicts) -> Vec<Bytes> {
+    fn release_frame(&mut self, frame: Frame, verdicts: &Verdicts) -> Vec<Bytes> {
         let Some(value) = frame.value else {
             let mut out = self.owed_done();
             out.push(sse::frame(None, &frame.payload));
@@ -220,13 +290,41 @@ impl Protocol for ResponsesStream {
             None => vec![original()],
         }
     }
+}
 
-    fn closing(&mut self, _verdicts: &Verdicts) -> Vec<Bytes> {
-        self.owed_done()
+impl Protocol for ResponsesStream {
+    fn step(&mut self, rec: Record, _verdicts: &Verdicts) -> Result<Step, StepError> {
+        let r = self.step_record(rec);
+        if r.is_ok() {
+            self.stepped += 1;
+        }
+        r
     }
 
-    fn closing_on_abort(&mut self, _verdicts: &Verdicts) -> Vec<Bytes> {
-        self.owed_done()
+    fn incomplete(&self) -> Vec<HoldKey> {
+        if self.asm.hold_cut() && !self.completed { vec![HoldKey::Response] } else { Vec::new() }
+    }
+
+    fn release(&mut self, frame: Frame, verdicts: &Verdicts) -> Vec<Bytes> {
+        let n = self.released;
+        self.released += 1;
+        let mut out = Vec::new();
+        if n >= self.mark {
+            let seq = frame.value.as_ref().and_then(|v| v.get("sequence_number")).cloned();
+            out = self.reserved_start(verdicts, seq.as_ref());
+        }
+        out.extend(self.release_frame(frame, verdicts));
+        out
+    }
+
+    fn closing(&mut self, verdicts: &Verdicts) -> Vec<Bytes> {
+        let mut out = self.reserved_start(verdicts, None);
+        out.extend(self.owed_done());
+        out
+    }
+
+    fn closing_on_abort(&mut self, verdicts: &Verdicts) -> Vec<Bytes> {
+        self.closing(verdicts)
     }
 
     fn known_calls(&self, hold: HoldKey) -> Vec<(u32, String)> {
@@ -240,6 +338,30 @@ impl Protocol for ResponsesStream {
     fn unframed(&self, rec: Record) -> Bytes {
         let value: Option<Value> = serde_json::from_slice(&rec.data).ok();
         sse::frame(value.as_ref().and_then(event_of), &rec.data)
+    }
+
+    /// The hold for a failing record (`Malformed` or `Deviation`) with tool data (SMA-762 § 5.6).
+    /// The assembly returns each deviation before it adds an item, so the next index is still free.
+    /// After a deviation the assembly fails every later record, so only a reserved index still
+    /// gets its events (each rewritten into the notice). There is one hold per
+    /// response, [`HoldKey::Response`]. If a client-run item is open, the record belongs to it, and
+    /// its rewrite gives the notice. Otherwise the record would add a call that the client cannot
+    /// see, so the gateway reserves the next `output_index` for it, named `unknown`
+    /// ([`Assembly::reserve`]). The index in the record is not used: a failing record can name
+    /// any index, and a new item must take the next one. Under `block` the client gets that item
+    /// as a message with the notice: `added` before the first frame stepped after the record (or
+    /// at the end), its `done` when the item ends, and the message in the terminal event's
+    /// `output`, all before the terminal event. Later events of the reserved index are rewritten
+    /// like those of any blocked item. A second such record reuses the reservation.
+    fn failed_tool_hold(&mut self, data: &[u8]) -> Option<HoldKey> {
+        if !carries_tool_data(data) {
+            return None;
+        }
+        if self.asm.reserved().is_none() && !self.asm.client_item_open() {
+            self.pending = Some(self.asm.reserve());
+            self.mark = self.stepped;
+        }
+        Some(HoldKey::Response)
     }
 
     #[cfg(test)]
