@@ -15,7 +15,7 @@ use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommit
 use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
-use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, ScreenOut, ScreenResult, SessionRow};
+use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
 use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
 use paigasus_observability::names;
 use tokio::sync::Mutex;
@@ -182,7 +182,7 @@ impl RunWorker {
             Ok(Ok(agent)) => agent,
             // `NotFound` (an unknown inbox, or an agent that is not configured) and `Store` are
             // both transient (spec §6.2, §6.7).
-            Ok(Err(e)) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
+            Ok(Err(e)) => return self.transient(keeper, claim, &claim.events, e.to_string(), None, None).await,
             Err(why) => return interrupted_run(why),
         };
 
@@ -201,7 +201,7 @@ impl RunWorker {
                     flagged.push(FlaggedEvent { event: event.id, detector, reason });
                 }
                 // No event passed, so the back-off covers every claimed event (spec §6.3).
-                Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
+                Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None, None).await,
             }
             // The scan inside a screen is synchronous CPU work; give other tasks a turn between events.
             tokio::task::yield_now().await;
@@ -220,7 +220,7 @@ impl RunWorker {
                 }
                 Ok(ScreenResult::Continue) => {}
                 Err(CommitError::LeaseLost | CommitError::OutcomeUnknown) => return Step::Drop,
-                Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None).await,
+                Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None, None).await,
             }
         }
         // A lost lease ends the run as a guarded read does: drop and count `discarded`.
@@ -237,7 +237,7 @@ impl RunWorker {
         // and a shutdown, as the store reads are: an interrupted check is never a pass.
         match guarded(keeper, shutdown, p.principals.check(&agent.principal, agent.definition.id.org())).await {
             Err(why) => return interrupted_run(why),
-            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None).await,
+            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
             Ok(Ok(standing)) if !standing.in_org || !standing.active => {
                 tracing::warn!(run = %claim.run.uuid(), inbox = %inbox.uuid(), in_org = standing.in_org, active = standing.active, "the inbox principal is not an active member of the org; the run ends");
                 // The end is deterministic, as the same end of a runner. It is not a full commit, so no
@@ -252,7 +252,7 @@ impl RunWorker {
                 let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory);
                 return match self.commit(keeper, denied).await {
                     Committed::Yes(step) => step,
-                    Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None).await,
+                    Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
                 };
             }
             Ok(Ok(_)) => {}
@@ -263,7 +263,7 @@ impl RunWorker {
         let nonce = (p.nonce)();
         let items = match guarded(keeper, shutdown, async { run_start_context(&mut *ws.lock().await).await }).await {
             Ok(Ok(items)) => items,
-            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None).await,
+            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
             Err(why) => return interrupted_run(why),
         };
         let turn = UserTurn {
@@ -336,17 +336,23 @@ impl RunWorker {
             context_tokens: out.last_call_usage.as_ref().map(|u| u.input_tokens),
             overhead_tokens: out.overhead_tokens,
         };
+        // The usage of all model calls of the run. A `Completed` or `Stopped` end holds its own
+        // total (spec D6). Every other end reads the total of the runner output.
+        let usage = match &out.end {
+            RunEnd::Completed { usage, .. } | RunEnd::Stopped { usage, .. } => Some(*usage),
+            _ => out.usage,
+        };
         let (class, session, close_thread) = match out.end {
-            RunEnd::Cancelled => return self.transient(keeper, claim, &passed, "the run was cancelled".to_owned(), None).await,
-            RunEnd::Transient { error, retry_after } => return self.transient(keeper, claim, &passed, error, retry_after).await,
-            RunEnd::HostFault { error, retry_after } => return self.host_fault(keeper, claim, &passed, error, retry_after, run_started).await,
+            RunEnd::Cancelled => return self.transient(keeper, claim, &passed, "the run was cancelled".to_owned(), None, usage).await,
+            RunEnd::Transient { error, retry_after } => return self.transient(keeper, claim, &passed, error, retry_after, usage).await,
+            RunEnd::HostFault { error, retry_after } => return self.host_fault(keeper, claim, &passed, error, retry_after, run_started, usage).await,
             RunEnd::Completed { output, usage } => (RunClass::Completed { output: Some(output), usage }, out.session, false),
             RunEnd::Stopped { output, reason, usage } => (RunClass::Stopped { output: Some(output), reason, usage }, out.session, false),
             RunEnd::Deterministic { error, close_thread } => (
                 RunClass::Deterministic {
                     error,
                     retry: self.delays(&passed, None),
-                    usage: None,
+                    usage,
                 },
                 Vec::new(),
                 close_thread,
@@ -365,17 +371,17 @@ impl RunWorker {
                     let class = RunClass::Deterministic {
                         error: e.to_string(),
                         retry: self.delays(&passed, None),
-                        usage: None,
+                        usage,
                     };
                     let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory);
                     match self.commit(keeper, failure_record).await {
                         Committed::Yes(step) => step,
-                        Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None).await,
+                        Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
                     }
                 }
-                None => self.transient(keeper, claim, &passed, e.to_string(), None).await,
+                None => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
             },
-            Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None).await,
+            Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
         }
     }
 
@@ -413,13 +419,13 @@ impl RunWorker {
 
     /// A transient end: fail the run and delay `targets` (spec §6.9). A failed back-off drops the
     /// keeper, and the events become free by lease expiry.
-    async fn transient(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], error: String, retry_after: Option<Duration>) -> Step {
+    async fn transient(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], error: String, retry_after: Option<Duration>, usage: Option<RunUsage>) -> Step {
         let back_off = BackOff {
             run: claim.run.clone(),
             token: claim.lease_token,
             error,
             retry: self.delays(targets, retry_after),
-            usage: None,
+            usage,
         };
         match keeper.back_off(back_off).await {
             Ok(()) => {
@@ -435,13 +441,14 @@ impl RunWorker {
 
     /// A host fault end: fail the run as `host_fault`, delay `targets` and give back their
     /// attempts. A failed back-off drops the keeper, and the events become free by lease expiry.
-    async fn host_fault(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], error: String, retry_after: Option<Duration>, run_started: Instant) -> Step {
+    #[allow(clippy::too_many_arguments)] // The run end and the usage are two plain values of one failed run.
+    async fn host_fault(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], error: String, retry_after: Option<Duration>, run_started: Instant, usage: Option<RunUsage>) -> Step {
         let back_off = BackOff {
             run: claim.run.clone(),
             token: claim.lease_token,
             error: error.clone(),
             retry: self.host_fault_delays(targets, retry_after),
-            usage: None,
+            usage,
         };
         match keeper.host_fault(back_off).await {
             Ok(()) => {
@@ -1244,6 +1251,133 @@ mod tests {
         assert_eq!(commits[1].memory.changes.len(), 1);
         assert!(r.committer.back_offs().is_empty());
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deterministic"))), 1);
+    }
+
+    fn run_usage() -> RunUsage {
+        RunUsage {
+            input_tokens: 11,
+            output_tokens: 5,
+            ..Default::default()
+        }
+    }
+
+    fn run_out(end: RunEnd, usage: Option<RunUsage>) -> FakeRunner {
+        FakeRunner::new(RunOutput {
+            end,
+            session: Vec::new(),
+            last_call_usage: None,
+            usage,
+            overhead_tokens: 0,
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deterministic_end_commits_the_run_usage() {
+        let r = rig(Parts {
+            runner: run_out(
+                RunEnd::Deterministic {
+                    error: "x".into(),
+                    close_thread: false,
+                },
+                Some(run_usage()),
+            ),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1);
+        let RunClass::Deterministic { usage, .. } = &commits[0].class else {
+            panic!("expected a deterministic commit, got {:?}", commits[0].class);
+        };
+        assert_eq!(*usage, Some(run_usage()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_transient_end_backs_off_with_the_run_usage() {
+        let r = rig(Parts {
+            runner: run_out(RunEnd::Transient { error: "x".into(), retry_after: None }, Some(run_usage())),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let backs = r.committer.back_offs();
+        assert_eq!(backs.len(), 1);
+        assert_eq!(backs[0].usage, Some(run_usage()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_end_backs_off_with_the_run_usage() {
+        let r = rig(Parts {
+            runner: run_out(RunEnd::Cancelled, Some(run_usage())),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let backs = r.committer.back_offs();
+        assert_eq!(backs.len(), 1);
+        assert_eq!(backs[0].usage, Some(run_usage()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_fault_end_carries_the_run_usage() {
+        let r = rig(Parts {
+            runner: run_out(RunEnd::HostFault { error: "x".into(), retry_after: None }, Some(run_usage())),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let faults = r.committer.host_faults();
+        assert_eq!(faults.len(), 1);
+        assert_eq!(faults[0].usage, Some(run_usage()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_with_a_rejected_memory_commit_keeps_its_usage() {
+        let path = MemoryPath::parse("/people/secret-name.md").expect("path");
+        let end = RunEnd::Completed {
+            output: "done".into(),
+            usage: run_usage(),
+        };
+        let r = rig(Parts {
+            runner: run_out(end, None),
+            committer: FakeCommitter::with_commit_results(vec![Err(CommitError::MemoryRejected(MemoryApplyError::Conflict { path }))]),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let backs = r.committer.back_offs();
+        assert_eq!(backs.len(), 1);
+        assert_eq!(backs[0].usage, Some(run_usage()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_before_the_run_backs_off_without_usage() {
+        let r = rig(Parts {
+            resolver: Err(RepositoryError::NotFound),
+            runner: run_out(completed(), Some(run_usage())),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let backs = r.committer.back_offs();
+        assert_eq!(backs.len(), 1);
+        assert_eq!(backs[0].usage, None);
+        assert_eq!(r.runner.calls(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_unencodable_fallback_keeps_the_end_usage() {
+        let end = RunEnd::Completed {
+            output: "done".into(),
+            usage: run_usage(),
+        };
+        let r = rig(Parts {
+            runner: run_out(end, None),
+            committer: FakeCommitter::with_commit_results(vec![Err(CommitError::Store(format!("{UNENCODABLE_PREFIX}22P05")))]),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 2, "{:?}", r.committer.calls());
+        let RunClass::Deterministic { usage, .. } = &commits[1].class else {
+            panic!("expected a deterministic second commit, got {:?}", commits[1].class);
+        };
+        assert_eq!(*usage, Some(run_usage()));
     }
 
     #[tokio::test(start_paused = true)]
