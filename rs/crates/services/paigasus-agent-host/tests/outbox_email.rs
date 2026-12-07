@@ -15,8 +15,9 @@ use testcontainers::core::IntoContainerPort;
 use testcontainers::{ContainerAsync, GenericImage};
 use uuid::Uuid;
 
-/// The pinned image.
-const MAILHOG: (&str, &str) = ("mailhog/mailhog", "v1.0.1"); // sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
+/// The pinned image. The tag carries the digest, so Docker pulls exactly this image: the
+/// reference is `mailhog/mailhog:v1.0.1@sha256:…`, and the digest wins over the tag.
+const MAILHOG: (&str, &str) = ("mailhog/mailhog", "v1.0.1@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea");
 const FROM: &str = "agents@paigasus.test";
 const TO: &str = "reader@example.test";
 const BODY: &str = "The weekly numbers are in.";

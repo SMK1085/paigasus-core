@@ -28,7 +28,8 @@ pub use crate::config::{SmtpConfig, SmtpTls};
 /// applies its own limit to the connect only: a relay that accepts the connection and then
 /// stays silent is bounded by the limit of the whole send. The dispatcher has its own limit,
 /// `outbox.send_timeout_secs`, which is longer.
-const SMTP_STEP_TIMEOUT: Duration = Duration::from_secs(20);
+/// `Config::validate` holds that limit above this one.
+const SMTP_STEP_TIMEOUT: Duration = Duration::from_secs(crate::config::SMTP_SEND_TIMEOUT_SECS);
 
 /// The step of a send that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

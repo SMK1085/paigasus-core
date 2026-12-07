@@ -2,24 +2,32 @@
 
 //! The outbox dispatcher loop (SMA-792 spec 5.5).
 //!
-//! **A pass.** Housekeeping first (the age rule, retention and the gauges). Then claim up to
-//! `concurrency` lane heads, each on another channel: every claimed channel is `busy` for the
-//! rest of the pass, so one pass sends at most one head per channel. Each claim is sent in its
-//! own task, with no transaction open (A5), under `send_timeout`, and then recorded. A pass that
-//! claims `concurrency` heads is full, and the loop runs the next pass at once.
+//! **Sends in flight.** The loop keeps its sends in one `JoinSet` that lives as long as the loop.
+//! A claim round claims lane heads until `concurrency` sends are in flight, and each claim names
+//! the channels in flight as `busy`. So this replica has at most one send in flight per channel,
+//! and a slow channel holds only its own slot (final review I2). Each send runs in its own task,
+//! with no transaction open (A5), under `send_timeout`, and the task records the result under
+//! [`RECORD_TIMEOUT`]. The loop counts and logs each send as it ends. A round that fills every
+//! slot claims again as soon as a send ends; any other round waits for `poll_interval`.
+//!
+//! **Housekeeping** (the age rule, retention and the gauges) runs on its own interval,
+//! [`HOUSEKEEPING_INTERVAL`], not in every round (final review I3). A run that changed a full
+//! batch of rows runs again after `poll_interval`, so a backlog does not wait a minute per batch.
 //!
 //! **Faults.** A channel fault keeps the delivery `pending`, and the queue pauses the channel. A
 //! host fault (`host_wide`, for example an SMTP 535) also pauses every send of its kind on this
 //! replica, in memory, for `backoff(fault_backoff_base, n)`, where `n` counts the host faults in
 //! a row of the kind. A success of the kind resets `n`.
 //!
-//! **Shutdown.** The pass reads the shutdown watch before each claim. After the signal it makes
-//! no new claim, and the sends in flight end within `send_timeout` and are recorded. A claim that
-//! is never recorded expires and is claimed again (at-least-once).
+//! **Shutdown.** The loop reads the shutdown watch before each claim. After the signal it makes
+//! no new claim and waits for the sends in flight: each ends within `send_timeout`, and its record
+//! within [`RECORD_TIMEOUT`]. [`OutboxLoopSettings::shutdown_bound`] is that wait, and `main`
+//! drains for at least that long. A claim that is never recorded expires and is claimed again
+//! (at-least-once).
 //!
-//! **Errors.** A queue error is logged and ends the claims of the pass. A housekeeping error is
-//! logged and the pass goes on to claim. A panic in a send task is logged; its claim expires. The
-//! loop never returns an error.
+//! **Errors.** A queue error is logged and ends the claim round. A housekeeping error is logged,
+//! and the next run is at the next interval. A panic in a send task is logged; its claim expires.
+//! The loop never returns an error.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,6 +52,28 @@ pub struct OutboxLoopSettings {
     pub send_timeout: Duration,
     /// The base of the host pause back-off.
     pub fault_backoff_base: Duration,
+    /// The most rows that one housekeeping statement changes. A run that reaches it runs again
+    /// after `poll_interval`.
+    pub housekeeping_batch: u64,
+}
+
+/// The time between two housekeeping runs when the last run had no full batch.
+pub const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The time limit of the record after a send. A record that takes longer is dropped: its claim
+/// expires and the delivery goes out again with the same idempotency key.
+pub const RECORD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The margin of [`OutboxLoopSettings::shutdown_bound`] over the send and record limits.
+const SHUTDOWN_MARGIN: Duration = Duration::from_secs(2);
+
+impl OutboxLoopSettings {
+    /// The longest wait for the sends in flight after the shutdown signal: the send limit, the
+    /// record limit and a margin. `main` drains for at least this long.
+    #[must_use]
+    pub fn shutdown_bound(&self) -> Duration {
+        self.send_timeout + RECORD_TIMEOUT + SHUTDOWN_MARGIN
+    }
 }
 
 /// The channel adapters of this replica. A kind with no adapter is never claimed.
@@ -79,6 +109,34 @@ struct SendOutcome {
     recorded: Result<Recorded, RepositoryError>,
 }
 
+/// The sends in flight. The set outlives a claim round, so a slow send holds only its channel.
+#[derive(Default)]
+struct InFlight {
+    sends: JoinSet<SendOutcome>,
+    /// The channel of each send task.
+    channels: HashMap<tokio::task::Id, Uuid>,
+}
+
+impl InFlight {
+    fn len(&self) -> usize {
+        self.channels.len()
+    }
+
+    fn busy(&self) -> Vec<Uuid> {
+        self.channels.values().copied().collect()
+    }
+}
+
+/// Why a claim round ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundEnd {
+    /// Every slot holds a send. The next round starts when a send ends.
+    Full,
+    /// No claim was ready, a claim failed, every kind is paused, or shutdown. The next round
+    /// waits for `poll_interval`.
+    Idle,
+}
+
 /// The outbox dispatcher.
 pub struct Dispatcher {
     queue: Arc<dyn DeliveryQueue>,
@@ -100,6 +158,12 @@ impl Dispatcher {
         }
     }
 
+    /// The longest wait for the sends in flight after the shutdown signal.
+    #[must_use]
+    pub fn shutdown_bound(&self) -> Duration {
+        self.settings.shutdown_bound()
+    }
+
     /// The kinds that a claim can ask for: an adapter exists and no host pause holds the kind.
     fn kinds(&self) -> Vec<ChannelKind> {
         let now = Instant::now();
@@ -111,43 +175,61 @@ impl Dispatcher {
             .collect()
     }
 
-    /// One pass. It returns the number of claims. It never fails: an error is logged.
-    pub async fn run_pass(&self, shutdown: &watch::Receiver<()>) -> usize {
+    /// One housekeeping run. It returns `true` when a statement changed a full batch, so that
+    /// more work may wait. It never fails: an error is logged.
+    async fn housekeep(&self) -> bool {
         match self.queue.housekeep().await {
-            Ok(h) => record_housekeeping(&h),
-            Err(error) => tracing::warn!(%error, "outbox housekeeping failed; the next pass tries again"),
+            Ok(h) => {
+                record_housekeeping(&h);
+                h.expired >= self.settings.housekeeping_batch || h.deleted >= self.settings.housekeeping_batch
+            }
+            Err(error) => {
+                tracing::warn!(%error, "outbox housekeeping failed; the next run tries again");
+                false
+            }
         }
-        let mut busy = Vec::new();
-        let mut sends = JoinSet::new();
-        while busy.len() < self.settings.concurrency {
+    }
+
+    /// Claim lane heads into the free slots, each on a channel with no send in flight, and
+    /// start a send task for each. It returns the number of claims and why the round ended.
+    async fn claim_round(&self, flight: &mut InFlight, shutdown: &watch::Receiver<()>) -> (usize, RoundEnd) {
+        let mut claimed = 0;
+        loop {
+            if flight.len() >= self.settings.concurrency {
+                return (claimed, RoundEnd::Full);
+            }
             if shutdown.has_changed().unwrap_or(true) {
-                break;
+                return (claimed, RoundEnd::Idle);
             }
             let kinds = self.kinds();
             if kinds.is_empty() {
-                break;
+                return (claimed, RoundEnd::Idle);
             }
-            let claim = match self.queue.claim(&ClaimRequest { kinds, busy: busy.clone() }).await {
+            let claim = match self.queue.claim(&ClaimRequest { kinds, busy: flight.busy() }).await {
                 Ok(Some(claim)) => claim,
-                Ok(None) => break,
+                Ok(None) => return (claimed, RoundEnd::Idle),
                 Err(error) => {
-                    tracing::warn!(%error, "an outbox claim failed; the pass ends");
-                    break;
+                    tracing::warn!(%error, "an outbox claim failed; the claim round ends");
+                    return (claimed, RoundEnd::Idle);
                 }
             };
-            busy.push(claim.channel.id);
+            claimed += 1;
             let Some(channel) = self.channels.get(claim.channel.kind).cloned() else {
                 // The claim asked only for kinds with an adapter, so this is a queue defect. The
                 // claim expires and is claimed again.
                 tracing::error!(delivery = %claim.head, kind = claim.channel.kind.as_str(), "the queue returned a claim of a kind that this replica cannot send");
                 continue;
             };
+            let channel_id = claim.channel.id;
             let secrets = self.secrets.clone();
             let queue = self.queue.clone();
             let timeout = self.settings.send_timeout;
-            sends.spawn(async move {
+            let handle = flight.sends.spawn(async move {
                 let result = send(&*channel, secrets.as_deref(), &claim, timeout).await;
-                let recorded = queue.record(&claim, &result).await;
+                let recorded = match tokio::time::timeout(RECORD_TIMEOUT, queue.record(&claim, &result)).await {
+                    Ok(recorded) => recorded,
+                    Err(_) => Err(RepositoryError::Store(format!("the record took longer than {} s", RECORD_TIMEOUT.as_secs()))),
+                };
                 SendOutcome {
                     kind: claim.channel.kind,
                     head: claim.head,
@@ -156,14 +238,36 @@ impl Dispatcher {
                     recorded,
                 }
             });
+            flight.channels.insert(handle.id(), channel_id);
         }
-        while let Some(joined) = sends.join_next().await {
-            match joined {
-                Ok(outcome) => self.finish(outcome),
-                Err(error) => tracing::error!(%error, "an outbox send task ended without a result; its claim expires and is claimed again"),
+    }
+
+    /// Wait for the next send of `flight` to end, free its channel, and count it. `None` when
+    /// nothing is in flight.
+    async fn join_one(&self, flight: &mut InFlight) -> Option<()> {
+        let joined = flight.sends.join_next_with_id().await?;
+        match joined {
+            Ok((id, outcome)) => {
+                flight.channels.remove(&id);
+                self.finish(outcome);
+            }
+            Err(error) => {
+                flight.channels.remove(&error.id());
+                tracing::error!(%error, "an outbox send task ended without a result; its claim expires and is claimed again");
             }
         }
-        busy.len()
+        Some(())
+    }
+
+    /// Housekeeping, one claim round, and then every send of the round to its end. It returns the
+    /// number of claims. The tests drive the steps of the loop with it; [`Dispatcher::run`] does
+    /// not call it.
+    pub async fn run_pass(&self, shutdown: &watch::Receiver<()>) -> usize {
+        self.housekeep().await;
+        let mut flight = InFlight::default();
+        let (claimed, _) = self.claim_round(&mut flight, shutdown).await;
+        while self.join_one(&mut flight).await.is_some() {}
+        claimed
     }
 
     /// Count, log and apply the host pause for one send.
@@ -236,31 +340,49 @@ impl Dispatcher {
         );
     }
 
-    /// Run a pass at each tick until the shutdown watch changes. A full pass starts the next pass
-    /// at once. A pass is never cut short by the shutdown arm: it reads the watch itself.
+    /// Run until the shutdown watch changes: housekeeping on its interval, claim rounds, and
+    /// each send counted as it ends. After the signal, no new claim, and every send in flight
+    /// runs to its end (see the module docs).
     ///
     /// # Errors
     ///
     /// None. `main` treats an ended task as fatal, so the loop returns `Ok(())` only on shutdown.
     pub async fn run(self, mut shutdown: watch::Receiver<()>) -> anyhow::Result<()> {
-        // An absolute deadline: a relative `sleep` in a `select!` restarts on every arm.
-        let mut next = Instant::now();
+        let mut flight = InFlight::default();
+        // Absolute deadlines: a relative `sleep` in a `select!` restarts on every arm.
+        let mut next_housekeep = Instant::now();
+        let mut next_claim = Instant::now();
+        // The last round filled every slot: a send that ends starts the next round at once.
+        let mut full = false;
         loop {
+            if shutdown.has_changed().unwrap_or(true) {
+                break;
+            }
+            let now = Instant::now();
+            if now >= next_housekeep {
+                let more = self.housekeep().await;
+                next_housekeep = Instant::now() + if more { self.settings.poll_interval } else { HOUSEKEEPING_INTERVAL };
+            }
+            if !full && Instant::now() >= next_claim {
+                let (_, end) = self.claim_round(&mut flight, &shutdown).await;
+                full = end == RoundEnd::Full;
+                next_claim = Instant::now() + self.settings.poll_interval;
+            }
             tokio::select! {
-                () = tokio::time::sleep_until(next) => {}
-                _ = shutdown.changed() => return Ok(()),
-            }
-            loop {
-                let claimed = self.run_pass(&shutdown).await;
-                if shutdown.has_changed().unwrap_or(true) {
-                    return Ok(());
+                () = tokio::time::sleep_until(next_claim.min(next_housekeep)), if !full => {}
+                () = tokio::time::sleep_until(next_housekeep), if full => {}
+                Some(()) = self.join_one(&mut flight), if flight.len() > 0 => {
+                    if full {
+                        // A slot is free: claim again at once, as a full pass did.
+                        full = false;
+                        next_claim = Instant::now();
+                    }
                 }
-                if claimed < self.settings.concurrency {
-                    break;
-                }
+                _ = shutdown.changed() => break,
             }
-            next = Instant::now() + self.settings.poll_interval;
         }
+        while self.join_one(&mut flight).await.is_some() {}
+        Ok(())
     }
 }
 
@@ -348,6 +470,10 @@ mod tests {
         requests: Mutex<Vec<ClaimRequest>>,
         records: Mutex<Vec<(ClaimedSend, SendResult)>>,
         housekept: Mutex<Option<Housekept>>,
+        /// The number of housekeeping runs.
+        housekeeps: Mutex<usize>,
+        /// A record never answers: only the record time limit ends it.
+        hang_record: Mutex<bool>,
     }
 
     impl FakeQueue {
@@ -370,15 +496,26 @@ mod tests {
 
     #[async_trait]
     impl DeliveryQueue for FakeQueue {
+        /// The first scripted claim whose channel is not busy, as the real queue skips a busy
+        /// channel. A scripted error at the front is returned as it is.
         async fn claim(&self, req: &ClaimRequest) -> Result<Option<ClaimedSend>, RepositoryError> {
             self.requests.lock().unwrap().push(req.clone());
-            self.claims.lock().unwrap().pop_front().unwrap_or(Ok(None))
+            let mut claims = self.claims.lock().unwrap();
+            if matches!(claims.front(), Some(Err(_) | Ok(None))) {
+                return claims.pop_front().unwrap_or(Ok(None));
+            }
+            let free = claims.iter().position(|c| matches!(c, Ok(Some(c)) if !req.busy.contains(&c.channel.id)));
+            Ok(free.and_then(|i| claims.remove(i)).transpose()?.flatten())
         }
         async fn record(&self, claim: &ClaimedSend, result: &SendResult) -> Result<Recorded, RepositoryError> {
             self.records.lock().unwrap().push((claim.clone(), result.clone()));
+            if *self.hang_record.lock().unwrap() {
+                std::future::pending::<()>().await;
+            }
             Ok(Recorded::Applied)
         }
         async fn housekeep(&self) -> Result<Housekept, RepositoryError> {
+            *self.housekeeps.lock().unwrap() += 1;
             Ok(self.housekept.lock().unwrap().take().unwrap_or(Housekept {
                 expired: 0,
                 deleted: 0,
@@ -399,6 +536,8 @@ mod tests {
         calls: Mutex<Vec<usize>>,
         /// Sent inside each call, when set.
         on_send: Option<watch::Sender<()>>,
+        /// A send on this channel ID never answers: only the send time limit ends it.
+        hang: Option<Uuid>,
     }
 
     impl FakeChannel {
@@ -409,6 +548,7 @@ mod tests {
                 answer,
                 calls: Mutex::new(Vec::new()),
                 on_send: None,
+                hang: None,
             }
         }
         fn calls(&self) -> usize {
@@ -421,10 +561,13 @@ mod tests {
         fn kind(&self) -> ChannelKind {
             self.kind
         }
-        async fn send(&self, _claim: &ClaimedSend, secrets: &[WebhookSecret]) -> SendResult {
+        async fn send(&self, claim: &ClaimedSend, secrets: &[WebhookSecret]) -> SendResult {
             self.calls.lock().unwrap().push(secrets.len());
             if let Some(tx) = &self.on_send {
                 tx.send(()).unwrap();
+            }
+            if self.hang == Some(claim.channel.id) {
+                std::future::pending::<()>().await;
             }
             tokio::time::sleep(self.delay).await;
             (self.answer)()
@@ -456,6 +599,7 @@ mod tests {
             concurrency: 8,
             send_timeout: Duration::from_secs(30),
             fault_backoff_base: Duration::from_secs(30),
+            housekeeping_batch: 100,
         }
     }
 
@@ -689,6 +833,106 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), d.run(rx)).await.expect("the loop ends").expect("never an error");
         assert_eq!(queue.requests().len(), 1);
         assert_eq!(queue.records(), vec![SendResult::Sent { provider_id: None }]);
+    }
+
+    /// Final review I2: a receiver that accepts and then sends nothing holds only its own
+    /// channel. The other channel's deliveries go out long before the hang's time limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_send_holds_only_its_own_channel() {
+        let hung = claim(ChannelKind::Webhook);
+        let other = claim(ChannelKind::Webhook);
+        let queue = FakeQueue::new(vec![]);
+        queue.push(hung.clone());
+        for _ in 0..3 {
+            let mut next = claim(ChannelKind::Webhook);
+            next.channel = other.channel.clone();
+            queue.push(next);
+        }
+        let mut webhook = FakeChannel::new(ChannelKind::Webhook, sent());
+        webhook.hang = Some(hung.channel.id);
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(webhook)), None, true);
+        let task = tokio::spawn(d.run(rx));
+        // Three sends of the other channel, one at a time, take at most three poll intervals.
+        // The hang's time limit is 30 s.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let records = queue.records.lock().unwrap().clone();
+        let other_sent = records.iter().filter(|(c, r)| c.channel.id == other.channel.id && *r == SendResult::Sent { provider_id: None }).count();
+        assert_eq!(other_sent, 3, "every delivery of the other channel is sent; records: {records:?}");
+        assert!(records.iter().all(|(c, _)| c.channel.id != hung.channel.id), "the hung send is still in flight");
+        // Each claim names the hung channel as busy while its send is in flight.
+        assert!(queue.requests().iter().skip(1).all(|r| r.busy.contains(&hung.channel.id)));
+        tx.send(()).unwrap();
+        task.await.expect("join").expect("never an error");
+        // Shutdown waits for the hung send, which ends as a timeout and is recorded.
+        let records = queue.records.lock().unwrap().clone();
+        assert!(records.iter().any(|(c, r)| c.channel.id == hung.channel.id && *r == SendResult::Transient("timeout".into())));
+    }
+
+    /// Final review P8: after the signal the loop waits for a send in flight, up to the send
+    /// limit, and records it.
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_for_a_send_in_flight() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        let mut slow = FakeChannel::new(ChannelKind::Webhook, sent());
+        slow.delay = Duration::from_secs(25);
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(slow)), None, true);
+        let bound = d.shutdown_bound();
+        assert!(bound > settings().send_timeout + super::RECORD_TIMEOUT, "{bound:?}");
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(d.run(rx));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tx.send(()).unwrap();
+        task.await.expect("join").expect("never an error");
+        assert!(started.elapsed() >= Duration::from_secs(25), "the loop waited for the send");
+        assert_eq!(queue.records(), vec![SendResult::Sent { provider_id: None }]);
+    }
+
+    /// Final review P8: a record that never answers ends at its own limit, so the shutdown wait
+    /// stays inside the bound.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_record_ends_at_its_limit() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        *queue.hang_record.lock().unwrap() = true;
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()))), None, true);
+        let bound = d.shutdown_bound();
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(d.run(rx));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tx.send(()).unwrap();
+        tokio::time::timeout(bound, task).await.expect("the loop ends inside the bound").expect("join").expect("never an error");
+        assert!(started.elapsed() >= super::RECORD_TIMEOUT, "the loop waited for the record limit");
+        assert_eq!(queue.records().len(), 1);
+    }
+
+    /// Final review I3: housekeeping runs once per interval, not once per claim round.
+    #[tokio::test(start_paused = true)]
+    async fn housekeeping_runs_on_its_own_interval() {
+        let queue = FakeQueue::new(vec![]);
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()))), None, true);
+        let task = tokio::spawn(d.run(rx));
+        // 59 s: about 30 claim rounds, one housekeeping run.
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert!(queue.requests().len() >= 25, "{} claim rounds", queue.requests().len());
+        assert_eq!(*queue.housekeeps.lock().unwrap(), 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(*queue.housekeeps.lock().unwrap(), 2);
+        // A run that changes a full batch runs again after the poll interval.
+        *queue.housekept.lock().unwrap() = Some(Housekept {
+            expired: 0,
+            deleted: 100,
+            oldest_pending_secs: vec![],
+            dead: 0,
+            expired_by_kind: vec![],
+        });
+        // t = 61 s. The run at 120 s changes a full batch, so one more runs at 122 s.
+        tokio::time::sleep(Duration::from_secs(62)).await;
+        assert_eq!(*queue.housekeeps.lock().unwrap(), 4, "the full batch run, then one more after the poll interval");
+        tx.send(()).unwrap();
+        task.await.expect("join").expect("never an error");
     }
 
     #[tokio::test(start_paused = true)]

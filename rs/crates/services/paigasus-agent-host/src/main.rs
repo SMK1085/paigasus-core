@@ -80,8 +80,24 @@ use paigasus_proto::paigasus::agents::v1::delivery_settings_service_server::Deli
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use tokio::task::JoinSet;
 
-/// How long the drain waits for the server tasks after the shutdown broadcast.
+/// How long the drain waits for the server tasks after the shutdown broadcast. With the outbox
+/// dispatcher on, the drain waits at least for its sends in flight ([`drain_timeout`]).
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The drain time: [`DRAIN_TIMEOUT`], or the shutdown bound of the dispatcher when that is longer.
+/// Spec §5.5: the sends in flight end within `outbox.send_timeout_secs` and are recorded.
+fn drain_timeout(dispatcher_bound: Option<Duration>) -> Duration {
+    dispatcher_bound.map_or(DRAIN_TIMEOUT, |bound| DRAIN_TIMEOUT.max(bound))
+}
+
+/// The rules of the delivery settings API that come from the config. A host with no
+/// `outbox.smtp` refuses an email channel write.
+fn delivery_admin_settings(outbox: &paigasus_agent_host::config::OutboxConfig) -> DeliveryAdminSettings {
+    DeliveryAdminSettings {
+        allow_private_targets: outbox.webhook.allow_private_targets,
+        email_enabled: outbox.smtp.is_some(),
+    }
+}
 
 /// The longest TCP and TLS connect of one webhook send. `outbox.send_timeout_secs` bounds the
 /// whole send, so a shorter send limit also bounds the connect.
@@ -277,13 +293,13 @@ async fn serve() -> anyhow::Result<()> {
         Ok(tasks) if !interrupted => tasks,
         Ok(_) => {
             let _ = tx.send(());
-            drain(&mut servers).await;
+            drain(&mut servers, DRAIN_TIMEOUT).await;
             return Ok(());
         }
         Err(e) => {
             tracing::error!(error = %e, "boot failed after the listener was bound; draining");
             let _ = tx.send(());
-            drain(&mut servers).await;
+            drain(&mut servers, DRAIN_TIMEOUT).await;
             return Err(e);
         }
     };
@@ -320,11 +336,13 @@ async fn serve() -> anyhow::Result<()> {
         servers.spawn(async move { run_scheduler_loop(scheduler, settings, rx).await });
         tracing::info!("the scheduler loop started");
     }
+    let drain_for = drain_timeout(dispatcher.as_ref().map(Dispatcher::shutdown_bound));
     if let Some(dispatcher) = dispatcher {
         let rx = rx.clone();
         // The loop ends on the shutdown watch. It makes no new claim after the signal, and each
-        // send in flight ends within `outbox.send_timeout_secs` and is recorded. A send that
-        // `drain` aborts is never recorded: its claim expires and the delivery goes out again.
+        // send in flight ends within `outbox.send_timeout_secs` and is recorded. `drain` waits
+        // that long (`drain_for`). A send that `drain` aborts anyway is never recorded: its claim
+        // expires and the delivery goes out again.
         servers.spawn(async move { dispatcher.run(rx).await });
         tracing::info!(concurrency = config.outbox.concurrency, "the outbox dispatcher started");
     }
@@ -366,7 +384,7 @@ async fn serve() -> anyhow::Result<()> {
         }
     };
     let _ = tx.send(());
-    drain(&mut servers).await;
+    drain(&mut servers, drain_for).await;
     early_error.map_or(Ok(()), Err)
 }
 
@@ -671,10 +689,7 @@ async fn boot(
                 secrets.clone(),
                 Arc::new(BundledTzResolver::new()),
                 Arc::new(MintIds),
-                DeliveryAdminSettings {
-                    allow_private_targets: config.outbox.webhook.allow_private_targets,
-                    email_enabled: config.outbox.smtp.is_some(),
-                },
+                delivery_admin_settings(&config.outbox),
             ));
             (Some(ingress), Some(admin), Some(delivery))
         }
@@ -741,10 +756,10 @@ fn utf8_env() -> impl Iterator<Item = (String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
-/// Wait for the server tasks, at most [`DRAIN_TIMEOUT`]. A task that ignores the shutdown watch
-/// is aborted. An unbounded drain would let a failed boot serve 503 for ever.
-async fn drain(servers: &mut JoinSet<anyhow::Result<()>>) {
-    let drained = tokio::time::timeout(DRAIN_TIMEOUT, async { while servers.join_next().await.is_some() {} }).await;
+/// Wait for the server tasks, at most `timeout`. A task that ignores the shutdown watch is
+/// aborted. An unbounded drain would let a failed boot serve 503 for ever.
+async fn drain(servers: &mut JoinSet<anyhow::Result<()>>, timeout: Duration) {
+    let drained = tokio::time::timeout(timeout, async { while servers.join_next().await.is_some() {} }).await;
     if drained.is_err() {
         tracing::warn!(unreaped = servers.len(), "drain timed out with tasks not yet joined");
         servers.abort_all();
@@ -929,6 +944,46 @@ fn describe_agent_host_metrics() {
 mod tests {
     use super::*;
     use paigasus_observability::names::LeaseLostOperation;
+
+    /// The `[outbox]` defaults of the loader.
+    fn default_outbox() -> paigasus_agent_host::config::OutboxConfig {
+        Config::figment().extract_inner("outbox").expect("the outbox defaults")
+    }
+
+    /// Final review P8: the drain covers the send limit and the record of the dispatcher.
+    #[test]
+    fn the_drain_covers_the_sends_in_flight() {
+        assert_eq!(drain_timeout(None), DRAIN_TIMEOUT);
+        let mut outbox = default_outbox();
+        outbox.send_timeout_secs = 30;
+        let bound = outbox.loop_settings().shutdown_bound();
+        assert!(bound >= Duration::from_secs(30) + paigasus_agent_host::application::outbox_loop::RECORD_TIMEOUT);
+        assert_eq!(drain_timeout(Some(bound)), bound);
+        assert!(drain_timeout(Some(bound)) > Duration::from_secs(30));
+        // A short send limit keeps the floor.
+        assert_eq!(drain_timeout(Some(Duration::from_secs(1))), DRAIN_TIMEOUT);
+    }
+
+    /// Final review P10: the delivery API accepts an email channel exactly when a relay is set.
+    #[test]
+    fn email_enabled_follows_outbox_smtp() {
+        let mut outbox = default_outbox();
+        outbox.smtp = None;
+        assert!(!delivery_admin_settings(&outbox).email_enabled);
+        outbox.smtp = Some(paigasus_agent_host::config::SmtpConfig {
+            host: "relay.test".into(),
+            port: 587,
+            tls: paigasus_agent_host::config::SmtpTls::Starttls,
+            username: None,
+            password_file: None,
+            from: "agents@example.test".into(),
+            extra_ca_bundle_path: None,
+            allow_plaintext: false,
+        });
+        assert!(delivery_admin_settings(&outbox).email_enabled);
+        outbox.webhook.allow_private_targets = true;
+        assert!(delivery_admin_settings(&outbox).allow_private_targets);
+    }
 
     #[test]
     fn only_the_agents_of_other_orgs_are_listed() {

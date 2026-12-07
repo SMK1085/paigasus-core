@@ -154,6 +154,7 @@ fn dispatcher(db: &DatabaseConnection, webhook: Option<&Arc<FakeChannel>>, email
         concurrency: 8,
         send_timeout: Duration::from_secs(5),
         fault_backoff_base: Duration::from_secs(30),
+        housekeeping_batch: 100,
     };
     Dispatcher::new(Arc::new(PgDeliveryQueue::new(db.clone(), queue_settings())), channels, Some(Arc::new(OpenAll)), settings)
 }

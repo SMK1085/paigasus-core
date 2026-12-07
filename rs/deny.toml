@@ -78,6 +78,10 @@ exceptions = [
   # pulled in unconditionally by redis (SMA-443 Task 8's RedisJwksCache). Scoped here
   # rather than globally allowed so a future BSL-1.0 dependency is a conscious decision.
   { name = "xxhash-rust", allow = ["BSL-1.0"] },
+  # quoted_printable is 0BSD-only (Zero-Clause BSD: permissive, OSI-approved), pulled in by
+  # lettre, the SMTP client of the agent host's email channel. Scoped here rather than
+  # globally allowed so a future 0BSD dependency is a conscious decision.
+  { name = "quoted_printable", allow = ["0BSD"] },
 ]
 
 [bans]

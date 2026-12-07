@@ -174,13 +174,14 @@ pub struct OutboxConfig {
     /// Run the dispatcher loop. `false` stops only the dispatcher: `send_message` still queues
     /// messages.
     pub enabled: bool,
-    /// The time between two dispatcher passes. A full pass starts the next one at once. Range 1
-    /// to 300.
+    /// The time between two claim rounds of the dispatcher. When every slot is full, a send that
+    /// ends starts the next round at once. Range 1 to 300.
     pub poll_interval_secs: u64,
-    /// The most sends of one pass, each on another channel. Range 1 to 64.
+    /// The most sends in flight on this replica, each on another channel. Range 1 to 64.
     pub concurrency: u32,
     /// The time limit of one send. A send that takes longer is a transient error. Range 1 to
-    /// 3600, and less than `claim_ttl_secs`.
+    /// 3600, less than `claim_ttl_secs`, and more than [`SMTP_SEND_TIMEOUT_SECS`] when `smtp` is
+    /// set.
     pub send_timeout_secs: u64,
     /// The most messages that one run can queue. Range 1 to 50.
     pub max_messages_per_run: u32,
@@ -207,6 +208,11 @@ pub struct OutboxConfig {
     pub smtp: Option<SmtpConfig>,
 }
 
+/// The time limit of one SMTP step and of a whole SMTP send, in seconds. The email adapter uses
+/// it. `outbox.send_timeout_secs` must be more than it when `outbox.smtp` is set, so that the
+/// adapter, not the outer limit, classifies a slow relay.
+pub const SMTP_SEND_TIMEOUT_SECS: u64 = 20;
+
 /// The most rows that one outbox housekeeping statement changes (the age rule and retention). A
 /// pass that has more work leaves it for the next pass.
 pub const OUTBOX_HOUSEKEEPING_BATCH: u32 = 100;
@@ -222,6 +228,7 @@ impl OutboxConfig {
             concurrency: self.concurrency as usize,
             send_timeout: Duration::from_secs(self.send_timeout_secs),
             fault_backoff_base: Duration::from_secs(self.backoff_base_secs),
+            housekeeping_batch: u64::from(OUTBOX_HOUSEKEEPING_BATCH),
         }
     }
 
@@ -1026,6 +1033,8 @@ pub enum ConfigError {
     OutboxRetentionBelowMaxAge { retention_days: u32, max_age_hours: u64 },
     #[error("outbox.send_timeout_secs ({send_timeout}) must be less than outbox.claim_ttl_secs ({claim_ttl})")]
     OutboxSendTimeoutNotBelowClaimTtl { send_timeout: u64, claim_ttl: u64 },
+    #[error("outbox.send_timeout_secs ({send_timeout}) must be more than the SMTP send limit ({smtp} s) when outbox.smtp is set")]
+    OutboxSendTimeoutNotAboveSmtp { send_timeout: u64, smtp: u64 },
     #[error("outbox.smtp.tls is \"none\": set outbox.smtp.allow_plaintext = true to send mail without TLS (development only)")]
     OutboxSmtpPlaintext,
     #[error("outbox.smtp.username and outbox.smtp.password_file must be set together")]
@@ -1502,6 +1511,14 @@ impl Config {
             if smtp.username.is_some() != smtp.password_file.is_some() {
                 return Err(ConfigError::OutboxSmtpCredentials);
             }
+            // The SMTP adapter ends a slow send itself and classifies it. An outer limit that is
+            // not longer cuts the send first, and a relay fault becomes a plain timeout.
+            if self.outbox.send_timeout_secs <= SMTP_SEND_TIMEOUT_SECS {
+                return Err(ConfigError::OutboxSendTimeoutNotAboveSmtp {
+                    send_timeout: self.outbox.send_timeout_secs,
+                    smtp: SMTP_SEND_TIMEOUT_SECS,
+                });
+            }
         }
         if retry.max_delay_secs < retry.base_delay_secs {
             return Err(ConfigError::RetryMaxBelowBase {
@@ -1921,6 +1938,7 @@ mod tests {
                     concurrency: 8,
                     send_timeout: Duration::from_secs(30),
                     fault_backoff_base: Duration::from_secs(30),
+                    housekeeping_batch: 100,
                 }
             );
             assert_eq!(
@@ -1965,6 +1983,7 @@ mod tests {
                     concurrency: 3,
                     send_timeout: Duration::from_secs(10),
                     fault_backoff_base: Duration::from_secs(1),
+                    housekeeping_batch: 100,
                 }
             );
             assert_eq!(
@@ -2035,6 +2054,28 @@ mod tests {
             let cfg = with_url();
             assert_eq!(cfg.outbox.smtp.as_ref().unwrap().tls, SmtpTls::Starttls);
             assert_eq!(cfg.validate(), Err(ConfigError::OutboxSmtpCredentials));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn smtp_needs_a_send_timeout_above_the_smtp_limit() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__HOST", "relay.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__PORT", "587");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__FROM", "agents@example.test");
+            let mut cfg = with_url();
+            // The default of 30 s is above the 20 s of the SMTP adapter.
+            assert_eq!(cfg.validate(), Ok(()));
+            cfg.outbox.send_timeout_secs = 20;
+            assert_eq!(cfg.validate(), Err(ConfigError::OutboxSendTimeoutNotAboveSmtp { send_timeout: 20, smtp: 20 }));
+            cfg.outbox.send_timeout_secs = 21;
+            assert_eq!(cfg.validate(), Ok(()));
+            // With no relay, a short send limit is valid.
+            cfg.outbox.smtp = None;
+            cfg.outbox.send_timeout_secs = 5;
+            assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
     }

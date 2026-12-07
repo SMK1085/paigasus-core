@@ -236,8 +236,15 @@ async fn a_connect_error_is_transient() {
 
 #[tokio::test]
 async fn a_proxy_variable_is_ignored() {
-    // SAFETY: nextest runs each test in its own process, and no other thread of this process
-    // reads the environment while the test sets it, before the client is built.
+    // The test sets process-wide variables. It is safe only with one test per process, which
+    // nextest gives. Under `cargo test` the other tests of this binary share the process, so the
+    // test does nothing there.
+    if std::env::var("NEXTEST_EXECUTION_MODE").as_deref() != Ok("process-per-test") {
+        eprintln!("a_proxy_variable_is_ignored runs only under cargo nextest (one test per process); skipped");
+        return;
+    }
+    // SAFETY: nextest runs each test in its own process (checked above), and no other thread of
+    // this process reads the environment while the test sets it, before the client is built.
     unsafe {
         for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
             std::env::set_var(name, "http://127.0.0.1:9");
