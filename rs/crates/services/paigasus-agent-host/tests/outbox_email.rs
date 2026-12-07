@@ -70,6 +70,7 @@ fn claim(subject: Option<&str>) -> ClaimedSend {
 
 /// Start MailHog. Returns the container, the SMTP port and the HTTP port.
 async fn start_mailhog() -> Option<(ContainerAsync<GenericImage>, u16, u16)> {
+    #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let image = GenericImage::new(MAILHOG.0, MAILHOG.1).with_exposed_port(1025.tcp()).with_exposed_port(8025.tcp());
     let node = paigasus_test_docker::start_or_skip(image, "outbox_email mailhog").await?;
@@ -88,6 +89,7 @@ async fn start_mailhog() -> Option<(ContainerAsync<GenericImage>, u16, u16)> {
 
 /// Poll the MailHog API until one message is there, for at most 30 s.
 async fn only_message(http: u16) -> serde_json::Value {
+    #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let url = format!("http://127.0.0.1:{http}/api/v2/messages");
     let client = reqwest::Client::new();

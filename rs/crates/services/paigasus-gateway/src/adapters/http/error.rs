@@ -779,6 +779,7 @@ mod tests {
 
     /// Produce a genuine `reqwest::Error` (no public constructor) by dialing an unroutable port.
     async fn dead_port_error() -> reqwest::Error {
+        #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::new()
             .get("http://127.0.0.1:1")

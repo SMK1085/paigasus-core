@@ -637,6 +637,7 @@ async fn start_zitadel(extra_env: &[(&str, &str)]) -> Option<ZitadelInstance> {
     let https_port = support::docker::mapped_port(&zitadel, HTTPS_PORT, "zitadel https").await;
     let issuer = format!("https://127.0.0.1:{https_port}");
 
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     let http = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)

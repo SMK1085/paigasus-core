@@ -127,6 +127,7 @@ impl Rig {
     /// Writes the webhook channel of the inbox principal through the REST route, as the principal
     /// (self access). The target is the IP literal of the receiver. It returns the secret.
     async fn put_webhook(&self) -> String {
+        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let path = format!("/v1/orgs/{HOST_ORG}/principals/{}/delivery/channels/webhook", self.principal);
         let target = format!("https://127.0.0.1:{}/hook", self.receiver.port());

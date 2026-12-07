@@ -54,6 +54,7 @@ impl TlsReceiver {
     /// Start a receiver on a loopback port. It answers `status` until [`TlsReceiver::set_status`].
     /// A 3xx answer carries `location: /other`.
     pub async fn start(status: u16) -> TlsReceiver {
+        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut ca_params = CertificateParams::new(Vec::new()).expect("ca params");
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -69,6 +70,7 @@ impl TlsReceiver {
         let leaf_key = KeyPair::generate().expect("leaf key");
         let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("leaf certificate");
 
+        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
             .expect("protocol versions")

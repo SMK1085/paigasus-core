@@ -111,6 +111,7 @@ impl EmailChannel {
     ///
     /// As [`EmailChannel::new`].
     pub fn new_with_step_timeout(cfg: &SmtpConfig, step_timeout: Duration) -> anyhow::Result<Self> {
+        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider (no post-quantum groups); deny.toml bans aws-lc, so ring stays")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let address: Address = cfg.from.parse().context("outbox.smtp.from is not an email address")?;
         let host_domain = address.domain().to_string();

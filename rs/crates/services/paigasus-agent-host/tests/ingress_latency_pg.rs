@@ -74,6 +74,7 @@ async fn handler_p99_is_under_50_ms_with_the_worker_off() {
     insert_inbox(&db, Uuid::from_u128(1), inbox, Uuid::from_u128(3), owner).await;
 
     // reqwest 0.13 needs an installed CryptoProvider before it builds a `Client` (SMA-809).
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::new();
     let endpoint = format!("http://127.0.0.1:{port}/v1/inboxes/{inbox}/events");
