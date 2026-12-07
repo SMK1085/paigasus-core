@@ -23,7 +23,7 @@ use paigasus_agent_host_core::ids::{AgentId, ThreadId};
 use paigasus_agent_host_core::memory::conformance::fresh_scope;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
 use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
-use paigasus_agent_host_core::permission::{Basis, CHECK_FAILED, FinalDecision, PolicyLoadError, ToolCallDecider};
+use paigasus_agent_host_core::permission::{Basis, FinalDecision, PolicyLoadError, ToolCallDecider};
 use paigasus_agent_host_core::run::SessionRow;
 use paigasus_helikon::core::{ContentPart, SessionEvent};
 use sea_orm::{DatabaseConnection, TransactionTrait};
@@ -672,7 +672,7 @@ async fn a_failed_check_in_the_flush_fails_the_flush() {
     let end = HelikonAgentRunner::new(rig.db.clone(), rig.models.clone(), policy)
         .flush(flush_spec(&rig, PromptCache::FiveMinutes, ws.clone(), 5))
         .await;
-    assert_eq!(end, FlushEnd::Failed { error: CHECK_FAILED.to_owned() });
+    assert_eq!(end, FlushEnd::CheckFailed);
     let records = recorder.records();
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Deny, Basis::Failure));

@@ -16,8 +16,10 @@
 //!
 //! 1. The service account must exist (`NotFound`).
 //! 2. `actor` must hold `Action::IssueApiKey` AT the owner node of the account.
-//! 3. For EVERY role grant of the account, `actor` must hold `Action::GrantRole` AT the scope of
-//!    that grant. One denial fails the whole check (`Forbidden`).
+//! 3. For EVERY role grant of the account, `actor` must be allowed to confer that role at the
+//!    scope of that grant: [`authorize_grant_of`], the same rule as `RoleService::grant`
+//!    (`GrantRole` AT the scope, and a platform admin for `agent_host`, SMA-793 sweep). One
+//!    denial fails the whole check (`Forbidden`).
 //! 4. `scope` must name a stored node (`NotFound`), `actor` must hold `Action::IssueApiKey` AT the
 //!    STORED PRN of that node (`Forbidden`), and the PRN of `scope` must equal the stored PRN
 //!    (`PrnMismatch`). This runs after steps 2 and 3, so a caller who fails them gets
@@ -25,9 +27,9 @@
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::roles::authorize_grant_of;
 use crate::application::tenancy_nodes::TenancyNodes;
-use paigasus_iam_core::authz::model::root_prn;
-use paigasus_iam_core::{Action, GrantScope, PrincipalId, RoleGrantStore, ServiceAccountRecord, ServiceAccountRepository, TenancyNodeRef};
+use paigasus_iam_core::{Action, PrincipalId, RoleGrantStore, ServiceAccountRecord, ServiceAccountRepository, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use std::sync::Arc;
 
@@ -37,15 +39,6 @@ pub(crate) fn node_resource_prn(node: &TenancyNodeRef) -> Prn {
         TenancyNodeRef::Organization(id) => id.prn().clone(),
         TenancyNodeRef::Team(id) => id.prn().clone(),
         TenancyNodeRef::Project(id) => id.prn().clone(),
-    }
-}
-
-/// The `Prn` a role grant's scope represents as an authorization resource: `root_prn()` for
-/// `GrantScope::Root`, else the node's own PRN. Mirrors `roles.rs::scope_resource_prn`.
-fn grant_scope_resource_prn(scope: &GrantScope) -> Prn {
-    match scope {
-        GrantScope::Root => root_prn(),
-        GrantScope::Node(node) => node_resource_prn(node),
     }
 }
 
@@ -77,7 +70,7 @@ impl KeyIssueGuard {
 
         let sa_grants = self.grants.list_by_principal(sa_id).await?;
         for grant in &sa_grants {
-            self.authorize.check(actor, Action::GrantRole, &grant_scope_resource_prn(&grant.scope)).await?;
+            authorize_grant_of(&self.authorize, actor, &grant.role_key, &grant.scope).await?;
         }
 
         let scope = self.nodes.resolve_and_authorize(&self.authorize, actor, Action::IssueApiKey, scope, operation).await?;
