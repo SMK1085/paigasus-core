@@ -16,6 +16,7 @@ use std::time::Duration;
 use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::AppState;
 use paigasus_iam::adapters::persistence::entities::membership;
+use paigasus_iam::application::error::TenancyError;
 use paigasus_iam_core::{PrincipalId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
@@ -46,6 +47,10 @@ struct Env {
     org_b: TenancyNodeRef,
     /// The API key of the agent host: a service account of A with `agent_host` at A.
     host_key: String,
+    /// The PRN of the agent host's service account.
+    host_prn: String,
+    /// The bearer token of `admin`.
+    admin_token: String,
 }
 
 impl Drop for Env {
@@ -186,6 +191,8 @@ async fn setup() -> Option<Env> {
         owner_b,
         org_b,
         host_key,
+        host_prn: host_id.canonical(),
+        admin_token,
     })
 }
 
@@ -472,6 +479,76 @@ async fn a_missing_and_a_refused_principal_give_the_same_answer() {
     let refused = env.bind_answer(&env.owner, &sa, &env.org_a).await;
     assert!(!missing.allowed, "a missing principal is refused");
     assert_eq!(missing, refused, "the answer does not tell which principals exist");
+}
+
+// --- Only a platform admin confers `agent_host` (SMA-793 sweep) -------------------------------
+
+/// The org admin of A may not bind an inbox to the agent host's service account: the inbox would
+/// act with `agent_host`, which only a platform admin may grant. The real Cedar engine decides.
+/// Red without the shared grant rule in D15 step 3.
+#[tokio::test]
+async fn an_org_admin_cannot_bind_to_the_agent_host_account() {
+    let Some(env) = setup().await else { return };
+    assert!(!env.bind(&env.owner, &env.host_prn, &env.org_a).await);
+}
+
+/// A platform admin binds to the agent host's service account (the control of the test above).
+#[tokio::test]
+async fn a_platform_admin_can_bind_to_the_agent_host_account() {
+    let Some(env) = setup().await else { return };
+    assert!(env.bind(&env.admin_token, &env.host_prn, &env.org_a).await);
+}
+
+/// The org admin of A may not issue a key for the agent host's service account. A platform admin
+/// may (it issues and rotates the agent host keys). Red without the shared grant rule.
+#[tokio::test]
+async fn only_a_platform_admin_issues_a_key_for_the_agent_host_account() {
+    let Some(env) = setup().await else { return };
+    let host = PrincipalId::from_prn(Prn::parse(&env.host_prn).unwrap());
+    let owner = Prn::parse(&env.owner_prn).unwrap();
+    let err = env.state.api_keys.issue(&owner, &host, env.org_a.clone(), None, Vec::new(), Vec::new()).await.unwrap_err();
+    assert_eq!(err, TenancyError::Forbidden);
+    env.state
+        .api_keys
+        .issue(&env.admin, &host, env.org_a.clone(), None, Vec::new(), Vec::new())
+        .await
+        .expect("a platform admin issues the key");
+}
+
+/// The grant itself, decided by the real Cedar engine over the starter policy set: the org admin
+/// of A (`GrantRole` at A, no grant at Root) gets `Forbidden` for `agent_host` at A, and a platform
+/// admin (`GrantRole` at Root) gets the grant. Red if the `agent_host` check is removed.
+#[tokio::test]
+async fn only_a_platform_admin_grants_agent_host_with_the_real_engine() {
+    let Some(env) = setup().await else { return };
+    let sa = env.service_account(env.org_a.clone(), "second-host").await;
+    let owner = Prn::parse(&env.owner_prn).unwrap();
+    let err = env.state.roles.grant(&owner, &sa, "agent_host", &env.org_a.canonical()).await.unwrap_err();
+    assert_eq!(err, TenancyError::Forbidden);
+    let ordinary = env.state.roles.grant(&owner, &sa, "org_member", &env.org_a.canonical()).await;
+    assert!(ordinary.is_ok(), "the control: the org admin grants an ordinary role: {ordinary:?}");
+    let grant = env
+        .state
+        .roles
+        .grant(&env.admin, &sa, "agent_host", &env.org_a.canonical())
+        .await
+        .expect("a platform admin grants agent_host");
+    assert_eq!(grant.role_key, "agent_host");
+}
+
+/// The control: the org admin of A still issues a key for an ordinary account of A.
+#[tokio::test]
+async fn an_org_admin_still_issues_a_key_for_an_ordinary_account() {
+    let Some(env) = setup().await else { return };
+    let sa = env.service_account(env.org_a.clone(), "plain-bot").await;
+    support::seed_org_role(&env.state, &sa, &env.org_a.canonical(), "org_member").await;
+    let sa = PrincipalId::from_prn(Prn::parse(&sa).unwrap());
+    let owner = Prn::parse(&env.owner_prn).unwrap();
+    env.state
+        .api_keys
+        .issue(&owner, &sa, env.org_a.clone(), None, Vec::new(), Vec::new())
+        .await
+        .expect("the org admin issues the key");
 }
 
 // --- Both RPCs --------------------------------------------------------------------------------

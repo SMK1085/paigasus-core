@@ -313,7 +313,9 @@ async fn the_principal_and_agent_filters_apply() {
 
 #[tokio::test]
 async fn the_json_line_shape_of_a_sparse_and_a_full_record_is_pinned() {
-    let sparse = event(ORG_A, NOW_SECS - DAY, 1, 9, 1);
+    let mut sparse = event(ORG_A, NOW_SECS - DAY, 1, 9, 1);
+    // SMA-793 sweep: the export names a failed screen.
+    sparse.screen.as_mut().expect("the helper sets a screen").state = pb::AgentScreenState::Failed as i32;
     let mut full = event(ORG_A, NOW_SECS - DAY + 1, 2, 9, 2);
     full.tool_truncated = true;
     full.tool_risk = pb::AgentToolRisk::ExternalWrite as i32;
@@ -323,11 +325,13 @@ async fn the_json_line_shape_of_a_sparse_and_a_full_record_is_pinned() {
         permitted: false,
         determining: vec!["policy0".into()],
         truncated: true,
+        errored_forbids: vec!["forbid0".into()],
     });
     full.unattended = Some(pb::AgentActionResult {
         permitted: true,
         determining: vec![],
         truncated: false,
+        errored_forbids: vec![],
     });
     full.screen = Some(pb::AgentScreen {
         state: pb::AgentScreenState::On as i32,
@@ -354,12 +358,12 @@ async fn the_json_line_shape_of_a_sparse_and_a_full_record_is_pinned() {
     let ts = |t: time::OffsetDateTime| t.format(&time::format_description::well_known::Rfc3339).unwrap();
     let t2 = t1 + time::Duration::seconds(1);
     let sparse_line = format!(
-        r#"{{"decision_id":"{i1}","decided_at":"{}","instance_id":"{inst}","sequence":1,"org":"{org}","principal_prn":"{USER_1}","agent_prn":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":false,"tool_risk":null,"decision":"allow","basis":"policy","invoke":null,"unattended":null,"screen":{{"state":"not_needed","findings":[],"truncated":false}},"arguments":null,"reason_code":""}}"#,
+        r#"{{"decision_id":"{i1}","decided_at":"{}","instance_id":"{inst}","sequence":1,"org":"{org}","principal_prn":"{USER_1}","agent_prn":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":false,"tool_risk":null,"decision":"allow","basis":"policy","invoke":null,"unattended":null,"screen":{{"state":"failed","findings":[],"truncated":false}},"arguments":null,"reason_code":""}}"#,
         ts(t1)
     );
     let digest = "ab".repeat(32);
     let full_line = format!(
-        r#"{{"decision_id":"{i2}","decided_at":"{}","instance_id":"{inst}","sequence":2,"org":"{org}","principal_prn":"{USER_1}","agent_prn":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":true,"tool_risk":"external_write","decision":"deny","basis":"failure","invoke":{{"permitted":false,"determining":["policy0"],"truncated":true}},"unattended":{{"permitted":true,"determining":[],"truncated":false}},"screen":{{"state":"on","findings":[{{"kind":"secret","severity":"high","detector":"d1","detector_version":"v2"}}],"truncated":true}},"arguments":{{"hmac_sha256":"{digest}","key_id":"k1"}},"reason_code":"decision_path_failed"}}"#,
+        r#"{{"decision_id":"{i2}","decided_at":"{}","instance_id":"{inst}","sequence":2,"org":"{org}","principal_prn":"{USER_1}","agent_prn":"{AGENT_1}","run_id":"run-1","thread_id":"thread-1","turn":1,"call_index":0,"tool":"get_weather","tool_truncated":true,"tool_risk":"external_write","decision":"deny","basis":"failure","invoke":{{"permitted":false,"determining":["policy0"],"errored_forbids":["forbid0"],"truncated":true}},"unattended":{{"permitted":true,"determining":[],"errored_forbids":[],"truncated":false}},"screen":{{"state":"on","findings":[{{"kind":"secret","severity":"high","detector":"d1","detector_version":"v2"}}],"truncated":true}},"arguments":{{"hmac_sha256":"{digest}","key_id":"k1"}},"reason_code":"decision_path_failed"}}"#,
         ts(t2)
     );
     assert_eq!(out[0], sparse_line);
