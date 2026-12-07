@@ -12,7 +12,8 @@ use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommitSet, MemoryScope, MemoryWorkspace};
-use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
+use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
+use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, IdSource, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
@@ -40,6 +41,8 @@ pub struct WorkerSettings {
     pub retry: RetryPolicy,
     /// The runs of one lease before the worker releases it (spec §6.1 step 5).
     pub max_runs_per_lease: u32,
+    /// The most messages that one run can queue with `send_message`.
+    pub outbox_max_messages_per_run: u32,
     pub caps: MemoryCaps,
     /// The pause of the pool after host faults in a row.
     pub host_fault: HostFaultSettings,
@@ -72,6 +75,8 @@ pub struct WorkerPorts {
     pub compacted_row: fn(String, u64) -> SessionRow,
     /// The check of the inbox principal at the start of each run (SMA-793 spec §5.10).
     pub principals: Arc<dyn PrincipalCheck>,
+    /// The ids of the queued outbox messages.
+    pub ids: Arc<dyn IdSource>,
 }
 
 /// The reason of the deterministic end when the inbox principal is not an active member of the
@@ -287,6 +292,7 @@ impl RunWorker {
         // What the compaction after a full commit needs. The run takes the definition.
         let definition = agent.definition.clone();
         let calls = CallCounter::default();
+        let outbox = Arc::new(Mutex::new(OutboxWorkspace::new(self.settings.outbox_max_messages_per_run, agent.has_delivery_channel, p.ids.clone())));
         let spec = RunSpec {
             agent: agent.definition,
             run: claim.run.clone(),
@@ -296,6 +302,7 @@ impl RunWorker {
             fresh_thread: claim.fresh_thread,
             turn,
             workspace: ws.clone(),
+            outbox: outbox.clone(),
             cancel: cancel.clone(),
             limits: self.settings.limits,
         };
@@ -656,6 +663,7 @@ mod tests {
 
     fn settings(max_runs_per_lease: u32) -> WorkerSettings {
         WorkerSettings {
+            outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,
                 max_attempts: 5,
@@ -743,6 +751,7 @@ mod tests {
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
+            ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(parts.claims)),
             committer: committer.clone(),

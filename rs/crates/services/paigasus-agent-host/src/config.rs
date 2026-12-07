@@ -86,6 +86,8 @@ pub struct Config {
     /// The screen of inbox events (SMA-853).
     pub screen: ScreenConfig,
     pub timers: TimersConfig,
+    /// The outbox of `send_message` (SMA-792).
+    pub outbox: OutboxConfig,
     /// The run limits of the worker (spec §6.12).
     pub run: RunSettings,
     /// The retry delay of a failed run (spec §6.9, §6.12).
@@ -161,6 +163,14 @@ impl ScreenSeverity {
             Self::High => Severity::High,
         }
     }
+}
+
+/// The outbox of the `send_message` tool (SMA-792). Every number has a range that
+/// [`Config::validate`] checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OutboxConfig {
+    /// The most messages that one run can queue. Range 1 to 50.
+    pub max_messages_per_run: u32,
 }
 
 /// The timers (spec §9.1, §9.2). Every number has a range that [`Config::validate`] checks.
@@ -959,6 +969,7 @@ struct Defaults {
     memory: MemoryDefaults,
     screen: ScreenConfig,
     timers: TimersConfig,
+    outbox: OutboxConfig,
     run: RunSettings,
     retry: RetrySettings,
 }
@@ -1168,6 +1179,7 @@ impl Config {
                 min_follow_up_delay_secs: 60,
                 max_agent_timers_created_per_day: 100,
             },
+            outbox: OutboxConfig { max_messages_per_run: 5 },
             run: RunSettings { max_turns: 16, timeout_secs: 300 },
             retry: RetrySettings {
                 base_delay_secs: 30,
@@ -1298,6 +1310,7 @@ impl Config {
         }
         let (w, r, retry) = (&self.worker, &self.run, &self.retry);
         for (key, value, min, max) in [
+            ("outbox.max_messages_per_run", u64::from(self.outbox.max_messages_per_run), 1, 50),
             ("worker.concurrency", u64::from(w.concurrency), 1, 64),
             ("worker.poll_interval_ms", w.poll_interval_ms, 100, 60_000),
             ("worker.max_runs_per_lease", u64::from(w.max_runs_per_lease), 1, 1000),
@@ -1699,6 +1712,52 @@ mod tests {
             assert_eq!(t.min_schedule_interval_secs, 900);
             assert_eq!(t.min_follow_up_delay_secs, 60);
             assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_defaults() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let cfg = with_url();
+            assert_eq!(cfg.outbox.max_messages_per_run, 5);
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_from_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__MAX_MESSAGES_PER_RUN", "2");
+            let cfg = with_url();
+            assert_eq!(cfg.outbox.max_messages_per_run, 2);
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_max_messages_range() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            for (value, ok) in [(0_u32, false), (1, true), (50, true), (51, false)] {
+                let mut cfg = with_url();
+                cfg.outbox.max_messages_per_run = value;
+                let expected = if ok {
+                    Ok(())
+                } else {
+                    Err(ConfigError::ValueOutOfRange {
+                        key: "outbox.max_messages_per_run",
+                        value: u64::from(value),
+                        min: 1,
+                        max: 50,
+                    })
+                };
+                assert_eq!(cfg.validate(), expected, "{value}");
+            }
             Ok(())
         });
     }

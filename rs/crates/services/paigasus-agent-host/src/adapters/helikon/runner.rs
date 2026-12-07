@@ -111,7 +111,14 @@ impl AgentRunner for HelikonAgentRunner {
         let limits = self.models.limits(&spec.agent.model_id);
         // One recorder for this run only: its record cannot reach another run (M8).
         let recorder = CallRecorder::new(model);
-        let (agent, tools) = match build_agent(&spec.agent, SharedModel::new(recorder.clone()), limits.map(|l| l.max_output_tokens), history_len, spec.workspace) {
+        let (agent, tools) = match build_agent(
+            &spec.agent,
+            SharedModel::new(recorder.clone()),
+            limits.map(|l| l.max_output_tokens),
+            history_len,
+            spec.workspace,
+            spec.outbox,
+        ) {
             Ok(built) => built,
             Err(e) => {
                 return RunOutput::of_end(RunEnd::Deterministic {

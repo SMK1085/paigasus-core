@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::MemoryWorkspace;
+use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -70,6 +71,8 @@ pub struct RunSpec {
     pub turn: UserTurn,
     /// The workspace of the run. The `memory` tool and the run commit share it.
     pub workspace: Arc<Mutex<MemoryWorkspace>>,
+    /// The outbox of the run. The `send_message` tool queues in it. The worker keeps a clone.
+    pub outbox: Arc<Mutex<OutboxWorkspace>>,
     /// The run token (spec §6.1). Cancelling it stops the run. The end of a cancelled run is not
     /// always `RunEnd::Cancelled`: runtime-tokio 0.1.26 can also end it as `Transient`,
     /// `Completed` or `Deterministic`.

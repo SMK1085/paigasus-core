@@ -583,6 +583,7 @@ pub(crate) fn resolved_agent(agent: AgentId, principal: PrincipalId) -> Resolved
             context: ContextPolicy::default(),
         },
         principal,
+        has_delivery_channel: false,
     }
 }
 

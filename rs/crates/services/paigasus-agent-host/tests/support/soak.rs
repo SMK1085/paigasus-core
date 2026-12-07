@@ -235,6 +235,7 @@ fn script(db: DatabaseConnection, fact_at_summary: Arc<Mutex<Vec<bool>>>) -> Scr
 /// A worker on the real adapters, with the gateway model registry of `register_on`.
 fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry>) -> RunWorker {
     let ports = WorkerPorts {
+        ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,
         committer: committer(db),
@@ -251,6 +252,7 @@ fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<paigasu
         principals: super::permissions::active_principals(),
     };
     let settings = WorkerSettings {
+        outbox_max_messages_per_run: 5,
         claim: ClaimConfig {
             batch_limit: 20,
             max_attempts: 5,

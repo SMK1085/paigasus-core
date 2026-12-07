@@ -18,6 +18,7 @@ use futures::stream::BoxStream;
 use paigasus_agent_host_core::compaction::SUMMARY_REQUEST;
 use paigasus_agent_host_core::ids::PrincipalId;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryScope, MemoryWorkspace};
+use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::run::replace_nul;
 use paigasus_helikon::core::{ContentPart, FinishReason, Item, Model, ModelError, ModelEvent, ModelRequest, Session, TokenUsage, ToolDef};
 use sea_orm::DatabaseConnection;
@@ -70,7 +71,7 @@ impl HelikonSummarizer {
         let sealed = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(self.db.clone())), scope, MemoryCaps::default())));
         let context_window = self.models.limits(&spec.agent.model_id).map(|l| l.context_window_tokens);
         // The call runs no tool, so it needs no permission policy. The tier map is not used.
-        let agent = match build_agent(&spec.agent, model.clone(), Some(spec.max_tokens), history_len, sealed) {
+        let agent = match build_agent(&spec.agent, model.clone(), Some(spec.max_tokens), history_len, sealed, Arc::new(Mutex::new(OutboxWorkspace::closed()))) {
             Ok((agent, _tiers)) => agent,
             Err(e) => return SummaryEnd::Failed { error: e.to_string() },
         };

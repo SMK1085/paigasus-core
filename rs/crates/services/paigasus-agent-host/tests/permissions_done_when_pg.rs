@@ -125,6 +125,7 @@ impl Host {
     fn spec(&self) -> RunSpec {
         let store = Arc::new(PgMemoryStore::new(self.db.clone()));
         RunSpec {
+            outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
             agent: AgentDefinition {
                 id: self.agent.clone(),
                 name: "worker".to_owned(),

@@ -328,6 +328,7 @@ fn run_spec(db: &DatabaseConnection, thread: Uuid, fresh_thread: bool, memory: O
     let store = Arc::new(PgMemoryStore::new(db.clone()));
     let workspace = Arc::new(tokio::sync::Mutex::new(MemoryWorkspace::new(store, fresh_scope(), MemoryCaps::default())));
     let spec = RunSpec {
+        outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         agent: scripted_agent(),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),

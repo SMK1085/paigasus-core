@@ -437,6 +437,7 @@ fn worker_pool_task(
         capabilities: Arc::new(HelikonCapabilities::new(models)),
         compacted_row,
         principals,
+        ids: Arc::new(MintIds),
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -447,6 +448,7 @@ fn worker_pool_task(
         },
         retry: config.retry.to_policy(),
         max_runs_per_lease: config.worker.max_runs_per_lease,
+        outbox_max_messages_per_run: config.outbox.max_messages_per_run,
         caps,
         host_fault: config.worker.host_fault_settings(),
     };
