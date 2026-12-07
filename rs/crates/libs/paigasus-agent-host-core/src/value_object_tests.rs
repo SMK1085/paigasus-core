@@ -221,6 +221,9 @@ fn pending_tool_call_state_serializes_in_snake_case() {
 
 #[test]
 fn outbox_payload_message_serializes_with_a_kind_tag() {
-    let payload = OutboxPayload::Message { text: "hi".to_string() };
-    assert_eq!(serde_json::to_string(&payload).unwrap(), r#"{"kind":"message","text":"hi"}"#);
+    let payload = OutboxPayload::Message {
+        subject: None,
+        body: "hi".to_string(),
+    };
+    assert_eq!(serde_json::to_string(&payload).unwrap(), r#"{"kind":"message","subject":null,"body":"hi"}"#);
 }

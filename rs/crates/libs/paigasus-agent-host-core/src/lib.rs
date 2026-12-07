@@ -46,7 +46,8 @@ mod port_tests {
         assert_port::<dyn RunClock>();
         assert_port::<dyn IdSource>();
         assert_port::<dyn MemoryStore>();
-        assert_port::<dyn Outbox>();
+        assert_port::<dyn crate::outbox::Channel>();
+        assert_port::<dyn crate::outbox::DeliveryQueue>();
         assert_port::<dyn AgentResolver>();
         assert_port::<dyn AgentRegistry>();
         assert_port::<dyn RunCapabilities>();
