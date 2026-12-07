@@ -180,12 +180,15 @@ impl Channel for EmailChannel {
             Err(_) => return SendResult::Permanent("the message does not build".to_string()),
         };
         // `lettre` cannot say in which step a timeout happened, and a silent relay has no limit
-        // on a read. So a timeout is a host-wide connect fault, as in `classify_error`.
-        match tokio::time::timeout(self.step_timeout, self.transport.send(message)).await {
+        // on a read. So a timeout is a host-wide connect fault, as in `classify_error`. One
+        // deadline covers the send and the probe of `classify_permanent`, so the class is known
+        // before the dispatcher's longer limit ends the send.
+        let deadline = tokio::time::Instant::now() + self.step_timeout;
+        match tokio::time::timeout_at(deadline, self.transport.send(message)).await {
             Ok(Ok(response)) => SendResult::Sent {
                 provider_id: response.message().next().map(str::to_string).filter(|s| !s.is_empty()),
             },
-            Ok(Err(error)) if error.is_permanent() && !matches!(error.status().map(u16::from), Some(530 | 535)) => self.classify_permanent(&error).await,
+            Ok(Err(error)) if error.is_permanent() && !matches!(error.status().map(u16::from), Some(530 | 535)) => self.classify_permanent(&error, deadline).await,
             Ok(Err(error)) => classify_error(&error),
             Err(_) => classify_smtp(SmtpStage::Connect, None),
         }
@@ -197,8 +200,9 @@ impl EmailChannel {
     /// a host fault, and a refusal of `RCPT TO` is per message. So a 5xx reply is checked with a
     /// new connection that does the connect, `STARTTLS` and `AUTH` steps and sends no mail. If
     /// that connection fails, the fault is in the relay. If it works, the recipient was refused.
-    async fn classify_permanent(&self, error: &lettre::transport::smtp::Error) -> SendResult {
-        match tokio::time::timeout(self.step_timeout, self.transport.test_connection()).await {
+    /// The probe ends at the `deadline` of the send.
+    async fn classify_permanent(&self, error: &lettre::transport::smtp::Error, deadline: tokio::time::Instant) -> SendResult {
+        match tokio::time::timeout_at(deadline, self.transport.test_connection()).await {
             Ok(Ok(_)) => classify_error(error),
             Ok(Err(probe)) if probe.is_permanent() => classify_smtp(if self.starttls { SmtpStage::Tls } else { SmtpStage::Auth }, None),
             Ok(Err(probe)) => classify_error(&probe),
@@ -211,7 +215,9 @@ impl EmailChannel {
 /// A relay fault is host-wide: TLS and STARTTLS refusal (`Tls`), a connect error or a timeout
 /// (`Connect`), 530 and 535 and a missing auth mechanism (`Auth`). `lettre` does not say in which
 /// step a timeout happened, so every timeout is a connect fault. Another 4xx is transient and
-/// another 5xx is permanent.
+/// another 5xx is permanent. A relay that does not support what one message needs (`SMTPUTF8`
+/// for a non-ASCII address, `8BITMIME` for a non-ASCII body) refuses only that message, so the
+/// delivery is permanent and the relay is not paused.
 fn classify_error(error: &lettre::transport::smtp::Error) -> SendResult {
     let code = error.status().map(u16::from);
     if error.is_tls() {
@@ -227,6 +233,10 @@ fn classify_error(error: &lettre::transport::smtp::Error) -> SendResult {
         let text = error.to_string();
         if text.contains("no recipient was accepted") {
             SendResult::Transient("SMTP request error".to_string())
+        } else if text.contains("does not support SMTPUTF8") {
+            SendResult::Permanent("SMTP relay does not support SMTPUTF8 for this address".to_string())
+        } else if text.contains("does not support 8BITMIME") {
+            SendResult::Permanent("SMTP relay does not support 8BITMIME for this message".to_string())
         } else if text.contains("authentication mechanism") {
             classify_smtp(SmtpStage::Auth, None)
         } else {

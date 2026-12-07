@@ -3,8 +3,9 @@
 //! The error classes of the email channel (spec §5.5) driven by real `lettre` errors. A scripted
 //! SMTP responder on a loopback port stands in for the relay. No Docker.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use paigasus_agent_host::adapters::outbox::email::{EmailChannel, SmtpConfig, SmtpTls};
@@ -29,6 +30,10 @@ struct Script {
     starttls: &'static str,
     /// Accept the connection and never write.
     silent: bool,
+    /// Wait this long before the reply to `RCPT TO`.
+    rcpt_delay: Duration,
+    /// Connections from this number on (0 is the first) are silent.
+    silent_from: Option<usize>,
 }
 
 impl Default for Script {
@@ -39,6 +44,8 @@ impl Default for Script {
             rcpt: "250 ok",
             starttls: "220 ready to start TLS",
             silent: false,
+            rcpt_delay: Duration::ZERO,
+            silent_from: None,
         }
     }
 }
@@ -49,13 +56,15 @@ async fn relay(script: Script) -> (u16, Arc<Mutex<Vec<String>>>) {
     let port = listener.local_addr().expect("addr").port();
     let mails = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&mails);
+    let connections = Arc::new(AtomicUsize::new(0));
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else { return };
             let script = script.clone();
             let seen = Arc::clone(&seen);
+            let n = connections.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
-                if script.silent {
+                if script.silent || script.silent_from.is_some_and(|from| n >= from) {
                     tokio::time::sleep(Duration::from_secs(120)).await;
                     drop(stream);
                     return;
@@ -85,6 +94,7 @@ async fn relay(script: Script) -> (u16, Arc<Mutex<Vec<String>>>) {
                     } else if upper.starts_with("STARTTLS") {
                         format!("{}\r\n", script.starttls)
                     } else if upper.starts_with("RCPT") {
+                        tokio::time::sleep(script.rcpt_delay).await;
                         format!("{}\r\n", script.rcpt)
                     } else if upper.starts_with("DATA") {
                         let _ = write.write_all(b"354 go\r\n").await;
@@ -296,4 +306,49 @@ async fn a_crlf_in_the_agent_name_cannot_inject_a_header() {
     } else {
         assert!(matches!(result, SendResult::Permanent(_)), "{result:?}");
     }
+}
+
+/// PR review: a relay without `SMTPUTF8` cannot take a non-ASCII address. That refuses one
+/// message, not the relay: the delivery is permanent and no email send of the replica pauses.
+#[tokio::test]
+async fn a_non_ascii_address_without_smtputf8_is_permanent_not_a_host_fault() {
+    let (port, mails) = relay(Script::default()).await;
+    let channel = EmailChannel::new_with_step_timeout(&config(port, SmtpTls::None, None), Duration::from_secs(5)).expect("build the channel");
+    let mut c = claim("helper", None);
+    c.channel.target = "s\u{f6}mething@example.test".into();
+    let result = channel.send(&c, &[]).await;
+    let SendResult::Permanent(detail) = &result else { panic!("{result:?}") };
+    assert!(detail.contains("SMTPUTF8"), "{detail}");
+    assert!(!detail.contains("example.test"), "{detail}");
+    assert!(mails.lock().unwrap().is_empty());
+}
+
+/// PR review: the probe after a 5xx reply ends at the deadline of the send, not one step limit
+/// later, so the class is known before the dispatcher's own limit ends the send.
+#[tokio::test]
+async fn the_probe_after_a_5xx_reply_shares_the_deadline_of_the_send() {
+    let step = Duration::from_millis(1500);
+    let script = Script {
+        rcpt: "550 refused",
+        rcpt_delay: Duration::from_millis(1000),
+        // The probe's connection gets no answer.
+        silent_from: Some(1),
+        ..Script::default()
+    };
+    let started = Instant::now();
+    let result = send(script, SmtpTls::None, step).await;
+    let took = started.elapsed();
+    assert!(
+        matches!(
+            result,
+            SendResult::ChannelFault {
+                reason: FaultReason::Connect,
+                host_wide: true,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    // A fresh probe limit would end at about 1 s + 1.5 s.
+    assert!(took < Duration::from_millis(2200), "the send and the probe took {took:?}");
 }
