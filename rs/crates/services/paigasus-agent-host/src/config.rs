@@ -234,6 +234,7 @@ impl OutboxConfig {
             send_timeout: Duration::from_secs(self.send_timeout_secs),
             fault_backoff_base: Duration::from_secs(self.backoff_base_secs),
             housekeeping_batch: u64::from(OUTBOX_HOUSEKEEPING_BATCH),
+            claim_ttl: Duration::from_secs(self.claim_ttl_secs),
         }
     }
 
@@ -1956,6 +1957,7 @@ mod tests {
                     send_timeout: Duration::from_secs(30),
                     fault_backoff_base: Duration::from_secs(30),
                     housekeeping_batch: 100,
+                    claim_ttl: Duration::from_secs(120),
                 }
             );
             assert_eq!(
@@ -2001,6 +2003,7 @@ mod tests {
                     send_timeout: Duration::from_secs(10),
                     fault_backoff_base: Duration::from_secs(1),
                     housekeeping_batch: 100,
+                    claim_ttl: Duration::from_secs(60),
                 }
             );
             assert_eq!(

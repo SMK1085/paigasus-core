@@ -23,6 +23,9 @@ pub trait DeliveryQueue: Send + Sync {
     async fn claim(&self, req: &ClaimRequest) -> Result<Option<ClaimedSend>, RepositoryError>;
     /// Record the result of a send.
     async fn record(&self, claim: &ClaimedSend, result: &SendResult) -> Result<Recorded, RepositoryError>;
+    /// Give back a claim that was never sent: the delivery is `pending` again, at once, and the
+    /// attempt of the claim does not count. The channel does not change.
+    async fn release(&self, claim: &ClaimedSend) -> Result<Recorded, RepositoryError>;
     /// Expire stale claims and delete old rows.
     async fn housekeep(&self) -> Result<Housekept, RepositoryError>;
 }

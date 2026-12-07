@@ -580,6 +580,46 @@ async fn a_locked_or_busy_channel_is_skipped_not_waited_for() {
     assert_eq!(message_of(&claim(&s.queue).await.expect("m1")), m1);
 }
 
+/// PR review: many due heads of one held channel do not fill the candidate batch. A claim still
+/// finds the head of another channel.
+#[tokio::test]
+async fn many_heads_of_a_held_channel_do_not_hide_another_channel() {
+    let Some(s) = setup().await else { return };
+    let held = webhook(&s).await;
+    for _ in 0..20 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    // Each delivery its own lane, so each is a due head, and all older than the other channel's.
+    exec(&s.db, "UPDATE outbox_delivery SET inbox_id = gen_random_uuid(), not_before = now() - interval '1 hour'").await;
+    let other = insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let m = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    let lock = connect(&s.url).await;
+    let tx = lock.begin().await.expect("begin");
+    tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{held}' FOR NO KEY UPDATE"))
+        .await
+        .expect("lock");
+    let c = claim(&s.queue).await.expect("the head of the other channel");
+    assert_eq!((c.channel.id, message_of(&c)), (other, m));
+    tx.commit().await.expect("commit");
+}
+
+/// PR review: a claim that is never sent goes back to `pending` at once, and its attempt does not
+/// count. A release with an old claim token changes nothing.
+#[tokio::test]
+async fn a_release_gives_the_claim_back() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("the head");
+    assert_eq!(s.queue.release(&c).await.expect("release"), Recorded::Applied);
+    let row = delivery_state(&s.db, c.head).await;
+    assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("pending", 0, false));
+    let again = claim(&s.queue).await.expect("claimed again at once");
+    assert_eq!((again.head, again.attempts), (c.head, 1));
+    assert_eq!(s.queue.release(&c).await.expect("release"), Recorded::Superseded, "the old claim token");
+    assert_eq!(delivery_state(&s.db, c.head).await.state, "sending");
+}
+
 #[tokio::test]
 async fn no_transaction_is_open_after_claim_returns() {
     let Some(s) = setup().await else { return };
@@ -648,8 +688,17 @@ async fn a_record_that_waits_for_the_channel_lock_keeps_the_full_back_off() {
         tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{channel}' FOR NO KEY UPDATE"))
             .await
             .expect("lock");
+        let holder = scalar_i64_tx(&tx, "SELECT pg_backend_pid()::bigint AS n").await;
         let queue = s.queue.clone();
         let record = tokio::spawn(async move { queue.record(&c, &result).await });
+        // PR review: wait until Postgres reports a session blocked by the lock holder, so the
+        // record is known to wait on the lock (not, for example, on a pool connection).
+        let blocked = format!("SELECT count(*) AS n FROM pg_stat_activity WHERE {holder} = ANY(pg_blocking_pids(pid))");
+        let waited = tokio::time::Instant::now();
+        while scalar_i64(&s.db, &blocked).await == 0 {
+            assert!(waited.elapsed() < Duration::from_secs(10), "the record never waited for the channel lock");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         tokio::time::sleep(Duration::from_secs(4)).await;
         assert!(!record.is_finished(), "the record waits for the channel lock");
         tx.commit().await.expect("commit");
@@ -658,4 +707,10 @@ async fn a_record_that_waits_for_the_channel_lock_keeps_the_full_back_off() {
         let wait = secs_from_now(&s.db, sql).await;
         assert!((29..=31).contains(&wait), "{sql}: {wait}");
     }
+}
+
+/// A bigint column `n` read inside a transaction.
+async fn scalar_i64_tx(tx: &sea_orm::DatabaseTransaction, sql: &str) -> i64 {
+    let row = tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql.to_owned())).await.expect(sql).expect("one row");
+    row.try_get("", "n").expect("n")
 }

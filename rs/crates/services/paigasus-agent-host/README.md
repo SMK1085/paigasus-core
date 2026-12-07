@@ -1049,7 +1049,8 @@ must remove duplicates by the message id.
   `urn:paigasus:agents:outbox`, type `agents.outbox.message`). The headers `webhook-id` (the
   message id), `webhook-timestamp` and `webhook-signature` follow the Standard Webhooks scheme:
   `v1,<base64 HMAC-SHA256 over id.timestamp.body>`. After a rotation, the previous secret signs
-  too for 24 hours, so the header holds two signatures. The client follows no redirect. It checks
+  too for 24 hours, so the header holds two signatures. Only one previous secret is kept: a
+  second rotation inside the 24 hours ends the older secret at once. The client follows no redirect. It checks
   every resolved address and refuses an address that is not globally reachable.
 - `email`: a `text/plain` mail through the relay of `[outbox.smtp]`. The `Subject` is the subject
   of the message, or "Message from <agent name>". The header `X-Paigasus-Message-Id` holds the
@@ -1060,7 +1061,8 @@ recipient) retries with back-off and has no attempt limit. A permanent error (40
 another 4xx, or an SMTP 5xx on the recipient) moves the delivery to `dead`. A channel fault (401,
 403, 404, 410, a 3xx, a target that fails the address check, or a secret that does not decrypt)
 pauses the channel and keeps its deliveries. An SMTP 530 or 535, or a TLS or connect error to the
-relay, pauses every email send of the replica. A delivery that is older than
+relay, pauses every email send of the replica. A relay that does not support `SMTPUTF8` (for a
+non-ASCII address) refuses only that message: the delivery goes to `dead`, and nothing pauses. A delivery that is older than
 `outbox.max_age_hours` goes to `dead` with `last_error = 'expired'`.
 
 Order: the deliveries of one agent inbox on one channel go out in `seq` order. A later message
@@ -1074,13 +1076,19 @@ channel. A slow receiver holds only the slot of its own channel, for at most
 `outbox.send_timeout_secs`. The other channels go on. The result of a send is recorded with a time
 limit of 10 s. Housekeeping (the age rule, retention and the gauges) runs every 60 s, and again
 after `outbox.poll_interval_secs` while a run reaches the batch of 100 rows. So the gauges can be up
-to 60 s old.
+to 60 s old. A housekeeping run does not stop the claims, and it ends after 30 s.
+
+Send admission: just before a send, the dispatcher checks two things. If an email host pause
+started after the claim, or the claim lease is too short for the send and the record, it sends
+nothing and gives the claim back. The delivery is then `pending` again, and the attempt does not
+count.
 
 The SMTP client has its own time limit of 20 s for a step and for the whole send. A slow relay is
 a host fault below 20 s, and a timeout (transient) above it. With `[outbox.smtp]` set,
 `outbox.send_timeout_secs` must be more than 20, so that the SMTP limit ends a slow send first.
 
-Shutdown: after the signal the dispatcher makes no new claim and waits for its sends in flight.
+Shutdown: after the signal the dispatcher makes no new claim, starts no new send, stops a claim
+or a housekeeping run in progress, and waits only for its sends in flight.
 The drain of the process waits at least `outbox.send_timeout_secs` + 12 s (the record limit and a
 margin), 42 s with the defaults. Set the termination grace period of the pod above that, or a send
 can be cut. A cut send is not lost: its claim expires after `outbox.claim_ttl_secs`, and the

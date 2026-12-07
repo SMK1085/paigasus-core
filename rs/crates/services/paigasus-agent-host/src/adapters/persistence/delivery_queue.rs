@@ -21,6 +21,10 @@
 //! deadlines of a record use `clock_timestamp()`, so a wait for the channel lock does not shorten
 //! them.
 //!
+//! **Release.** A claim that the dispatcher does not send (a host pause or a short lease at send
+//! admission) is given back with one guarded update of the head: `pending`, and the attempt does
+//! not count. It locks only the head row, so it cannot wait in a cycle.
+//!
 //! **Lock order.** The channel row, then the delivery rows in `seq` order (Global Constraints).
 //! Housekeeping is the exception: it writes delivery rows with no channel lock first. This is
 //! accepted for PR 1. Housekeeping never takes a channel lock, and a claim or a record holds at
@@ -68,13 +72,15 @@ macro_rules! ready {
     };
 }
 
-/// `$1` = kinds (text[]), `$2` = busy channel ids (uuid[]), `$3` = limit.
+/// `$1` = kinds (text[]), `$2` = busy channel ids (uuid[]), `$3` = limit. One candidate per
+/// channel, the oldest due head: a claim skips a channel that another worker holds, so many
+/// heads of one held channel must not fill the batch and hide the heads of other channels.
 const CANDIDATES_SQL: &str = concat!(
-    "SELECT d.id, d.channel_id FROM outbox_delivery d JOIN delivery_channel c ON c.id = d.channel_id WHERE ",
+    "SELECT id, channel_id FROM (SELECT DISTINCT ON (d.channel_id) d.id, d.channel_id, d.not_before, d.seq      FROM outbox_delivery d JOIN delivery_channel c ON c.id = d.channel_id WHERE ",
     ready!(),
     " AND c.enabled AND (c.fault_until IS NULL OR c.fault_until <= now()) AND c.kind = ANY($1) AND NOT (c.id = ANY($2)) AND ",
     lane_head!(),
-    " ORDER BY d.not_before, d.seq LIMIT $3"
+    " ORDER BY d.channel_id, d.not_before, d.seq) heads ORDER BY not_before, seq LIMIT $3"
 );
 
 /// `$1` = channel, `$2` = kinds. The channel conditions are checked again under the lock. The
@@ -128,7 +134,7 @@ const TRANSIENT_SQL: &str = concat!(
 /// `$3` = last error.
 const PERMANENT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'dead', last_error = $3, claim_expires_at = NULL", guard!());
 
-/// The attempt is given back.
+/// The attempt is given back. A channel fault and a release (a claim that was never sent).
 const FAULT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'pending', attempts = attempts - 1, claim_expires_at = NULL", guard!());
 
 /// `$1` = channel, `$2` = back-off in seconds, from the time the lock is held.
@@ -370,6 +376,14 @@ impl DeliveryQueue for PgDeliveryQueue {
         }
         tx.commit().await.map_err(store)?;
         Ok(Recorded::Applied)
+    }
+
+    async fn release(&self, claim: &ClaimedSend) -> Result<Recorded, RepositoryError> {
+        // One statement on the delivery row only: no channel lock is needed, because the channel
+        // does not change.
+        let values = vec![claim.head.into(), claim.claim_seq.into()];
+        let changed = self.db.execute_raw(stmt(FAULT_SQL, values)).await.map_err(store)?.rows_affected();
+        Ok(if changed == 0 { Recorded::Superseded } else { Recorded::Applied })
     }
 
     async fn housekeep(&self) -> Result<Housekept, RepositoryError> {

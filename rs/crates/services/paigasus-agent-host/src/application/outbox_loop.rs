@@ -10,28 +10,40 @@
 //! [`RECORD_TIMEOUT`]. The loop counts and logs each send as it ends. A round that fills every
 //! slot claims again as soon as a send ends; any other round waits for `poll_interval`.
 //!
+//! **Send admission.** The send task checks two things just before the send. A host pause of the
+//! kind that started after the claim, and a claim lease too short for the send and the record
+//! (the lease started before `claim` returned, so a slow claim commit shortens it). On either, the
+//! task sends nothing and releases the claim: the delivery is `pending` again, and the attempt
+//! does not count.
+//!
 //! **Housekeeping** (the age rule, retention and the gauges) runs on its own interval,
 //! [`HOUSEKEEPING_INTERVAL`], not in every round (final review I3). A run that changed a full
 //! batch of rows runs again after `poll_interval`, so a backlog does not wait a minute per batch.
+//! A run is one future that the loop polls next to the claims and the shutdown watch, so a run
+//! that waits for a row lock does not stop the claims. It ends after [`HOUSEKEEPING_TIMEOUT`].
 //!
 //! **Faults.** A channel fault keeps the delivery `pending`, and the queue pauses the channel. A
 //! host fault (`host_wide`, for example an SMTP 535) also pauses every send of its kind on this
 //! replica, in memory, for `backoff(fault_backoff_base, n)`, where `n` counts the host faults in
 //! a row of the kind. The send task starts the pause as soon as the adapter reports the fault,
 //! before the record, so a slow or failed record does not delay or skip it. A recorded success
-//! of the kind resets `n`.
+//! of the kind resets `n`, in the send task, as soon as the record is applied.
 //!
-//! **Shutdown.** The loop reads the shutdown watch before each claim. After the signal it makes
-//! no new claim and waits for the sends in flight: each ends within `send_timeout`, and its record
-//! within [`RECORD_TIMEOUT`]. [`OutboxLoopSettings::shutdown_bound`] is that wait, and `main`
-//! drains for at least that long. A claim that is never recorded expires and is claimed again
-//! (at-least-once).
+//! **Shutdown.** The loop reads the shutdown watch before each claim, races each claim against
+//! it, and reads it again when a claim returns. After the signal it makes no new claim, starts no
+//! new send, drops a housekeeping run, and waits only for the sends in flight: each ends within
+//! `send_timeout`, and its record within [`RECORD_TIMEOUT`].
+//! [`OutboxLoopSettings::shutdown_bound`] is that wait, and `main` drains for at least that long.
+//! A claim that is never sent or recorded (a claim that the signal cut off, or one that returned
+//! after the signal) expires and is claimed again (at-least-once).
 //!
 //! **Errors.** A queue error is logged and ends the claim round. A housekeeping error is logged,
 //! and the next run is at the next interval. A panic in a send task is logged; its claim expires.
 //! The loop never returns an error.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -57,10 +69,17 @@ pub struct OutboxLoopSettings {
     /// The most rows that one housekeeping statement changes. A run that reaches it runs again
     /// after `poll_interval`.
     pub housekeeping_batch: u64,
+    /// The claim lease of the queue. A send starts only when the lease still covers the send and
+    /// the record limits.
+    pub claim_ttl: Duration,
 }
 
 /// The time between two housekeeping runs when the last run had no full batch.
 pub const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The time limit of one housekeeping run. A run that waits longer (for example for a row lock)
+/// is dropped and runs again at the next interval.
+pub const HOUSEKEEPING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The time limit of the record after a send. A record that takes longer is dropped: its claim
 /// expires and the delivery goes out again with the same idempotency key.
@@ -107,8 +126,28 @@ struct SendOutcome {
     kind: ChannelKind,
     head: Uuid,
     channel: Uuid,
-    result: SendResult,
+    /// The send, or why the send task did not send and released the claim.
+    sent: Result<SendResult, Refusal>,
+    /// The record of the send, or the release.
     recorded: Result<Recorded, RepositoryError>,
+}
+
+/// Why a send task did not send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// A host pause of the kind started after the claim.
+    HostPause,
+    /// The rest of the claim lease is shorter than the send and the record limits.
+    ShortLease,
+}
+
+impl Refusal {
+    fn as_str(self) -> &'static str {
+        match self {
+            Refusal::HostPause => "a host pause of the kind started after the claim",
+            Refusal::ShortLease => "the claim lease is too short for the send and the record",
+        }
+    }
 }
 
 /// The sends in flight. The set outlives a claim round, so a slow send holds only its channel.
@@ -155,6 +194,19 @@ struct HostPauses {
 }
 
 impl HostPauses {
+    /// True when a host pause holds `kind` now.
+    fn holds(&self, kind: ChannelKind) -> bool {
+        let now = Instant::now();
+        let pauses = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+        pauses.get(&kind).and_then(|p| p.until).is_some_and(|until| until > now)
+    }
+
+    /// A recorded success of `kind`: the next host fault starts at the base back-off.
+    fn reset(&self, kind: ChannelKind) {
+        let mut pauses = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+        pauses.entry(kind).or_default().faults = 0;
+    }
+
     /// Start a host pause of `kind`, unless one is already running. One error log per pause.
     fn pause(&self, kind: ChannelKind, reason: FaultReason, detail: &str) {
         let now = Instant::now();
@@ -213,13 +265,17 @@ impl Dispatcher {
     /// One housekeeping run. It returns `true` when a statement changed a full batch, so that
     /// more work may wait. It never fails: an error is logged.
     async fn housekeep(&self) -> bool {
-        match self.queue.housekeep().await {
-            Ok(h) => {
+        match tokio::time::timeout(HOUSEKEEPING_TIMEOUT, self.queue.housekeep()).await {
+            Ok(Ok(h)) => {
                 record_housekeeping(&h);
                 h.expired >= self.settings.housekeeping_batch || h.deleted >= self.settings.housekeeping_batch
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 tracing::warn!(%error, "outbox housekeeping failed; the next run tries again");
+                false
+            }
+            Err(_) => {
+                tracing::warn!(limit_secs = HOUSEKEEPING_TIMEOUT.as_secs(), "outbox housekeeping took too long; the next run tries again");
                 false
             }
         }
@@ -240,7 +296,18 @@ impl Dispatcher {
             if kinds.is_empty() {
                 return (claimed, RoundEnd::Idle);
             }
-            let claim = match self.queue.claim(&ClaimRequest { kinds, busy: flight.busy() }).await {
+            // The claim lease starts after this instant, on the database clock.
+            let claim_started = Instant::now();
+            let mut signal = shutdown.clone();
+            let request = ClaimRequest { kinds, busy: flight.busy() };
+            let claimed_now = tokio::select! {
+                biased;
+                // The signal cuts the claim off. A claim that was not committed rolls back, and a
+                // committed one expires and is claimed again.
+                _ = signal.changed() => return (claimed, RoundEnd::Idle),
+                claimed_now = self.queue.claim(&request) => claimed_now,
+            };
+            let claim = match claimed_now {
                 Ok(Some(claim)) => claim,
                 Ok(None) => return (claimed, RoundEnd::Idle),
                 Err(error) => {
@@ -248,6 +315,11 @@ impl Dispatcher {
                     return (claimed, RoundEnd::Idle);
                 }
             };
+            if shutdown.has_changed().unwrap_or(true) {
+                // The signal came as the claim returned. No send starts after the signal; the
+                // claim expires and is claimed again.
+                return (claimed, RoundEnd::Idle);
+            }
             claimed += 1;
             let Some(channel) = self.channels.get(claim.channel.kind).cloned() else {
                 // The claim asked only for kinds with an adapter, so this is a queue defect. The
@@ -260,23 +332,40 @@ impl Dispatcher {
             let queue = self.queue.clone();
             let timeout = self.settings.send_timeout;
             let pauses = self.pauses.clone();
+            let lease_end = claim_started + self.settings.claim_ttl;
             let handle = flight.sends.spawn(async move {
+                let kind = claim.channel.kind;
+                let outcome = |sent, recorded| SendOutcome {
+                    kind,
+                    head: claim.head,
+                    channel: claim.channel.id,
+                    sent,
+                    recorded,
+                };
+                // Send admission (see the module docs).
+                let refusal = if pauses.holds(kind) {
+                    Some(Refusal::HostPause)
+                } else if Instant::now() + timeout + RECORD_TIMEOUT > lease_end {
+                    Some(Refusal::ShortLease)
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    let released = bounded(queue.release(&claim), "release").await;
+                    return outcome(Err(refusal), released);
+                }
                 let result = send(&*channel, secrets.as_deref(), &claim, timeout).await;
                 // The host pause does not wait for the record (see the module docs).
                 if let SendResult::ChannelFault { reason, host_wide: true, detail } = &result {
-                    pauses.pause(claim.channel.kind, *reason, detail);
+                    pauses.pause(kind, *reason, detail);
                 }
-                let recorded = match tokio::time::timeout(RECORD_TIMEOUT, queue.record(&claim, &result)).await {
-                    Ok(recorded) => recorded,
-                    Err(_) => Err(RepositoryError::Store(format!("the record took longer than {} s", RECORD_TIMEOUT.as_secs()))),
-                };
-                SendOutcome {
-                    kind: claim.channel.kind,
-                    head: claim.head,
-                    channel: claim.channel.id,
-                    result,
-                    recorded,
+                let recorded = bounded(queue.record(&claim, &result), "record").await;
+                if matches!((&result, &recorded), (SendResult::Sent { .. }, Ok(Recorded::Applied))) {
+                    // Here, not when the loop joins the task: a host fault of another send in
+                    // between must keep its count.
+                    pauses.reset(kind);
                 }
+                outcome(Ok(result), recorded)
             });
             flight.channels.insert(handle.id(), channel_id);
         }
@@ -312,13 +401,18 @@ impl Dispatcher {
 
     /// Count, log and apply the host pause for one send.
     fn finish(&self, outcome: SendOutcome) {
-        let SendOutcome {
-            kind,
-            head,
-            channel,
-            result,
-            recorded,
-        } = outcome;
+        let SendOutcome { kind, head, channel, sent, recorded } = outcome;
+        let result = match sent {
+            Ok(result) => result,
+            Err(refusal) => {
+                match recorded {
+                    Ok(Recorded::Applied) => tracing::info!(delivery = %head, %channel, kind = kind.as_str(), why = refusal.as_str(), "an outbox claim was released without a send"),
+                    Ok(Recorded::Superseded) => {}
+                    Err(error) => tracing::warn!(%error, delivery = %head, %channel, why = refusal.as_str(), "an outbox claim was not released; it expires and is claimed again"),
+                }
+                return;
+            }
+        };
         match recorded {
             Ok(Recorded::Applied) => {}
             Ok(Recorded::Superseded) => {
@@ -340,14 +434,11 @@ impl Dispatcher {
             metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => label).increment(1);
         }
         match result {
-            SendResult::Sent { .. } => {
-                let mut pauses = self.pauses.kinds.lock().unwrap_or_else(PoisonError::into_inner);
-                pauses.entry(kind).or_default().faults = 0;
-            }
+            // The send task reset the host fault count.
+            SendResult::Sent { .. } | SendResult::Transient(_) => {}
             SendResult::Permanent(error) => {
                 tracing::warn!(delivery = %head, %channel, kind = kind.as_str(), %error, "an outbox delivery failed for good");
             }
-            SendResult::Transient(_) => {}
             SendResult::ChannelFault { reason, detail, .. } => {
                 // The send task already started a host pause for a `host_wide` fault.
                 metrics::counter!(names::AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL, "kind" => kind.as_str(), "reason" => reason.as_str()).increment(1);
@@ -370,23 +461,33 @@ impl Dispatcher {
         let mut next_claim = Instant::now();
         // The last round filled every slot: a send that ends starts the next round at once.
         let mut full = false;
+        // The housekeeping run in progress. The `select!` below polls it with the other arms.
+        let mut housekeeping: Option<Pin<Box<dyn Future<Output = bool> + Send + '_>>> = None;
         loop {
             if shutdown.has_changed().unwrap_or(true) {
                 break;
             }
-            let now = Instant::now();
-            if now >= next_housekeep {
-                let more = self.housekeep().await;
-                next_housekeep = Instant::now() + if more { self.settings.poll_interval } else { HOUSEKEEPING_INTERVAL };
+            if housekeeping.is_none() && Instant::now() >= next_housekeep {
+                housekeeping = Some(Box::pin(self.housekeep()));
             }
             if !full && Instant::now() >= next_claim {
                 let (_, end) = self.claim_round(&mut flight, &shutdown).await;
                 full = end == RoundEnd::Full;
                 next_claim = Instant::now() + self.settings.poll_interval;
             }
+            // The next wake-up of the timers. A housekeeping run in progress wakes the loop itself.
+            let wake = match (full, housekeeping.is_some()) {
+                (false, false) => Some(next_claim.min(next_housekeep)),
+                (false, true) => Some(next_claim),
+                (true, false) => Some(next_housekeep),
+                (true, true) => None,
+            };
             tokio::select! {
-                () = tokio::time::sleep_until(next_claim.min(next_housekeep)), if !full => {}
-                () = tokio::time::sleep_until(next_housekeep), if full => {}
+                () = sleep_until_some(wake) => {}
+                more = poll_some(&mut housekeeping) => {
+                    housekeeping = None;
+                    next_housekeep = Instant::now() + if more { self.settings.poll_interval } else { HOUSEKEEPING_INTERVAL };
+                }
                 Some(()) = self.join_one(&mut flight), if flight.len() > 0 => {
                     if full {
                         // A slot is free: claim again at once, as a full pass did.
@@ -397,8 +498,34 @@ impl Dispatcher {
                 _ = shutdown.changed() => break,
             }
         }
+        // A housekeeping run in progress is dropped: its next run is on another start.
+        drop(housekeeping);
         while self.join_one(&mut flight).await.is_some() {}
         Ok(())
+    }
+}
+
+/// Sleep until `at`, or forever when there is no time.
+async fn sleep_until_some(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The output of the future in `slot`, or never when the slot is empty.
+async fn poll_some<T>(slot: &mut Option<Pin<Box<dyn Future<Output = T> + Send + '_>>>) -> T {
+    match slot {
+        Some(future) => future.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// `op` under [`RECORD_TIMEOUT`]: a record or a release that takes longer is dropped.
+async fn bounded(op: impl Future<Output = Result<Recorded, RepositoryError>>, what: &str) -> Result<Recorded, RepositoryError> {
+    match tokio::time::timeout(RECORD_TIMEOUT, op).await {
+        Ok(recorded) => recorded,
+        Err(_) => Err(RepositoryError::Store(format!("the {what} took longer than {} s", RECORD_TIMEOUT.as_secs()))),
     }
 }
 
@@ -491,6 +618,16 @@ mod tests {
         housekeeps: Mutex<usize>,
         /// A record never answers: only the record time limit ends it.
         hang_record: Mutex<bool>,
+        /// The claims given back with `release`.
+        releases: Mutex<Vec<ClaimedSend>>,
+        /// Each claim takes this long.
+        claim_delay: Mutex<Duration>,
+        /// A claim never answers.
+        hang_claim: Mutex<bool>,
+        /// A housekeeping run never answers.
+        hang_housekeep: Mutex<bool>,
+        /// Sent inside each claim, when set.
+        on_claim: Mutex<Option<watch::Sender<()>>>,
     }
 
     impl FakeQueue {
@@ -517,6 +654,14 @@ mod tests {
         /// channel. A scripted error at the front is returned as it is.
         async fn claim(&self, req: &ClaimRequest) -> Result<Option<ClaimedSend>, RepositoryError> {
             self.requests.lock().unwrap().push(req.clone());
+            if *self.hang_claim.lock().unwrap() {
+                std::future::pending::<()>().await;
+            }
+            let delay = *self.claim_delay.lock().unwrap();
+            tokio::time::sleep(delay).await;
+            if let Some(tx) = &*self.on_claim.lock().unwrap() {
+                tx.send(()).unwrap();
+            }
             let mut claims = self.claims.lock().unwrap();
             if matches!(claims.front(), Some(Err(_) | Ok(None))) {
                 return claims.pop_front().unwrap_or(Ok(None));
@@ -531,8 +676,15 @@ mod tests {
             }
             Ok(Recorded::Applied)
         }
+        async fn release(&self, claim: &ClaimedSend) -> Result<Recorded, RepositoryError> {
+            self.releases.lock().unwrap().push(claim.clone());
+            Ok(Recorded::Applied)
+        }
         async fn housekeep(&self) -> Result<Housekept, RepositoryError> {
             *self.housekeeps.lock().unwrap() += 1;
+            if *self.hang_housekeep.lock().unwrap() {
+                std::future::pending::<()>().await;
+            }
             Ok(self.housekept.lock().unwrap().take().unwrap_or(Housekept {
                 expired: 0,
                 deleted: 0,
@@ -555,6 +707,8 @@ mod tests {
         on_send: Option<watch::Sender<()>>,
         /// A send on this channel ID never answers: only the send time limit ends it.
         hang: Option<Uuid>,
+        /// A send on this channel ID is a host fault.
+        host_fault: Option<Uuid>,
     }
 
     impl FakeChannel {
@@ -566,6 +720,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 on_send: None,
                 hang: None,
+                host_fault: None,
             }
         }
         fn calls(&self) -> usize {
@@ -587,6 +742,13 @@ mod tests {
                 std::future::pending::<()>().await;
             }
             tokio::time::sleep(self.delay).await;
+            if self.host_fault == Some(claim.channel.id) {
+                return SendResult::ChannelFault {
+                    reason: FaultReason::Auth,
+                    host_wide: true,
+                    detail: "smtp 535".into(),
+                };
+            }
             (self.answer)()
         }
     }
@@ -617,6 +779,7 @@ mod tests {
             send_timeout: Duration::from_secs(30),
             fault_backoff_base: Duration::from_secs(30),
             housekeeping_batch: 100,
+            claim_ttl: Duration::from_secs(120),
         }
     }
 
@@ -1017,5 +1180,125 @@ mod tests {
         assert_eq!(queue.records(), vec![SendResult::Sent { provider_id: None }]);
         tx.send(()).unwrap();
         task.await.expect("join").expect("never an error");
+    }
+
+    /// PR review: a host pause that starts while a claim is pending stops the send of that
+    /// claim. The claim is released, and nothing is recorded. A webhook send is not affected.
+    #[tokio::test]
+    async fn a_host_pause_after_the_claim_releases_an_email_claim() {
+        let queue = FakeQueue::new(vec![]);
+        let mail = claim(ChannelKind::Email);
+        let hook = claim(ChannelKind::Webhook);
+        queue.push(mail.clone());
+        queue.push(hook.clone());
+        let email = Arc::new(FakeChannel::new(ChannelKind::Email, sent()));
+        let webhook = Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()));
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(webhook.clone()), Some(email.clone()), true);
+        // The pause starts after the claim request named the kinds (the fake ignores `kinds`).
+        d.pauses.pause(ChannelKind::Email, FaultReason::Auth, "smtp 535");
+        d.run_pass(&rx).await;
+        assert_eq!(email.calls(), 0, "no email send in the pause");
+        assert_eq!(webhook.calls(), 1);
+        let released: Vec<Uuid> = queue.releases.lock().unwrap().iter().map(|c| c.head).collect();
+        assert_eq!(released, vec![mail.head]);
+        assert_eq!(queue.records(), vec![SendResult::Sent { provider_id: None }], "only the webhook send");
+    }
+
+    /// PR review: a send starts only when the claim lease still covers the send and the record.
+    /// A slow claim leaves too little lease: the claim is released, not sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_with_a_short_lease_is_released_not_sent() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        // 120 s lease - 30 s send - 10 s record = 80 s of slack.
+        *queue.claim_delay.lock().unwrap() = Duration::from_secs(81);
+        let webhook = Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()));
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(webhook.clone()), None, true);
+        d.run_pass(&rx).await;
+        assert_eq!(webhook.calls(), 0);
+        assert_eq!(queue.releases.lock().unwrap().len(), 1);
+        assert!(queue.records().is_empty());
+        // A claim inside the slack is sent.
+        queue.push(claim(ChannelKind::Webhook));
+        *queue.claim_delay.lock().unwrap() = Duration::from_secs(79);
+        d.run_pass(&rx).await;
+        assert_eq!(webhook.calls(), 1);
+    }
+
+    /// PR review: the send task resets the host fault count when it records a success. The loop
+    /// may join that task after a host fault of another send, and the join must not clear it.
+    #[tokio::test]
+    async fn a_late_join_of_a_success_keeps_a_newer_host_fault() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Email)))]);
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), None, Some(Arc::new(FakeChannel::new(ChannelKind::Email, sent()))), false);
+        let faults = || d.pauses.kinds.lock().unwrap().get(&ChannelKind::Email).map(|p| p.faults);
+        d.pauses.kinds.lock().unwrap().entry(ChannelKind::Email).or_default().faults = 3;
+        let mut flight = super::InFlight::default();
+        d.claim_round(&mut flight, &rx).await;
+        // The success is recorded, and the loop has not joined its task yet.
+        while queue.records().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(faults(), Some(0), "the send task reset the count");
+        // Another email send reports a host fault before the join.
+        d.pauses.pause(ChannelKind::Email, FaultReason::Auth, "smtp 535");
+        assert_eq!(faults(), Some(1));
+        assert!(d.join_one(&mut flight).await.is_some());
+        assert_eq!(faults(), Some(1), "the join keeps the newer host fault");
+    }
+
+    /// PR review: a claim that returns after the shutdown signal starts no send.
+    #[tokio::test]
+    async fn a_claim_that_returns_after_the_signal_starts_no_send() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        let (tx, rx) = watch::channel(());
+        *queue.on_claim.lock().unwrap() = Some(tx);
+        let webhook = Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()));
+        let d = dispatcher(queue.clone(), Some(webhook.clone()), None, true);
+        tokio::time::timeout(Duration::from_secs(10), d.run(rx)).await.expect("the loop ends").expect("never an error");
+        assert_eq!(queue.requests().len(), 1);
+        assert_eq!(webhook.calls(), 0, "no send after the signal");
+        assert!(queue.records().is_empty());
+    }
+
+    /// PR review: a housekeeping run that waits (for example for a row lock) does not stop the
+    /// claims, and the shutdown does not wait for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_housekeeping_run_blocks_neither_claims_nor_shutdown() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        *queue.hang_housekeep.lock().unwrap() = true;
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()))), None, true);
+        let task = tokio::spawn(d.run(rx));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(queue.records(), vec![SendResult::Sent { provider_id: None }], "the claim went on");
+        // The run ends at its time limit; the next one starts at the next interval.
+        tokio::time::sleep(super::HOUSEKEEPING_TIMEOUT + super::HOUSEKEEPING_INTERVAL).await;
+        assert_eq!(*queue.housekeeps.lock().unwrap(), 2);
+        let signalled = tokio::time::Instant::now();
+        tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("the loop ends").expect("join").expect("never an error");
+        assert!(signalled.elapsed() < Duration::from_secs(1), "the shutdown did not wait for housekeeping");
+    }
+
+    /// PR review: a claim that waits for the database is cut off by the shutdown signal.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_claim_does_not_delay_shutdown() {
+        let queue = FakeQueue::new(vec![]);
+        *queue.hang_claim.lock().unwrap() = true;
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()))), None, true);
+        let task = tokio::spawn(d.run(rx));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(queue.requests().len(), 1, "the claim is pending");
+        let signalled = tokio::time::Instant::now();
+        tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("the loop ends").expect("join").expect("never an error");
+        assert!(signalled.elapsed() < Duration::from_secs(1), "the shutdown did not wait for the claim");
     }
 }
