@@ -16,7 +16,7 @@ use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId, Thre
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
-use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope};
+use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
 use paigasus_agent_host_core::permission::PrincipalStanding;
 use paigasus_agent_host_core::ports::{
     AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCapabilities, RunCommitter,
@@ -350,6 +350,13 @@ pub(crate) struct FakeRunner {
     pub output: RunOutput,
     pub wait_for_cancel: bool,
     pub write: Option<(&'static str, &'static str)>,
+    /// The messages that the run queues into the outbox: a subject and a body each.
+    pub messages: Vec<(Option<&'static str>, &'static str)>,
+    /// Set by the run before it ends. A `TestMemoryStore` with the same flag then shows another
+    /// version of every file, as a write by another party.
+    pub drift: Option<Arc<AtomicBool>>,
+    /// A path that the run removes from the workspace.
+    pub delete: Option<&'static str>,
     calls: AtomicUsize,
     turns: StdMutex<Vec<UserTurn>>,
     panic_next: AtomicBool,
@@ -386,6 +393,9 @@ impl FakeRunner {
             output,
             wait_for_cancel: false,
             write: None,
+            messages: Vec::new(),
+            drift: None,
+            delete: None,
             calls: AtomicUsize::new(0),
             turns: StdMutex::new(Vec::new()),
             panic_next: AtomicBool::new(false),
@@ -476,6 +486,17 @@ impl AgentRunner for FakeRunner {
             let path = MemoryPath::parse(path).expect("a test path");
             spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");
         }
+        if let Some(path) = self.delete {
+            let path = MemoryPath::parse(path).expect("a test path");
+            spec.workspace.lock().await.remove(&path).await.expect("the workspace remove");
+        }
+        for (subject, body) in &self.messages {
+            let queued = spec.outbox.lock().await.queue(subject.map(str::to_owned), (*body).to_owned(), jiff::Timestamp::now());
+            queued.expect("the test message is queued");
+        }
+        if let Some(drift) = &self.drift {
+            drift.store(true, Ordering::SeqCst);
+        }
         if self.wait_for_cancel {
             spec.cancel.cancelled().await;
         }
@@ -534,6 +555,8 @@ pub(crate) struct TestMemoryStore {
     pub gets: AtomicUsize,
     /// Each `get` call hangs and never returns, after `delay_after_apply` as for `get_delay`.
     pub get_blocks: bool,
+    /// When set, `get` shows every file with another version (see `FakeRunner::drift`).
+    pub drift: Option<Arc<AtomicBool>>,
 }
 
 #[async_trait]
@@ -550,7 +573,13 @@ impl MemoryStore for TestMemoryStore {
         if self.get_fails {
             return Err(MemoryStoreError::Store("connection reset".into()));
         }
-        self.inner.get(scope, path).await
+        let mut file = self.inner.get(scope, path).await?;
+        if self.drift.as_ref().is_some_and(|d| d.load(Ordering::SeqCst))
+            && let Some(f) = file.as_mut()
+        {
+            f.version = MemoryVersion::new(format!("{}+drift", f.version.as_str()));
+        }
+        Ok(file)
     }
 
     async fn list(&self, scope: &MemoryScope, dir: &MemoryDir) -> Result<Vec<MemoryEntry>, MemoryStoreError> {

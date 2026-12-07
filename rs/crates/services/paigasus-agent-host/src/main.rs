@@ -729,6 +729,10 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
         "Outbox messages written with no delivery, because the principal has no enabled channel."
     );
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
+        "Run commits that dropped the host line of recent.md, because a cap or a conflict refused it."
+    );
     describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
     describe_counter!(

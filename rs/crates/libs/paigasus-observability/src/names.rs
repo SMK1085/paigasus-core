@@ -243,6 +243,9 @@ pub const AGENT_HOST_OUTBOX_MESSAGES_TOTAL: &str = "agent_host_outbox_messages_t
 /// Outbox messages that a committed run wrote with no delivery, because the principal has no
 /// enabled channel. No label.
 pub const AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL: &str = "agent_host_outbox_undeliverable_total";
+/// Run commits whose host line for `/messages/recent.md` was dropped, because a cap or a
+/// conflict refused it. The messages stay queued. No label.
+pub const AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL: &str = "agent_host_outbox_recent_skipped_total";
 /// Committed full run commits, labeled by the run report. Label: `report` (`message`, `silent`).
 pub const AGENT_HOST_RUN_REPORTS_TOTAL: &str = "agent_host_run_reports_total";
 // Agent host tool-call permissions (SMA-793 spec §5.7). No label holds a tool name, an org or an
@@ -601,6 +604,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_COMPACTIONS_TOTAL,
     AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
     AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
+    AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
     AGENT_HOST_RUN_REPORTS_TOTAL,
     AGENT_HOST_TOOL_DECISIONS_TOTAL,
     AGENT_HOST_TOOL_DECISION_SECONDS,
@@ -721,7 +725,12 @@ mod tests {
 
     #[test]
     fn the_agent_host_outbox_families_are_registered() {
-        for name in [AGENT_HOST_OUTBOX_MESSAGES_TOTAL, AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL, AGENT_HOST_RUN_REPORTS_TOTAL] {
+        for name in [
+            AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
+            AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
+            AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
+            AGENT_HOST_RUN_REPORTS_TOTAL,
+        ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
     }
