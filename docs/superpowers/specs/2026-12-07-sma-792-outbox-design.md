@@ -430,8 +430,8 @@ message from `send_message` is never exempt (A6).
   lane `held = true`.
 - When pacing allows a send and the head is `held`, the dispatcher claims the head and the
   deliveries directly after it in `seq` order that are also `held` and ready, up to
-  `outbox.digest_max_items` (default 50). It stops at the first delivery that is not held, not
-  ready, or locked, so a digest never skips a delivery and never goes ahead of a head in backoff.
+  `outbox.digest_max_items` (default 50). It stops at the first delivery that is not held or not
+  ready (members are locked in `seq` order with plain `FOR UPDATE`, §5.5), so a digest never skips a delivery and never goes ahead of a head in backoff.
 - A single held delivery goes out as a normal message. A burst that pacing did not hold (for
   example a run that sends two messages) goes out as single messages, in order.
 - The digest lists each message in `seq` order with its time, subject and thread. Each item keeps
@@ -466,7 +466,7 @@ message from `send_message` is never exempt (A6).
 
 - `lettre` with `default-features = false` (the defaults pull `native-tls`) and the `rustls`,
   ring, `tokio1`, `builder` and `smtp-transport` features (no `aws-lc-rs`, `deny.toml`). STARTTLS
-  or implicit TLS by config. An optional `outbox.smtp.ca_file` adds a CA to the webpki roots (it
+  or implicit TLS by config. An optional `outbox.smtp.extra_ca_bundle_path` adds a CA to the webpki roots (it
   does not replace them), as `rs/CLAUDE.md` requires a choice.
 - A replica with no `outbox.smtp` never claims `email` deliveries (§5.5).
 - Config `outbox.smtp`: `host`, `port`, `tls` (`starttls` | `implicit` | `none`, `none` only with
