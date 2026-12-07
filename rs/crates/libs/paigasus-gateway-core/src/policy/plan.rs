@@ -85,14 +85,14 @@ pub struct RequestPlan {
     /// The Cedar detail of each entry, in the order of `entries` (SMA-855 § 6.11.2). Always as
     /// long as `entries`. `Some` for a replacement of a target with findings.
     pub entry_details: Vec<Option<CedarDetail>>,
-    /// What each entry rests on, in the order of `entries`. Always as long as `entries`. It is
-    /// the `basis` label of the request-side decision counter, and the response side uses the
-    /// same type. The rule: an entry that a differential pair decided takes the basis of that
-    /// pair's verdict A. A replacement that only the optimistic path decided takes the basis of the
-    /// denied call's verdict A when it exists, else `Policy`. A removal has no verdict: it is
-    /// `Policy`, because the optimistic set skips an errored policy, so a policy that did not
-    /// error decided the deny. A reset of
-    /// `tool_choice` has no verdict, is not counted, and holds `Policy`.
+    /// The basis of each entry, in the order of `entries`. Always as long as `entries`. It is the
+    /// `basis` label of the request-side decision counter and of the decision record. The
+    /// response side uses the same type. The rule: an entry that a differential pair decided takes
+    /// `basis_of` of that pair's verdict A, as the response side does for a call. An entry that
+    /// only the optimistic path decided (a removal, or a replacement with no differing pair) has
+    /// no deciding verdict, so it is `Policy`. Cedar ignores an errored policy in the optimistic
+    /// set, so a satisfied policy decided that deny. A reset of `tool_choice` has no verdict, is
+    /// not counted, and is `Policy`.
     pub entry_bases: Vec<PolicyBasis>,
     /// One record per target with findings that the plan does not replace, and one per result
     /// with findings that names no call (P-6). Not report entries.
@@ -486,8 +486,8 @@ impl<'k> ResultJudge<'_, '_, 'k> {
                 let n = normalise(name);
                 let denied = calls.iter().position(|c| normalise(c.name) == n).and_then(cite);
                 let cedar = denied.and_then(|c| detail(self, &c)).or_else(|| detail(self, &base));
-                let basis = denied.map_or(PolicyBasis::Policy, |c| self.basis(&c));
-                Some((name, enforced, cedar, basis))
+                // The optimistic path decided this entry, as it does with no findings: `Policy`.
+                Some((name, enforced, cedar, PolicyBasis::Policy))
             }
             (None, None) => {
                 if let Some(cedar) = detail(self, &base) {
@@ -528,7 +528,7 @@ impl<'k> ResultJudge<'_, '_, 'k> {
         }
     }
 
-    /// What a cited pair rests on: the basis of its verdict A, as the response side takes it.
+    /// The basis of a cited pair: `basis_of` its verdict A, as the response side takes it.
     /// `Policy` when the pair was not decided (no verdict exists then).
     fn basis(&self, c: &Cite<'k>) -> PolicyBasis {
         self.known_digest(&c.call)
@@ -1935,6 +1935,37 @@ mod tests {
         assert_eq!(p.replaced, [c0(true)]);
         assert_eq!(p.entries[0].tool, "rm");
         assert_eq!(ids(&detail(&p, 0).determining), ["f"]);
+    }
+
+    /// The basis of each entry (`entry_bases`): the optimistic-only paths are `Policy` (also when
+    /// another forbid errors), a differing pair takes `basis_of` its verdict A.
+    #[test]
+    fn entry_bases_follow_the_deciding_verdict() {
+        // A tenant forbid on `rm` that always errors, next to the floor forbid that decides.
+        const ERRORING_RM: &str = r#"@id("e") forbid(principal, action == Pgs::Gateway::Action::"rm", resource) when { context.input.missing == 1 };"#;
+        let both = format!("{PERMIT_ALL} {ERRORING_RM}");
+        // A removal: no verdict, `Policy`.
+        let s = snap(RM_FLOOR, &both, TenantPart::Evaluated, TenantMode::Enforce);
+        let p = plan_request(&s, Format::OpenAiChat, &turn(vec![def("rm"), def("ok")]), &[], &Instant::now);
+        assert_eq!((removed(&p), p.entry_bases.clone()), (vec![("rm", true)], vec![PolicyBasis::Policy]));
+        // A replacement that only the optimistic path decides, with no findings and with findings
+        // that change no verdict: the same rule, `Policy`, though the forbid `e` errors.
+        for findings in [vec![], vec![vec![high()]]] {
+            let mut t = turn(vec![]);
+            t.prior_calls = vec![prior("c0", "rm")];
+            t.tool_results = vec![by_id("c0")];
+            let p = plan_request(&s, Format::OpenAiChat, &t, &findings, &Instant::now);
+            assert_eq!(p.entries.len(), 1, "{findings:?}");
+            assert_eq!(p.entry_bases, [PolicyBasis::Policy], "{findings:?}");
+        }
+        // A differing pair: the finding makes a forbid error in A only, so A has `errored_forbid`.
+        let erroring = r#"@id("all") permit(principal, action, resource); @id("tf") forbid (principal, action, resource) when { context.max_severity >= 3 && context.input.missing == 1 };"#;
+        let p = plan_with(&tenant(erroring, TenantMode::Enforce), Format::OpenAiChat, chat_one(), &[vec![high()]]);
+        assert_eq!(p.entry_bases, [PolicyBasis::ErroredForbid]);
+        // A differing pair with a normal deny: `Policy`.
+        let p = plan_with(&tenant(PERMIT_ALL_STARTER, TenantMode::Enforce), Format::OpenAiChat, chat_one(), &[vec![high()]]);
+        assert_eq!(p.entry_bases, [PolicyBasis::Policy]);
+        assert_eq!(p.entry_bases.len(), p.entries.len());
     }
 
     #[test]

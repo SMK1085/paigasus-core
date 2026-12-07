@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use paigasus_gateway_core::decision_log::{ArgumentDigest, CedarDetail, DecisionRecord, RecordHeader, ReportedCall, build_refusal, build_request, build_response, build_screen, response_org};
-use paigasus_gateway_core::{DecisionContext, RequestEntry, ScreenRecord, TenantMode};
+use paigasus_gateway_core::{DecisionContext, PolicyBasis, RequestEntry, ScreenRecord, TenantMode};
 use paigasus_kernel::mint_uuid7;
 use uuid::Uuid;
 
@@ -112,8 +112,8 @@ impl DecisionRecorder {
     /// One request-side entry. `cedar` is the detail of the entry (SMA-855 § 6.11.2), `None` for an
     /// entry that no decision with findings made. The tracing line is written exactly when the
     /// entry has a detail: a Cedar decision with findings made it (§ 6.11.2, as R11).
-    pub fn record_request(&self, ctx: &DecisionContext, mode: Option<TenantMode>, e: &RequestEntry, cedar: Option<&CedarDetail>) {
-        self.emit(org_of(&ctx.scope), None, cedar.is_some(), |h| build_request(h, ctx, mode, e, cedar));
+    pub fn record_request(&self, ctx: &DecisionContext, mode: Option<TenantMode>, e: &RequestEntry, basis: PolicyBasis, cedar: Option<&CedarDetail>) {
+        self.emit(org_of(&ctx.scope), None, cedar.is_some(), |h| build_request(h, ctx, mode, e, basis, cedar));
     }
 
     /// One tool result with findings that the gateway did not replace: a `SCREEN_RESULT` record

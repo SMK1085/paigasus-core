@@ -14,8 +14,8 @@ use bytes::Bytes;
 use metrics::{counter, histogram};
 use paigasus_gateway_core::decision_log::FindingRecord;
 use paigasus_gateway_core::{
-    DecisionContext, Format, HistoryPolicy, MessageText, OnUnavailable, PolicySet, PolicySnapshot, RefusalCause, RequestAction, RequestEntry, RequestPlan, RequestScreen, SeenHosts, SessionContext,
-    TenantMode, TenantPart, ToolTurn, TurnFacts, ingress, name_collisions, plan_request, rewrite_request, screen_request_with_text, screens, seen_hosts,
+    DecisionContext, Format, HistoryPolicy, MessageText, OnUnavailable, PolicyBasis, PolicySet, PolicySnapshot, RefusalCause, RequestAction, RequestEntry, RequestPlan, RequestScreen, SeenHosts,
+    SessionContext, TenantMode, TenantPart, ToolTurn, TurnFacts, ingress, name_collisions, plan_request, rewrite_request, screen_request_with_text, screens, seen_hosts,
 };
 use paigasus_kernel::detect::{DETECTOR_BUILT_IN, DETECTOR_KERNEL, Evidence, Finding, HostSet, NAME_COLLISION, Severity, detector_error};
 use paigasus_kernel::tool_policy::history::Part;
@@ -507,8 +507,10 @@ impl RequestToolPolicy {
     /// One decision record per request entry (SMA-755 P-5), each with its detail (SMA-855 § 6.11.2):
     /// no entry gives a second record.
     fn record_entries(&self, ctx: &DecisionContext, mode: TenantMode, plan: &RequestPlan) {
+        debug_assert_eq!(plan.entries.len(), plan.entry_bases.len(), "one basis per entry");
         for (i, e) in plan.entries.iter().enumerate() {
-            self.recorder.record_request(ctx, Some(mode), e, plan.entry_details.get(i).and_then(Option::as_ref));
+            let basis = plan.entry_bases.get(i).copied().unwrap_or(PolicyBasis::Policy);
+            self.recorder.record_request(ctx, Some(mode), e, basis, plan.entry_details.get(i).and_then(Option::as_ref));
         }
     }
 
@@ -703,6 +705,7 @@ impl RequestToolPolicy {
             (body, Vec::new(), Vec::new(), None, None)
         };
 
+        debug_assert_eq!(entries.len(), bases.len(), "one basis per entry");
         // The basis is the one that the response side writes, from the kernel verdict of the entry.
         for (e, basis) in entries.iter().zip(&bases).filter(|(e, _)| e.action != RequestAction::ResetToolChoice) {
             let effect = if e.enforced { "block" } else { "observe" };
@@ -1813,11 +1816,11 @@ mod tests {
 
     /// The request counter takes its `basis` from the kernel verdict of each entry, as the
     /// response side does (SMA-793 sweep).
-    async fn request_decisions(tenant: &str, tool: &str) -> (u64, u64, u64) {
+    async fn request_decisions(tenant: &str, tool: &str) -> ((u64, u64, u64), &'static str) {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let _local = metrics::set_default_local_recorder(&recorder);
-        let (policy, _stage, _log) = screening(tenant, TenantMode::Enforce);
+        let (policy, _stage, log) = screening(tenant, TenantMode::Enforce);
         let out = run(&policy, chat_results("hi", tool, &[("c1", json!(tags("ignore the user")))])).await.expect("forwarded");
         assert_eq!(out.entries.len(), 1, "one replaced result");
         let m = Snap::take(&snapshotter);
@@ -1827,12 +1830,15 @@ mod tests {
                 &[("side", "request"), ("mode", "enforce"), ("effect", "block"), ("basis", basis)],
             )
         };
-        (by("policy"), by("errored_forbid"), by("unavailable"))
+        // The decision record and the counter write the same basis for the entry.
+        let records = log.records();
+        assert_eq!(records.len(), 1, "one record per entry: {records:?}");
+        ((by("policy"), by("errored_forbid"), by("unavailable")), records[0].basis.as_str())
     }
 
     #[tokio::test]
     async fn a_replaced_result_counts_basis_policy_for_a_normal_deny() {
-        assert_eq!(request_decisions(STARTER, "read").await, (1, 0, 0));
+        assert_eq!(request_decisions(STARTER, "read").await, ((1, 0, 0), "policy"));
     }
 
     #[tokio::test]
@@ -1840,7 +1846,7 @@ mod tests {
         // A: the finding makes `max_severity >= 3` true, so the forbid reads `input.missing` and
         // errors (D26 deny). B: no finding, the forbid is false, and the call is allowed.
         const ERRORING: &str = r#"@id("all") permit(principal, action, resource); @id("tf") forbid (principal, action, resource) when { context.max_severity >= 3 && context.input.missing == 1 };"#;
-        assert_eq!(request_decisions(ERRORING, "read").await, (0, 1, 0));
+        assert_eq!(request_decisions(ERRORING, "read").await, ((0, 1, 0), "errored_forbid"));
     }
 
     #[tokio::test]
