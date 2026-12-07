@@ -322,7 +322,7 @@ async-nats = { version = "0.53", default-features = false, features = [
 # async-nats' `.creds` parser is `pub(crate)`: rotation-safe auth re-reads and re-signs on every
 # connection attempt via `ConnectOptions::with_auth_callback`, which hands us a raw nonce and
 # expects a signature back (SMA-493 D8). Version tracks what async-nats 0.53 resolves.
-nkeys = "0.4.5"
+nkeys = "0.6.0"
 
 # Lint posture: rustc warnings deny in-source; clippy warns in-source and is denied in CI
 # via the Moon `lint` task's `-D warnings`.
