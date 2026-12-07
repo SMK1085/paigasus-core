@@ -88,7 +88,8 @@ pub struct RequestPlan {
     /// The basis of each entry, in the order of `entries`. Always as long as `entries`. It is the
     /// `basis` label of the request-side decision counter and of the decision record. The
     /// response side uses the same type. The rule: an entry that a differential pair decided takes
-    /// `basis_of` of that pair's verdict A, as the response side does for a call. An entry that
+    /// `basis_of` of that pair's verdict A, as the response side does for a call, unless the pair is
+    /// not enforced and the optimistic path enforces the entry: then it is `Policy`. An entry that
     /// only the optimistic path decided (a removal, or a replacement with no differing pair) has
     /// no deciding verdict, so it is `Policy`. Cedar ignores an errored policy in the optimistic
     /// set, so a satisfied policy decided that deny. A reset of `tool_choice` has no verdict, is
@@ -478,7 +479,14 @@ impl<'k> ResultJudge<'_, '_, 'k> {
         let detail = |judge: &Self, c: &Cite<'k>| judge.detail(c, if c.past_budget { &with_error } else { given });
         match (differs, hit) {
             // Replaced by the findings: the cited pair names the entry and gives the detail.
-            (Some((c, enforced)), optimistic) => Some((c.call.name, enforced || optimistic.is_some_and(|(_, e)| e), detail(self, &c), self.basis(&c))),
+            // The basis: that of the cited pair, unless only the optimistic path enforces the entry.
+            // Then a policy that did not error decided it (Cedar ignores an errored policy in the
+            // optimistic set), and the unenforced pair only observes: `Policy`.
+            (Some((c, enforced)), optimistic) => {
+                let optimistic_enforced = optimistic.is_some_and(|(_, e)| e);
+                let basis = if optimistic_enforced && !enforced { PolicyBasis::Policy } else { self.basis(&c) };
+                Some((c.call.name, enforced || optimistic_enforced, detail(self, &c), basis))
+            }
             // Replaced by the optimistic path only: A's detail of the call that it denied, so that
             // a floor deny shows its floor policy (§ 6.8.2). A call with no pair (past the budget)
             // gives the base detail.
@@ -1966,6 +1974,23 @@ mod tests {
         let p = plan_with(&tenant(PERMIT_ALL_STARTER, TenantMode::Enforce), Format::OpenAiChat, chat_one(), &[vec![high()]]);
         assert_eq!(p.entry_bases, [PolicyBasis::Policy]);
         assert_eq!(p.entry_bases.len(), p.entries.len());
+    }
+
+    /// A floor deny enforces the entry through the optimistic path, and a tenant forbid that errors
+    /// only with the findings differs in log-only mode (not enforced). The floor decided the
+    /// entry, so the basis is `Policy`, not the basis of the unenforced pair.
+    #[test]
+    fn an_entry_that_the_optimistic_path_enforces_ignores_an_unenforced_pair_basis() {
+        let tenant_text = r#"@id("all") permit(principal, action, resource); @id("tf") forbid (principal, action, resource) when { context.max_severity >= 3 && context.input.missing == 1 };"#;
+        let s = snap(RM_FLOOR, tenant_text, TenantPart::Evaluated, TenantMode::LogOnly);
+        let mut t = turn(vec![]);
+        t.prior_calls = vec![prior("c0", "rm")];
+        t.tool_results = vec![by_id("c0")];
+        let p = plan_request(&s, Format::OpenAiChat, &t, &[vec![high()]], &Instant::now);
+        assert_eq!(p.entries.len(), 1);
+        assert!(p.entries[0].enforced, "the floor enforces it");
+        assert_eq!(detail(&p, 0).errored.len(), 1, "the pair that is cited has the errored forbid");
+        assert_eq!(p.entry_bases, [PolicyBasis::Policy]);
     }
 
     #[test]
