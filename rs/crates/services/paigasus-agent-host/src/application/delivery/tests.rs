@@ -200,12 +200,18 @@ impl DeliveryStore for FakeStore {
         let mut views = self.views.lock().unwrap();
         let view = views.entry((org, principal.uuid())).or_insert(DeliveryView { settings: None, channels: Vec::new() });
         if let Some(existing) = view.channels.iter_mut().find(|c| c.kind == w.kind) {
-            existing.target = w.target.clone();
+            if let Some(target) = &w.target {
+                existing.target = target.clone();
+            }
             existing.enabled = w.enabled;
             existing.rate_limit_per_hour = w.rate_limit_per_hour;
             existing.updated_by = by.to_owned();
             return Ok(PutChannelOutcome::Updated(existing.clone()));
         }
+        // No target: an update only.
+        let Some(target) = w.target.clone() else {
+            return Err(RepositoryError::NotFound);
+        };
         // The schema CHECK: a webhook channel has a secret.
         if w.kind == ChannelKind::Webhook && w.new_secret.is_none() {
             return Err(RepositoryError::Store("delivery_channel_webhook_secret".to_owned()));
@@ -216,7 +222,7 @@ impl DeliveryStore for FakeStore {
         let record = ChannelRecord {
             id: w.new_id,
             kind: w.kind,
-            target: w.target.clone(),
+            target,
             enabled: w.enabled,
             rate_limit_per_hour: w.rate_limit_per_hour,
             updated_at: Timestamp::UNIX_EPOCH,
@@ -237,13 +243,13 @@ impl DeliveryStore for FakeStore {
         Ok(view.channels.len() != before)
     }
 
-    async fn rotate_secret(&self, org: Uuid, principal: &PrincipalId, sealed: &SealedSecret, _by: &str) -> Result<Option<Uuid>, RepositoryError> {
+    async fn rotate_secret(&self, org: Uuid, principal: &PrincipalId, channel: Uuid, sealed: &SealedSecret, _by: &str) -> Result<bool, RepositoryError> {
         self.call("rotate_secret", principal);
-        let id = self.view(org, principal).channels.iter().find(|c| c.kind == ChannelKind::Webhook).map(|c| c.id);
-        if let Some(id) = id {
-            self.sealed.lock().unwrap().insert(id, sealed.clone());
+        let found = self.view(org, principal).channels.iter().any(|c| c.kind == ChannelKind::Webhook && c.id == channel);
+        if found {
+            self.sealed.lock().unwrap().insert(channel, sealed.clone());
         }
-        Ok(id)
+        Ok(found)
     }
 
     async fn channel_id(&self, org: Uuid, principal: &PrincipalId, kind: ChannelKind) -> Result<Option<Uuid>, RepositoryError> {
@@ -535,8 +541,12 @@ async fn an_admin_sets_any_valid_address() {
         .await
         .unwrap_err();
     assert_eq!(err, AdminError::InvalidField("target"));
-    let err = r.admin.put_channel(&c, org(), &them(), ChannelKind::Email, None, true, None).await.unwrap_err();
+    // No address and no channel: a create needs an address.
+    let sa = PrincipalId::from_uuid(u(0x30));
+    r.store.add_inbox(org(), &sa);
+    let err = r.admin.put_channel(&c, org(), &sa, ChannelKind::Email, None, true, None).await.unwrap_err();
     assert_eq!(err, AdminError::InvalidField("target"));
+    assert!(r.store.view(org(), &sa).channels.is_empty());
 }
 
 #[tokio::test]
@@ -554,6 +564,11 @@ async fn a_service_account_email_is_set_only_by_an_admin() {
         .await
         .unwrap();
     assert_eq!(saved.channel.target, "bot-owner@corp.test");
+    // The service account can now disable its own channel: the empty IAM email keeps the
+    // address that the admin set.
+    let saved = r.admin.put_channel(&api_key(&sa, org()), org(), &sa, ChannelKind::Email, None, false, None).await.unwrap();
+    assert_eq!(saved.channel.target, "bot-owner@corp.test");
+    assert!(!saved.channel.enabled);
 }
 
 #[tokio::test]
@@ -621,9 +636,41 @@ async fn a_private_webhook_target_is_refused_before_the_store() {
         .await
         .unwrap_err();
     assert_eq!(err, AdminError::TargetNotAllowed);
+    assert!(!r.store.calls().iter().any(|(name, _)| *name == "put_channel"));
+    // No target and no channel: nothing to update, and a create needs a target.
     let err = r.admin.put_channel(&oidc(&me(), &[org()]), org(), &me(), ChannelKind::Webhook, None, true, None).await.unwrap_err();
     assert_eq!(err, AdminError::TargetNotAllowed);
-    assert!(!r.store.calls().iter().any(|(name, _)| *name == "put_channel"));
+    assert!(r.store.view(org(), &me()).channels.is_empty());
+}
+
+#[tokio::test]
+async fn an_admin_update_with_no_target_keeps_the_webhook_url() {
+    let r = rig(FakeIam::new(Some(org()), ""));
+    r.store.add_inbox(org(), &them());
+    let owner = oidc(&them(), &[org()]);
+    r.admin.put_channel(&owner, org(), &them(), ChannelKind::Webhook, Some(HOOK.into()), true, None).await.unwrap();
+    // The admin disables the channel and sends no target.
+    let admin = oidc(&me(), &[org()]);
+    let saved = r.admin.put_channel(&admin, org(), &them(), ChannelKind::Webhook, None, false, Some(5)).await.unwrap();
+    assert!(!saved.channel.enabled);
+    assert_eq!(saved.channel.rate_limit_per_hour, 5);
+    assert_eq!(saved.channel.target, "https://hooks.example.com", "the admin sees scheme and host");
+    assert!(saved.secret.is_none());
+    // The owner still reads the whole URL.
+    let view = r.admin.get(&owner, org(), &them()).await.unwrap();
+    assert_eq!(view.channels[0].target, HOOK);
+    assert!(!view.channels[0].enabled);
+}
+
+#[tokio::test]
+async fn an_admin_update_with_no_target_keeps_the_email_address() {
+    let r = rig(FakeIam::new(Some(org()), ""));
+    r.store.add_inbox(org(), &them());
+    let admin = oidc(&me(), &[org()]);
+    r.admin.put_channel(&admin, org(), &them(), ChannelKind::Email, Some("ops@corp.test".into()), true, None).await.unwrap();
+    let saved = r.admin.put_channel(&admin, org(), &them(), ChannelKind::Email, None, false, None).await.unwrap();
+    assert_eq!(saved.channel.target, "ops@corp.test");
+    assert!(!saved.channel.enabled);
 }
 
 #[tokio::test]

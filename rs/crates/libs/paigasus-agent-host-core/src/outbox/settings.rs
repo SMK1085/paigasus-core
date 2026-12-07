@@ -61,12 +61,14 @@ impl fmt::Debug for SealedSecret {
 }
 
 /// A write of one channel. `new_id` and `new_secret` are used only when the channel does not
-/// exist: an update never changes the secret.
+/// exist: an update never changes the secret. A `target` of `None` keeps the stored target. It
+/// is valid only for an update: with no channel of the kind, the store writes nothing and
+/// returns `RepositoryError::NotFound`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelWrite {
     pub new_id: Uuid,
     pub kind: ChannelKind,
-    pub target: String,
+    pub target: Option<String>,
     pub enabled: bool,
     pub rate_limit_per_hour: u32,
     pub new_secret: Option<SealedSecret>,
@@ -112,11 +114,14 @@ pub trait DeliveryStore: Send + Sync {
     /// Write the settings. It clears the pacing hint of every channel of the principal.
     async fn put_settings(&self, org: Uuid, principal: &PrincipalId, s: &DeliverySettings, by: &str) -> Result<(), RepositoryError>;
     /// Create or update the channel of this kind. It clears the pacing hint of every channel.
+    /// With no `target`, it only updates, and `NotFound` means that no channel of the kind exists.
     async fn put_channel(&self, org: Uuid, principal: &PrincipalId, w: &ChannelWrite, by: &str) -> Result<PutChannelOutcome, RepositoryError>;
     /// Delete the channel. Its waiting deliveries become `dead`. `false` means no such channel.
     async fn delete_channel(&self, org: Uuid, principal: &PrincipalId, kind: ChannelKind) -> Result<bool, RepositoryError>;
-    /// Replace the secret of the webhook channel. The old secret stays valid for 24 hours.
-    async fn rotate_secret(&self, org: Uuid, principal: &PrincipalId, sealed: &SealedSecret, by: &str) -> Result<Option<Uuid>, RepositoryError>;
+    /// Replace the secret of the webhook channel `channel`. The old secret stays valid for 24
+    /// hours. `false` means that the principal has no webhook channel with this ID (none, or a
+    /// delete and a create replaced it), and nothing was written.
+    async fn rotate_secret(&self, org: Uuid, principal: &PrincipalId, channel: Uuid, sealed: &SealedSecret, by: &str) -> Result<bool, RepositoryError>;
     /// The ID of the channel of this kind.
     async fn channel_id(&self, org: Uuid, principal: &PrincipalId, kind: ChannelKind) -> Result<Option<Uuid>, RepositoryError>;
     /// The dead deliveries of the principal, in delivery-ID order.

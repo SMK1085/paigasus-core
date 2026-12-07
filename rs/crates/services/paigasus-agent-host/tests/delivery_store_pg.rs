@@ -15,7 +15,7 @@ use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::fault::{FaultPoint, FaultStage};
 use paigasus_agent_host_core::ids::{InboxId, OutboxMessageId, PrincipalId};
 use paigasus_agent_host_core::outbox::{ChannelKind, ChannelWrite, DeliverySettings, DeliveryStore, PutChannelOutcome, QueuedMessage, QuietHours, RedriveOutcome, SealedSecret};
-use paigasus_agent_host_core::ports::LeaseRepository;
+use paigasus_agent_host_core::ports::{LeaseRepository, RepositoryError};
 use paigasus_agent_host_core::registry::PageRequest;
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use support::commit::{committer_with_faults, completed_record, inbox_scope};
@@ -80,7 +80,7 @@ fn email_write(id: u128) -> ChannelWrite {
     ChannelWrite {
         new_id: u(id),
         kind: ChannelKind::Email,
-        target: "a@example.com".to_string(),
+        target: Some("a@example.com".to_string()),
         enabled: true,
         rate_limit_per_hour: 10,
         new_secret: None,
@@ -91,7 +91,7 @@ fn webhook_write(id: u128, secret: &[u8]) -> ChannelWrite {
     ChannelWrite {
         new_id: u(id),
         kind: ChannelKind::Webhook,
-        target: "https://example.com/hook".to_string(),
+        target: Some("https://example.com/hook".to_string()),
         enabled: true,
         rate_limit_per_hour: 10,
         new_secret: Some(SealedSecret {
@@ -134,7 +134,7 @@ async fn put_channel_creates_then_updates_and_keeps_the_secret() {
     assert_eq!(rec.id, u(100));
     assert_eq!(rec.updated_by, "prn:a");
     let mut again = webhook_write(101, b"s2");
-    again.target = "https://example.com/other".to_string();
+    again.target = Some("https://example.com/other".to_string());
     again.enabled = false;
     let second = s.store.put_channel(u(ORG), &me(), &again, "prn:b").await.expect("put");
     let PutChannelOutcome::Updated(rec) = second else { panic!("{second:?}") };
@@ -183,7 +183,7 @@ async fn rotate_keeps_the_previous_secret_for_24_hours() {
         ciphertext: b"s2".to_vec(),
         key_id: "k2".to_string(),
     };
-    assert_eq!(s.store.rotate_secret(u(ORG), &me(), &sealed, "prn:b").await.expect("rotate"), Some(u(100)));
+    assert!(s.store.rotate_secret(u(ORG), &me(), u(100), &sealed, "prn:b").await.expect("rotate"));
     assert!(
         scalar_bool(
             &s.db,
@@ -199,7 +199,50 @@ async fn rotate_keeps_the_previous_secret_for_24_hours() {
         .await
     );
     // No webhook channel: nothing to rotate.
-    assert_eq!(s.store.rotate_secret(u(ORG), &other(), &sealed, "prn:b").await.expect("rotate"), None);
+    assert!(!s.store.rotate_secret(u(ORG), &other(), u(100), &sealed, "prn:b").await.expect("rotate"));
+}
+
+#[tokio::test]
+async fn rotate_writes_nothing_when_the_channel_id_changed() {
+    let Some(s) = setup().await else { return };
+    s.store.put_channel(u(ORG), &me(), &webhook_write(100, b"s1"), "prn:a").await.expect("put");
+    let sealed = SealedSecret {
+        ciphertext: b"s2".to_vec(),
+        key_id: "k2".to_string(),
+    };
+    // The secret is sealed for channel 99, which a delete and a create replaced with 100.
+    assert!(!s.store.rotate_secret(u(ORG), &me(), u(99), &sealed, "prn:b").await.expect("rotate"));
+    assert!(
+        scalar_bool(
+            &s.db,
+            "SELECT secret_ciphertext = '\\x7331'::bytea AND previous_secret_ciphertext IS NULL AND updated_by = 'prn:a' AS v FROM delivery_channel"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn put_channel_with_no_target_keeps_the_stored_target() {
+    let Some(s) = setup().await else { return };
+    // No channel yet: an update with no target writes nothing.
+    let mut keep = webhook_write(101, b"s2");
+    keep.target = None;
+    keep.new_secret = None;
+    let err = s.store.put_channel(u(ORG), &me(), &keep, "prn:b").await.expect_err("no channel to update");
+    assert!(matches!(err, RepositoryError::NotFound), "{err:?}");
+    assert_eq!(n(&s.db, "SELECT count(*) AS n FROM delivery_channel").await, 0);
+
+    s.store.put_channel(u(ORG), &me(), &webhook_write(100, b"s1"), "prn:a").await.expect("put");
+    keep.enabled = false;
+    keep.rate_limit_per_hour = 7;
+    let out = s.store.put_channel(u(ORG), &me(), &keep, "prn:b").await.expect("put");
+    let PutChannelOutcome::Updated(rec) = out else { panic!("{out:?}") };
+    assert_eq!(rec.id, u(100));
+    assert_eq!(rec.target, "https://example.com/hook", "the stored target stays");
+    assert!(!rec.enabled);
+    assert_eq!(rec.rate_limit_per_hour, 7);
+    assert_eq!(rec.updated_by, "prn:b");
+    assert!(scalar_bool(&s.db, "SELECT secret_ciphertext = '\\x7331'::bytea AS v FROM delivery_channel").await);
 }
 
 #[tokio::test]

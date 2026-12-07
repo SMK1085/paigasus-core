@@ -134,6 +134,11 @@ impl DeliveryAdmin {
     /// Create or update the channel of `kind`. On the self path an email channel takes the
     /// caller's IAM email, and a `target` is refused. A new webhook channel gets a new secret,
     /// which the result shows once.
+    ///
+    /// An update with no `target` keeps the stored target (final review I1). So an admin, who
+    /// sees a webhook target as scheme and host only, can change `enabled` or the limit and
+    /// leave the principal's URL as it is. On the self path an empty IAM email (a service
+    /// account) also keeps the stored email. A create still needs a target.
     #[allow(clippy::too_many_arguments, reason = "the fields of PutChannel, as the interface of the plan names them")]
     pub async fn put_channel(
         &self,
@@ -151,17 +156,26 @@ impl DeliveryAdmin {
             return Err(AdminError::InvalidField("rate_limit_per_hour"));
         }
         let new_id = self.ids.new_uuid();
-        let (target, new_secret) = match kind {
-            ChannelKind::Email => (self.email_target(caller, access, target).await?, None),
-            ChannelKind::Webhook => {
-                let secrets = self.secrets.as_ref().ok_or(AdminError::FailedPrecondition(NO_WEBHOOK_SECRETS))?;
-                let url = parse_webhook_target(target.as_deref().unwrap_or(""), self.settings.allow_private_targets)?;
-                // The store keeps the secret only when it creates the channel. A webhook row
-                // must have a secret (schema CHECK), so every webhook write carries one.
-                let secret = secrets.generate().map_err(secret_error)?;
-                let sealed = secrets.seal(new_id, &secret).map_err(secret_error)?;
-                (url.to_string(), Some((secret, sealed)))
+        // `missing` is the answer when the call gives no target and no channel of the kind exists.
+        let (target, new_secret, missing) = match kind {
+            ChannelKind::Email => {
+                let (target, missing) = self.email_target(caller, access, target).await?;
+                (target, None, missing)
             }
+            ChannelKind::Webhook => match target {
+                // The same answer as an empty target had before: a create needs a public URL.
+                None => (None, None, AdminError::TargetNotAllowed),
+                Some(raw) => {
+                    let secrets = self.secrets.as_ref().ok_or(AdminError::FailedPrecondition(NO_WEBHOOK_SECRETS))?;
+                    let url = parse_webhook_target(&raw, self.settings.allow_private_targets)?;
+                    // The store keeps the secret only when it creates the channel. A webhook row
+                    // must have a secret (schema CHECK), so every webhook write with a target
+                    // carries one.
+                    let secret = secrets.generate().map_err(secret_error)?;
+                    let sealed = secrets.seal(new_id, &secret).map_err(secret_error)?;
+                    (Some(url.to_string()), Some((secret, sealed)), AdminError::TargetNotAllowed)
+                }
+            },
         };
         let write = ChannelWrite {
             new_id,
@@ -171,7 +185,12 @@ impl DeliveryAdmin {
             rate_limit_per_hour,
             new_secret: new_secret.as_ref().map(|(_, sealed)| sealed.clone()),
         };
-        let (mut channel, created) = match self.store.put_channel(org, principal, &write, &by(caller)).await.map_err(store_error)? {
+        let outcome = match self.store.put_channel(org, principal, &write, &by(caller)).await {
+            Ok(outcome) => outcome,
+            Err(RepositoryError::NotFound) if write.target.is_none() => return Err(missing),
+            Err(err) => return Err(store_error(err)),
+        };
+        let (mut channel, created) = match outcome {
             PutChannelOutcome::Created(record) => (record, true),
             PutChannelOutcome::Updated(record) => (record, false),
         };
@@ -200,15 +219,10 @@ impl DeliveryAdmin {
         let secret = secrets.generate().map_err(secret_error)?;
         // The channel ID is the AAD of the sealed bytes.
         let sealed = secrets.seal(channel, &secret).map_err(secret_error)?;
-        match self.store.rotate_secret(org, principal, &sealed, &by(caller)).await.map_err(store_error)? {
-            None => return Err(AdminError::NotFound),
-            Some(rotated) if rotated != channel => {
-                // A delete and a new create raced the rotation: the stored secret is sealed for
-                // another channel ID and does not open. The client can rotate again.
-                tracing::error!(%org, "the webhook channel changed during a secret rotation; the new secret does not open");
-                return Err(AdminError::Internal);
-            }
-            Some(_) => {}
+        // The ID guard: a delete and a new create during the rotation leave another channel ID,
+        // and the secret sealed for the old ID would not open. Then nothing is written.
+        if !self.store.rotate_secret(org, principal, channel, &sealed, &by(caller)).await.map_err(store_error)? {
+            return Err(AdminError::NotFound);
         }
         log_write("RotateWebhookSecret", caller, org, principal, Some(ChannelKind::Webhook));
         Ok(display_secret(&secret))
@@ -253,9 +267,11 @@ impl DeliveryAdmin {
         }
     }
 
-    /// The target of an email channel. The self path reads the caller's IAM email and refuses a
-    /// typed address. The admin path checks the typed address.
-    async fn email_target(&self, caller: &Caller, access: Access, target: Option<String>) -> Result<String, AdminError> {
+    /// The target of an email channel, and the error for a call that has no target and no
+    /// channel. The self path reads the caller's IAM email and refuses a typed address. An empty
+    /// IAM email gives no target, which keeps the stored email of an existing channel. The admin
+    /// path checks the typed address; no address keeps the stored one.
+    async fn email_target(&self, caller: &Caller, access: Access, target: Option<String>) -> Result<(Option<String>, AdminError), AdminError> {
         if !self.settings.email_enabled {
             return Err(AdminError::FailedPrecondition(NO_EMAIL_DELIVERY));
         }
@@ -265,12 +281,9 @@ impl DeliveryAdmin {
                     return Err(AdminError::InvalidField("target"));
                 }
                 let email = self.iam.caller_email(&caller.credential).await.map_err(|e| AdminError::from(authz_error(e)))?;
-                if email.is_empty() {
-                    return Err(AdminError::FailedPrecondition(NO_IAM_EMAIL));
-                }
-                Ok(email)
+                Ok(((!email.is_empty()).then_some(email), AdminError::FailedPrecondition(NO_IAM_EMAIL)))
             }
-            Access::AdminPath => parse_email_target(target.as_deref().unwrap_or("")),
+            Access::AdminPath => Ok((target.as_deref().map(parse_email_target).transpose()?, AdminError::InvalidField("target"))),
         }
     }
 }

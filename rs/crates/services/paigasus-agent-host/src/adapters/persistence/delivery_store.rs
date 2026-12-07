@@ -59,11 +59,22 @@ const PUT_CHANNEL_SQL: &str = concat!(
     ", (xmax = 0) AS created"
 );
 
-/// `$1` = org, `$2` = principal, `$3` = secret, `$4` = key id, `$5` = by.
+/// An update that keeps the stored target. `$1` = org, `$2` = principal, `$3` = kind,
+/// `$4` = enabled, `$5` = rate, `$6` = by.
+const UPDATE_CHANNEL_SQL: &str = concat!(
+    "UPDATE delivery_channel SET enabled = $4, rate_limit_per_hour = $5, updated_at = now(), updated_by = $6 \
+     WHERE org_id = $1 AND principal_id = $2 AND kind = $3 RETURNING ",
+    channel_columns!(),
+    ", false AS created"
+);
+
+/// `$1` = org, `$2` = principal, `$3` = secret, `$4` = key id, `$5` = by, `$6` = the channel ID
+/// that the secret is sealed for. A channel that a delete and a create replaced has another ID, so
+/// the rotation writes nothing.
 const ROTATE_SQL: &str = "UPDATE delivery_channel SET previous_secret_ciphertext = secret_ciphertext, \
      previous_secret_expires_at = now() + interval '24 hours', secret_ciphertext = $3, secret_key_id = $4, \
      updated_at = now(), updated_by = $5 \
-     WHERE org_id = $1 AND principal_id = $2 AND kind = 'webhook' RETURNING id";
+     WHERE org_id = $1 AND principal_id = $2 AND kind = 'webhook' AND id = $6 RETURNING id";
 
 const CHANNEL_ID_SQL: &str = "SELECT id FROM delivery_channel WHERE org_id = $1 AND principal_id = $2 AND kind = $3";
 
@@ -194,14 +205,24 @@ impl DeliveryStore for PgDeliveryStore {
     async fn put_channel(&self, org: Uuid, principal: &PrincipalId, w: &ChannelWrite, by: &str) -> Result<PutChannelOutcome, RepositoryError> {
         let tx = self.db.begin().await.map_err(store)?;
         tx.execute_raw(stmt(ENSURE_SETTINGS_SQL, vec![org.into(), principal.uuid().into(), by.into()])).await.map_err(store)?;
+        let rate = i32::try_from(w.rate_limit_per_hour).map_err(store)?;
+        let Some(target) = &w.target else {
+            // No target: an update only, which keeps the stored target.
+            let values = vec![org.into(), principal.uuid().into(), w.kind.as_str().into(), w.enabled.into(), rate.into(), by.into()];
+            let row = tx.query_one_raw(stmt(UPDATE_CHANNEL_SQL, values)).await.map_err(store)?.ok_or(RepositoryError::NotFound)?;
+            let record = row_to_channel(&row)?;
+            tx.execute_raw(stmt(CLEAR_PACED_SQL, vec![org.into(), principal.uuid().into()])).await.map_err(store)?;
+            tx.commit().await.map_err(store)?;
+            return Ok(PutChannelOutcome::Updated(record));
+        };
         let values = vec![
             w.new_id.into(),
             org.into(),
             principal.uuid().into(),
             w.kind.as_str().into(),
-            w.target.clone().into(),
+            target.clone().into(),
             w.enabled.into(),
-            i32::try_from(w.rate_limit_per_hour).map_err(store)?.into(),
+            rate.into(),
             w.new_secret.as_ref().map(|s| s.ciphertext.clone()).into(),
             w.new_secret.as_ref().map(|s| s.key_id.clone()).into(),
             by.into(),
@@ -234,10 +255,17 @@ impl DeliveryStore for PgDeliveryStore {
         Ok(true)
     }
 
-    async fn rotate_secret(&self, org: Uuid, principal: &PrincipalId, sealed: &SealedSecret, by: &str) -> Result<Option<Uuid>, RepositoryError> {
-        let values = vec![org.into(), principal.uuid().into(), sealed.ciphertext.clone().into(), sealed.key_id.clone().into(), by.into()];
+    async fn rotate_secret(&self, org: Uuid, principal: &PrincipalId, channel: Uuid, sealed: &SealedSecret, by: &str) -> Result<bool, RepositoryError> {
+        let values = vec![
+            org.into(),
+            principal.uuid().into(),
+            sealed.ciphertext.clone().into(),
+            sealed.key_id.clone().into(),
+            by.into(),
+            channel.into(),
+        ];
         let row = self.db.query_one_raw(stmt(ROTATE_SQL, values)).await.map_err(store)?;
-        row.map(|r| r.try_get("", "id").map_err(store)).transpose()
+        Ok(row.is_some())
     }
 
     async fn channel_id(&self, org: Uuid, principal: &PrincipalId, kind: ChannelKind) -> Result<Option<Uuid>, RepositoryError> {

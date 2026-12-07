@@ -14,6 +14,7 @@ use paigasus_proto::paigasus::agents::v1::{
     ChannelKind, DeleteChannelRequest, GetDeliverySettingsRequest, ListDeadDeliveriesRequest, PutChannelRequest, PutDeliverySettingsRequest, QuietHours, RedriveDeliveryRequest,
     RotateWebhookSecretRequest,
 };
+use sea_orm::ConnectionTrait;
 use support::delivery::{CALLER, Fixture, ORG, OTHER, STRANGER, fixture, prn, u};
 use support::outbox::{insert_channel, insert_delivery, insert_message};
 use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
@@ -205,6 +206,30 @@ async fn grpc_admin_sees_a_webhook_target_as_scheme_and_host_only() {
         .into_inner();
     assert_eq!(got.channels[0].target, WEBHOOK_REDACTED);
     assert!(!format!("{got:?}").contains("secret-path"));
+}
+
+#[tokio::test]
+async fn grpc_admin_disable_with_no_target_keeps_the_webhook_url() {
+    let Some(f) = fixture(admin_iam(), true).await else { return };
+    let mut client = serve(&f).await;
+    client.put_channel(req(put_channel(OTHER, ChannelKind::Webhook, Some(WEBHOOK), None))).await.expect("create");
+    // The admin sees only the scheme and the host. It disables the channel and sends no target.
+    let mut disable = put_channel(OTHER, ChannelKind::Webhook, None, None);
+    disable.enabled = false;
+    let saved = client.put_channel(req(disable)).await.expect("update").into_inner();
+    let channel = saved.channel.expect("channel");
+    assert!(!channel.enabled);
+    assert_eq!(channel.target, WEBHOOK_REDACTED);
+    let row =
+        f.db.query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!("SELECT target, enabled FROM delivery_channel WHERE principal_id = '{}'", u(OTHER)),
+        ))
+        .await
+        .expect("query")
+        .expect("the channel");
+    assert_eq!(row.try_get::<String>("", "target").expect("target"), WEBHOOK, "the principal's URL stays");
+    assert!(!row.try_get::<bool>("", "enabled").expect("enabled"));
 }
 
 #[tokio::test]

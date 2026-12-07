@@ -159,6 +159,23 @@ async fn http_empty_target_and_zero_limit_are_unset_on_the_self_email_path() {
 }
 
 #[tokio::test]
+async fn http_a_service_account_disables_its_own_email_channel() {
+    // A service account key: IAM has no email for it.
+    let Some(f) = fixture(StubIam::api_key(u(CALLER)).allowing(false), true).await else { return };
+    let app = router(&f);
+    support::outbox::insert_channel(&f.db, u(ORG), u(CALLER), "email", true).await;
+    let (status, body) = send(&app, Method::PUT, &format!("{}/channels/email", base(CALLER)), Some(&json!({ "enabled": false }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["channel"]["enabled"], false);
+    assert_eq!(body["channel"]["target"], "a@example.com", "the stored address stays");
+    // With no channel, the same call still has no address to use.
+    let (status, body) = send(&app, Method::DELETE, &format!("{}/channels/email", base(CALLER)), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = send(&app, Method::PUT, &format!("{}/channels/email", base(CALLER)), Some(&json!({ "enabled": true }))).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+}
+
+#[tokio::test]
 async fn http_another_principal_is_403_and_a_bad_uuid_is_400() {
     let Some(f) = fixture(plain_iam(), true).await else { return };
     let app = router(&f);
