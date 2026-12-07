@@ -4255,6 +4255,11 @@ class WhoAmIResponse(betterproto2.Message):
     the principal's own role grants, sorted by (scope_prn, role_key)
     """
 
+    email: "str" = betterproto2.field(8, betterproto2.TYPE_STRING)
+    """
+    the email of the caller's user; empty for a service account (SMA-792)
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "WhoAmIResponse", WhoAmIResponse

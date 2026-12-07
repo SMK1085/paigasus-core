@@ -21,7 +21,7 @@ use paigasus_proto::paigasus::iam::v1::authorization_service_client::Authorizati
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicyServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
     CheckAgentPrincipalRequest, CheckPrincipalBindRequest, GetCompiledAgentPoliciesRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse,
-    IsAuthorizedRequest,
+    IsAuthorizedRequest, WhoAmIRequest,
 };
 use tonic::Request;
 use tonic::metadata::MetadataValue;
@@ -100,6 +100,12 @@ pub trait Iam: Send + Sync {
 
     /// The check at the inbox bind (`CheckPrincipalBind`). `true` means the bind is allowed.
     async fn check_principal_bind(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<bool, IamError>;
+
+    /// The email of the caller (`WhoAmI`, SMA-792). The caller's own credential is the
+    /// `authorization` metadata, so IAM answers about that credential only. An empty string means
+    /// that the caller has no email, as for a service account. The email is private data: do not
+    /// log it.
+    async fn caller_email(&self, caller: &CallerCredential) -> Result<String, IamError>;
 }
 
 /// The real IAM adapter. One lazy `tonic` channel serves both generated clients.
@@ -189,6 +195,12 @@ impl Iam for IamClient {
         )?;
         let mut authz = self.authz.clone();
         Ok(bounded(self.call_timeout, authz.check_principal_bind(req)).await?.into_inner().allowed)
+    }
+
+    async fn caller_email(&self, caller: &CallerCredential) -> Result<String, IamError> {
+        let req = caller_request(caller, WhoAmIRequest {})?;
+        let mut authn = self.authn.clone();
+        Ok(bounded(self.call_timeout, authn.who_am_i(req)).await?.into_inner().email)
     }
 }
 

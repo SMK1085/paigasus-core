@@ -73,6 +73,10 @@ mod tests {
         async fn check_principal_bind(&self, _: &CallerCredential, _: &str, _: &str) -> Result<bool, IamError> {
             unimplemented!()
         }
+
+        async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
+            unimplemented!("this fake serves no caller email")
+        }
     }
 
     fn check(answer: Result<PrincipalStanding, IamError>) -> (IamPrincipalCheck, Arc<FakeIam>) {

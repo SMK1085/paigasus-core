@@ -4687,7 +4687,6 @@ pub mod user_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.UserService", "CreateUser"));
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn find_user_by_email(
             &mut self,
             request: impl tonic::IntoRequest<super::FindUserByEmailRequest>,
@@ -4821,7 +4820,6 @@ pub mod user_service_server {
             tonic::Response<super::CreateUserResponse>,
             tonic::Status,
         >;
-        ///
         async fn find_user_by_email(
             &self,
             request: tonic::Request<super::FindUserByEmailRequest>,

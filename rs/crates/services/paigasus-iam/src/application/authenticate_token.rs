@@ -281,6 +281,13 @@ where
         Ok(PrincipalContext { principal, memberships, role_grants })
     }
 
+    /// The email of a user principal (SMA-792). `None` for a principal with no user row, such as
+    /// a service account. The email is private data: this method does not log it.
+    pub async fn email_of(&self, id: &PrincipalId) -> Result<Option<String>, AuthnError> {
+        let found = self.principals.find_user(id).await.map_err(backend)?;
+        Ok(found.map(|(_, user)| user.email.as_str().to_owned()))
+    }
+
     /// Full authorization context for a request (§6.1): `resolve(.., Disabled)` (D10, never
     /// provisions) plus `context_for`'s memberships.
     pub async fn introspect(&self, token: &str) -> Result<PrincipalContext, AuthnError> {
@@ -1187,6 +1194,31 @@ mod tests {
         let (use_case, principal) = context_for_fixture().await;
         let ctx = use_case.context_for(principal).await.unwrap();
         assert_eq!(ctx.memberships.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn email_of_reads_the_user_email() {
+        let issuer = Issuer::parse("https://idp.example.com").unwrap();
+        let store = AuthnStore::default();
+        let pid = seeded_principal(&store, &issuer, "sub-email");
+        let uc = AuthenticateToken::new(
+            PanicIfCalledAuthenticator,
+            InMemoryIdentities(store.clone()),
+            InMemoryPrincipals(store.clone()),
+            InMemoryMembershipRepository::default(),
+            Arc::new(InMemoryRoleGrants::default()),
+            SeqIds::default(),
+            FixedClock::default(),
+            JitPolicy::from_issuers(&[(issuer, true)]),
+        );
+        assert_eq!(uc.email_of(&pid).await.unwrap().as_deref(), Some("grants@example.com"));
+    }
+
+    #[tokio::test]
+    async fn email_of_a_service_account_is_none() {
+        let (use_case, principal) = context_for_fixture().await;
+        // The fixture store holds no user row for this principal, as for a service account.
+        assert_eq!(use_case.email_of(&principal.principal_id).await.unwrap(), None);
     }
 
     /// Helper: a store seeded with one principal and its external identity, returning the

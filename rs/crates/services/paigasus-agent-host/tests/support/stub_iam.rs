@@ -227,4 +227,8 @@ impl Iam for StubIam {
         self.bind_queries.lock().unwrap().push((caller.clone(), principal_prn.to_owned(), org_prn.to_owned()));
         self.bind.answer()
     }
+
+    async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
+        unimplemented!("this fake serves no caller email")
+    }
 }

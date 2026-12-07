@@ -119,7 +119,8 @@ impl AuthnService for AuthnGrpc {
                 credential: actor.credential,
             };
             let ctx = self.state.authn.context_for(principal).await.map_err(|e| convert::authn_status(&e))?;
-            Ok(Response::new(convert::to_who_am_i_response(&ctx)))
+            let email = self.state.authn.email_of(&ctx.principal.principal_id).await.map_err(|e| convert::authn_status(&e))?;
+            Ok(Response::new(convert::to_who_am_i_response(&ctx, email.as_deref())))
         }
         .await;
         record_grpc("Authentication", "WhoAmI", started, &result);

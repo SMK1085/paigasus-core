@@ -153,6 +153,10 @@ impl Iam for RecordingIam {
             Bind::Outage => Err(IamError::Rpc(Status::unavailable("fake"))),
         }
     }
+
+    async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
+        unimplemented!("this fake serves no caller email")
+    }
 }
 
 /// An in-memory fake of the `AgentRegistry` port. It records the name of each call.
