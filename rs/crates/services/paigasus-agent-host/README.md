@@ -1050,7 +1050,11 @@ must remove duplicates by the message id.
   message id), `webhook-timestamp` and `webhook-signature` follow the Standard Webhooks scheme:
   `v1,<base64 HMAC-SHA256 over id.timestamp.body>`. After a rotation, the previous secret signs
   too for 24 hours, so the header holds two signatures. Only one previous secret is kept: a
-  second rotation inside the 24 hours ends the older secret at once. The client follows no redirect. It checks
+  second rotation inside the 24 hours ends the older secret at once. A send in flight signs with
+  the secrets that its claim read, not with the secrets of the database at send time. After two quick
+  rotations, a receiver that already dropped the old secret can reject that one delivery. A 401 or
+  403 pauses the channel and keeps the delivery, which the next claim signs with the current
+  secret. A receiver that answers with another 4xx moves the delivery to `dead`. The client follows no redirect. It checks
   every resolved address and refuses an address that is not globally reachable.
 - `email`: a `text/plain` mail through the relay of `[outbox.smtp]`. The `Subject` is the subject
   of the message, or "Message from <agent name>". The header `X-Paigasus-Message-Id` holds the
@@ -1076,7 +1080,7 @@ channel. A slow receiver holds only the slot of its own channel, for at most
 `outbox.send_timeout_secs`. The other channels go on. The result of a send is recorded with a time
 limit of 10 s. Housekeeping (the age rule, retention and the gauges) runs every 60 s, and again
 after `outbox.poll_interval_secs` while a run reaches the batch of 100 rows. So the gauges can be up
-to 60 s old. A housekeeping run does not stop the claims, and it ends after 30 s.
+to 60 s old. A housekeeping run does not stop the claims, and a claim that waits does not stop it: the loop polls both together. A housekeeping run ends after 30 s.
 
 Send admission: just before a send, the dispatcher checks two things. If an email host pause
 started after the claim, or the claim lease is too short for the send and the record, it sends

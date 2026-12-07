@@ -471,7 +471,19 @@ impl Dispatcher {
                 housekeeping = Some(Box::pin(self.housekeep()));
             }
             if !full && Instant::now() >= next_claim {
-                let (_, end) = self.claim_round(&mut flight, &shutdown).await;
+                // The housekeeping run is polled during the round: a claim that waits for a row
+                // lock must not stop the run from reaching its time limit.
+                let round = self.claim_round(&mut flight, &shutdown);
+                tokio::pin!(round);
+                let (_, end) = loop {
+                    tokio::select! {
+                        round_result = &mut round => break round_result,
+                        more = poll_some(&mut housekeeping) => {
+                            housekeeping = None;
+                            next_housekeep = Instant::now() + if more { self.settings.poll_interval } else { HOUSEKEEPING_INTERVAL };
+                        }
+                    }
+                };
                 full = end == RoundEnd::Full;
                 next_claim = Instant::now() + self.settings.poll_interval;
             }
@@ -1300,5 +1312,22 @@ mod tests {
         tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the loop ends").expect("join").expect("never an error");
         assert!(signalled.elapsed() < Duration::from_secs(1), "the shutdown did not wait for the claim");
+    }
+
+    /// PR review round 2: a claim that waits (for example for a row lock) does not stop a
+    /// housekeeping run from starting, so its time limit of 30 s holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_claim_does_not_stop_housekeeping_from_running() {
+        let queue = FakeQueue::new(vec![]);
+        *queue.claim_delay.lock().unwrap() = Duration::from_secs(100);
+        *queue.hang_housekeep.lock().unwrap() = true;
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()))), None, true);
+        let task = tokio::spawn(d.run(rx));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        assert_eq!(queue.requests().len(), 1, "the claim is still pending");
+        assert_eq!(*queue.housekeeps.lock().unwrap(), 1, "the housekeeping run was polled during the claim");
+        tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("the loop ends").expect("join").expect("never an error");
     }
 }
