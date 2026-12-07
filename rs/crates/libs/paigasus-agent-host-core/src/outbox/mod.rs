@@ -133,9 +133,12 @@ impl DeliveryState {
 
 /// An open webhook signing secret. It never prints its bytes.
 #[derive(Clone, PartialEq, Eq)]
-pub struct WebhookSecret(pub Vec<u8>);
+pub struct WebhookSecret(Vec<u8>);
 
 impl WebhookSecret {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        WebhookSecret(bytes)
+    }
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -159,15 +162,30 @@ pub struct ChannelSnapshot {
     pub previous_secret: Option<Vec<u8>>,
 }
 
+/// A webhook target for logs: scheme and host only. No userinfo, path or query.
+/// An unparsable target gives a fixed marker.
+fn redact_target(target: &str) -> String {
+    let Some((scheme, rest)) = target.split_once("://") else {
+        return "<unparsable>".to_string();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    format!("{scheme}://{host}")
+}
+
 impl fmt::Debug for ChannelSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let target = match self.kind {
+            ChannelKind::Webhook => redact_target(&self.target),
+            ChannelKind::Email => self.target.clone(),
+        };
         let mark = |o: &Option<Vec<u8>>| if o.is_some() { "Some(..)" } else { "None" };
         write!(
             f,
             "ChannelSnapshot {{ id: {:?}, kind: {:?}, target: {:?}, org: {:?}, principal: {:?}, secret: {}, previous_secret: {} }}",
             self.id,
             self.kind,
-            self.target,
+            target,
             self.org,
             self.principal,
             mark(&self.secret),
@@ -307,6 +325,25 @@ mod tests {
         assert!(text.contains("secret: Some(..)"));
         assert!(text.contains("previous_secret: Some(..)"));
         assert!(!text.contains("171") && !text.contains("205"));
+    }
+
+    #[test]
+    fn a_webhook_target_is_redacted_in_debug() {
+        let snap = ChannelSnapshot {
+            target: "https://user:pw@hooks.example.test:8443/a/tok123?key=sek#f".into(),
+            ..test_snapshot()
+        };
+        let text = format!("{snap:?}");
+        assert!(text.contains(r#"target: "https://hooks.example.test:8443""#), "{text}");
+        for leak in ["tok123", "key=sek", "user", "pw@", "/a/"] {
+            assert!(!text.contains(leak), "{leak} leaked: {text}");
+        }
+        let email = ChannelSnapshot {
+            kind: ChannelKind::Email,
+            target: "a@b.test".into(),
+            ..test_snapshot()
+        };
+        assert!(format!("{email:?}").contains("a@b.test"));
     }
 
     #[test]
