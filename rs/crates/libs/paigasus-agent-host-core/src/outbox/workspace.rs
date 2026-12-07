@@ -90,13 +90,13 @@ impl OutboxWorkspace {
         if !self.open {
             return Err(QueueRefusal::NoChannel);
         }
-        // The subject becomes a mail header. Any control character, a tab, NUL and the Unicode
-        // line separators included, would break the one-line rule, so the raw text is checked
-        // before `replace_nul` can hide a NUL.
+        // NUL becomes U+FFFD in the subject and the body (spec §5.2). The subject becomes a mail
+        // header, so any other control character, a tab included, and the Unicode line
+        // separators break the one-line rule.
+        let subject = subject.map(|s| replace_nul(&s));
         if subject.as_deref().is_some_and(|s| s.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')) {
             return Err(QueueRefusal::SubjectNotOneLine);
         }
-        let subject = subject.map(|s| replace_nul(&s));
         let body = replace_nul(&body);
         if self.sealed || self.buffer.len() >= self.limit as usize {
             return Err(QueueRefusal::LimitReached { limit: self.limit });
@@ -194,6 +194,9 @@ mod tests {
         let mut ws = OutboxWorkspace::new(5, true, ids());
         let m = ws.queue(Some("s".into()), "b\0".into(), t()).unwrap();
         assert_eq!((m.subject.as_deref(), m.body.as_str()), (Some("s"), "b\u{FFFD}"));
+        // PR review: a NUL in the subject is replaced too, not refused.
+        let m = ws.queue(Some("s\0".into()), "b".into(), t()).unwrap();
+        assert_eq!(m.subject.as_deref(), Some("s\u{FFFD}"));
     }
 
     #[test]
@@ -205,7 +208,6 @@ mod tests {
             ("VT", '\u{000B}'),
             ("FF", '\u{000C}'),
             ("TAB", '\t'),
-            ("NUL", '\0'),
         ] {
             let mut ws = OutboxWorkspace::new(5, true, ids());
             let r = ws.queue(Some(format!("a{c}b")), "b".into(), t());

@@ -281,7 +281,9 @@ inbox principal in several orgs, and has separate settings in each.
   `RotateWebhookSecret`. The API returns it once. The host stores it encrypted (§5.12).
 - Rotation grace (my call): after a rotation the host keeps the previous secret for 24 hours and
   sends two signatures in `webhook-signature` (space-separated, as the Standard Webhooks spec
-  allows). So a retried old message still verifies at a receiver that has not updated yet.
+  allows). So a retried old message still verifies at a receiver that has not updated yet. The
+  host keeps one previous secret only: a second rotation inside the 24 hours ends the grace of
+  the secret from before the first rotation.
 
 ### 5.5 The dispatcher
 

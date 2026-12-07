@@ -348,6 +348,8 @@ async fn who_am_i_grpc_http_parity() {
     assert_eq!(http_body["status"], grpc_who.status, "status must agree across transports");
     assert_eq!(http_body["issuer"], grpc_who.issuer, "issuer must agree across transports");
     assert_eq!(http_body["subject"], grpc_who.subject, "subject must agree across transports");
+    assert_eq!(http_body["email"], grpc_who.email, "email must agree across transports");
+    assert_eq!(grpc_who.email, "grpc-whoami-parity@example.com");
 
     server.abort();
 }

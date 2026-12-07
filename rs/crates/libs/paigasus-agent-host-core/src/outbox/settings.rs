@@ -119,7 +119,8 @@ pub trait DeliveryStore: Send + Sync {
     /// Delete the channel. Its waiting deliveries become `dead`. `false` means no such channel.
     async fn delete_channel(&self, org: Uuid, principal: &PrincipalId, kind: ChannelKind) -> Result<bool, RepositoryError>;
     /// Replace the secret of the webhook channel `channel`. The old secret stays valid for 24
-    /// hours. `false` means that the principal has no webhook channel with this ID (none, or a
+    /// hours. The channel keeps only one previous secret: a second rotation inside those 24 hours
+    /// replaces it, so the secret from before the first rotation stops at once. `false` means that the principal has no webhook channel with this ID (none, or a
     /// delete and a create replaced it), and nothing was written.
     async fn rotate_secret(&self, org: Uuid, principal: &PrincipalId, channel: Uuid, sealed: &SealedSecret, by: &str) -> Result<bool, RepositoryError>;
     /// The ID of the channel of this kind.

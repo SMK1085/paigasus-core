@@ -162,20 +162,24 @@ impl DeliveryAdmin {
                 let (target, missing) = self.email_target(caller, access, target).await?;
                 (target, None, missing)
             }
-            ChannelKind::Webhook => match target {
-                // The same answer as an empty target had before: a create needs a public URL.
-                None => (None, None, AdminError::TargetNotAllowed),
-                Some(raw) => {
-                    let secrets = self.secrets.as_ref().ok_or(AdminError::FailedPrecondition(NO_WEBHOOK_SECRETS))?;
-                    let url = parse_webhook_target(&raw, self.settings.allow_private_targets)?;
-                    // The store keeps the secret only when it creates the channel. A webhook row
-                    // must have a secret (schema CHECK), so every webhook write with a target
-                    // carries one.
-                    let secret = secrets.generate().map_err(secret_error)?;
-                    let sealed = secrets.seal(new_id, &secret).map_err(secret_error)?;
-                    (Some(url.to_string()), Some((secret, sealed)), AdminError::TargetNotAllowed)
+            ChannelKind::Webhook => {
+                // Spec §5.12: every webhook write needs the host key, an update with no target
+                // too, because the host cannot sign the deliveries of the channel without it.
+                let secrets = self.secrets.as_ref().ok_or(AdminError::FailedPrecondition(NO_WEBHOOK_SECRETS))?;
+                match target {
+                    // The same answer as an empty target had before: a create needs a public URL.
+                    None => (None, None, AdminError::TargetNotAllowed),
+                    Some(raw) => {
+                        let url = parse_webhook_target(&raw, self.settings.allow_private_targets)?;
+                        // The store keeps the secret only when it creates the channel. A webhook row
+                        // must have a secret (schema CHECK), so every webhook write with a target
+                        // carries one.
+                        let secret = secrets.generate().map_err(secret_error)?;
+                        let sealed = secrets.seal(new_id, &secret).map_err(secret_error)?;
+                        (Some(url.to_string()), Some((secret, sealed)), AdminError::TargetNotAllowed)
+                    }
                 }
-            },
+            }
         };
         let write = ChannelWrite {
             new_id,

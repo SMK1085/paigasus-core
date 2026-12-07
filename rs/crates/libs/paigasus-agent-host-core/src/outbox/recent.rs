@@ -31,7 +31,8 @@ pub fn recent_line(m: &QueuedMessage) -> String {
         Some(subject) => subject.clone(),
         None => m.body.chars().take(SUMMARY_MAX_CHARS).collect(),
     };
-    let summary: String = source.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // A control character or a Unicode line separator would start a new line in the file.
+    let summary: String = source.chars().map(|c| if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c }).collect();
     let line = format!("- {} · {}", m.queued_at.strftime("%Y-%m-%dT%H:%M:%SZ"), summary);
     cut_line(line)
 }
@@ -68,6 +69,8 @@ mod tests {
         assert_eq!(recent_line(&msg(Some("Weekly report"), "x")), "- 2026-12-07T21:00:00Z · Weekly report");
         assert_eq!(recent_line(&msg(None, &format!("{}\nmore", "b".repeat(100)))), format!("- 2026-12-07T21:00:00Z · {}", "b".repeat(80)));
         assert_eq!(recent_line(&msg(None, "a\tb\r\nc")), "- 2026-12-07T21:00:00Z · a b  c");
+        // PR review: the Unicode line and paragraph separators are not control characters.
+        assert_eq!(recent_line(&msg(None, "a\u{2028}b\u{2029}c")), "- 2026-12-07T21:00:00Z · a b c");
     }
 
     #[test]

@@ -48,15 +48,18 @@ pub fn parse_webhook_target(raw: &str, allow_private: bool) -> Result<Url, Admin
 
 /// Check the syntax of an email address that an admin sets: one `@`, a local part and a domain
 /// that are not empty, a local part of at most 64 bytes, no white space and no control character,
-/// at most 254 bytes. The send
-/// parses the address again. Every refusal is `InvalidField("target")`.
+/// at most 254 bytes. The address must also parse as a `lettre` address, the parser of the
+/// send, so a target that the send would refuse (for example an empty domain label) is refused
+/// here. Every refusal is `InvalidField("target")`.
 pub fn parse_email_target(raw: &str) -> Result<String, AdminError> {
     let invalid = AdminError::InvalidField("target");
     if raw.len() > EMAIL_MAX_BYTES || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(invalid);
     }
     match raw.split_once('@') {
-        Some((local, domain)) if !local.is_empty() && local.len() <= EMAIL_LOCAL_MAX_BYTES && !domain.is_empty() && !domain.contains('@') => Ok(raw.to_owned()),
+        Some((local, domain)) if !local.is_empty() && local.len() <= EMAIL_LOCAL_MAX_BYTES && !domain.is_empty() && !domain.contains('@') && raw.parse::<lettre::Address>().is_ok() => {
+            Ok(raw.to_owned())
+        }
         _ => Err(invalid),
     }
 }

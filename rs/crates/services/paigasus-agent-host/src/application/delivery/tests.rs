@@ -627,6 +627,30 @@ async fn no_key_file_gives_failed_precondition_for_webhook() {
     assert!(!r.store.calls().iter().any(|(name, _)| *name == "put_channel"));
 }
 
+/// PR review: an update with no target needs the key too. A webhook channel made while the host
+/// had a key cannot be enabled again after a restart without one.
+#[tokio::test]
+async fn no_key_file_refuses_a_webhook_update_with_no_target() {
+    let keyed = rig(FakeIam::new(None, ""));
+    let (c, p) = (oidc(&me(), &[org()]), me());
+    keyed.admin.put_channel(&c, org(), &p, ChannelKind::Webhook, Some(HOOK.into()), false, None).await.unwrap();
+    // The host restarts with no key file, on the same store.
+    let keyless = DeliveryAdmin::new(
+        keyed.store.clone(),
+        keyed.iam.clone(),
+        None,
+        Arc::new(BundledTzResolver::new()),
+        Arc::new(CountingIds::default()),
+        DeliveryAdminSettings {
+            allow_private_targets: false,
+            email_enabled: true,
+        },
+    );
+    let err = keyless.put_channel(&c, org(), &p, ChannelKind::Webhook, None, true, None).await.unwrap_err();
+    assert_eq!(err, AdminError::FailedPrecondition("webhook secrets are not configured"));
+    assert!(!keyed.store.view(org(), &p).channels[0].enabled, "the channel stays disabled");
+}
+
 #[tokio::test]
 async fn a_private_webhook_target_is_refused_before_the_store() {
     let r = rig(FakeIam::new(None, ""));
@@ -844,6 +868,9 @@ fn email_target_rules() {
         "ops @corp.test",
         "ops@corp.test\n",
         "ops@corp\u{7}.test",
+        // PR review: the send parses the target with `lettre`, which refuses an empty label.
+        "ops@corp..test",
+        "ops@.corp.test",
         long.as_str(),
     ] {
         assert_eq!(parse_email_target(bad).unwrap_err(), AdminError::InvalidField("target"), "{bad:?}");
