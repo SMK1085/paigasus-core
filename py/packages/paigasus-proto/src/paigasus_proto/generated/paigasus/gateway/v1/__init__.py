@@ -455,7 +455,8 @@ class AgentActionResult(betterproto2.Message):
         4, betterproto2.TYPE_STRING, repeated=True
     )
     """
-    The policies that errored on a `forbid`. An errored forbid denies, and `determining` then holds
+    The policies that errored on a `forbid`. An errored forbid denies the action. On
+    `InvokeToolUnattended` the final decision is then `defer`, not `deny`. `determining` then holds
     the satisfied `forbid` policies if one is satisfied, else the satisfied permits. `truncated` also covers this list.
     """
 

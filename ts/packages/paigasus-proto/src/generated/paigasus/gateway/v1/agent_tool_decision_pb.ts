@@ -38,7 +38,8 @@ export type AgentActionResult = Message<"paigasus.gateway.v1.AgentActionResult">
   truncated: boolean;
 
   /**
-   * The policies that errored on a `forbid`. An errored forbid denies, and `determining` then holds
+   * The policies that errored on a `forbid`. An errored forbid denies the action. On
+   * `InvokeToolUnattended` the final decision is then `defer`, not `deny`. `determining` then holds
    * the satisfied `forbid` policies if one is satisfied, else the satisfied permits. `truncated` also covers this list.
    *
    * @generated from field: repeated string errored_forbids = 4;
