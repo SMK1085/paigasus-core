@@ -97,6 +97,7 @@ fn action_to_pb(outcome: &ActionOutcome) -> pb::AgentActionResult {
         permitted: outcome.permitted,
         determining: outcome.determining.clone(),
         truncated: false,
+        errored_forbids: outcome.errored_forbids.clone(),
     }
 }
 
@@ -123,6 +124,7 @@ pub fn build_record(call: &ToolCall, record: &ToolCallRecord, header: RecordHead
     let (state, findings) = match &record.screen {
         ScreenRecord::NotNeeded => (pb::AgentScreenState::NotNeeded, Vec::new()),
         ScreenRecord::Disabled => (pb::AgentScreenState::Disabled, Vec::new()),
+        ScreenRecord::Failed => (pb::AgentScreenState::Failed, Vec::new()),
         ScreenRecord::On(findings) => {
             let findings = findings
                 .iter()
@@ -329,7 +331,7 @@ mod tests {
 
     use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId, ThreadId};
     use paigasus_agent_host_core::permission::{ScreenFinding, ScreenMessages, code};
-    use paigasus_gateway_core::decision_log::{AGENT_ITEM_MAX_BYTES, AgentRecordBasis, AgentRecordDecision, AgentScreenState};
+    use paigasus_gateway_core::decision_log::{AGENT_ITEM_MAX_BYTES, AGENT_MAX_POLICY_IDS, AgentRecordBasis, AgentRecordDecision, AgentScreenState};
     use paigasus_kernel::agent_policy::{AgentDecision, AgentVerdict};
     use serde_json::{Map, Value, json};
 
@@ -383,11 +385,13 @@ mod tests {
                     permitted: true,
                     determining: vec!["p-invoke".to_owned()],
                     errored: Vec::new(),
+                    errored_forbids: Vec::new(),
                 },
                 unattended: Some(ActionOutcome {
                     permitted: true,
                     determining: vec!["p-unattended".to_owned()],
                     errored: Vec::new(),
+                    errored_forbids: Vec::new(),
                 }),
                 failed: false,
             }),
@@ -492,6 +496,32 @@ mod tests {
         };
         let r = build_record(&call(None), &defer, header(), &key()).unwrap();
         assert_eq!((r.decision, r.basis), (AgentRecordDecision::Defer, AgentRecordBasis::ToolUnavailable));
+    }
+
+    /// SMA-793 sweep: the failed screen state and the errored forbid ids reach the record, and the
+    /// ids are capped like the determining ids (16 ids, 128 bytes, `truncated`).
+    #[test]
+    fn the_failed_screen_and_the_errored_forbids_reach_the_record() {
+        let long = format!("{}\u{20ac}ab", "f".repeat(126));
+        let mut rec = allow(ScreenRecord::Failed);
+        let verdict = rec.verdict.as_mut().unwrap();
+        verdict.invoke.permitted = false;
+        verdict.invoke.errored_forbids = (0..17).map(|n| format!("f{n}")).collect();
+        verdict.unattended.as_mut().unwrap().errored_forbids = vec![long, "ok".to_owned()];
+        rec.decision = FinalDecision::Deny;
+        let r = build_record(&call(Some(RiskTier::ExternalWrite)), &rec, header(), &key()).unwrap();
+        assert_eq!(r.screen, AgentScreenState::Failed);
+        let invoke = r.invoke.as_ref().unwrap();
+        assert_eq!(invoke.errored_forbids.len(), AGENT_MAX_POLICY_IDS);
+        assert_eq!(invoke.errored_forbids[0], "f0");
+        assert!(invoke.truncated);
+        let unattended = r.unattended.as_ref().unwrap();
+        assert_eq!(unattended.errored_forbids[0].len(), 126, "cut on a char boundary");
+        assert_eq!(unattended.errored_forbids[1], "ok");
+        assert!(unattended.truncated);
+        // The built record fits the stream limit.
+        let size = to_agent_event(&r).encode_to_vec().len();
+        assert!(size < 32 * 1024, "{size}");
     }
 
     /// R8a: any detector text, `budget` included, goes into the record as it is, and a long text is
