@@ -100,6 +100,27 @@ fn an_errored_forbid_denies() {
     assert!(!v.failed);
 }
 
+/// SMA-793 sweep: an errored `forbid` is named in `errored_forbids`, and `determining` still holds
+/// the satisfied permit. An errored permit is in `errored` only.
+#[test]
+fn an_errored_forbid_is_named_apart_from_an_errored_permit() {
+    let p = load(
+        r#"@id("p") permit(principal, action, resource);
+@id("f") forbid(principal, action == Pgs::Agents::Action::"InvokeTool", resource) when { context.tool < 3 };
+@id("e") permit(principal, action == Pgs::Agents::Action::"InvokeTool", resource) when { context.tool < 3 };"#,
+    );
+    let v = decide_agent_call(&call("read_only", &[], -1, true), &p);
+    assert_eq!(v.decision, AgentDecision::Deny);
+    assert_eq!(v.invoke.determining, ["p"]);
+    assert_eq!(v.invoke.errored, ["e", "f"]);
+    assert_eq!(v.invoke.errored_forbids, ["f"]);
+
+    let permit_only = load(r#"@id("e") permit(principal, action, resource) when { context.tool < 3 };"#);
+    let v = decide_agent_call(&call("read_only", &[], -1, true), &permit_only);
+    assert_eq!(v.invoke.errored, ["e"]);
+    assert!(v.invoke.errored_forbids.is_empty());
+}
+
 #[test]
 fn an_errored_permit_does_not_permit() {
     let p = load(r#"@id("p") permit(principal, action, resource) when { context.tool < 3 };"#);

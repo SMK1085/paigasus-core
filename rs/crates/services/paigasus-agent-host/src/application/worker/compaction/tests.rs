@@ -533,9 +533,7 @@ async fn three_check_failed_flushes_in_a_row_do_not_rotate_the_thread() {
         let recorder = DebuggingRecorder::new();
         let _guard = metrics::set_default_local_recorder(&recorder);
         let r = rig(Parts {
-            runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![FlushEnd::Failed {
-                error: paigasus_agent_host_core::permission::CHECK_FAILED.to_owned(),
-            }]),
+            runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![FlushEnd::CheckFailed]),
             guard: ThreadGuard { failures, ..ThreadGuard::default() },
             // If the guard were written, it would return the next failure count.
             compaction_results: vec![Ok(failures + 1)],
@@ -573,6 +571,31 @@ async fn a_third_non_check_flush_failure_still_rotates() {
     assert_eq!(compactions(&counters, "rotate", "done"), 1);
 }
 
+/// SMA-793 sweep, item 8: the compaction finds a check-failed flush by its TYPE, not by its text.
+/// An ordinary failure whose text equals the model-facing deny text still counts as a failure, and
+/// the third one rotates the thread.
+#[tokio::test(start_paused = true)]
+async fn an_ordinary_failure_with_the_check_failed_text_still_counts() {
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let r = rig(Parts {
+        runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![
+            FlushEnd::Failed {
+                error: paigasus_agent_host_core::permission::CHECK_FAILED.to_owned(),
+            },
+            FlushEnd::Done,
+        ]),
+        guard: ThreadGuard {
+            failures: 2,
+            ..ThreadGuard::default()
+        },
+        compaction_results: vec![Ok(3)],
+        ..Parts::default()
+    });
+    assert_eq!(r.serve().await, LeaseEnd::Released);
+    assert_eq!(r.calls(), ["Commit", "Guard(Failed)", "CloseThread"], "counted, then the forced rotate closes");
+}
+
 /// Ruling RF2 in the forced rotate: after three counted failures, a flush that fails its permission
 /// check does not close the thread. The thread keeps its context; the count stays, so the next
 /// compaction tries the rotate again.
@@ -581,12 +604,7 @@ async fn a_check_failed_flush_before_the_forced_rotate_keeps_the_thread() {
     let recorder = DebuggingRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
     let r = rig(Parts {
-        runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![
-            FlushEnd::Failed { error: "refused".into() },
-            FlushEnd::Failed {
-                error: paigasus_agent_host_core::permission::CHECK_FAILED.to_owned(),
-            },
-        ]),
+        runner: FakeRunner::new(output(completed(), Some(OVER))).with_flush_ends(vec![FlushEnd::Failed { error: "refused".into() }, FlushEnd::CheckFailed]),
         guard: ThreadGuard {
             failures: 2,
             ..ThreadGuard::default()
