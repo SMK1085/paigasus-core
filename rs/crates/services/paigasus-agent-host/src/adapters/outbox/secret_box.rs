@@ -168,7 +168,7 @@ mod tests {
             assert!(err.contains(&shown), "{err}");
             // Remove the random path first. Only the fixed text is left to check for key bytes.
             let rest = err.replace(&shown, "");
-            assert!(!rest.contains("51") && !rest.contains("QQ"), "{err}");
+            assert!(!rest.contains("51") && !rest.contains("UVFR"), "{err}");
         }
         let ok = dir.join("key32");
         std::fs::write(&ok, KEY).unwrap();
