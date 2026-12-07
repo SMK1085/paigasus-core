@@ -84,7 +84,7 @@ pub(super) fn cedar_detail(v: &Verdict, given: &[Finding], declared: Declared, f
     cedar
 }
 
-fn basis_of(v: &Verdict) -> PolicyBasis {
+pub(super) fn basis_of(v: &Verdict) -> PolicyBasis {
     if v.errored_forbid { PolicyBasis::ErroredForbid } else { PolicyBasis::Policy }
 }
 
