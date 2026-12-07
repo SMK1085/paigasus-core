@@ -18,7 +18,6 @@ use paigasus_agent_host_core::context::Compaction;
 use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
 use paigasus_agent_host_core::memory::{MEMORY_TOOL_NAME, MemoryScope, MemoryWorkspace};
-use paigasus_agent_host_core::permission::CHECK_FAILED;
 use paigasus_agent_host_core::run::{CloseThread, CommitError, CompactionRecord, FlushRecord, GuardUpdate, GuardWrite, LeaseToken};
 use paigasus_observability::names;
 use tokio::sync::Mutex;
@@ -394,7 +393,7 @@ impl RunWorker {
         check(job, "flush", keeper, shutdown)?;
         match end {
             FlushEnd::Done => {}
-            FlushEnd::Failed { error } if error == CHECK_FAILED => return Ok(Flushed::CheckFailed),
+            FlushEnd::CheckFailed => return Ok(Flushed::CheckFailed),
             FlushEnd::Failed { error } => return Ok(Flushed::Failed(error)),
             FlushEnd::ContextExceeded => {
                 // The turns before the stop can have written memory. Commit it before the close.
