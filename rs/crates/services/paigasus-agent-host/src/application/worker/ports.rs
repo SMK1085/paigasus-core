@@ -164,11 +164,14 @@ pub struct FlushSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlushEnd {
     Done,
-    /// The turn failed. A failure of the permission check of a tool call also fails the turn,
-    /// so that an outage of the decision path never drops context that the agent could not save.
+    /// The turn failed.
     Failed {
         error: String,
     },
+    /// A permission check of a tool call failed (RF2). The turn ends with this value, so that an
+    /// outage of the decision path never drops context that the agent could not save. It does not
+    /// count toward `MAX_COMPACTION_FAILURES`, and a forced rotate keeps the thread.
+    CheckFailed,
     ContextExceeded,
     Cancelled,
 }
