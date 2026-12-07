@@ -10,6 +10,7 @@ mod m0005_create_session_event;
 mod m0006_create_agent;
 mod m0007_add_context_policy;
 mod m0008_add_compaction;
+mod m0009_create_outbox;
 
 /// The migration bookkeeping table. It differs from the default so that the agent host does not
 /// share state with another service on the same server.
@@ -29,6 +30,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0006_create_agent::Migration),
             Box::new(m0007_add_context_policy::Migration),
             Box::new(m0008_add_compaction::Migration),
+            Box::new(m0009_create_outbox::Migration),
         ]
     }
 
