@@ -266,6 +266,13 @@ async fn a_run_commit_after_a_delete_started_writes_the_message_and_no_delivery(
         .await
         .expect("lock");
     tx.execute_unprepared(&format!("DELETE FROM delivery_channel WHERE id = '{channel}'")).await.expect("delete");
+    // A rolled-back attempt burns a sequence value. The commit retries a `Store` error, so a retry
+    // would hide an FK error: the seq of the message shows how many attempts the commit needed.
+    let last_seq = n(
+        &s.db,
+        "SELECT COALESCE(pg_sequence_last_value(pg_get_serial_sequence('outbox_message', 'seq')::regclass), 0)::bigint AS n",
+    )
+    .await;
     let committer = committer_with_faults(&s.db, Arc::new(paigasus_agent_host_core::fault::NoFaults));
     let a = tokio::spawn(async move { committer.commit_record(&mut handle, record).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -274,6 +281,11 @@ async fn a_run_commit_after_a_delete_started_writes_the_message_and_no_delivery(
     a.await.expect("join").expect("the run commit succeeds");
     assert_eq!(n(&s.db, "SELECT count(*) AS n FROM outbox_message WHERE id = '00000000-0000-0000-0000-0000000007d0'").await, 1);
     assert_eq!(n(&s.db, "SELECT count(*) AS n FROM outbox_delivery").await, 0);
+    assert_eq!(
+        n(&s.db, "SELECT seq AS n FROM outbox_message WHERE id = '00000000-0000-0000-0000-0000000007d0'").await,
+        last_seq + 1,
+        "the commit needed one attempt"
+    );
 }
 
 #[tokio::test]
