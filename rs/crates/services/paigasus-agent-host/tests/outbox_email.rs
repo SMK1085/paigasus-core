@@ -15,6 +15,8 @@ use testcontainers::core::IntoContainerPort;
 use testcontainers::{ContainerAsync, GenericImage};
 use uuid::Uuid;
 
+/// The pinned image.
+const MAILHOG: (&str, &str) = ("mailhog/mailhog", "v1.0.1"); // sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
 const FROM: &str = "agents@paigasus.test";
 const TO: &str = "reader@example.test";
 const BODY: &str = "The weekly numbers are in.";
@@ -67,7 +69,7 @@ fn claim(subject: Option<&str>) -> ClaimedSend {
 /// Start MailHog. Returns the container, the SMTP port and the HTTP port.
 async fn start_mailhog() -> Option<(ContainerAsync<GenericImage>, u16, u16)> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let image = GenericImage::new("mailhog/mailhog", "v1.0.1").with_exposed_port(1025.tcp()).with_exposed_port(8025.tcp());
+    let image = GenericImage::new(MAILHOG.0, MAILHOG.1).with_exposed_port(1025.tcp()).with_exposed_port(8025.tcp());
     let node = paigasus_test_docker::start_or_skip(image, "outbox_email mailhog").await?;
     let smtp = paigasus_test_docker::mapped_port(&node, 1025, "mailhog smtp").await;
     let http = paigasus_test_docker::mapped_port(&node, 8025, "mailhog http").await;

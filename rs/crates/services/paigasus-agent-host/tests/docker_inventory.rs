@@ -27,6 +27,8 @@ const NON_DOCKER: &[&str] = &[
     "iam_caller_email",
     // The webhook channel sends to a local HTTPS receiver on a loopback port (`support::tls_receiver`).
     "outbox_webhook",
+    // The email error classes run against a scripted SMTP responder on a loopback port.
+    "outbox_email_relay",
     // The retry helper test of the Docker support code starts no container.
     "support_retry",
     // This file.

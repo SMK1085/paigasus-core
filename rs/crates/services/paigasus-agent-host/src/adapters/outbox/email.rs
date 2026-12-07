@@ -24,7 +24,10 @@ use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, FaultR
 
 pub use crate::config::{SmtpConfig, SmtpTls};
 
-/// The time limit of one SMTP step (connect, command, reply).
+/// The time limit of one SMTP step (connect, command, reply), and of the whole send. `lettre`
+/// applies its own limit to the connect only: a relay that accepts the connection and then
+/// stays silent is bounded by the limit of the whole send. The dispatcher has its own limit,
+/// `outbox.send_timeout_secs`, which is longer.
 const SMTP_STEP_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The step of a send that failed.
@@ -85,6 +88,7 @@ pub struct EmailChannel {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
     host_domain: String,
+    step_timeout: Duration,
 }
 
 impl EmailChannel {
@@ -95,12 +99,19 @@ impl EmailChannel {
     ///
     /// When `from` is not an address, a file cannot be read, or the TLS settings do not build.
     pub fn new(cfg: &SmtpConfig) -> anyhow::Result<Self> {
+        Self::new_with_step_timeout(cfg, SMTP_STEP_TIMEOUT)
+    }
+
+    /// As [`EmailChannel::new`], with another time limit for one SMTP step. The tests use a short one.
+    ///
+    /// # Errors
+    ///
+    /// As [`EmailChannel::new`].
+    pub fn new_with_step_timeout(cfg: &SmtpConfig, step_timeout: Duration) -> anyhow::Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let address: Address = cfg.from.parse().context("outbox.smtp.from is not an email address")?;
         let host_domain = address.domain().to_string();
-        let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(cfg.host.clone())
-            .port(cfg.port)
-            .timeout(Some(SMTP_STEP_TIMEOUT));
+        let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(cfg.host.clone()).port(cfg.port).timeout(Some(step_timeout));
         builder = match cfg.tls {
             SmtpTls::None => builder.tls(Tls::None),
             SmtpTls::Starttls => builder.tls(Tls::Required(tls_parameters(cfg)?)),
@@ -115,6 +126,7 @@ impl EmailChannel {
             transport: builder.build(),
             from: Mailbox::new(None, address),
             host_domain,
+            step_timeout,
         })
     }
 
@@ -163,26 +175,45 @@ impl Channel for EmailChannel {
             Ok(message) => message,
             Err(_) => return SendResult::Permanent("the message does not build".to_string()),
         };
-        match self.transport.send(message).await {
-            Ok(response) => SendResult::Sent {
+        // `lettre` cannot say in which step a timeout happened, and a silent relay has no limit
+        // on a read. So a timeout is a host-wide connect fault, as in `classify_error`.
+        match tokio::time::timeout(self.step_timeout, self.transport.send(message)).await {
+            Ok(Ok(response)) => SendResult::Sent {
                 provider_id: response.message().next().map(str::to_string).filter(|s| !s.is_empty()),
             },
-            Err(error) => classify_error(&error),
+            Ok(Err(error)) => classify_error(&error),
+            Err(_) => classify_smtp(SmtpStage::Connect, None),
         }
     }
 }
 
-/// Map a `lettre` error to a class. The error has no step, so the SMTP code decides: 530 and 535
-/// are authentication, any other code is a reply to a recipient or to the data.
+/// Map a `lettre` error to a class. The error has no step, so its kind and the SMTP code decide.
+/// A relay fault is host-wide: TLS and STARTTLS refusal (`Tls`), a connect error or a timeout
+/// (`Connect`), 530 and 535 and a missing auth mechanism (`Auth`). `lettre` does not say in which
+/// step a timeout happened, so every timeout is a connect fault. Another 4xx is transient and
+/// another 5xx is permanent.
 fn classify_error(error: &lettre::transport::smtp::Error) -> SendResult {
     let code = error.status().map(u16::from);
     if error.is_tls() {
         classify_smtp(SmtpStage::Tls, None)
+    } else if error.is_timeout() {
+        classify_smtp(SmtpStage::Connect, None)
     } else if matches!(code, Some(530 | 535)) {
         classify_smtp(SmtpStage::Auth, code)
     } else if error.is_transient() || error.is_permanent() {
         classify_smtp(SmtpStage::Recipient, code)
-    } else if error.is_timeout() || error.is_client() || error.is_response() {
+    } else if error.is_client() {
+        // The texts are those of `lettre`, not of the server.
+        let text = error.to_string();
+        if text.contains("no recipient was accepted") {
+            SendResult::Transient("SMTP request error".to_string())
+        } else if text.contains("authentication mechanism") {
+            classify_smtp(SmtpStage::Auth, None)
+        } else {
+            // STARTTLS not supported, connection not encrypted, connection closed.
+            classify_smtp(SmtpStage::Tls, None)
+        }
+    } else if error.is_response() {
         SendResult::Transient("SMTP request error".to_string())
     } else {
         // A connection or network error: the relay is not reachable.
