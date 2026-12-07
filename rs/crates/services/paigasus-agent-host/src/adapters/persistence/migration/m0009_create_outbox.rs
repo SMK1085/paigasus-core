@@ -5,8 +5,10 @@
 //!
 //! `outbox_message.seq` is a global identity and gives the send order. `outbox_delivery.channel_id`
 //! is set to NULL when a channel is deleted, so the delivery row stays. `delivery_channel.fault_until`
-//! and `fault_count` hold the back-off of a faulty channel (spec §5.5). `run.report` is `message`
-//! or `silent`, and only a `completed` or `stopped` run has one.
+//! and `fault_count` hold the back-off of a faulty channel (spec §5.5). `outbox_delivery.claim_seq`
+//! is the claim token of the record guard: each claim raises it, and no other write lowers it (a
+//! redrive resets `attempts`, not `claim_seq`). `run.report` is `message` or `silent`, and only a
+//! `completed` or `stopped` run has one.
 
 use sea_orm_migration::prelude::*;
 
@@ -75,6 +77,7 @@ const UP: [&str; 9] = [
         state text NOT NULL DEFAULT 'pending'
             CONSTRAINT outbox_delivery_state_check CHECK (state IN ('pending', 'sending', 'sent', 'dead', 'digested')),
         attempts integer NOT NULL DEFAULT 0,
+        claim_seq bigint NOT NULL DEFAULT 0,
         not_before timestamptz NOT NULL DEFAULT now(),
         claim_expires_at timestamptz,
         sent_at timestamptz,

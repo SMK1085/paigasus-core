@@ -90,6 +90,8 @@ pub struct EmailChannel {
     from: Mailbox,
     host_domain: String,
     step_timeout: Duration,
+    /// The relay needs `STARTTLS`.
+    starttls: bool,
 }
 
 impl EmailChannel {
@@ -128,6 +130,7 @@ impl EmailChannel {
             from: Mailbox::new(None, address),
             host_domain,
             step_timeout,
+            starttls: cfg.tls == SmtpTls::Starttls,
         })
     }
 
@@ -182,7 +185,23 @@ impl Channel for EmailChannel {
             Ok(Ok(response)) => SendResult::Sent {
                 provider_id: response.message().next().map(str::to_string).filter(|s| !s.is_empty()),
             },
+            Ok(Err(error)) if error.is_permanent() && !matches!(error.status().map(u16::from), Some(530 | 535)) => self.classify_permanent(&error).await,
             Ok(Err(error)) => classify_error(&error),
+            Err(_) => classify_smtp(SmtpStage::Connect, None),
+        }
+    }
+}
+
+impl EmailChannel {
+    /// `lettre` does not say which command got a 5xx reply. A refusal of `STARTTLS` or `AUTH` is
+    /// a host fault, and a refusal of `RCPT TO` is per message. So a 5xx reply is checked with a
+    /// new connection that does the connect, `STARTTLS` and `AUTH` steps and sends no mail. If
+    /// that connection fails, the fault is in the relay. If it works, the recipient was refused.
+    async fn classify_permanent(&self, error: &lettre::transport::smtp::Error) -> SendResult {
+        match tokio::time::timeout(self.step_timeout, self.transport.test_connection()).await {
+            Ok(Ok(_)) => classify_error(error),
+            Ok(Err(probe)) if probe.is_permanent() => classify_smtp(if self.starttls { SmtpStage::Tls } else { SmtpStage::Auth }, None),
+            Ok(Err(probe)) => classify_error(&probe),
             Err(_) => classify_smtp(SmtpStage::Connect, None),
         }
     }

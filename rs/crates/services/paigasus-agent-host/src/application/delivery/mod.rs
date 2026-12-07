@@ -232,7 +232,7 @@ impl DeliveryAdmin {
     pub async fn list_dead(&self, caller: &Caller, org: Uuid, principal: &PrincipalId, page_size: u32, page_token: &str) -> Result<(Vec<DeadDelivery>, Option<String>), AdminError> {
         self.access(caller, org, principal).await?;
         let size = page_size_of(page_size)?;
-        let scope = principal.uuid();
+        let scope = dead_list_scope(org, principal);
         let after = page_token::decode(page_token, scope, false)?;
         let page = self.store.list_dead(org, principal, PageRequest { size, after }).await.map_err(store_error)?;
         let next = page.next_after.map(|last| page_token::encode(scope, false, last));
@@ -327,6 +327,14 @@ fn log_write(action: &'static str, caller: &Caller, org: Uuid, principal: &Princ
         kind = kind.map(ChannelKind::as_str),
         "the delivery settings changed"
     );
+}
+
+/// The page token scope of a dead-delivery list: the org and the principal together, so a token
+/// of one org's list is not valid in another org's list of the same principal. The rotation makes
+/// the mix one-to-one for a fixed org and for a fixed principal. The token is opaque, not secret:
+/// the list query is bound to the org and the principal whatever the token says.
+fn dead_list_scope(org: Uuid, principal: &PrincipalId) -> Uuid {
+    Uuid::from_u128(org.as_u128().rotate_left(64) ^ principal.uuid().as_u128())
 }
 
 #[cfg(test)]

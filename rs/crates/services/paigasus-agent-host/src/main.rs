@@ -147,6 +147,9 @@ async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
     config.validate()?;
     paigasus_logging::init("paigasus-agent-host", &config.log_level);
+    for warning in config.startup_warnings() {
+        tracing::warn!("{warning}");
+    }
 
     // SMA-852: the agents live in the database. The pool starts whenever the worker is on, and it
     // takes the inboxes of the agents that exist, also those that are created later.

@@ -19,6 +19,9 @@ pub const TARGET_NOT_ALLOWED: &str = "target not allowed or not reachable";
 /// The longest email address, in bytes (the path limit of RFC 5321).
 const EMAIL_MAX_BYTES: usize = 254;
 
+/// The longest local part of an email address, in bytes (RFC 5321 4.5.3.1.1).
+const EMAIL_LOCAL_MAX_BYTES: usize = 64;
+
 /// Parse a webhook target. It must be `https`, with no user info and with a host. An IP literal
 /// must pass [`is_global`] unless `allow_private` is set. The `url` crate reads every IPv4 form
 /// (`2130706433`, `0x7f.1`, `0177.0.0.1`) as the plain address, so the check sees the real
@@ -44,7 +47,8 @@ pub fn parse_webhook_target(raw: &str, allow_private: bool) -> Result<Url, Admin
 }
 
 /// Check the syntax of an email address that an admin sets: one `@`, a local part and a domain
-/// that are not empty, no white space and no control character, at most 254 bytes. The send
+/// that are not empty, a local part of at most 64 bytes, no white space and no control character,
+/// at most 254 bytes. The send
 /// parses the address again. Every refusal is `InvalidField("target")`.
 pub fn parse_email_target(raw: &str) -> Result<String, AdminError> {
     let invalid = AdminError::InvalidField("target");
@@ -52,7 +56,7 @@ pub fn parse_email_target(raw: &str) -> Result<String, AdminError> {
         return Err(invalid);
     }
     match raw.split_once('@') {
-        Some((local, domain)) if !local.is_empty() && !domain.is_empty() && !domain.contains('@') => Ok(raw.to_owned()),
+        Some((local, domain)) if !local.is_empty() && local.len() <= EMAIL_LOCAL_MAX_BYTES && !domain.is_empty() && !domain.contains('@') => Ok(raw.to_owned()),
         _ => Err(invalid),
     }
 }

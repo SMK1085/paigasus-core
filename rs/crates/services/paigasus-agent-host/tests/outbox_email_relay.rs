@@ -25,6 +25,8 @@ struct Script {
     auth: &'static str,
     /// The reply to `RCPT TO`.
     rcpt: &'static str,
+    /// The reply to `STARTTLS`.
+    starttls: &'static str,
     /// Accept the connection and never write.
     silent: bool,
 }
@@ -35,6 +37,7 @@ impl Default for Script {
             extensions: vec![],
             auth: "235 ok",
             rcpt: "250 ok",
+            starttls: "220 ready to start TLS",
             silent: false,
         }
     }
@@ -79,6 +82,8 @@ async fn relay(script: Script) -> (u16, Arc<Mutex<Vec<String>>>) {
                         r
                     } else if upper.starts_with("AUTH") {
                         format!("{}\r\n", script.auth)
+                    } else if upper.starts_with("STARTTLS") {
+                        format!("{}\r\n", script.starttls)
                     } else if upper.starts_with("RCPT") {
                         format!("{}\r\n", script.rcpt)
                     } else if upper.starts_with("DATA") {
@@ -128,6 +133,7 @@ fn claim(agent_name: &str, subject: Option<&str>) -> ClaimedSend {
     ClaimedSend {
         head: Uuid::from_u128(0x01),
         attempts: 1,
+        claim_seq: 1,
         digest_id: None,
         channel: ChannelSnapshot {
             id: Uuid::from_u128(0x02),
@@ -175,6 +181,33 @@ async fn a_relay_without_starttls_is_a_host_wide_tls_fault() {
         ),
         "{result:?}"
     );
+}
+
+#[tokio::test]
+async fn a_5xx_reply_to_starttls_is_a_host_wide_tls_fault() {
+    for reply in ["550 5.7.0 no TLS here", "554 TLS not available"] {
+        let result = send(
+            Script {
+                extensions: vec!["STARTTLS"],
+                starttls: reply,
+                ..Script::default()
+            },
+            SmtpTls::Starttls,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                SendResult::ChannelFault {
+                    reason: FaultReason::Tls,
+                    host_wide: true,
+                    ..
+                }
+            ),
+            "{reply}: {result:?}"
+        );
+    }
 }
 
 #[tokio::test]

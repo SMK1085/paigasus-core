@@ -14,8 +14,12 @@
 //! `attempts + 1`. COMMIT. No transaction stays open across the send.
 //!
 //! **Record (transaction 2).** Lock the channel row (`FOR NO KEY UPDATE`), then one update of the
-//! head guarded on `state = 'sending' AND attempts = $claimed`. Zero rows means that a newer claim
-//! took the delivery (`Recorded::Superseded`).
+//! head guarded on `state = 'sending' AND claim_seq = $claimed`. Zero rows means that a newer claim
+//! took the delivery (`Recorded::Superseded`). The guard is the claim token `claim_seq`, not
+//! `attempts`: a redrive resets `attempts` and a channel fault gives an attempt back, but nothing
+//! lowers `claim_seq`, so a claim from before a redrive can never match a later claim. The back-off
+//! deadlines of a record use `clock_timestamp()`, so a wait for the channel lock does not shorten
+//! them.
 //!
 //! **Lock order.** The channel row, then the delivery rows in `seq` order (Global Constraints).
 //! Housekeeping is the exception: it writes delivery rows with no channel lock first. This is
@@ -97,26 +101,27 @@ const HEAD_SQL: &str = concat!(
 /// `$1` = delivery.
 const EXPIRE_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_error = 'expired', claim_expires_at = NULL WHERE id = $1";
 
-/// `$1` = delivery, `$2` = claim lease in seconds.
+/// `$1` = delivery, `$2` = claim lease in seconds. Every claim gets a new claim token.
 const CLAIM_SQL: &str = "UPDATE outbox_delivery SET state = 'sending', claim_expires_at = clock_timestamp() + make_interval(secs => $2), \
-     attempts = attempts + 1 WHERE id = $1 RETURNING attempts";
+     attempts = attempts + 1, claim_seq = claim_seq + 1 WHERE id = $1 RETURNING attempts, claim_seq";
 
 /// `$1` = channel.
 const RECORD_LOCK_CHANNEL_SQL: &str = "SELECT fault_count FROM delivery_channel WHERE id = $1 FOR NO KEY UPDATE";
 
-/// The guard of every record update: `$1` = head, `$2` = the claimed attempts.
+/// The guard of every record update: `$1` = head, `$2` = the claim token.
 macro_rules! guard {
     () => {
-        " WHERE id = $1 AND state = 'sending' AND attempts = $2"
+        " WHERE id = $1 AND state = 'sending' AND claim_seq = $2"
     };
 }
 
 /// `$3` = provider id.
 const SENT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'sent', sent_at = now(), provider_id = $3, claim_expires_at = NULL", guard!());
 
-/// `$3` = back-off in seconds, `$4` = last error. The `digest_id` stays.
+/// `$3` = back-off in seconds, `$4` = last error. The `digest_id` stays. The back-off starts after
+/// the channel lock is held (`clock_timestamp()`, not the transaction start).
 const TRANSIENT_SQL: &str = concat!(
-    "UPDATE outbox_delivery SET state = 'pending', not_before = now() + make_interval(secs => $3), last_error = $4, claim_expires_at = NULL",
+    "UPDATE outbox_delivery SET state = 'pending', not_before = clock_timestamp() + make_interval(secs => $3), last_error = $4, claim_expires_at = NULL",
     guard!()
 );
 
@@ -126,8 +131,8 @@ const PERMANENT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'dead', 
 /// The attempt is given back.
 const FAULT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'pending', attempts = attempts - 1, claim_expires_at = NULL", guard!());
 
-/// `$1` = channel, `$2` = back-off in seconds.
-const CHANNEL_FAULT_SQL: &str = "UPDATE delivery_channel SET fault_until = now() + make_interval(secs => $2), fault_count = fault_count + 1 WHERE id = $1";
+/// `$1` = channel, `$2` = back-off in seconds, from the time the lock is held.
+const CHANNEL_FAULT_SQL: &str = "UPDATE delivery_channel SET fault_until = clock_timestamp() + make_interval(secs => $2), fault_count = fault_count + 1 WHERE id = $1";
 
 /// `$1` = channel. No write when the count is already 0.
 const CHANNEL_OK_SQL: &str = "UPDATE delivery_channel SET fault_count = 0 WHERE id = $1 AND fault_count <> 0";
@@ -240,10 +245,11 @@ impl PgDeliveryQueue {
             self.claim_expiries.slot(row_to_channel(&ch)?.kind).fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         }
-        let claimed = claim_head(&tx, delivery, self.settings.claim_ttl).await?;
+        let (attempts, claim_seq) = claim_head(&tx, delivery, self.settings.claim_ttl).await?;
         let send = ClaimedSend {
             head: delivery,
-            attempts: claimed,
+            attempts,
+            claim_seq,
             digest_id: head.try_get("", "digest_id").map_err(store)?,
             channel: row_to_channel(&ch)?,
             items: vec![row_to_item(delivery, &head)?],
@@ -253,13 +259,14 @@ impl PgDeliveryQueue {
     }
 }
 
-async fn claim_head(tx: &DatabaseTransaction, delivery: Uuid, ttl: Duration) -> Result<i32, RepositoryError> {
+/// The new `attempts` and the new claim token of the head.
+async fn claim_head(tx: &DatabaseTransaction, delivery: Uuid, ttl: Duration) -> Result<(i32, i64), RepositoryError> {
     let row = tx
         .query_one_raw(stmt(CLAIM_SQL, vec![delivery.into(), ttl.as_secs_f64().into()]))
         .await
         .map_err(store)?
         .ok_or_else(|| RepositoryError::Store("the claim update returned no row".to_string()))?;
-    row.try_get("", "attempts").map_err(store)
+    Ok((row.try_get("", "attempts").map_err(store)?, row.try_get("", "claim_seq").map_err(store)?))
 }
 
 fn stmt(sql: &str, values: Vec<Value>) -> Statement {
@@ -338,7 +345,7 @@ impl DeliveryQueue for PgDeliveryQueue {
             return Ok(Recorded::Superseded);
         };
         let fault_count: i32 = ch.try_get("", "fault_count").map_err(store)?;
-        let guard = || -> Vec<Value> { vec![claim.head.into(), claim.attempts.into()] };
+        let guard = || -> Vec<Value> { vec![claim.head.into(), claim.claim_seq.into()] };
         let with = |extra: Vec<Value>| -> Vec<Value> { guard().into_iter().chain(extra).collect() };
         let (sql, values) = match result {
             SendResult::Sent { provider_id } => (SENT_SQL, with(vec![provider_id.clone().into()])),

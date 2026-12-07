@@ -82,11 +82,18 @@ impl TlsReceiver {
         let status = Arc::new(AtomicU16::new(status));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let (st, rq) = (status.clone(), requests.clone());
+        // The accept loop owns its connection tasks, so dropping the receiver (which aborts the
+        // loop) also aborts a connection that never finished its handshake.
         let task = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
             loop {
-                let Ok((tcp, _)) = listener.accept().await else { return };
+                let accepted = tokio::select! {
+                    accepted = listener.accept() => accepted,
+                    Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+                };
+                let Ok((tcp, _)) = accepted else { return };
                 let (acceptor, st, rq) = (acceptor.clone(), st.clone(), rq.clone());
-                tokio::spawn(async move {
+                connections.spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else { return };
                     let Some(request) = read_request(&mut tls).await else { return };
                     rq.lock().unwrap_or_else(PoisonError::into_inner).push(request);

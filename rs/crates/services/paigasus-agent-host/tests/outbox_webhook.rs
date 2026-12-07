@@ -56,6 +56,7 @@ fn claim(target: &str) -> ClaimedSend {
     ClaimedSend {
         head: Uuid::from_u128(0x01),
         attempts: 1,
+        claim_seq: 1,
         digest_id: None,
         channel: ChannelSnapshot {
             id: Uuid::from_u128(0x02),

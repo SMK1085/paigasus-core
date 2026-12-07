@@ -733,10 +733,18 @@ async fn list_dead_pages_with_a_token_of_the_principal() {
     let (items, next) = r.admin.list_dead(&c, org(), &me(), 2, "").await.unwrap();
     assert_eq!(items.iter().map(|d| d.id).collect::<Vec<_>>(), vec![u(1), u(2)]);
     let next = next.expect("a next page");
-    assert_eq!(next, crate::application::agents::page_token::encode(me().uuid(), false, u(2)));
-    let (items, next) = r.admin.list_dead(&c, org(), &me(), 2, &next).await.unwrap();
+    let (items, after) = r.admin.list_dead(&c, org(), &me(), 2, &next).await.unwrap();
     assert_eq!(items.iter().map(|d| d.id).collect::<Vec<_>>(), vec![u(3)]);
-    assert_eq!(next, None);
+    assert_eq!(after, None);
+    // Local review: the token is bound to the org too. The same principal's list in another org
+    // refuses it.
+    r.store.add_inbox(other_org(), &me());
+    let both = oidc(&me(), &[org(), other_org()]);
+    assert_eq!(r.admin.list_dead(&both, other_org(), &me(), 2, &next).await.unwrap_err(), AdminError::InvalidPageToken);
+    assert_eq!(r.admin.list_dead(&both, org(), &me(), 2, &next).await.unwrap().0.len(), 1);
+    // The plain principal token of the agent API form is not valid here.
+    let plain = crate::application::agents::page_token::encode(me().uuid(), false, u(2));
+    assert_eq!(r.admin.list_dead(&c, org(), &me(), 2, &plain).await.unwrap_err(), AdminError::InvalidPageToken);
     // A token of another principal's list is not valid here.
     let foreign = crate::application::agents::page_token::encode(them().uuid(), false, u(2));
     assert_eq!(r.admin.list_dead(&c, org(), &me(), 2, &foreign).await.unwrap_err(), AdminError::InvalidPageToken);
@@ -840,5 +848,12 @@ fn email_target_rules() {
     ] {
         assert_eq!(parse_email_target(bad).unwrap_err(), AdminError::InvalidField("target"), "{bad:?}");
     }
-    assert!(parse_email_target(&format!("{}@x.test", "a".repeat(247))).is_ok(), "254 bytes is the limit");
+    // 254 bytes is the limit: a 64-byte local part and a long domain.
+    let domain = format!("{}.{}.{}.test", "d".repeat(61), "e".repeat(61), "f".repeat(60));
+    let longest = format!("{}@{domain}", "a".repeat(64));
+    assert_eq!(longest.len(), 254);
+    assert!(parse_email_target(&longest).is_ok(), "254 bytes is the limit");
+    // Local review: SMTP limits the local part to 64 octets (RFC 5321 4.5.3.1.1).
+    assert_eq!(parse_email_target(&format!("{}@x.test", "a".repeat(65))).unwrap_err(), AdminError::InvalidField("target"));
+    assert_eq!(parse_email_target(&format!("{}@x.test", "a".repeat(247))).unwrap_err(), AdminError::InvalidField("target"));
 }

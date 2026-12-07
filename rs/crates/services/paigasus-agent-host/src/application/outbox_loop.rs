@@ -17,7 +17,9 @@
 //! **Faults.** A channel fault keeps the delivery `pending`, and the queue pauses the channel. A
 //! host fault (`host_wide`, for example an SMTP 535) also pauses every send of its kind on this
 //! replica, in memory, for `backoff(fault_backoff_base, n)`, where `n` counts the host faults in
-//! a row of the kind. A success of the kind resets `n`.
+//! a row of the kind. The send task starts the pause as soon as the adapter reports the fault,
+//! before the record, so a slow or failed record does not delay or skip it. A recorded success
+//! of the kind resets `n`.
 //!
 //! **Shutdown.** The loop reads the shutdown watch before each claim. After the signal it makes
 //! no new claim and waits for the sends in flight: each ends within `send_timeout`, and its record
@@ -143,7 +145,37 @@ pub struct Dispatcher {
     channels: ChannelSet,
     secrets: Option<Arc<dyn WebhookSecrets>>,
     settings: OutboxLoopSettings,
-    pauses: Mutex<HashMap<ChannelKind, HostPause>>,
+    pauses: Arc<HostPauses>,
+}
+
+/// The host pauses of this replica, shared with the send tasks.
+struct HostPauses {
+    base: Duration,
+    kinds: Mutex<HashMap<ChannelKind, HostPause>>,
+}
+
+impl HostPauses {
+    /// Start a host pause of `kind`, unless one is already running. One error log per pause.
+    fn pause(&self, kind: ChannelKind, reason: FaultReason, detail: &str) {
+        let now = Instant::now();
+        let mut pauses = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+        let pause = pauses.entry(kind).or_default();
+        if pause.until.is_some_and(|until| until > now) {
+            return;
+        }
+        pause.faults = pause.faults.saturating_add(1);
+        let wait = backoff(self.base, pause.faults);
+        pause.until = Some(now + wait);
+        tracing::error!(
+            kind = kind.as_str(),
+            reason = reason.as_str(),
+            %detail,
+            pause_secs = wait.as_secs(),
+            faults_in_a_row = pause.faults,
+            "a host fault pauses every {} send of this replica",
+            kind.as_str()
+        );
+    }
 }
 
 impl Dispatcher {
@@ -154,7 +186,10 @@ impl Dispatcher {
             channels,
             secrets,
             settings,
-            pauses: Mutex::new(HashMap::new()),
+            pauses: Arc::new(HostPauses {
+                base: settings.fault_backoff_base,
+                kinds: Mutex::new(HashMap::new()),
+            }),
         }
     }
 
@@ -167,7 +202,7 @@ impl Dispatcher {
     /// The kinds that a claim can ask for: an adapter exists and no host pause holds the kind.
     fn kinds(&self) -> Vec<ChannelKind> {
         let now = Instant::now();
-        let pauses = self.pauses.lock().unwrap_or_else(PoisonError::into_inner);
+        let pauses = self.pauses.kinds.lock().unwrap_or_else(PoisonError::into_inner);
         [ChannelKind::Webhook, ChannelKind::Email]
             .into_iter()
             .filter(|k| self.channels.get(*k).is_some())
@@ -224,8 +259,13 @@ impl Dispatcher {
             let secrets = self.secrets.clone();
             let queue = self.queue.clone();
             let timeout = self.settings.send_timeout;
+            let pauses = self.pauses.clone();
             let handle = flight.sends.spawn(async move {
                 let result = send(&*channel, secrets.as_deref(), &claim, timeout).await;
+                // The host pause does not wait for the record (see the module docs).
+                if let SendResult::ChannelFault { reason, host_wide: true, detail } = &result {
+                    pauses.pause(claim.channel.kind, *reason, detail);
+                }
                 let recorded = match tokio::time::timeout(RECORD_TIMEOUT, queue.record(&claim, &result)).await {
                     Ok(recorded) => recorded,
                     Err(_) => Err(RepositoryError::Store(format!("the record took longer than {} s", RECORD_TIMEOUT.as_secs()))),
@@ -301,43 +341,19 @@ impl Dispatcher {
         }
         match result {
             SendResult::Sent { .. } => {
-                let mut pauses = self.pauses.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut pauses = self.pauses.kinds.lock().unwrap_or_else(PoisonError::into_inner);
                 pauses.entry(kind).or_default().faults = 0;
             }
             SendResult::Permanent(error) => {
                 tracing::warn!(delivery = %head, %channel, kind = kind.as_str(), %error, "an outbox delivery failed for good");
             }
             SendResult::Transient(_) => {}
-            SendResult::ChannelFault { reason, host_wide, detail } => {
+            SendResult::ChannelFault { reason, detail, .. } => {
+                // The send task already started a host pause for a `host_wide` fault.
                 metrics::counter!(names::AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL, "kind" => kind.as_str(), "reason" => reason.as_str()).increment(1);
                 tracing::warn!(%channel, kind = kind.as_str(), reason = reason.as_str(), %detail, "an outbox channel faulted; the channel is paused");
-                if host_wide {
-                    self.pause_host(kind, reason, &detail);
-                }
             }
         }
-    }
-
-    /// Start a host pause of `kind`, unless one is already running. One error log per pause.
-    fn pause_host(&self, kind: ChannelKind, reason: FaultReason, detail: &str) {
-        let now = Instant::now();
-        let mut pauses = self.pauses.lock().unwrap_or_else(PoisonError::into_inner);
-        let pause = pauses.entry(kind).or_default();
-        if pause.until.is_some_and(|until| until > now) {
-            return;
-        }
-        pause.faults = pause.faults.saturating_add(1);
-        let wait = backoff(self.settings.fault_backoff_base, pause.faults);
-        pause.until = Some(now + wait);
-        tracing::error!(
-            kind = kind.as_str(),
-            reason = reason.as_str(),
-            %detail,
-            pause_secs = wait.as_secs(),
-            faults_in_a_row = pause.faults,
-            "a host fault pauses every {} send of this replica",
-            kind.as_str()
-        );
     }
 
     /// Run until the shutdown watch changes: housekeeping on its interval, claim rounds, and
@@ -416,7 +432,7 @@ async fn send(channel: &dyn Channel, secrets: Option<&dyn WebhookSecrets>, claim
     if let Ok(result) = tokio::time::timeout(timeout, channel.send(claim, &open)).await {
         result
     } else {
-        tracing::debug!(delivery = %claim.head, target = %redacted_target(claim), "an outbox send timed out");
+        tracing::debug!(delivery = %claim.head, kind = claim.channel.kind.as_str(), target = redacted_target(claim).as_deref(), "an outbox send timed out");
         SendResult::Transient("timeout".to_string())
     }
 }
@@ -433,11 +449,12 @@ fn open_secrets(secrets: Option<&dyn WebhookSecrets>, claim: &ClaimedSend) -> Re
     Ok(open)
 }
 
-/// The target as a log may show it: scheme and host only for a webhook.
-fn redacted_target(claim: &ClaimedSend) -> String {
+/// The target as a log may show it: scheme and host only for a webhook, and nothing for an
+/// email, because the recipient address is personal data.
+fn redacted_target(claim: &ClaimedSend) -> Option<String> {
     match claim.channel.kind {
-        ChannelKind::Webhook => address::redact_url(&claim.channel.target),
-        ChannelKind::Email => claim.channel.target.clone(),
+        ChannelKind::Webhook => Some(address::redact_url(&claim.channel.target)),
+        ChannelKind::Email => None,
     }
 }
 
@@ -608,6 +625,7 @@ mod tests {
         ClaimedSend {
             head: Uuid::new_v4(),
             attempts: 1,
+            claim_seq: 1,
             digest_id: None,
             channel: ChannelSnapshot {
                 id: Uuid::new_v4(),
@@ -672,6 +690,22 @@ mod tests {
         assert_eq!(queue.records(), vec![SendResult::Transient("timeout".into())]);
     }
 
+    /// Local review: the timeout log of an email send does not show the recipient address.
+    #[tokio::test(start_paused = true)]
+    async fn an_email_timeout_log_has_no_recipient() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Email)))]);
+        let mut slow = FakeChannel::new(ChannelKind::Email, sent());
+        slow.delay = settings().send_timeout * 2;
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), None, Some(Arc::new(slow)), false);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        d.run_pass(&rx).await;
+        assert_eq!(queue.records(), vec![SendResult::Transient("timeout".into())]);
+        assert!(logs.text().contains("an outbox send timed out"), "{}", logs.text());
+        assert!(logs.text().contains("kind=\"email\"") || logs.text().contains("kind=email"), "{}", logs.text());
+        assert!(!logs.text().contains("a@example.com"), "{}", logs.text());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_host_fault_pauses_every_email_send() {
         let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Email)))]);
@@ -699,6 +733,42 @@ mod tests {
         let before = queue.requests().len();
         d.run_pass(&rx).await;
         assert_eq!(queue.requests()[before].kinds, vec![ChannelKind::Webhook, ChannelKind::Email]);
+    }
+
+    /// Local review: the host pause starts when the adapter reports the fault. It does not wait
+    /// for the record, and a record that fails or times out does not cancel it.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_fault_pauses_email_before_the_record_ends() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Email)))]);
+        *queue.hang_record.lock().unwrap() = true;
+        let email = Arc::new(FakeChannel::new(
+            ChannelKind::Email,
+            Box::new(|| SendResult::ChannelFault {
+                reason: FaultReason::Auth,
+                host_wide: true,
+                detail: "smtp 535".into(),
+            }),
+        ));
+        let webhook = Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()));
+        let (tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(webhook), Some(email.clone()), true);
+        let task = tokio::spawn(d.run(rx));
+        // The record hangs for its 10 s limit. The claim rounds in that time skip email.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(email.calls(), 1);
+        // The first round makes two requests: the email claim, then an empty one before the send.
+        let requests = queue.requests();
+        assert!(requests.len() >= 3, "{requests:?}");
+        assert!(requests.iter().skip(2).all(|r| r.kinds == vec![ChannelKind::Webhook]), "{requests:?}");
+        // After the record times out, email stays paused for the rest of the 30 s pause.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let before = queue.requests().len();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let requests = queue.requests();
+        assert!(requests.len() > before);
+        assert!(requests[before..].iter().all(|r| r.kinds == vec![ChannelKind::Webhook]), "{requests:?}");
+        tx.send(()).unwrap();
+        task.await.expect("join").expect("never an error");
     }
 
     #[tokio::test]

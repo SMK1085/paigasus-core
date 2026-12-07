@@ -594,3 +594,68 @@ async fn no_transaction_is_open_after_claim_returns() {
     s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
     assert_eq!(scalar_i64(&s.db, idle_in_tx).await, 0, "after a record");
 }
+
+/// Local review: a redrive resets `attempts`, so a claim made before the redrive must not match
+/// the claim made after it. The claim token does not restart.
+#[tokio::test]
+async fn a_claim_from_before_a_redrive_is_superseded() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let stale = claim(&s.queue).await.expect("claim A");
+    assert_eq!(stale.attempts, 1);
+    exec(&s.db, &format!("UPDATE outbox_delivery SET claim_expires_at = now() - interval '1 second' WHERE id = '{}'", stale.head)).await;
+    let second = claim(&s.queue).await.expect("claim B after the lease of A expired");
+    assert_eq!(s.queue.record(&second, &SendResult::Permanent("http 400".into())).await.expect("record"), Recorded::Applied);
+    let store = PgDeliveryStore::new(s.db.clone());
+    assert_eq!(
+        store.redrive(u(ORG), &PrincipalId::from_uuid(u(PRINCIPAL)), stale.head).await.expect("redrive"),
+        RedriveOutcome::Redriven
+    );
+    let current = claim(&s.queue).await.expect("claim C after the redrive");
+    assert_eq!((current.head, current.attempts), (stale.head, 1), "the redrive restarted the attempts");
+    // Claim A records late. It must not change the delivery that claim C holds.
+    assert_eq!(s.queue.record(&stale, &SendResult::Permanent("http 400".into())).await.expect("record"), Recorded::Superseded);
+    assert_eq!(delivery_state(&s.db, stale.head).await.state, "sending");
+    assert_eq!(s.queue.record(&current, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Applied);
+    assert_eq!(delivery_state(&s.db, stale.head).await.state, "sent");
+}
+
+/// Local review: a record that waits for the channel lock still gets the full back-off. The
+/// deadline starts when the record holds the lock, not when its transaction started.
+#[tokio::test]
+async fn a_record_that_waits_for_the_channel_lock_keeps_the_full_back_off() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let fault = SendResult::ChannelFault {
+        reason: FaultReason::Connect,
+        host_wide: false,
+        detail: "connect".into(),
+    };
+    for (result, sql) in [
+        (
+            SendResult::Transient("http 503".into()),
+            "SELECT EXTRACT(EPOCH FROM not_before - clock_timestamp())::bigint AS n FROM outbox_delivery",
+        ),
+        (fault, "SELECT EXTRACT(EPOCH FROM fault_until - clock_timestamp())::bigint AS n FROM delivery_channel"),
+    ] {
+        exec(&s.db, "UPDATE outbox_delivery SET not_before = now()").await;
+        exec(&s.db, "UPDATE delivery_channel SET fault_until = NULL, fault_count = 0").await;
+        let c = claim(&s.queue).await.expect("the head");
+        let other = connect(&s.url).await;
+        let tx = other.begin().await.expect("begin");
+        tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{channel}' FOR NO KEY UPDATE"))
+            .await
+            .expect("lock");
+        let queue = s.queue.clone();
+        let record = tokio::spawn(async move { queue.record(&c, &result).await });
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!record.is_finished(), "the record waits for the channel lock");
+        tx.commit().await.expect("commit");
+        assert_eq!(record.await.expect("join").expect("record"), Recorded::Applied);
+        // The back-off is 30 s from the end of the wait, not 26 s.
+        let wait = secs_from_now(&s.db, sql).await;
+        assert!((29..=31).contains(&wait), "{sql}: {wait}");
+    }
+}

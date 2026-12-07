@@ -323,14 +323,17 @@ Each pass:
    4. Lock the head delivery and, for a digest, the deliveries after it (§5.6), in `seq` order,
       with plain `FOR UPDATE` (no `SKIP LOCKED`). Stop at the first delivery that is not ready.
    5. Set `state = 'sending'`, `claim_expires_at = clock_timestamp() + claim_ttl`, and increment
-      `attempts` on the head only. For a digest, write one new `digest_id` on every member. Commit.
+      `attempts` and `claim_seq` on the head only. For a digest, write one new `digest_id` on every member. Commit.
 2. **Send (no transaction).** Build the CloudEvent, call the channel adapter with a timeout
-   (`outbox.send_timeout_secs`, default 30 s, below `claim_ttl`, default 120 s).
+   (`outbox.send_timeout_secs`, default 30 s). The send, plus the record (limit 10 s), plus 5 s
+   must stay below `claim_ttl`, default 120 s.
 3. **Record (transaction 2, short).** Lock the channel row (`FOR NO KEY UPDATE`), then the
-   deliveries. Guarded on `state = 'sending' AND attempts = $claimed` of the head:
+   deliveries. Guarded on `state = 'sending' AND claim_seq = $claimed` of the head. `claim_seq` is a
+   per-delivery counter: every claim increments it, and redrive does not reset it, so a stale
+   claim never matches again. Back-off deadlines use `clock_timestamp()` after the channel lock:
    - success: the head becomes `sent` with `sent_at`, the other digest members become
      `digested`; store the provider id if one came back;
-   - delivery error (transient): back to `pending`, `not_before = now() + backoff(attempts)`,
+   - delivery error (transient): back to `pending`, `not_before = clock_timestamp() + backoff(attempts)`,
      `last_error`; the `digest_id` stays;
    - delivery error (permanent): `dead`, `last_error`; for a digest, every member is `dead`;
    - channel fault: back to `pending` with the attempt given back, and the channel gets
@@ -584,7 +587,7 @@ agent host has no IAM service credential: it calls IAM only with the caller's ow
 `concurrency`, `claim_ttl_secs`, `send_timeout_secs`, `max_age_hours`, `backoff_base_secs`,
 `max_messages_per_run`, `exempt_rate_limit_per_hour`, `digest_max_items`,
 `digest_item_max_chars`, `retention_days`, `secret_key_file`, `webhook.allow_private_targets`, and
-`smtp`. `Config::validate` checks `send_timeout < claim_ttl`, and `retention_days * 24 >
+`smtp`. `Config::validate` checks `send_timeout + 10 s (record limit) + 5 s < claim_ttl`, and `retention_days * 24 >
 max_age_hours`.
 
 `outbox.enabled = false` turns off only the dispatcher. `send_message` still queues messages, so

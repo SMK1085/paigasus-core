@@ -22,7 +22,7 @@ use support::commit::{committer_with_faults, completed_record, inbox_scope};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::lease::{insert_pending_event, insert_run};
 use support::outbox::{insert_channel, insert_delivery, insert_message};
-use support::{scalar_bool, scalar_i64};
+use support::{connect, scalar_bool, scalar_i64};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -52,19 +52,20 @@ fn other() -> PrincipalId {
 
 struct Setup {
     _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    url: String,
     db: DatabaseConnection,
     store: PgDeliveryStore,
 }
 
 /// A migrated database with two inboxes (two principals of org 1), each with a run and a thread.
 async fn setup() -> Option<Setup> {
-    let (node, _url, db) = migrated_postgres().await?;
+    let (node, url, db) = migrated_postgres().await?;
     insert_inbox(&db, u(ORG), u(INBOX), u(AGENT), u(PRINCIPAL)).await;
     insert_run(&db, u(INBOX), u(RUN), u(THREAD), 1).await;
     insert_inbox(&db, u(ORG), u(OTHER_INBOX), u(OTHER_AGENT), u(OTHER_PRINCIPAL)).await;
     insert_run(&db, u(OTHER_INBOX), u(OTHER_RUN), u(OTHER_THREAD), 1).await;
     let store = PgDeliveryStore::new(db.clone());
-    Some(Setup { _node: node, db, store })
+    Some(Setup { _node: node, url, db, store })
 }
 
 async fn n(db: &DatabaseConnection, sql: &str) -> i64 {
@@ -400,6 +401,26 @@ async fn redrive_resets_a_dead_delivery() {
     // A pending delivery is not dead.
     assert_eq!(s.store.redrive(u(ORG), &me(), d).await.expect("redrive"), RedriveOutcome::NotDead);
     assert_eq!(s.store.redrive(u(ORG), &me(), Uuid::new_v4()).await.expect("redrive"), RedriveOutcome::NotFound);
+}
+
+/// Local review: retention can delete the dead delivery while the redrive waits for the channel
+/// lock. The redrive then answers `NotFound`, not `NotDead`.
+#[tokio::test]
+async fn redrive_of_a_delivery_deleted_during_the_channel_wait_is_not_found() {
+    let Some(s) = setup().await else { return };
+    let chan = insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let seq = message(&s, 1001).await;
+    let d = insert_delivery(&s.db, u(1001), Some(chan), u(INBOX), seq, "dead", 1).await;
+    let other = connect(&s.url).await;
+    let tx = other.begin().await.expect("begin");
+    tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{chan}' FOR UPDATE")).await.expect("lock");
+    let store = s.store.clone();
+    let redrive = tokio::spawn(async move { store.redrive(u(ORG), &me(), d).await });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!redrive.is_finished(), "the redrive waits for the channel lock");
+    s.db.execute_unprepared(&format!("DELETE FROM outbox_delivery WHERE id = '{d}'")).await.expect("delete");
+    tx.commit().await.expect("commit");
+    assert_eq!(redrive.await.expect("join").expect("redrive"), RedriveOutcome::NotFound);
 }
 
 #[tokio::test]

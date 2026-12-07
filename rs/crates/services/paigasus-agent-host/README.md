@@ -74,8 +74,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.enabled` | `AGENT_HOST_OUTBOX__ENABLED` | `true` | Run the outbox dispatcher. `false` stops only the dispatcher: `send_message` still queues messages. A replica with the worker pool and no dispatcher logs one warning at start. |
 | `outbox.poll_interval_secs` | `AGENT_HOST_OUTBOX__POLL_INTERVAL_SECS` | `2` | Seconds between two claim rounds of the dispatcher. When every slot is full, a send that ends starts the next round at once. Range: 1 to 300. |
 | `outbox.concurrency` | `AGENT_HOST_OUTBOX__CONCURRENCY` | `8` | Most sends in flight on this replica, each on another channel. Range: 1 to 64. |
-| `outbox.send_timeout_secs` | `AGENT_HOST_OUTBOX__SEND_TIMEOUT_SECS` | `30` | Time limit of one send. A longer send is a transient error. Range: 1 to 3600, and less than `outbox.claim_ttl_secs`. With `[outbox.smtp]` set, more than 20. The shutdown drain waits this long plus 12 s. |
-| `outbox.claim_ttl_secs` | `AGENT_HOST_OUTBOX__CLAIM_TTL_SECS` | `120` | Claim lease of one send. A claim that is not recorded in this time is claimed again. Range: 10 to 3600. |
+| `outbox.send_timeout_secs` | `AGENT_HOST_OUTBOX__SEND_TIMEOUT_SECS` | `30` | Time limit of one send. A longer send is a transient error. Range: 1 to 3600. With `[outbox.smtp]` set, more than 20. The shutdown drain waits this long plus 12 s. |
+| `outbox.claim_ttl_secs` | `AGENT_HOST_OUTBOX__CLAIM_TTL_SECS` | `120` | Claim lease of one send. A claim that is not recorded in this time is claimed again. Range: 10 to 3600, and more than `outbox.send_timeout_secs` plus 15 s (the 10 s record limit and a 5 s margin). The lease is not renewed, so it must outlast the send and the record. |
 | `outbox.max_messages_per_run` | `AGENT_HOST_OUTBOX__MAX_MESSAGES_PER_RUN` | `5` | Most messages that one run can queue. The next call gets a refusal text. Range: 1 to 50. |
 | `outbox.max_age_hours` | `AGENT_HOST_OUTBOX__MAX_AGE_HOURS` | `168` | A delivery older than this goes to `dead` with `last_error = 'expired'`. The age starts at the creation of the message, or at the last redrive. Range: 1 to 8760. |
 | `outbox.backoff_base_secs` | `AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS` | `30` | First retry delay. It doubles with each attempt, up to 1 hour. There is no attempt limit. Range: 1 to 3600. |
@@ -1143,8 +1143,12 @@ own email channel. An older IAM returns no email, and that write fails with
 `agent_host_outbox_recent_skipped_total`, `agent_host_outbox_deliveries_total{kind, result}`
 (`sent`, `retry`, `dead`), `agent_host_outbox_channel_faults_total{kind, reason}`,
 `agent_host_outbox_oldest_pending_age_seconds{kind}`, `agent_host_outbox_dead_deliveries` and
-`agent_host_run_reports_total{report}`. A dispatcher that is off shows as a growing
-`agent_host_outbox_oldest_pending_age_seconds`.
+`agent_host_run_reports_total{report}`. Only a replica that runs the dispatcher sets the two
+gauges, from housekeeping once a minute. A replica with `outbox.enabled = false` sets no outbox
+gauge. So when no replica runs the dispatcher, the gauges have no sample: alert on the absence of
+`agent_host_outbox_oldest_pending_age_seconds`, not only on its value. A kind that no dispatcher
+can send (for example `email` when no replica has `[outbox.smtp]`) shows as a growing
+`agent_host_outbox_oldest_pending_age_seconds{kind="email"}`, up to `outbox.max_age_hours`.
 
 ## Migrations
 

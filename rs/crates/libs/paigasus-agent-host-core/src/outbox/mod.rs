@@ -211,7 +211,11 @@ pub struct ClaimedItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedSend {
     pub head: Uuid,
+    /// The attempt count after this claim. It sets the back-off. A redrive resets it.
     pub attempts: i32,
+    /// The claim token. Every claim of the delivery gets a higher one, and a redrive does not
+    /// reset it. The record of this claim is guarded on it.
+    pub claim_seq: i64,
     pub digest_id: Option<Uuid>,
     pub channel: ChannelSnapshot,
     pub items: Vec<ClaimedItem>,

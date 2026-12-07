@@ -15,7 +15,7 @@ use paigasus_agent_host_core::outbox::{
 };
 use paigasus_agent_host_core::ports::RepositoryError;
 use paigasus_agent_host_core::registry::{PAGE_SIZE_DEFAULT, Page, PageRequest};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, QueryResult, Statement, TransactionTrait, Value};
+use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, DatabaseConnection, IsolationLevel, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
 use super::time::from_micros;
@@ -163,7 +163,10 @@ impl DeliveryStore for PgDeliveryStore {
 
     async fn get(&self, org: Uuid, principal: &PrincipalId) -> Result<DeliveryView, RepositoryError> {
         let values = || vec![org.into(), principal.uuid().into()];
-        let settings = match self.db.query_one_raw(stmt(GET_SETTINGS_SQL, values())).await.map_err(store)? {
+        // One snapshot for both reads: a channel create commits its default settings with it, so
+        // the view must not show the channel without the settings.
+        let tx = self.db.begin_with_config(Some(IsolationLevel::RepeatableRead), Some(AccessMode::ReadOnly)).await.map_err(store)?;
+        let settings = match tx.query_one_raw(stmt(GET_SETTINGS_SQL, values())).await.map_err(store)? {
             None => None,
             Some(row) => {
                 let start: Option<String> = row.try_get("", "quiet_start").map_err(store)?;
@@ -182,7 +185,8 @@ impl DeliveryStore for PgDeliveryStore {
                 Some((s, ts(row.try_get("", "updated_us").map_err(store)?)?, row.try_get("", "updated_by").map_err(store)?))
             }
         };
-        let rows = self.db.query_all_raw(stmt(GET_CHANNELS_SQL, values())).await.map_err(store)?;
+        let rows = tx.query_all_raw(stmt(GET_CHANNELS_SQL, values())).await.map_err(store)?;
+        tx.commit().await.map_err(store)?;
         let channels = rows.iter().map(row_to_channel).collect::<Result<Vec<_>, _>>()?;
         Ok(DeliveryView { settings, channels })
     }
@@ -326,7 +330,17 @@ impl DeliveryStore for PgDeliveryStore {
             return Ok(RedriveOutcome::ChannelDeleted);
         }
         let changed = tx.execute_raw(stmt(REDRIVE_SQL, vec![delivery.into(), channel.into()])).await.map_err(store)?.rows_affected();
-        tx.commit().await.map_err(store)?;
-        Ok(if changed == 1 { RedriveOutcome::Redriven } else { RedriveOutcome::NotDead })
+        if changed == 1 {
+            tx.commit().await.map_err(store)?;
+            return Ok(RedriveOutcome::Redriven);
+        }
+        // The row changed while the redrive waited for the channel lock. A new statement reads
+        // the committed state: retention deleted it, or another request redrove it.
+        let now = tx
+            .query_one_raw(stmt(REDRIVE_PEEK_SQL, vec![org.into(), principal.uuid().into(), delivery.into()]))
+            .await
+            .map_err(store)?;
+        tx.rollback().await.map_err(store)?;
+        Ok(if now.is_none() { RedriveOutcome::NotFound } else { RedriveOutcome::NotDead })
     }
 }

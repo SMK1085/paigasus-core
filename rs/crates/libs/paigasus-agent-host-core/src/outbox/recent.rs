@@ -13,14 +13,8 @@ pub const RECENT_LINE_MAX_BYTES: usize = 256;
 
 const SUMMARY_MAX_CHARS: usize = 80;
 
-/// One line of the file for one queued message.
-pub fn recent_line(m: &QueuedMessage) -> String {
-    let source: String = match &m.subject {
-        Some(subject) => subject.clone(),
-        None => m.body.chars().take(SUMMARY_MAX_CHARS).collect(),
-    };
-    let summary: String = source.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let mut line = format!("- {} · {}", m.queued_at.strftime("%Y-%m-%dT%H:%M:%SZ"), summary);
+/// Cut `line` to `RECENT_LINE_MAX_BYTES` bytes, on a char boundary.
+fn cut_line(mut line: String) -> String {
     if line.len() > RECENT_LINE_MAX_BYTES {
         let mut end = RECENT_LINE_MAX_BYTES;
         while !line.is_char_boundary(end) {
@@ -31,10 +25,21 @@ pub fn recent_line(m: &QueuedMessage) -> String {
     line
 }
 
+/// One line of the file for one queued message.
+pub fn recent_line(m: &QueuedMessage) -> String {
+    let source: String = match &m.subject {
+        Some(subject) => subject.clone(),
+        None => m.body.chars().take(SUMMARY_MAX_CHARS).collect(),
+    };
+    let summary: String = source.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line = format!("- {} · {}", m.queued_at.strftime("%Y-%m-%dT%H:%M:%SZ"), summary);
+    cut_line(line)
+}
+
 /// Put the lines of `messages` (newest last) before `base`, newest first, then trim from the bottom.
 pub fn prepend_recent(base: &str, messages: &[QueuedMessage]) -> String {
     let mut lines: Vec<String> = messages.iter().rev().map(recent_line).collect();
-    lines.extend(base.lines().map(str::to_owned));
+    lines.extend(base.lines().map(|l| cut_line(l.to_owned())));
     lines.truncate(RECENT_MAX_LINES);
     while !lines.is_empty() && lines.iter().map(String::len).sum::<usize>() + lines.len() - 1 > RECENT_MAX_BYTES {
         lines.pop();
@@ -77,6 +82,18 @@ mod tests {
     }
 
     #[test]
+    fn an_overlong_base_line_is_cut_on_a_char_boundary() {
+        // 100 ASCII bytes, then 3-byte chars: byte 256 falls inside a char (156 = 52 * 3).
+        let long = format!("{}{}", "a".repeat(100), "€".repeat(60));
+        let out = prepend_recent(&format!("{long}\n- short"), &[msg(Some("new"), "x")]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1].len(), 100 + 52 * 3);
+        assert_eq!(lines[1].matches('€').count(), 52);
+        assert_eq!(lines[2], "- short");
+    }
+
+    #[test]
     fn newest_first() {
         let out = prepend_recent("- old", &[msg(Some("first"), "x"), msg(Some("second"), "x")]);
         assert_eq!(out.lines().collect::<Vec<_>>(), ["- 2026-12-07T21:00:00Z · second", "- 2026-12-07T21:00:00Z · first", "- old"]);
@@ -97,8 +114,8 @@ mod tests {
     fn base_with_total(total: usize) -> (String, usize) {
         let new_len = recent_line(&msg(Some("new"), "x")).len();
         let n = 19;
-        let last = total - new_len - n - (n - 1) * 200;
-        let mut lines: Vec<String> = (0..n - 1).map(|i| format!("{i:<200}")).collect();
+        let last = total - new_len - n - (n - 1) * 215;
+        let mut lines: Vec<String> = (0..n - 1).map(|i| format!("{i:<215}")).collect();
         lines.push(format!("{:<last$}", "last"));
         (lines.join("\n"), last)
     }
