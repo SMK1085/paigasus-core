@@ -67,6 +67,8 @@ impl WebhookSecrets for SecretBox {
         let mut buf = secret.as_bytes().to_vec();
         self.key
             .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(channel.as_bytes()), &mut buf)
+            // ring fails here only for an input over its length limit. The interface has no
+            // better variant, and a 32-byte secret never reaches the limit.
             .map_err(|_| SecretError::Random)?;
         let mut ciphertext = Vec::with_capacity(NONCE_LEN + buf.len());
         ciphertext.extend_from_slice(&nonce_bytes);
@@ -160,10 +162,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for len in [31usize, 33] {
             let path = dir.join(format!("key{len}"));
-            std::fs::write(&path, vec![0x5au8; len]).unwrap();
+            std::fs::write(&path, vec![0x51u8; len]).unwrap();
             let err = format!("{:#}", SecretBox::from_key_file(&path).unwrap_err());
-            assert!(err.contains(&path.display().to_string()), "{err}");
-            assert!(!err.contains("5a") && !err.contains("90"), "{err}");
+            let shown = path.display().to_string();
+            assert!(err.contains(&shown), "{err}");
+            // Remove the random path first. Only the fixed text is left to check for key bytes.
+            let rest = err.replace(&shown, "");
+            assert!(!rest.contains("51") && !rest.contains("QQ"), "{err}");
         }
         let ok = dir.join("key32");
         std::fs::write(&ok, KEY).unwrap();
