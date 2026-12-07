@@ -357,6 +357,8 @@ pub(crate) struct FakeRunner {
     pub drift: Option<Arc<AtomicBool>>,
     /// A path that the run removes from the workspace.
     pub delete: Option<&'static str>,
+    /// A second memory write of the run.
+    pub also_write: Option<(&'static str, &'static str)>,
     calls: AtomicUsize,
     turns: StdMutex<Vec<UserTurn>>,
     panic_next: AtomicBool,
@@ -396,6 +398,7 @@ impl FakeRunner {
             messages: Vec::new(),
             drift: None,
             delete: None,
+            also_write: None,
             calls: AtomicUsize::new(0),
             turns: StdMutex::new(Vec::new()),
             panic_next: AtomicBool::new(false),
@@ -483,6 +486,10 @@ impl AgentRunner for FakeRunner {
         assert!(!self.panic_next.swap(false, Ordering::SeqCst), "the fake runner panics once");
         lock(&self.turns).push(spec.turn.clone());
         if let Some((path, content)) = self.write {
+            let path = MemoryPath::parse(path).expect("a test path");
+            spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");
+        }
+        if let Some((path, content)) = self.also_write {
             let path = MemoryPath::parse(path).expect("a test path");
             spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");
         }

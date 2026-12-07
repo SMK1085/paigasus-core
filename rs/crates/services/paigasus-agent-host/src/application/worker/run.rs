@@ -372,12 +372,16 @@ impl RunWorker {
         let (memory, queued, fallback) = if full {
             let fallback = ws.lock().await.pending();
             let queued = outbox.lock().await.take();
-            match self.write_recent(keeper, shutdown, &ws, &queued).await {
-                Ok(()) => {}
+            let written = match self.write_recent(keeper, shutdown, claim, inbox, &ws, &queued).await {
+                Ok(written) => written,
                 Err(Recent::Interrupted(why)) => return interrupted_run(why),
                 Err(Recent::Store(e)) => return self.transient(keeper, claim, &passed, e, None, usage).await,
-            }
-            (ws.lock().await.take_changes(), queued, Some(fallback))
+            };
+            let taken = ws.lock().await.take_changes();
+            // A refused host line can leave the workspace without the agent's own changes (a
+            // conflict drops its group). The copy from before the write has them all.
+            let memory = if written { taken } else { fallback.clone() };
+            (memory, queued, Some(fallback))
         } else {
             (ws.lock().await.take_changes(), Vec::new(), None)
         };
@@ -406,10 +410,18 @@ impl RunWorker {
     }
 
     /// Put the lines of the queued messages at the top of `/messages/recent.md` (spec §5.9). A cap
-    /// or a conflict keeps the messages and drops the line. A store error is a transient end.
-    async fn write_recent(&self, keeper: &LeaseKeeper, shutdown: &CancellationToken, ws: &Arc<Mutex<MemoryWorkspace>>, queued: &[QueuedMessage]) -> Result<(), Recent> {
+    /// or a conflict keeps the messages and drops the line (`false`). A store error is a transient end.
+    async fn write_recent(
+        &self,
+        keeper: &LeaseKeeper,
+        shutdown: &CancellationToken,
+        claim: &Claim,
+        inbox: &InboxId,
+        ws: &Arc<Mutex<MemoryWorkspace>>,
+        queued: &[QueuedMessage],
+    ) -> Result<bool, Recent> {
         if queued.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let path = MemoryPath::parse(MESSAGES_RECENT).expect("the recent path is valid");
         let written = guarded(keeper, shutdown, async {
@@ -420,12 +432,12 @@ impl RunWorker {
         .await
         .map_err(Recent::Interrupted)?;
         match written {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(true),
             // F17: the run must not fail for a report line. The messages stay, the line goes.
             Err(e @ (WorkspaceError::Cap(_) | WorkspaceError::Conflict { .. })) => {
-                tracing::warn!(error = %e, "the host line for recent.md was not written; the messages stay");
+                tracing::warn!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = %e, "the host line for recent.md was not written; the messages stay");
                 metrics::counter!(names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL).increment(1);
-                Ok(())
+                Ok(false)
             }
             Err(e) => Err(Recent::Store(e.to_string())),
         }
@@ -1967,6 +1979,32 @@ mod tests {
         assert!(commits[0].memory.changes.get(&recent_path()).is_none());
         let counters = Counters::take(&recorder);
         assert_eq!(counters.get(names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL, None), 1);
+    }
+
+    /// F17 review: a conflict on the host write drops the agent's own changes from the workspace.
+    /// The commit must still hold them: the agent's own recent.md and a sibling file.
+    #[tokio::test(start_paused = true)]
+    async fn a_conflict_on_the_host_write_keeps_the_agents_own_changes() {
+        let drift = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runner = two_messages_runner();
+        runner.write = Some(("/messages/recent.md", "- mine"));
+        runner.also_write = Some(("/tasks/t1.md", "progress"));
+        runner.drift = Some(drift.clone());
+        let mut parts = channel_parts(runner);
+        parts.memory = TestMemoryStore {
+            drift: Some(drift),
+            ..TestMemoryStore::default()
+        };
+        let r = rig(parts);
+        seed(&r.memory, "/messages/recent.md", "- old").await;
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits[0].outbox.len(), 2);
+        let Some(MemoryChange::Put { content, .. }) = commits[0].memory.changes.get(&recent_path()) else {
+            panic!("the agent's own recent.md change is gone: {:?}", commits[0].memory.changes);
+        };
+        assert_eq!(content, "- mine");
+        assert_eq!(commits[0].memory.changes.len(), 2, "the sibling change stays");
     }
 
     #[tokio::test(start_paused = true)]
