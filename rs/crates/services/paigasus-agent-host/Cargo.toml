@@ -61,6 +61,8 @@ paigasus-agent-host-core = { workspace = true }
 # `adapters::helikon::memory_tool::run_nonce` — a random value per run. `v4` needs `getrandom`,
 # which this native-only service crate may use. `tests/memory_pg.rs` also reads scope UUIDs.
 uuid = { workspace = true, features = ["serde", "v4"] }
+# `application::delivery::target` — the WHATWG parse of a webhook target (SMA-792).
+url = { workspace = true }
 jiff = { workspace = true }
 # `adapters::id` — the kernel mints a UUIDv7 from the host clock and `rand` entropy.
 paigasus-kernel = { workspace = true }

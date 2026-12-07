@@ -217,7 +217,7 @@ fn in_org(key: ResourceKey, row_org: Uuid) -> bool {
 
 /// The page size of a request: `0` is the default, `1..=PAGE_SIZE_MAX` is kept, and a larger
 /// value is [`AdminError::InvalidPagination`].
-fn page_size_of(requested: u32) -> Result<u32, AdminError> {
+pub(crate) fn page_size_of(requested: u32) -> Result<u32, AdminError> {
     match requested {
         0 => Ok(PAGE_SIZE_DEFAULT),
         size if size <= PAGE_SIZE_MAX => Ok(size),

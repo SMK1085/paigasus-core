@@ -174,6 +174,18 @@ pub struct OutboxConfig {
     /// The file with the 32-byte key that seals webhook secrets. `None` means no key.
     #[serde(default)]
     pub secret_key_file: Option<std::path::PathBuf>,
+    /// The webhook channel.
+    #[serde(default)]
+    pub webhook: OutboxWebhookConfig,
+}
+
+/// The webhook channel of the outbox (SMA-792).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OutboxWebhookConfig {
+    /// A development flag: allow a webhook target with a private or other not globally
+    /// reachable address. Default `false`. [`Config::validate`] logs a warning when it is on.
+    #[serde(default)]
+    pub allow_private_targets: bool,
 }
 
 /// The timers (spec §9.1, §9.2). Every number has a range that [`Config::validate`] checks.
@@ -1185,6 +1197,7 @@ impl Config {
             outbox: OutboxConfig {
                 max_messages_per_run: 5,
                 secret_key_file: None,
+                webhook: OutboxWebhookConfig::default(),
             },
             run: RunSettings { max_turns: 16, timeout_secs: 300 },
             retry: RetrySettings {
@@ -1330,6 +1343,9 @@ impl Config {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange { key, value, min, max });
             }
+        }
+        if self.outbox.webhook.allow_private_targets {
+            tracing::warn!("outbox.webhook.allow_private_targets is on: a webhook can reach a private address; use it for local tests only");
         }
         if retry.max_delay_secs < retry.base_delay_secs {
             return Err(ConfigError::RetryMaxBelowBase {
@@ -1729,6 +1745,7 @@ mod tests {
             let cfg = with_url();
             assert_eq!(cfg.outbox.max_messages_per_run, 5);
             assert_eq!(cfg.outbox.secret_key_file, None);
+            assert!(!cfg.outbox.webhook.allow_private_targets);
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
@@ -1742,6 +1759,27 @@ mod tests {
             let cfg = with_url();
             assert_eq!(cfg.outbox.max_messages_per_run, 2);
             assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn allow_private_targets_logs_a_warning() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS", "true");
+            let cfg = with_url();
+            assert!(cfg.outbox.webhook.allow_private_targets);
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+            assert_eq!(cfg.validate(), Ok(()));
+            assert!(logs.text().contains("outbox.webhook.allow_private_targets is on"), "{}", logs.text());
+            drop(_guard);
+            // The flag off: no warning.
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+            let mut off = cfg.clone();
+            off.outbox.webhook.allow_private_targets = false;
+            assert_eq!(off.validate(), Ok(()));
+            assert!(!logs.text().contains("allow_private_targets"), "{}", logs.text());
             Ok(())
         });
     }

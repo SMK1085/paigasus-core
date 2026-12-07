@@ -51,6 +51,15 @@ pub enum AdminError {
     InvalidUuid,
     /// A query parameter is not valid (the REST transport sets this).
     InvalidQueryParameter,
+    /// The row does not exist for a caller that may see it (delivery settings, SMA-792). The
+    /// delivery service returns it only after the authorisation.
+    NotFound,
+    /// The host or the principal is not in a state that allows the call. The value is the fixed
+    /// message, never a caller value.
+    FailedPrecondition(&'static str),
+    /// A webhook target breaks the target rules. The answer has the one generic text
+    /// (`TARGET_NOT_ALLOWED`) and never says which rule.
+    TargetNotAllowed,
 }
 
 impl From<AuthError> for AdminError {

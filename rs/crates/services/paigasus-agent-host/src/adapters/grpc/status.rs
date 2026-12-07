@@ -26,7 +26,8 @@ fn code_of(reason: ErrorReason) -> Code {
         ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating => Code::Unavailable,
         ErrorReason::AgentNameTaken | ErrorReason::InboxExists => Code::AlreadyExists,
         ErrorReason::AgentVersionMismatch => Code::Aborted,
-        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken => Code::FailedPrecondition,
+        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken | ErrorReason::CapabilityDisabled => Code::FailedPrecondition,
+        ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
         | ErrorReason::InvalidAgentField
@@ -104,6 +105,9 @@ mod tests {
             AdminError::InvalidRequestSchema,
             AdminError::InvalidUuid,
             AdminError::InvalidQueryParameter,
+            AdminError::NotFound,
+            AdminError::FailedPrecondition("the delivery is not dead"),
+            AdminError::TargetNotAllowed,
         ]
     }
 
@@ -142,6 +146,9 @@ mod tests {
             Code::InvalidArgument,
             Code::InvalidArgument,
             Code::InvalidArgument,
+            Code::InvalidArgument,
+            Code::NotFound,
+            Code::FailedPrecondition,
             Code::InvalidArgument,
         ];
         let errors = all_errors();
