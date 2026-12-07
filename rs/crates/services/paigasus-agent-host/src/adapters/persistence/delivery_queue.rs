@@ -18,12 +18,15 @@
 //! took the delivery (`Recorded::Superseded`).
 //!
 //! **Lock order.** The channel row, then the delivery rows in `seq` order (Global Constraints).
-//! Housekeeping is the exception: it writes delivery rows with no channel lock first. It touches
-//! only rows with a NULL channel and not-final rows of disabled or faulted channels, which the
-//! claim does not select, so this is accepted for PR 1. Each housekeeping statement locks its rows
-//! in `seq`, `id` order. A deadlock with a concurrent `ON DELETE SET NULL` cascade of
-//! `DeleteChannel` is still possible: Postgres then aborts one of the two transactions, and
-//! housekeeping returns the error and runs again on the next pass.
+//! Housekeeping is the exception: it writes delivery rows with no channel lock first. This is
+//! accepted for PR 1. Housekeeping never takes a channel lock, and a claim or a record holds at
+//! most one delivery row while it waits, so they cannot wait on each other in a cycle. The row
+//! locks make a race safe: an expiry that a claim sees first leaves a `sending` row with an
+//! unexpired claim, which the expiry skips. A claim that sees the expiry first finds the head
+//! `dead` and skips it. Each housekeeping statement locks its rows in `seq`, `id` order. A deadlock
+//! with a concurrent `ON DELETE SET NULL` cascade of `DeleteChannel` is still possible. Postgres
+//! then aborts one of the two transactions. Housekeeping returns the error and runs again on the
+//! next pass.
 //!
 //! All times that decide correctness come from the database clock. Digests (a head with members)
 //! are not claimed here: every claim is a single send.
@@ -133,21 +136,23 @@ const NULL_CHANNEL_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_
      WHERE state IN ('pending', 'sending') AND id IN (SELECT id FROM outbox_delivery \
      WHERE channel_id IS NULL AND state IN ('pending', 'sending') ORDER BY seq, id LIMIT $1 FOR UPDATE)";
 
-/// `$1` = max age in seconds, `$2` = batch. The age rule for the deliveries that the claim does not
-/// select: those of a disabled or faulted channel (GAP-C). A delivery in flight (an unexpired
-/// claim) is left to its record.
+/// `$1` = max age in seconds, `$2` = batch. The age rule for every not-final delivery, whatever
+/// its channel and kind: a disabled or faulted channel (GAP-C), and a kind that no replica can
+/// send (for example `email` with no `outbox.smtp`), are never claimed, so the claim cannot apply
+/// the rule to them. A delivery in flight (an unexpired claim) is left to its record.
 const EXPIRE_STALE_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_error = 'expired', claim_expires_at = NULL \
      WHERE state IN ('pending', 'sending') AND id IN (SELECT d.id FROM outbox_delivery d \
-     JOIN delivery_channel c ON c.id = d.channel_id JOIN outbox_message m ON m.id = d.message_id \
+     JOIN outbox_message m ON m.id = d.message_id \
      WHERE (d.state = 'pending' OR (d.state = 'sending' AND d.claim_expires_at <= now())) \
-     AND (NOT c.enabled OR c.fault_until > now()) \
      AND now() - coalesce(d.redriven_at, m.created_at) > make_interval(secs => $1) \
      ORDER BY d.seq, d.id LIMIT $2 FOR UPDATE OF d)";
 
-/// `$1` = retention in days, `$2` = batch.
+/// `$1` = retention in days, `$2` = batch. The retention counts from the latest of `sent_at`,
+/// `redriven_at` and the message's `created_at` (`greatest` skips NULLs), so a late redrive keeps
+/// the full retention.
 const RETENTION_SQL: &str = "DELETE FROM outbox_delivery WHERE state IN ('sent', 'digested', 'dead') AND id IN (SELECT d.id FROM outbox_delivery d \
      JOIN outbox_message m ON m.id = d.message_id \
-     WHERE d.state IN ('sent', 'digested', 'dead') AND coalesce(d.sent_at, m.created_at) < now() - make_interval(days => $1) \
+     WHERE d.state IN ('sent', 'digested', 'dead') AND greatest(d.sent_at, d.redriven_at, m.created_at) < now() - make_interval(days => $1) \
      ORDER BY d.seq, d.id LIMIT $2 FOR UPDATE OF d)";
 
 /// `$1` = retention in days, `$2` = batch. A message with no delivery left.

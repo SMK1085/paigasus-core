@@ -432,8 +432,12 @@ async fn retention_deletes_old_final_rows_and_orphan_messages() {
         .await;
         old_sent.push(m);
     }
-    let old_pending = queue_message(&s.db, u(INBOX), u(RUN), false).await;
-    age_message(&s.db, old_pending, "31 days").await;
+    // A not-final delivery of the same age that is in flight: the age rule leaves it to its record,
+    // and retention never deletes a not-final row.
+    let in_flight = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("the in-flight claim");
+    assert_eq!(message_of(&c), in_flight);
+    age_message(&s.db, in_flight, "31 days").await;
     let recent = queue_message(&s.db, u(INBOX), u(RUN), false).await;
     exec(&s.db, &format!("UPDATE outbox_delivery SET state = 'dead', last_error = 'x' WHERE message_id = '{recent}'")).await;
     // At most `batch` delivery rows per call.
@@ -450,9 +454,67 @@ async fn retention_deletes_old_final_rows_and_orphan_messages() {
         assert_eq!(left, 0, "the old sent delivery and its message are gone");
     }
     // A not-final delivery of the same age stays, and so does a recent final row.
-    assert_eq!(delivery_state(&s.db, delivery_of(&s.db, old_pending).await).await.state, "pending");
+    assert_eq!(delivery_state(&s.db, c.head).await.state, "sending");
     assert_eq!(delivery_state(&s.db, delivery_of(&s.db, recent).await).await.state, "dead");
     assert_eq!(scalar_i64(&s.db, "SELECT count(*) AS n FROM outbox_message").await, 2);
+}
+
+#[tokio::test]
+async fn retention_counts_from_a_late_redrive() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    // Created 31 days ago, redriven at day 29 (2 days ago), and dead again.
+    let redriven = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, redriven, "31 days").await;
+    exec(
+        &s.db,
+        &format!("UPDATE outbox_delivery SET state = 'dead', last_error = 'x', redriven_at = now() - interval '2 days' WHERE message_id = '{redriven}'"),
+    )
+    .await;
+    // The control: the same age with no redrive.
+    let plain = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    age_message(&s.db, plain, "31 days").await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET state = 'dead', last_error = 'x' WHERE message_id = '{plain}'")).await;
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").deleted, 1);
+    assert_eq!(
+        delivery_state(&s.db, delivery_of(&s.db, redriven).await).await.state,
+        "dead",
+        "the redriven row keeps its full retention"
+    );
+    assert_eq!(scalar_i64(&s.db, &format!("SELECT count(*) AS n FROM outbox_delivery WHERE message_id = '{plain}'")).await, 0);
+}
+
+#[tokio::test]
+async fn housekeeping_expires_a_kind_that_no_replica_sends() {
+    let Some(s) = setup().await else { return };
+    // An enabled, healthy email channel, but no replica has `outbox.smtp`: no claim ever asks
+    // for `email`.
+    insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let d = delivery_of(&s.db, m1).await;
+    let webhook_only = ClaimRequest {
+        kinds: vec![ChannelKind::Webhook],
+        busy: vec![],
+    };
+    assert!(s.queue.claim(&webhook_only).await.expect("claim").is_none());
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 0, "not old yet");
+    age_message(&s.db, m1, "169 hours").await;
+    assert!(s.queue.claim(&webhook_only).await.expect("claim").is_none());
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 1);
+    let row = delivery_state(&s.db, d).await;
+    assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed), ("dead", Some("expired"), false));
+}
+
+#[tokio::test]
+async fn housekeeping_leaves_a_claim_in_flight() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("m1");
+    age_message(&s.db, m1, "169 hours").await;
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 0);
+    assert_eq!(delivery_state(&s.db, c.head).await.state, "sending");
+    assert_eq!(s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Applied);
 }
 
 #[tokio::test]
