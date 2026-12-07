@@ -288,3 +288,19 @@ async fn a_send_message_message_is_never_exempt() {
     assert!(!scalar_bool(&s.db, "SELECT bool_or(pacing_exempt) AS v FROM outbox_message").await);
     assert!(!scalar_bool(&s.db, "SELECT bool_or(exempt) AS v FROM outbox_delivery").await);
 }
+
+#[tokio::test]
+async fn a_channel_of_another_principal_or_another_org_gets_no_delivery() {
+    let Some(mut s) = setup().await else { return };
+    let own = insert_channel(&s.db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    // Another principal in the same org, and the same principal id in another org.
+    insert_channel(&s.db, u(ORG), u(PRINCIPAL + 1), "webhook", true).await;
+    insert_channel(&s.db, u(ORG), u(PRINCIPAL + 1), "email", true).await;
+    insert_channel(&s.db, u(ORG + 1), u(PRINCIPAL), "webhook", true).await;
+    insert_channel(&s.db, u(ORG + 1), u(PRINCIPAL), "email", true).await;
+    let mut record = record_of(&s).await;
+    record.outbox = vec![message(1, None, "mine")];
+    s.committer.commit_record(&mut s.handle, record).await.expect("commit");
+    assert_eq!(n(&s.db, "SELECT count(*) AS n FROM outbox_delivery").await, 1);
+    assert_eq!(n(&s.db, &format!("SELECT count(*) AS n FROM outbox_delivery WHERE channel_id = '{own}'")).await, 1);
+}
