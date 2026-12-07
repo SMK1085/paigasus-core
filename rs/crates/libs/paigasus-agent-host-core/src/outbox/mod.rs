@@ -2,6 +2,7 @@
 
 //! Outbox domain types and the dispatcher ports.
 
+pub mod address;
 mod ports;
 mod retry;
 
@@ -162,21 +163,10 @@ pub struct ChannelSnapshot {
     pub previous_secret: Option<Vec<u8>>,
 }
 
-/// A webhook target for logs: scheme and host only. No userinfo, path or query.
-/// An unparsable target gives a fixed marker.
-fn redact_target(target: &str) -> String {
-    let Some((scheme, rest)) = target.split_once("://") else {
-        return "<unparsable>".to_string();
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit('@').next().unwrap_or("");
-    format!("{scheme}://{host}")
-}
-
 impl fmt::Debug for ChannelSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let target = match self.kind {
-            ChannelKind::Webhook => redact_target(&self.target),
+            ChannelKind::Webhook => address::redact_url(&self.target),
             ChannelKind::Email => self.target.clone(),
         };
         let mark = |o: &Option<Vec<u8>>| if o.is_some() { "Some(..)" } else { "None" };
