@@ -25,6 +25,8 @@ const NON_DOCKER: &[&str] = &[
     "cache_sim_selftest",
     // The caller-email test runs the adapter against a fake gRPC IAM on a loopback port.
     "iam_caller_email",
+    // The webhook channel sends to a local HTTPS receiver on a loopback port (`support::tls_receiver`).
+    "outbox_webhook",
     // The retry helper test of the Docker support code starts no container.
     "support_retry",
     // This file.

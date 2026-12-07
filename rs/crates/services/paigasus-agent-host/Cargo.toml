@@ -134,6 +134,8 @@ tempfile = "3"
 # `adapters::helikon::gateway_model` tests read the log capture, as the gateway and IAM do.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", features = ["test-support"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# `tests/support/tls_receiver.rs` — the local HTTPS receiver of the webhook tests (SMA-792).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [lints]
 workspace = true

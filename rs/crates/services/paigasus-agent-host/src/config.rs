@@ -208,6 +208,11 @@ pub struct OutboxWebhookConfig {
     /// reachable address. Default `false`. [`Config::validate`] logs a warning when it is on.
     #[serde(default)]
     pub allow_private_targets: bool,
+    /// A PEM file of extra trust anchors for webhook targets. It ADDS to the platform roots. It
+    /// does not replace them. The bundle must hold roots only.
+    /// `adapters::outbox::webhook::read_extra_roots` reads it.
+    #[serde(default)]
+    pub extra_ca_bundle_path: Option<std::path::PathBuf>,
 }
 
 /// The timers (spec §9.1, §9.2). Every number has a range that [`Config::validate`] checks.
@@ -1808,6 +1813,7 @@ mod tests {
             assert_eq!(cfg.outbox.retention_days, 30);
             assert_eq!(cfg.outbox.secret_key_file, None);
             assert!(!cfg.outbox.webhook.allow_private_targets);
+            assert_eq!(cfg.outbox.webhook.extra_ca_bundle_path, None);
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
@@ -1818,8 +1824,10 @@ mod tests {
         figment::Jail::expect_with(|jail| {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             jail.set_env("AGENT_HOST_OUTBOX__MAX_MESSAGES_PER_RUN", "2");
+            jail.set_env("AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH", "/etc/paigasus/webhook-ca.pem");
             let cfg = with_url();
             assert_eq!(cfg.outbox.max_messages_per_run, 2);
+            assert_eq!(cfg.outbox.webhook.extra_ca_bundle_path.as_deref(), Some(std::path::Path::new("/etc/paigasus/webhook-ca.pem")));
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });

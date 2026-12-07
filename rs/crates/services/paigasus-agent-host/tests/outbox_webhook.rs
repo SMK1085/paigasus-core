@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The webhook channel against a local HTTPS receiver (spec §5.7). No Docker: the receiver runs
+//! on a loopback port with its own `rcgen` CA, and a test lookup maps `receiver.test` to
+//! `127.0.0.1`.
+
+mod support;
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures::future::BoxFuture;
+use jiff::Timestamp;
+use paigasus_agent_host::adapters::outbox::resolver::Lookup;
+use paigasus_agent_host::adapters::outbox::webhook::{WebhookChannel, WebhookSettings};
+use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ChannelSnapshot, ClaimedItem, ClaimedSend, FaultReason, OutboxKind, SendResult, WebhookSecret};
+use support::tls_receiver::{HOST, TlsReceiver};
+use uuid::Uuid;
+
+const BODY: &str = "the private body text";
+
+/// Maps [`HOST`] to `127.0.0.1`. Every other name fails to resolve.
+struct TestLookup;
+
+impl Lookup for TestLookup {
+    fn lookup(&self, host: &str, port: u16) -> BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+        let answer = if host == HOST {
+            Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such test host"))
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+fn settings(receiver: &TlsReceiver, allow_private: bool) -> WebhookSettings {
+    WebhookSettings {
+        connect_timeout: Duration::from_secs(5),
+        total_timeout: Duration::from_secs(10),
+        allow_private_targets: allow_private,
+        extra_roots: vec![receiver.ca()],
+        lookup: Arc::new(TestLookup),
+    }
+}
+
+fn secret(byte: u8) -> WebhookSecret {
+    WebhookSecret::new(vec![byte; 32])
+}
+
+fn claim(target: &str) -> ClaimedSend {
+    let org = Uuid::from_u128(0x0a);
+    ClaimedSend {
+        head: Uuid::from_u128(0x01),
+        attempts: 1,
+        digest_id: None,
+        channel: ChannelSnapshot {
+            id: Uuid::from_u128(0x02),
+            kind: ChannelKind::Webhook,
+            target: target.to_string(),
+            org,
+            principal: PrincipalId::from_uuid(Uuid::from_u128(0x03)),
+            secret: Some(vec![0; 8]),
+            previous_secret: None,
+        },
+        items: vec![ClaimedItem {
+            delivery: Uuid::from_u128(0x01),
+            message: OutboxMessageId::from_uuid(Uuid::from_u128(0x04)),
+            seq: 1,
+            kind: OutboxKind::Message,
+            inbox: InboxId::new(org, Uuid::from_u128(0x05)),
+            agent: AgentId::new(org, Uuid::from_u128(0x06)),
+            agent_name: "helper".into(),
+            thread: ThreadId::from_uuid(Uuid::from_u128(0x07)),
+            run: RunId::new(org, Uuid::from_u128(0x08)),
+            subject: Some("hello".into()),
+            body: BODY.into(),
+            created_at: Timestamp::from_second(1_800_000_000).unwrap(),
+        }],
+    }
+}
+
+fn hmac_b64(secret: &WebhookSecret, signed: &[u8]) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    STANDARD.encode(ring::hmac::sign(&key, signed).as_ref())
+}
+
+#[tokio::test]
+async fn the_signature_verifies_with_the_secret() {
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let (current, previous) = (secret(1), secret(2));
+    let result = channel.send(&claim(&receiver.url("/hook")), &[current.clone(), previous.clone()]).await;
+    assert_eq!(result, SendResult::Sent { provider_id: None });
+
+    let got = receiver.received();
+    assert_eq!(got.len(), 1);
+    let r = &got[0];
+    assert_eq!((r.method.as_str(), r.path.as_str()), ("POST", "/hook"));
+    assert_eq!(r.header("content-type"), Some("application/cloudevents+json"));
+    let id = r.header("webhook-id").expect("webhook-id");
+    let ts = r.header("webhook-timestamp").expect("webhook-timestamp");
+    let event = paigasus_cloudevents::parse(&r.body).expect("a CloudEvent body");
+    assert_eq!(id, event.id());
+    assert_eq!(id, Uuid::from_u128(0x04).hyphenated().to_string());
+    let now = Timestamp::now().as_second();
+    assert!((now - ts.parse::<i64>().expect("Unix seconds")).abs() < 60, "{ts}");
+
+    let mut signed = format!("{id}.{ts}.").into_bytes();
+    signed.extend_from_slice(&r.body);
+    let header = r.header("webhook-signature").expect("webhook-signature");
+    let parts: Vec<&str> = header.split(' ').collect();
+    assert_eq!(parts, vec![format!("v1,{}", hmac_b64(&current, &signed)), format!("v1,{}", hmac_b64(&previous, &signed))]);
+}
+
+#[tokio::test]
+async fn a_host_name_that_resolves_to_a_private_address_is_a_channel_fault() {
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, false)).expect("build the channel");
+    let result = channel.send(&claim(&receiver.url("/hook")), &[secret(1)]).await;
+    assert!(
+        matches!(
+            result,
+            SendResult::ChannelFault {
+                reason: FaultReason::Target,
+                host_wide: false,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    if let SendResult::ChannelFault { detail, .. } = &result {
+        assert_eq!(detail, "target not allowed or not reachable");
+    }
+    assert_eq!(receiver.requests(), 0);
+}
+
+#[tokio::test]
+async fn a_private_ip_literal_target_is_a_channel_fault() {
+    // An IP literal never reaches the resolver, so the send checks it itself.
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, false)).expect("build the channel");
+    for target in [
+        format!("https://127.0.0.1:{}/hook", receiver.port()),
+        format!("https://[::ffff:127.0.0.1]:{}/hook", receiver.port()),
+        format!("https://2130706433:{}/hook", receiver.port()),
+    ] {
+        let result = channel.send(&claim(&target), &[secret(1)]).await;
+        assert!(matches!(result, SendResult::ChannelFault { reason: FaultReason::Target, .. }), "{target}: {result:?}");
+    }
+    assert_eq!(receiver.requests(), 0);
+    // With the development flag, the same IP literal is reached (the leaf has an IP SAN).
+    let open = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let result = open.send(&claim(&format!("https://127.0.0.1:{}/hook", receiver.port())), &[secret(1)]).await;
+    assert_eq!(result, SendResult::Sent { provider_id: None });
+}
+
+#[tokio::test]
+async fn a_plain_http_target_is_a_channel_fault() {
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let result = channel.send(&claim(&format!("http://{HOST}:{}/hook", receiver.port())), &[secret(1)]).await;
+    assert!(matches!(result, SendResult::ChannelFault { reason: FaultReason::Target, .. }), "{result:?}");
+    assert_eq!(receiver.requests(), 0);
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let receiver = TlsReceiver::start(302).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let result = channel.send(&claim(&receiver.url("/hook")), &[secret(1)]).await;
+    assert!(
+        matches!(
+            result,
+            SendResult::ChannelFault {
+                reason: FaultReason::Redirect,
+                host_wide: false,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    assert_eq!(receiver.requests_to("/hook"), 1);
+    assert_eq!(receiver.requests_to("/other"), 0);
+}
+
+#[tokio::test]
+async fn status_codes_map_to_the_classes() {
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    for (code, class) in [
+        (408, "transient"),
+        (425, "transient"),
+        (429, "transient"),
+        (500, "transient"),
+        (503, "transient"),
+        (400, "permanent"),
+        (413, "permanent"),
+        (415, "permanent"),
+        (422, "permanent"),
+        (405, "permanent"),
+        (409, "permanent"),
+        (401, "fault"),
+        (403, "fault"),
+        (404, "fault"),
+        (410, "fault"),
+        (301, "fault"),
+        (200, "sent"),
+        (204, "sent"),
+    ] {
+        receiver.set_status(code);
+        let result = channel.send(&claim(&receiver.url("/hook")), &[secret(1)]).await;
+        let got = match &result {
+            SendResult::Sent { .. } => "sent",
+            SendResult::Transient(_) => "transient",
+            SendResult::Permanent(_) => "permanent",
+            SendResult::ChannelFault { host_wide: false, .. } => "fault",
+            SendResult::ChannelFault { host_wide: true, .. } => "host fault",
+        };
+        assert_eq!(got, class, "{code}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_connect_error_is_transient() {
+    // A closed port: bind, read the port, close.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let result = channel.send(&claim(&format!("https://{HOST}:{port}/hook")), &[secret(1)]).await;
+    assert!(matches!(result, SendResult::Transient(_)), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_proxy_variable_is_ignored() {
+    // SAFETY: nextest runs each test in its own process, and no other thread of this process
+    // reads the environment while the test sets it, before the client is built.
+    unsafe {
+        for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            std::env::set_var(name, "http://127.0.0.1:9");
+        }
+    }
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let result = channel.send(&claim(&receiver.url("/hook")), &[secret(1)]).await;
+    assert_eq!(result, SendResult::Sent { provider_id: None });
+    assert_eq!(receiver.requests(), 1);
+}
+
+#[tokio::test]
+async fn the_detail_shows_no_url_path() {
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let receiver = TlsReceiver::start(200).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let s = secret(9);
+    let secret_b64 = STANDARD.encode(s.as_bytes());
+    let open = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let strict = WebhookChannel::new(settings(&receiver, false)).expect("build the channel");
+    let target = receiver.url("/T0/secret?key=sek");
+    let mut details = Vec::new();
+    for code in [503, 400, 404, 302, 200] {
+        receiver.set_status(code);
+        details.push(open.send(&claim(&target), std::slice::from_ref(&s)).await);
+    }
+    details.push(strict.send(&claim(&target), std::slice::from_ref(&s)).await);
+    details.push(open.send(&claim(&format!("https://{HOST}:{closed}/T0/secret?key=sek")), std::slice::from_ref(&s)).await);
+    details.push(open.send(&claim("https://unknown.test/T0/secret?key=sek"), std::slice::from_ref(&s)).await);
+
+    let signatures: Vec<String> = receiver.received().iter().filter_map(|r| r.header("webhook-signature").map(str::to_string)).collect();
+    assert!(!signatures.is_empty());
+    let text = logs.text();
+    for result in &details {
+        let detail = match result {
+            SendResult::Sent { .. } => continue,
+            SendResult::Transient(d) | SendResult::Permanent(d) | SendResult::ChannelFault { detail: d, .. } => d,
+        };
+        for haystack in [detail.as_str(), text.as_str()] {
+            for leak in ["/T0", "secret?", "key=sek", BODY, secret_b64.as_str()] {
+                assert!(!haystack.contains(leak), "{leak} leaked: {haystack}");
+            }
+            for sig in &signatures {
+                for part in sig.split(' ') {
+                    assert!(!haystack.contains(part.trim_start_matches("v1,")), "a signature leaked: {haystack}");
+                }
+            }
+        }
+    }
+    // Each detail names the scheme and the host only, or is the generic text.
+    for result in &details {
+        if let SendResult::Transient(d) | SendResult::Permanent(d) | SendResult::ChannelFault { detail: d, .. } = result {
+            assert!(
+                d.contains(&format!("https://{HOST}")) || d.contains("https://unknown.test") || d == "target not allowed or not reachable",
+                "{d}"
+            );
+        }
+    }
+}
