@@ -51,10 +51,16 @@ pub enum AgentDecision {
 pub struct ActionOutcome {
     /// Whether the action is permitted. An error never permits.
     pub permitted: bool,
-    /// The `@id` values of the policies that decided, sorted.
+    /// The `@id` values of the policies that decided, sorted. This is Cedar's determining set: the
+    /// satisfied `forbid` policies if one is satisfied, else the satisfied permits.
     pub determining: Vec<String>,
     /// The `@id` values of the policies that failed to evaluate, sorted.
     pub errored: Vec<String>,
+    /// The `@id` values of the policies of `errored` whose effect is `forbid`, sorted. An errored
+    /// `forbid` denies, so `permitted` is false and `determining` then holds the satisfied
+    /// `forbid` policies if one is satisfied, else the satisfied permits.
+    /// A policy with no meta entry counts as a `forbid`.
+    pub errored_forbids: Vec<String>,
 }
 
 impl ActionOutcome {
@@ -63,6 +69,7 @@ impl ActionOutcome {
             permitted: false,
             determining: Vec::new(),
             errored: Vec::new(),
+            errored_forbids: Vec::new(),
         }
     }
 }
@@ -115,23 +122,28 @@ fn evaluate(call: &AgentCall, action: &str, policies: &AgentPolicies) -> Option<
     let response = Authorizer::new().is_authorized(&request, &policies.set, &Entities::empty());
     let diagnostics = response.diagnostics();
     let name = |id: &cedar_policy::PolicyId| policies.meta.get(id).map_or_else(|| id.to_string(), |(n, _)| n.clone());
-    let mut errored_forbid = false;
+    let mut errored_forbids: Vec<String> = Vec::new();
     let mut errored: Vec<String> = diagnostics
         .errors()
         .map(|e| {
             let AuthorizationError::PolicyEvaluationError(pe) = e;
+            let policy = name(pe.policy_id());
             // A policy with no meta entry has an unknown effect: count it as a forbid (fail closed).
-            errored_forbid |= policies.meta.get(pe.policy_id()).is_none_or(|(_, effect)| *effect == Effect::Forbid);
-            name(pe.policy_id())
+            if policies.meta.get(pe.policy_id()).is_none_or(|(_, effect)| *effect == Effect::Forbid) {
+                errored_forbids.push(policy.clone());
+            }
+            policy
         })
         .collect();
     let mut determining: Vec<String> = diagnostics.reason().map(name).collect();
     errored.sort();
+    errored_forbids.sort();
     determining.sort();
     Some(ActionOutcome {
-        permitted: response.decision() == Decision::Allow && !errored_forbid,
+        permitted: response.decision() == Decision::Allow && errored_forbids.is_empty(),
         determining,
         errored,
+        errored_forbids,
     })
 }
 
