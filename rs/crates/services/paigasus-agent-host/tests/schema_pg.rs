@@ -648,6 +648,35 @@ async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_
     assert_eq!(support::scalar_i64(&db, n).await, 3);
 }
 
+/// The README section about the rollback of m0009. The test runs the SQL block of that section, so
+/// the README text and the real schema cannot drift apart. After the statements, m0009 is as if it
+/// was never applied: `up` applies it again.
+#[tokio::test]
+async fn the_manual_rollback_of_m0009_in_the_readme_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let readme = include_str!("../README.md");
+    let section = readme.split("#### m0009: the outbox").nth(1).expect("the m0009 section");
+    let section = section.split("\n#### ").next().expect("the end of the section");
+    let block = section.split("```sql\n").nth(1).expect("the SQL block").split("```").next().expect("the end of the block");
+    let statements: Vec<&str> = block.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(statements.first().copied(), Some("BEGIN"));
+    assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
+    for sql in &statements[1..statements.len() - 1] {
+        let done = db.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!sql.contains("agent_host_migrations") || done.rows_affected() == 1, "{sql}");
+    }
+    let tables = "SELECT count(*) AS n FROM information_schema.tables WHERE table_name IN ('delivery_settings', 'delivery_channel', 'outbox_message', 'outbox_delivery')";
+    let column = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'run' AND column_name = 'report'";
+    assert_eq!(support::scalar_i64(&db, tables).await, 0, "the tables must be gone");
+    assert_eq!(support::scalar_i64(&db, column).await, 0, "run.report must be gone");
+    Migrator::up(&db, None).await.expect("up applies m0009 again");
+    assert_eq!(support::scalar_i64(&db, tables).await, 4);
+    assert_eq!(support::scalar_i64(&db, column).await, 1);
+}
+
 /// The README section about the rollback of m0008. The test runs the SQL block of that section, so
 /// the README text and the real schema cannot drift apart. After the statements, m0008 is as if it
 /// was never applied: `up` applies it again.

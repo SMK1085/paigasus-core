@@ -154,8 +154,8 @@
 # [outbox]
 # enabled = true                          # run the dispatcher. false stops only the dispatcher; send_message still queues
 # poll_interval_secs = 2                  # the time between two dispatcher passes. Range 1 to 300
-# concurrency = 8                         # the most sends of one pass, each on another channel. Range 1 to 64
-# send_timeout_secs = 30                  # the time limit of one send. Range 1 to 3600, less than claim_ttl_secs
+# concurrency = 8                         # the most sends in flight, each on another channel. Range 1 to 64
+# send_timeout_secs = 30                  # the time limit of one send. Range 1 to 3600, less than claim_ttl_secs; more than 20 with [outbox.smtp]
 # claim_ttl_secs = 120                    # the claim lease of one send. Range 10 to 3600
 # max_messages_per_run = 5                # the most messages one run can queue. Range 1 to 50
 # max_age_hours = 168                     # an older delivery goes to dead ("expired"). Range 1 to 8760

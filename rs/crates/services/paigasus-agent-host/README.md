@@ -72,9 +72,9 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `timers.min_follow_up_delay_secs` | `AGENT_HOST_TIMERS__MIN_FOLLOW_UP_DELAY_SECS` | `60` | Shortest follow-up, from the time of the tool call. Range: 1 to 86400. |
 | `timers.max_agent_timers_created_per_day` | `AGENT_HOST_TIMERS__MAX_AGENT_TIMERS_CREATED_PER_DAY` | `100` | Most `agent` timers that one inbox can create in a rolling 24 hours, in any status. Range: 1 to 10000. |
 | `outbox.enabled` | `AGENT_HOST_OUTBOX__ENABLED` | `true` | Run the outbox dispatcher. `false` stops only the dispatcher: `send_message` still queues messages. A replica with the worker pool and no dispatcher logs one warning at start. |
-| `outbox.poll_interval_secs` | `AGENT_HOST_OUTBOX__POLL_INTERVAL_SECS` | `2` | Seconds between two dispatcher passes. A full pass starts the next one at once. Range: 1 to 300. |
-| `outbox.concurrency` | `AGENT_HOST_OUTBOX__CONCURRENCY` | `8` | Most sends of one pass, each on another channel. Range: 1 to 64. |
-| `outbox.send_timeout_secs` | `AGENT_HOST_OUTBOX__SEND_TIMEOUT_SECS` | `30` | Time limit of one send. A longer send is a transient error. Range: 1 to 3600, and less than `outbox.claim_ttl_secs`. |
+| `outbox.poll_interval_secs` | `AGENT_HOST_OUTBOX__POLL_INTERVAL_SECS` | `2` | Seconds between two claim rounds of the dispatcher. When every slot is full, a send that ends starts the next round at once. Range: 1 to 300. |
+| `outbox.concurrency` | `AGENT_HOST_OUTBOX__CONCURRENCY` | `8` | Most sends in flight on this replica, each on another channel. Range: 1 to 64. |
+| `outbox.send_timeout_secs` | `AGENT_HOST_OUTBOX__SEND_TIMEOUT_SECS` | `30` | Time limit of one send. A longer send is a transient error. Range: 1 to 3600, and less than `outbox.claim_ttl_secs`. With `[outbox.smtp]` set, more than 20. The shutdown drain waits this long plus 12 s. |
 | `outbox.claim_ttl_secs` | `AGENT_HOST_OUTBOX__CLAIM_TTL_SECS` | `120` | Claim lease of one send. A claim that is not recorded in this time is claimed again. Range: 10 to 3600. |
 | `outbox.max_messages_per_run` | `AGENT_HOST_OUTBOX__MAX_MESSAGES_PER_RUN` | `5` | Most messages that one run can queue. The next call gets a refusal text. Range: 1 to 50. |
 | `outbox.max_age_hours` | `AGENT_HOST_OUTBOX__MAX_AGE_HOURS` | `168` | A delivery older than this goes to `dead` with `last_error = 'expired'`. The age starts at the creation of the message, or at the last redrive. Range: 1 to 8760. |
@@ -717,7 +717,52 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0009: the outbox
+
+Migration `m0009_create_outbox` makes the tables `delivery_settings`, `delivery_channel`,
+`outbox_message` and `outbox_delivery`, and adds the column `report` to the table `run`.
+
+During a rollout, an old pod that already runs continues to work: it does not read the new
+tables, and the new column of `run` is nullable. The old pod has no `send_message` tool and no
+dispatcher, so its runs queue no messages. An old pod that RESTARTS after m0009 does not start. It
+stops with exit code 1 and this message:
+
+```text
+Error: migration failed under the advisory lock: Custom Error: Migration file of version 'm0009_create_outbox' is missing, this migration has been applied but its file is missing
+```
+
+So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. A
+delivery that is still `pending` or `sending` is then lost: no binary sends it after the rollback.
+Then do one of these steps:
+
+- Restore a backup that was made before the upgrade.
+- Or run these statements, and then start the old image. They delete every outbox message and
+  delivery, every delivery channel with its webhook secret, the delivery settings of every
+  principal, and the report kind of each run. Every other row stays. After this, do the steps of
+  m0008 if you roll back further.
+
+```sql
+BEGIN;
+ALTER TABLE run DROP COLUMN report;
+DROP TABLE outbox_delivery;
+DROP TABLE outbox_message;
+DROP TABLE delivery_channel;
+DROP TABLE delivery_settings;
+DELETE FROM agent_host_migrations WHERE version = 'm0009_create_outbox';
+COMMIT;
+```
+
+The `/messages/recent.md` memory files stay. They are ordinary memory files for the old binary.
+Keep `outbox.secret_key_file`: the old binary ignores the `[outbox]` section, and you need the
+same key again if you upgrade later. The secrets that the key opened are gone with the table.
+
+A test in `tests/schema_pg.rs` runs the statements of this section against Postgres.
+
 #### m0008: the compaction policy
+
+If the database also has m0009, do the rollback steps of m0009 first.
 
 **Upgrade rule.** An agent host pod of the previous release (PR A) must not run when the first new pod serves.
 That pod reads a `compacted` row with the old query, which has no kind filter. It uses the Helikon core 0.9.0 function `project`.
@@ -1016,6 +1061,23 @@ waits while an earlier one retries. A dead message does not block the messages a
 This version stores the quiet hours and the rate limit of a channel, but the dispatcher does not
 apply them yet.
 
+Dispatcher: each replica has at most `outbox.concurrency` sends in flight, and at most one per
+channel. A slow receiver holds only the slot of its own channel, for at most
+`outbox.send_timeout_secs`. The other channels go on. The result of a send is recorded with a time
+limit of 10 s. Housekeeping (the age rule, retention and the gauges) runs every 60 s, and again
+after `outbox.poll_interval_secs` while a run reaches the batch of 100 rows. So the gauges can be up
+to 60 s old.
+
+The SMTP client has its own time limit of 20 s for a step and for the whole send. A slow relay is
+a host fault below 20 s, and a timeout (transient) above it. With `[outbox.smtp]` set,
+`outbox.send_timeout_secs` must be more than 20, so that the SMTP limit ends a slow send first.
+
+Shutdown: after the signal the dispatcher makes no new claim and waits for its sends in flight.
+The drain of the process waits at least `outbox.send_timeout_secs` + 12 s (the record limit and a
+margin), 42 s with the defaults. Set the termination grace period of the pod above that, or a send
+can be cut. A cut send is not lost: its claim expires after `outbox.claim_ttl_secs`, and the
+delivery goes out again with the same message id.
+
 ### Settings API
 
 The REST routes are under `/v1/orgs/{org}/principals/{principal}/delivery`. The gRPC service
@@ -1034,9 +1096,18 @@ The REST routes are under `/v1/orgs/{org}/principals/{principal}/delivery`. The 
 Authorization: the principal can change their own settings in an org where they have an inbox. An
 org admin with `ManageAgents` can change the settings of any principal with an inbox in the org.
 A principal sets their own email channel with no address: the host stores the email of their IAM
-user (`WhoAmI`). Only an admin can type an address, and only an admin can set the email channel of
+user (`WhoAmI`). Only an admin can type an address, and only an admin can make the email channel of
 a service account. Only the owner sees the full webhook target. Other callers see the scheme and
 the host.
+
+`PutChannel` writes `enabled` and `rate_limit_per_hour` on every call. A call with no
+`rate_limit_per_hour` (or 0) sets the default of 10, and a gRPC call with no `enabled` disables the
+channel. The target is different: an update with no target (or an empty one) keeps the stored
+target. So an admin, who sees only the scheme and the host of a webhook, can disable a channel or
+change its limit and leave the URL of the principal as it is. On the self path an empty IAM email
+also keeps the stored address, so a service account can disable the email channel that an admin
+made for it. A call that makes a new channel needs a target: a webhook with no target gets
+`target-not-allowed`, and a self-path email with no IAM email gets `delivery-precondition-failed`.
 
 Errors, in addition to the codes of the agent API:
 
