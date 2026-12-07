@@ -22,9 +22,11 @@ const MESSAGE_SQL: &str = "INSERT INTO outbox_message (id, org_id, inbox_id, thr
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11) RETURNING seq";
 
 /// `$1` = message, `$2` = inbox, `$3` = exempt, `$4` = seq, `$5` = org, `$6` = principal. One row
-/// for each enabled channel of the principal. The insert takes `FOR KEY SHARE` on the channel rows.
+/// for each enabled channel of the principal. The select takes `FOR KEY SHARE` on the channel rows. It then waits
+/// for a concurrent `delete_channel` (`FOR UPDATE`) and skips the deleted row, so the insert cannot
+/// fail on the foreign key.
 const DELIVERY_SQL: &str = "INSERT INTO outbox_delivery (message_id, channel_id, inbox_id, exempt, seq) \
-     SELECT $1, id, $2, $3, $4 FROM delivery_channel WHERE org_id = $5 AND principal_id = $6 AND enabled ORDER BY id";
+     SELECT $1, id, $2, $3, $4 FROM delivery_channel WHERE org_id = $5 AND principal_id = $6 AND enabled ORDER BY id FOR KEY SHARE";
 
 /// What `write_outbox` wrote. The caller counts it after COMMIT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

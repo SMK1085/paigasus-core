@@ -17,7 +17,7 @@ use paigasus_agent_host_core::ids::{InboxId, OutboxMessageId, PrincipalId};
 use paigasus_agent_host_core::outbox::{ChannelKind, ChannelWrite, DeliverySettings, DeliveryStore, PutChannelOutcome, QueuedMessage, QuietHours, RedriveOutcome, SealedSecret};
 use paigasus_agent_host_core::ports::LeaseRepository;
 use paigasus_agent_host_core::registry::PageRequest;
-use sea_orm::{ConnectionTrait, DatabaseConnection};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use support::commit::{committer_with_faults, completed_record, inbox_scope};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::lease::{insert_pending_event, insert_run};
@@ -238,6 +238,42 @@ impl FaultPoint for Gate {
             self.release.notified().await;
         }
     }
+}
+
+#[tokio::test]
+async fn a_run_commit_after_a_delete_started_writes_the_message_and_no_delivery() {
+    let Some(s) = setup().await else { return };
+    insert_pending_event(&s.db, u(INBOX), u(10), 20).await;
+    let lease = PgLeaseStore::new(s.db.clone(), Duration::from_secs(5));
+    let mut handle = lease.acquire(&InboxId::new(u(ORG), u(INBOX)), "w1", Duration::from_secs(30)).await.expect("acquire").expect("some");
+    let cfg = ClaimConfig {
+        batch_limit: 20,
+        max_attempts: 5,
+        thread_ttl: Duration::from_secs(86400),
+    };
+    let claim = lease.claim_events(&mut handle, &cfg).await.expect("claim").expect("some");
+    let channel = insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let mut record = completed_record(&claim, inbox_scope(&s.db, &InboxId::new(u(ORG), u(INBOX))).await);
+    record.outbox = vec![QueuedMessage {
+        id: OutboxMessageId::from_uuid(u(2000)),
+        subject: Some("s".to_string()),
+        body: "b".to_string(),
+        queued_at: jiff::Timestamp::now(),
+    }];
+    // The delete order of `delete_channel`, held open: FOR UPDATE on the channel, then DELETE.
+    let tx = s.db.begin().await.expect("begin");
+    tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{channel}' FOR UPDATE"))
+        .await
+        .expect("lock");
+    tx.execute_unprepared(&format!("DELETE FROM delivery_channel WHERE id = '{channel}'")).await.expect("delete");
+    let committer = committer_with_faults(&s.db, Arc::new(paigasus_agent_host_core::fault::NoFaults));
+    let a = tokio::spawn(async move { committer.commit_record(&mut handle, record).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!a.is_finished(), "the run commit must wait for the delete");
+    tx.commit().await.expect("commit the delete");
+    a.await.expect("join").expect("the run commit succeeds");
+    assert_eq!(n(&s.db, "SELECT count(*) AS n FROM outbox_message WHERE id = '00000000-0000-0000-0000-0000000007d0'").await, 1);
+    assert_eq!(n(&s.db, "SELECT count(*) AS n FROM outbox_delivery").await, 0);
 }
 
 #[tokio::test]
