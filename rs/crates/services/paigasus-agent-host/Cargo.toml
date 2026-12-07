@@ -112,7 +112,7 @@ testcontainers-modules = { version = "0.15", features = ["postgres", "nats"] }
 # The tests of `application::lease_keeper` run on paused time.
 tokio = { workspace = true, features = ["test-util"] }
 # The counter tests of `application::ingest` read a local `DebuggingRecorder`.
-metrics-util = { version = "0.20.4", default-features = false, features = ["debugging"] }
+metrics-util = { version = "0.21.0", default-features = false, features = ["debugging"] }
 # `tests/lease_property_pg.rs` — the sequential property test of the lease and the claim.
 proptest = { workspace = true }
 # `tests/memory_pg.rs` runs the conformance suite of `MemoryStore` against Postgres.

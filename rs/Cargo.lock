@@ -1957,6 +1957,9 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "foldhash",
+]
 
 [[package]]
 name = "hashlink"
@@ -2881,6 +2884,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "metrics"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb1b882a87a42420c952fbb7173ff4fa5d380b51eb26c95bf77435811201db7a"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
 name = "metrics-exporter-prometheus"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2889,8 +2902,8 @@ dependencies = [
  "base64 0.22.1",
  "evmap",
  "indexmap 2.14.2",
- "metrics",
- "metrics-util",
+ "metrics 0.24.6",
+ "metrics-util 0.20.4",
  "quanta",
  "thiserror",
 ]
@@ -2904,14 +2917,30 @@ dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
  "hashbrown 0.16.1",
- "indexmap 2.14.2",
- "metrics",
- "ordered-float 5.5.1",
+ "metrics 0.24.6",
  "quanta",
  "rand 0.9.5",
- "rand_xoshiro",
+ "rand_xoshiro 0.7.0",
  "rapidhash",
- "sketches-ddsketch",
+ "sketches-ddsketch 0.3.2",
+]
+
+[[package]]
+name = "metrics-util"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d79fb220b4d9d7f17069360c58dfcefa37cc9d1eb455b340de00551d14139d89"
+dependencies = [
+ "crossbeam-utils",
+ "hashbrown 0.17.1",
+ "indexmap 2.14.2",
+ "loom",
+ "metrics 0.25.1",
+ "ordered-float 5.5.1",
+ "rand 0.10.4",
+ "rand_xoshiro 0.8.2",
+ "rapidhash",
+ "sketches-ddsketch 0.4.2",
 ]
 
 [[package]]
@@ -3342,8 +3371,8 @@ dependencies = [
  "figment",
  "futures",
  "jiff 1.0.3",
- "metrics",
- "metrics-util",
+ "metrics 0.24.6",
+ "metrics-util 0.21.0",
  "object_store",
  "paigasus-agent-host-core",
  "paigasus-cloudevents",
@@ -3424,8 +3453,8 @@ dependencies = [
  "figment",
  "futures",
  "hmac",
- "metrics",
- "metrics-util",
+ "metrics 0.24.6",
+ "metrics-util 0.21.0",
  "paigasus-gateway-core",
  "paigasus-kernel",
  "paigasus-logging",
@@ -3586,8 +3615,8 @@ dependencies = [
  "hmac",
  "jsonwebtoken",
  "libc",
- "metrics",
- "metrics-util",
+ "metrics 0.24.6",
+ "metrics-util 0.21.0",
  "nkeys",
  "p256",
  "paigasus-gateway-core",
@@ -3708,7 +3737,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "http",
- "metrics",
+ "metrics 0.24.6",
  "metrics-exporter-prometheus",
  "paigasus-kernel",
  "rand 0.10.4",
@@ -3754,8 +3783,8 @@ dependencies = [
 name = "paigasus-redis"
 version = "0.0.0"
 dependencies = [
- "metrics",
- "metrics-util",
+ "metrics 0.24.6",
+ "metrics-util 0.21.0",
  "redis",
  "tokio",
 ]
@@ -4380,6 +4409,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f703f4665700daf5512dcca5f43afa6af89f09db47fb56be587f80636bda2d41"
 dependencies = [
  "rand_core 0.9.5",
+]
+
+[[package]]
+name = "rand_xoshiro"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "905ba3ffb2d41441ed3382287a8c9d7cde1bdf49c33db808956e9f01ebb13436"
+dependencies = [
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -5350,6 +5388,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45f82fa313d625dd72aaa65ec0c9f8c95407add0510c1bef3c18ea7257ec34ce"
 
 [[package]]
+name = "sketches-ddsketch"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e53e2f8d4e9c692f23a90208fad6a64862f413e286d533f1f649f160e2d5caee"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5776,7 +5820,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -153,7 +153,7 @@ paigasus-test-docker = { workspace = true }
 testcontainers-modules = { version = "0.15", features = ["redis", "nats"] }
 # SMA-677: unit tests read the limit metrics from a local DebuggingRecorder instead of the
 # process-global Prometheus recorder. Same line as paigasus-iam's.
-metrics-util = { version = "0.20.4", default-features = false, features = ["debugging"] }
+metrics-util = { version = "0.21.0", default-features = false, features = ["debugging"] }
 figment = { workspace = true, features = ["test"] }
 # `src/adapters/http/mod.rs`'s health unit tests and `tests/chat_proxy.rs`'s integration tests
 # both drive the router via `ServiceExt::oneshot` (no real listener).
