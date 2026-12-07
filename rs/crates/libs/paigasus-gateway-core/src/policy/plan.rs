@@ -13,7 +13,7 @@ use paigasus_kernel::tool_policy::{
 };
 use sha2::{Digest, Sha256};
 
-use super::calls::{cedar_detail, kernel_findings};
+use super::calls::{PolicyBasis, basis_of, cedar_detail, kernel_findings};
 use super::mapping::{definition_call_name, input_for, name_collisions};
 use super::snapshot::{PolicySet, PolicySnapshot, TenantMode, TenantPart};
 use crate::decision_log::CedarDetail;
@@ -85,6 +85,15 @@ pub struct RequestPlan {
     /// The Cedar detail of each entry, in the order of `entries` (SMA-855 § 6.11.2). Always as
     /// long as `entries`. `Some` for a replacement of a target with findings.
     pub entry_details: Vec<Option<CedarDetail>>,
+    /// What each entry rests on, in the order of `entries`. Always as long as `entries`. It is
+    /// the `basis` label of the request-side decision counter, and the response side uses the
+    /// same type. The rule: an entry that a differential pair decided takes the basis of that
+    /// pair's verdict A. A replacement that only the optimistic path decided takes the basis of the
+    /// denied call's verdict A when it exists, else `Policy`. A removal has no verdict: it is
+    /// `Policy`, because the optimistic set skips an errored policy, so a policy that did not
+    /// error decided the deny. A reset of
+    /// `tool_choice` has no verdict, is not counted, and holds `Policy`.
+    pub entry_bases: Vec<PolicyBasis>,
     /// One record per target with findings that the plan does not replace, and one per result
     /// with findings that names no call (P-6). Not report entries.
     pub screen_records: Vec<ScreenRecord>,
@@ -110,14 +119,16 @@ impl RequestPlan {
             refusals: BTreeMap::new(),
             entries: Vec::new(),
             entry_details: Vec::new(),
+            entry_bases: Vec::new(),
             screen_records: Vec::new(),
         }
     }
 
-    /// Add one report entry and its detail, so that the two lists stay in step.
-    fn push_entry(&mut self, entry: RequestEntry, detail: Option<CedarDetail>) {
+    /// Add one report entry, its detail and its basis, so that the three lists stay in step.
+    fn push_entry(&mut self, entry: RequestEntry, detail: Option<CedarDetail>, basis: PolicyBasis) {
         self.entries.push(entry);
         self.entry_details.push(detail);
+        self.entry_bases.push(basis);
     }
 
     /// Whether the result at `index` of `turn.tool_results` is in a target that the plan
@@ -407,23 +418,26 @@ impl<'k> ResultJudge<'_, '_, 'k> {
         }
         // A target is decided once (the `seen` cache), so its union is taken out here.
         let outcome = match self.unions.remove(&key) {
-            None => hit.map(|(name, enforced)| (name, enforced, None)),
+            None => hit.map(|(name, enforced)| (name, enforced, None, PolicyBasis::Policy)),
             Some(given) => {
                 let calls: Cow<'_, [EarlierCall<'k>]> = if calls.is_empty() { Cow::Owned(vec![EarlierCall::pseudo(pseudo)]) } else { Cow::Borrowed(calls) };
                 self.screened(&calls, &given, hit)
             }
         };
-        self.seen.insert(key, outcome.as_ref().map(|(_, enforced, _)| *enforced));
-        let (name, enforced, detail) = outcome?;
-        self.plan
-            .push_entry(RequestEntry::new(name.to_owned(), RequestAction::ReplaceResult, enforced, RequestReason::ToolResultBlocked), detail);
+        self.seen.insert(key, outcome.as_ref().map(|(_, enforced, ..)| *enforced));
+        let (name, enforced, detail, basis) = outcome?;
+        self.plan.push_entry(
+            RequestEntry::new(name.to_owned(), RequestAction::ReplaceResult, enforced, RequestReason::ToolResultBlocked),
+            detail,
+            basis,
+        );
         self.plan.replaced.push(PlanItem { target: target(), enforced });
         Some(enforced)
     }
 
     /// The outcome of a target with findings: the differential pairs merged with the optimistic
     /// `hit` into one item (`enforced` is the OR), with A's detail. Not replaced: a screen record.
-    fn screened(&mut self, calls: &[EarlierCall<'k>], given: &[Finding], hit: Option<(&'k str, bool)>) -> Option<(&'k str, bool, Option<CedarDetail>)> {
+    fn screened(&mut self, calls: &[EarlierCall<'k>], given: &[Finding], hit: Option<(&'k str, bool)>) -> Option<(&'k str, bool, Option<CedarDetail>, PolicyBasis)> {
         let first = *calls.first()?;
         let own = self.pairs(calls, given);
         let cite = |index: usize| -> Option<Cite<'k>> {
@@ -464,7 +478,7 @@ impl<'k> ResultJudge<'_, '_, 'k> {
         let detail = |judge: &Self, c: &Cite<'k>| judge.detail(c, if c.past_budget { &with_error } else { given });
         match (differs, hit) {
             // Replaced by the findings: the cited pair names the entry and gives the detail.
-            (Some((c, enforced)), optimistic) => Some((c.call.name, enforced || optimistic.is_some_and(|(_, e)| e), detail(self, &c))),
+            (Some((c, enforced)), optimistic) => Some((c.call.name, enforced || optimistic.is_some_and(|(_, e)| e), detail(self, &c), self.basis(&c))),
             // Replaced by the optimistic path only: A's detail of the call that it denied, so that
             // a floor deny shows its floor policy (§ 6.8.2). A call with no pair (past the budget)
             // gives the base detail.
@@ -472,7 +486,8 @@ impl<'k> ResultJudge<'_, '_, 'k> {
                 let n = normalise(name);
                 let denied = calls.iter().position(|c| normalise(c.name) == n).and_then(cite);
                 let cedar = denied.and_then(|c| detail(self, &c)).or_else(|| detail(self, &base));
-                Some((name, enforced, cedar))
+                let basis = denied.map_or(PolicyBasis::Policy, |c| self.basis(&c));
+                Some((name, enforced, cedar, basis))
             }
             (None, None) => {
                 if let Some(cedar) = detail(self, &base) {
@@ -511,6 +526,14 @@ impl<'k> ResultJudge<'_, '_, 'k> {
         if let Some(cedar) = cedar {
             self.plan.screen_records.push(ScreenRecord { tool: pseudo.name.to_owned(), cedar });
         }
+    }
+
+    /// What a cited pair rests on: the basis of its verdict A, as the response side takes it.
+    /// `Policy` when the pair was not decided (no verdict exists then).
+    fn basis(&self, c: &Cite<'k>) -> PolicyBasis {
+        self.known_digest(&c.call)
+            .and_then(|d| self.cache.get(&(d, c.findings)))
+            .map_or(PolicyBasis::Policy, |outcome| basis_of(&outcome.a))
     }
 
     /// A's Cedar detail of a cited pair, with the findings that A had.
@@ -700,7 +723,11 @@ pub fn plan_request(snapshot: &PolicySnapshot, format: Format, turn: &TurnFacts,
             continue;
         }
         if let Some(enforced) = judge.denied(&definition_call_name(d)) {
-            plan.push_entry(RequestEntry::new(d.display_name(), RequestAction::RemoveDefinition, enforced, RequestReason::ToolCallDenied), None);
+            plan.push_entry(
+                RequestEntry::new(d.display_name(), RequestAction::RemoveDefinition, enforced, RequestReason::ToolCallDenied),
+                None,
+                PolicyBasis::Policy,
+            );
             plan.removed.push(PlanItem { target, enforced });
         }
     }
@@ -834,7 +861,11 @@ pub fn plan_request(snapshot: &PolicySnapshot, format: Format, turn: &TurnFacts,
         None => reset_all.map(|tool| (tool, false)),
     };
     if let Some((tool, enforced)) = reset_entry {
-        plan.push_entry(RequestEntry::new(tool, RequestAction::ResetToolChoice, enforced, RequestReason::ToolCallDenied), None);
+        plan.push_entry(
+            RequestEntry::new(tool, RequestAction::ResetToolChoice, enforced, RequestReason::ToolCallDenied),
+            None,
+            PolicyBasis::Policy,
+        );
     }
     plan.choice = choice;
     if refuse {

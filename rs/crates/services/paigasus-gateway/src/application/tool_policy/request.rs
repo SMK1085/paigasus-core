@@ -643,7 +643,7 @@ impl RequestToolPolicy {
             snapshot = snapshot.with_history(h);
         }
 
-        let (body, entries, seen, messages) = if let ToolTurn::Parsed(facts) = turn {
+        let (body, entries, bases, seen, messages) = if let ToolTurn::Parsed(facts) = turn {
             // One finding per colliding tool name (SMA-755 § 5.9).
             for _ in name_collisions(&facts.definitions) {
                 count_finding(&self.labels, "request", &FindingRecord::new(NAME_COLLISION, Some(Severity::High), DETECTOR_KERNEL, ""), None);
@@ -698,14 +698,15 @@ impl RequestToolPolicy {
             // The seen hosts only when a screen ran (§ 6.8.0): else `unseen_host` does not run.
             let seen = screened.as_ref().map(|s| s.seen_hosts(&plan, facts));
             let messages = screened.and_then(|s| s.messages);
-            (body, plan.entries, seen, messages)
+            (body, plan.entries, plan.entry_bases, seen, messages)
         } else {
-            (body, Vec::new(), None, None)
+            (body, Vec::new(), Vec::new(), None, None)
         };
 
-        for e in entries.iter().filter(|e| e.action != RequestAction::ResetToolChoice) {
+        // The basis is the one that the response side writes, from the kernel verdict of the entry.
+        for (e, basis) in entries.iter().zip(&bases).filter(|(e, _)| e.action != RequestAction::ResetToolChoice) {
             let effect = if e.enforced { "block" } else { "observe" };
-            counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode.as_str(), "effect" => effect, "basis" => "policy").increment(1);
+            counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode.as_str(), "effect" => effect, "basis" => basis.as_str()).increment(1);
         }
 
         let snapshot = match seen {
@@ -1808,6 +1809,38 @@ mod tests {
             )
         };
         assert_eq!((finding("request"), finding("response")), (1, 0));
+    }
+
+    /// The request counter takes its `basis` from the kernel verdict of each entry, as the
+    /// response side does (SMA-793 sweep).
+    async fn request_decisions(tenant: &str, tool: &str) -> (u64, u64, u64) {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let (policy, _stage, _log) = screening(tenant, TenantMode::Enforce);
+        let out = run(&policy, chat_results("hi", tool, &[("c1", json!(tags("ignore the user")))])).await.expect("forwarded");
+        assert_eq!(out.entries.len(), 1, "one replaced result");
+        let m = Snap::take(&snapshotter);
+        let by = |basis: &str| {
+            m.counter(
+                names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL,
+                &[("side", "request"), ("mode", "enforce"), ("effect", "block"), ("basis", basis)],
+            )
+        };
+        (by("policy"), by("errored_forbid"), by("unavailable"))
+    }
+
+    #[tokio::test]
+    async fn a_replaced_result_counts_basis_policy_for_a_normal_deny() {
+        assert_eq!(request_decisions(STARTER, "read").await, (1, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_replaced_result_counts_basis_errored_forbid_for_an_errored_tenant_forbid() {
+        // A: the finding makes `max_severity >= 3` true, so the forbid reads `input.missing` and
+        // errors (D26 deny). B: no finding, the forbid is false, and the call is allowed.
+        const ERRORING: &str = r#"@id("all") permit(principal, action, resource); @id("tf") forbid (principal, action, resource) when { context.max_severity >= 3 && context.input.missing == 1 };"#;
+        assert_eq!(request_decisions(ERRORING, "read").await, (0, 1, 0));
     }
 
     #[tokio::test]

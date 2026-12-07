@@ -409,7 +409,7 @@ gateway fields (side, ingress, model, scope, key id, block code) have no meaning
 
 An errored `forbid` denies its action. On `InvokeTool` the final decision is `deny`. On `InvokeToolUnattended` it is `defer`. The record keeps `basis` `policy`, and `determining` follows Cedar:
 the satisfied `forbid` policies if one is satisfied, else the satisfied permits. `errored_forbids` names the forbid (SMA-793 sweep, item 1; the export field is `errored_forbids`. The metric label
-`basis=errored_forbid` is for the tool-policy decisions of the response path only, because the request-side counter writes the fixed value `basis=policy`. An agent decision does not increment it). The state `failed` means that a high-risk call needed the screen and
+`basis=errored_forbid` is for the tool-policy decisions of the gateway. The response side and the request side both write the real basis of each decision. An agent decision does not increment it). The state `failed` means that a high-risk call needed the screen and
 the screen gave no result: a screen error, or the decision deadline or a panic of the evaluation of a
 high-risk call. The call is denied (A2), `basis` is `failure`. A failure before the screen (a policy
 load error) and a deadline on a lower tier keep `not_needed`. The host cannot tell whether the screen

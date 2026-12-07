@@ -426,6 +426,7 @@ mod tests {
             refusals: BTreeMap::new(),
             entries: vec![RequestEntry::new("computer".to_owned(), RequestAction::ReplaceResult, true, RequestReason::ToolResultBlocked)],
             entry_details: vec![None],
+            entry_bases: vec![crate::policy::PolicyBasis::Policy],
             screen_records: Vec::new(),
         };
         assert!(!plan.is_noop());
