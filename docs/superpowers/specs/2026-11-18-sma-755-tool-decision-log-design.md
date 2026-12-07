@@ -420,7 +420,7 @@ stream path and the body path. The builder finds where `ReportEntry` values are 
 | `session` | `Facts.session` | `SessionInfo::placeholder()` | `Facts.session` or the placeholder |
 | `mode` | `snapshot.mode` | `None` | `snapshot.mode` or `None` |
 | `applied`, `block_code` | the report entry | the report entry | the `RequestEntry` |
-| `basis` | `CallOutcome.basis` | `Unavailable` or `OnFailure` | from `RequestEntry.reason` |
+| `basis` | `CallOutcome.basis` | `Unavailable` or `OnFailure` | the basis of the verdict that decided the entry (`RequestPlan.entry_bases`, SMA-793 sweep) |
 | `cedar` | the decider's `CedarDetail` | `None` | `None` |
 | `arguments` | the digest | the digest when the decider ran, else `None` | `None` |
 | `tool.kind`, `tool.call_id` | the `ToolCall` | the `ToolCall` | the definition kind, no call id |
