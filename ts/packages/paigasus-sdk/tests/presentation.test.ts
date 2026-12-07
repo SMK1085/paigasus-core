@@ -76,3 +76,11 @@ describe('every other reason defers to the transport', () => {
     expect(presentationOverride(ErrorReason.UNSPECIFIED)).toBeNull();
   });
 });
+
+describe('the delivery reasons (SMA-792)', () => {
+  // REST answers 412 (no row in the HTTP table) and gRPC answers FAILED_PRECONDITION (`conflict`).
+  // The pin keeps the two transports in agreement.
+  it('pins DELIVERY_PRECONDITION_FAILED to conflict', () => {
+    expect(presentationOverride(ErrorReason.DELIVERY_PRECONDITION_FAILED)).toBe('conflict');
+  });
+});

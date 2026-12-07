@@ -7,9 +7,7 @@
 //! The order of a call: the slot (before boot installs the admin, `UNAVAILABLE`), the
 //! authentication, the PRN fields, then `DeliveryAdmin`. No log line here holds a target.
 
-use std::future::Future;
-use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::sync::Arc;
 
 use paigasus_agent_host_core::ids::PrincipalId;
 use paigasus_agent_host_core::outbox::{ChannelKind, ChannelRecord, DeadDelivery, DeliveryView};
@@ -18,50 +16,23 @@ use paigasus_proto::paigasus::agents::v1::delivery_settings_service_server::Deli
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::status::{from_api_error, migrating, to_status};
+use super::slot::{GrpcAdmin, GrpcSlot};
 use crate::adapters::http::agents::dto::parse_org_prn;
-use crate::adapters::http::auth::{authenticate, bearer_token};
 use crate::adapters::http::delivery::dto::{format_hhmm, settings_of};
+use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
-use crate::application::auth::Caller;
 use crate::application::delivery::DeliveryAdmin;
 
-/// The service name of the metrics.
-const SERVICE: &str = "DeliverySettingsService";
+impl GrpcAdmin for DeliveryAdmin {
+    const SERVICE: &'static str = "DeliverySettingsService";
 
-/// Holds the admin once boot installs it. Before that, each RPC is `UNAVAILABLE` with the
-/// `service-migrating` reason. A clone shares the slot.
-#[derive(Clone, Default)]
-pub struct DeliveryGrpcSlot(Arc<OnceLock<Arc<DeliveryAdmin>>>);
-
-impl DeliveryGrpcSlot {
-    /// Fills the slot. `install` has one call site, so a second call is a wiring defect.
-    pub fn install(&self, admin: Arc<DeliveryAdmin>) -> anyhow::Result<()> {
-        self.0.set(admin).map_err(|_| anyhow::anyhow!("the gRPC delivery slot was already installed"))
-    }
-
-    async fn call<T, R, F, Fut>(&self, method: &'static str, request: Request<T>, f: F) -> Result<Response<R>, Status>
-    where
-        F: FnOnce(Arc<DeliveryAdmin>, Caller, T) -> Fut,
-        Fut: Future<Output = Result<R, AdminError>>,
-    {
-        let started = Instant::now();
-        let result = self.guarded(request, f).await;
-        paigasus_observability::record_grpc(SERVICE, method, started, &result);
-        result
-    }
-
-    async fn guarded<T, R, F, Fut>(&self, request: Request<T>, f: F) -> Result<Response<R>, Status>
-    where
-        F: FnOnce(Arc<DeliveryAdmin>, Caller, T) -> Fut,
-        Fut: Future<Output = Result<R, AdminError>>,
-    {
-        let admin = Arc::clone(self.0.get().ok_or_else(migrating)?);
-        let token = bearer_token(&request.metadata().clone().into_headers()).map_err(|e| to_status(&from_api_error(e)))?;
-        let caller = authenticate(admin.iam().as_ref(), &token).await.map_err(|e| to_status(&from_api_error(e)))?;
-        f(admin, caller, request.into_inner()).await.map(Response::new).map_err(|e| to_status(&e))
+    fn iam(&self) -> &Arc<dyn Iam> {
+        DeliveryAdmin::iam(self)
     }
 }
+
+/// The slot of the `DeliverySettingsService`.
+pub type DeliveryGrpcSlot = GrpcSlot<DeliveryAdmin>;
 
 /// The org and the principal of a request. The error names the field.
 fn who(org_prn: &str, principal_prn: &str) -> Result<(Uuid, PrincipalId), AdminError> {

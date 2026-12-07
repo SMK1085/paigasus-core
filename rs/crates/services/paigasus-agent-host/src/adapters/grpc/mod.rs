@@ -5,8 +5,10 @@
 
 pub mod agent_service;
 pub mod delivery_service;
+pub mod slot;
 pub mod status;
 
 pub use self::agent_service::AgentGrpcSlot;
 pub use self::delivery_service::DeliveryGrpcSlot;
+pub use self::slot::GrpcSlot;
 pub use self::status::to_status;

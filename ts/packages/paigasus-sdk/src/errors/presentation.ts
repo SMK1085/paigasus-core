@@ -116,9 +116,11 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.INVALID_AGENT_FIELD]: 'from-transport',
   // SMA-851. A 409 from the agent host. The transport status table already presents a conflict.
   [ErrorReason.GATEWAY_ORG_TAKEN]: 'from-transport',
-  // SMA-792. The delivery settings reasons: a 412 and a 400 from the agent host. The transport
-  // status table already presents each status.
-  [ErrorReason.DELIVERY_PRECONDITION_FAILED]: 'from-transport',
+  // SMA-792. The agent host answers 412 over REST and FAILED_PRECONDITION over gRPC. The HTTP table
+  // has no 412 row, so `from-transport` would show `generic` on REST and `conflict` on gRPC. The
+  // pin makes both transports show `conflict`.
+  [ErrorReason.DELIVERY_PRECONDITION_FAILED]: 'conflict',
+  // A 400 over REST and INVALID_ARGUMENT over gRPC: both tables already give `invalid-input`.
   [ErrorReason.TARGET_NOT_ALLOWED]: 'from-transport',
   // SMA-774. The IAM tool catalog and tool policy set calls. The transport status table already
   // presents each of their statuses (invalid input, conflict, not found, unavailable).
