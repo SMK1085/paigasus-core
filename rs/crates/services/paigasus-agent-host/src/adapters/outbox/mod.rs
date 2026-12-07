@@ -2,6 +2,7 @@
 
 //! The outbox adapters (SMA-792).
 
+pub mod email;
 pub mod event;
 pub mod resolver;
 pub mod secret_box;

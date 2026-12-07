@@ -97,6 +97,9 @@ object_store = { workspace = true }
 # provider is installed before each client build. reqwest 0.13 uses `rustls-no-provider` (SMA-809),
 # so a test also installs it before it builds a `Client`, or reqwest panics.
 reqwest = { workspace = true }
+# `adapters::outbox::email` — the SMTP channel. The workspace entry keeps the default features off
+# (they pull `native-tls`) and uses rustls with the `ring` provider only (no `aws-lc-rs`).
+lettre = { workspace = true }
 rustls = { workspace = true }
 # `adapters::permissions::recorder` (SMA-793): the agent decision record, its limits, its subject and
 # the keyed argument digest. The agent host shares these with the gateway.

@@ -100,17 +100,20 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 - The gateway also has Docker-backed suites now (SMA-677). It has a `docker_preflight` canary.
   It has two Redis test binaries in the nextest `docker-containers` group. Its Moon task
   `paigasus-gateway-rs:test` runs on the `heavy-integration` mutex.
-- This repo now has **nine** CA-bundle config knobs and they do NOT share semantics. `authn.extra_ca_bundle_path`,
+- This repo now has **ten** CA-bundle config knobs and they do NOT share semantics. `authn.extra_ca_bundle_path`,
   `upstream.openai.extra_ca_bundle_path` (SMA-558), `upstream.anthropic.extra_ca_bundle_path` (SMA-750), `memory.s3.extra_ca_bundle_path` (SMA-829)
   and the agent host's `outbox.webhook.extra_ca_bundle_path` **ADD** to the trust store — reqwest 0.13 (SMA-809)
   verifies through `rustls-platform-verifier`: `add_root_certificate` calls are ADDED to the OS store, there is
   no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is a client BUILD error.
   The workspace uses `rustls-no-provider` and installs `ring` explicitly before each `Client` build (reqwest
   panics without an installed provider). `outbox.publisher.root_ca_bundle`, the gateway's
-  `iam.tls.ca_cert_path`, `nats.ca_file` and the agent host's `gateway.ca_file` (SMA-851) **REPLACE** it. The `extra_` prefix is the marker — a tenth knob must pick a side
+  `iam.tls.ca_cert_path`, `nats.ca_file` and the agent host's `gateway.ca_file` (SMA-851) **REPLACE** it. The `extra_` prefix is the marker — an eleventh knob must pick a side
   and say which in its doc. Anything in an added bundle becomes an **unconstrained** anchor (no `cA` check),
   so it must contain roots only; a self-signed LEAF works too (put its own cert in the bundle) since rustls
   applies no `cA` check to a trust anchor.
+  The tenth knob is the agent host's `outbox.smtp.extra_ca_bundle_path` (SMA-792). It **ADDS** to the roots of
+  the SMTP client. That client is `lettre` with `rustls` and the `ring` provider, and its root store is
+  the built-in webpki set, not the OS store: this `lettre` version has no platform-verifier feature.
 - **Standing rule: A task is in A10's scope when its cargo subcommand COMPILES or LINKS and its
   cwd resolves inside `rs/`. The test is "does this file influence the output", not "is it
   strictly required".**

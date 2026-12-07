@@ -199,6 +199,54 @@ pub struct OutboxConfig {
     /// The webhook channel.
     #[serde(default)]
     pub webhook: OutboxWebhookConfig,
+    /// The SMTP relay of the email channel. `None` means the email channel is off: this replica
+    /// never claims an `email` delivery.
+    #[serde(default)]
+    pub smtp: Option<SmtpConfig>,
+}
+
+/// How the SMTP connection is secured (`outbox.smtp.tls`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtpTls {
+    /// Connect in plain text, then upgrade with `STARTTLS`. The upgrade is required.
+    Starttls,
+    /// TLS from the first byte (SMTPS).
+    Implicit,
+    /// No TLS. Only with `allow_plaintext = true`: a development flag.
+    None,
+}
+
+/// The SMTP relay of the email channel (SMA-792, spec §5.8). It holds no password: the password
+/// is read from `password_file` at start and is never logged.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SmtpConfig {
+    /// The relay host name.
+    pub host: String,
+    /// The relay port.
+    pub port: u16,
+    /// How the connection is secured. Default `starttls`.
+    #[serde(default = "default_smtp_tls")]
+    pub tls: SmtpTls,
+    /// The login name. It goes with `password_file`: set both or neither.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// A file with the password (a trailing line break is removed).
+    #[serde(default)]
+    pub password_file: Option<std::path::PathBuf>,
+    /// The one fixed sender address (`From`). Its domain is the domain of every `Message-ID`.
+    pub from: String,
+    /// A PEM file of extra trust anchors for the relay. It ADDS to the root store of the SMTP
+    /// client. It does not replace it. The bundle must hold roots only.
+    #[serde(default)]
+    pub extra_ca_bundle_path: Option<std::path::PathBuf>,
+    /// A development flag: allow `tls = "none"`. Default `false`.
+    #[serde(default)]
+    pub allow_plaintext: bool,
+}
+
+fn default_smtp_tls() -> SmtpTls {
+    SmtpTls::Starttls
 }
 
 /// The webhook channel of the outbox (SMA-792).
@@ -945,6 +993,10 @@ pub enum ConfigError {
     OutboxRetentionBelowMaxAge { retention_days: u32, max_age_hours: u64 },
     #[error("outbox.send_timeout_secs ({send_timeout}) must be less than outbox.claim_ttl_secs ({claim_ttl})")]
     OutboxSendTimeoutNotBelowClaimTtl { send_timeout: u64, claim_ttl: u64 },
+    #[error("outbox.smtp.tls is \"none\": set outbox.smtp.allow_plaintext = true to send mail without TLS (development only)")]
+    OutboxSmtpPlaintext,
+    #[error("outbox.smtp.username and outbox.smtp.password_file must be set together")]
+    OutboxSmtpCredentials,
     #[error("the worker needs a [permissions] section (SMA-793)")]
     PermissionsMissing,
     #[error("[permissions] needs an [iam] section")]
@@ -1237,6 +1289,7 @@ impl Config {
                 retention_days: 30,
                 secret_key_file: None,
                 webhook: OutboxWebhookConfig::default(),
+                smtp: None,
             },
             run: RunSettings { max_turns: 16, timeout_secs: 300 },
             retry: RetrySettings {
@@ -1405,6 +1458,17 @@ impl Config {
         }
         if self.outbox.webhook.allow_private_targets {
             tracing::warn!("outbox.webhook.allow_private_targets is on: a webhook can reach a private address; use it for local tests only");
+        }
+        if let Some(smtp) = &self.outbox.smtp {
+            if smtp.tls == SmtpTls::None {
+                if !smtp.allow_plaintext {
+                    return Err(ConfigError::OutboxSmtpPlaintext);
+                }
+                tracing::warn!("outbox.smtp.tls is none: mail goes to the relay in plain text; use it for local tests only");
+            }
+            if smtp.username.is_some() != smtp.password_file.is_some() {
+                return Err(ConfigError::OutboxSmtpCredentials);
+            }
         }
         if retry.max_delay_secs < retry.base_delay_secs {
             return Err(ConfigError::RetryMaxBelowBase {
@@ -1814,6 +1878,7 @@ mod tests {
             assert_eq!(cfg.outbox.secret_key_file, None);
             assert!(!cfg.outbox.webhook.allow_private_targets);
             assert_eq!(cfg.outbox.webhook.extra_ca_bundle_path, None);
+            assert_eq!(cfg.outbox.smtp, None);
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
@@ -1850,6 +1915,43 @@ mod tests {
             off.outbox.webhook.allow_private_targets = false;
             assert_eq!(off.validate(), Ok(()));
             assert!(!logs.text().contains("allow_private_targets"), "{}", logs.text());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn plaintext_needs_the_dev_flag() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__HOST", "relay.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__PORT", "25");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__FROM", "agents@example.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__TLS", "none");
+            let mut cfg = with_url();
+            assert_eq!(cfg.outbox.smtp.as_ref().map(|s| s.tls), Some(SmtpTls::None));
+            assert_eq!(cfg.validate(), Err(ConfigError::OutboxSmtpPlaintext));
+            cfg.outbox.smtp.as_mut().unwrap().allow_plaintext = true;
+            assert_eq!(cfg.validate(), Ok(()));
+            // The default is STARTTLS, which needs no flag.
+            let mut starttls = cfg.clone();
+            starttls.outbox.smtp.as_mut().unwrap().tls = SmtpTls::Starttls;
+            starttls.outbox.smtp.as_mut().unwrap().allow_plaintext = false;
+            assert_eq!(starttls.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn smtp_username_and_password_file_go_together() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__HOST", "relay.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__PORT", "587");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__FROM", "agents@example.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__USERNAME", "u");
+            let cfg = with_url();
+            assert_eq!(cfg.outbox.smtp.as_ref().unwrap().tls, SmtpTls::Starttls);
+            assert_eq!(cfg.validate(), Err(ConfigError::OutboxSmtpCredentials));
             Ok(())
         });
     }

@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The email channel (spec §5.8): one plain-text mail per send through one SMTP relay.
+//!
+//! TLS is `rustls` with the `ring` provider. The root store of `lettre` is the built-in webpki
+//! set, and `outbox.smtp.extra_ca_bundle_path` ADDS to it. The relay is one host for all email
+//! channels, so a connect, TLS or authentication error is a host fault (`host_wide: true`): the
+//! dispatcher pauses every email send of the replica, not only one channel.
+//!
+//! The `detail` of every result is logged and stored in `last_error`. It is a fixed text with an
+//! SMTP code at most. It never holds the password, the body, the subject, the server reply text
+//! or the recipient address.
+
+use std::time::Duration;
+
+use anyhow::Context as _;
+use async_trait::async_trait;
+use lettre::message::header::{ContentType, Header, HeaderName, HeaderValue};
+use lettre::message::{Mailbox, MessageBuilder};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
+use lettre::{Address, AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
+use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, FaultReason, SendResult, WebhookSecret};
+
+pub use crate::config::{SmtpConfig, SmtpTls};
+
+/// The time limit of one SMTP step (connect, command, reply).
+const SMTP_STEP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The step of a send that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpStage {
+    Connect,
+    Tls,
+    Auth,
+    Recipient,
+    Data,
+}
+
+/// The class of an SMTP failure (spec §5.5), with a fixed `detail` text. Authentication errors
+/// (530, 535), TLS errors and connection errors are host faults. A 4xx reply is transient and a
+/// 5xx reply is permanent.
+#[must_use]
+pub fn classify_smtp(stage: SmtpStage, code: Option<u16>) -> SendResult {
+    let shown = code.map_or_else(String::new, |c| format!(" ({c})"));
+    let fault = |reason, what: &str| SendResult::ChannelFault {
+        reason,
+        host_wide: true,
+        detail: format!("SMTP relay: {what}{shown}"),
+    };
+    match stage {
+        SmtpStage::Connect => fault(FaultReason::Connect, "connect error"),
+        SmtpStage::Tls => fault(FaultReason::Tls, "TLS error"),
+        SmtpStage::Auth => fault(FaultReason::Auth, "authentication refused"),
+        SmtpStage::Recipient | SmtpStage::Data => {
+            let what = if stage == SmtpStage::Recipient { "recipient" } else { "data" };
+            match code {
+                Some(500..=599) => SendResult::Permanent(format!("SMTP {what} refused{shown}")),
+                _ => SendResult::Transient(format!("SMTP {what} deferred{shown}")),
+            }
+        }
+    }
+}
+
+/// The header `X-Paigasus-Message-Id`: the outbox message id, the idempotency key.
+#[derive(Clone)]
+struct PaigasusMessageId(String);
+
+impl Header for PaigasusMessageId {
+    fn name() -> HeaderName {
+        HeaderName::new_from_ascii_str("X-Paigasus-Message-Id")
+    }
+
+    fn parse(s: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(PaigasusMessageId(s.to_string()))
+    }
+
+    fn display(&self) -> HeaderValue {
+        HeaderValue::new(Self::name(), self.0.clone())
+    }
+}
+
+/// The email channel. It holds one transport for all sends.
+pub struct EmailChannel {
+    transport: AsyncSmtpTransport<Tokio1Executor>,
+    from: Mailbox,
+    host_domain: String,
+}
+
+impl EmailChannel {
+    /// Build the transport. It reads the password file and the CA bundle now, and opens no
+    /// connection.
+    ///
+    /// # Errors
+    ///
+    /// When `from` is not an address, a file cannot be read, or the TLS settings do not build.
+    pub fn new(cfg: &SmtpConfig) -> anyhow::Result<Self> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let address: Address = cfg.from.parse().context("outbox.smtp.from is not an email address")?;
+        let host_domain = address.domain().to_string();
+        let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(cfg.host.clone())
+            .port(cfg.port)
+            .timeout(Some(SMTP_STEP_TIMEOUT));
+        builder = match cfg.tls {
+            SmtpTls::None => builder.tls(Tls::None),
+            SmtpTls::Starttls => builder.tls(Tls::Required(tls_parameters(cfg)?)),
+            SmtpTls::Implicit => builder.tls(Tls::Wrapper(tls_parameters(cfg)?)),
+        };
+        if let (Some(user), Some(file)) = (&cfg.username, &cfg.password_file) {
+            let raw = std::fs::read_to_string(file).with_context(|| format!("read outbox.smtp.password_file {}", file.display()))?;
+            let password = raw.trim_end_matches(['\r', '\n']).to_string();
+            builder = builder.credentials(Credentials::new(user.clone(), password));
+        }
+        Ok(EmailChannel {
+            transport: builder.build(),
+            from: Mailbox::new(None, address),
+            host_domain,
+        })
+    }
+
+    fn message(&self, claim: &ClaimedSend, to: Address) -> Result<Message, lettre::error::Error> {
+        // A digest body is built in a later task. Until then the first item is the mail.
+        let item = &claim.items[0];
+        let subject = item.subject.clone().unwrap_or_else(|| format!("Message from {}", item.agent_name));
+        let message_id = item.message.uuid().hyphenated().to_string();
+        let thread_id = item.thread.uuid().hyphenated().to_string();
+        MessageBuilder::new()
+            .from(self.from.clone())
+            .to(Mailbox::new(None, to))
+            .subject(subject)
+            .message_id(Some(format!("<{message_id}.{thread_id}@{}>", self.host_domain)))
+            .header(PaigasusMessageId(message_id))
+            .header(ContentType::TEXT_PLAIN)
+            .body(item.body.clone())
+    }
+}
+
+/// The TLS parameters: the built-in roots, plus the roots of `extra_ca_bundle_path`.
+fn tls_parameters(cfg: &SmtpConfig) -> anyhow::Result<TlsParameters> {
+    let mut builder = TlsParameters::builder(cfg.host.clone());
+    if let Some(path) = &cfg.extra_ca_bundle_path {
+        let pem = std::fs::read(path).with_context(|| format!("read outbox.smtp.extra_ca_bundle_path {}", path.display()))?;
+        let cert = Certificate::from_pem(&pem).with_context(|| format!("parse outbox.smtp.extra_ca_bundle_path {}", path.display()))?;
+        builder = builder.add_root_certificate(cert);
+    }
+    builder.build().context("build the SMTP TLS parameters")
+}
+
+#[async_trait]
+impl Channel for EmailChannel {
+    fn kind(&self) -> ChannelKind {
+        ChannelKind::Email
+    }
+
+    async fn send(&self, claim: &ClaimedSend, _secrets: &[WebhookSecret]) -> SendResult {
+        if claim.items.is_empty() {
+            return SendResult::Permanent("the claim holds no message".to_string());
+        }
+        let Ok(to) = claim.channel.target.parse::<Address>() else {
+            return SendResult::Permanent("the target is not an email address".to_string());
+        };
+        let message = match self.message(claim, to) {
+            Ok(message) => message,
+            Err(_) => return SendResult::Permanent("the message does not build".to_string()),
+        };
+        match self.transport.send(message).await {
+            Ok(response) => SendResult::Sent {
+                provider_id: response.message().next().map(str::to_string).filter(|s| !s.is_empty()),
+            },
+            Err(error) => classify_error(&error),
+        }
+    }
+}
+
+/// Map a `lettre` error to a class. The error has no step, so the SMTP code decides: 530 and 535
+/// are authentication, any other code is a reply to a recipient or to the data.
+fn classify_error(error: &lettre::transport::smtp::Error) -> SendResult {
+    let code = error.status().map(u16::from);
+    if error.is_tls() {
+        classify_smtp(SmtpStage::Tls, None)
+    } else if matches!(code, Some(530 | 535)) {
+        classify_smtp(SmtpStage::Auth, code)
+    } else if error.is_transient() || error.is_permanent() {
+        classify_smtp(SmtpStage::Recipient, code)
+    } else if error.is_timeout() || error.is_client() || error.is_response() {
+        SendResult::Transient("SMTP request error".to_string())
+    } else {
+        // A connection or network error: the relay is not reachable.
+        classify_smtp(SmtpStage::Connect, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_agent_host_core::outbox::{FaultReason, SendResult};
+
+    use super::*;
+
+    #[test]
+    fn smtp_codes_map_to_the_classes() {
+        assert!(matches!(
+            classify_smtp(SmtpStage::Auth, Some(535)),
+            SendResult::ChannelFault {
+                reason: FaultReason::Auth,
+                host_wide: true,
+                ..
+            }
+        ));
+        assert!(matches!(classify_smtp(SmtpStage::Auth, Some(530)), SendResult::ChannelFault { host_wide: true, .. }));
+        assert!(matches!(classify_smtp(SmtpStage::Recipient, Some(450)), SendResult::Transient(_)));
+        assert!(matches!(classify_smtp(SmtpStage::Recipient, Some(550)), SendResult::Permanent(_)));
+        assert!(matches!(classify_smtp(SmtpStage::Data, Some(451)), SendResult::Transient(_)));
+        assert!(matches!(classify_smtp(SmtpStage::Data, Some(554)), SendResult::Permanent(_)));
+        assert!(matches!(
+            classify_smtp(SmtpStage::Tls, None),
+            SendResult::ChannelFault {
+                reason: FaultReason::Tls,
+                host_wide: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_smtp(SmtpStage::Connect, None),
+            SendResult::ChannelFault {
+                reason: FaultReason::Connect,
+                host_wide: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_detail_holds_only_a_fixed_text_and_the_code() {
+        let SendResult::ChannelFault { detail, .. } = classify_smtp(SmtpStage::Auth, Some(535)) else {
+            panic!()
+        };
+        assert_eq!(detail, "SMTP relay: authentication refused (535)");
+        assert_eq!(classify_smtp(SmtpStage::Recipient, Some(550)), SendResult::Permanent("SMTP recipient refused (550)".into()));
+    }
+}
