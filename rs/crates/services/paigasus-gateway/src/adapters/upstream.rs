@@ -337,6 +337,7 @@ fn describe_error(err: &(dyn std::error::Error + 'static)) -> String {
 fn plain_builder(connect_timeout: Duration) -> reqwest::ClientBuilder {
     // reqwest 0.13 `rustls-no-provider` panics at `build()` unless a provider is installed. Every
     // build goes through here (SMA-809). `Err` means one is already installed: fine.
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     // D16: never follow a redirect; the clients turn a `3xx` into `UpstreamError::Redirect`.
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(connect_timeout)
@@ -590,6 +591,7 @@ mod tests {
         // untouched by SMA-570. Minted from a real failed build so the variant is exercised, not
         // just quoted.
         let bad = reqwest::Certificate::from_pem_bundle(INVALID_DER_PEM).expect("parses as one cert");
+        #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut b = reqwest::Client::builder();
         for c in bad {
@@ -695,6 +697,7 @@ mod tests {
     }
 
     async fn dead_port_error() -> reqwest::Error {
+        #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::new()
             .get("http://127.0.0.1:1")
@@ -706,6 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_openai_error_texts_are_byte_unchanged() {
+        #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
         let _ = rustls::crypto::ring::default_provider().install_default();
         let p = Provider::OpenAi;
         let bad = reqwest::Certificate::from_pem_bundle(INVALID_DER_PEM).expect("parses as one cert");
