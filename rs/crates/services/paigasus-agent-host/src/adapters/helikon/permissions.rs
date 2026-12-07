@@ -185,11 +185,11 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
             Ok(Ok(evaluation)) => evaluation,
             Ok(Err(_)) => {
                 tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %tool_field, "the tool-call evaluation panicked; the call is denied");
-                Evaluation::failure()
+                Evaluation::interrupted(call.tier)
             }
             Err(_) => {
                 tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %tool_field, "the tool-call decision did not finish before its deadline; the call is denied");
-                Evaluation::failure()
+                Evaluation::interrupted(call.tier)
             }
         };
         let outcome = match AssertUnwindSafe(self.decider.commit(&call, evaluation)).catch_unwind().await {
@@ -262,7 +262,8 @@ mod tests {
     use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
     use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
     use paigasus_agent_host_core::permission::{
-        APPROVAL_NEEDED, Basis, CHECK_FAILED, DecisionRecorder, Detection, RecordError, ScreenCallError, ScreenResult, TOOL_NOT_AVAILABLE, ToolCallRecord, ToolCallScreen,
+        APPROVAL_NEEDED, AgentPolicySource, Basis, CHECK_FAILED, DecisionRecorder, Detection, PolicyLoadError, RecordError, ScreenCallError, ScreenRecord, ScreenResult, TOOL_NOT_AVAILABLE,
+        ToolCallRecord, ToolCallScreen,
     };
     use paigasus_helikon::core::{AgentInput, ContentPart, Item, LlmAgent, MemorySession, PermissionMode, RunConfig, Runner, SessionEvent, Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
     use paigasus_helikon::runtime_tokio::TokioRunner;
@@ -513,12 +514,78 @@ mod tests {
         let records = recorder.records();
         assert_eq!(records.len(), 1, "the failure has a record");
         assert_eq!(records[0].basis, Basis::Failure);
+        assert_eq!(records[0].screen, ScreenRecord::Failed, "the deadline ended a screen of a high-risk call");
         assert!(ctx.check_failed());
         let deny = snapshotter.snapshot().into_vec().into_iter().find_map(|(key, _, _, value)| {
             let labels: Vec<String> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
             (key.key().name() == names::AGENT_HOST_TOOL_DECISIONS_TOTAL && labels == ["decision=deny", "tier=external_write"]).then_some(value)
         });
         assert_eq!(deny, Some(metrics_util::debugging::DebugValue::Counter(1)));
+    }
+
+    /// A policy source that waits longer than any deadline, or panics.
+    struct BrokenSource {
+        panics: bool,
+    }
+
+    #[async_trait]
+    impl AgentPolicySource for BrokenSource {
+        async fn load(&self, _org: Uuid) -> Result<Arc<paigasus_kernel::agent_policy::AgentPolicies>, PolicyLoadError> {
+            assert!(!self.panics, "the policy load panics");
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Err(PolicyLoadError::Denied)
+        }
+    }
+
+    /// Check one call of `tool` under a broken policy source. Return the one record.
+    async fn broken_source_record(tool: &str, panics: bool, timeout: Duration) -> ToolCallRecord {
+        let recorder = Arc::new(MemoryRecorder::new());
+        let decider = ToolCallDecider::new(Arc::new(BrokenSource { panics }), Arc::new(FixedScreen::clean()), recorder.clone());
+        let policy = Arc::new(ToolCallPolicy::new(Arc::new(decider), timeout));
+        let (_agent, mut tiers) = scripted_agent(vec![]);
+        let mut entries = (*tiers).clone();
+        entries.insert(
+            "send_email".to_owned(),
+            ToolEntry {
+                tier: RiskTier::ExternalWrite,
+                schema: Arc::new(json!({"type": "object"})),
+            },
+        );
+        tiers = Arc::new(entries);
+        let ctx = Arc::new(test_run_ctx(tiers));
+        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy));
+        let decision = policy.check(&run_ctx, tool, &json!({})).await;
+        assert!(matches!(&decision, PermissionDecision::Deny { reason } if reason == CHECK_FAILED), "{decision:?}");
+        assert!(ctx.check_failed());
+        let mut records = recorder.records();
+        assert_eq!(records.len(), 1, "the failure has a record");
+        records.remove(0)
+    }
+
+    /// SMA-793 sweep: a deadline on a low-tier call keeps `not_needed`. A screen was never
+    /// needed. If `Evaluation::interrupted` always gave `Failed`, this test would fail.
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_on_a_low_tier_call_keeps_the_screen_not_needed() {
+        let record = broken_source_record(MEMORY_TOOL_NAME, false, Duration::from_millis(5000)).await;
+        assert_eq!(record.basis, Basis::Failure);
+        assert_eq!(record.screen, ScreenRecord::NotNeeded);
+    }
+
+    /// The deadline during the policy load of a high-risk call records `failed`.
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_during_the_policy_load_of_a_high_risk_call_is_failed() {
+        let record = broken_source_record("send_email", false, Duration::from_millis(5000)).await;
+        assert_eq!(record.basis, Basis::Failure);
+        assert_eq!(record.screen, ScreenRecord::Failed);
+    }
+
+    /// The panic arm of the decision path, for both groups of tiers.
+    #[tokio::test]
+    async fn a_panic_in_the_decision_path_denies_and_records_by_tier() {
+        let low = broken_source_record(MEMORY_TOOL_NAME, true, Duration::from_secs(5)).await;
+        assert_eq!((low.basis, low.screen), (Basis::Failure, ScreenRecord::NotNeeded));
+        let high = broken_source_record("send_email", true, Duration::from_secs(5)).await;
+        assert_eq!((high.basis, high.screen), (Basis::Failure, ScreenRecord::Failed));
     }
 
     /// A slow `read_only` tool. Helikon runs the calls of one model turn as concurrent futures, and

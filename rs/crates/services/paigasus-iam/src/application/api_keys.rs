@@ -17,7 +17,8 @@
 //! `ServiceAccountService`'s `owner_resource_prn` posture) **AND**, for every one of the SA's
 //! `RoleGrant`s (fetched via `grants: Arc<dyn RoleGrantStore>::list_by_principal`, exactly how
 //! `RoleService` shares the same store — module docs there), `Action::GrantRole` AT that grant's
-//! own scope. A single denied grant anywhere in the SA's grant set fails the WHOLE issuance,
+//! own scope (and for the system role `agent_host` also AT Root: `roles::authorize_grant_of`,
+//! SMA-793 sweep). A single denied grant anywhere in the SA's grant set fails the WHOLE issuance,
 //! `Forbidden`, before any id is minted or secret generated — an actor who could not grant even
 //! ONE of the SA's roles to a third party must not be able to mint a key that wields all of them.
 //!
@@ -201,8 +202,10 @@ where
     /// 1. The service account must exist (`NotFound` if absent).
     /// 2. `actor` must be authorized for `Action::IssueApiKey` AT the SA's owner node.
     /// 3. For EVERY `RoleGrant` the SA currently holds (`grants.list_by_principal`), `actor`
-    ///    must ALSO be authorized for `Action::GrantRole` AT that grant's own scope — any single
-    ///    denial fails the whole call, `Forbidden`, before anything is minted.
+    ///    must ALSO be authorized to confer that grant (`roles::authorize_grant_of`: `GrantRole`
+    ///    AT the grant's own scope, and for the system role `agent_host` also `GrantRole` AT Root,
+    ///    SMA-793 sweep) — any single denial fails the whole call, `Forbidden`, before anything
+    ///    is minted.
     /// 4. SMA-646: the key's `scope` must name an existing node (`NotFound`), `actor` must be
     ///    authorized for `Action::IssueApiKey` AT that node's STORED PRN (`Forbidden`), and the
     ///    caller's scope PRN must equal the stored one (`PrnMismatch`). The key carries the
@@ -692,6 +695,66 @@ mod tests {
 
         let new_key = svc.issue(&actor, &sa_id, owner_org(1), None, Vec::new(), Vec::new()).await.unwrap();
         assert_eq!(new_key.key.service_account_id, sa_id);
+        assert!(keys.0.lock().unwrap().contains_key(&new_key.key.id));
+    }
+
+    /// SMA-793 sweep: an org admin holds `IssueApiKey` and `GrantRole` at its org, but it may not
+    /// grant `agent_host` (only a platform admin may). So it may not mint a key for a service
+    /// account that holds `agent_host`: that key would wield the role. Without the shared grant
+    /// rule in step 3 this issue succeeds (red).
+    #[tokio::test]
+    async fn issue_denied_for_an_agent_host_account_when_the_actor_is_not_a_platform_admin() {
+        let owner = owner_org(1);
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::IssueApiKey, &owner_resource_prn(&owner));
+        fake.allow(Action::GrantRole, &owner_resource_prn(&owner));
+        let ServiceWithFakes {
+            svc,
+            keys,
+            service_accounts,
+            grants,
+            outbox,
+            audit,
+            ..
+        } = new_service_with_fakes(fake);
+        let sa_id = seed_service_account(&service_accounts, owner.clone(), 210);
+        seed_role_grant(&grants, 910, &sa_id, "agent_host", GrantScope::Node(owner));
+
+        let err = svc.issue(&actor_prn(1), &sa_id, owner_org(1), None, Vec::new(), Vec::new()).await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert!(keys.0.lock().unwrap().is_empty(), "no key is stored");
+        assert!(outbox.0.lock().unwrap().is_empty(), "no event is enqueued");
+        assert!(audit.0.lock().unwrap().is_empty(), "no audit entry is recorded");
+    }
+
+    /// The positive mirror: a platform admin issues (and so rotates) the keys of the agent host.
+    #[tokio::test]
+    async fn issue_allowed_for_an_agent_host_account_when_the_actor_is_a_platform_admin() {
+        let owner = owner_org(1);
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::IssueApiKey, &owner_resource_prn(&owner));
+        fake.allow(Action::GrantRole, &owner_resource_prn(&owner));
+        fake.allow(Action::GrantRole, &paigasus_iam_core::authz::model::root_prn());
+        let (svc, keys, service_accounts, grants, _cache) = new_service(fake);
+        let sa_id = seed_service_account(&service_accounts, owner.clone(), 211);
+        seed_role_grant(&grants, 911, &sa_id, "agent_host", GrantScope::Node(owner));
+
+        let new_key = svc.issue(&actor_prn(1), &sa_id, owner_org(1), None, Vec::new(), Vec::new()).await.unwrap();
+        assert!(keys.0.lock().unwrap().contains_key(&new_key.key.id));
+    }
+
+    /// The control: the same org admin still issues a key for an account with an ordinary role.
+    #[tokio::test]
+    async fn issue_allowed_for_an_ordinary_account_of_an_org_admin() {
+        let owner = owner_org(1);
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::IssueApiKey, &owner_resource_prn(&owner));
+        fake.allow(Action::GrantRole, &owner_resource_prn(&owner));
+        let (svc, keys, service_accounts, grants, _cache) = new_service(fake);
+        let sa_id = seed_service_account(&service_accounts, owner.clone(), 212);
+        seed_role_grant(&grants, 912, &sa_id, "org_member", GrantScope::Node(owner));
+
+        let new_key = svc.issue(&actor_prn(1), &sa_id, owner_org(1), None, Vec::new(), Vec::new()).await.unwrap();
         assert!(keys.0.lock().unwrap().contains_key(&new_key.key.id));
     }
 
