@@ -56,6 +56,8 @@ pub enum AgentScreenState {
     NotNeeded,
     On,
     Disabled,
+    /// The screen was needed and did not finish: an error, or the decision deadline.
+    Failed,
 }
 
 /// The result of one action, with the ids of the policies that decided it.
@@ -64,7 +66,10 @@ pub enum AgentScreenState {
 pub struct AgentActionRecord {
     pub permitted: bool,
     pub determining: Vec<String>,
-    /// A cut shortened `determining`.
+    /// The ids of the policies that errored on a `forbid`. Such a forbid denies, and
+    /// `determining` then holds the satisfied `forbid` policies if one is satisfied, else the satisfied permits.
+    pub errored_forbids: Vec<String>,
+    /// A cut shortened `determining` or `errored_forbids`, or cut one of their ids.
     pub truncated: bool,
 }
 
@@ -74,6 +79,7 @@ impl AgentActionRecord {
         Self {
             permitted,
             determining,
+            errored_forbids: Vec::new(),
             truncated: false,
         }
     }
@@ -124,12 +130,14 @@ fn cut(s: &mut String, max: usize) -> bool {
 
 fn cap_action(a: &mut Option<AgentActionRecord>) {
     let Some(a) = a else { return };
-    if a.determining.len() > AGENT_MAX_POLICY_IDS {
-        a.determining.truncate(AGENT_MAX_POLICY_IDS);
-        a.truncated = true;
-    }
-    for id in &mut a.determining {
-        a.truncated |= cut(id, AGENT_ITEM_MAX_BYTES);
+    for ids in [&mut a.determining, &mut a.errored_forbids] {
+        if ids.len() > AGENT_MAX_POLICY_IDS {
+            ids.truncate(AGENT_MAX_POLICY_IDS);
+            a.truncated = true;
+        }
+        for id in ids.iter_mut() {
+            a.truncated |= cut(id, AGENT_ITEM_MAX_BYTES);
+        }
     }
 }
 
@@ -232,6 +240,7 @@ fn action_to_pb(a: &AgentActionRecord) -> pb::AgentActionResult {
         permitted: a.permitted,
         determining: a.determining.clone(),
         truncated: a.truncated,
+        errored_forbids: a.errored_forbids.clone(),
     }
 }
 
@@ -252,6 +261,7 @@ pub fn to_agent_event(r: &AgentDecisionRecord) -> pb::AgentToolDecisionEvent {
         AgentScreenState::NotNeeded => pb::AgentScreenState::NotNeeded,
         AgentScreenState::On => pb::AgentScreenState::On,
         AgentScreenState::Disabled => pb::AgentScreenState::Disabled,
+        AgentScreenState::Failed => pb::AgentScreenState::Failed,
     };
     pb::AgentToolDecisionEvent {
         decision_id: r.decision_id.to_string(),
@@ -300,6 +310,7 @@ fn uuid(s: &str, field: &'static str) -> Result<Uuid, AgentMapError> {
 
 fn action_from(a: pb::AgentActionResult) -> AgentActionRecord {
     let mut r = AgentActionRecord::new(a.permitted, a.determining);
+    r.errored_forbids = a.errored_forbids;
     r.truncated = a.truncated;
     r
 }
@@ -329,6 +340,7 @@ pub fn from_agent_event(e: pb::AgentToolDecisionEvent) -> Result<AgentDecisionRe
         Ok(pb::AgentScreenState::NotNeeded) => AgentScreenState::NotNeeded,
         Ok(pb::AgentScreenState::On) => AgentScreenState::On,
         Ok(pb::AgentScreenState::Disabled) => AgentScreenState::Disabled,
+        Ok(pb::AgentScreenState::Failed) => AgentScreenState::Failed,
         _ => return Err(AgentMapError::BadEnum("screen.state")),
     };
     let findings = screen
@@ -435,6 +447,43 @@ mod tests {
         none.tool_truncated = true;
         none.findings_truncated = true;
         assert_eq!(round_trip(&none), none);
+        // SMA-793 sweep: the errored forbids and the failed screen state survive the proto.
+        let mut failed = record();
+        failed.screen = AgentScreenState::Failed;
+        failed.invoke = Some(AgentActionRecord {
+            errored_forbids: vec!["f1".into(), "f2".into()],
+            ..AgentActionRecord::new(false, vec!["p1".into()])
+        });
+        assert_eq!(round_trip(&failed), failed);
+        assert_eq!(to_agent_event(&failed).invoke.unwrap().errored_forbids, ["f1", "f2"]);
+        assert_eq!(to_agent_event(&failed).screen.unwrap().state, pb::AgentScreenState::Failed as i32);
+    }
+
+    #[test]
+    fn the_errored_forbids_are_capped_like_the_determining_ids() {
+        // More than 16 ids: cut to 16, flag set.
+        let mut r = record();
+        r.invoke = Some(AgentActionRecord {
+            errored_forbids: (0..17).map(|n| format!("f{n}")).collect(),
+            ..AgentActionRecord::new(false, vec![])
+        });
+        let r = r.capped();
+        let a = r.invoke.unwrap();
+        assert_eq!(a.errored_forbids.len(), AGENT_MAX_POLICY_IDS);
+        assert!(a.truncated);
+        // A long id: cut to 126 bytes on a char boundary, flag set, the other action untouched.
+        let long = format!("{}\u{20ac}ab", "a".repeat(126));
+        let mut r = record();
+        r.invoke = Some(AgentActionRecord {
+            errored_forbids: vec![long, "ok".into()],
+            ..AgentActionRecord::new(false, vec![])
+        });
+        let r = r.capped();
+        let a = r.invoke.unwrap();
+        assert_eq!(a.errored_forbids[0].len(), 126);
+        assert_eq!(a.errored_forbids[1], "ok");
+        assert!(a.truncated);
+        assert!(!r.unattended.unwrap().truncated);
     }
 
     #[test]
@@ -537,8 +586,14 @@ mod tests {
         r.tool = s.clone();
         r.tool_truncated = true;
         r.tool_risk = Some("internal_write".into());
-        r.invoke = Some(AgentActionRecord::new(true, ids()));
-        r.unattended = Some(AgentActionRecord::new(true, ids()));
+        r.invoke = Some(AgentActionRecord {
+            errored_forbids: ids(),
+            ..AgentActionRecord::new(true, ids())
+        });
+        r.unattended = Some(AgentActionRecord {
+            errored_forbids: ids(),
+            ..AgentActionRecord::new(true, ids())
+        });
         r.findings = (0..AGENT_MAX_FINDINGS).map(|_| FindingRecord::new(s.clone(), Some(Severity::High), s.clone(), s.clone())).collect();
         r.findings_truncated = true;
         r.reason_code = s.clone();
@@ -551,8 +606,14 @@ mod tests {
         // A tenant writes the policy ids and the detector names: 300-byte strings are cut first.
         let big = "y".repeat(300);
         let mut hostile = r.clone();
-        hostile.invoke = Some(AgentActionRecord::new(true, vec![big.clone(); 20]));
-        hostile.unattended = Some(AgentActionRecord::new(true, vec![big.clone(); 20]));
+        hostile.invoke = Some(AgentActionRecord {
+            errored_forbids: vec![big.clone(); 20],
+            ..AgentActionRecord::new(true, vec![big.clone(); 20])
+        });
+        hostile.unattended = Some(AgentActionRecord {
+            errored_forbids: vec![big.clone(); 20],
+            ..AgentActionRecord::new(true, vec![big.clone(); 20])
+        });
         hostile.findings = (0..40).map(|_| FindingRecord::new(big.clone(), Some(Severity::High), big.clone(), big.clone())).collect();
         let hostile = hostile.capped();
         let max: usize = include_str!("../../../../../../ops/nats/subjects.env")
