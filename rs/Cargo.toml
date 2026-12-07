@@ -299,7 +299,7 @@ url = "2"
 # so the bundled hyper `http-listener` / `push-gateway` transports are dead weight. Versions track
 # `metrics` 0.24 (facade) + `metrics-exporter-prometheus` 0.18 (their compatible pairing).
 metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 # async-nats — the official NATS Rust client, and `paigasus-iam`'s outbox `EventPublisher`
 # backend (ADR-0016, SMA-471). `default-features = false` for the same "minimal baseline, add
 # per-crate" reason as reqwest/sea-orm/redis above: the default set drags in object-store, kv,
