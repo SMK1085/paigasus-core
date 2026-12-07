@@ -110,7 +110,7 @@ jobs:
       # can't run JS actions on arm64 and ships pnpm 9 vs the repo's pnpm 12 lockfile — SMA-428 CI,
       # decision #6 revised).
       - name: Set up proto + Moon
-        uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095  # v0
+        uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
 
@@ -251,7 +251,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up proto + Moon
-        uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095  # v0
+        uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
 
