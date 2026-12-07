@@ -298,7 +298,7 @@ url = "2"
 # global recorder in-process and render the exposition through our own axum `GET /metrics` route,
 # so the bundled hyper `http-listener` / `push-gateway` transports are dead weight. Versions track
 # `metrics` 0.24 (facade) + `metrics-exporter-prometheus` 0.18 (their compatible pairing).
-metrics = "0.24"
+metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 # async-nats — the official NATS Rust client, and `paigasus-iam`'s outbox `EventPublisher`
 # backend (ADR-0016, SMA-471). `default-features = false` for the same "minimal baseline, add
