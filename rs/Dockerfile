@@ -49,7 +49,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
       && cp tools/paigasus-policy-compiler/target/release/paigasus-policy-compiler /out/extra/; \
     fi
 
-FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS rootfs
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS rootfs
 ARG CHISEL_VERSION=v1.4.2
 # One pinned checksum PER ARCHITECTURE: the release publishes a distinct tarball and a distinct
 # sha384 per arch, so a single checksum would either break arm64 or silently drop the check.

@@ -130,6 +130,7 @@ struct RecordLine<'a> {
 struct ActionLine<'a> {
     permitted: bool,
     determining: &'a [String],
+    errored_forbids: &'a [String],
     truncated: bool,
 }
 
@@ -158,6 +159,7 @@ fn action_line(a: &Option<AgentActionRecord>) -> Option<ActionLine<'_>> {
     a.as_ref().map(|a| ActionLine {
         permitted: a.permitted,
         determining: &a.determining,
+        errored_forbids: &a.errored_forbids,
         truncated: a.truncated,
     })
 }
@@ -205,6 +207,7 @@ fn record_line(r: &AgentDecisionRecord) -> RecordLine<'_> {
                 AgentScreenState::NotNeeded => "not_needed",
                 AgentScreenState::On => "on",
                 AgentScreenState::Disabled => "disabled",
+                AgentScreenState::Failed => "failed",
                 _ => "unknown",
             },
             findings: r
