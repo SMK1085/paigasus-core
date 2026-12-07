@@ -722,6 +722,12 @@ fn describe_agent_host_metrics() {
         "Duration of one run, from just before the claim to the end of the commit, in seconds."
     );
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
+    describe_counter!(names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, "Outbox messages that a committed run wrote.");
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
+        "Outbox messages written with no delivery, because the principal has no enabled channel."
+    );
+    describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
     describe_counter!(
         names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,

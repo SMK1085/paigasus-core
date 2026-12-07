@@ -11,6 +11,7 @@ mod back_off;
 mod commit;
 mod compaction;
 mod host_fault;
+mod outbox;
 mod screen;
 mod shutdown;
 

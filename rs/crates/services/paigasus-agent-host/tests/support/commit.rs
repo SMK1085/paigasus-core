@@ -51,6 +51,7 @@ pub fn completed_record(claim: &Claim, scope: MemoryScope) -> RunRecord {
         nonce: "0123456789abcdef0123456789abcdef".to_string(),
         close_thread: false,
         memory: MemoryCommitSet::new(scope, MemoryChangeSet::new()),
+        outbox: Vec::new(),
     }
 }
 

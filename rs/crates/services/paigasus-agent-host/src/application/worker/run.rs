@@ -557,6 +557,7 @@ fn record(claim: &Claim, passed: Vec<paigasus_agent_host_core::ids::EventId>, cl
         nonce,
         close_thread,
         memory,
+        outbox: Vec::new(),
     }
 }
 

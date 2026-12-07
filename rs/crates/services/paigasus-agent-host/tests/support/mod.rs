@@ -261,6 +261,7 @@ pub mod fake_inbox;
 pub mod inbox;
 pub mod lease;
 pub mod memory_registry;
+pub mod outbox;
 pub mod permissions;
 pub mod session;
 pub mod soak;

@@ -10,14 +10,15 @@
 //! 3. full commit only: `write_session`;
 //! 4. full commit only: the thread (`last_run_at`, the successor link); failure commit only: close
 //!    the thread when the record asks for it;
-//! 5. the memory scope check, then `apply_in` when the memory set is not empty;
+//! 5. the memory scope check, then `apply_in` when the memory set is not empty.
+//!    Step 5a, full commit only: `write_outbox` writes the messages and their deliveries;
 //! 6. full commit: the passed events go to `done`; failure commit: the back-off of each event;
-//! 7. COMMIT through `commit_or_poison`.
+//! 7. COMMIT through `commit_or_poison`. The metrics are counted after it.
 //!
 //! The thread of every step after step 2 is the `thread_id` that step 2 returns, never a value of
 //! the caller: the schema ties `session_event.run_id` and `thread_id` only to the same inbox.
 //!
-//! A later timer step (not in SMA-790, spec N4) goes after step 5 and before step 6:
+//! A later timer step (not in SMA-790, spec N4) goes after the outbox step (5a) and before step 6:
 //! `TimerStore::apply_in` runs in its own savepoint and takes the lease row lock that step 1
 //! already holds, so the lock order stays the lease row first. A refusal of that step rolls back
 //! the whole transaction, as `MemoryRejected` does.
@@ -32,6 +33,7 @@ use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
+use super::outbox::{OutboxCounts, write_outbox};
 use super::{PgRunCommitter, check_handle, db_err, lock_lease, retry_events, stmt, usage_values};
 use crate::adapters::memory_commit::MemoryCommit;
 use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
@@ -41,9 +43,9 @@ use crate::adapters::persistence::session_store::write_session;
 pub(super) const STORE_ATTEMPTS: u32 = 3;
 
 /// `$1` = run, `$2` = token, `$3` = status, `$4` = final output, `$5` = error (the stop reason),
-/// `$6`..`$10` = the token usage. No row means "already committed or lease lost".
+/// `$6`..`$10` = the token usage, `$11` = the run report (`message` or `silent`). No row means "already committed or lease lost".
 const RUN_DONE_SQL: &str = "UPDATE run SET status = $3, finished_at = now(), final_output = $4, error = $5, \
-     input_tokens = $6, output_tokens = $7, cached_input_tokens = $8, reasoning_tokens = $9, cache_creation_input_tokens = $10 \
+     input_tokens = $6, output_tokens = $7, cached_input_tokens = $8, reasoning_tokens = $9, cache_creation_input_tokens = $10, report = $11 \
      WHERE id = $1 AND status = 'running' AND lease_token = $2 RETURNING thread_id";
 
 /// `$1` = run, `$2` = token, `$3` = error, `$4`..`$8` = the token usage in the order of
@@ -96,8 +98,8 @@ impl PgRunCommitter {
     /// One transaction: steps 1 to 7.
     async fn attempt(&self, h: &mut LeaseHandle, r: &RunRecord) -> Result<Committed, CommitError> {
         let txn = self.db.begin().await.map_err(db_err)?;
-        let done = match self.steps(&txn, h.inbox(), r).await {
-            Ok(done) => done,
+        let (done, outbox) = match self.steps(&txn, h.inbox(), r).await {
+            Ok(out) => out,
             Err(e) => {
                 let _ = txn.rollback().await;
                 match &e {
@@ -119,12 +121,17 @@ impl PgRunCommitter {
             metrics::histogram!(names::AGENT_HOST_EVENT_ATTEMPTS).record(f64::from(attempts));
             ids.push(EventId::from_uuid(id));
         }
+        if !matches!(r.class, RunClass::Deterministic { .. }) {
+            metrics::counter!(names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL).increment(outbox.messages);
+            metrics::counter!(names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL).increment(outbox.undeliverable);
+            metrics::counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "report" => report_of(r)).increment(1);
+        }
         Ok(Committed { run: r.run.clone(), done: ids })
     }
 
     /// Steps 1 to 6 in the open transaction. It returns the events that went to `done`, with
-    /// their attempts.
-    async fn steps(&self, txn: &DatabaseTransaction, inbox: &InboxId, r: &RunRecord) -> Result<Vec<(Uuid, i32)>, CommitError> {
+    /// their attempts, and the counts of the outbox write.
+    async fn steps(&self, txn: &DatabaseTransaction, inbox: &InboxId, r: &RunRecord) -> Result<(Vec<(Uuid, i32)>, OutboxCounts), CommitError> {
         let inbox = inbox.uuid();
         let run = r.run.uuid();
         let token = r.token.0;
@@ -136,8 +143,8 @@ impl PgRunCommitter {
 
         // Step 2: move the run out of `running`, fenced by its token.
         let run_row = match &r.class {
-            RunClass::Completed { output, usage } => txn.query_one_raw(run_done(run, token, "completed", output.clone(), None, usage)).await,
-            RunClass::Stopped { output, reason, usage } => txn.query_one_raw(run_done(run, token, "stopped", output.clone(), Some(reason.clone()), usage)).await,
+            RunClass::Completed { output, usage } => txn.query_one_raw(run_done(run, token, "completed", output.clone(), None, usage, report_of(r))).await,
+            RunClass::Stopped { output, reason, usage } => txn.query_one_raw(run_done(run, token, "stopped", output.clone(), Some(reason.clone()), usage, report_of(r))).await,
             RunClass::Deterministic { error, usage, .. } => txn.query_one_raw(run_failed(run, token, error, usage.as_ref())).await,
         }
         .map_err(db_err)?;
@@ -167,18 +174,26 @@ impl PgRunCommitter {
         // Step 5: the memory set.
         self.apply_memory(txn, inbox, &r.memory).await?;
 
+        // Step 5a: the outbox. A failure commit writes none.
+        let outbox = match &r.class {
+            RunClass::Completed { .. } | RunClass::Stopped { .. } => write_outbox(txn, inbox, thread, run, &r.outbox).await?,
+            RunClass::Deterministic { .. } => OutboxCounts::default(),
+        };
+
         // Step 6: the events.
         match &r.class {
             RunClass::Completed { .. } | RunClass::Stopped { .. } => {
                 let passed: Vec<Uuid> = r.passed.iter().map(EventId::uuid).collect();
                 let rows = txn.query_all_raw(stmt(DONE_SQL, [run.into(), passed.into()])).await.map_err(db_err)?;
-                rows.iter()
+                let done = rows
+                    .iter()
                     .map(|row| Ok((row.try_get::<Uuid>("", "id").map_err(db_err)?, row.try_get::<i32>("", "attempts").map_err(db_err)?)))
-                    .collect()
+                    .collect::<Result<Vec<_>, CommitError>>()?;
+                Ok((done, outbox))
             }
             RunClass::Deterministic { error, retry, .. } => {
                 retry_events(txn, run, retry, error).await?;
-                Ok(Vec::new())
+                Ok((Vec::new(), outbox))
             }
         }
     }
@@ -208,8 +223,13 @@ impl PgRunCommitter {
     }
 }
 
+/// The run report of a full commit: `message` when the run queued a message, else `silent`.
+fn report_of(r: &RunRecord) -> &'static str {
+    if r.outbox.is_empty() { "silent" } else { "message" }
+}
+
 /// The step-2 statement of a full commit.
-fn run_done(run: Uuid, token: i64, status: &str, output: Option<String>, reason: Option<String>, usage: &RunUsage) -> sea_orm::Statement {
+fn run_done(run: Uuid, token: i64, status: &str, output: Option<String>, reason: Option<String>, usage: &RunUsage, report: &str) -> sea_orm::Statement {
     let [input, output_tokens, cached, reasoning, cache_creation] = usage_values(Some(usage));
     stmt(
         RUN_DONE_SQL,
@@ -224,6 +244,7 @@ fn run_done(run: Uuid, token: i64, status: &str, output: Option<String>, reason:
             cached,
             reasoning,
             cache_creation,
+            report.into(),
         ],
     )
 }
@@ -234,9 +255,13 @@ fn run_failed(run: Uuid, token: i64, error: &str, usage: Option<&RunUsage>) -> s
     stmt(RUN_FAILED_SQL, [run.into(), token.into(), error.into(), input, output, cached, reasoning, cache_creation])
 }
 
-/// The record with U+0000 replaced in the output, the error and the stop reason. `write_session`
+/// The record with U+0000 replaced in the output, the error, the stop reason and each message. `write_session`
 /// replaces it in the session rows.
 fn without_nul(mut r: RunRecord) -> RunRecord {
+    for m in &mut r.outbox {
+        m.body = replace_nul(&m.body);
+        m.subject = m.subject.as_deref().map(replace_nul);
+    }
     r.class = match r.class {
         RunClass::Completed { output, usage } => RunClass::Completed {
             output: output.as_deref().map(replace_nul),
@@ -277,6 +302,7 @@ mod tests {
             nonce: "n".into(),
             close_thread: false,
             memory: MemoryCommitSet::new(scope, MemoryChangeSet::new()),
+            outbox: Vec::new(),
         }
     }
 

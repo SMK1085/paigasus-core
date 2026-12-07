@@ -464,6 +464,7 @@ async fn a_record(w: &World, a_token: LeaseToken) -> RunRecord {
         nonce: "0123456789abcdef0123456789abcdef".to_owned(),
         close_thread: false,
         memory: MemoryCommitSet::new(inbox_scope(&w.db, &w.inbox_id()).await, changes),
+        outbox: Vec::new(),
     }
 }
 
