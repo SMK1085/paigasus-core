@@ -48,25 +48,23 @@ const DENIED_V4: &[(Ipv4Addr, u32)] = &[
 
 /// `(network, prefix length)` of each denied IPv6 block.
 const DENIED_V6: &[(Ipv6Addr, u32)] = &[
-    (Ipv6Addr::UNSPECIFIED, 128),                         // unspecified
-    (Ipv6Addr::LOCALHOST, 128),                           // loopback
-    (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),  // NAT64 (IANA: reachable; denied here)
-    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),  // local-use NAT64
-    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),      // discard only
-    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),     // Teredo
-    (Ipv6Addr::new(0x2001, 2, 0, 0, 0, 0, 0, 0), 48),     // benchmarking
+    (Ipv6Addr::UNSPECIFIED, 128),                        // unspecified
+    (Ipv6Addr::LOCALHOST, 128),                          // loopback
+    (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96), // NAT64 (IANA: reachable; denied here)
+    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48), // local-use NAT64 (stricter than IANA; fail closed)
+    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 63),     // discard only and dummy prefix (RFC 9780)
+    // IETF protocol assignments, whole. Stricter than IANA (fail closed): it also
+    // covers Teredo, benchmarking, deprecated ORCHID and ORCHIDv2, and the entries
+    // of the registry that IANA marks globally reachable.
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23),
     (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32), // documentation
-    (Ipv6Addr::new(0x2001, 0x10, 0, 0, 0, 0, 0, 0), 28),  // deprecated ORCHID
-    // ORCHIDv2. IANA marks it globally reachable. This list denies it: this is
-    // stricter than IANA, and it fails closed.
-    (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28),
-    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16), // 6to4
-    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20), // documentation (2024)
-    (Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0), 16), // SRv6 SIDs
-    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),  // unique local
-    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10), // link local
-    (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10), // deprecated site local
-    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),  // multicast
+    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),     // 6to4
+    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),     // documentation (2024)
+    (Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0), 16),     // SRv6 SIDs
+    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),      // unique local
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),     // link local
+    (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),     // deprecated site local
+    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),      // multicast
 ];
 
 fn in_v4(ip: Ipv4Addr, net: Ipv4Addr, prefix: u32) -> bool {
@@ -138,6 +136,12 @@ mod tests {
             "::ffff:127.0.0.1",
             "::10.0.0.1",
             "100::1",
+            "100:0:0:1::1",
+            "2001:5::1",
+            "192.88.99.1",
+            "64:ff9b:1::1",
+            "fec0::1",
+            "100.64.0.0",
             "2001:2::1",
             "2001:10::1",
             "2001:20::1",
