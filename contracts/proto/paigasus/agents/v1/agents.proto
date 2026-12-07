@@ -17,15 +17,37 @@ package paigasus.agents.v1;
 
 import "google/protobuf/timestamp.proto";
 
-// A message that the host sends out to the user of a run.
+// A message that the host sends out for the user of a run.
 //
-// Direction: out. CloudEvents `type`: `agents.outbox.message`. The envelope `source` is
-// `urn:paigasus:agents`. The envelope `subject` is the inbox PRN, so this message has no
-// `inbox_prn`.
+// Direction: out. CloudEvents `type`: `agents.outbox.message` (a digest is
+// `agents.outbox.digest`). The envelope `source` is `urn:paigasus:agents:outbox`. The envelope
+// has no `subject`: the `subject` field here is the subject line of the message. A digest
+// lists its messages in `items`.
 message OutboxMessage {
-  // Canonical PRN of the run that produced the message.
-  string run_prn = 1;
-  string text = 2;
+  // The first version had `run_prn = 1` and `text = 2`. No host sent it. The numbers and the
+  // names stay reserved.
+  reserved 1, 2;
+  reserved "run_prn", "text";
+
+  // The subject line. Empty when the sender gave none.
+  string subject = 3;
+  string body = 4;
+  // Canonical PRN of the inbox of the agent that sent the message.
+  string inbox_prn = 5;
+  // The ID of the agent that sent the message.
+  string agent_id = 6;
+  google.protobuf.Timestamp created_at = 7;
+  // The messages of a digest, oldest first. Empty for a single message.
+  repeated OutboxItem items = 8;
+}
+
+// One message in a digest.
+message OutboxItem {
+  string message_id = 1;
+  string thread_id = 2;
+  string subject = 3;
+  string body = 4;
+  google.protobuf.Timestamp created_at = 5;
 }
 
 // The kind of a timer.
@@ -223,3 +245,146 @@ message ListInboxesResponse {
   repeated Inbox inboxes = 1;
   string next_page_token = 2;
 }
+
+// The delivery settings of a principal in an org: the channels that carry the outbox messages
+// of its agents. The caller is the principal, or it has `ManageAgents` on the org.
+service DeliverySettingsService {
+  rpc GetDeliverySettings(GetDeliverySettingsRequest) returns (GetDeliverySettingsResponse);
+  rpc PutDeliverySettings(PutDeliverySettingsRequest) returns (PutDeliverySettingsResponse);
+  rpc PutChannel(PutChannelRequest) returns (PutChannelResponse);
+  rpc DeleteChannel(DeleteChannelRequest) returns (DeleteChannelResponse);
+  rpc RotateWebhookSecret(RotateWebhookSecretRequest) returns (RotateWebhookSecretResponse);
+  rpc ListDeadDeliveries(ListDeadDeliveriesRequest) returns (ListDeadDeliveriesResponse);
+  rpc RedriveDelivery(RedriveDeliveryRequest) returns (RedriveDeliveryResponse);
+}
+
+// The kind of a delivery channel.
+enum ChannelKind {
+  CHANNEL_KIND_UNSPECIFIED = 0;
+  CHANNEL_KIND_WEBHOOK = 1;
+  CHANNEL_KIND_EMAIL = 2;
+}
+
+// A quiet-hours window in the time zone of the settings. The window can cross midnight.
+message QuietHours {
+  // "HH:MM".
+  string start = 1;
+  // "HH:MM".
+  string end = 2;
+}
+
+// The time zone and the quiet hours of a principal.
+message DeliverySettings {
+  // An IANA time zone name.
+  string time_zone = 1;
+  // Not set when the principal has no quiet hours.
+  QuietHours quiet_hours = 2;
+  google.protobuf.Timestamp updated_at = 3;
+  string updated_by = 4;
+}
+
+// A delivery channel. It never holds the webhook secret.
+message Channel {
+  string id = 1;
+  ChannelKind kind = 2;
+  // The webhook URL or the email address. To an admin, a webhook target is scheme and host only.
+  string target = 3;
+  bool enabled = 4;
+  uint32 rate_limit_per_hour = 5;
+  google.protobuf.Timestamp updated_at = 6;
+  string updated_by = 7;
+}
+
+message GetDeliverySettingsRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+}
+
+message GetDeliverySettingsResponse {
+  // Not set until the first write.
+  DeliverySettings settings = 1;
+  repeated Channel channels = 2;
+}
+
+message PutDeliverySettingsRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+  string time_zone = 3;
+  // Not set clears the quiet hours.
+  QuietHours quiet_hours = 4;
+}
+
+message PutDeliverySettingsResponse {
+  DeliverySettings settings = 1;
+  repeated Channel channels = 2;
+}
+
+message PutChannelRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+  ChannelKind kind = 3;
+  // A webhook URL, or an email address on the admin path. On the self path an email channel
+  // takes the IAM email of the caller, and a target is refused. An empty value is the same as
+  // not set.
+  optional string target = 4;
+  bool enabled = 5;
+  // 1 to 120. Not set or 0 means the default of 10.
+  optional uint32 rate_limit_per_hour = 6;
+}
+
+message PutChannelResponse {
+  Channel channel = 1;
+  // The webhook secret, once, when the call created the channel. Empty otherwise.
+  string secret = 2;
+}
+
+message DeleteChannelRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+  ChannelKind kind = 3;
+}
+
+message DeleteChannelResponse {}
+
+message RotateWebhookSecretRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+}
+
+message RotateWebhookSecretResponse {
+  // The new secret, once.
+  string secret = 1;
+}
+
+// A delivery that reached `dead`.
+message DeadDelivery {
+  string delivery_id = 1;
+  string message_id = 2;
+  // Unspecified when the channel was deleted.
+  ChannelKind channel_kind = 3;
+  optional string subject = 4;
+  optional string last_error = 5;
+  // The time that the message was queued.
+  google.protobuf.Timestamp created_at = 6;
+  int32 attempts = 7;
+}
+
+message ListDeadDeliveriesRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+  uint32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListDeadDeliveriesResponse {
+  repeated DeadDelivery deliveries = 1;
+  string next_page_token = 2;
+}
+
+message RedriveDeliveryRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+  string delivery_id = 3;
+}
+
+message RedriveDeliveryResponse {}

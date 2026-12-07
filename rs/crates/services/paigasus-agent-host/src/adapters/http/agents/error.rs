@@ -72,11 +72,10 @@ impl AgentApiError {
             ),
             AdminError::InvalidPagination => (StatusCode::BAD_REQUEST, "invalid-pagination", "the page size is out of range", Vec::new()),
             AdminError::InvalidPageToken => (StatusCode::BAD_REQUEST, "invalid-cursor", "the page token is not valid for this list", Vec::new()),
-            // The three delivery answers (SMA-792). The reasons are the nearest registered ones;
-            // the delivery transports may register their own reasons.
+            // The three delivery answers (SMA-792).
             AdminError::NotFound => (StatusCode::NOT_FOUND, "not-found", "the resource does not exist", Vec::new()),
-            AdminError::FailedPrecondition(message) => (StatusCode::PRECONDITION_FAILED, "capability-disabled", message, Vec::new()),
-            AdminError::TargetNotAllowed => (StatusCode::BAD_REQUEST, "invalid-agent-field", TARGET_NOT_ALLOWED, vec![("field", "target".to_owned())]),
+            AdminError::FailedPrecondition(message) => (StatusCode::PRECONDITION_FAILED, "delivery-precondition-failed", message, Vec::new()),
+            AdminError::TargetNotAllowed => (StatusCode::BAD_REQUEST, "target-not-allowed", TARGET_NOT_ALLOWED, Vec::new()),
         }
     }
 }
@@ -130,8 +129,8 @@ mod tests {
             (AdminError::InvalidUuid, ErrorReason::InvalidUuid),
             (AdminError::InvalidQueryParameter, ErrorReason::InvalidQueryParameter),
             (AdminError::NotFound, ErrorReason::NotFound),
-            (AdminError::FailedPrecondition("no IAM email for this principal"), ErrorReason::CapabilityDisabled),
-            (AdminError::TargetNotAllowed, ErrorReason::InvalidAgentField),
+            (AdminError::FailedPrecondition("no IAM email for this principal"), ErrorReason::DeliveryPreconditionFailed),
+            (AdminError::TargetNotAllowed, ErrorReason::TargetNotAllowed),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");
@@ -157,7 +156,7 @@ mod tests {
     fn the_delivery_answers_have_their_status_and_fixed_text() {
         let (status, _, message, metadata) = AgentApiError(AdminError::TargetNotAllowed).parts();
         assert_eq!((status, message), (StatusCode::BAD_REQUEST, "target not allowed or not reachable"));
-        assert_eq!(metadata, vec![("field", "target".to_owned())]);
+        assert!(metadata.is_empty());
         let (status, _, message, _) = AgentApiError(AdminError::FailedPrecondition("the delivery is not dead")).parts();
         assert_eq!((status, message), (StatusCode::PRECONDITION_FAILED, "the delivery is not dead"));
         assert_eq!(AgentApiError(AdminError::NotFound).parts().0, StatusCode::NOT_FOUND);

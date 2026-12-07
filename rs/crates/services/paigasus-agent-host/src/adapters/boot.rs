@@ -148,6 +148,7 @@ mod tests {
                 inboxes: Arc::new(PgInboxRepository::new(DatabaseConnection::default())),
                 ingress: None,
                 agents: None,
+                delivery: None,
                 memory: crate::adapters::memory_commit::MemoryCommit::InTransaction(crate::adapters::persistence::memory::PgMemoryStore::new(DatabaseConnection::default())),
             },
             None,

@@ -4,10 +4,13 @@ import datetime
 from paigasus_proto.generated.paigasus.agents.v1 import OutboxMessage, TimerFired, TimerKind, TimerOrigin
 
 
-def test_outbox_message_carries_run_prn_and_text() -> None:
-    msg = OutboxMessage(run_prn="p", text="hi")
-    assert msg.run_prn == "p"
-    assert msg.text == "hi"
+def test_outbox_message_carries_the_webhook_fields() -> None:
+    msg = OutboxMessage(subject="Report", body="done", inbox_prn="p", agent_id="a")
+    assert msg.subject == "Report"
+    assert msg.body == "done"
+    assert msg.inbox_prn == "p"
+    assert msg.agent_id == "a"
+    assert msg.items == []
 
 
 def test_timer_fired_carries_its_fields() -> None:

@@ -26,11 +26,12 @@ fn code_of(reason: ErrorReason) -> Code {
         ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating => Code::Unavailable,
         ErrorReason::AgentNameTaken | ErrorReason::InboxExists => Code::AlreadyExists,
         ErrorReason::AgentVersionMismatch => Code::Aborted,
-        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken | ErrorReason::CapabilityDisabled => Code::FailedPrecondition,
+        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken | ErrorReason::CapabilityDisabled | ErrorReason::DeliveryPreconditionFailed => Code::FailedPrecondition,
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
         | ErrorReason::InvalidAgentField
+        | ErrorReason::TargetNotAllowed
         | ErrorReason::InvalidCursor
         | ErrorReason::InvalidPagination
         | ErrorReason::InvalidRequestBody

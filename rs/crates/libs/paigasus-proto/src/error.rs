@@ -282,6 +282,8 @@ mod tests {
         "unknown-tool",
         "invalid-agent-field",
         "gateway-org-taken",
+        "delivery-precondition-failed",
+        "target-not-allowed",
     ];
 
     #[test]
@@ -293,7 +295,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 109, "the registry should hold 109 reasons");
+        assert_eq!(actual.len(), 111, "the registry should hold 111 reasons");
     }
 
     #[test]

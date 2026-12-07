@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
-use paigasus_agent_host::adapters::grpc::AgentGrpcSlot;
+use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, DeliveryGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
@@ -37,6 +37,7 @@ use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::nats::agent_policy_events::run_invalidation;
 use paigasus_agent_host::adapters::nats::consumer::{NatsSource, bind_channels, connect_and_check};
+use paigasus_agent_host::adapters::outbox::secret_box::SecretBox;
 use paigasus_agent_host::adapters::permissions::observed::observed_decider;
 use paigasus_agent_host::adapters::permissions::policy_source::CachedAgentPolicySource;
 use paigasus_agent_host::adapters::permissions::principal_check::IamPrincipalCheck;
@@ -44,6 +45,7 @@ use paigasus_agent_host::adapters::permissions::probe::probe_permissions;
 use paigasus_agent_host::adapters::permissions::recorder::NatsDecisionRecorder;
 use paigasus_agent_host::adapters::permissions::screen_client::GatewayToolCallScreen;
 use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
+use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
@@ -53,6 +55,7 @@ use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::application::agents::AgentAdmin;
+use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
@@ -61,11 +64,13 @@ use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, Work
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ids::AgentId;
+use paigasus_agent_host_core::outbox::WebhookSecrets;
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
+use paigasus_proto::paigasus::agents::v1::delivery_settings_service_server::DeliverySettingsServiceServer;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use tokio::task::JoinSet;
 
@@ -178,14 +183,17 @@ async fn serve() -> anyhow::Result<()> {
         });
     }
     let grpc_slot = AgentGrpcSlot::default();
+    let delivery_slot = DeliveryGrpcSlot::default();
     if let Some((listener, grpc_addr)) = grpc_listener {
         let mut rx = rx.clone();
         let service = AgentServiceServer::new(grpc_slot.clone());
+        let delivery_service = DeliverySettingsServiceServer::new(delivery_slot.clone());
         servers.spawn(async move {
             tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
             tonic::transport::Server::builder()
                 .layer(paigasus_observability::CorrelationLayer)
                 .add_service(service)
+                .add_service(delivery_service)
                 .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
                     let _ = rx.changed().await;
                 })
@@ -235,7 +243,7 @@ async fn serve() -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, &slot, &grpc_slot, models) => r,
+        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot), models) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -511,7 +519,14 @@ fn agents_outside_org(agents: &[(AgentId, String)], org: uuid::Uuid) -> impl Ite
 /// Everything between the bind and ready: the migration, the NATS boot checks, the build of the
 /// worker pool (when `lease_db` is set) and the install of the application router. It returns an
 /// error and does not use `?` out of `serve`, so that `serve` always drains.
-async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, config: &Config, slot: &BootSlot, grpc_slot: &AgentGrpcSlot, models: Arc<ModelRegistry>) -> anyhow::Result<BootTasks> {
+async fn boot(
+    db: &DatabaseConnection,
+    lease_db: Option<DatabaseConnection>,
+    config: &Config,
+    slot: &BootSlot,
+    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot),
+    models: Arc<ModelRegistry>,
+) -> anyhow::Result<BootTasks> {
     let migration = migrate_under_lock(db, config.migration.lock_wait()).await?;
     tracing::info!(
         waited = ?migration.waited,
@@ -553,9 +568,11 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
         Some(iam) => Some(Arc::new(IamClient::connect(iam)?)),
         None => None,
     };
-    let (ingress, agents) = match &iam {
+    let (grpc_slot, delivery_slot) = grpc_slots;
+    let (ingress, agents, delivery) = match &iam {
         Some(iam) => {
             let iam = Arc::clone(iam);
+            let iam_for_delivery = Arc::clone(&iam);
             let ingress = Arc::new(Ingress {
                 iam: Arc::clone(&iam),
                 max_body_bytes: config.ingress.max_body_bytes,
@@ -569,11 +586,29 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
                 // SMA-851 D3: the API refuses a write that breaks the one-organization rule.
                 GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
             ));
-            (Some(ingress), Some(admin))
+            // SMA-792: the delivery settings API shares the IAM link too. A host with no secret key
+            // file refuses a webhook write. No SMTP relay is configured yet, so an email write is
+            // refused until the relay config lands.
+            let secrets: Option<Arc<dyn WebhookSecrets>> = match &config.outbox.secret_key_file {
+                Some(path) => Some(Arc::new(SecretBox::from_key_file(path)?)),
+                None => None,
+            };
+            let delivery = Arc::new(DeliveryAdmin::new(
+                Arc::new(PgDeliveryStore::new(db.clone())),
+                Arc::clone(&iam_for_delivery),
+                secrets,
+                Arc::new(BundledTzResolver::new()),
+                Arc::new(MintIds),
+                DeliveryAdminSettings {
+                    allow_private_targets: config.outbox.webhook.allow_private_targets,
+                    email_enabled: false,
+                },
+            ));
+            (Some(ingress), Some(admin), Some(delivery))
         }
         None => {
             tracing::info!("no [iam] section is set; the event ingress, the service-info route and the agent API are off");
-            (None, None)
+            (None, None, None)
         }
     };
     // Only the resolver and the scheduler: the timer store has no caller in this binary yet.
@@ -601,11 +636,15 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
     }
+    if let Some(admin) = &delivery {
+        delivery_slot.install(Arc::clone(admin))?;
+    }
     let state = AppState {
         db: db.clone(),
         inboxes,
         ingress,
         agents,
+        delivery,
         memory,
     };
     slot.install(app_router(state, None))?;

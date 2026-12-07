@@ -68,6 +68,7 @@ fn router(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, mounted: bool) -
             inboxes: Arc::new(support::fake_inbox::FakeInbox::empty()),
             ingress: None,
             agents: mounted.then_some(admin),
+            delivery: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),
         },
         None,

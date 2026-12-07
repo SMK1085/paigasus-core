@@ -14,29 +14,56 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file paigasus/agents/v1/agents.proto.
  */
 export const file_paigasus_agents_v1_agents: GenFile = /*@__PURE__*/
-  fileDesc("Ch9wYWlnYXN1cy9hZ2VudHMvdjEvYWdlbnRzLnByb3RvEhJwYWlnYXN1cy5hZ2VudHMudjEiLgoNT3V0Ym94TWVzc2FnZRIPCgdydW5fcHJuGAEgASgJEgwKBHRleHQYAiABKAki6wEKClRpbWVyRmlyZWQSEAoIdGltZXJfaWQYASABKAkSKwoEa2luZBgCIAEoDjIdLnBhaWdhc3VzLmFnZW50cy52MS5UaW1lcktpbmQSLwoGb3JpZ2luGAMgASgOMh8ucGFpZ2FzdXMuYWdlbnRzLnYxLlRpbWVyT3JpZ2luEisKB2ZpcmVfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgwKBG5vdGUYBSABKAkSEQoEY3JvbhgGIAEoCUgAiAEBEg8KAnR6GAcgASgJSAGIAQFCBwoFX2Nyb25CBQoDX3R6IsYCCgVBZ2VudBIRCglhZ2VudF9wcm4YASABKAkSDwoHb3JnX3BybhgCIAEoCRIMCgRuYW1lGAMgASgJEg0KBW1vZGVsGAQgASgJEhQKDGluc3RydWN0aW9ucxgFIAEoCRINCgV0b29scxgGIAMoCRIPCgd2ZXJzaW9uGAcgASgDEi8KC2NyZWF0ZV90aW1lGAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIvCgt1cGRhdGVfdGltZRgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMAoMYXJjaGl2ZV90aW1lGAogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIyCgdjb250ZXh0GAsgASgLMiEucGFpZ2FzdXMuYWdlbnRzLnYxLkNvbnRleHRQb2xpY3kigAMKDUNvbnRleHRQb2xpY3kSOgoMcHJvbXB0X2NhY2hlGAEgASgOMh8ucGFpZ2FzdXMuYWdlbnRzLnYxLlByb21wdENhY2hlSACIAQESIwoWb3ZlcmhlYWRfYnVkZ2V0X3Rva2VucxgCIAEoDUgBiAEBEjcKCmNvbXBhY3Rpb24YAyABKA4yHi5wYWlnYXN1cy5hZ2VudHMudjEuQ29tcGFjdGlvbkgCiAEBEh4KEWNvbXBhY3RfYXRfdG9rZW5zGAQgASgNSAOIAQESGgoNdmVyYmF0aW1fcnVucxgFIAEoDUgEiAEBEh8KEnN1bW1hcnlfbWF4X3Rva2VucxgGIAEoDUgFiAEBQg8KDV9wcm9tcHRfY2FjaGVCGQoXX292ZXJoZWFkX2J1ZGdldF90b2tlbnNCDQoLX2NvbXBhY3Rpb25CFAoSX2NvbXBhY3RfYXRfdG9rZW5zQhAKDl92ZXJiYXRpbV9ydW5zQhUKE19zdW1tYXJ5X21heF90b2tlbnMirQEKBUluYm94EhEKCWluYm94X3BybhgBIAEoCRIRCglhZ2VudF9wcm4YAiABKAkSFQoNcHJpbmNpcGFsX3BybhgDIAEoCRIvCgtjcmVhdGVfdGltZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASNgoSYWdlbnRfYXJjaGl2ZV90aW1lGAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCKbAQoSQ3JlYXRlQWdlbnRSZXF1ZXN0Eg8KB29yZ19wcm4YASABKAkSDAoEbmFtZRgCIAEoCRINCgVtb2RlbBgDIAEoCRIUCgxpbnN0cnVjdGlvbnMYBCABKAkSDQoFdG9vbHMYBSADKAkSMgoHY29udGV4dBgGIAEoCzIhLnBhaWdhc3VzLmFnZW50cy52MS5Db250ZXh0UG9saWN5Ij8KE0NyZWF0ZUFnZW50UmVzcG9uc2USKAoFYWdlbnQYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuQWdlbnQiJAoPR2V0QWdlbnRSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCSI8ChBHZXRBZ2VudFJlc3BvbnNlEigKBWFnZW50GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50ImUKEUxpc3RBZ2VudHNSZXF1ZXN0Eg8KB29yZ19wcm4YASABKAkSGAoQaW5jbHVkZV9hcmNoaXZlZBgCIAEoCBIRCglwYWdlX3NpemUYAyABKA0SEgoKcGFnZV90b2tlbhgEIAEoCSJYChJMaXN0QWdlbnRzUmVzcG9uc2USKQoGYWdlbnRzGAEgAygLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSKuAQoSVXBkYXRlQWdlbnRSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCRIPCgd2ZXJzaW9uGAIgASgDEgwKBG5hbWUYAyABKAkSDQoFbW9kZWwYBCABKAkSFAoMaW5zdHJ1Y3Rpb25zGAUgASgJEg0KBXRvb2xzGAYgAygJEjIKB2NvbnRleHQYByABKAsyIS5wYWlnYXN1cy5hZ2VudHMudjEuQ29udGV4dFBvbGljeSI/ChNVcGRhdGVBZ2VudFJlc3BvbnNlEigKBWFnZW50GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50IigKE0FyY2hpdmVBZ2VudFJlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJIkAKFEFyY2hpdmVBZ2VudFJlc3BvbnNlEigKBWFnZW50GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkFnZW50Ij4KEkNyZWF0ZUluYm94UmVxdWVzdBIRCglhZ2VudF9wcm4YASABKAkSFQoNcHJpbmNpcGFsX3BybhgCIAEoCSI/ChNDcmVhdGVJbmJveFJlc3BvbnNlEigKBWluYm94GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkluYm94IiQKD0dldEluYm94UmVxdWVzdBIRCglpbmJveF9wcm4YASABKAkiPAoQR2V0SW5ib3hSZXNwb25zZRIoCgVpbmJveBgBIAEoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5JbmJveCJOChJMaXN0SW5ib3hlc1JlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJEhEKCXBhZ2Vfc2l6ZRgCIAEoDRISCgpwYWdlX3Rva2VuGAMgASgJIloKE0xpc3RJbmJveGVzUmVzcG9uc2USKgoHaW5ib3hlcxgBIAMoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5JbmJveBIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkqWgoJVGltZXJLaW5kEhoKFlRJTUVSX0tJTkRfVU5TUEVDSUZJRUQQABIYChRUSU1FUl9LSU5EX0ZPTExPV19VUBABEhcKE1RJTUVSX0tJTkRfU0NIRURVTEUQAipcCgtUaW1lck9yaWdpbhIcChhUSU1FUl9PUklHSU5fVU5TUEVDSUZJRUQQABIWChJUSU1FUl9PUklHSU5fQUdFTlQQARIXChNUSU1FUl9PUklHSU5fU1lTVEVNEAIqewoLUHJvbXB0Q2FjaGUSHAoYUFJPTVBUX0NBQ0hFX1VOU1BFQ0lGSUVEEAASFAoQUFJPTVBUX0NBQ0hFX09GRhABEh0KGVBST01QVF9DQUNIRV9GSVZFX01JTlVURVMQAhIZChVQUk9NUFRfQ0FDSEVfT05FX0hPVVIQAyptCgpDb21wYWN0aW9uEhoKFkNPTVBBQ1RJT05fVU5TUEVDSUZJRUQQABIYChRDT01QQUNUSU9OX1NVTU1BUklaRRABEhUKEUNPTVBBQ1RJT05fUk9UQVRFEAISEgoOQ09NUEFDVElPTl9PRkYQAzL8BQoMQWdlbnRTZXJ2aWNlEl4KC0NyZWF0ZUFnZW50EiYucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUFnZW50UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5DcmVhdGVBZ2VudFJlc3BvbnNlElUKCEdldEFnZW50EiMucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEFnZW50UmVxdWVzdBokLnBhaWdhc3VzLmFnZW50cy52MS5HZXRBZ2VudFJlc3BvbnNlElsKCkxpc3RBZ2VudHMSJS5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdEFnZW50c1JlcXVlc3QaJi5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdEFnZW50c1Jlc3BvbnNlEl4KC1VwZGF0ZUFnZW50EiYucGFpZ2FzdXMuYWdlbnRzLnYxLlVwZGF0ZUFnZW50UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5VcGRhdGVBZ2VudFJlc3BvbnNlEmEKDEFyY2hpdmVBZ2VudBInLnBhaWdhc3VzLmFnZW50cy52MS5BcmNoaXZlQWdlbnRSZXF1ZXN0GigucGFpZ2FzdXMuYWdlbnRzLnYxLkFyY2hpdmVBZ2VudFJlc3BvbnNlEl4KC0NyZWF0ZUluYm94EiYucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUluYm94UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5DcmVhdGVJbmJveFJlc3BvbnNlElUKCEdldEluYm94EiMucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEluYm94UmVxdWVzdBokLnBhaWdhc3VzLmFnZW50cy52MS5HZXRJbmJveFJlc3BvbnNlEl4KC0xpc3RJbmJveGVzEiYucGFpZ2FzdXMuYWdlbnRzLnYxLkxpc3RJbmJveGVzUmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5MaXN0SW5ib3hlc1Jlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp]);
+  fileDesc("Ch9wYWlnYXN1cy9hZ2VudHMvdjEvYWdlbnRzLnByb3RvEhJwYWlnYXN1cy5hZ2VudHMudjEizQEKDU91dGJveE1lc3NhZ2USDwoHc3ViamVjdBgDIAEoCRIMCgRib2R5GAQgASgJEhEKCWluYm94X3BybhgFIAEoCRIQCghhZ2VudF9pZBgGIAEoCRIuCgpjcmVhdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBItCgVpdGVtcxgIIAMoCzIeLnBhaWdhc3VzLmFnZW50cy52MS5PdXRib3hJdGVtSgQIARACSgQIAhADUgdydW5fcHJuUgR0ZXh0IoIBCgpPdXRib3hJdGVtEhIKCm1lc3NhZ2VfaWQYASABKAkSEQoJdGhyZWFkX2lkGAIgASgJEg8KB3N1YmplY3QYAyABKAkSDAoEYm9keRgEIAEoCRIuCgpjcmVhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCLrAQoKVGltZXJGaXJlZBIQCgh0aW1lcl9pZBgBIAEoCRIrCgRraW5kGAIgASgOMh0ucGFpZ2FzdXMuYWdlbnRzLnYxLlRpbWVyS2luZBIvCgZvcmlnaW4YAyABKA4yHy5wYWlnYXN1cy5hZ2VudHMudjEuVGltZXJPcmlnaW4SKwoHZmlyZV9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDAoEbm90ZRgFIAEoCRIRCgRjcm9uGAYgASgJSACIAQESDwoCdHoYByABKAlIAYgBAUIHCgVfY3JvbkIFCgNfdHoixgIKBUFnZW50EhEKCWFnZW50X3BybhgBIAEoCRIPCgdvcmdfcHJuGAIgASgJEgwKBG5hbWUYAyABKAkSDQoFbW9kZWwYBCABKAkSFAoMaW5zdHJ1Y3Rpb25zGAUgASgJEg0KBXRvb2xzGAYgAygJEg8KB3ZlcnNpb24YByABKAMSLwoLY3JlYXRlX3RpbWUYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KC3VwZGF0ZV90aW1lGAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIwCgxhcmNoaXZlX3RpbWUYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjIKB2NvbnRleHQYCyABKAsyIS5wYWlnYXN1cy5hZ2VudHMudjEuQ29udGV4dFBvbGljeSKAAwoNQ29udGV4dFBvbGljeRI6Cgxwcm9tcHRfY2FjaGUYASABKA4yHy5wYWlnYXN1cy5hZ2VudHMudjEuUHJvbXB0Q2FjaGVIAIgBARIjChZvdmVyaGVhZF9idWRnZXRfdG9rZW5zGAIgASgNSAGIAQESNwoKY29tcGFjdGlvbhgDIAEoDjIeLnBhaWdhc3VzLmFnZW50cy52MS5Db21wYWN0aW9uSAKIAQESHgoRY29tcGFjdF9hdF90b2tlbnMYBCABKA1IA4gBARIaCg12ZXJiYXRpbV9ydW5zGAUgASgNSASIAQESHwoSc3VtbWFyeV9tYXhfdG9rZW5zGAYgASgNSAWIAQFCDwoNX3Byb21wdF9jYWNoZUIZChdfb3ZlcmhlYWRfYnVkZ2V0X3Rva2Vuc0INCgtfY29tcGFjdGlvbkIUChJfY29tcGFjdF9hdF90b2tlbnNCEAoOX3ZlcmJhdGltX3J1bnNCFQoTX3N1bW1hcnlfbWF4X3Rva2VucyKtAQoFSW5ib3gSEQoJaW5ib3hfcHJuGAEgASgJEhEKCWFnZW50X3BybhgCIAEoCRIVCg1wcmluY2lwYWxfcHJuGAMgASgJEi8KC2NyZWF0ZV90aW1lGAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBI2ChJhZ2VudF9hcmNoaXZlX3RpbWUYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIpsBChJDcmVhdGVBZ2VudFJlcXVlc3QSDwoHb3JnX3BybhgBIAEoCRIMCgRuYW1lGAIgASgJEg0KBW1vZGVsGAMgASgJEhQKDGluc3RydWN0aW9ucxgEIAEoCRINCgV0b29scxgFIAMoCRIyCgdjb250ZXh0GAYgASgLMiEucGFpZ2FzdXMuYWdlbnRzLnYxLkNvbnRleHRQb2xpY3kiPwoTQ3JlYXRlQWdlbnRSZXNwb25zZRIoCgVhZ2VudBgBIAEoCzIZLnBhaWdhc3VzLmFnZW50cy52MS5BZ2VudCIkCg9HZXRBZ2VudFJlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJIjwKEEdldEFnZW50UmVzcG9uc2USKAoFYWdlbnQYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuQWdlbnQiZQoRTGlzdEFnZW50c1JlcXVlc3QSDwoHb3JnX3BybhgBIAEoCRIYChBpbmNsdWRlX2FyY2hpdmVkGAIgASgIEhEKCXBhZ2Vfc2l6ZRgDIAEoDRISCgpwYWdlX3Rva2VuGAQgASgJIlgKEkxpc3RBZ2VudHNSZXNwb25zZRIpCgZhZ2VudHMYASADKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuQWdlbnQSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJIq4BChJVcGRhdGVBZ2VudFJlcXVlc3QSEQoJYWdlbnRfcHJuGAEgASgJEg8KB3ZlcnNpb24YAiABKAMSDAoEbmFtZRgDIAEoCRINCgVtb2RlbBgEIAEoCRIUCgxpbnN0cnVjdGlvbnMYBSABKAkSDQoFdG9vbHMYBiADKAkSMgoHY29udGV4dBgHIAEoCzIhLnBhaWdhc3VzLmFnZW50cy52MS5Db250ZXh0UG9saWN5Ij8KE1VwZGF0ZUFnZW50UmVzcG9uc2USKAoFYWdlbnQYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuQWdlbnQiKAoTQXJjaGl2ZUFnZW50UmVxdWVzdBIRCglhZ2VudF9wcm4YASABKAkiQAoUQXJjaGl2ZUFnZW50UmVzcG9uc2USKAoFYWdlbnQYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuQWdlbnQiPgoSQ3JlYXRlSW5ib3hSZXF1ZXN0EhEKCWFnZW50X3BybhgBIAEoCRIVCg1wcmluY2lwYWxfcHJuGAIgASgJIj8KE0NyZWF0ZUluYm94UmVzcG9uc2USKAoFaW5ib3gYASABKAsyGS5wYWlnYXN1cy5hZ2VudHMudjEuSW5ib3giJAoPR2V0SW5ib3hSZXF1ZXN0EhEKCWluYm94X3BybhgBIAEoCSI8ChBHZXRJbmJveFJlc3BvbnNlEigKBWluYm94GAEgASgLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkluYm94Ik4KEkxpc3RJbmJveGVzUmVxdWVzdBIRCglhZ2VudF9wcm4YASABKAkSEQoJcGFnZV9zaXplGAIgASgNEhIKCnBhZ2VfdG9rZW4YAyABKAkiWgoTTGlzdEluYm94ZXNSZXNwb25zZRIqCgdpbmJveGVzGAEgAygLMhkucGFpZ2FzdXMuYWdlbnRzLnYxLkluYm94EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIoCgpRdWlldEhvdXJzEg0KBXN0YXJ0GAEgASgJEgsKA2VuZBgCIAEoCSKeAQoQRGVsaXZlcnlTZXR0aW5ncxIRCgl0aW1lX3pvbmUYASABKAkSMwoLcXVpZXRfaG91cnMYAiABKAsyHi5wYWlnYXN1cy5hZ2VudHMudjEuUXVpZXRIb3VycxIuCgp1cGRhdGVkX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBISCgp1cGRhdGVkX2J5GAQgASgJIsYBCgdDaGFubmVsEgoKAmlkGAEgASgJEi0KBGtpbmQYAiABKA4yHy5wYWlnYXN1cy5hZ2VudHMudjEuQ2hhbm5lbEtpbmQSDgoGdGFyZ2V0GAMgASgJEg8KB2VuYWJsZWQYBCABKAgSGwoTcmF0ZV9saW1pdF9wZXJfaG91chgFIAEoDRIuCgp1cGRhdGVkX2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBISCgp1cGRhdGVkX2J5GAcgASgJIkQKGkdldERlbGl2ZXJ5U2V0dGluZ3NSZXF1ZXN0Eg8KB29yZ19wcm4YASABKAkSFQoNcHJpbmNpcGFsX3BybhgCIAEoCSKEAQobR2V0RGVsaXZlcnlTZXR0aW5nc1Jlc3BvbnNlEjYKCHNldHRpbmdzGAEgASgLMiQucGFpZ2FzdXMuYWdlbnRzLnYxLkRlbGl2ZXJ5U2V0dGluZ3MSLQoIY2hhbm5lbHMYAiADKAsyGy5wYWlnYXN1cy5hZ2VudHMudjEuQ2hhbm5lbCKMAQoaUHV0RGVsaXZlcnlTZXR0aW5nc1JlcXVlc3QSDwoHb3JnX3BybhgBIAEoCRIVCg1wcmluY2lwYWxfcHJuGAIgASgJEhEKCXRpbWVfem9uZRgDIAEoCRIzCgtxdWlldF9ob3VycxgEIAEoCzIeLnBhaWdhc3VzLmFnZW50cy52MS5RdWlldEhvdXJzIoQBChtQdXREZWxpdmVyeVNldHRpbmdzUmVzcG9uc2USNgoIc2V0dGluZ3MYASABKAsyJC5wYWlnYXN1cy5hZ2VudHMudjEuRGVsaXZlcnlTZXR0aW5ncxItCghjaGFubmVscxgCIAMoCzIbLnBhaWdhc3VzLmFnZW50cy52MS5DaGFubmVsItUBChFQdXRDaGFubmVsUmVxdWVzdBIPCgdvcmdfcHJuGAEgASgJEhUKDXByaW5jaXBhbF9wcm4YAiABKAkSLQoEa2luZBgDIAEoDjIfLnBhaWdhc3VzLmFnZW50cy52MS5DaGFubmVsS2luZBITCgZ0YXJnZXQYBCABKAlIAIgBARIPCgdlbmFibGVkGAUgASgIEiAKE3JhdGVfbGltaXRfcGVyX2hvdXIYBiABKA1IAYgBAUIJCgdfdGFyZ2V0QhYKFF9yYXRlX2xpbWl0X3Blcl9ob3VyIlIKElB1dENoYW5uZWxSZXNwb25zZRIsCgdjaGFubmVsGAEgASgLMhsucGFpZ2FzdXMuYWdlbnRzLnYxLkNoYW5uZWwSDgoGc2VjcmV0GAIgASgJIm0KFERlbGV0ZUNoYW5uZWxSZXF1ZXN0Eg8KB29yZ19wcm4YASABKAkSFQoNcHJpbmNpcGFsX3BybhgCIAEoCRItCgRraW5kGAMgASgOMh8ucGFpZ2FzdXMuYWdlbnRzLnYxLkNoYW5uZWxLaW5kIhcKFURlbGV0ZUNoYW5uZWxSZXNwb25zZSJEChpSb3RhdGVXZWJob29rU2VjcmV0UmVxdWVzdBIPCgdvcmdfcHJuGAEgASgJEhUKDXByaW5jaXBhbF9wcm4YAiABKAkiLQobUm90YXRlV2ViaG9va1NlY3JldFJlc3BvbnNlEg4KBnNlY3JldBgBIAEoCSL6AQoMRGVhZERlbGl2ZXJ5EhMKC2RlbGl2ZXJ5X2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSNQoMY2hhbm5lbF9raW5kGAMgASgOMh8ucGFpZ2FzdXMuYWdlbnRzLnYxLkNoYW5uZWxLaW5kEhQKB3N1YmplY3QYBCABKAlIAIgBARIXCgpsYXN0X2Vycm9yGAUgASgJSAGIAQESLgoKY3JlYXRlZF9hdBgGIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIYXR0ZW1wdHMYByABKAVCCgoIX3N1YmplY3RCDQoLX2xhc3RfZXJyb3IiagoZTGlzdERlYWREZWxpdmVyaWVzUmVxdWVzdBIPCgdvcmdfcHJuGAEgASgJEhUKDXByaW5jaXBhbF9wcm4YAiABKAkSEQoJcGFnZV9zaXplGAMgASgNEhIKCnBhZ2VfdG9rZW4YBCABKAkiawoaTGlzdERlYWREZWxpdmVyaWVzUmVzcG9uc2USNAoKZGVsaXZlcmllcxgBIAMoCzIgLnBhaWdhc3VzLmFnZW50cy52MS5EZWFkRGVsaXZlcnkSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJIlUKFlJlZHJpdmVEZWxpdmVyeVJlcXVlc3QSDwoHb3JnX3BybhgBIAEoCRIVCg1wcmluY2lwYWxfcHJuGAIgASgJEhMKC2RlbGl2ZXJ5X2lkGAMgASgJIhkKF1JlZHJpdmVEZWxpdmVyeVJlc3BvbnNlKloKCVRpbWVyS2luZBIaChZUSU1FUl9LSU5EX1VOU1BFQ0lGSUVEEAASGAoUVElNRVJfS0lORF9GT0xMT1dfVVAQARIXChNUSU1FUl9LSU5EX1NDSEVEVUxFEAIqXAoLVGltZXJPcmlnaW4SHAoYVElNRVJfT1JJR0lOX1VOU1BFQ0lGSUVEEAASFgoSVElNRVJfT1JJR0lOX0FHRU5UEAESFwoTVElNRVJfT1JJR0lOX1NZU1RFTRACKnsKC1Byb21wdENhY2hlEhwKGFBST01QVF9DQUNIRV9VTlNQRUNJRklFRBAAEhQKEFBST01QVF9DQUNIRV9PRkYQARIdChlQUk9NUFRfQ0FDSEVfRklWRV9NSU5VVEVTEAISGQoVUFJPTVBUX0NBQ0hFX09ORV9IT1VSEAMqbQoKQ29tcGFjdGlvbhIaChZDT01QQUNUSU9OX1VOU1BFQ0lGSUVEEAASGAoUQ09NUEFDVElPTl9TVU1NQVJJWkUQARIVChFDT01QQUNUSU9OX1JPVEFURRACEhIKDkNPTVBBQ1RJT05fT0ZGEAMqXQoLQ2hhbm5lbEtpbmQSHAoYQ0hBTk5FTF9LSU5EX1VOU1BFQ0lGSUVEEAASGAoUQ0hBTk5FTF9LSU5EX1dFQkhPT0sQARIWChJDSEFOTkVMX0tJTkRfRU1BSUwQAjL8BQoMQWdlbnRTZXJ2aWNlEl4KC0NyZWF0ZUFnZW50EiYucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUFnZW50UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5DcmVhdGVBZ2VudFJlc3BvbnNlElUKCEdldEFnZW50EiMucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEFnZW50UmVxdWVzdBokLnBhaWdhc3VzLmFnZW50cy52MS5HZXRBZ2VudFJlc3BvbnNlElsKCkxpc3RBZ2VudHMSJS5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdEFnZW50c1JlcXVlc3QaJi5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdEFnZW50c1Jlc3BvbnNlEl4KC1VwZGF0ZUFnZW50EiYucGFpZ2FzdXMuYWdlbnRzLnYxLlVwZGF0ZUFnZW50UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5VcGRhdGVBZ2VudFJlc3BvbnNlEmEKDEFyY2hpdmVBZ2VudBInLnBhaWdhc3VzLmFnZW50cy52MS5BcmNoaXZlQWdlbnRSZXF1ZXN0GigucGFpZ2FzdXMuYWdlbnRzLnYxLkFyY2hpdmVBZ2VudFJlc3BvbnNlEl4KC0NyZWF0ZUluYm94EiYucGFpZ2FzdXMuYWdlbnRzLnYxLkNyZWF0ZUluYm94UmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5DcmVhdGVJbmJveFJlc3BvbnNlElUKCEdldEluYm94EiMucGFpZ2FzdXMuYWdlbnRzLnYxLkdldEluYm94UmVxdWVzdBokLnBhaWdhc3VzLmFnZW50cy52MS5HZXRJbmJveFJlc3BvbnNlEl4KC0xpc3RJbmJveGVzEiYucGFpZ2FzdXMuYWdlbnRzLnYxLkxpc3RJbmJveGVzUmVxdWVzdBonLnBhaWdhc3VzLmFnZW50cy52MS5MaXN0SW5ib3hlc1Jlc3BvbnNlMqUGChdEZWxpdmVyeVNldHRpbmdzU2VydmljZRJ2ChNHZXREZWxpdmVyeVNldHRpbmdzEi4ucGFpZ2FzdXMuYWdlbnRzLnYxLkdldERlbGl2ZXJ5U2V0dGluZ3NSZXF1ZXN0Gi8ucGFpZ2FzdXMuYWdlbnRzLnYxLkdldERlbGl2ZXJ5U2V0dGluZ3NSZXNwb25zZRJ2ChNQdXREZWxpdmVyeVNldHRpbmdzEi4ucGFpZ2FzdXMuYWdlbnRzLnYxLlB1dERlbGl2ZXJ5U2V0dGluZ3NSZXF1ZXN0Gi8ucGFpZ2FzdXMuYWdlbnRzLnYxLlB1dERlbGl2ZXJ5U2V0dGluZ3NSZXNwb25zZRJbCgpQdXRDaGFubmVsEiUucGFpZ2FzdXMuYWdlbnRzLnYxLlB1dENoYW5uZWxSZXF1ZXN0GiYucGFpZ2FzdXMuYWdlbnRzLnYxLlB1dENoYW5uZWxSZXNwb25zZRJkCg1EZWxldGVDaGFubmVsEigucGFpZ2FzdXMuYWdlbnRzLnYxLkRlbGV0ZUNoYW5uZWxSZXF1ZXN0GikucGFpZ2FzdXMuYWdlbnRzLnYxLkRlbGV0ZUNoYW5uZWxSZXNwb25zZRJ2ChNSb3RhdGVXZWJob29rU2VjcmV0Ei4ucGFpZ2FzdXMuYWdlbnRzLnYxLlJvdGF0ZVdlYmhvb2tTZWNyZXRSZXF1ZXN0Gi8ucGFpZ2FzdXMuYWdlbnRzLnYxLlJvdGF0ZVdlYmhvb2tTZWNyZXRSZXNwb25zZRJzChJMaXN0RGVhZERlbGl2ZXJpZXMSLS5wYWlnYXN1cy5hZ2VudHMudjEuTGlzdERlYWREZWxpdmVyaWVzUmVxdWVzdBouLnBhaWdhc3VzLmFnZW50cy52MS5MaXN0RGVhZERlbGl2ZXJpZXNSZXNwb25zZRJqCg9SZWRyaXZlRGVsaXZlcnkSKi5wYWlnYXN1cy5hZ2VudHMudjEuUmVkcml2ZURlbGl2ZXJ5UmVxdWVzdBorLnBhaWdhc3VzLmFnZW50cy52MS5SZWRyaXZlRGVsaXZlcnlSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp]);
 
 /**
- * A message that the host sends out to the user of a run.
+ * A message that the host sends out for the user of a run.
  *
- * Direction: out. CloudEvents `type`: `agents.outbox.message`. The envelope `source` is
- * `urn:paigasus:agents`. The envelope `subject` is the inbox PRN, so this message has no
- * `inbox_prn`.
+ * Direction: out. CloudEvents `type`: `agents.outbox.message` (a digest is
+ * `agents.outbox.digest`). The envelope `source` is `urn:paigasus:agents:outbox`. The envelope
+ * has no `subject`: the `subject` field here is the subject line of the message. A digest
+ * lists its messages in `items`.
  *
  * @generated from message paigasus.agents.v1.OutboxMessage
  */
 export type OutboxMessage = Message<"paigasus.agents.v1.OutboxMessage"> & {
   /**
-   * Canonical PRN of the run that produced the message.
+   * The subject line. Empty when the sender gave none.
    *
-   * @generated from field: string run_prn = 1;
+   * @generated from field: string subject = 3;
    */
-  runPrn: string;
+  subject: string;
 
   /**
-   * @generated from field: string text = 2;
+   * @generated from field: string body = 4;
    */
-  text: string;
+  body: string;
+
+  /**
+   * Canonical PRN of the inbox of the agent that sent the message.
+   *
+   * @generated from field: string inbox_prn = 5;
+   */
+  inboxPrn: string;
+
+  /**
+   * The ID of the agent that sent the message.
+   *
+   * @generated from field: string agent_id = 6;
+   */
+  agentId: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp created_at = 7;
+   */
+  createdAt?: Timestamp | undefined;
+
+  /**
+   * The messages of a digest, oldest first. Empty for a single message.
+   *
+   * @generated from field: repeated paigasus.agents.v1.OutboxItem items = 8;
+   */
+  items: OutboxItem[];
 };
 
 /**
@@ -45,6 +72,45 @@ export type OutboxMessage = Message<"paigasus.agents.v1.OutboxMessage"> & {
  */
 export const OutboxMessageSchema: GenMessage<OutboxMessage> = /*@__PURE__*/
   messageDesc(file_paigasus_agents_v1_agents, 0);
+
+/**
+ * One message in a digest.
+ *
+ * @generated from message paigasus.agents.v1.OutboxItem
+ */
+export type OutboxItem = Message<"paigasus.agents.v1.OutboxItem"> & {
+  /**
+   * @generated from field: string message_id = 1;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: string thread_id = 2;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string subject = 3;
+   */
+  subject: string;
+
+  /**
+   * @generated from field: string body = 4;
+   */
+  body: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp created_at = 5;
+   */
+  createdAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.OutboxItem.
+ * Use `create(OutboxItemSchema)` to create a new message.
+ */
+export const OutboxItemSchema: GenMessage<OutboxItem> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 1);
 
 /**
  * A timer fired.
@@ -108,7 +174,7 @@ export type TimerFired = Message<"paigasus.agents.v1.TimerFired"> & {
  * Use `create(TimerFiredSchema)` to create a new message.
  */
 export const TimerFiredSchema: GenMessage<TimerFired> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 1);
+  messageDesc(file_paigasus_agents_v1_agents, 2);
 
 /**
  * An agent definition.
@@ -183,7 +249,7 @@ export type Agent = Message<"paigasus.agents.v1.Agent"> & {
  * Use `create(AgentSchema)` to create a new message.
  */
 export const AgentSchema: GenMessage<Agent> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 2);
+  messageDesc(file_paigasus_agents_v1_agents, 3);
 
 /**
  * The context policy of an agent. In a request, an absent field (or UNSPECIFIED) gets the
@@ -233,7 +299,7 @@ export type ContextPolicy = Message<"paigasus.agents.v1.ContextPolicy"> & {
  * Use `create(ContextPolicySchema)` to create a new message.
  */
 export const ContextPolicySchema: GenMessage<ContextPolicy> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 3);
+  messageDesc(file_paigasus_agents_v1_agents, 4);
 
 /**
  * The inbox of one principal at one agent.
@@ -274,7 +340,7 @@ export type Inbox = Message<"paigasus.agents.v1.Inbox"> & {
  * Use `create(InboxSchema)` to create a new message.
  */
 export const InboxSchema: GenMessage<Inbox> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 4);
+  messageDesc(file_paigasus_agents_v1_agents, 5);
 
 /**
  * @generated from message paigasus.agents.v1.CreateAgentRequest
@@ -318,7 +384,7 @@ export type CreateAgentRequest = Message<"paigasus.agents.v1.CreateAgentRequest"
  * Use `create(CreateAgentRequestSchema)` to create a new message.
  */
 export const CreateAgentRequestSchema: GenMessage<CreateAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 5);
+  messageDesc(file_paigasus_agents_v1_agents, 6);
 
 /**
  * @generated from message paigasus.agents.v1.CreateAgentResponse
@@ -335,7 +401,7 @@ export type CreateAgentResponse = Message<"paigasus.agents.v1.CreateAgentRespons
  * Use `create(CreateAgentResponseSchema)` to create a new message.
  */
 export const CreateAgentResponseSchema: GenMessage<CreateAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 6);
+  messageDesc(file_paigasus_agents_v1_agents, 7);
 
 /**
  * @generated from message paigasus.agents.v1.GetAgentRequest
@@ -352,7 +418,7 @@ export type GetAgentRequest = Message<"paigasus.agents.v1.GetAgentRequest"> & {
  * Use `create(GetAgentRequestSchema)` to create a new message.
  */
 export const GetAgentRequestSchema: GenMessage<GetAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 7);
+  messageDesc(file_paigasus_agents_v1_agents, 8);
 
 /**
  * @generated from message paigasus.agents.v1.GetAgentResponse
@@ -369,7 +435,7 @@ export type GetAgentResponse = Message<"paigasus.agents.v1.GetAgentResponse"> & 
  * Use `create(GetAgentResponseSchema)` to create a new message.
  */
 export const GetAgentResponseSchema: GenMessage<GetAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 8);
+  messageDesc(file_paigasus_agents_v1_agents, 9);
 
 /**
  * @generated from message paigasus.agents.v1.ListAgentsRequest
@@ -401,7 +467,7 @@ export type ListAgentsRequest = Message<"paigasus.agents.v1.ListAgentsRequest"> 
  * Use `create(ListAgentsRequestSchema)` to create a new message.
  */
 export const ListAgentsRequestSchema: GenMessage<ListAgentsRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 9);
+  messageDesc(file_paigasus_agents_v1_agents, 10);
 
 /**
  * @generated from message paigasus.agents.v1.ListAgentsResponse
@@ -423,7 +489,7 @@ export type ListAgentsResponse = Message<"paigasus.agents.v1.ListAgentsResponse"
  * Use `create(ListAgentsResponseSchema)` to create a new message.
  */
 export const ListAgentsResponseSchema: GenMessage<ListAgentsResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 10);
+  messageDesc(file_paigasus_agents_v1_agents, 11);
 
 /**
  * @generated from message paigasus.agents.v1.UpdateAgentRequest
@@ -474,7 +540,7 @@ export type UpdateAgentRequest = Message<"paigasus.agents.v1.UpdateAgentRequest"
  * Use `create(UpdateAgentRequestSchema)` to create a new message.
  */
 export const UpdateAgentRequestSchema: GenMessage<UpdateAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 11);
+  messageDesc(file_paigasus_agents_v1_agents, 12);
 
 /**
  * @generated from message paigasus.agents.v1.UpdateAgentResponse
@@ -491,7 +557,7 @@ export type UpdateAgentResponse = Message<"paigasus.agents.v1.UpdateAgentRespons
  * Use `create(UpdateAgentResponseSchema)` to create a new message.
  */
 export const UpdateAgentResponseSchema: GenMessage<UpdateAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 12);
+  messageDesc(file_paigasus_agents_v1_agents, 13);
 
 /**
  * @generated from message paigasus.agents.v1.ArchiveAgentRequest
@@ -508,7 +574,7 @@ export type ArchiveAgentRequest = Message<"paigasus.agents.v1.ArchiveAgentReques
  * Use `create(ArchiveAgentRequestSchema)` to create a new message.
  */
 export const ArchiveAgentRequestSchema: GenMessage<ArchiveAgentRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 13);
+  messageDesc(file_paigasus_agents_v1_agents, 14);
 
 /**
  * @generated from message paigasus.agents.v1.ArchiveAgentResponse
@@ -525,7 +591,7 @@ export type ArchiveAgentResponse = Message<"paigasus.agents.v1.ArchiveAgentRespo
  * Use `create(ArchiveAgentResponseSchema)` to create a new message.
  */
 export const ArchiveAgentResponseSchema: GenMessage<ArchiveAgentResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 14);
+  messageDesc(file_paigasus_agents_v1_agents, 15);
 
 /**
  * @generated from message paigasus.agents.v1.CreateInboxRequest
@@ -547,7 +613,7 @@ export type CreateInboxRequest = Message<"paigasus.agents.v1.CreateInboxRequest"
  * Use `create(CreateInboxRequestSchema)` to create a new message.
  */
 export const CreateInboxRequestSchema: GenMessage<CreateInboxRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 15);
+  messageDesc(file_paigasus_agents_v1_agents, 16);
 
 /**
  * @generated from message paigasus.agents.v1.CreateInboxResponse
@@ -564,7 +630,7 @@ export type CreateInboxResponse = Message<"paigasus.agents.v1.CreateInboxRespons
  * Use `create(CreateInboxResponseSchema)` to create a new message.
  */
 export const CreateInboxResponseSchema: GenMessage<CreateInboxResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 16);
+  messageDesc(file_paigasus_agents_v1_agents, 17);
 
 /**
  * @generated from message paigasus.agents.v1.GetInboxRequest
@@ -581,7 +647,7 @@ export type GetInboxRequest = Message<"paigasus.agents.v1.GetInboxRequest"> & {
  * Use `create(GetInboxRequestSchema)` to create a new message.
  */
 export const GetInboxRequestSchema: GenMessage<GetInboxRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 17);
+  messageDesc(file_paigasus_agents_v1_agents, 18);
 
 /**
  * @generated from message paigasus.agents.v1.GetInboxResponse
@@ -598,7 +664,7 @@ export type GetInboxResponse = Message<"paigasus.agents.v1.GetInboxResponse"> & 
  * Use `create(GetInboxResponseSchema)` to create a new message.
  */
 export const GetInboxResponseSchema: GenMessage<GetInboxResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 18);
+  messageDesc(file_paigasus_agents_v1_agents, 19);
 
 /**
  * @generated from message paigasus.agents.v1.ListInboxesRequest
@@ -625,7 +691,7 @@ export type ListInboxesRequest = Message<"paigasus.agents.v1.ListInboxesRequest"
  * Use `create(ListInboxesRequestSchema)` to create a new message.
  */
 export const ListInboxesRequestSchema: GenMessage<ListInboxesRequest> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 19);
+  messageDesc(file_paigasus_agents_v1_agents, 20);
 
 /**
  * @generated from message paigasus.agents.v1.ListInboxesResponse
@@ -647,7 +713,526 @@ export type ListInboxesResponse = Message<"paigasus.agents.v1.ListInboxesRespons
  * Use `create(ListInboxesResponseSchema)` to create a new message.
  */
 export const ListInboxesResponseSchema: GenMessage<ListInboxesResponse> = /*@__PURE__*/
-  messageDesc(file_paigasus_agents_v1_agents, 20);
+  messageDesc(file_paigasus_agents_v1_agents, 21);
+
+/**
+ * A quiet-hours window in the time zone of the settings. The window can cross midnight.
+ *
+ * @generated from message paigasus.agents.v1.QuietHours
+ */
+export type QuietHours = Message<"paigasus.agents.v1.QuietHours"> & {
+  /**
+   * "HH:MM".
+   *
+   * @generated from field: string start = 1;
+   */
+  start: string;
+
+  /**
+   * "HH:MM".
+   *
+   * @generated from field: string end = 2;
+   */
+  end: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.QuietHours.
+ * Use `create(QuietHoursSchema)` to create a new message.
+ */
+export const QuietHoursSchema: GenMessage<QuietHours> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 22);
+
+/**
+ * The time zone and the quiet hours of a principal.
+ *
+ * @generated from message paigasus.agents.v1.DeliverySettings
+ */
+export type DeliverySettings = Message<"paigasus.agents.v1.DeliverySettings"> & {
+  /**
+   * An IANA time zone name.
+   *
+   * @generated from field: string time_zone = 1;
+   */
+  timeZone: string;
+
+  /**
+   * Not set when the principal has no quiet hours.
+   *
+   * @generated from field: paigasus.agents.v1.QuietHours quiet_hours = 2;
+   */
+  quietHours?: QuietHours | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp updated_at = 3;
+   */
+  updatedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: string updated_by = 4;
+   */
+  updatedBy: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.DeliverySettings.
+ * Use `create(DeliverySettingsSchema)` to create a new message.
+ */
+export const DeliverySettingsSchema: GenMessage<DeliverySettings> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 23);
+
+/**
+ * A delivery channel. It never holds the webhook secret.
+ *
+ * @generated from message paigasus.agents.v1.Channel
+ */
+export type Channel = Message<"paigasus.agents.v1.Channel"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: paigasus.agents.v1.ChannelKind kind = 2;
+   */
+  kind: ChannelKind;
+
+  /**
+   * The webhook URL or the email address. To an admin, a webhook target is scheme and host only.
+   *
+   * @generated from field: string target = 3;
+   */
+  target: string;
+
+  /**
+   * @generated from field: bool enabled = 4;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: uint32 rate_limit_per_hour = 5;
+   */
+  rateLimitPerHour: number;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp updated_at = 6;
+   */
+  updatedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: string updated_by = 7;
+   */
+  updatedBy: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.Channel.
+ * Use `create(ChannelSchema)` to create a new message.
+ */
+export const ChannelSchema: GenMessage<Channel> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 24);
+
+/**
+ * @generated from message paigasus.agents.v1.GetDeliverySettingsRequest
+ */
+export type GetDeliverySettingsRequest = Message<"paigasus.agents.v1.GetDeliverySettingsRequest"> & {
+  /**
+   * @generated from field: string org_prn = 1;
+   */
+  orgPrn: string;
+
+  /**
+   * @generated from field: string principal_prn = 2;
+   */
+  principalPrn: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.GetDeliverySettingsRequest.
+ * Use `create(GetDeliverySettingsRequestSchema)` to create a new message.
+ */
+export const GetDeliverySettingsRequestSchema: GenMessage<GetDeliverySettingsRequest> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 25);
+
+/**
+ * @generated from message paigasus.agents.v1.GetDeliverySettingsResponse
+ */
+export type GetDeliverySettingsResponse = Message<"paigasus.agents.v1.GetDeliverySettingsResponse"> & {
+  /**
+   * Not set until the first write.
+   *
+   * @generated from field: paigasus.agents.v1.DeliverySettings settings = 1;
+   */
+  settings?: DeliverySettings | undefined;
+
+  /**
+   * @generated from field: repeated paigasus.agents.v1.Channel channels = 2;
+   */
+  channels: Channel[];
+};
+
+/**
+ * Describes the message paigasus.agents.v1.GetDeliverySettingsResponse.
+ * Use `create(GetDeliverySettingsResponseSchema)` to create a new message.
+ */
+export const GetDeliverySettingsResponseSchema: GenMessage<GetDeliverySettingsResponse> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 26);
+
+/**
+ * @generated from message paigasus.agents.v1.PutDeliverySettingsRequest
+ */
+export type PutDeliverySettingsRequest = Message<"paigasus.agents.v1.PutDeliverySettingsRequest"> & {
+  /**
+   * @generated from field: string org_prn = 1;
+   */
+  orgPrn: string;
+
+  /**
+   * @generated from field: string principal_prn = 2;
+   */
+  principalPrn: string;
+
+  /**
+   * @generated from field: string time_zone = 3;
+   */
+  timeZone: string;
+
+  /**
+   * Not set clears the quiet hours.
+   *
+   * @generated from field: paigasus.agents.v1.QuietHours quiet_hours = 4;
+   */
+  quietHours?: QuietHours | undefined;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.PutDeliverySettingsRequest.
+ * Use `create(PutDeliverySettingsRequestSchema)` to create a new message.
+ */
+export const PutDeliverySettingsRequestSchema: GenMessage<PutDeliverySettingsRequest> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 27);
+
+/**
+ * @generated from message paigasus.agents.v1.PutDeliverySettingsResponse
+ */
+export type PutDeliverySettingsResponse = Message<"paigasus.agents.v1.PutDeliverySettingsResponse"> & {
+  /**
+   * @generated from field: paigasus.agents.v1.DeliverySettings settings = 1;
+   */
+  settings?: DeliverySettings | undefined;
+
+  /**
+   * @generated from field: repeated paigasus.agents.v1.Channel channels = 2;
+   */
+  channels: Channel[];
+};
+
+/**
+ * Describes the message paigasus.agents.v1.PutDeliverySettingsResponse.
+ * Use `create(PutDeliverySettingsResponseSchema)` to create a new message.
+ */
+export const PutDeliverySettingsResponseSchema: GenMessage<PutDeliverySettingsResponse> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 28);
+
+/**
+ * @generated from message paigasus.agents.v1.PutChannelRequest
+ */
+export type PutChannelRequest = Message<"paigasus.agents.v1.PutChannelRequest"> & {
+  /**
+   * @generated from field: string org_prn = 1;
+   */
+  orgPrn: string;
+
+  /**
+   * @generated from field: string principal_prn = 2;
+   */
+  principalPrn: string;
+
+  /**
+   * @generated from field: paigasus.agents.v1.ChannelKind kind = 3;
+   */
+  kind: ChannelKind;
+
+  /**
+   * A webhook URL, or an email address on the admin path. On the self path an email channel
+   * takes the IAM email of the caller, and a target is refused. An empty value is the same as
+   * not set.
+   *
+   * @generated from field: optional string target = 4;
+   */
+  target?: string | undefined;
+
+  /**
+   * @generated from field: bool enabled = 5;
+   */
+  enabled: boolean;
+
+  /**
+   * 1 to 120. Not set or 0 means the default of 10.
+   *
+   * @generated from field: optional uint32 rate_limit_per_hour = 6;
+   */
+  rateLimitPerHour?: number | undefined;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.PutChannelRequest.
+ * Use `create(PutChannelRequestSchema)` to create a new message.
+ */
+export const PutChannelRequestSchema: GenMessage<PutChannelRequest> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 29);
+
+/**
+ * @generated from message paigasus.agents.v1.PutChannelResponse
+ */
+export type PutChannelResponse = Message<"paigasus.agents.v1.PutChannelResponse"> & {
+  /**
+   * @generated from field: paigasus.agents.v1.Channel channel = 1;
+   */
+  channel?: Channel | undefined;
+
+  /**
+   * The webhook secret, once, when the call created the channel. Empty otherwise.
+   *
+   * @generated from field: string secret = 2;
+   */
+  secret: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.PutChannelResponse.
+ * Use `create(PutChannelResponseSchema)` to create a new message.
+ */
+export const PutChannelResponseSchema: GenMessage<PutChannelResponse> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 30);
+
+/**
+ * @generated from message paigasus.agents.v1.DeleteChannelRequest
+ */
+export type DeleteChannelRequest = Message<"paigasus.agents.v1.DeleteChannelRequest"> & {
+  /**
+   * @generated from field: string org_prn = 1;
+   */
+  orgPrn: string;
+
+  /**
+   * @generated from field: string principal_prn = 2;
+   */
+  principalPrn: string;
+
+  /**
+   * @generated from field: paigasus.agents.v1.ChannelKind kind = 3;
+   */
+  kind: ChannelKind;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.DeleteChannelRequest.
+ * Use `create(DeleteChannelRequestSchema)` to create a new message.
+ */
+export const DeleteChannelRequestSchema: GenMessage<DeleteChannelRequest> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 31);
+
+/**
+ * @generated from message paigasus.agents.v1.DeleteChannelResponse
+ */
+export type DeleteChannelResponse = Message<"paigasus.agents.v1.DeleteChannelResponse"> & {
+};
+
+/**
+ * Describes the message paigasus.agents.v1.DeleteChannelResponse.
+ * Use `create(DeleteChannelResponseSchema)` to create a new message.
+ */
+export const DeleteChannelResponseSchema: GenMessage<DeleteChannelResponse> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 32);
+
+/**
+ * @generated from message paigasus.agents.v1.RotateWebhookSecretRequest
+ */
+export type RotateWebhookSecretRequest = Message<"paigasus.agents.v1.RotateWebhookSecretRequest"> & {
+  /**
+   * @generated from field: string org_prn = 1;
+   */
+  orgPrn: string;
+
+  /**
+   * @generated from field: string principal_prn = 2;
+   */
+  principalPrn: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.RotateWebhookSecretRequest.
+ * Use `create(RotateWebhookSecretRequestSchema)` to create a new message.
+ */
+export const RotateWebhookSecretRequestSchema: GenMessage<RotateWebhookSecretRequest> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 33);
+
+/**
+ * @generated from message paigasus.agents.v1.RotateWebhookSecretResponse
+ */
+export type RotateWebhookSecretResponse = Message<"paigasus.agents.v1.RotateWebhookSecretResponse"> & {
+  /**
+   * The new secret, once.
+   *
+   * @generated from field: string secret = 1;
+   */
+  secret: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.RotateWebhookSecretResponse.
+ * Use `create(RotateWebhookSecretResponseSchema)` to create a new message.
+ */
+export const RotateWebhookSecretResponseSchema: GenMessage<RotateWebhookSecretResponse> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 34);
+
+/**
+ * A delivery that reached `dead`.
+ *
+ * @generated from message paigasus.agents.v1.DeadDelivery
+ */
+export type DeadDelivery = Message<"paigasus.agents.v1.DeadDelivery"> & {
+  /**
+   * @generated from field: string delivery_id = 1;
+   */
+  deliveryId: string;
+
+  /**
+   * @generated from field: string message_id = 2;
+   */
+  messageId: string;
+
+  /**
+   * Unspecified when the channel was deleted.
+   *
+   * @generated from field: paigasus.agents.v1.ChannelKind channel_kind = 3;
+   */
+  channelKind: ChannelKind;
+
+  /**
+   * @generated from field: optional string subject = 4;
+   */
+  subject?: string | undefined;
+
+  /**
+   * @generated from field: optional string last_error = 5;
+   */
+  lastError?: string | undefined;
+
+  /**
+   * The time that the message was queued.
+   *
+   * @generated from field: google.protobuf.Timestamp created_at = 6;
+   */
+  createdAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: int32 attempts = 7;
+   */
+  attempts: number;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.DeadDelivery.
+ * Use `create(DeadDeliverySchema)` to create a new message.
+ */
+export const DeadDeliverySchema: GenMessage<DeadDelivery> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 35);
+
+/**
+ * @generated from message paigasus.agents.v1.ListDeadDeliveriesRequest
+ */
+export type ListDeadDeliveriesRequest = Message<"paigasus.agents.v1.ListDeadDeliveriesRequest"> & {
+  /**
+   * @generated from field: string org_prn = 1;
+   */
+  orgPrn: string;
+
+  /**
+   * @generated from field: string principal_prn = 2;
+   */
+  principalPrn: string;
+
+  /**
+   * @generated from field: uint32 page_size = 3;
+   */
+  pageSize: number;
+
+  /**
+   * @generated from field: string page_token = 4;
+   */
+  pageToken: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.ListDeadDeliveriesRequest.
+ * Use `create(ListDeadDeliveriesRequestSchema)` to create a new message.
+ */
+export const ListDeadDeliveriesRequestSchema: GenMessage<ListDeadDeliveriesRequest> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 36);
+
+/**
+ * @generated from message paigasus.agents.v1.ListDeadDeliveriesResponse
+ */
+export type ListDeadDeliveriesResponse = Message<"paigasus.agents.v1.ListDeadDeliveriesResponse"> & {
+  /**
+   * @generated from field: repeated paigasus.agents.v1.DeadDelivery deliveries = 1;
+   */
+  deliveries: DeadDelivery[];
+
+  /**
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.ListDeadDeliveriesResponse.
+ * Use `create(ListDeadDeliveriesResponseSchema)` to create a new message.
+ */
+export const ListDeadDeliveriesResponseSchema: GenMessage<ListDeadDeliveriesResponse> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 37);
+
+/**
+ * @generated from message paigasus.agents.v1.RedriveDeliveryRequest
+ */
+export type RedriveDeliveryRequest = Message<"paigasus.agents.v1.RedriveDeliveryRequest"> & {
+  /**
+   * @generated from field: string org_prn = 1;
+   */
+  orgPrn: string;
+
+  /**
+   * @generated from field: string principal_prn = 2;
+   */
+  principalPrn: string;
+
+  /**
+   * @generated from field: string delivery_id = 3;
+   */
+  deliveryId: string;
+};
+
+/**
+ * Describes the message paigasus.agents.v1.RedriveDeliveryRequest.
+ * Use `create(RedriveDeliveryRequestSchema)` to create a new message.
+ */
+export const RedriveDeliveryRequestSchema: GenMessage<RedriveDeliveryRequest> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 38);
+
+/**
+ * @generated from message paigasus.agents.v1.RedriveDeliveryResponse
+ */
+export type RedriveDeliveryResponse = Message<"paigasus.agents.v1.RedriveDeliveryResponse"> & {
+};
+
+/**
+ * Describes the message paigasus.agents.v1.RedriveDeliveryResponse.
+ * Use `create(RedriveDeliveryResponseSchema)` to create a new message.
+ */
+export const RedriveDeliveryResponseSchema: GenMessage<RedriveDeliveryResponse> = /*@__PURE__*/
+  messageDesc(file_paigasus_agents_v1_agents, 39);
 
 /**
  * The kind of a timer.
@@ -780,6 +1365,34 @@ export const CompactionSchema: GenEnum<Compaction> = /*@__PURE__*/
   enumDesc(file_paigasus_agents_v1_agents, 3);
 
 /**
+ * The kind of a delivery channel.
+ *
+ * @generated from enum paigasus.agents.v1.ChannelKind
+ */
+export enum ChannelKind {
+  /**
+   * @generated from enum value: CHANNEL_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: CHANNEL_KIND_WEBHOOK = 1;
+   */
+  WEBHOOK = 1,
+
+  /**
+   * @generated from enum value: CHANNEL_KIND_EMAIL = 2;
+   */
+  EMAIL = 2,
+}
+
+/**
+ * Describes the enum paigasus.agents.v1.ChannelKind.
+ */
+export const ChannelKindSchema: GenEnum<ChannelKind> = /*@__PURE__*/
+  enumDesc(file_paigasus_agents_v1_agents, 4);
+
+/**
  * The registry of agent definitions and their inboxes.
  *
  * @generated from service paigasus.agents.v1.AgentService
@@ -851,4 +1464,70 @@ export const AgentService: GenService<{
   },
 }> = /*@__PURE__*/
   serviceDesc(file_paigasus_agents_v1_agents, 0);
+
+/**
+ * The delivery settings of a principal in an org: the channels that carry the outbox messages
+ * of its agents. The caller is the principal, or it has `ManageAgents` on the org.
+ *
+ * @generated from service paigasus.agents.v1.DeliverySettingsService
+ */
+export const DeliverySettingsService: GenService<{
+  /**
+   * @generated from rpc paigasus.agents.v1.DeliverySettingsService.GetDeliverySettings
+   */
+  getDeliverySettings: {
+    methodKind: "unary";
+    input: typeof GetDeliverySettingsRequestSchema;
+    output: typeof GetDeliverySettingsResponseSchema;
+  },
+  /**
+   * @generated from rpc paigasus.agents.v1.DeliverySettingsService.PutDeliverySettings
+   */
+  putDeliverySettings: {
+    methodKind: "unary";
+    input: typeof PutDeliverySettingsRequestSchema;
+    output: typeof PutDeliverySettingsResponseSchema;
+  },
+  /**
+   * @generated from rpc paigasus.agents.v1.DeliverySettingsService.PutChannel
+   */
+  putChannel: {
+    methodKind: "unary";
+    input: typeof PutChannelRequestSchema;
+    output: typeof PutChannelResponseSchema;
+  },
+  /**
+   * @generated from rpc paigasus.agents.v1.DeliverySettingsService.DeleteChannel
+   */
+  deleteChannel: {
+    methodKind: "unary";
+    input: typeof DeleteChannelRequestSchema;
+    output: typeof DeleteChannelResponseSchema;
+  },
+  /**
+   * @generated from rpc paigasus.agents.v1.DeliverySettingsService.RotateWebhookSecret
+   */
+  rotateWebhookSecret: {
+    methodKind: "unary";
+    input: typeof RotateWebhookSecretRequestSchema;
+    output: typeof RotateWebhookSecretResponseSchema;
+  },
+  /**
+   * @generated from rpc paigasus.agents.v1.DeliverySettingsService.ListDeadDeliveries
+   */
+  listDeadDeliveries: {
+    methodKind: "unary";
+    input: typeof ListDeadDeliveriesRequestSchema;
+    output: typeof ListDeadDeliveriesResponseSchema;
+  },
+  /**
+   * @generated from rpc paigasus.agents.v1.DeliverySettingsService.RedriveDelivery
+   */
+  redriveDelivery: {
+    methodKind: "unary";
+    input: typeof RedriveDeliveryRequestSchema;
+    output: typeof RedriveDeliveryResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_paigasus_agents_v1_agents, 1);
 

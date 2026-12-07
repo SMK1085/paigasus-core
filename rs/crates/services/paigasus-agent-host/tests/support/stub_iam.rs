@@ -60,6 +60,8 @@ pub struct StubIam {
     grants: Option<Grants>,
     calls: Mutex<Vec<&'static str>>,
     self_queries: Mutex<Vec<SelfQuery>>,
+    /// The answer of `caller_email`. Empty by default.
+    email: String,
 }
 
 /// One self-query as IAM received it: `(credential, principal PRN, action, org PRN)`.
@@ -98,7 +100,14 @@ impl StubIam {
             grants: None,
             calls: Mutex::new(Vec::new()),
             self_queries: Mutex::new(Vec::new()),
+            email: String::new(),
         }
+    }
+
+    /// The IAM email of the caller (`caller_email`).
+    pub fn with_email(mut self, email: &str) -> Self {
+        self.email = email.to_owned();
+        self
     }
 
     /// An active API key of `principal`, issued under the Root scope. The self-query allows.
@@ -229,6 +238,6 @@ impl Iam for StubIam {
     }
 
     async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
-        unimplemented!("this fake serves no caller email")
+        Ok(self.email.clone())
     }
 }

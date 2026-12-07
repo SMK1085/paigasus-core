@@ -444,4 +444,13 @@ enum ErrorReason {
   // the write is refused. HTTP 409. No metadata: the answer does not name the other
   // organization.
   ERROR_REASON_GATEWAY_ORG_TAKEN = 918;
+  // In the shared range (900-999). Emitted by the agent host (SMA-792).
+  // "delivery-precondition-failed" — the host or the delivery is not in a state that allows the
+  // call: no email relay, no webhook secret key, no IAM email for the principal, a redrive of a
+  // delivery that is not dead or whose channel was deleted. HTTP 412. The message says which.
+  ERROR_REASON_DELIVERY_PRECONDITION_FAILED = 919;
+  // In the shared range (900-999). Emitted by the agent host (SMA-792).
+  // "target-not-allowed" — a webhook target breaks the target rules. HTTP 400. The message is
+  // one generic text and never says which rule.
+  ERROR_REASON_TARGET_NOT_ALLOWED = 920;
 }
