@@ -63,6 +63,7 @@ impl IdSource for NoIds {
 pub struct OutboxWorkspace {
     limit: u32,
     open: bool,
+    sealed: bool,
     ids: Arc<dyn IdSource>,
     buffer: Vec<QueuedMessage>,
 }
@@ -73,6 +74,7 @@ impl OutboxWorkspace {
         OutboxWorkspace {
             limit,
             open: has_channel,
+            sealed: false,
             ids,
             buffer: Vec::new(),
         }
@@ -90,7 +92,7 @@ impl OutboxWorkspace {
         }
         let subject = subject.map(|s| replace_nul(&s));
         let body = replace_nul(&body);
-        if self.buffer.len() >= self.limit as usize {
+        if self.sealed || self.buffer.len() >= self.limit as usize {
             return Err(QueueRefusal::LimitReached { limit: self.limit });
         }
         if body.is_empty() {
@@ -129,7 +131,7 @@ impl OutboxWorkspace {
 
     /// Take the messages and seal the workspace. A later `queue` refuses with `LimitReached`.
     pub fn take(&mut self) -> Vec<QueuedMessage> {
-        self.limit = 0;
+        self.sealed = true;
         std::mem::take(&mut self.buffer)
     }
 }
@@ -196,7 +198,9 @@ mod tests {
         let mut ws = OutboxWorkspace::new(5, true, ids());
         ws.queue(None, "a".into(), t()).unwrap();
         assert_eq!(ws.take().len(), 1);
-        assert_eq!(ws.queue(None, "b".into(), t()).unwrap_err(), QueueRefusal::LimitReached { limit: 0 });
+        assert_eq!(ws.queue(None, "b".into(), t()).unwrap_err(), QueueRefusal::LimitReached { limit: 5 });
+        let text = ws.queue(None, "b".into(), t()).unwrap_err().model_text();
+        assert!(text.contains("5 messages"), "{text}");
     }
 
     #[test]

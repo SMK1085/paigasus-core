@@ -67,10 +67,13 @@ mod tests {
 
     #[test]
     fn a_line_is_cut_on_a_char_boundary() {
-        let l = recent_line(&msg(Some(&"é".repeat(150)), "x"));
-        assert!(l.len() <= 256);
-        assert!(l.is_char_boundary(l.len()));
-        assert!(l.ends_with('é'));
+        // The prefix is 26 bytes. A 3-byte char then puts byte 256 inside a char (230 = 76 * 3 + 2).
+        let l = recent_line(&msg(Some(&"€".repeat(100)), "x"));
+        assert_eq!(l.len(), 254);
+        assert_eq!(l.matches('€').count(), 76);
+        assert!(std::str::from_utf8(l.as_bytes()).is_ok());
+        // A cut that already falls on a boundary keeps all 256 bytes.
+        assert_eq!(recent_line(&msg(Some(&"a".repeat(300)), "x")).len(), 256);
     }
 
     #[test]
@@ -83,11 +86,38 @@ mod tests {
     fn prepend_trims_an_oversized_base() {
         let base: String = (0..30).map(|i| format!("- {i} {}\n", "z".repeat(190))).collect();
         let out = prepend_recent(&base, &[msg(Some("new"), "x")]);
-        assert!(out.lines().count() <= RECENT_MAX_LINES);
+        assert_eq!(out.lines().count(), RECENT_MAX_LINES);
         assert!(out.len() <= RECENT_MAX_BYTES);
         assert!(out.starts_with("- 2026-12-07T21:00:00Z · new"));
         assert!(out.contains("- 0 "));
         assert!(!out.contains("- 29 "));
+    }
+
+    /// A new line, then 19 base lines. The last base line takes up the rest, so the total is `total` bytes.
+    fn base_with_total(total: usize) -> (String, usize) {
+        let new_len = recent_line(&msg(Some("new"), "x")).len();
+        let n = 19;
+        let last = total - new_len - n - (n - 1) * 200;
+        let mut lines: Vec<String> = (0..n - 1).map(|i| format!("{i:<200}")).collect();
+        lines.push(format!("{:<last$}", "last"));
+        (lines.join("\n"), last)
+    }
+
+    #[test]
+    fn the_byte_cap_binds_at_exactly_4096() {
+        let (base, _) = base_with_total(RECENT_MAX_BYTES);
+        let out = prepend_recent(&base, &[msg(Some("new"), "x")]);
+        assert_eq!(out.len(), RECENT_MAX_BYTES);
+        assert_eq!(out.lines().count(), 20);
+    }
+
+    #[test]
+    fn one_byte_over_the_cap_drops_a_line() {
+        let (base, last) = base_with_total(RECENT_MAX_BYTES + 1);
+        let out = prepend_recent(&base, &[msg(Some("new"), "x")]);
+        assert_eq!(out.lines().count(), 19);
+        assert_eq!(out.len(), RECENT_MAX_BYTES + 1 - last - 1);
+        assert!(out.len() <= RECENT_MAX_BYTES);
     }
 
     #[test]
