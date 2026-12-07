@@ -6,7 +6,7 @@ commit), SMA-788 (timers, the template for the dispatcher loop), SMA-789 and SMA
 the inbox principal), SMA-795 (deferred tool calls; it waits for this issue and sends its
 `ApprovalRequest` through this outbox), SMA-799 (the agents console).
 
-Status: revision 3, after the builder check and one adversarial review. One decision is open (§5.2).
+Status: revision 3, approved at Gate 1 (2026-12-07).
 
 ## 1. Intent
 
@@ -131,9 +131,24 @@ run ──send_message──▶ outbox_message (1 per message, written in the ru
 
 - Name `send_message`. Arguments: `body` (required, plain text or Markdown, max 16 KiB) and
   `subject` (optional, max 200 characters, one line). The tool rejects other arguments.
-- Risk tier: **open at Gate 1.** The challenge found that `InternalWrite` contradicts the tier
-  definition in `permission/tier.rs` ("changes state inside the agent host only"; an email is the
-  example of `ExternalWrite`). The two options are in the Gate 1 summary.
+- Risk tier **`ExternalWrite`** (decided at Gate 1). The message leaves Paigasus, and
+  `permission/tier.rs` names an email as the example of `ExternalWrite`. So an org rule on
+  `external_write` also covers this tool, and the Gateway screen checks each call (high risk).
+- The default agent policy (`paigasus-kernel/src/agent_policy/default.rs`) gets one new rule, so
+  the tool works with no tenant policy:
+
+  ```cedar
+  @id("default-unattended-send-message")
+  permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resource)
+  when { context.tool == "send_message" && context.tool_risk == "external_write" };
+  ```
+
+  `default-invoke` already permits `external_write`, and `default-detector-block` still forbids a
+  call with a finding at `high` or above. The schema does not change (`context.tool` exists).
+  IAM and the agent host read the same text, so both move together with the kernel release. An org
+  with its own agent policy set must permit `send_message` for `InvokeToolUnattended` by name, or
+  every message is deferred, which acts as a deny until SMA-795. The tool's refusal text then says
+  that the org policy blocks it.
 - Effect `ToolEffect::Write`. The tool appends to a run buffer (`OutboxWorkspace`, the same pattern
   as `MemoryWorkspace`). It does not touch the database. `build_agent` gets the outbox workspace
   next to the memory workspace. (The timer tools are not registered for a run yet, and the commit
@@ -603,12 +618,13 @@ of dead deliveries. Names go into `paigasus-observability/src/names.rs`, which t
 - R4. The IAM email is copied at `PutChannel` time and can go stale.
 - R7. Messages of two agents of one principal can arrive in either order (decision A on order).
 - R5. `/messages/recent.md` says "queued" for a message that can later go dead.
-- R6. The risk tier of `send_message` is open at Gate 1 (§5.2).
+- R6. `send_message` is `ExternalWrite` (§5.2). Each call goes through the Gateway screen, which
+  adds latency and cost per message. An org with its own policy set must permit the tool by name.
 - R8. A channel that stays broken for 7 days ends with `dead` deliveries (the age rule).
 
 ## 8. Order of work
 
-1. Domain types in `agent-host-core`: outbox message and delivery, states, pacing rules (pure,
+1. The default policy rule in `paigasus-kernel` (§5.2). Domain types in `agent-host-core`: outbox message and delivery, states, pacing rules (pure,
    unit-tested), the `Channel` port, replacing the provisional `Outbox` port.
 2. Migration m0009 and the Postgres stores.
 3. `send_message` tool, `OutboxWorkspace`, `RunRecord.outbox`, the commit step, `run.report`,
@@ -626,7 +642,7 @@ Steps 1 to 5 are a working outbox. Step 6 can be a second PR if the first PR is 
 - Commit: a discarded run, a `Deterministic` run and a lease-lost commit write no outbox row. A
   `completed` run with two messages writes two messages and one delivery per enabled channel, the
   `recent.md` lines and `report = 'message'`. A run with no message writes `report = 'silent'`.
-- Tool: the per-run limit, argument validation, the tier `InternalWrite`, registration only when
+- Tool: the per-run limit, argument validation, the tier `ExternalWrite`, the default policy permits `send_message` unattended and still defers another `external_write` tool, registration only when
   the agent lists the tool.
 - Dispatcher (Postgres, Docker-gated like the other stores):
   - Outage: a fake channel fails for a simulated 2 days (many more attempts than a count limit
@@ -671,6 +687,8 @@ Steps 1 to 5 are a working outbox. Step 6 can be a second PR if the first PR is 
   in the brainstorm (2026-12-07).
 - Order is per agent and channel, not per channel across agents (accepted after the builder check,
   2026-12-07).
+- `send_message` is `ExternalWrite`, and the default policy permits it by name (Gate 1,
+  2026-12-07). The spec was approved at Gate 1 on 2026-12-07.
 
 ## 11. Changes from the reviews
 
@@ -713,7 +731,8 @@ Verdict: NEEDS REWORK. Folded in:
   converted, one generic error text; one shared client with a filtering resolver (§5.4, §5.7).
 - MAJOR, key file rule could not be checked at start: `FailedPrecondition` at write time, a
   decrypt failure is a channel fault, AAD and random nonce (§5.12).
-- MAJOR, tier of `send_message`: not folded in. It is a decision for Gate 1 (§5.2).
+- MAJOR, tier of `send_message`: decided at Gate 1, option 1: `ExternalWrite` plus a by-name
+  permit in the default policy (§5.2).
 - MINOR, all folded in: `WhoAmI` in §8; no `TimerWorkspace` precedent; `recent.md` newest first
   with byte limits; digest only for held messages; exempt order stated in G6; disable means pause;
   the `email_verified` assumption; webhook URL path not logged; `lettre` features and CA file;
