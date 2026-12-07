@@ -4,7 +4,9 @@
 
 pub mod address;
 mod ports;
+pub mod recent;
 mod retry;
+pub mod workspace;
 
 use std::fmt;
 
