@@ -402,10 +402,21 @@ gateway fields (side, ingress, model, scope, key id, block code) have no meaning
 | `tool_risk` | the tier |
 | `decision` | `allow`, `deny` or `defer` |
 | `basis` | `policy`, `tool_unavailable` or `failure` |
-| `invoke`, `unattended` | each action's result and its determining policy ids, at most 16 ids each, each id cut to 128 bytes, with a `truncated` flag |
-| `screen` | `not_needed`, `on` or `disabled`; the findings (kind, severity, detector), at most 32, each finding string cut to 128 bytes, with a `truncated` flag |
+| `invoke`, `unattended` | each action's result, its determining policy ids and its `errored_forbids` (the ids of the policies that errored on a `forbid`), at most 16 ids in each list, each id cut to 128 bytes, with one `truncated` flag for both lists |
+| `screen` | `not_needed`, `on`, `disabled` or `failed`; the findings (kind, severity, detector), at most 32, each finding string cut to 128 bytes, with a `truncated` flag |
 | `arguments` | the HMAC-SHA256 digest and the key id, as in the gateway; never the raw arguments |
 | `reason_code` | the row of the deny-reason table, not the text |
+
+An errored `forbid` denies its action. On `InvokeTool` the final decision is `deny`. On `InvokeToolUnattended` it is `defer`. The record keeps `basis` `policy`, and `determining` follows Cedar:
+the satisfied `forbid` policies if one is satisfied, else the satisfied permits. `errored_forbids` names the forbid (SMA-793 sweep, item 1; the export field is `errored_forbids`. The metric label
+`basis=errored_forbid` is for the tool-policy decisions of the response path only, because the request-side counter writes the fixed value `basis=policy`. An agent decision does not increment it). The state `failed` means that a high-risk call needed the screen and
+the screen gave no result: a screen error, or the decision deadline or a panic of the evaluation of a
+high-risk call. The call is denied (A2), `basis` is `failure`. A failure before the screen (a policy
+load error) and a deadline on a lower tier keep `not_needed`. The host cannot tell whether the screen
+had started when the deadline ended, so a deadline on a high-risk call is always `failed` (SMA-793
+sweep, item 3). This includes a deadline that ends the policy load of a high-risk call: the screen
+has not started, but the state is `failed`. The record then has `basis` `failure`. A policy load
+error before the deadline keeps `not_needed`.
 
 With these limits, the largest record is under 32 KiB. A test builds it and checks the size
 against `DECISIONS_MAX_MSG_SIZE`.
@@ -515,6 +526,10 @@ the entry is 30 s old, when that fetch succeeds. With a lost event and no calls,
 outage, the host can still use a cached set that is younger than 300 s. After that, every call is
 denied until a refresh succeeds.
 
+The refresh has no single-flight. After `REFRESH_AFTER`, concurrent tool calls of one org can each
+fetch from IAM. The extra fetches are bounded by the worker concurrency and the parallel calls of a
+turn, and an outage can use a cached entry younger than 300 s. On an outage, a current fetch denies only when no cached entry younger than 300 s exists. A superseded fetch denies on an outage, and a superseded success is retried once (SMA-793 sweep, item 4; table below).
+
 **The boundary of a change.** A change takes effect for every load that selects its set after the
 event. A load selects its set under the cache lock: it reads a fresh entry, or it stores or reads
 the answer of its fetch. A load that selected its set before the event can still return that set.
@@ -540,7 +555,7 @@ file, the decision timeout and the NATS credentials of the decision publisher. (
 check off.
 
 A new system role `agent_host` holds `CheckAgentPrincipals`, `ScreenToolCalls` and
-`ReadCompiledToolPolicies`. An operator grants it **at the agent host's org** (C5), not at Root.
+`ReadCompiledToolPolicies`. An operator grants it **at the agent host's org** (C5), not at Root. Only a platform admin can grant it: `RoleService::grant` refuses `agent_host` with `Forbidden` for any other actor, an org admin included. An org admin could otherwise grant the role to its own service account and call the screen route without bound (SMA-793 sweep). The rule lives in one helper, `roles::authorize_grant_of`. Step 3 of the D15 key-issue check (`KeyIssueGuard`) calls it for each grant of the service account, so the inbox bind check (§5.11) uses it too. So a platform admin must also issue and rotate the keys of the agent host's service account. An org admin gets `Forbidden` for a key issue, and `false` for an inbox bind to that account.
 None of the three actions is a write. The starter policy revision goes up by one. If the agent
 host's keys use `scope_actions`, they must list these actions; the boot probe finds a missing one.
 
