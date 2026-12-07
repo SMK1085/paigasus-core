@@ -6,6 +6,7 @@ pub mod address;
 mod ports;
 pub mod recent;
 mod retry;
+pub mod settings;
 pub mod workspace;
 
 use std::fmt;
@@ -18,6 +19,7 @@ use crate::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId
 
 pub use ports::{Channel, DeliveryQueue};
 pub use retry::{BACKOFF_CAP, backoff};
+pub use settings::{ChannelRecord, ChannelWrite, DeadDelivery, DeliverySettings, DeliveryStore, DeliveryView, PutChannelOutcome, QuietHours, RedriveOutcome, SealedSecret};
 
 /// The payload of an outbox message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
