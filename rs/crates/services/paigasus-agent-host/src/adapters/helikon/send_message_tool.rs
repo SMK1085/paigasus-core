@@ -203,6 +203,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_unicode_line_separator_in_the_subject_is_refused() {
+        let (t, ob) = tool_with(5, true);
+        let out = call(&t, json!({"body": "b", "subject": "Report\u{2028}Bcc: x@evil.test"})).await;
+        assert!(out.contains("one line"), "{out}");
+        assert_eq!(ob.lock().await.len(), 0);
+    }
+
+    #[tokio::test]
     async fn no_channel_gives_the_refusal_text() {
         let (t, ob) = tool_with(5, false);
         assert_eq!(call(&t, json!({"body": "b"})).await, NO_CHANNEL_TEXT);

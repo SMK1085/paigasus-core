@@ -90,6 +90,12 @@ impl OutboxWorkspace {
         if !self.open {
             return Err(QueueRefusal::NoChannel);
         }
+        // The subject becomes a mail header. Any control character, a tab, NUL and the Unicode
+        // line separators included, would break the one-line rule, so the raw text is checked
+        // before `replace_nul` can hide a NUL.
+        if subject.as_deref().is_some_and(|s| s.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')) {
+            return Err(QueueRefusal::SubjectNotOneLine);
+        }
         let subject = subject.map(|s| replace_nul(&s));
         let body = replace_nul(&body);
         if self.sealed || self.buffer.len() >= self.limit as usize {
@@ -101,13 +107,10 @@ impl OutboxWorkspace {
         if body.len() > BODY_MAX_BYTES {
             return Err(QueueRefusal::BodyTooLong);
         }
-        if let Some(s) = &subject {
-            if s.contains(['\r', '\n']) {
-                return Err(QueueRefusal::SubjectNotOneLine);
-            }
-            if s.chars().count() > SUBJECT_MAX_CHARS {
-                return Err(QueueRefusal::SubjectTooLong);
-            }
+        if let Some(s) = &subject
+            && s.chars().count() > SUBJECT_MAX_CHARS
+        {
+            return Err(QueueRefusal::SubjectTooLong);
         }
         let message = QueuedMessage {
             id: OutboxMessageId::from_uuid(self.ids.new_uuid()),
@@ -189,8 +192,26 @@ mod tests {
     #[test]
     fn nul_becomes_replacement_char() {
         let mut ws = OutboxWorkspace::new(5, true, ids());
-        let m = ws.queue(Some("s\0".into()), "b\0".into(), t()).unwrap();
-        assert_eq!((m.subject.as_deref(), m.body.as_str()), (Some("s\u{FFFD}"), "b\u{FFFD}"));
+        let m = ws.queue(Some("s".into()), "b\0".into(), t()).unwrap();
+        assert_eq!((m.subject.as_deref(), m.body.as_str()), (Some("s"), "b\u{FFFD}"));
+    }
+
+    #[test]
+    fn a_subject_with_a_control_or_line_separator_char_is_refused() {
+        for (name, c) in [
+            ("U+2028", '\u{2028}'),
+            ("U+2029", '\u{2029}'),
+            ("U+0085", '\u{0085}'),
+            ("VT", '\u{000B}'),
+            ("FF", '\u{000C}'),
+            ("TAB", '\t'),
+            ("NUL", '\0'),
+        ] {
+            let mut ws = OutboxWorkspace::new(5, true, ids());
+            let r = ws.queue(Some(format!("a{c}b")), "b".into(), t());
+            assert_eq!(r.unwrap_err(), QueueRefusal::SubjectNotOneLine, "{name}");
+            assert!(ws.is_empty(), "{name}");
+        }
     }
 
     #[test]
