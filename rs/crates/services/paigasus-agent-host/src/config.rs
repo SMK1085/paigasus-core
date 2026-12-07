@@ -167,10 +167,13 @@ impl ScreenSeverity {
 
 /// The outbox of the `send_message` tool (SMA-792). Every number has a range that
 /// [`Config::validate`] checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct OutboxConfig {
     /// The most messages that one run can queue. Range 1 to 50.
     pub max_messages_per_run: u32,
+    /// The file with the 32-byte key that seals webhook secrets. `None` means no key.
+    #[serde(default)]
+    pub secret_key_file: Option<std::path::PathBuf>,
 }
 
 /// The timers (spec §9.1, §9.2). Every number has a range that [`Config::validate`] checks.
@@ -1179,7 +1182,10 @@ impl Config {
                 min_follow_up_delay_secs: 60,
                 max_agent_timers_created_per_day: 100,
             },
-            outbox: OutboxConfig { max_messages_per_run: 5 },
+            outbox: OutboxConfig {
+                max_messages_per_run: 5,
+                secret_key_file: None,
+            },
             run: RunSettings { max_turns: 16, timeout_secs: 300 },
             retry: RetrySettings {
                 base_delay_secs: 30,
@@ -1722,6 +1728,7 @@ mod tests {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             let cfg = with_url();
             assert_eq!(cfg.outbox.max_messages_per_run, 5);
+            assert_eq!(cfg.outbox.secret_key_file, None);
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });

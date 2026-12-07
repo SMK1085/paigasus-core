@@ -42,6 +42,10 @@ paigasus-observability = { workspace = true }
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 metrics = { workspace = true }
 anyhow = { workspace = true }
+# `adapters::outbox::secret_box` — AES-256-GCM and SHA-256 for webhook secrets at rest.
+ring = { workspace = true }
+# `adapters::outbox::secret_box` — the `whsec_` display form of a secret.
+base64 = { workspace = true }
 # `adapters::helikon` — the agent runtime.
 # Exact pin (SMA-786 §6.9): the facade re-exports the core, and one facade release
 # can move the core to a new minor (0.8 to 0.9 in 0.12.0). A facade bump re-checks §6.9 of the spec.

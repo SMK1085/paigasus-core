@@ -152,6 +152,9 @@ jsonwebtoken = "12"
 # directly (URL_SAFE_NO_PAD engine) to base64url-decode a token's payload segment for the
 # UNVERIFIED `iss` read that picks which issuer's JWKS to check against.
 base64 = "0.23"
+# ring — AES-256-GCM and SHA-256 for webhook secrets at rest (SMA-792). It is the one crypto
+# provider of the workspace; `rs/deny.toml` bans aws-lc-rs.
+ring = "0.17"
 # PyO3 — Rust↔Python FFI for the bindings crates (ADR-0005). `abi3-py312` builds one
 # stable-ABI wheel for CPython >=3.12 (matches the py workspace's requires-python); the
 # `extension-module` feature omits the libpython link so plain `cargo build` works without
