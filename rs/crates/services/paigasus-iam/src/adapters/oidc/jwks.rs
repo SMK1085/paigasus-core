@@ -179,6 +179,7 @@ fn build_failure_message(attribution: &Attribution<'_>, chain: &str) -> String {
 fn base_builder(timeout: Duration) -> reqwest::ClientBuilder {
     // reqwest 0.13 `rustls-no-provider` panics at `build()` unless a provider is installed. Every
     // build goes through here (SMA-809). `Err` means one is already installed: fine.
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder().timeout(timeout)
 }

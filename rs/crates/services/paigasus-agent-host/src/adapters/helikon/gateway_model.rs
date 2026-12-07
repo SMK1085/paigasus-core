@@ -114,6 +114,7 @@ struct RedirectRefused;
 /// client follows no redirect, uses no proxy, and uses rustls. A `ca_file` REPLACES the
 /// platform roots.
 pub fn gateway_client(gateway: &GatewayConfig) -> Result<reqwest::Client, GatewayModelError> {
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = reqwest::Client::builder()
         .tls_backend_rustls()

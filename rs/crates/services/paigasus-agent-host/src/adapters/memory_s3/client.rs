@@ -131,6 +131,7 @@ fn normalized_endpoint(raw: &str) -> Result<String, ClientError> {
 ///
 /// A [`ClientError`] from [`s3_builder`], or `Build` when the client cannot be made.
 pub fn build_store(cfg: &MemoryS3Config, env: impl IntoIterator<Item = (String, String)>) -> Result<Arc<dyn ObjectStore>, ClientError> {
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     let store = s3_builder(cfg, env)?.build().map_err(|_| ClientError::Build { class: "build".into() })?;
     Ok(Arc::new(store))
