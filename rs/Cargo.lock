@@ -345,7 +345,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "memchr",
- "nkeys",
+ "nkeys 0.4.5",
  "pin-project",
  "portable-atomic",
  "rand 0.10.4",
@@ -1449,6 +1449,7 @@ dependencies = [
  "curve25519-dalek 5.1.0",
  "ed25519 3.0.0",
  "sha2 0.11.3",
+ "signature 3.0.0",
  "subtle",
  "zeroize",
 ]
@@ -3047,6 +3048,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nkeys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b9437cfa5ef0a7d584c4d9df980aae9297fed0f41e33fe32ed22a2942f8c50c"
+dependencies = [
+ "data-encoding",
+ "ed25519 3.0.0",
+ "ed25519-dalek 3.0.0",
+ "getrandom 0.2.17",
+ "log",
+ "rand 0.10.4",
+ "zeroize",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3582,7 +3598,7 @@ dependencies = [
  "libc",
  "metrics",
  "metrics-util",
- "nkeys",
+ "nkeys 0.6.0",
  "p256",
  "paigasus-gateway-core",
  "paigasus-iam-core",
@@ -3680,7 +3696,7 @@ name = "paigasus-nats-creds"
 version = "0.0.0"
 dependencies = [
  "async-nats",
- "nkeys",
+ "nkeys 0.6.0",
  "tempfile",
  "thiserror",
  "tokio",
