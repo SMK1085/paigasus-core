@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::record::{AppliedEffect, CedarDetail, DecisionRecord, Prevention, RecordBasis, RecordHeader, RecordedAction, ReportedCall, Side, ToolRef};
 use crate::decider::DecisionContext;
-use crate::policy::{PolicySet, ScreenRecord, TenantMode};
+use crate::policy::{PolicyBasis, PolicySet, ScreenRecord, TenantMode};
 use crate::report::{ReportDecision, RequestAction, RequestEntry, sanitize_name};
 use crate::types::{Basis, BlockCode, ToolCallKind};
 
@@ -171,14 +171,14 @@ fn recorded(a: RequestAction) -> RecordedAction {
     }
 }
 
-/// The record of one request-side change (P-5). `cedar` is the decision detail of the entry: verdict
+/// The record of one request-side change (P-5). `basis` is the basis of the plan entry. `cedar` is the decision detail of the entry: verdict
 /// A of a result that was replaced with findings (SMA-855 § 6.11.2), else `None`.
 #[must_use]
-pub fn build_request(h: RecordHeader, ctx: &DecisionContext, mode: Option<TenantMode>, e: &RequestEntry, cedar: Option<&CedarDetail>) -> DecisionRecord {
+pub fn build_request(h: RecordHeader, ctx: &DecisionContext, mode: Option<TenantMode>, e: &RequestEntry, basis: PolicyBasis, cedar: Option<&CedarDetail>) -> DecisionRecord {
     let mut rec = base(h, ctx, Side::Request, mode, tool_ref(&e.tool, None, None, None));
     rec.applied = if e.enforced { AppliedEffect::Block } else { AppliedEffect::Observe };
     rec.block_code = Some(BlockCode::Policy);
-    rec.basis = RecordBasis::Policy;
+    rec.basis = basis.into();
     // A replaced result is a result that the model already has: nothing was prevented (R10).
     rec.prevention = if e.enforced && e.action != RequestAction::ReplaceResult {
         Prevention::Prevented
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn a_request_entry_record() {
         let e = RequestEntry::new("Get_Weather".into(), RequestAction::RemoveDefinition, false, RequestReason::ToolCallDenied);
-        let rec = build_request(header(None), &ctx(), None, &e, None);
+        let rec = build_request(header(None), &ctx(), None, &e, PolicyBasis::Policy, None);
         assert_eq!(rec.side, Side::Request);
         assert_eq!(rec.applied, AppliedEffect::Observe);
         assert_eq!((rec.block_code, rec.basis), (Some(BlockCode::Policy), RecordBasis::Policy));
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(rec.principal, Some(to_cedar_uid(&Prn::parse(PRN).unwrap())));
         assert_eq!(rec.session, SessionInfo::placeholder());
         let e = RequestEntry::new("x".into(), RequestAction::ResetToolChoice, true, RequestReason::ToolCallDenied);
-        let rec = build_request(header(None), &ctx(), Some(TenantMode::Enforce), &e, None);
+        let rec = build_request(header(None), &ctx(), Some(TenantMode::Enforce), &e, PolicyBasis::Policy, None);
         assert_eq!((rec.applied, rec.mode), (AppliedEffect::Block, Some(TenantMode::Enforce)));
     }
 
@@ -430,8 +430,10 @@ mod tests {
     fn a_request_entry_record_carries_its_detail() {
         let e = RequestEntry::new("x".into(), RequestAction::ReplaceResult, true, RequestReason::ToolResultBlocked);
         let detail = cedar(Effect::Deny);
-        let rec = build_request(header(None), &ctx(), Some(TenantMode::Enforce), &e, Some(&detail));
+        let rec = build_request(header(None), &ctx(), Some(TenantMode::Enforce), &e, PolicyBasis::Policy, Some(&detail));
         assert_eq!(rec.cedar, Some(detail));
+        let rec = build_request(header(None), &ctx(), None, &e, PolicyBasis::ErroredForbid, None);
+        assert_eq!(rec.basis, RecordBasis::ErroredForbid);
         assert_eq!((rec.applied, rec.request_action), (AppliedEffect::Block, Some(RecordedAction::ReplaceResult)));
     }
 
@@ -459,6 +461,7 @@ mod tests {
                 &ctx(),
                 Some(TenantMode::Enforce),
                 &RequestEntry::new("x".into(), action, enforced, RequestReason::ToolCallDenied),
+                PolicyBasis::Policy,
                 None,
             )
         };
@@ -491,7 +494,7 @@ mod tests {
     #[test]
     fn a_one_mib_name_is_capped() {
         let e = RequestEntry::new("a".repeat(1 << 20), RequestAction::RemoveDefinition, true, RequestReason::ToolCallDenied);
-        let rec = build_request(header(None), &ctx(), None, &e, None);
+        let rec = build_request(header(None), &ctx(), None, &e, PolicyBasis::Policy, None);
         assert_eq!(rec.tool.name.len(), 128);
         assert!(rec.tool.action_id.len() <= MAX_FIELD_BYTES);
         assert!(rec.tool.truncated);

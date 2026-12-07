@@ -351,6 +351,7 @@ impl Rig {
     pub async fn start(options: RigOptions, make_script: impl FnOnce(&DatabaseConnection) -> Script) -> Option<Self> {
         let (node, _url, db) = migrated_postgres().await?;
         // reqwest 0.13 panics when it builds a `Client` with no installed CryptoProvider (SMA-809).
+        #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
         let _ = rustls::crypto::ring::default_provider().install_default();
         let sim = CacheSim::start(CacheSimConfig::default(), make_script(&db)).await;
         let (models, probe, dir) = register_on(sim.addr, 30_000);

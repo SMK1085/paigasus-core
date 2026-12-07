@@ -606,6 +606,7 @@ async fn client_abort_cancels_upstream_request() {
     });
 
     // A REAL reqwest client starts the stream with a valid bearer.
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::new();
     let resp = client
@@ -759,6 +760,7 @@ async fn one_dpop_request_end_to_end() {
 #[tokio::test]
 async fn the_chunked_mock_sends_count_chunks_without_a_length() {
     let mock = MockOpenAi::spawn_chunked(StatusCode::OK, Bytes::from(vec![b'x'; 100]), Some(3)).await;
+    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
     let _ = rustls::crypto::ring::default_provider().install_default();
     let resp = reqwest::Client::new().get(&mock.base_url).send().await.unwrap();
     assert!(resp.headers().get(reqwest::header::CONTENT_LENGTH).is_none(), "no content-length");
