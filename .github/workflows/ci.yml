@@ -91,7 +91,7 @@ jobs:
             "+refs/heads/main:refs/heads/main"
 
       - name: Set up proto + Moon (pinned via .prototools)
-        uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095  # v0
+        uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           # Don't cache the proto/Moon toolchain dir: a restored ~/.proto carries stale
           # setup-state that makes `moon setup` skip installing node/pnpm (their shims
