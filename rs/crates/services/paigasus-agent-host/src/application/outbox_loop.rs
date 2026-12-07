@@ -478,6 +478,10 @@ impl Dispatcher {
                 let (_, end) = loop {
                     tokio::select! {
                         round_result = &mut round => break round_result,
+                        // The next run starts on its deadline even while the claim waits.
+                        () = sleep_until_some(housekeeping.is_none().then_some(next_housekeep)) => {
+                            housekeeping = Some(Box::pin(self.housekeep()));
+                        }
                         more = poll_some(&mut housekeeping) => {
                             housekeeping = None;
                             next_housekeep = Instant::now() + if more { self.settings.poll_interval } else { HOUSEKEEPING_INTERVAL };
@@ -1319,7 +1323,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_slow_claim_does_not_stop_housekeeping_from_running() {
         let queue = FakeQueue::new(vec![]);
-        *queue.claim_delay.lock().unwrap() = Duration::from_secs(100);
+        *queue.claim_delay.lock().unwrap() = Duration::from_secs(300);
         *queue.hang_housekeep.lock().unwrap() = true;
         let (tx, rx) = watch::channel(());
         let d = dispatcher(queue.clone(), Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()))), None, true);
@@ -1327,6 +1331,10 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(40)).await;
         assert_eq!(queue.requests().len(), 1, "the claim is still pending");
         assert_eq!(*queue.housekeeps.lock().unwrap(), 1, "the housekeeping run was polled during the claim");
+        // The run ends at 30 s and the next one starts at 90 s, while the same claim still waits.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(queue.requests().len(), 1, "the claim is still pending");
+        assert_eq!(*queue.housekeeps.lock().unwrap(), 2, "a second housekeeping run started during the claim");
         tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the loop ends").expect("join").expect("never an error");
     }
