@@ -171,6 +171,17 @@ impl ScreenSeverity {
 pub struct OutboxConfig {
     /// The most messages that one run can queue. Range 1 to 50.
     pub max_messages_per_run: u32,
+    /// The claim lease of a send: a claim that is not recorded in this time is claimed again.
+    /// Range 10 to 3600.
+    pub claim_ttl_secs: u64,
+    /// A delivery older than this goes `dead` with `last_error = 'expired'`. The age starts at the
+    /// message's `created_at`, or at `redriven_at` after a redrive. Range 1 to 8760.
+    pub max_age_hours: u64,
+    /// The first retry delay. It doubles with each attempt, up to 1 hour. Range 1 to 3600.
+    pub backoff_base_secs: u64,
+    /// Sent, digested and dead deliveries older than this are deleted. Range 1 to 3650, and
+    /// `retention_days * 24` must be more than `max_age_hours`.
+    pub retention_days: u32,
     /// The file with the 32-byte key that seals webhook secrets. `None` means no key.
     #[serde(default)]
     pub secret_key_file: Option<std::path::PathBuf>,
@@ -914,6 +925,8 @@ pub enum ConfigError {
     ValueOutOfRange { key: &'static str, value: u64, min: u64, max: u64 },
     #[error("retry.max_delay_secs ({max}) must be at least retry.base_delay_secs ({base})")]
     RetryMaxBelowBase { base: u64, max: u64 },
+    #[error("outbox.retention_days * 24 ({retention_days} days) must be more than outbox.max_age_hours ({max_age_hours})")]
+    OutboxRetentionBelowMaxAge { retention_days: u32, max_age_hours: u64 },
     #[error("the worker needs a [permissions] section (SMA-793)")]
     PermissionsMissing,
     #[error("[permissions] needs an [iam] section")]
@@ -1196,6 +1209,10 @@ impl Config {
             },
             outbox: OutboxConfig {
                 max_messages_per_run: 5,
+                claim_ttl_secs: 120,
+                max_age_hours: 168,
+                backoff_base_secs: 30,
+                retention_days: 30,
                 secret_key_file: None,
                 webhook: OutboxWebhookConfig::default(),
             },
@@ -1330,6 +1347,10 @@ impl Config {
         let (w, r, retry) = (&self.worker, &self.run, &self.retry);
         for (key, value, min, max) in [
             ("outbox.max_messages_per_run", u64::from(self.outbox.max_messages_per_run), 1, 50),
+            ("outbox.claim_ttl_secs", self.outbox.claim_ttl_secs, 10, 3600),
+            ("outbox.max_age_hours", self.outbox.max_age_hours, 1, 8760),
+            ("outbox.backoff_base_secs", self.outbox.backoff_base_secs, 1, 3600),
+            ("outbox.retention_days", u64::from(self.outbox.retention_days), 1, 3650),
             ("worker.concurrency", u64::from(w.concurrency), 1, 64),
             ("worker.poll_interval_ms", w.poll_interval_ms, 100, 60_000),
             ("worker.max_runs_per_lease", u64::from(w.max_runs_per_lease), 1, 1000),
@@ -1343,6 +1364,12 @@ impl Config {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange { key, value, min, max });
             }
+        }
+        if u64::from(self.outbox.retention_days) * 24 <= self.outbox.max_age_hours {
+            return Err(ConfigError::OutboxRetentionBelowMaxAge {
+                retention_days: self.outbox.retention_days,
+                max_age_hours: self.outbox.max_age_hours,
+            });
         }
         if self.outbox.webhook.allow_private_targets {
             tracing::warn!("outbox.webhook.allow_private_targets is on: a webhook can reach a private address; use it for local tests only");
@@ -1744,6 +1771,10 @@ mod tests {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             let cfg = with_url();
             assert_eq!(cfg.outbox.max_messages_per_run, 5);
+            assert_eq!(cfg.outbox.claim_ttl_secs, 120);
+            assert_eq!(cfg.outbox.max_age_hours, 168);
+            assert_eq!(cfg.outbox.backoff_base_secs, 30);
+            assert_eq!(cfg.outbox.retention_days, 30);
             assert_eq!(cfg.outbox.secret_key_file, None);
             assert!(!cfg.outbox.webhook.allow_private_targets);
             assert_eq!(cfg.validate(), Ok(()));
@@ -1780,6 +1811,26 @@ mod tests {
             off.outbox.webhook.allow_private_targets = false;
             assert_eq!(off.validate(), Ok(()));
             assert!(!logs.text().contains("allow_private_targets"), "{}", logs.text());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_retention_must_exceed_max_age() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let mut cfg = with_url();
+            cfg.outbox.retention_days = 7;
+            cfg.outbox.max_age_hours = 168;
+            assert_eq!(
+                cfg.validate(),
+                Err(ConfigError::OutboxRetentionBelowMaxAge {
+                    retention_days: 7,
+                    max_age_hours: 168
+                })
+            );
+            cfg.outbox.max_age_hours = 167;
+            assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
     }
