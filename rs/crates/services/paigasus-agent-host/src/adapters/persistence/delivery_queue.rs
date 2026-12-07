@@ -31,6 +31,8 @@
 //! All times that decide correctness come from the database clock. Digests (a head with members)
 //! are not claimed here: every claim is a single send.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -136,8 +138,8 @@ const NULL_CHANNEL_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_
      WHERE state IN ('pending', 'sending') AND id IN (SELECT id FROM outbox_delivery \
      WHERE channel_id IS NULL AND state IN ('pending', 'sending') ORDER BY seq, id LIMIT $1 FOR UPDATE)";
 
-/// `$1` = max age in seconds, `$2` = batch. The age rule for every not-final delivery, whatever
-/// its channel and kind: a disabled or faulted channel (GAP-C), and a kind that no replica can
+/// `$1` = max age in seconds, `$2` = batch. It returns the channel kind of each expired row. The
+/// age rule for every not-final delivery, whatever its channel and kind: a disabled or faulted channel (GAP-C), and a kind that no replica can
 /// send (for example `email` with no `outbox.smtp`), are never claimed, so the claim cannot apply
 /// the rule to them. A delivery in flight (an unexpired claim) is left to its record.
 const EXPIRE_STALE_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_error = 'expired', claim_expires_at = NULL \
@@ -145,7 +147,8 @@ const EXPIRE_STALE_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_
      JOIN outbox_message m ON m.id = d.message_id \
      WHERE (d.state = 'pending' OR (d.state = 'sending' AND d.claim_expires_at <= now())) \
      AND now() - coalesce(d.redriven_at, m.created_at) > make_interval(secs => $1) \
-     ORDER BY d.seq, d.id LIMIT $2 FOR UPDATE OF d)";
+     ORDER BY d.seq, d.id LIMIT $2 FOR UPDATE OF d) \
+     RETURNING (SELECT c.kind FROM delivery_channel c WHERE c.id = outbox_delivery.channel_id) AS kind";
 
 /// `$1` = retention in days, `$2` = batch. The retention counts from the latest of `sent_at`,
 /// `redriven_at` and the message's `created_at` (`greatest` skips NULLs), so a late redrive keeps
@@ -182,17 +185,40 @@ pub struct QueueSettings {
     pub batch: u32,
 }
 
+/// The count of claim-time expiries since the last housekeeping pass, per channel kind.
+#[derive(Debug, Default)]
+struct ClaimExpiries {
+    webhook: AtomicU64,
+    email: AtomicU64,
+}
+
+impl ClaimExpiries {
+    fn slot(&self, kind: ChannelKind) -> &AtomicU64 {
+        match kind {
+            ChannelKind::Webhook => &self.webhook,
+            ChannelKind::Email => &self.email,
+        }
+    }
+}
+
 /// The Postgres delivery queue.
 #[derive(Clone)]
 pub struct PgDeliveryQueue {
     db: DatabaseConnection,
     settings: QueueSettings,
+    /// A claim that expires a head gives no claim, so it counts the expiry here.
+    /// `housekeep` reports and resets the counts.
+    claim_expiries: Arc<ClaimExpiries>,
 }
 
 impl PgDeliveryQueue {
     #[must_use]
     pub fn new(db: DatabaseConnection, settings: QueueSettings) -> Self {
-        Self { db, settings }
+        Self {
+            db,
+            settings,
+            claim_expiries: Arc::default(),
+        }
     }
 
     /// One try to claim a candidate. `None`: the channel is held or changed, the candidate is not
@@ -211,6 +237,7 @@ impl PgDeliveryQueue {
         if head.try_get::<bool>("", "expired").map_err(store)? {
             tx.execute_raw(stmt(EXPIRE_SQL, vec![delivery.into()])).await.map_err(store)?;
             tx.commit().await.map_err(store)?;
+            self.claim_expiries.slot(row_to_channel(&ch)?.kind).fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         }
         let claimed = claim_head(&tx, delivery, self.settings.claim_ttl).await?;
@@ -342,12 +369,16 @@ impl DeliveryQueue for PgDeliveryQueue {
         let batch = i64::from(self.settings.batch);
         let days = i32::try_from(self.settings.retention_days).map_err(store)?;
         self.db.execute_raw(stmt(NULL_CHANNEL_SQL, vec![batch.into()])).await.map_err(store)?;
-        let expired = self
-            .db
-            .execute_raw(stmt(EXPIRE_STALE_SQL, vec![secs(self.settings.max_age), batch.into()]))
-            .await
-            .map_err(store)?
-            .rows_affected();
+        let expired_rows = self.db.query_all_raw(stmt(EXPIRE_STALE_SQL, vec![secs(self.settings.max_age), batch.into()])).await.map_err(store)?;
+        let expired = u64::try_from(expired_rows.len()).map_err(store)?;
+        let mut expired_counts = [(ChannelKind::Webhook, 0_u64), (ChannelKind::Email, 0_u64)];
+        for row in &expired_rows {
+            // NULL: a concurrent `DeleteChannel` removed the channel after the update.
+            let kind: Option<String> = row.try_get("", "kind").map_err(store)?;
+            if let Some(slot) = expired_counts.iter_mut().find(|(k, _)| Some(k.as_str()) == kind.as_deref()) {
+                slot.1 += 1;
+            }
+        }
         let deleted = self.db.execute_raw(stmt(RETENTION_SQL, vec![days.into(), batch.into()])).await.map_err(store)?.rows_affected();
         self.db.execute_raw(stmt(ORPHAN_SQL, vec![days.into(), batch.into()])).await.map_err(store)?;
         let rows = self.db.query_all_raw(stmt(OLDEST_SQL, vec![])).await.map_err(store)?;
@@ -367,11 +398,19 @@ impl DeliveryQueue for PgDeliveryQueue {
             .ok_or_else(|| RepositoryError::Store("the dead count returned no row".to_string()))?
             .try_get::<i64>("", "n")
             .map_err(store)?;
+        let dead = u64::try_from(dead).map_err(store)?;
+        // Read the claim-time counts last, so that an error above keeps them for the next pass.
+        let expired_by_kind = expired_counts
+            .into_iter()
+            .map(|(kind, n)| (kind, n + self.claim_expiries.slot(kind).swap(0, Ordering::Relaxed)))
+            .filter(|(_, n)| *n > 0)
+            .collect();
         Ok(Housekept {
             expired,
             deleted,
             oldest_pending_secs,
-            dead: u64::try_from(dead).map_err(store)?,
+            dead,
+            expired_by_kind,
         })
     }
 }

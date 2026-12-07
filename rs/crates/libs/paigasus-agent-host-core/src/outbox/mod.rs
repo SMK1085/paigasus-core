@@ -271,6 +271,10 @@ pub struct Housekept {
     pub deleted: u64,
     pub oldest_pending_secs: Vec<(ChannelKind, f64)>,
     pub dead: u64,
+    /// Every delivery that the age rule made `dead` since the last housekeeping pass, per channel
+    /// kind: the expiries of this pass and the claim-time expiries in between. A kind with no
+    /// expiry is left out. The dispatcher counts these as `dead` deliveries.
+    pub expired_by_kind: Vec<(ChannelKind, u64)>,
 }
 
 #[cfg(test)]

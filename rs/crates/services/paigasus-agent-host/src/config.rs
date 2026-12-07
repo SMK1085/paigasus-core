@@ -169,6 +169,17 @@ impl ScreenSeverity {
 /// [`Config::validate`] checks.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct OutboxConfig {
+    /// Run the dispatcher loop. `false` stops only the dispatcher: `send_message` still queues
+    /// messages.
+    pub enabled: bool,
+    /// The time between two dispatcher passes. A full pass starts the next one at once. Range 1
+    /// to 300.
+    pub poll_interval_secs: u64,
+    /// The most sends of one pass, each on another channel. Range 1 to 64.
+    pub concurrency: u32,
+    /// The time limit of one send. A send that takes longer is a transient error. Range 1 to
+    /// 3600, and less than `claim_ttl_secs`.
+    pub send_timeout_secs: u64,
     /// The most messages that one run can queue. Range 1 to 50.
     pub max_messages_per_run: u32,
     /// The claim lease of a send: a claim that is not recorded in this time is claimed again.
@@ -927,6 +938,8 @@ pub enum ConfigError {
     RetryMaxBelowBase { base: u64, max: u64 },
     #[error("outbox.retention_days * 24 ({retention_days} days) must be more than outbox.max_age_hours ({max_age_hours})")]
     OutboxRetentionBelowMaxAge { retention_days: u32, max_age_hours: u64 },
+    #[error("outbox.send_timeout_secs ({send_timeout}) must be less than outbox.claim_ttl_secs ({claim_ttl})")]
+    OutboxSendTimeoutNotBelowClaimTtl { send_timeout: u64, claim_ttl: u64 },
     #[error("the worker needs a [permissions] section (SMA-793)")]
     PermissionsMissing,
     #[error("[permissions] needs an [iam] section")]
@@ -1208,6 +1221,10 @@ impl Config {
                 max_agent_timers_created_per_day: 100,
             },
             outbox: OutboxConfig {
+                enabled: true,
+                poll_interval_secs: 2,
+                concurrency: 8,
+                send_timeout_secs: 30,
                 max_messages_per_run: 5,
                 claim_ttl_secs: 120,
                 max_age_hours: 168,
@@ -1348,6 +1365,9 @@ impl Config {
         for (key, value, min, max) in [
             ("outbox.max_messages_per_run", u64::from(self.outbox.max_messages_per_run), 1, 50),
             ("outbox.claim_ttl_secs", self.outbox.claim_ttl_secs, 10, 3600),
+            ("outbox.poll_interval_secs", self.outbox.poll_interval_secs, 1, 300),
+            ("outbox.concurrency", u64::from(self.outbox.concurrency), 1, 64),
+            ("outbox.send_timeout_secs", self.outbox.send_timeout_secs, 1, 3600),
             ("outbox.max_age_hours", self.outbox.max_age_hours, 1, 8760),
             ("outbox.backoff_base_secs", self.outbox.backoff_base_secs, 1, 3600),
             ("outbox.retention_days", u64::from(self.outbox.retention_days), 1, 3650),
@@ -1364,6 +1384,13 @@ impl Config {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange { key, value, min, max });
             }
+        }
+        // A send must end before its claim expires, or a second dispatcher sends it again.
+        if self.outbox.send_timeout_secs >= self.outbox.claim_ttl_secs {
+            return Err(ConfigError::OutboxSendTimeoutNotBelowClaimTtl {
+                send_timeout: self.outbox.send_timeout_secs,
+                claim_ttl: self.outbox.claim_ttl_secs,
+            });
         }
         if u64::from(self.outbox.retention_days) * 24 <= self.outbox.max_age_hours {
             return Err(ConfigError::OutboxRetentionBelowMaxAge {
@@ -1770,6 +1797,10 @@ mod tests {
         figment::Jail::expect_with(|jail| {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             let cfg = with_url();
+            assert!(cfg.outbox.enabled);
+            assert_eq!(cfg.outbox.poll_interval_secs, 2);
+            assert_eq!(cfg.outbox.concurrency, 8);
+            assert_eq!(cfg.outbox.send_timeout_secs, 30);
             assert_eq!(cfg.outbox.max_messages_per_run, 5);
             assert_eq!(cfg.outbox.claim_ttl_secs, 120);
             assert_eq!(cfg.outbox.max_age_hours, 168);
@@ -1830,6 +1861,20 @@ mod tests {
                 })
             );
             cfg.outbox.max_age_hours = 167;
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_send_timeout_must_be_below_claim_ttl() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let mut cfg = with_url();
+            cfg.outbox.claim_ttl_secs = 60;
+            cfg.outbox.send_timeout_secs = 60;
+            assert_eq!(cfg.validate(), Err(ConfigError::OutboxSendTimeoutNotBelowClaimTtl { send_timeout: 60, claim_ttl: 60 }));
+            cfg.outbox.send_timeout_secs = 59;
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });

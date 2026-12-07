@@ -772,6 +772,16 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
         "Run commits that dropped the host line of recent.md, because a cap or a conflict refused it."
     );
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL,
+        "Outbox deliveries that reached a result, labeled by kind and result (sent, retry or dead)."
+    );
+    describe_counter!(names::AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL, "Channel faults of outbox sends, labeled by kind and reason.");
+    describe_gauge!(
+        names::AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
+        "Age in seconds of the oldest not-final outbox delivery, labeled by kind. It is 0 when none is pending."
+    );
+    describe_gauge!(names::AGENT_HOST_OUTBOX_DEAD_DELIVERIES, "Outbox deliveries in the state dead.");
     describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
     describe_counter!(

@@ -334,6 +334,10 @@ async fn the_age_limit_makes_a_delivery_dead() {
     assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed, row.attempts), ("dead", Some("expired"), false, 0));
     // The dead head unblocks its lane.
     assert_eq!(message_of(&claim(&s.queue).await.expect("m2")), m2);
+    // The claim-time expiry is reported once, by the next housekeeping pass.
+    let h = s.queue.housekeep().await.expect("housekeep");
+    assert_eq!((h.expired, h.expired_by_kind), (0, vec![(ChannelKind::Webhook, 1)]));
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired_by_kind, vec![]);
 }
 
 #[tokio::test]
@@ -500,7 +504,8 @@ async fn housekeeping_expires_a_kind_that_no_replica_sends() {
     assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 0, "not old yet");
     age_message(&s.db, m1, "169 hours").await;
     assert!(s.queue.claim(&webhook_only).await.expect("claim").is_none());
-    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 1);
+    let h = s.queue.housekeep().await.expect("housekeep");
+    assert_eq!((h.expired, h.expired_by_kind), (1, vec![(ChannelKind::Email, 1)]));
     let row = delivery_state(&s.db, d).await;
     assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed), ("dead", Some("expired"), false));
 }
