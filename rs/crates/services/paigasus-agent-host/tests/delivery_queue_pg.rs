@@ -98,7 +98,6 @@ async fn exec(db: &DatabaseConnection, sql: &str) {
     db.execute_unprepared(sql).await.expect(sql);
 }
 
-/// The bigint column `n` of `sql`: here, a whole number of seconds from the database `now()`.
 /// The samples of the delivery latency histogram that `snapshot` holds, as `(kind, values)`.
 fn latency_samples(snapshot: Snapshotter) -> Vec<(String, Vec<f64>)> {
     snapshot
@@ -146,6 +145,7 @@ async fn a_permanent_record_measures_no_latency() {
     assert!(latency_samples(snapshotter).is_empty());
 }
 
+/// The bigint column `n` of `sql`: here, a whole number of seconds from the database `now()`.
 async fn secs_from_now(db: &DatabaseConnection, sql: &str) -> i64 {
     scalar_i64(db, sql).await
 }

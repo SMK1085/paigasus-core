@@ -122,8 +122,9 @@ macro_rules! guard {
 }
 
 /// The base time of a delivery: the redrive time, or else the message creation time. The oldest-pending
-/// age (`OLDEST_SQL`) and the delivery latency (`SENT_SQL`) both measure from it, so it exists once. It
-/// names the aliases `d` (`outbox_delivery`) and `m` (`outbox_message`).
+/// age (`OLDEST_SQL`) and the delivery latency (`SENT_SQL`) share it. `CLAIM_SQL` (the expired check) and
+/// `EXPIRE_STALE_SQL` still hold their own copy of the expression, and `RETENTION_SQL` holds a `greatest(...)`
+/// variant of it. It names the aliases `d` (`outbox_delivery`) and `m` (`outbox_message`).
 macro_rules! base_time {
     () => {
         "coalesce(d.redriven_at, m.created_at)"
