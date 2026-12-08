@@ -283,8 +283,6 @@ pub trait MembershipRepository: Send + Sync {
     /// `principal_context::load_all_memberships`). A PRN from the wire goes through
     /// [`MembershipListQuery::list`], which confirms it against storage (SMA-649).
     async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
-    /// Resolves node by uuid; PrnMismatch if the supplied ref's canonical != stored prn; NotFound if absent.
-    async fn list_by_node(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
 }
 
 /// Which axis a membership listing reads: one principal's memberships, or one node's. The

@@ -357,10 +357,6 @@ mod tests {
         async fn list_by_principal(&self, _principal: Uuid, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
             unimplemented!("this test double only exercises attach")
         }
-
-        async fn list_by_node(&self, _node: &TenancyNodeRef, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-            unimplemented!("this test double only exercises attach")
-        }
     }
 
     /// Seeds a principal directly into the shared store's `principals` map (the

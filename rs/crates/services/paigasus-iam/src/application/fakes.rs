@@ -705,8 +705,13 @@ impl MembershipRepository for InMemoryMemberships {
         items.sort_by_key(|m| (m.created_at, m.id));
         Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(to_record).collect())
     }
+}
 
-    async fn list_by_node(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+impl InMemoryMemberships {
+    /// Resolves the node by uuid: `PrnMismatch` if the supplied ref's canonical PRN differs from
+    /// the stored one, `NotFound` if the node is absent. Backs the node arm of
+    /// `MembershipListQuery::list`.
+    async fn node_rows(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         let (node_canonical, _own_status, _ancestors) = node_lookup(&self.0, node).ok_or(RepositoryError::NotFound)?;
         if node_canonical != node.canonical() {
             return Err(RepositoryError::PrnMismatch);
@@ -721,7 +726,7 @@ impl MembershipRepository for InMemoryMemberships {
 
 /// SMA-649: faithful to the port doc. The principal arm runs the same guard `attach_in`
 /// applies in this fake (`store.principals`: absent -> `NotFound`, stored PRN differs from the
-/// supplied canonical PRN -> `PrnMismatch`); the node arm reuses `list_by_node`'s guard.
+/// supplied canonical PRN -> `PrnMismatch`); the node arm reuses `node_rows`'s guard.
 /// `kind = None` keeps every row, also for a principal that has no `principal_kinds` entry.
 #[async_trait]
 impl MembershipListQuery for InMemoryMemberships {
@@ -734,7 +739,7 @@ impl MembershipListQuery for InMemoryMemberships {
                 }
                 self.list_by_principal(principal.uuid(), u64::MAX, 0).await?
             }
-            MembershipAxis::Node(node) => self.list_by_node(node, u64::MAX, 0).await?,
+            MembershipAxis::Node(node) => self.node_rows(node, u64::MAX, 0).await?,
         };
         let Some(kind) = kind else {
             return Ok(all.into_iter().skip(offset as usize).take(limit as usize).collect());
@@ -837,9 +842,6 @@ impl MembershipRepository for InMemoryMembershipRepository {
         let rows = self.rows.lock().unwrap();
         let items = rows.get(&principal).cloned().unwrap_or_default();
         Ok(items.into_iter().skip(offset as usize).take(limit as usize).collect())
-    }
-    async fn list_by_node(&self, _node: &TenancyNodeRef, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
     }
 }
 

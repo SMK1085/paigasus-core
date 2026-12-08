@@ -306,7 +306,7 @@ async fn list_by_principal_orders_by_created_at_and_paginates() {
 }
 
 #[tokio::test]
-async fn list_by_node_on_org_returns_its_members() {
+async fn list_on_org_node_returns_its_members() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };
@@ -322,7 +322,7 @@ async fn list_by_node_on_org_returns_its_members() {
     let m2 = membership_at(&ids, &principal2, TenancyNodeRef::Organization(org.id.clone()), clock.now());
     repo.attach(&m2, &stamp_of(&m2)).await.unwrap();
 
-    let members = repo.list_by_node(&TenancyNodeRef::Organization(org.id.clone()), 10, 0).await.unwrap();
+    let members = repo.list(&MembershipAxis::Node(TenancyNodeRef::Organization(org.id.clone())), None, 10, 0).await.unwrap();
     assert_eq!(members.len(), 2);
     let prns: Vec<&str> = members.iter().map(|m| m.principal_prn.as_str()).collect();
     assert!(prns.contains(&principal1.canonical().as_str()));
@@ -338,8 +338,9 @@ async fn list_by_node_on_org_returns_its_members() {
 /// Covers all nine arms: attaches an org, a team AND a project membership for the same
 /// principal (so `list_by_principal` exercises every arm of `LIST_BY_PRINCIPAL_SQL` in one
 /// call), then for each of the three node kinds asserts `find` (one `FIND_SQL` arm),
-/// `list_by_principal` (one `LIST_BY_PRINCIPAL_SQL` arm) and `list_by_node` (which routes to
-/// `LIST_BY_ORG_SQL`/`LIST_BY_TEAM_SQL`/`LIST_BY_PROJECT_SQL` respectively) all agree on the
+/// `list_by_principal` (one `LIST_BY_PRINCIPAL_SQL` arm) and `MembershipListQuery::list` on the
+/// node axis (which routes to `LIST_BY_ORG_SQL`/`LIST_BY_TEAM_SQL`/`LIST_BY_PROJECT_SQL`
+/// respectively) all agree on the
 /// creator. Each membership is stamped by a DISTINCT actor: three memberships sharing one
 /// actor would still pass even if a `created_by` column were swapped with another `text`
 /// column in one arm (a same-type reorder — Postgres only rejects a `UNION` column COUNT
@@ -395,8 +396,8 @@ async fn every_membership_read_path_agrees_on_the_creator() {
         let from_principal_list = by_principal.iter().find(|r| r.id == attached.id).expect("membership present in list_by_principal");
         assert_eq!(from_principal_list.created_by, expected, "LIST_BY_PRINCIPAL_SQL must select created_by ({node_list_label})");
 
-        let by_node = repo.list_by_node(&node, 50, 0).await.unwrap();
-        let from_node_list = by_node.iter().find(|r| r.id == attached.id).expect("membership present in list_by_node");
+        let by_node = repo.list(&MembershipAxis::Node(node.clone()), None, 50, 0).await.unwrap();
+        let from_node_list = by_node.iter().find(|r| r.id == attached.id).expect("membership present in the node listing");
         assert_eq!(from_node_list.created_by, expected, "{node_list_label} must select created_by");
     }
 }
@@ -441,11 +442,7 @@ async fn list_keeps_only_members_of_that_kind_on_both_axes() {
     let bots = repo.list(&at_org, Some(PrincipalKind::ServiceAccount), 200, 0).await.unwrap();
     assert_eq!(bots.iter().map(|r| r.principal_prn.clone()).collect::<Vec<_>>(), vec![bot.canonical()]);
     assert!(repo.list(&MembershipAxis::Principal(bot.clone()), Some(PrincipalKind::User), 200, 0).await.unwrap().is_empty());
-    assert_eq!(
-        repo.list_by_node(&TenancyNodeRef::Organization(org.id.clone()), 200, 0).await.unwrap().len(),
-        2,
-        "the unfiltered path is unchanged"
-    );
+    assert_eq!(repo.list(&at_org, None, 200, 0).await.unwrap().len(), 2, "kind = None keeps every kind");
 }
 
 /// A principal id with `region` and `org` in the two slots and `principal`'s uuid. A stored

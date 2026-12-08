@@ -650,9 +650,6 @@ mod tests {
             let items = rows.get(&principal).cloned().unwrap_or_default();
             Ok(items.into_iter().skip(offset as usize).take(limit as usize).collect())
         }
-        async fn list_by_node(&self, _node: &TenancyNodeRef, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-            unimplemented!("AuthenticateToken never calls list_by_node")
-        }
     }
 
     /// One-shot scripted `Authenticator`: yields its stored result exactly once, so tests

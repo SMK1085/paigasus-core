@@ -62,7 +62,7 @@ fn model_to_actor(raw: Option<String>) -> Option<PrincipalId> {
 }
 
 /// Row shape shared by every raw-SQL membership listing (`find`/`list_by_principal`/
-/// `list_by_node`): each variant of the union joins `membership` to its own target's table
+/// `MembershipListQuery::list`): each variant of the union joins `membership` to its own target's table
 /// for that node's prn (D5: memberships carry no prn of their own, only the FK uuid).
 #[derive(Debug, Clone, FromQueryResult)]
 struct MembershipRow {
@@ -118,7 +118,7 @@ SELECT m.id, pr.prn, pj.prn, m.created_at, m.created_by FROM "membership" m
  WHERE m.principal_id = $1 AND ($4::text IS NULL OR pr.kind = $4)
 ORDER BY created_at, id LIMIT $2 OFFSET $3"#;
 
-/// `list_by_node`'s single-target-table shape (no UNION needed — the node kind is already
+/// `MembershipListQuery::list`'s node-axis single-target-table shape (no UNION needed — the node kind is already
 /// known from the resolved ref), same ordering/pagination as `list_by_principal`. `$4` is the
 /// SMA-676 kind filter; NULL = any kind.
 const LIST_BY_ORG_SQL: &str = r#"
@@ -376,11 +376,6 @@ impl MembershipRepository for PgMembershipRepository {
 
     async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         self.list_rows(LIST_BY_PRINCIPAL_SQL, principal, None, limit, offset).await
-    }
-
-    async fn list_by_node(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-        let (sql, node_uuid) = self.node_list_sql(node).await?;
-        self.list_rows(sql, node_uuid, None, limit, offset).await
     }
 }
 
