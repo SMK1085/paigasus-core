@@ -71,7 +71,7 @@ name, a thread or a run id.
 | `agent_host_lease_lost_total` | counter | `operation` | Lease losses. The values are listed in `names.rs`. |
 | `agent_host_lease_takeovers_total` | counter | none | Takes of an expired lease that no release ended. See section 2.2.1. |
 | `agent_host_inbox_lag_seconds` | gauge | none | The age of the oldest due pending event, in seconds. 0 when none is due. |
-| `agent_host_inbox_pending_events` | gauge | none | The number of `pending` events, due or not. It stops at 100001. |
+| `agent_host_inbox_pending_events` | gauge | none | The number of `pending` events of the inboxes that this host can take, due or not. It stops at 100001. |
 | `agent_host_archived_pending_events` | gauge | none | The `pending` events of inboxes whose agent is archived. No worker takes them. |
 | `agent_host_inbox_sampler_last_success_timestamp_seconds` | gauge | none | The Unix time of the last good inbox sample. |
 | `agent_host_event_attempts` | histogram | none | The `attempts` of an event when it goes to `done` or `dead`. |
@@ -319,7 +319,9 @@ looks fresh until the timestamp is older than 120 s. The alert then fires after 
 
 - The database is slow or unreachable. A read that times out does not move the timestamp.
 - The statement timeout `inbox_sampler.timeout_secs` is too short for the size of the inbox.
-- The sampler task ended. The log of the pod shows the reason.
+- The sampler read hangs or fails, or the main pool has no free connection. A very large backlog can make
+  the read time out. The lag sub-select reads every due pending event of the served inboxes. So the
+  alert can fire during a backlog.
 - The sampler interval `inbox_sampler.interval_secs` is large, close to the threshold.
 
 **Confirm:**
@@ -343,7 +345,7 @@ SELECT count(*) FROM inbox_event WHERE status = 'pending';
 1. Check the connection from the pod to Postgres, and the load of the database.
 2. If the reads time out, raise `inbox_sampler.timeout_secs`. It must stay below
    `inbox_sampler.interval_secs`.
-3. If the task ended, restart the pod, and read the log for the cause.
+3. If the pool has no free connection, find the long statements with the SQL above, and end them.
 4. To tune the alert, change `120` or `for: 2m`. Keep the threshold above the interval plus the
    timeout.
 

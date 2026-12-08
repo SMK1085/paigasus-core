@@ -132,12 +132,12 @@ registration test.
 | `agent_host_inbox_pending_events` | gauge | none | inbox sampler (5.3) |
 | `agent_host_inbox_sampler_last_success_timestamp_seconds` | gauge | none | inbox sampler, only after a successful read; primed at task start |
 | `agent_host_inbox_last_dead_timestamp_seconds` | gauge | none | where `agent_host_inbox_events_dead_total{reason="max_attempts"}` increases |
-| `agent_host_lease_takeovers_total` | counter | none | `acquire_next`, after the take transaction commits (5.4); primed at 0 |
+| `agent_host_lease_takeovers_total` | counter | none | `acquire_next` and `acquire`, after the take transaction commits (5.4); primed at 0 |
 | `agent_host_scheduler_last_success_timestamp_seconds` | gauge | none | `run_scheduler_loop`, only after a pass whose lag read succeeded; primed at loop start |
 | `agent_host_timer_fire_lag_seconds` | histogram | `kind` | `fire_one`, after `txn.commit()` succeeds, for `outcome = inserted` only; value `now() - scheduled_at` (not `next_fire_at`, which a back-off moves) |
 | `agent_host_outbox_delivery_latency_seconds` | histogram | `kind` | `PgDeliveryQueue::record`, `SendResult::Sent` branch, after commit; value from `SENT_SQL` (5.7) |
 | `agent_host_outbox_last_dead_timestamp_seconds` | gauge | none | where `agent_host_outbox_deliveries_total{result="dead"}` increases |
-| `agent_host_run_input_tokens` | histogram | none | `HelikonAgentRunner::run`, next to `record_usage(UsagePhase::Run, …)` |
+| `agent_host_run_input_tokens` | histogram | none | `record_usage`, for `UsagePhase::Run` only (ruling F5) |
 | `agent_host_run_output_tokens` | histogram | none | same |
 
 Label change: `agent_host_inbox_events_dead_total` gets the label `reason`, with values
@@ -184,7 +184,8 @@ Design:
   sets `taken_over = NOT inbox_lease.released, released = false`. That expression reads the
   locked and re-checked row, so a release that commits while the take waits is seen. The
   statement returns `token, taken_over`.
-- `acquire_next` increments the counter only after its transaction commits.
+- `acquire_next` and `acquire` increment the counter only after their transaction commits. The test that
+  races a take against a wait needs `acquire`.
 - During a rolling deploy, an old binary does not set `released` on release. Its leases count as
   takeovers once. The runbook says so.
 - A `LeaseEnd::Dropped` lease and a re-take by the same holder after expiry count as takeovers.
