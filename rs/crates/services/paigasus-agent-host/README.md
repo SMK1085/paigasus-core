@@ -80,6 +80,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.max_age_hours` | `AGENT_HOST_OUTBOX__MAX_AGE_HOURS` | `168` | A delivery older than this goes to `dead` with `last_error = 'expired'`. The age starts at the creation of the message, or at the last redrive. Range: 1 to 8760. |
 | `outbox.backoff_base_secs` | `AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS` | `30` | First retry delay. It doubles with each attempt, up to 1 hour. There is no attempt limit. Range: 1 to 3600. |
 | `outbox.retention_days` | `AGENT_HOST_OUTBOX__RETENTION_DAYS` | `30` | Sent, digested and dead deliveries older than this are deleted. Range: 1 to 3650, and `retention_days * 24` must be more than `max_age_hours`. |
+| `outbox.exempt_rate_limit_per_hour` | `AGENT_HOST_OUTBOX__EXEMPT_RATE_LIMIT_PER_HOUR` | `30` | Most exempt sends (approval requests) of one channel in one hour. It is separate from the channel's own `rate_limit_per_hour`. Range: 1 to 1000. |
 | `outbox.secret_key_file` | `AGENT_HOST_OUTBOX__SECRET_KEY_FILE` | not set | A file with exactly 32 bytes: the AES-256-GCM key that seals the webhook secrets. Every replica needs the same file. Without it, a webhook write is refused and every webhook delivery is a channel fault (`reason="secret"`). |
 | `outbox.webhook.allow_private_targets` | `AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS` | `false` | Allow a webhook target with an address that is not globally reachable. For local tests and development only. The host logs a warning when it is on. |
 | `outbox.webhook.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for webhook targets. It ADDs to the platform roots. The bundle must hold roots only. The host reads it once at boot. |
@@ -1072,8 +1073,13 @@ non-ASCII address) refuses only that message: the delivery goes to `dead`, and n
 Order: the deliveries of one agent inbox on one channel go out in `seq` order. A later message
 waits while an earlier one retries. A dead message does not block the messages after it.
 
-This version stores the quiet hours and the rate limit of a channel, but the dispatcher does not
-apply them yet.
+Pacing: the dispatcher applies the quiet hours of the principal and the rate limit of the
+channel. The decision is made at each claim, under the channel lock, on the database clock. A
+message of an agent does not go out in the quiet hours of the principal's time zone, and at most
+`rate_limit_per_hour` messages of the channel go out in one hour. A held message waits, and its
+delivery is marked `held`. An approval request ignores the quiet hours. It has a separate limit,
+`outbox.exempt_rate_limit_per_hour`, so it never waits behind held agent messages. A change of the
+settings or of a channel makes the dispatcher decide again at the next claim.
 
 Dispatcher: each replica has at most `outbox.concurrency` sends in flight, and at most one per
 channel. A slow receiver holds only the slot of its own channel, for at most

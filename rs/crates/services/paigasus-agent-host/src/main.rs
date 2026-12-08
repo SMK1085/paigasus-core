@@ -587,7 +587,7 @@ fn outbox_dispatcher(db: &DatabaseConnection, config: &Config, secrets: Option<A
             None
         }
     };
-    let queue = Arc::new(PgDeliveryQueue::new(db.clone(), outbox.queue_settings()));
+    let queue = Arc::new(PgDeliveryQueue::new(db.clone(), outbox.queue_settings(), Arc::new(BundledTzResolver::new())));
     Ok(Dispatcher::new(queue, ChannelSet { webhook: Some(webhook), email }, secrets, settings))
 }
 

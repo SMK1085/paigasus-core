@@ -18,7 +18,7 @@ use paigasus_agent_host_core::registry::{PAGE_SIZE_DEFAULT, Page, PageRequest};
 use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, DatabaseConnection, IsolationLevel, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
-use super::time::from_micros;
+use super::time::{from_micros, parse_time};
 
 const HAS_INBOX_SQL: &str = "SELECT EXISTS (SELECT 1 FROM inbox WHERE org_id = $1 AND principal_id = $2) AS v";
 
@@ -124,10 +124,6 @@ fn ts(us: i64) -> Result<Timestamp, RepositoryError> {
     from_micros(us).map_err(store)
 }
 
-fn parse_time(s: &str) -> Result<jiff::civil::Time, RepositoryError> {
-    s.parse().map_err(|e| RepositoryError::Store(format!("bad quiet time {s:?}: {e}")))
-}
-
 fn row_to_channel(row: &QueryResult) -> Result<ChannelRecord, RepositoryError> {
     let rate: i32 = row.try_get("", "rate_limit_per_hour").map_err(store)?;
     Ok(ChannelRecord {
@@ -173,8 +169,8 @@ impl DeliveryStore for PgDeliveryStore {
                 let end: Option<String> = row.try_get("", "quiet_end").map_err(store)?;
                 let quiet = match (start, end) {
                     (Some(s), Some(e)) => Some(QuietHours {
-                        start: parse_time(&s)?,
-                        end: parse_time(&e)?,
+                        start: parse_time(&s).map_err(store)?,
+                        end: parse_time(&e).map_err(store)?,
                     }),
                     _ => None,
                 };

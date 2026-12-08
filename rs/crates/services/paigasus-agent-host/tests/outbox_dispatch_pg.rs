@@ -20,12 +20,13 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::persistence::delivery_queue::{PgDeliveryQueue, QueueSettings};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, OutboxLoopSettings};
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, FaultReason, SealedSecret, SecretError, SendResult, WebhookSecret, WebhookSecrets};
+use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::lease::insert_run;
 use support::outbox::{delivery_state, insert_channel, queue_message};
-use support::{connect, scalar_i64};
+use support::{connect, scalar_bool, scalar_i64};
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
@@ -141,6 +142,7 @@ fn queue_settings() -> QueueSettings {
         backoff_base: Duration::from_secs(30),
         retention_days: 30,
         batch: 100,
+        exempt_rate_limit_per_hour: 30,
     }
 }
 
@@ -157,7 +159,12 @@ fn dispatcher(db: &DatabaseConnection, webhook: Option<&Arc<FakeChannel>>, email
         housekeeping_batch: 100,
         claim_ttl: queue_settings().claim_ttl,
     };
-    Dispatcher::new(Arc::new(PgDeliveryQueue::new(db.clone(), queue_settings())), channels, Some(Arc::new(OpenAll)), settings)
+    Dispatcher::new(
+        Arc::new(PgDeliveryQueue::new(db.clone(), queue_settings(), Arc::new(BundledTzResolver::new()))),
+        channels,
+        Some(Arc::new(OpenAll)),
+        settings,
+    )
 }
 
 async fn exec(db: &DatabaseConnection, sql: &str) {
@@ -253,6 +260,8 @@ fn is_sorted(seqs: &[i64]) -> bool {
 async fn a_two_day_outage_loses_nothing_and_keeps_order() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    // F1: 12 sends in one real hour. This test is about order and outage, not the rate limit.
+    exec(&db, "UPDATE delivery_channel SET rate_limit_per_hour = 120").await;
     let mut inboxes = Vec::new();
     for n in 0..3 {
         inboxes.push(add_inbox(&db, u(PRINCIPAL), n).await);
@@ -496,4 +505,31 @@ async fn two_dispatchers_never_send_one_delivery_twice_while_alive() {
     assert_eq!(seen.len(), 30);
     assert!(seen.values().all(|n| *n == 1), "a message was sent twice: {seen:?}");
     assert_eq!(state_counts(&db).await, [("sent".to_string(), 30)]);
+}
+
+/// F2: a paced lane that quiet hours hold does not hide the exempt lane of the same channel.
+#[tokio::test]
+async fn an_exempt_lane_is_not_blocked_by_a_paced_lane_in_quiet_hours() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    exec(
+        &db,
+        "UPDATE delivery_settings SET time_zone = 'UTC', quiet_start = (now() AT TIME ZONE 'UTC' - interval '1 hour')::time, \
+         quiet_end = (now() AT TIME ZONE 'UTC' + interval '1 hour')::time",
+    )
+    .await;
+    let (inbox, run) = add_inbox(&db, u(PRINCIPAL), 0).await;
+    let paced = queue_message(&db, inbox, run, false).await;
+    let exempt = queue_message(&db, inbox, run, true).await;
+    let channel = FakeChannel::new(ChannelKind::Webhook, sent());
+    let d = dispatcher(&db, Some(&channel), None);
+    let (_tx, rx) = watch::channel(());
+    assert_eq!(d.run_pass(&rx).await, 1, "one send in the pass");
+    let calls = channel.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].message, exempt, "the exempt message is sent in the same pass");
+    assert_eq!(delivery_state(&db, delivery_of(&db, exempt).await).await.state, "sent");
+    let p = delivery_of(&db, paced).await;
+    assert_eq!(delivery_state(&db, p).await.state, "pending");
+    assert!(scalar_bool(&db, &format!("SELECT held AS v FROM outbox_delivery WHERE id = '{p}'")).await, "the paced message is held");
 }

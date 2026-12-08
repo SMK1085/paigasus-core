@@ -9,9 +9,20 @@
 //! under the locks.
 //!
 //! **Claim (transaction 1).** Lock the channel row with `FOR NO KEY UPDATE SKIP LOCKED` (a channel
-//! that another worker holds is skipped), check the head again under that lock, apply the age
-//! rule, then set the head `sending` with a claim lease from `clock_timestamp()` and
+//! that another worker holds is skipped), decide pacing, check the head again under that lock,
+//! apply the age rule, then set the head `sending` with a claim lease from `clock_timestamp()` and
 //! `attempts + 1`. COMMIT. No transaction stays open across the send.
+//!
+//! **Pacing (spec 5.6).** After the channel lock and before the head lock, the claim reads the
+//! quiet hours of the principal, the rate limit and the counts of the lane's exempt value on the
+//! channel, all on the database clock, and calls `pacing::decide`. A hold on a paced lane writes
+//! the hint `paced_until` (when the decision gives one) and marks the ready paced deliveries of
+//! every lane of the channel `held`, because the hint holds the whole channel. A hold on an exempt
+//! lane writes nothing. The candidate query skips the paced lanes of a channel whose hint is in the
+//! future, and takes one head for each `(channel, exempt)`, so a held paced lane never hides the
+//! exempt lane. A hold returns before the head check, so the age rule of a held head runs only in
+//! housekeeping (up to one pass later). A hold with no hint does not hide the channel, so each
+//! claim decides again; the `held` update skips rows that are already marked.
 //!
 //! **Record (transaction 2).** Lock the channel row (`FOR NO KEY UPDATE`), then one update of the
 //! head guarded on `state = 'sending' AND claim_seq = $claimed`. Zero rows means that a newer claim
@@ -36,8 +47,8 @@
 //! then aborts one of the two transactions. Housekeeping returns the error and runs again on the
 //! next pass.
 //!
-//! All times that decide correctness come from the database clock. Digests (a head with members)
-//! are not claimed here: every claim is a single send.
+//! All times that decide correctness come from the database clock, the pacing `now` included.
+//! Digests (a head with members) are not claimed here: every claim is a single send.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,12 +56,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::outbox::pacing::{Pacing, PacingInput, Quiet, decide};
 use paigasus_agent_host_core::outbox::{ChannelKind, ChannelSnapshot, ClaimRequest, ClaimedItem, ClaimedSend, DeliveryQueue, Housekept, OutboxKind, Recorded, SendResult, backoff};
-use paigasus_agent_host_core::ports::RepositoryError;
+use paigasus_agent_host_core::ports::{RepositoryError, TzResolver};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
-use super::time::from_micros;
+use super::time::{from_micros, parse_time, to_micros};
 
 /// The most candidate heads that one claim reads.
 const CANDIDATE_LIMIT: i64 = 16;
@@ -73,22 +85,45 @@ macro_rules! ready {
 }
 
 /// `$1` = kinds (text[]), `$2` = busy channel ids (uuid[]), `$3` = limit. One candidate per
-/// channel, the oldest due head: a claim skips a channel that another worker holds, so many
-/// heads of one held channel must not fill the batch and hide the heads of other channels.
+/// channel and exempt value, the oldest due head: a claim skips a channel that another worker
+/// holds, so many heads of one held channel must not fill the batch and hide the heads of other
+/// channels. The exempt value is in the key, so a held paced lane does not hide the exempt lane of
+/// its channel. A paced head is skipped while the pacing hint of its channel is in the future.
 const CANDIDATES_SQL: &str = concat!(
-    "SELECT id, channel_id FROM (SELECT DISTINCT ON (d.channel_id) d.id, d.channel_id, d.not_before, d.seq      FROM outbox_delivery d JOIN delivery_channel c ON c.id = d.channel_id WHERE ",
+    "SELECT id, channel_id, exempt FROM (SELECT DISTINCT ON (d.channel_id, d.exempt) d.id, d.channel_id, d.exempt, d.not_before, d.seq \
+     FROM outbox_delivery d JOIN delivery_channel c ON c.id = d.channel_id WHERE ",
     ready!(),
-    " AND c.enabled AND (c.fault_until IS NULL OR c.fault_until <= now()) AND c.kind = ANY($1) AND NOT (c.id = ANY($2)) AND ",
+    " AND c.enabled AND (c.fault_until IS NULL OR c.fault_until <= now()) AND (d.exempt OR c.paced_until IS NULL OR c.paced_until <= now()) \
+     AND c.kind = ANY($1) AND NOT (c.id = ANY($2)) AND ",
     lane_head!(),
-    " ORDER BY d.channel_id, d.not_before, d.seq) heads ORDER BY not_before, seq LIMIT $3"
+    " ORDER BY d.channel_id, d.exempt, d.not_before, d.seq) heads ORDER BY not_before, seq LIMIT $3"
 );
 
 /// `$1` = channel, `$2` = kinds. The channel conditions are checked again under the lock. The
 /// previous secret is read only inside its grace time.
-const LOCK_CHANNEL_SQL: &str = "SELECT id, kind, target, org_id, principal_id, secret_ciphertext, \
+const LOCK_CHANNEL_SQL: &str = "SELECT id, kind, target, org_id, principal_id, secret_ciphertext, rate_limit_per_hour, \
      CASE WHEN previous_secret_expires_at > now() THEN previous_secret_ciphertext END AS previous_secret \
      FROM delivery_channel WHERE id = $1 AND enabled AND (fault_until IS NULL OR fault_until <= now()) AND kind = ANY($2) \
      FOR NO KEY UPDATE SKIP LOCKED";
+
+/// `$1` = org, `$2` = principal. No lock: the foreign key of the locked channel row keeps the row.
+const SETTINGS_SQL: &str = "SELECT time_zone, quiet_start::text AS quiet_start, quiet_end::text AS quiet_end \
+     FROM delivery_settings WHERE org_id = $1 AND principal_id = $2";
+
+/// `$1` = channel, `$2` = exempt (the lane's flag). The counts of the rate limit, on the database
+/// clock. A digest in flight counts as one send. A claim with an expired lease does not count.
+const PACING_COUNTS_SQL: &str = "SELECT count(*) FILTER (WHERE state = 'sent' AND sent_at > now() - interval '1 hour') AS sent_last_hour, \
+     count(DISTINCT coalesce(digest_id, id)) FILTER (WHERE state = 'sending' AND claim_expires_at > now()) AS sending, \
+     (EXTRACT(EPOCH FROM min(sent_at) FILTER (WHERE state = 'sent' AND sent_at > now() - interval '1 hour')) * 1000000)::bigint AS oldest_us, \
+     (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS now_us \
+     FROM outbox_delivery WHERE channel_id = $1 AND exempt = $2 AND state IN ('sent', 'sending')";
+
+/// `$1` = channel, `$2` = the hint in epoch microseconds.
+const PACED_UNTIL_SQL: &str = "UPDATE delivery_channel SET paced_until = 'epoch'::timestamptz + $2::bigint * interval '1 microsecond' WHERE id = $1";
+
+/// `$1` = channel. The ready paced deliveries of every lane of the channel, locked in `seq` order.
+const HOLD_SQL: &str = "UPDATE outbox_delivery SET held = true WHERE id IN (SELECT id FROM outbox_delivery \
+     WHERE channel_id = $1 AND NOT exempt AND state = 'pending' AND not_before <= now() AND NOT held ORDER BY seq, id FOR UPDATE)";
 
 /// `$1` = delivery, `$2` = channel, `$3` = max age in seconds. The head check again, under the
 /// channel lock. `expired` applies the age rule on the database clock.
@@ -194,6 +229,8 @@ pub struct QueueSettings {
     pub retention_days: u32,
     /// The most rows that one housekeeping statement changes.
     pub batch: u32,
+    /// The hourly rate limit of the exempt lane of one channel (`outbox.exempt_rate_limit_per_hour`).
+    pub exempt_rate_limit_per_hour: u32,
 }
 
 /// The count of claim-time expiries since the last housekeeping pass, per channel kind.
@@ -217,6 +254,8 @@ impl ClaimExpiries {
 pub struct PgDeliveryQueue {
     db: DatabaseConnection,
     settings: QueueSettings,
+    /// The zones of the quiet hours.
+    tz: Arc<dyn TzResolver>,
     /// A claim that expires a head gives no claim, so it counts the expiry here.
     /// `housekeep` reports and resets the counts.
     claim_expiries: Arc<ClaimExpiries>,
@@ -224,22 +263,38 @@ pub struct PgDeliveryQueue {
 
 impl PgDeliveryQueue {
     #[must_use]
-    pub fn new(db: DatabaseConnection, settings: QueueSettings) -> Self {
+    pub fn new(db: DatabaseConnection, settings: QueueSettings, tz: Arc<dyn TzResolver>) -> Self {
         Self {
             db,
             settings,
+            tz,
             claim_expiries: Arc::default(),
         }
     }
 
-    /// One try to claim a candidate. `None`: the channel is held or changed, the candidate is not
-    /// the due head any more, or it expired. Every path ends the transaction.
-    async fn try_claim(&self, delivery: Uuid, channel: Uuid, kinds: &[String]) -> Result<Option<ClaimedSend>, RepositoryError> {
+    /// One try to claim a candidate. `None`: the channel is held or changed, pacing holds the
+    /// lane, the candidate is not the due head any more, or it expired. Every path ends the
+    /// transaction.
+    async fn try_claim(&self, delivery: Uuid, channel: Uuid, exempt: bool, kinds: &[String]) -> Result<Option<ClaimedSend>, RepositoryError> {
         let tx = self.db.begin().await.map_err(store)?;
         let Some(ch) = tx.query_one_raw(stmt(LOCK_CHANNEL_SQL, vec![channel.into(), kinds.to_vec().into()])).await.map_err(store)? else {
             tx.rollback().await.map_err(store)?;
             return Ok(None);
         };
+        let snapshot = row_to_channel(&ch)?;
+        let rate: i32 = ch.try_get("", "rate_limit_per_hour").map_err(store)?;
+        if let Pacing::Hold { hint } = self.pace(&tx, &snapshot, exempt, count(rate)).await? {
+            if exempt {
+                tx.rollback().await.map_err(store)?;
+                return Ok(None);
+            }
+            if let Some(hint) = hint {
+                tx.execute_raw(stmt(PACED_UNTIL_SQL, vec![channel.into(), to_micros(hint).into()])).await.map_err(store)?;
+            }
+            tx.execute_raw(stmt(HOLD_SQL, vec![channel.into()])).await.map_err(store)?;
+            tx.commit().await.map_err(store)?;
+            return Ok(None);
+        }
         let values = vec![delivery.into(), channel.into(), self.settings.max_age.as_secs_f64().into()];
         let Some(head) = tx.query_one_raw(stmt(HEAD_SQL, values)).await.map_err(store)? else {
             tx.rollback().await.map_err(store)?;
@@ -248,7 +303,7 @@ impl PgDeliveryQueue {
         if head.try_get::<bool>("", "expired").map_err(store)? {
             tx.execute_raw(stmt(EXPIRE_SQL, vec![delivery.into()])).await.map_err(store)?;
             tx.commit().await.map_err(store)?;
-            self.claim_expiries.slot(row_to_channel(&ch)?.kind).fetch_add(1, Ordering::Relaxed);
+            self.claim_expiries.slot(snapshot.kind).fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         }
         let (attempts, claim_seq) = claim_head(&tx, delivery, self.settings.claim_ttl).await?;
@@ -257,11 +312,64 @@ impl PgDeliveryQueue {
             attempts,
             claim_seq,
             digest_id: head.try_get("", "digest_id").map_err(store)?,
-            channel: row_to_channel(&ch)?,
+            channel: snapshot,
             items: vec![row_to_item(delivery, &head)?],
         };
         tx.commit().await.map_err(store)?;
         Ok(Some(send))
+    }
+
+    /// The pacing decision of the lane with `exempt` on the locked channel `ch`. `limit` is the
+    /// channel's rate limit; an exempt lane uses `exempt_rate_limit_per_hour`.
+    async fn pace(&self, tx: &DatabaseTransaction, ch: &ChannelSnapshot, exempt: bool, limit: u32) -> Result<Pacing, RepositoryError> {
+        let counts = tx
+            .query_one_raw(stmt(PACING_COUNTS_SQL, vec![ch.id.into(), exempt.into()]))
+            .await
+            .map_err(store)?
+            .ok_or_else(|| RepositoryError::Store("the pacing counts returned no row".to_string()))?;
+        let now = from_micros(counts.try_get("", "now_us").map_err(store)?).map_err(store)?;
+        let oldest: Option<i64> = counts.try_get("", "oldest_us").map_err(store)?;
+        let quiet = if exempt {
+            None
+        } else {
+            match self.quiet(tx, ch).await? {
+                Ok(quiet) => quiet,
+                Err(zone) => {
+                    tracing::warn!(channel = %ch.id, zone = %zone, "the time zone of the quiet hours is unknown; the paced lanes of the channel are held");
+                    return Ok(Pacing::Hold { hint: None });
+                }
+            }
+        };
+        let input = PacingInput {
+            now,
+            exempt,
+            quiet,
+            limit_per_hour: if exempt { self.settings.exempt_rate_limit_per_hour } else { limit },
+            sent_last_hour: big_count(counts.try_get("", "sent_last_hour").map_err(store)?),
+            sending: big_count(counts.try_get("", "sending").map_err(store)?),
+            oldest_sent_in_hour: oldest.map(from_micros).transpose().map_err(store)?,
+        };
+        Ok(decide(&input))
+    }
+
+    /// The quiet hours of the channel's principal. `Err(zone)`: the zone does not resolve (for
+    /// example after a change of the time zone database).
+    async fn quiet(&self, tx: &DatabaseTransaction, ch: &ChannelSnapshot) -> Result<Result<Option<Quiet>, String>, RepositoryError> {
+        let row = tx
+            .query_one_raw(stmt(SETTINGS_SQL, vec![ch.org.into(), ch.principal.uuid().into()]))
+            .await
+            .map_err(store)?
+            .ok_or_else(|| RepositoryError::Store("the delivery settings of the channel are missing".to_string()))?;
+        let start: Option<String> = row.try_get("", "quiet_start").map_err(store)?;
+        let end: Option<String> = row.try_get("", "quiet_end").map_err(store)?;
+        let (Some(start), Some(end)) = (start, end) else { return Ok(Ok(None)) };
+        let zone: String = row.try_get("", "time_zone").map_err(store)?;
+        let Ok(tz) = self.tz.resolve(&zone) else { return Ok(Err(zone)) };
+        Ok(Ok(Some(Quiet {
+            tz,
+            start: parse_time(&start).map_err(store)?,
+            end: parse_time(&end).map_err(store)?,
+        })))
     }
 }
 
@@ -319,9 +427,14 @@ fn row_to_item(delivery: Uuid, row: &QueryResult) -> Result<ClaimedItem, Reposit
     })
 }
 
-/// A count from a non-negative `i32` column, for `backoff`.
+/// A count from a non-negative `i32` column, for `backoff` and the rate limit.
 fn count(n: i32) -> u32 {
     u32::try_from(n).unwrap_or(0)
+}
+
+/// A `count(*)` for the pacing input. A count past `u32::MAX` holds the lane.
+fn big_count(n: i64) -> u32 {
+    u32::try_from(n.max(0)).unwrap_or(u32::MAX)
 }
 
 #[async_trait]
@@ -336,7 +449,8 @@ impl DeliveryQueue for PgDeliveryQueue {
         for row in candidates {
             let delivery: Uuid = row.try_get("", "id").map_err(store)?;
             let channel: Uuid = row.try_get("", "channel_id").map_err(store)?;
-            if let Some(send) = self.try_claim(delivery, channel, &kinds).await? {
+            let exempt: bool = row.try_get("", "exempt").map_err(store)?;
+            if let Some(send) = self.try_claim(delivery, channel, exempt, &kinds).await? {
                 return Ok(Some(send));
             }
         }
