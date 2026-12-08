@@ -727,7 +727,44 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0010: the lease release flags
+
+Migration `m0010_add_lease_release_flags` adds the columns `released` and `taken_over` to the
+table `inbox_lease`. The columns let the host count a lease takeover for the metric
+`agent_host_lease_takeovers_total`.
+
+During a rollout, an old pod that already runs continues to work. The new columns have defaults,
+and the old statements name their columns. An old pod that RESTARTS after m0010 does not start. It
+stops with exit code 1 and this message:
+
+```text
+Error: migration failed under the advisory lock: Custom Error: Migration file of version 'm0010_add_lease_release_flags' is missing, this migration has been applied but its file is missing
+```
+
+So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+During the rollout, the takeover count can be too high or too low. See the runbook
+`docs/ops/RUNBOOK-agent-host.md`, section 2.2.1.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then do
+one of these steps:
+
+- Restore a backup that was made before the upgrade.
+- Or run these statements, and then start the old image. They delete the two flag columns of
+  `inbox_lease`. Every row stays. If you also roll back m0009, do its steps after these.
+
+```sql
+BEGIN;
+ALTER TABLE inbox_lease DROP COLUMN taken_over, DROP COLUMN released;
+DELETE FROM agent_host_migrations WHERE version = 'm0010_add_lease_release_flags';
+COMMIT;
+```
+
+The test `m0010_down_drops_only_the_two_columns` in `tests/schema_pg.rs` runs the same `down`
+statement against Postgres.
+
 #### m0009: the outbox
+
+If the database also has m0010, do the rollback steps of m0010 first.
 
 Migration `m0009_create_outbox` makes the tables `delivery_settings`, `delivery_channel`,
 `outbox_message` and `outbox_delivery`, and adds the column `report` to the table `run`.

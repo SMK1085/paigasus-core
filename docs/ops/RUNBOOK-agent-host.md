@@ -1,0 +1,483 @@
+# Agent host RUNBOOK — `paigasus-agent-host`
+
+Operator reference for the Prometheus metrics, the Grafana dashboard and the alert rules of the
+agent host. The shared parts (the `/metrics` endpoint, the local stack, the privacy rules) are in
+`docs/ops/RUNBOOK-observability.md`. This file holds the parts that are specific to the agent host.
+
+The design is in
+`docs/superpowers/specs/2026-12-07-sma-798-agent-host-observability-design.md`. The service
+README is `rs/crates/services/paigasus-agent-host/README.md`.
+
+---
+
+## 1. Overview
+
+The agent host stores events in an inbox. A worker takes the events, runs the agent, and commits
+the result. A run can queue messages in the outbox. A dispatcher then sends them. Timers add
+events to the inbox later. One section of the metric catalog (section 2) covers each step.
+
+The life of an event:
+
+1. **Insert.** The HTTP ingress or the NATS source stores an event as a `pending` row of
+   `inbox_event`. The counters `agent_host_inbox_events_inserted_total`,
+   `agent_host_inbox_events_duplicate_total` and `agent_host_inbox_events_payload_mismatch_total`
+   count the result. Each has the label `channel`.
+2. **Wait.** The inbox sampler reads the inbox every `inbox_sampler.interval_secs`. It sets
+   `agent_host_inbox_lag_seconds`, `agent_host_inbox_pending_events` and
+   `agent_host_archived_pending_events`.
+3. **Claim.** A worker takes the lease of the inbox, then claims the due events. The counters
+   `agent_host_claims_total` and `agent_host_lease_takeovers_total` count claims and takeovers. An
+   event that has no attempts left goes to `dead`: `agent_host_inbox_events_dead_total`.
+4. **Run.** The agent runs. `agent_host_runs_total` counts the end of each run by `class`.
+   `agent_host_run_duration_seconds` and the token histograms measure it.
+5. **Commit.** The worker commits the run under the lease. A lost lease counts in
+   `agent_host_lease_lost_total`. The event goes to `done`: `agent_host_event_attempts`.
+6. **Outbox.** A run that sends a message writes `outbox_message` and `outbox_delivery` rows. The
+   dispatcher sends them. `agent_host_outbox_deliveries_total` and
+   `agent_host_outbox_delivery_latency_seconds` measure the result.
+7. **Timers.** The scheduler fires a due timer. The fire inserts an event into the inbox (step 1).
+   `agent_host_scheduler_lag_seconds` and `agent_host_timer_fire_lag_seconds` measure it.
+
+The agent host serves `/metrics` on `http_addr` (default `0.0.0.0:8086`) when `metrics.addr` is
+not set. Set `metrics.addr` (or `AGENT_HOST_METRICS__ADDR`) to serve it on a separate listener.
+Its port must differ from the port of `http_addr`.
+
+---
+
+## 2. Metric catalog
+
+Every name starts with `agent_host_`. A counter name ends with `_total`. Each series that has no
+label in this list has no label. No label holds an agent, an organization, a principal, a tool
+name, a thread or a run id.
+
+### 2.1 HTTP
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_http_requests_total` | counter | HTTP labels of the shared layer | Requests that the HTTP surface served. |
+| `agent_host_http_request_duration_seconds` | histogram | as above | The duration of a request. |
+| `agent_host_http_inflight_requests` | gauge | none | Requests in progress. |
+
+### 2.2 Inbox and lease
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_inbox_events_inserted_total` | counter | `channel` (`http`, `nats`) | Events stored as new rows. |
+| `agent_host_inbox_events_duplicate_total` | counter | `channel` | Inserts that found a stored row with the same key. |
+| `agent_host_inbox_events_payload_mismatch_total` | counter | `channel` | Duplicates whose type or data differ from the stored row. |
+| `agent_host_inbox_events_dead_total` | counter | `reason` (`max_attempts`, `screened`) | Events that moved to `dead`. Both reasons start at 0. |
+| `agent_host_inbox_last_dead_timestamp_seconds` | gauge | none | The Unix time of the last event that a claim moved to `dead` after the last attempt. |
+| `agent_host_claims_total` | counter | none | Claims that committed with at least one event. Each claim opens one run. |
+| `agent_host_lease_lost_total` | counter | `operation` | Lease losses. The values are listed in `names.rs`. |
+| `agent_host_lease_takeovers_total` | counter | none | Takes of an expired lease that no release ended. See section 2.2.1. |
+| `agent_host_inbox_lag_seconds` | gauge | none | The age of the oldest due pending event, in seconds. 0 when none is due. |
+| `agent_host_inbox_pending_events` | gauge | none | The number of `pending` events, due or not. It stops at 100001. |
+| `agent_host_archived_pending_events` | gauge | none | The `pending` events of inboxes whose agent is archived. No worker takes them. |
+| `agent_host_inbox_sampler_last_success_timestamp_seconds` | gauge | none | The Unix time of the last good inbox sample. |
+| `agent_host_event_attempts` | histogram | none | The `attempts` of an event when it goes to `done` or `dead`. |
+| `agent_host_nats_messages_terminated_total` | counter | none | NATS messages that the host ended with `term`, because the body does not parse. |
+| `agent_host_nats_messages_tenancy_skipped_total` | counter | none | NATS messages that the host acked and skipped, because the event does not name the inbox org. |
+| `agent_host_nats_messages_unmapped_total` | counter | none | NATS messages on a subject that no channel maps. |
+
+The inbox gauges come from one statement of the inbox sampler. These facts apply to them:
+
+- **Absent until the first good sample.** `agent_host_inbox_lag_seconds`,
+  `agent_host_inbox_pending_events` and `agent_host_archived_pending_events` do not exist before the
+  first good read. `agent_host_inbox_last_dead_timestamp_seconds` and
+  `agent_host_outbox_last_dead_timestamp_seconds` do not exist before the first dead event. An
+  absent series does not fire an alert.
+- **Pending includes events in a run.** An event that a run holds stays `pending` until the run
+  commit. So `agent_host_inbox_pending_events` counts the events of a run that is still in
+  progress.
+- **The lag base time.** The lag is the time since the event became due. The base time is
+  `GREATEST(received_at, not_before)`. An event that comes back after a retry delay does not look
+  old at once. An event in a leased inbox counts too.
+- **The sampler timestamp.** The sampler writes `agent_host_inbox_sampler_last_success_timestamp_seconds`
+  once at its start, then only after a good read. After a restart, a sampler that never succeeds
+  looks fresh until its timestamp is older than the staleness threshold. The stale alert then fires
+  after its `for`.
+
+#### 2.2.1 Lease takeovers
+
+A take of an expired lease counts as a takeover when no release ended that lease. A crash, a kill,
+a lost lease, a dropped lease and a re-take by the same holder all count.
+
+A release that runs after the lease expiry changes nothing: the lease is already expired, so the
+next take counts a takeover.
+
+During a rolling deploy, the count can be wrong in both directions. Both effects end when the
+deploy ends.
+
+- **Over-counted.** A lease that an old binary released counts once. The old binary does not know
+  the column `inbox_lease.released`.
+- **Under-counted.** An old binary does not reset `released`. A row that an old binary inserts gets
+  the default `released = true`. A takeover of such a lease is then not counted.
+
+Migration `m0010` adds the columns `released` and `taken_over` to `inbox_lease`.
+
+### 2.3 Timers and scheduler
+
+The scheduler series that follow exist only when `timers.enabled` is true.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_timer_fired_total` | counter | `kind`, `origin`, `outcome` | Timer firings. |
+| `agent_host_timer_fire_errors_total` | counter | `class` (`permanent`, `transient`) | Timer rows that a pass could not fire. |
+| `agent_host_timer_failed_total` | counter | `kind`, `origin` | Timer rows that a pass set to `failed`. |
+| `agent_host_timer_cancel_not_active_total` | counter | none | Timer cancels that found the timer not active. |
+| `agent_host_timer_tool_calls_total` | counter | `tool`, `outcome` | Calls of the timer tools. |
+| `agent_host_scheduler_pass_duration_seconds` | histogram | none | The duration of one scheduler pass. |
+| `agent_host_scheduler_lag_seconds` | gauge | none | The age of the oldest due active timer after a pass. 0 when none is due. |
+| `agent_host_scheduler_last_pass_timestamp_seconds` | gauge | none | The Unix time of the last pass that finished. |
+| `agent_host_scheduler_last_success_timestamp_seconds` | gauge | none | The Unix time of the last pass whose lag read succeeded. |
+| `agent_host_timer_fire_lag_seconds` | histogram | `kind` | Seconds from `scheduled_at` to the fire that inserted an event. |
+
+The scheduler writes `agent_host_scheduler_last_success_timestamp_seconds` once at its start, then
+only after a good pass. After a restart, a scheduler that never succeeds looks fresh until its
+timestamp is older than the staleness threshold. The stale alert then fires after its `for`.
+
+### 2.4 Runs and workers
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_runs_total` | counter | `class` | Runs that ended. |
+| `agent_host_run_duration_seconds` | histogram | none | The duration of a run, from before the claim to the end of the commit. |
+| `agent_host_events_screened_total` | counter | none | Events that the screen flagged. |
+| `agent_host_commit_memory_conflicts_total` | counter | none | Run commits that the memory store refused with a version conflict. |
+| `agent_host_commit_outcome_unknown_total` | counter | none | Commits whose COMMIT statement failed, so the outcome is unknown. |
+| `agent_host_worker_restarts_total` | counter | none | Restarts of a worker of the pool. |
+| `agent_host_worker_host_fault_paused` | gauge | none | 1 while the worker pool pauses after host faults, else 0. |
+| `agent_host_memory_s3_skipped_objects_total` | counter | `reason` | Memory objects that a read skipped or refused. |
+| `agent_host_memory_s3_partial_applies_total` | counter | none | S3 memory change sets that the store applied in part. |
+| `agent_host_memory_refusals_total` | counter | `kind` | Memory tool commands that the host refused. |
+
+### 2.5 Tokens and compaction
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_input_tokens_total` | counter | `kind`, `phase` | Input tokens of model calls. |
+| `agent_host_output_tokens_total` | counter | `phase` | Output tokens of model calls. |
+| `agent_host_run_input_tokens` | histogram | none | The input tokens of the run phase of one run. |
+| `agent_host_run_output_tokens` | histogram | none | The output tokens of the run phase of one run. |
+| `agent_host_run_overhead_tokens` | histogram | none | The estimated fixed overhead of one run. |
+| `agent_host_overhead_budget_breaches_total` | counter | none | Runs whose overhead is above the budget of the agent. |
+| `agent_host_compactions_total` | counter | `policy`, `outcome` | Compactions of threads. |
+
+The flush and summary tokens are in the counters only. The per-run histograms hold the run phase.
+
+### 2.6 Outbox
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_outbox_messages_total` | counter | none | Messages that a committed run wrote. |
+| `agent_host_outbox_undeliverable_total` | counter | none | Messages that a run wrote with no delivery. |
+| `agent_host_outbox_recent_skipped_total` | counter | none | Run commits whose `/messages/recent.md` line was dropped. |
+| `agent_host_outbox_deliveries_total` | counter | `kind`, `result` (`sent`, `retry`, `dead`) | Deliveries that reached a result. `dead` starts at 0 for each `kind`. |
+| `agent_host_outbox_channel_faults_total` | counter | `kind`, `reason` | Channel faults of sends. |
+| `agent_host_outbox_oldest_pending_age_seconds` | gauge | `kind` | The age of the oldest delivery that is not final. 0 when none. |
+| `agent_host_outbox_dead_deliveries` | gauge | none | The count of `dead` deliveries. |
+| `agent_host_outbox_last_dead_timestamp_seconds` | gauge | none | The Unix time of the last delivery that went to `dead`. |
+| `agent_host_outbox_delivery_latency_seconds` | histogram | `kind` | Seconds from the base time of a delivery to its recorded `sent`. |
+| `agent_host_run_reports_total` | counter | `report` (`message`, `silent`) | Committed runs, by the run report. |
+
+The delivery latency base time is `coalesce(outbox_delivery.redriven_at, outbox_message.created_at)`.
+The value includes any planned delay. A later pacing step or a digest can add such a delay. So a
+high latency does not always mean that the dispatcher is slow.
+
+### 2.7 Tool-call decisions
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_tool_decisions_total` | counter | `decision`, `tier` | Final decisions of tool calls. |
+| `agent_host_tool_decision_seconds` | histogram | none | The time of one decision. |
+| `agent_host_tool_decision_record_failures_total` | counter | none | Decision records that the host could not write. |
+
+---
+
+## 3. Run the local stack
+
+The local stack is Prometheus and Grafana in `ops/observability/`. See
+`docs/ops/RUNBOOK-observability.md` section 3 for the compose commands. The agent host runs natively.
+
+```bash
+export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
+
+# 1. Start Postgres and the agent host. The script makes a throwaway Postgres container.
+rs/crates/services/paigasus-agent-host/scripts/dev.sh
+#    /metrics: http://0.0.0.0:8086/metrics (http_addr, when metrics.addr is not set)
+#    Serve /metrics on its own listener: set AGENT_HOST_METRICS__ADDR=127.0.0.1:9096
+
+# 2. Start Prometheus and Grafana.
+cd ops/observability
+docker compose up
+```
+
+The ingress and the agent API need the `[iam]` section, and every request needs a valid IAM
+bearer token. To run a whole event without a model provider, build the agent host with the feature
+`test-model`. Set `PAIGASUS_TEST_MODEL_SCRIPT` to a JSON script file. The host then registers the
+model `scripted`. A release build with this feature does not compile.
+
+Prometheus scrapes the agent host as the job `agent-host` on `host.docker.internal:8086`. The
+rules file `ops/observability/prometheus/rules/agent-host.rules.yml` loads with the other rules.
+
+### Dashboard tour
+
+The dashboard "Paigasus Agent Host" (`agent-host.json`) has five rows. This is how one event moves
+through them:
+
+1. **Inbox.** The event arrives. The insert rate rises. `agent_host_inbox_pending_events` goes
+   to 1, and the lag gauge shows the age of the event until a worker claims it.
+2. **Runs.** A worker claims the event. The claim rate rises. The run ends, and the run
+   `class` `completed` rises. The pending count goes back to 0.
+3. **Timers.** If the run set a timer, the timer row shows the scheduler lag and the fire lag.
+   When the timer fires, the event goes into the inbox again (step 1).
+4. **Outbox.** If the run sent a message, the delivery result `sent` rises, and the latency
+   histogram shows the time to the send.
+5. **Tokens.** The token histograms show the input and the output of the run.
+
+---
+
+## 4. Alerts → runbook entries
+
+The rules are in `ops/observability/prometheus/rules/agent-host.rules.yml`. The rule tests are
+in `ops/observability/prometheus/rules/tests/agent-host.test.yml`. The thresholds are **starting
+points**. To change one, edit the number in the `expr` or the `for:` in the rules file, and update
+the rule test. The thresholds live only in that file.
+
+| alert | threshold | `for` | severity |
+|---|---|---|---|
+| `AgentHostInboxOldestPendingAge` | lag above 300 s | 5m | warning |
+| `AgentHostInboxSamplerStale` | sampler timestamp older than 120 s | 2m | warning |
+| `AgentHostDeadLetterGrowth` | a dead inbox event or a dead delivery in 15m | 0m | warning |
+| `AgentHostSchedulerLag` | scheduler lag above 120 s | 5m | warning |
+| `AgentHostSchedulerStale` | scheduler timestamp older than 300 s | 2m | warning |
+
+**The host is not scraped.** If Prometheus does not scrape the host at all, the five alerts are
+silent, because no series exists. `TargetDown` (`targets.rules.yml`) covers this case once the
+`agent-host` scrape job exists.
+
+### AgentHostInboxOldestPendingAge
+
+**Meaning.** The oldest due pending inbox event is older than 300 s for 5m. The expression is
+`max by (job) (agent_host_inbox_lag_seconds) > 300`. The workers do not take events, or the inbox
+fills faster than the workers drain it.
+
+**Likely causes:**
+
+- Every worker is busy with long runs, or the pool is too small.
+- The worker pool pauses after host faults (`agent_host_worker_host_fault_paused` is 1).
+- A lease is held by a pod that is stuck. The lease expires after `lease.ttl_secs`.
+- The model provider or the gateway is slow, so runs are long.
+- The workers are off (`worker.enabled = false`) on every pod.
+
+The gauge counts only inboxes of active agents with a model that this binary has. If an agent has a
+model that no pod has, its events wait with no worker. The gauge then rises.
+
+**Confirm:**
+
+```promql
+max by (job) (agent_host_inbox_lag_seconds)
+agent_host_inbox_pending_events
+max(agent_host_worker_host_fault_paused)
+sum by (class) (rate(agent_host_runs_total[5m]))
+```
+
+```sql
+-- the oldest due pending events, with the base time of the lag gauge
+SELECT inbox_id, id, status, attempts, received_at, not_before, last_error,
+       now() - GREATEST(received_at, not_before) AS age
+FROM inbox_event
+WHERE status = 'pending' AND not_before <= now()
+ORDER BY age DESC LIMIT 20;
+
+-- who holds the lease of that inbox
+SELECT inbox_id, holder, token, expires_at, released, taken_over
+FROM inbox_lease WHERE inbox_id = '<inbox id>';
+```
+
+**Remediation:**
+
+1. If the pool is paused, read the log of the pod for the host fault, and fix its cause.
+2. If the runs are slow, check the gateway and the model provider.
+3. If the pool is too small, add pods, or raise the claim and worker settings.
+4. If the events belong to an agent with an unknown model, add the model to the `[[models]]` list
+   of the pods, or archive the agent.
+5. To tune the alert, change `300` or `for: 5m` in the rules file.
+
+### AgentHostInboxSamplerStale
+
+**Meaning.** The inbox sampler of one instance has had no good read for more than 120 s for 2m.
+The expression is
+`max by (job, instance) (time() - agent_host_inbox_sampler_last_success_timestamp_seconds) > 120`.
+The lag gauge of that instance is then stale. A dead sampler would freeze the gauge at a quiet
+value, so this alert watches the sampler itself.
+
+After a restart, the sampler writes the timestamp once at its start. A sampler that never succeeds
+looks fresh until the timestamp is older than 120 s. The alert then fires after its `for`.
+
+**Likely causes:**
+
+- The database is slow or unreachable. A read that times out does not move the timestamp.
+- The statement timeout `inbox_sampler.timeout_secs` is too short for the size of the inbox.
+- The sampler task ended. The log of the pod shows the reason.
+- The sampler interval `inbox_sampler.interval_secs` is large, close to the threshold.
+
+**Confirm:**
+
+```promql
+time() - agent_host_inbox_sampler_last_success_timestamp_seconds
+```
+
+```sql
+-- the statements of the sampler that run now or run long
+SELECT pid, state, now() - query_start AS running, left(query, 120) AS query
+FROM pg_stat_activity
+WHERE datname = current_database() AND state <> 'idle'
+ORDER BY running DESC;
+
+SELECT count(*) FROM inbox_event WHERE status = 'pending';
+```
+
+**Remediation:**
+
+1. Check the connection from the pod to Postgres, and the load of the database.
+2. If the reads time out, raise `inbox_sampler.timeout_secs`. It must stay below
+   `inbox_sampler.interval_secs`.
+3. If the task ended, restart the pod, and read the log for the cause.
+4. To tune the alert, change `120` or `for: 2m`. Keep the threshold above the interval plus the
+   timeout.
+
+### AgentHostDeadLetterGrowth
+
+**Meaning.** An inbox event ran out of attempts, or an outbox delivery went dead, in the last 15m.
+The work is not retried. The expression has four terms joined with `or`: the increase of
+`agent_host_inbox_events_dead_total{reason="max_attempts"}`, the increase of
+`agent_host_outbox_deliveries_total{result="dead"}`, and the two last-dead timestamp gauges. The
+counters start at 0, so `increase()` sees the first event. A restarted pod can still report a first
+sample that is above 0, so the two timestamp gauges cover that case.
+
+**A screened event does not fire this alert.** The reason `screened` is an expected rejection by
+the screen. It counts in `agent_host_inbox_events_dead_total{reason="screened"}` and shows on the
+dashboard. The alert reads only the reason `max_attempts`.
+
+**Likely causes:**
+
+- An event fails on every attempt: a bad payload, a tool error, a model error that does not clear.
+- The gateway or the model provider fails for a long time, so each attempt of many events fails.
+- A delivery gets a permanent error: a bad webhook URL, a refused secret or an address that
+  the mail server rejects.
+- A delivery is too old. The age rule moves it to `dead`.
+
+**Confirm:**
+
+```promql
+sum by (reason) (increase(agent_host_inbox_events_dead_total[1h]))
+sum by (kind) (increase(agent_host_outbox_deliveries_total{result="dead"}[1h]))
+agent_host_outbox_dead_deliveries
+sum by (kind, reason) (increase(agent_host_outbox_channel_faults_total[1h]))
+```
+
+```sql
+-- dead inbox events
+SELECT id, inbox_id, ce_type, attempts, received_at, last_error
+FROM inbox_event WHERE status = 'dead' ORDER BY received_at DESC LIMIT 20;
+
+-- dead deliveries
+SELECT d.id, d.channel_id, d.attempts, d.last_error, m.created_at
+FROM outbox_delivery d JOIN outbox_message m ON m.id = d.message_id
+WHERE d.state = 'dead' ORDER BY m.created_at DESC LIMIT 20;
+```
+
+**Remediation:**
+
+1. Read `last_error` of the rows. Fix the cause: a payload, a tool, a channel setting.
+2. For an inbox event, send the event to the inbox again after the fix. This runbook does not
+   describe a redrive route for inbox events.
+3. For a delivery, use the redrive route (`POST .../delivery/dead/{delivery}/redrive`). Its age
+   starts again, and so does its latency base time.
+4. The alert has `for: 0m` and a 15m window. It stays active for up to 15m after the event. To
+   tune the window, change `[15m]` and `900` in the rules file.
+
+### AgentHostSchedulerLag
+
+**Meaning.** The oldest due active timer is more than 120 s late for 5m. The expression is
+`max by (job) (agent_host_scheduler_lag_seconds) > 120`. The scheduler series exist only when
+`timers.enabled` is true, so this alert is quiet when timers are off. The scheduler is slow, or
+its passes fail.
+
+**Likely causes:**
+
+- A pass fails. `agent_host_timer_fire_errors_total` rises.
+- A pass is slow: a large backlog of due timers, with `timers.pass_limit` too small.
+- The database is slow, or `timers.statement_timeout_ms` is too short.
+- `timers.poll_interval_secs` is large.
+
+**Confirm:**
+
+```promql
+max by (job) (agent_host_scheduler_lag_seconds)
+sum by (class) (rate(agent_host_timer_fire_errors_total[5m]))
+histogram_quantile(0.95, sum by (le) (rate(agent_host_scheduler_pass_duration_seconds_bucket[5m])))
+histogram_quantile(0.95, sum by (le, kind) (rate(agent_host_timer_fire_lag_seconds_bucket[5m])))
+```
+
+```sql
+SELECT id, kind, origin, status, next_fire_at, fire_attempts, failure,
+       now() - next_fire_at AS late
+FROM timer
+WHERE status = 'active' AND next_fire_at <= now()
+ORDER BY next_fire_at LIMIT 20;
+```
+
+**Remediation:**
+
+1. If `failure` is set, fix the cause. A `permanent` error sets the timer to `failed`.
+2. If the backlog is large, raise `timers.pass_limit` or lower `timers.poll_interval_secs`.
+3. If a statement times out, raise `timers.statement_timeout_ms`.
+4. To tune the alert, change `120` or `for: 5m`.
+
+### AgentHostSchedulerStale
+
+**Meaning.** The timer scheduler of one instance has had no good pass for more than 300 s for 2m.
+The expression is
+`max by (job, instance) (time() - agent_host_scheduler_last_success_timestamp_seconds) > 300`. The
+lag gauge of that instance cannot be trusted. The series exist only when `timers.enabled` is
+true.
+
+The scheduler writes the timestamp once at its start, then only after a good pass. After a restart,
+a scheduler that never succeeds looks fresh until the timestamp is older than 300 s. The alert then
+fires after its `for`.
+
+**Likely causes:**
+
+- The lag read fails on every pass: the database is unreachable or slow.
+- The scheduler task ended.
+- A pass takes longer than 300 s.
+
+**Confirm:**
+
+```promql
+time() - agent_host_scheduler_last_success_timestamp_seconds
+time() - agent_host_scheduler_last_pass_timestamp_seconds
+```
+
+```sql
+SELECT status, count(*), min(next_fire_at) AS oldest
+FROM timer GROUP BY status;
+```
+
+If the last-pass timestamp is fresh and the success timestamp is old, the passes finish but the
+lag read fails. If both are old, the loop does not run.
+
+**Remediation:**
+
+1. Check the connection from the pod to Postgres, and the load of the database.
+2. If the loop does not run, restart the pod, and read the log for the cause.
+3. To tune the alert, change `300` or `for: 2m`. Keep the threshold above
+   `timers.poll_interval_secs`.
+
+---
+
+## 5. Traces
+
+Phase 2. Not yet available.

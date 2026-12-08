@@ -364,6 +364,8 @@ tasks:
       - 'ops/observability/prometheus/rules/**/*'
       - 'ops/observability/grafana/dashboards/**/*'
       - 'rs/crates/libs/paigasus-observability/**/*'
+      # The anchor check reads the runbook that a rule's runbook_url names (SMA-910).
+      - 'docs/ops/RUNBOOK-agent-host.md'
       # Compiles and links from inside `rs/`, so cargo reads this file on its upward walk and it
       # influences this task's output (SMA-594). Same argument as parity-corpus-drift above.
       - 'rs/.cargo/config.toml'
