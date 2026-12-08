@@ -202,13 +202,14 @@ The local stack is Prometheus and Grafana in `ops/observability/`. See
 ```bash
 export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 
-# 1. Start Postgres and the agent host. The script makes a throwaway Postgres container.
-#    dev.sh binds the HTTP API to a random loopback port, and Prometheus in Docker cannot reach
-#    it. So put /metrics on its own listener, on the port that prometheus.yml scrapes.
+# 1. In terminal 1, start Postgres and the agent host. The script makes a throwaway Postgres
+#    container, and it runs until Ctrl-C. dev.sh binds the HTTP API to a random loopback port,
+#    and Prometheus in Docker cannot reach it. So put /metrics on its own listener, on the port
+#    that prometheus.yml scrapes.
 AGENT_HOST_METRICS__ADDR=0.0.0.0:8086 rs/crates/services/paigasus-agent-host/scripts/dev.sh
 #    /metrics: http://127.0.0.1:8086/metrics
 
-# 2. Start Prometheus and Grafana.
+# 2. In terminal 2, start Prometheus and Grafana.
 cd ops/observability
 docker compose up
 ```
@@ -224,6 +225,10 @@ The ingress and the agent API need the `[iam]` section, and every request needs 
 bearer token. To run a whole event without a model provider, build the agent host with the feature
 `test-model`. Set `PAIGASUS_TEST_MODEL_SCRIPT` to a JSON script file. The host then registers the
 model `scripted`. A release build with this feature does not compile.
+
+The listener `0.0.0.0:8086` has no authentication, and it is open on every interface of the
+machine. Use it only on a development machine, and block the port in the firewall on an untrusted
+network.
 
 Prometheus scrapes the agent host as the job `agent-host` on `host.docker.internal:8086`. The
 rules file `ops/observability/prometheus/rules/agent-host.rules.yml` loads with the other rules.
@@ -412,6 +417,10 @@ WHERE d.state = 'dead' ORDER BY m.created_at DESC LIMIT 20;
    inbox keeps one event for each `(inbox_id, source, ce_id)`. If you send the same `id` again,
    the ingress returns HTTP 202 with the existing event, the event stays `dead`, and no run
    starts. This runbook does not describe a redrive route for inbox events.
+   A timer event (`agents.timer.fired`) cannot be sent this way. The HTTP ingress refuses every
+   type that starts with `agents.`, and the scheduler does not fire a dead timer event again. A
+   schedule fires again at its next cron time. For a missed follow-up, send the agent a normal
+   event that asks it to set the follow-up again (`schedule_follow_up`).
 3. For a delivery, use the redrive route (`POST .../delivery/dead/{delivery}/redrive`). Its age
    starts again, and so does its latency base time.
 4. The alert has `for: 0m` and a 15m window. It stays active for up to 15m after the event. To
