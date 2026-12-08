@@ -784,8 +784,15 @@ the CloudEvent `id` and as the `webhook-id` header. A digest uses the digest id 
 in `data.items` carries its own message id as `messageId`. So if a new pod sent a digest and its
 claim expired, an old dispatcher can send the members again one by one. Each repeat has its message
 id as `webhook-id`, and a receiver that deduplicates by `webhook-id` does not find it. A receiver
-that must not see a repeat deduplicates by the item `messageId`. Or do not run old and new
-dispatchers together while digest claims can exist.
+that must not see a repeat deduplicates by the item `messageId`.
+
+Do not run old and new dispatchers at the same time. This is not enough alone. Stop every new
+dispatcher before the old version starts, and a repeat can still happen. A receiver can accept a
+digest, and the host can fail to record the result. The claim of the digest stays in `sending`. It
+expires after the old version starts. Then the old dispatcher sends the members one by one with
+their own ids. Before the old version starts, check that no such claim exists. Run
+`SELECT count(*) FROM outbox_delivery WHERE state = 'sending' AND digest_id IS NOT NULL;`. The
+result must be 0. A claim that has not expired yet also counts, so wait and run the query again.
 
 **Rollback.** The old binary does not run `down`. Stop every pod of the new version first. A
 delivery that is still `pending` or `sending` is then lost: no binary sends it after the rollback.
@@ -1123,7 +1130,12 @@ waits while an earlier one retries. A dead message does not block the messages a
 Pacing: the dispatcher applies the quiet hours of the principal and the rate limit of the
 channel. The decision is made at each claim, under the channel lock, on the database clock. A
 message of an agent does not go out in the quiet hours of the principal's time zone, and at most
-`rate_limit_per_hour` paced sends of the channel go out in one hour. The queue counts paced sends
+`rate_limit_per_hour` paced sends of the channel go out in one hour. The limit counts recorded
+sends (`state = 'sent'` in the last hour) and live claims (`sending` with a claim that has not
+expired). It does not count every request. A request that fails with a transient error (for
+example HTTP 500) goes back to `pending` and no longer counts. Its retry can send another request
+in the same hour. A send that the receiver accepted, but whose result the host did not record, can
+go out again after its claim expires. The queue counts paced sends
 and exempt sends separately. An exempt send (for example an approval request) does not count
 against `rate_limit_per_hour`. So one channel can send both counts in one hour. A digest is one send, so more
 messages than that can go out in one hour. A held message waits, and its
