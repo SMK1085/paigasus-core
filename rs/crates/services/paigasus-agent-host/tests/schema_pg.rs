@@ -164,7 +164,7 @@ async fn down_drops_every_table_of_m0003_in_dependency_order() {
     // m0004 (the timer table, SMA-788), m0005 (the session table, SMA-790), m0006 (the agent
     // table, SMA-852) and m0007 (the context policy, SMA-883) are newer than m0003, so five steps
     // down reach m0003.
-    Migrator::down(&db, Some(7)).await.expect("down of m0009, m0008, m0007, m0006, m0005, m0004 and m0003");
+    Migrator::down(&db, Some(8)).await.expect("down of m0010, m0009, m0008, m0007, m0006, m0005, m0004 and m0003");
     for table in ["thread", "inbox_lease", "run", "run_event", "inbox_event"] {
         assert!(support::scalar_bool(&db, &format!("SELECT to_regclass('{table}') IS NULL AS v")).await, "{table} must be gone");
     }
@@ -317,7 +317,7 @@ async fn m0004_down_drops_only_the_timer_table() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(6)).await.expect("down of m0009, m0008, m0007, m0006, m0005 and m0004");
+    Migrator::down(&db, Some(7)).await.expect("down of m0010, m0009, m0008, m0007, m0006, m0005 and m0004");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('timer') IS NULL AS v").await, "timer must be gone");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('inbox_event') IS NOT NULL AS v").await, "m0003 must stay");
 }
@@ -353,7 +353,7 @@ async fn down_of_m0005_drops_session_event_and_the_run_columns() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(5)).await.expect("down of m0009, m0008, m0007, m0006 and m0005");
+    Migrator::down(&db, Some(6)).await.expect("down of m0010, m0009, m0008, m0007, m0006 and m0005");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('session_event') IS NULL AS v").await);
     assert!(
         support::scalar_bool(
@@ -433,7 +433,7 @@ async fn m0006_down_drops_the_agent_table_and_the_constraint() {
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NOT NULL AS v").await, "agent must exist before down");
     let err = db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect_err("must fail");
     assert!(matches!(err.sql_err(), Some(SqlErr::ForeignKeyConstraintViolation(_))), "expected 23503, got {err:?}");
-    Migrator::down(&db, Some(4)).await.expect("down of m0009, m0008, m0007 and m0006");
+    Migrator::down(&db, Some(5)).await.expect("down of m0010, m0009, m0008, m0007 and m0006");
     db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect("an inbox without an agent");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NULL AS v").await, "agent must be gone");
 }
@@ -512,7 +512,7 @@ async fn m0007_down_drops_the_three_columns() {
     insert_inbox(&db, id(100), id(1), id(10), id(20)).await;
     insert_thread(&db, id(500), id(1)).await;
     insert_run(&db, id(600), id(1), id(500)).await.expect("insert run");
-    Migrator::down(&db, Some(3)).await.expect("down of m0009, m0008 and m0007");
+    Migrator::down(&db, Some(4)).await.expect("down of m0010, m0009, m0008 and m0007");
     for (table, col) in [("agent", "prompt_cache"), ("agent", "overhead_budget_tokens"), ("run", "cache_creation_input_tokens")] {
         let sql = format!("SELECT count(*) = 0 AS v FROM information_schema.columns WHERE table_name = '{table}' AND column_name = '{col}'");
         assert!(support::scalar_bool(&db, &sql).await, "{table}.{col} must be gone");
@@ -595,7 +595,7 @@ async fn m0008_down_drops_the_columns_and_the_index() {
     );
     let partial = "SELECT indpred IS NOT NULL AS v FROM pg_index WHERE indexrelid = 'session_event_compacted_idx'::regclass";
     assert!(support::scalar_bool(&db, partial).await, "the index must be partial");
-    Migrator::down(&db, Some(2)).await.expect("down of m0009 and m0008");
+    Migrator::down(&db, Some(3)).await.expect("down of m0010, m0009 and m0008");
     for (table, col) in [
         ("agent", "compaction"),
         ("agent", "compact_at_tokens"),
@@ -617,7 +617,7 @@ async fn m0008_down_drops_the_columns_and_the_index() {
 }
 
 /// The README section about the rollback of m0007. A binary refuses a database that holds a
-/// migration it does not know: the row `m0010_unknown` stands for a migration after m0009 that this binary does not know.
+/// migration it does not know: the row `m0011_unknown` stands for a migration after m0010 that this binary does not know.
 /// After the manual statements of the README, m0007 is as if it was never applied: `up` applies it
 /// again.
 #[tokio::test]
@@ -626,12 +626,12 @@ async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0010_unknown', 0)")
+    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0011_unknown', 0)")
         .await
         .expect("insert the unknown migration");
     let err = Migrator::up(&db, None).await.expect_err("an unknown applied migration must be refused");
-    assert!(err.to_string().contains("Migration file of version 'm0010_unknown' is missing"), "{err}");
-    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0010_unknown'")
+    assert!(err.to_string().contains("Migration file of version 'm0011_unknown' is missing"), "{err}");
+    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0011_unknown'")
         .await
         .expect("delete the unknown migration");
 
@@ -730,4 +730,38 @@ async fn the_manual_rollback_of_m0008_in_the_readme_works() {
     );
     Migrator::up(&db, None).await.expect("up applies m0008 again");
     assert_eq!(support::scalar_i64(&db, n).await, 7);
+}
+
+/// A lease row that exists before m0010 keeps the old meaning: it was released, and it was not
+/// taken over. The defaults of the two new columns say so.
+#[tokio::test]
+async fn m0010_adds_the_lease_flags_with_their_defaults() {
+    let Some((_node, url, _)) = support::start_raw_postgres().await.map(|(n, u)| (n, u, ())) else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let db = support::connect(&url).await;
+    Migrator::up(&db, Some(9)).await.expect("up to m0009");
+    two_inboxes(&db).await;
+    db.execute_unprepared(&format!("INSERT INTO inbox_lease (inbox_id, holder, token, expires_at) VALUES ('{}', 'h', 1, now())", id(1)))
+        .await
+        .expect("insert a lease row before m0010");
+    Migrator::up(&db, None).await.expect("up applies m0010");
+    let sql = format!("SELECT released AND NOT taken_over AS v FROM inbox_lease WHERE inbox_id = '{}'", id(1));
+    assert!(support::scalar_bool(&db, &sql).await, "an old lease row must read released = true and taken_over = false");
+    let cols = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND is_nullable = 'NO' AND column_name IN ('released', 'taken_over')";
+    assert_eq!(support::scalar_i64(&db, cols).await, 2, "both columns are NOT NULL");
+}
+
+#[tokio::test]
+async fn m0010_down_drops_only_the_two_columns() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    Migrator::down(&db, Some(1)).await.expect("down of m0010");
+    let flags = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('released', 'taken_over')";
+    assert_eq!(support::scalar_i64(&db, flags).await, 0, "both columns must be gone");
+    let rest = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('inbox_id', 'holder', 'token', 'expires_at')";
+    assert_eq!(support::scalar_i64(&db, rest).await, 4, "the table and its other columns must stay");
 }
