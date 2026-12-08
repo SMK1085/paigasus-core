@@ -7,7 +7,7 @@ use std::time::Duration;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, civil};
 
-use crate::timer::first_instant;
+use crate::timer::instant_after;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -52,7 +52,7 @@ pub fn in_quiet(q: &Quiet, now: Timestamp) -> bool {
 }
 
 /// The end of the quiet window that follows `now`. An end in a gap resolves to the transition. An
-/// end in a fold resolves to the first occurrence. `None` when the zone math fails.
+/// end in a fold resolves to the first occurrence after `now`. The result is always after `now`. `None` when the zone math fails.
 #[must_use]
 pub fn quiet_end_after(q: &Quiet, now: Timestamp) -> Option<Timestamp> {
     let zoned = q.tz.to_datetime(now);
@@ -64,7 +64,7 @@ pub fn quiet_end_after(q: &Quiet, now: Timestamp) -> Option<Timestamp> {
     if local >= q.end || evening {
         d = d.tomorrow().ok()?;
     }
-    first_instant(&q.tz, d.to_datetime(q.end)).ok()
+    instant_after(&q.tz, d.to_datetime(q.end), now).ok()
 }
 
 /// Decide whether a message may go now.
@@ -177,6 +177,25 @@ mod tests {
         let q = quiet("Europe/Berlin", "22:00", "02:30");
         // 02:30 occurs at 00:30Z (CEST) and at 01:30Z (CET) on 2026-10-25. The first one wins.
         assert_eq!(quiet_end_after(&q, ts("2026-10-24T22:30:00Z")), Some(ts("2026-10-25T00:30:00Z")));
+    }
+
+    #[test]
+    fn in_the_second_pass_of_a_fold_the_end_is_the_second_occurrence() {
+        let q = quiet("Europe/Berlin", "22:00", "02:30");
+        // 01:10Z is 02:10 CET, the second pass of the fold. The first 02:30 (00:30Z) is past.
+        let now = ts("2026-10-25T01:10:00Z");
+        assert!(in_quiet(&q, now));
+        let end = quiet_end_after(&q, now).unwrap();
+        assert!(end > now);
+        assert_eq!(end, ts("2026-10-25T01:30:00Z"));
+    }
+
+    #[test]
+    fn a_new_york_window_before_the_spring_transition() {
+        let q = quiet("America/New_York", "22:00", "07:00");
+        let now = ts("2026-03-08T04:00:00Z"); // 23:00 EST on 03-07
+        assert!(in_quiet(&q, now));
+        assert_eq!(quiet_end_after(&q, now), Some(ts("2026-03-08T11:00:00Z")));
     }
 
     #[test]
