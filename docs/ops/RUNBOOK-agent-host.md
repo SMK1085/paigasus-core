@@ -420,7 +420,10 @@ WHERE d.state = 'dead' ORDER BY m.created_at DESC LIMIT 20;
    A timer event (`agents.timer.fired`) cannot be sent this way. The HTTP ingress refuses every
    type that starts with `agents.`, and the scheduler does not fire a dead timer event again. A
    schedule fires again at its next cron time. For a missed follow-up, send the agent a normal
-   event that asks it to set the follow-up again (`schedule_follow_up`).
+   event that asks it to do the missed work, or to set the follow-up again
+   (`schedule_follow_up`). Put the note of the timer in that event: the agent can get the event in
+   a new thread, and a fired follow-up is not in `list_timers`. Read the note from the dead event:
+   `SELECT envelope -> 'data' ->> 'note' FROM inbox_event WHERE id = '<event id>';`
 3. For a delivery, use the redrive route (`POST .../delivery/dead/{delivery}/redrive`). Its age
    starts again, and so does its latency base time.
 4. The alert has `for: 0m` and a 15m window. It stays active for up to 15m after the event. To
