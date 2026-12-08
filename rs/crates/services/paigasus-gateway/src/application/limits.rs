@@ -16,12 +16,17 @@ use paigasus_gateway_core::TokenCharger;
 use uuid::Uuid;
 
 use crate::application::charge_guard::{ChargeGuard, ChargeSource, NoTicket, judge_charger};
+use crate::application::warn_limit::WarnLimiter;
 use crate::domain::limits::{ChargeDropReason, Clock, LimitDecision, LimitPolicy, LimitRefusal, LimitRules, LimitStore, LimitStoreError, RefusalReason, UnavailableKind, choose_refusal};
 use crate::domain::{CallerContext, org_of};
 
 /// D10: at most one store-failure log line per (operation, kind) in this interval — the interval
 /// of IAM's `LOG_RATE_LIMIT_INTERVAL` (`paigasus-iam/src/application/log_rate_limit.rs:11`).
 pub const STORE_LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+/// D10 (SMA-729): at most one unscoped-request log line per endpoint in this interval. It is a
+/// separate constant, so a change of `STORE_LOG_INTERVAL` does not move it.
+pub const UNSCOPED_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The `role` label of the gateway's Redis breaker series (spec § 4.8).
 pub const LIMITS_BREAKER_ROLE: &str = "limits";
@@ -54,11 +59,28 @@ pub struct Limits {
     rules: LimitRules,
     store: Arc<dyn LimitStore>,
     clock: Arc<dyn Clock>,
+    /// Limits the unscoped-request warn line, one window per endpoint (SMA-729).
+    unscoped_log: WarnLimiter<&'static str>,
 }
 
 impl Limits {
     pub fn new(rules: LimitRules, store: Arc<dyn LimitStore>, clock: Arc<dyn Clock>) -> Self {
-        Limits { rules, store, clock }
+        Limits {
+            rules,
+            store,
+            clock,
+            unscoped_log: WarnLimiter::new(UNSCOPED_LOG_INTERVAL),
+        }
+    }
+
+    /// Count one unscoped request, then write the warn line if the window of the endpoint allows.
+    /// The counter always increments; the line carries the number of lines held back before it.
+    fn report_unscoped(&self, caller: &CallerContext, endpoint: &'static str, now: tokio::time::Instant) {
+        counter!(names::GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL).increment(1);
+        let Some(suppressed) = self.unscoped_log.admit(endpoint, now) else {
+            return;
+        };
+        tracing::warn!(principal = %caller.principal_prn, scope = %caller.scope_prn, endpoint, suppressed, "chat request scope names no organization");
     }
 
     pub(crate) fn store(&self) -> &dyn LimitStore {
@@ -81,8 +103,7 @@ impl Limits {
         let policy = self.rules.policy_for(org);
         if org.is_none() {
             // D2: a valid request always has an org, so this is a parse mismatch or an IAM defect.
-            counter!(names::GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL).increment(1);
-            tracing::warn!(principal = %caller.principal_prn, scope = %caller.scope_prn, endpoint, "chat request scope names no organization");
+            self.report_unscoped(caller, endpoint, tokio::time::Instant::now());
             if policy.has_org_dimension() {
                 return Err(LimitRefusal::Unscoped);
             }
@@ -270,6 +291,91 @@ mod tests {
 
     fn admit_without_ticket() -> Result<LimitDecision, LimitStoreError> {
         Ok(LimitDecision::Admit(None))
+    }
+
+    type TokioInstant = tokio::time::Instant;
+
+    fn principal_only() -> Arc<Limits> {
+        limits(
+            LimitRules {
+                principal_requests_per_minute: Some(nz(5)),
+                ..LimitRules::default()
+            },
+            ScriptedStore::new(admit_without_ticket),
+        )
+    }
+
+    fn unscoped_lines(text: &str, endpoint: &str) -> Vec<String> {
+        let needle = format!(r#"endpoint="{endpoint}""#);
+        text.lines().filter(|l| l.contains("names no organization") && l.contains(&needle)).map(str::to_owned).collect()
+    }
+
+    fn four_calls(limits: &Limits, endpoint: &'static str) {
+        let c = caller("not-a-prn");
+        let t0 = TokioInstant::now();
+        limits.report_unscoped(&c, endpoint, t0);
+        limits.report_unscoped(&c, endpoint, t0 + Duration::from_secs(1));
+        limits.report_unscoped(&c, endpoint, t0 + Duration::from_secs(10) - Duration::from_nanos(1));
+        limits.report_unscoped(&c, endpoint, t0 + Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_unscoped_line_is_written_once_per_window() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        four_calls(&principal_only(), "chat_completions");
+        let lines = unscoped_lines(&logs.text(), "chat_completions");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("suppressed=0"), "{}", lines[0]);
+        assert!(lines[1].contains("suppressed=2"), "{}", lines[1]);
+        for l in &lines {
+            for want in ["WARN", "chat request scope names no organization", "principal=", "scope=", r#"endpoint="chat_completions""#] {
+                assert!(l.contains(want), "{want}: {l}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_back_line_is_still_counted() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let limits = principal_only();
+        metrics::with_local_recorder(&recorder, || four_calls(&limits, "chat_completions"));
+        assert_eq!(counter(&snapshotter, names::GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL, &[]), Some(4));
+    }
+
+    #[test]
+    fn each_endpoint_has_its_own_window() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let limits = principal_only();
+        let c = caller("not-a-prn");
+        let t0 = TokioInstant::now();
+        limits.report_unscoped(&c, "messages", t0);
+        limits.report_unscoped(&c, "messages_count_tokens", t0 + Duration::from_secs(1));
+        let text = logs.text();
+        for endpoint in ["messages", "messages_count_tokens"] {
+            let lines = unscoped_lines(&text, endpoint);
+            assert_eq!(lines.len(), 1, "{endpoint}: {lines:?}");
+            assert!(lines[0].contains("suppressed=0"), "{}", lines[0]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn admit_limits_the_line_with_the_production_window() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let limits = limits(budget_rules(), ScriptedStore::new(admit_without_ticket));
+        let c = caller("not-a-prn");
+        for _ in 0..2 {
+            assert!(matches!(limits.admit(&c).await.expect_err("unscoped"), LimitRefusal::Unscoped));
+        }
+        assert_eq!(unscoped_lines(&logs.text(), "chat_completions").len(), 1);
+        tokio::time::advance(Duration::from_secs(10) - Duration::from_nanos(1)).await;
+        limits.admit(&c).await.expect_err("unscoped");
+        assert_eq!(unscoped_lines(&logs.text(), "chat_completions").len(), 1);
+        tokio::time::advance(Duration::from_nanos(1)).await;
+        limits.admit(&c).await.expect_err("unscoped");
+        let lines = unscoped_lines(&logs.text(), "chat_completions");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].contains("suppressed=2"), "{}", lines[1]);
     }
 
     #[tokio::test]
