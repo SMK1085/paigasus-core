@@ -6,7 +6,6 @@
 pub mod judge;
 pub mod judge_cache;
 pub mod pipeline;
-pub(crate) mod warn_limit;
 
 pub use pipeline::DetectorPipeline;
 
