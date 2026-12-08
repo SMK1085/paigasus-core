@@ -1453,3 +1453,53 @@ async fn a_digest_release_and_a_channel_delete_do_not_deadlock() {
     assert!(deleted.expect("the delete"), "the channel existed");
     assert_eq!(states(&s.db, INBOX).await, ["dead", "dead"]);
 }
+
+/// The pacing count runs under the channel lock on every claim. With a large `pending` backlog on
+/// the channel, its plan must not read the lane index (every non-final row of the channel). It must
+/// reach the `sending` rows through the partial index of m0010 (SMA-792). The test runs `EXPLAIN`
+/// on the text of `PACING_COUNTS_SQL`, with the two parameters set to literals.
+#[tokio::test]
+async fn the_pacing_count_reads_sending_rows_by_their_own_index() {
+    use paigasus_agent_host::adapters::persistence::delivery_queue::PACING_COUNTS_SQL;
+
+    let Some(s) = setup().await else {
+        eprintln!("skipping delivery_queue_pg: Docker unavailable");
+        return;
+    };
+    let channel = insert_channel(&s.db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    s.db.execute_unprepared(&format!(
+        "INSERT INTO outbox_message (id, org_id, inbox_id, thread_id, run_id, principal_id, kind, subject, body, payload, pacing_exempt) \
+         SELECT gen_random_uuid(), '{org}', '{inbox}', '{thread}', '{run}', '{principal}', 'message', 'subj', 'body', '{{\"kind\":\"message\"}}'::jsonb, false \
+         FROM generate_series(1, 5000)",
+        org = u(ORG),
+        inbox = u(INBOX),
+        thread = u(THREAD),
+        run = u(RUN),
+        principal = u(PRINCIPAL),
+    ))
+    .await
+    .expect("insert 5000 messages");
+    s.db.execute_unprepared(&format!(
+        "INSERT INTO outbox_delivery (message_id, channel_id, inbox_id, exempt, seq) \
+         SELECT m.id, '{channel}', m.inbox_id, false, m.seq FROM outbox_message m"
+    ))
+    .await
+    .expect("insert 5000 pending deliveries");
+    let done =
+        s.db.execute_unprepared(&format!(
+            "UPDATE outbox_delivery SET state = 'sending', claim_expires_at = now() + interval '1 hour' \
+             WHERE id = (SELECT id FROM outbox_delivery WHERE channel_id = '{channel}' ORDER BY seq LIMIT 1)"
+        ))
+        .await
+        .expect("one delivery goes to sending");
+    assert_eq!(done.rows_affected(), 1);
+    s.db.execute_unprepared("ANALYZE outbox_delivery").await.expect("analyze");
+
+    let sql = format!("EXPLAIN {}", PACING_COUNTS_SQL.replace("$1", &format!("'{channel}'")).replace("$2", "false"));
+    let rows = s.db.query_all_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("explain");
+    let plan: Vec<String> = rows.iter().map(|r| r.try_get_by_index::<String>(0).expect("a plan line")).collect();
+    let plan = plan.join("\n");
+    eprintln!("{plan}");
+    assert!(!plan.contains("outbox_delivery_lane_idx"), "the plan must not read the lane index:\n{plan}");
+    assert!(plan.contains("outbox_delivery_sending_idx"), "the plan must use the sending index:\n{plan}");
+}

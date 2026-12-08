@@ -81,8 +81,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.backoff_base_secs` | `AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS` | `30` | First retry delay. It doubles with each attempt, up to 1 hour. There is no attempt limit. Range: 1 to 3600. |
 | `outbox.retention_days` | `AGENT_HOST_OUTBOX__RETENTION_DAYS` | `30` | Sent, digested and dead deliveries older than this are deleted. Range: 1 to 3650, and `retention_days * 24` must be more than `max_age_hours`. |
 | `outbox.exempt_rate_limit_per_hour` | `AGENT_HOST_OUTBOX__EXEMPT_RATE_LIMIT_PER_HOUR` | `30` | Most exempt sends (approval requests) of one channel in one hour. It is separate from the channel's own `rate_limit_per_hour`. Range: 1 to 1000. |
-| `outbox.digest_max_items` | `AGENT_HOST_OUTBOX__DIGEST_MAX_ITEMS` | `50` | Most held messages of one agent inbox in one digest. The rest goes in the next send. Range: 2 to 500. The receiver must accept a body of `2 x digest_max_items x digest_item_max_chars` characters (each item body is in `data.items` and in `data.body`). A 413 or another permanent error makes every message of the digest `dead`. |
-| `outbox.digest_item_max_chars` | `AGENT_HOST_OUTBOX__DIGEST_ITEM_MAX_CHARS` | `2000` | Most characters of one message body in a digest. A longer body is cut. Range: 100 to 16384. The receiver must accept a body of `2 x digest_max_items x digest_item_max_chars` characters. A 413 or another permanent error makes every message of the digest `dead`. |
+| `outbox.digest_max_items` | `AGENT_HOST_OUTBOX__DIGEST_MAX_ITEMS` | `50` | Most held messages of one agent inbox in one digest. The rest goes in the next send. Range: 2 to 500. The message text of a digest is at most `2 x digest_max_items x digest_item_max_chars` characters: each item body is in `data.items` and in `data.body`. This counts the body text only. The receiver must accept the whole serialized request in bytes. The subjects, the ids, the timestamps, the thread ids, the heading and item lines of `data.body`, the CloudEvent envelope and extensions, JSON escaping and UTF-8 encoding all add to it. A 413 or another permanent error makes every message of the digest `dead`. |
+| `outbox.digest_item_max_chars` | `AGENT_HOST_OUTBOX__DIGEST_ITEM_MAX_CHARS` | `2000` | Most characters of one message body in a digest. A longer body is cut. Range: 100 to 16384. The message text of a digest is at most `2 x digest_max_items x digest_item_max_chars` characters. This counts the body text only. The receiver must accept the whole serialized request in bytes, which is larger (see `outbox.digest_max_items`). A 413 or another permanent error makes every message of the digest `dead`. |
 | `outbox.secret_key_file` | `AGENT_HOST_OUTBOX__SECRET_KEY_FILE` | not set | A file with exactly 32 bytes: the AES-256-GCM key that seals the webhook secrets. Every replica needs the same file. Without it, a webhook write is refused and every webhook delivery is a channel fault (`reason="secret"`). |
 | `outbox.webhook.allow_private_targets` | `AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS` | `false` | Allow a webhook target with an address that is not globally reachable. For local tests and development only. The host logs a warning when it is on. |
 | `outbox.webhook.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for webhook targets. It ADDs to the platform roots. The bundle must hold roots only. The host reads it once at boot. |
@@ -728,7 +728,26 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0010: the sending index
+
+Migration `m0010_add_outbox_sending_index` adds the partial index `outbox_delivery_sending_idx`.
+It changes no data. An old pod that already runs continues to work. An old pod that RESTARTS after
+m0010 does not start, for the same reason as with m0009.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then run
+these statements, and start the old image. If the database also has m0009, do the rollback steps
+of m0009 after these.
+
+```sql
+BEGIN;
+DROP INDEX outbox_delivery_sending_idx;
+DELETE FROM agent_host_migrations WHERE version = 'm0010_add_outbox_sending_index';
+COMMIT;
+```
+
 #### m0009: the outbox
+
+If the database also has m0010, do the rollback steps of m0010 first.
 
 Migration `m0009_create_outbox` makes the tables `delivery_settings`, `delivery_channel`,
 `outbox_message` and `outbox_delivery`, and adds the column `report` to the table `run`.

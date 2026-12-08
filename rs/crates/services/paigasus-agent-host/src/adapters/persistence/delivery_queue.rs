@@ -143,7 +143,10 @@ const SETTINGS_SQL: &str = "SELECT time_zone, quiet_start::text AS quiet_start, 
 /// `$1` = channel, `$2` = exempt (the lane's flag). The counts of the rate limit, on the database
 /// clock. A digest in flight counts as one send. A claim with an expired lease does not count. The
 /// one-hour bound is in the `WHERE` too, so the sent index limits the rows that the count reads.
-const PACING_COUNTS_SQL: &str = "SELECT count(*) FILTER (WHERE state = 'sent' AND sent_at > now() - interval '1 hour') AS sent_last_hour, \
+/// The `sending` rows are read through `outbox_delivery_sending_idx` (m0010). Public only so that a
+/// test can run `EXPLAIN` on this text.
+#[doc(hidden)]
+pub const PACING_COUNTS_SQL: &str = "SELECT count(*) FILTER (WHERE state = 'sent' AND sent_at > now() - interval '1 hour') AS sent_last_hour, \
      count(DISTINCT coalesce(digest_id, id)) FILTER (WHERE state = 'sending' AND claim_expires_at > now()) AS sending, \
      (EXTRACT(EPOCH FROM min(sent_at) FILTER (WHERE state = 'sent' AND sent_at > now() - interval '1 hour')) * 1000000)::bigint AS oldest_us, \
      (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS now_us \
