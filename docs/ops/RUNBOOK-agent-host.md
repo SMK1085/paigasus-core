@@ -226,9 +226,10 @@ The dashboard "Paigasus Agent Host" (`agent-host.json`) has five rows. This is h
 through them:
 
 1. **Inbox.** The event arrives. The insert rate rises. `agent_host_inbox_pending_events` goes
-   to 1, and the lag gauge shows the age of the event until a worker claims it.
-2. **Runs.** A worker claims the event. The claim rate rises. The run ends, and the run
-   `class` `completed` rises. The pending count goes back to 0.
+   to 1, and the lag gauge shows the age of the event.
+2. **Runs.** A worker claims the event. The claim rate rises. The event stays `pending` while the
+   run is in progress, so the lag gauge continues to rise. The run commits, and the run `class`
+   `completed` rises. The pending count goes back to 0.
 3. **Timers.** If the run set a timer, the timer row shows the scheduler lag and the fire lag.
    When the timer fires, the event goes into the inbox again (step 1).
 4. **Outbox.** If the run sent a message, the delivery result `sent` rises, and the latency
@@ -268,7 +269,11 @@ fills faster than the workers drain it.
 - The worker pool pauses after host faults (`agent_host_worker_host_fault_paused` is 1).
 - A lease is held by a pod that is stuck. The lease expires after `lease.ttl_secs`.
 - The model provider or the gateway is slow, so runs are long.
-- The workers are off (`worker.enabled = false`) on every pod.
+
+The sampler runs only on a pod with `worker.enabled = true`. If the workers are off on every pod,
+no sampler runs: the inbox gauges disappear, and this alert and `AgentHostInboxSamplerStale` do
+not fire. `TargetDown` does not fire either, because the pods still serve `/metrics`. Check
+`count(agent_host_inbox_lag_seconds)`. A result with no series means that no sampler runs.
 
 The gauge counts only inboxes of active agents with a model that this binary has. If an agent has a
 model that no pod has, its events wait with no worker. The sampler does not count these events, so
