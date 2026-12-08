@@ -16,32 +16,10 @@
 //! that automatically excludes all of the above without needing a label/function blocklist.
 
 use paigasus_observability::names::ALL;
-
-/// Strip a trailing histogram/summary suffix so `foo_seconds_bucket` matches the registered
-/// family `foo_seconds` (Prometheus expands a histogram into `_bucket`/`_sum`/`_count` series).
-fn normalize(id: &str) -> &str {
-    for suffix in ["_bucket", "_sum", "_count"] {
-        if let Some(base) = id.strip_suffix(suffix) {
-            return base;
-        }
-    }
-    id
-}
+use paigasus_observability::promql::{metric_idents, strip_series_suffix};
 
 fn is_known(id: &str) -> bool {
-    let normalized = normalize(id);
-    ALL.contains(&normalized) || ALL.contains(&id)
-}
-
-/// Extract every `iam_`/`gateway_`/`agent_host_`-prefixed token from a PromQL expression. Tokenizing by
-/// splitting on any char outside `[a-z0-9_]` and filtering to the three real metric prefixes
-/// discards label keys, function names, and template vars (`$__rate_interval` splits into
-/// `__rate_interval`, which fails the prefix check) without needing to enumerate them.
-fn metric_idents(expr: &str) -> Vec<String> {
-    expr.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
-        .filter(|token| !token.is_empty() && (token.starts_with("iam_") || token.starts_with("gateway_") || token.starts_with("agent_host_")))
-        .map(str::to_owned)
-        .collect()
+    ALL.contains(&strip_series_suffix(id)) || ALL.contains(&id)
 }
 
 /// Every entry under `dir_rel` whose file name ends with `suffix`, as `(repo_relative, absolute)`
@@ -185,11 +163,6 @@ fn dashboards_and_rules_reference_only_known_metrics() {
         "dashboards/rules reference unknown metrics (not in paigasus_observability::names::ALL):\n{}",
         unknown.into_iter().collect::<Vec<_>>().join("\n")
     );
-}
-
-#[test]
-fn metric_idents_sees_the_agent_host_prefix() {
-    assert_eq!(metric_idents("rate(agent_host_http_requests_total[5m])"), vec!["agent_host_http_requests_total".to_string()]);
 }
 
 /// The GitHub anchor of a Markdown heading line: drop the leading `#` marks and spaces, lower-case

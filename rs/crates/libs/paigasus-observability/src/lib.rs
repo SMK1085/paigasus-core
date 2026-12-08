@@ -9,6 +9,7 @@ pub mod grpc;
 pub mod health;
 pub mod http;
 pub mod names;
+pub mod promql;
 
 pub use correlation::{CorrelationLayer, RequestIds, Retryable, current_ids};
 pub use grpc::{describe_grpc, record_grpc};
