@@ -779,6 +779,14 @@ only the head of a lane, and a member of a digest in flight is not the head whil
 the old pod sends that message alone, and the new pod can have sent it in the digest too. This is
 the same at-least-once case as an expired claim between two new pods.
 
+A digest has a different identity from a single message. A single message uses its message id as
+the CloudEvent `id` and as the `webhook-id` header. A digest uses the digest id for both. Each item
+in `data.items` carries its own message id as `messageId`. So if a new pod sent a digest and its
+claim expired, an old dispatcher can send the members again one by one. Each repeat has its message
+id as `webhook-id`, and a receiver that deduplicates by `webhook-id` does not find it. A receiver
+that must not see a repeat deduplicates by the item `messageId`. Or do not run old and new
+dispatchers together while digest claims can exist.
+
 **Rollback.** The old binary does not run `down`. Stop every pod of the new version first. A
 delivery that is still `pending` or `sending` is then lost: no binary sends it after the rollback.
 Then do one of these steps:
@@ -1115,7 +1123,9 @@ waits while an earlier one retries. A dead message does not block the messages a
 Pacing: the dispatcher applies the quiet hours of the principal and the rate limit of the
 channel. The decision is made at each claim, under the channel lock, on the database clock. A
 message of an agent does not go out in the quiet hours of the principal's time zone, and at most
-`rate_limit_per_hour` sends of the channel go out in one hour. A digest is one send, so more
+`rate_limit_per_hour` paced sends of the channel go out in one hour. The queue counts paced sends
+and exempt sends separately. An exempt send (for example an approval request) does not count
+against `rate_limit_per_hour`. So one channel can send both counts in one hour. A digest is one send, so more
 messages than that can go out in one hour. A held message waits, and its
 delivery is marked `held`. An approval request ignores the quiet hours. It has a separate limit,
 `outbox.exempt_rate_limit_per_hour`, so it never waits behind held agent messages. A change of the
@@ -1123,7 +1133,10 @@ settings or of a channel makes the dispatcher decide again at the next claim.
 
 Digest: when pacing allows a send again, the held messages of one agent inbox go out in one send,
 a digest. The messages that are queued while pacing holds the channel are marked `held` when the
-hold ends, so they join the digest too. A digest starts at the oldest held message and takes the held messages after it, in
+hold ends, so they join the digest too. Exception: a change of the settings or of a channel that
+ends the hold clears `paced_until`. The next claim then does not mark these messages `held`. They
+can go out one by one, up to the rate limit, and not in one digest. No message is lost and the
+order holds. A digest starts at the oldest held message and takes the held messages after it, in
 `seq` order, up to `outbox.digest_max_items`. It stops at the first message that is not held or
 that waits for a retry, so it never skips a message. One held message goes out as a normal
 message. A digest is one CloudEvent of type `agents.outbox.digest` with the digest id as its `id`.
