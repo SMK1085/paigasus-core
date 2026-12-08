@@ -135,7 +135,7 @@ registration test.
 | `agent_host_lease_takeovers_total` | counter | none | `acquire_next`, after the take transaction commits (5.4); primed at 0 |
 | `agent_host_scheduler_last_success_timestamp_seconds` | gauge | none | `run_scheduler_loop`, only after a pass whose lag read succeeded; primed at loop start |
 | `agent_host_timer_fire_lag_seconds` | histogram | `kind` | `fire_one`, after `txn.commit()` succeeds, for `outcome = inserted` only; value `now() - scheduled_at` (not `next_fire_at`, which a back-off moves) |
-| `agent_host_outbox_delivery_latency_seconds` | histogram | `kind` | `PgDeliveryQueue::record`, `SendResult::Sent` branch, after commit; value from `SENT_SQL` `RETURNING` (5.7) |
+| `agent_host_outbox_delivery_latency_seconds` | histogram | `kind` | `PgDeliveryQueue::record`, `SendResult::Sent` branch, after commit; value from `SENT_SQL` (5.7) |
 | `agent_host_outbox_last_dead_timestamp_seconds` | gauge | none | where `agent_host_outbox_deliveries_total{result="dead"}` increases |
 | `agent_host_run_input_tokens` | histogram | none | `HelikonAgentRunner::run`, next to `record_usage(UsagePhase::Run, …)` |
 | `agent_host_run_output_tokens` | histogram | none | same |
@@ -242,12 +242,17 @@ Runbook anchors: `tests/drift.rs` in `paigasus-observability` gets a check that 
 
 ### 5.7 Outbox hooks
 
-- `SENT_SQL` gets `RETURNING EXTRACT(EPOCH FROM (sent_at - created_at))` over the delivery row's
-  own `created_at` (`outbox_delivery.created_at`). (My call: the delivery row, not the message
-  row, so a later digest or pacing step in SMA-792 PR 2 can move the base time in one place.) The
-  runbook says that the value includes any planned delay that PR 2 adds.
+- `SENT_SQL` returns the latency from `sent_at` to the base time
+  `coalesce(outbox_delivery.redriven_at, outbox_message.created_at)`. (Correction, 2026-12-08:
+  `outbox_delivery` has no `created_at` column, `m0009_create_outbox.rs`. This base time is the
+  one that `OLDEST_SQL` in `delivery_queue.rs` already uses. It is in one constant, so a later
+  pacing step can move it in one place.) The runbook says that the value includes any planned
+  delay.
 - A prime of `agent_host_outbox_deliveries_total{result="dead"}` for every `kind` value, in a
   `prime_outbox_metrics()` called from `main.rs`.
+- The dead counter increments in `application/outbox_loop.rs` (`Dispatcher::finish` and
+  `record_housekeeping`), not in `PgDeliveryQueue::record`. The outbox last-dead timestamp is set
+  at those two places.
 - These are the only outbox changes in phase 1 (C9).
 
 ### 5.8 Local stack and dashboard
@@ -308,13 +313,16 @@ each fault, in the way of `the_overhead_histogram_has_token_buckets`. It parses 
 3. **Late scheduler.** Run `run_scheduler_loop` (or its pass function) on `PgScheduler` with a
    timer that is overdue, and hold the fire with the existing `AfterInsertHook` seam. The rendered
    `agent_host_scheduler_lag_seconds` must be above 120, and the success timestamp fresh.
-4. **Dead outbox delivery.** Record a `SendResult::Permanent` for a claimed delivery. The rendered
+4. **Dead outbox delivery.** Run one `Dispatcher` pass whose sender returns
+   `SendResult::Permanent` for a claimed delivery. The rendered
    `agent_host_outbox_deliveries_total{result="dead",kind=…}` must go from 0 to 1, with a fresh
    outbox last-dead timestamp.
 
 Last, the test reads `agent-host.rules.yml` and checks that every metric name **and every label
 matcher** (for example `reason="max_attempts"`, `result="dead"`) in an alert expression occurs in
-the rendered text. It reuses the expression extraction of `tests/drift.rs`. The thresholds live
+the rendered text. The expression extraction of `tests/drift.rs` moves to a public
+`paigasus_observability::promql` module, so that both tests use it. `configured_builder()`
+becomes public for this test. The thresholds live
 only in the rules file; the Rust test does not copy them, except that its faults are sized to be
 above them.
 
