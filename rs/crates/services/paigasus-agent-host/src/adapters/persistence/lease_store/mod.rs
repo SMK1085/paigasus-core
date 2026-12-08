@@ -13,12 +13,27 @@ use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{LeaseRepository, StoreError};
 use paigasus_agent_host_core::run::LeaseToken;
-use paigasus_observability::names::{self, LeaseLostOperation};
+use paigasus_observability::names::{self, InboxDeadReason, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 pub use claim::DEAD_REASON;
-use take::{take, ttl_micros};
+pub use take::TAKE_SQL;
+use take::{Taken, take, ttl_micros};
+
+/// Sets the series of the inbox metrics to 0 at boot, so that `increase()` sees the first dead
+/// event and the first lease takeover.
+pub fn prime_inbox_metrics() {
+    InboxDeadReason::prime_all();
+    metrics::counter!(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL).increment(0);
+}
+
+/// Count one lease takeover. Call it only after the take committed.
+fn count_takeover(taken: &Taken) {
+    if taken.taken_over {
+        metrics::counter!(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL).increment(1);
+    }
+}
 
 /// The number of candidate inboxes that `acquire_next` locks.
 pub const CANDIDATE_LIMIT: u64 = 8;
@@ -42,26 +57,9 @@ macro_rules! active_agent_join {
     };
 }
 
-/// The age in seconds, on the database clock, of the oldest due pending event of every inbox of an
-/// active agent with a served model (SMA-790 §6.14, SMA-852 §6.8), or 0 when there is none. It has
-/// no lease and no lock filter: an event in a leased inbox, or in an inbox that another acquirer
-/// holds locked, still counts. So a backlog behind a long or stuck run shows. The argument is the
-/// placeholder of the model ids. The sub-select is not correlated, so Postgres runs it once (an
-/// InitPlan).
-macro_rules! lag_select {
-    ($models:literal) => {
-        concat!(
-            "(SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(e.received_at))::float8, 0) \
-              FROM inbox_event e JOIN inbox j ON j.id = e.inbox_id ",
-            active_agent_join!("j", $models),
-            " WHERE e.status = 'pending' AND e.not_before <= now())"
-        )
-    };
-}
-
 /// The number of `pending` events of the inboxes whose agent is archived (SMA-852 §6.8). No worker
 /// takes these inboxes, so the events stay. The sub-select is not correlated. The alias `g` keeps
-/// it apart from the alias `a` of `active_agent_join!`.
+/// it apart from the alias `a` of `active_agent_join!`. The inbox sampler reads it (SMA-910).
 macro_rules! archived_pending_select {
     () => {
         "(SELECT count(*) FROM inbox_event e JOIN inbox j ON j.id = e.inbox_id \
@@ -70,20 +68,20 @@ macro_rules! archived_pending_select {
     };
 }
 
+// After the macros: `macro_rules!` scope is textual, and the sampler statement uses both.
+mod sampler;
+
+pub use sampler::PgInboxSampler;
+
 /// `$1` = `CANDIDATE_LIMIT` and `$2` = the model ids that this host serves. An inbox of an active
 /// agent with a served model, with a pending event that is due and with no live lease, the oldest
-/// event first (SMA-790 §6.1). Each row carries `lag`, the value of `lag_select!`, and
-/// `archived_pending`, the value of `archived_pending_select!`; both are the same in every row
-/// (§6.14). `FOR NO KEY UPDATE OF i` locks the inbox row only, never the `agent` row. It does not
+/// event first (SMA-790 §6.1). The inbox gauges are not read here: the inbox sampler reads them
+/// (SMA-910). `FOR NO KEY UPDATE OF i` locks the inbox row only, never the `agent` row. It does not
 /// conflict with the `FOR KEY SHARE` lock of an `inbox_event` insert, so ingress never waits for an
 /// acquirer. The filter has no `attempts < max_attempts` term: an inbox with only exhausted events
 /// must still be taken, so that its claim moves them to `dead` (spec §8.4.1).
 pub const CANDIDATES_SQL: &str = concat!(
-    "SELECT i.id, i.org_id, ",
-    lag_select!("$2"),
-    " AS lag, ",
-    archived_pending_select!(),
-    " AS archived_pending \
+    "SELECT i.id, i.org_id \
      FROM inbox i ",
     active_agent_join!("i", "$2"),
     " CROSS JOIN LATERAL (SELECT min(e.received_at) AS oldest FROM inbox_event e \
@@ -95,22 +93,22 @@ pub const CANDIDATES_SQL: &str = concat!(
      FOR NO KEY UPDATE OF i SKIP LOCKED"
 );
 
-/// `$1` = the model ids. The lag and the archived-pending count when `CANDIDATES_SQL` gives no row.
-const LAG_SQL: &str = concat!("SELECT ", lag_select!("$1"), " AS lag, ", archived_pending_select!(), " AS archived_pending");
-
 /// `$1` = inbox, `$2` = token, `$3` = ttl in microseconds. Zero rows means that the lease is lost.
 /// It runs after `lock_live_lease`, so it does not wait on the row lock, and its expiry term reads
 /// the clock after the lock is held.
 const HEARTBEAT_SQL: &str = "UPDATE inbox_lease SET expires_at = clock_timestamp() + ($3::bigint * interval '1 microsecond') \
      WHERE inbox_id = $1 AND token = $2 AND expires_at > clock_timestamp()";
 
-/// `$1` = inbox, `$2` = token. A release expires the lease one microsecond in the past. The row
-/// stays, so the next token is larger.
+/// `$1` = inbox, `$2` = token. A release expires the lease one microsecond in the past and sets
+/// `released = true`, so the next take is not a takeover (SMA-910 spec §5.4). The row stays, so the
+/// next token is larger. A release after the expiry changes nothing, so a lease that ran past its
+/// expiry counts as a takeover when it is taken.
 ///
 /// The expiry term can be evaluated before a lock wait. That is harmless here: a release only moves
 /// `expires_at` into the past, so a late release changes nothing that a fence reads. A take changes
-/// the row, so Postgres checks the token term again after the wait.
-pub(crate) const RELEASE_SQL: &str = "UPDATE inbox_lease SET expires_at = clock_timestamp() - interval '1 microsecond' \
+/// the row, so Postgres checks the token term again after the wait. It is public so that the lease
+/// tests run the real statement.
+pub const RELEASE_SQL: &str = "UPDATE inbox_lease SET expires_at = clock_timestamp() - interval '1 microsecond', released = true \
      WHERE inbox_id = $1 AND token = $2 AND expires_at > clock_timestamp()";
 
 /// `$1` = run, `$2` = token. A release discards the open run of the handle. It has no expiry term.
@@ -207,43 +205,22 @@ pub(crate) fn lost(operation: LeaseLostOperation) {
 #[async_trait]
 impl LeaseRepository for PgLeaseStore {
     async fn acquire_next(&self, holder: &str, ttl: Duration) -> Result<Option<LeaseHandle>, StoreError> {
+        // A store that serves no model takes nothing. The inbox sampler reads the gauges.
         if self.models.is_empty() {
-            // The store takes nothing, but the archived-pending gauge counts per poll: an archived
-            // agent can hold pending events when this binary serves no model.
-            let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LAG_SQL, [Vec::<String>::new().into()]);
-            if let Some(row) = self.db.query_one_raw(stmt).await.map_err(store)? {
-                metrics::gauge!(names::AGENT_HOST_INBOX_LAG_SECONDS).set(row.try_get::<f64>("", "lag").map_err(store)?);
-                #[allow(clippy::cast_precision_loss, reason = "a count of events; a gauge is an f64")]
-                metrics::gauge!(names::AGENT_HOST_ARCHIVED_PENDING_EVENTS).set(row.try_get::<i64>("", "archived_pending").map_err(store)? as f64);
-            }
             return Ok(None);
         }
-        let models = self.models.clone();
         let txn = self.db.begin().await.map_err(store)?;
         let limit = i64::try_from(CANDIDATE_LIMIT).unwrap_or(i64::MAX);
-        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), models.clone().into()]);
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), self.models.clone().into()]);
         let rows = txn.query_all_raw(stmt).await.map_err(store)?;
-        // Every candidate row holds the same lag and the same archived-pending count. With no
-        // candidate, one small statement reads them.
-        let (lag, archived_pending) = match rows.first() {
-            Some(row) => (row.try_get::<f64>("", "lag").map_err(store)?, row.try_get::<i64>("", "archived_pending").map_err(store)?),
-            None => {
-                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LAG_SQL, [models.into()]);
-                match txn.query_one_raw(stmt).await.map_err(store)? {
-                    Some(row) => (row.try_get::<f64>("", "lag").map_err(store)?, row.try_get::<i64>("", "archived_pending").map_err(store)?),
-                    None => (0.0, 0),
-                }
-            }
-        };
-        metrics::gauge!(names::AGENT_HOST_INBOX_LAG_SECONDS).set(lag);
-        #[allow(clippy::cast_precision_loss, reason = "a count of events; a gauge is an f64")]
-        metrics::gauge!(names::AGENT_HOST_ARCHIVED_PENDING_EVENTS).set(archived_pending as f64);
         for row in rows {
             let id: Uuid = row.try_get("", "id").map_err(store)?;
             let org: Uuid = row.try_get("", "org_id").map_err(store)?;
-            if let Some(token) = take(&txn, id, holder, ttl).await? {
+            if let Some(taken) = take(&txn, id, holder, ttl).await? {
                 txn.commit().await.map_err(store)?;
-                return Ok(Some(LeaseHandle::new(InboxId::new(org, id), token, holder.to_string())));
+                // After the commit: a take that rolls back counts nothing.
+                count_takeover(&taken);
+                return Ok(Some(LeaseHandle::new(InboxId::new(org, id), taken.token, holder.to_string())));
             }
         }
         txn.commit().await.map_err(store)?;
@@ -251,9 +228,15 @@ impl LeaseRepository for PgLeaseStore {
     }
 
     /// It has no agent or model filter: the caller names the inbox. The resolver answers `NotFound`
-    /// for an inbox of an archived agent, so a run on it ends there (SMA-852 §6.8).
+    /// for an inbox of an archived agent, so a run on it ends there (SMA-852 §6.8). The take is one
+    /// statement outside a transaction, so it has committed when it returns, and a takeover counts
+    /// here as in `acquire_next`.
     async fn acquire(&self, inbox: &InboxId, holder: &str, ttl: Duration) -> Result<Option<LeaseHandle>, StoreError> {
-        Ok(take(&self.db, inbox.uuid(), holder, ttl).await?.map(|token| LeaseHandle::new(inbox.clone(), token, holder.to_string())))
+        let Some(taken) = take(&self.db, inbox.uuid(), holder, ttl).await? else {
+            return Ok(None);
+        };
+        count_takeover(&taken);
+        Ok(Some(LeaseHandle::new(inbox.clone(), taken.token, holder.to_string())))
     }
 
     async fn heartbeat(&self, handle: &LeaseHandle, ttl: Duration) -> Result<(), HeartbeatError> {
@@ -301,5 +284,34 @@ impl LeaseRepository for PgLeaseStore {
         txn.execute_raw(stmt).await.map_err(store)?;
         txn.commit().await.map_err(store)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+    use super::*;
+
+    #[test]
+    fn prime_inbox_metrics_sets_every_series_to_zero() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, prime_inbox_metrics);
+        let series: Vec<(String, Vec<String>, u64)> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(k, _, _, v)| {
+                let DebugValue::Counter(n) = v else { panic!("{k:?} is not a counter") };
+                (k.key().name().to_owned(), k.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect(), n)
+            })
+            .collect();
+        assert_eq!(series.len(), 3, "{series:?}");
+        for reason in ["max_attempts", "screened"] {
+            let label = vec![format!("reason={reason}")];
+            assert!(series.contains(&(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL.to_owned(), label, 0)), "{reason}: {series:?}");
+        }
+        assert!(series.contains(&(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL.to_owned(), vec![], 0)), "{series:?}");
     }
 }

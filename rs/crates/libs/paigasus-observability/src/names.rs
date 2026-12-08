@@ -162,10 +162,14 @@ pub const AGENT_HOST_INBOX_EVENTS_DUPLICATE_TOTAL: &str = "agent_host_inbox_even
 pub const AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL: &str = "agent_host_inbox_events_payload_mismatch_total";
 /// Lease losses of the agent host. The label `operation` is one value of `LeaseLostOperation`: `heartbeat`, `claim`, `commit`, `screen_out`, `back_off`, `host_fault`, `release_after_shutdown`, `deadline`, `flush`, `compaction`, `close_thread` or `compaction_guard`.
 pub const AGENT_HOST_LEASE_LOST_TOTAL: &str = "agent_host_lease_lost_total";
+/// Lease takes that found an expired lease that no release ended: a crash, a kill, a lost lease, a dropped lease or a re-take by the same holder. During a rolling deploy, each lease that an older binary released counts once. No label.
+pub const AGENT_HOST_LEASE_TAKEOVERS_TOTAL: &str = "agent_host_lease_takeovers_total";
 /// Claims that committed with at least one event. Each claim opens one run.
 pub const AGENT_HOST_CLAIMS_TOTAL: &str = "agent_host_claims_total";
-/// Inbox events that a claim moved to `dead` (spec §8.4.1).
+/// Inbox events moved to dead. Label: `reason` (`max_attempts`: a claim moved the event after the last attempt, `claim.rs`; `screened`: the screen moved it, `run_commit/screen.rs`).
 pub const AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL: &str = "agent_host_inbox_events_dead_total";
+/// The Unix time in seconds of the last inbox event that a claim moved to dead after the maximum attempts. A screened event does not set it. No label.
+pub const AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS: &str = "agent_host_inbox_last_dead_timestamp_seconds";
 // Agent host NATS source (spec §9.3).
 /// NATS messages ended with `term` because the body does not parse.
 pub const AGENT_HOST_NATS_MESSAGES_TERMINATED_TOTAL: &str = "agent_host_nats_messages_terminated_total";
@@ -188,9 +192,17 @@ pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_schedul
 pub const AGENT_HOST_SCHEDULER_LAG_SECONDS: &str = "agent_host_scheduler_lag_seconds";
 /// The Unix time in seconds of the last scheduler pass that finished.
 pub const AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS: &str = "agent_host_scheduler_last_pass_timestamp_seconds";
+/// The Unix time in seconds of the last scheduler pass whose lag read succeeded. The loop sets it
+/// at its start, and after each lag read that succeeds. A failed lag read does not move it
+/// (SMA-910). No label. The series exists only when `timers.enabled` is true.
+pub const AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS: &str = "agent_host_scheduler_last_success_timestamp_seconds";
+/// The time in seconds from the `scheduled_at` of a timer to the fire that inserted its event.
+/// It is recorded after the commit, and only when the fire inserted an event. Label: `kind`
+/// (`follow_up` or `schedule`). The series exists only when `timers.enabled` is true.
+pub const AGENT_HOST_TIMER_FIRE_LAG_SECONDS: &str = "agent_host_timer_fire_lag_seconds";
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
-// Agent host worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
+// Agent host worker run loop (SMA-790 spec §6.14).
 /// Runs that ended. Label: `class` (`completed`, `stopped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
 pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
 /// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
@@ -208,13 +220,24 @@ pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_t
 pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
 /// The age in seconds of the oldest due pending event (`status = 'pending'`, `not_before <= now()`)
 /// of every inbox of an active agent with a model this binary has, on the database clock, or 0 when there is
-/// none. An event in a leased or locked inbox counts too. Read in each poll of `acquire_next`.
-/// No label.
+/// none. The base time is `GREATEST(received_at, not_before)`: the age is the time since the event
+/// became due, so an event that comes back after a retry delay does not look old at once. An event
+/// in a leased or locked inbox counts too. The inbox sampler reads it every
+/// `inbox_sampler.interval_secs` (SMA-910). No label.
 pub const AGENT_HOST_INBOX_LAG_SECONDS: &str = "agent_host_inbox_lag_seconds";
+/// The number of `pending` events of the inboxes of an active agent with a model this binary has,
+/// due or not, capped at 100001 (the sampler stops the count there). An event that a run holds
+/// stays `pending` until the run commit, so it counts. The inbox sampler reads it in the same
+/// statement as the lag (SMA-910). No label.
+pub const AGENT_HOST_INBOX_PENDING_EVENTS: &str = "agent_host_inbox_pending_events";
 /// The number of `pending` events of the inboxes whose agent is archived (SMA-852). No worker takes
-/// these inboxes, so the events stay pending. It is read in the same statement as the lag, in each
-/// poll of `acquire_next`. No label.
+/// these inboxes, so the events stay pending. The inbox sampler reads it in the same statement as
+/// the lag (SMA-910). No label.
 pub const AGENT_HOST_ARCHIVED_PENDING_EVENTS: &str = "agent_host_archived_pending_events";
+/// The Unix time in seconds of the last inbox sample that succeeded. The sampler sets it at its
+/// start, and after each read that succeeds. A failed or timed-out read does not move it (SMA-910).
+/// No label.
+pub const AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS: &str = "agent_host_inbox_sampler_last_success_timestamp_seconds";
 /// A histogram of the `attempts` of an event when it goes to `done` or `dead`. No label.
 pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
 // Agent host S3 memory store (SMA-829 spec §6.11). No label holds a path or a key.
@@ -223,6 +246,9 @@ pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
 pub const AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL: &str = "agent_host_memory_s3_skipped_objects_total";
 /// S3 memory change sets that were partly applied. The store may hold part of the set. No label.
 pub const AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL: &str = "agent_host_memory_s3_partial_applies_total";
+/// Memory tool commands that the agent host refused. Label: `kind` (`conflict`, `cap`, `path`,
+/// `sealed`, `store`).
+pub const AGENT_HOST_MEMORY_REFUSALS_TOTAL: &str = "agent_host_memory_refusals_total";
 // Agent host context window: the token counters and the fixed overhead of a run. No label holds an agent.
 /// Input tokens of agent model calls. Labels: `kind` (`uncached`, `cache_read`, `cache_write`),
 /// `phase` (`run`, `flush`, `summary`).
@@ -232,6 +258,12 @@ pub const AGENT_HOST_OUTPUT_TOKENS_TOTAL: &str = "agent_host_output_tokens_total
 /// The estimated fixed overhead of one run, in tokens: the instructions, the tool definitions and
 /// the memory text of the run start. A histogram. No label.
 pub const AGENT_HOST_RUN_OVERHEAD_TOKENS: &str = "agent_host_run_overhead_tokens";
+/// The input tokens of the run phase of one run, cache reads and writes included. A histogram. No
+/// label. Flush and summary tokens stay in the aggregate counters.
+pub const AGENT_HOST_RUN_INPUT_TOKENS: &str = "agent_host_run_input_tokens";
+/// The output tokens of the run phase of one run. A histogram. No label. Flush and summary tokens
+/// stay in the aggregate counters.
+pub const AGENT_HOST_RUN_OUTPUT_TOKENS: &str = "agent_host_run_output_tokens";
 /// Runs whose fixed overhead is above the overhead budget of the agent. No label.
 pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead_budget_breaches_total";
 /// Compactions of agent threads. Labels: `policy` (`summarize`, `rotate`), `outcome` (`done`,
@@ -260,6 +292,10 @@ pub const AGENT_HOST_OUTBOX_DIGESTS_TOTAL: &str = "agent_host_outbox_digests_tot
 pub const AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS: &str = "agent_host_outbox_oldest_pending_age_seconds";
 /// The count of `dead` outbox deliveries. A gauge. No label.
 pub const AGENT_HOST_OUTBOX_DEAD_DELIVERIES: &str = "agent_host_outbox_dead_deliveries";
+/// Seconds from the base time of an outbox delivery to its recorded `sent`. A histogram. Label: `kind`. The base time is the later of the redrive time and the message creation time. It includes any delay that pacing or a digest adds later.
+pub const AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS: &str = "agent_host_outbox_delivery_latency_seconds";
+/// The Unix time in seconds of the last outbox delivery that went to dead (a permanent result or an expiry). A gauge. No label.
+pub const AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS: &str = "agent_host_outbox_last_dead_timestamp_seconds";
 /// Committed full run commits, labeled by the run report. Label: `report` (`message`, `silent`).
 pub const AGENT_HOST_RUN_REPORTS_TOTAL: &str = "agent_host_run_reports_total";
 // Agent host tool-call permissions (SMA-793 spec §5.7). No label holds a tool name, an org or an
@@ -573,6 +609,49 @@ impl LeaseLostOperation {
     }
 }
 
+/// The `reason` label of `AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL`. Every dead inbox event is counted
+/// through this type, so `ALL` lists every value that can be emitted and `prime_all` sets each series to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxDeadReason {
+    /// A claim moved the event to dead after the last attempt.
+    MaxAttempts,
+    /// The screen moved the event to dead.
+    Screened,
+}
+
+impl InboxDeadReason {
+    /// Every value of the label.
+    pub const ALL: [Self; 2] = [Self::MaxAttempts, Self::Screened];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MaxAttempts => "max_attempts",
+            Self::Screened => "screened",
+        }
+    }
+
+    /// Counts `n` dead events of this reason. A `MaxAttempts` count also sets the last-dead gauge
+    /// to the Unix time in seconds. A `Screened` count does not. A count of 0 does nothing.
+    pub fn count(self, n: u64) {
+        if n == 0 {
+            return;
+        }
+        metrics::counter!(AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "reason" => self.as_str()).increment(n);
+        if self == Self::MaxAttempts {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            metrics::gauge!(AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS).set(now);
+        }
+    }
+
+    /// Sets the series of every reason to 0, so that the first dead event of each is visible to `increase()`.
+    pub fn prime_all() {
+        for reason in Self::ALL {
+            metrics::counter!(AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "reason" => reason.as_str()).increment(0);
+        }
+    }
+}
+
 /// Every metric family this workspace emits — the drift test (`tests/drift.rs`) extracts every
 /// `iam_`/`gateway_`/`agent_host_`-prefixed identifier from the committed dashboard/rule `expr`s, strips a
 /// trailing `_bucket`/`_sum`/`_count` histogram/summary suffix, and asserts each one is in `ALL`.
@@ -586,8 +665,10 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_INBOX_EVENTS_DUPLICATE_TOTAL,
     AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL,
     AGENT_HOST_LEASE_LOST_TOTAL,
+    AGENT_HOST_LEASE_TAKEOVERS_TOTAL,
     AGENT_HOST_CLAIMS_TOTAL,
     AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL,
+    AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS,
     AGENT_HOST_NATS_MESSAGES_TERMINATED_TOTAL,
     AGENT_HOST_NATS_MESSAGES_TENANCY_SKIPPED_TOTAL,
     AGENT_HOST_NATS_MESSAGES_UNMAPPED_TOTAL,
@@ -598,6 +679,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS,
     AGENT_HOST_SCHEDULER_LAG_SECONDS,
     AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS,
+    AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS,
+    AGENT_HOST_TIMER_FIRE_LAG_SECONDS,
     AGENT_HOST_TIMER_TOOL_CALLS_TOTAL,
     AGENT_HOST_RUNS_TOTAL,
     AGENT_HOST_RUN_DURATION_SECONDS,
@@ -607,13 +690,18 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_WORKER_RESTARTS_TOTAL,
     AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
     AGENT_HOST_INBOX_LAG_SECONDS,
+    AGENT_HOST_INBOX_PENDING_EVENTS,
     AGENT_HOST_ARCHIVED_PENDING_EVENTS,
+    AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
     AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
+    AGENT_HOST_MEMORY_REFUSALS_TOTAL,
     AGENT_HOST_INPUT_TOKENS_TOTAL,
     AGENT_HOST_OUTPUT_TOKENS_TOTAL,
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
+    AGENT_HOST_RUN_INPUT_TOKENS,
+    AGENT_HOST_RUN_OUTPUT_TOKENS,
     AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
     AGENT_HOST_COMPACTIONS_TOTAL,
     AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
@@ -624,6 +712,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_OUTBOX_DIGESTS_TOTAL,
     AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
     AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
+    AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
+    AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
     AGENT_HOST_RUN_REPORTS_TOTAL,
     AGENT_HOST_TOOL_DECISIONS_TOTAL,
     AGENT_HOST_TOOL_DECISION_SECONDS,
@@ -735,6 +825,8 @@ mod tests {
             AGENT_HOST_INPUT_TOKENS_TOTAL,
             AGENT_HOST_OUTPUT_TOKENS_TOTAL,
             AGENT_HOST_RUN_OVERHEAD_TOKENS,
+            AGENT_HOST_RUN_INPUT_TOKENS,
+            AGENT_HOST_RUN_OUTPUT_TOKENS,
             AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
             AGENT_HOST_COMPACTIONS_TOTAL,
         ] {
@@ -753,6 +845,8 @@ mod tests {
             AGENT_HOST_OUTBOX_DIGESTS_TOTAL,
             AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
             AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
+            AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
+            AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
             AGENT_HOST_RUN_REPORTS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
@@ -776,6 +870,8 @@ mod tests {
             AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS,
             AGENT_HOST_SCHEDULER_LAG_SECONDS,
             AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS,
+            AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS,
+            AGENT_HOST_TIMER_FIRE_LAG_SECONDS,
             AGENT_HOST_TIMER_TOOL_CALLS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
@@ -793,7 +889,9 @@ mod tests {
             AGENT_HOST_WORKER_RESTARTS_TOTAL,
             AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
             AGENT_HOST_INBOX_LAG_SECONDS,
+            AGENT_HOST_INBOX_PENDING_EVENTS,
             AGENT_HOST_ARCHIVED_PENDING_EVENTS,
+            AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
             AGENT_HOST_EVENT_ATTEMPTS,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
@@ -804,6 +902,7 @@ mod tests {
     fn the_agent_host_memory_s3_families_are_registered() {
         assert!(ALL.contains(&AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL), "the S3 skipped counter is missing from ALL");
         assert!(ALL.contains(&AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL), "the S3 partial counter is missing from ALL");
+        assert!(ALL.contains(&AGENT_HOST_MEMORY_REFUSALS_TOTAL), "the memory refusals counter is missing from ALL");
     }
 
     #[test]
@@ -908,6 +1007,65 @@ mod tests {
     #[test]
     fn the_iam_tool_policy_recompile_family_is_registered() {
         assert!(ALL.contains(&IAM_TOOL_POLICY_RECOMPILE_RESULTS_TOTAL), "{IAM_TOOL_POLICY_RECOMPILE_RESULTS_TOTAL} is missing from ALL");
+    }
+
+    type Sample = (String, Vec<(String, String)>, metrics_util::debugging::DebugValue);
+
+    fn dead_snapshot(f: impl FnOnce()) -> Vec<Sample> {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, f);
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(k, _, _, v)| (k.key().name().to_owned(), k.key().labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect(), v))
+            .collect()
+    }
+
+    fn reason_counter(snap: &[Sample], reason: &str) -> Option<u64> {
+        use metrics_util::debugging::DebugValue;
+        snap.iter().find_map(|(n, l, v)| match v {
+            DebugValue::Counter(c) if n == AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL && l == &[("reason".to_owned(), reason.to_owned())] => Some(*c),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn inbox_dead_reason_prime_sets_both_series_to_zero() {
+        let snap = dead_snapshot(InboxDeadReason::prime_all);
+        assert_eq!(snap.iter().filter(|(n, _, _)| n == AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL).count(), 2);
+        assert_eq!(reason_counter(&snap, "max_attempts"), Some(0));
+        assert_eq!(reason_counter(&snap, "screened"), Some(0));
+        assert!(snap.iter().all(|(n, _, _)| n != AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS), "priming sets no gauge");
+    }
+
+    #[test]
+    fn a_max_attempts_count_sets_the_last_dead_gauge() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(|| InboxDeadReason::MaxAttempts.count(2));
+        assert_eq!(reason_counter(&snap, "max_attempts"), Some(2));
+        let gauge = snap.iter().find(|(n, _, _)| n == AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS);
+        let Some((_, labels, DebugValue::Gauge(v))) = gauge else { panic!("no gauge: {gauge:?}") };
+        assert!(labels.is_empty());
+        assert!(v.into_inner() > 1_700_000_000.0, "{v}");
+    }
+
+    #[test]
+    fn a_screened_count_sets_no_last_dead_gauge() {
+        let snap = dead_snapshot(|| InboxDeadReason::Screened.count(1));
+        assert_eq!(reason_counter(&snap, "screened"), Some(1));
+        assert!(snap.iter().all(|(n, _, _)| n != AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS));
+    }
+
+    #[test]
+    fn the_lease_takeover_counter_is_registered() {
+        assert!(ALL.contains(&AGENT_HOST_LEASE_TAKEOVERS_TOTAL), "the lease takeover counter is missing from ALL");
+    }
+
+    #[test]
+    fn the_last_dead_gauge_is_registered() {
+        assert!(ALL.contains(&AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS), "the last-dead gauge is missing from ALL");
     }
 
     #[test]

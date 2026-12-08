@@ -8,7 +8,7 @@
 
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::run::{CommitError, ScreenOut, ScreenResult, replace_nul};
-use paigasus_observability::names::{self, LeaseLostOperation};
+use paigasus_observability::names::{self, InboxDeadReason, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
@@ -39,7 +39,7 @@ impl PgRunCommitter {
         commit_or_poison(h, txn.commit()).await.map_err(|_| CommitError::OutcomeUnknown)?;
         let dead = u64::try_from(attempts.len()).unwrap_or(u64::MAX);
         if dead > 0 {
-            metrics::counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL).increment(dead);
+            InboxDeadReason::Screened.count(dead);
             metrics::counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL).increment(dead);
         }
         for n in attempts {

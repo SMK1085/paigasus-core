@@ -11,6 +11,9 @@ For the underlying design decisions, see:
 - `docs/superpowers/specs/2026-07-13-sma-446-gateway-m0-iam-auth-design.md` (AI Gateway M0
   walking skeleton + IAM-backed auth).
 
+The agent host has its own runbook: [`RUNBOOK-agent-host.md`](./RUNBOOK-agent-host.md). It holds the
+metric catalog, the dashboard tour and the alert entries of the `agent_host_*` metrics.
+
 ---
 
 ## 1. Overview
@@ -250,7 +253,8 @@ Two dashboards are provisioned automatically (`grafana/dashboards/{iam,gateway}.
 Alert rules live in `ops/observability/prometheus/rules/*.rules.yml` — one file per service plus
 `targets.rules.yml` for cross-service scrape-target health — and each is unit tested against
 synthetic series via `promtool test rules` using the paired `rules/tests/*.test.yml` as part of
-CI. Thresholds
+CI. The alerts of the agent host (`AgentHost*`) have their entries in
+[`RUNBOOK-agent-host.md`](./RUNBOOK-agent-host.md) section 4. Thresholds
 below are **starting points** — tune `for:` durations and numeric thresholds per environment
 (traffic volume, SLOs) once real data is available.
 

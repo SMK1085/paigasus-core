@@ -440,9 +440,12 @@ impl Dispatcher {
             SendResult::Permanent(_) => Some("dead"),
             SendResult::ChannelFault { .. } => None,
         };
-        if let Some(label) = label {
-            // A digest is one send, so it counts once here, as a single send does.
-            metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => label).increment(1);
+        // A digest is one send, so it counts once here, as a single send does. A dead digest also
+        // counts once, although every member row goes `dead`.
+        match label {
+            Some("dead") => count_dead(kind, 1),
+            Some(label) => metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => label).increment(1),
+            None => {}
         }
         if digest && matches!(result, SendResult::Sent { .. }) {
             metrics::counter!(names::AGENT_HOST_OUTBOX_DIGESTS_TOTAL, "kind" => kind.as_str()).increment(1);
@@ -567,7 +570,23 @@ fn record_housekeeping(h: &Housekept) {
     #[allow(clippy::cast_precision_loss, reason = "a count of rows far below 2^52")]
     metrics::gauge!(names::AGENT_HOST_OUTBOX_DEAD_DELIVERIES).set(h.dead as f64);
     for (kind, n) in &h.expired_by_kind {
-        metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => "dead").increment(*n);
+        count_dead(*kind, *n);
+    }
+}
+
+/// Counts `n` outbox deliveries of `kind` that went to dead, and sets the last-dead gauge to the
+/// Unix time in seconds. A permanent result and an expiry both call it.
+fn count_dead(kind: ChannelKind, n: u64) {
+    metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => "dead").increment(n);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    metrics::gauge!(names::AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS).set(now);
+}
+
+/// Sets the dead series of every channel kind to 0, so that the first dead delivery of each kind
+/// is visible to `increase()`.
+pub fn prime_outbox_metrics() {
+    for kind in [ChannelKind::Webhook, ChannelKind::Email] {
+        metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => "dead").increment(0);
     }
 }
 
@@ -1068,6 +1087,71 @@ mod tests {
             value(names::AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS, &[("kind", "webhook")]),
             Some(&DebugValue::Gauge(12.0.into()))
         );
+        let Some(&DebugValue::Gauge(stamp)) = value(names::AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS, &[]) else {
+            panic!("the expiry did not set the last-dead gauge");
+        };
+        assert!(stamp.into_inner() > 1_700_000_000.0, "{stamp}");
+    }
+
+    /// The value of the first sample of `name` that carries all `labels`.
+    fn sample<'a>(snapshot: &'a [(metrics_util::CompositeKey, Option<metrics::Unit>, Option<metrics::SharedString>, DebugValue)], name: &str, labels: &[(&str, &str)]) -> Option<&'a DebugValue> {
+        snapshot
+            .iter()
+            .find(|(key, _, _, _)| key.key().name() == name && labels.iter().all(|(k, want)| key.key().labels().any(|l| l.key() == *k && l.value() == *want)))
+            .map(|entry| &entry.3)
+    }
+
+    #[test]
+    fn prime_outbox_metrics_sets_both_dead_series_to_zero() {
+        let recorder = DebuggingRecorder::new();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        super::prime_outbox_metrics();
+        let snapshot = recorder.snapshotter().snapshot().into_vec();
+        for kind in ["webhook", "email"] {
+            assert_eq!(
+                sample(&snapshot, names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, &[("kind", kind), ("result", "dead")]),
+                Some(&DebugValue::Counter(0)),
+                "{kind}"
+            );
+        }
+        assert_eq!(snapshot.len(), 2, "the prime sets the two dead series and nothing else");
+    }
+
+    #[tokio::test]
+    async fn a_permanent_result_stamps_the_last_dead_gauge() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        let webhook = Arc::new(FakeChannel::new(ChannelKind::Webhook, Box::new(|| SendResult::Permanent("http 400".into()))));
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue, Some(webhook), None, true);
+        let recorder = DebuggingRecorder::new();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        d.run_pass(&rx).await;
+        let snapshot = recorder.snapshotter().snapshot().into_vec();
+        assert_eq!(
+            sample(&snapshot, names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, &[("kind", "webhook"), ("result", "dead")]),
+            Some(&DebugValue::Counter(1))
+        );
+        let Some(&DebugValue::Gauge(stamp)) = sample(&snapshot, names::AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS, &[]) else {
+            panic!("a permanent result did not set the last-dead gauge");
+        };
+        assert!(stamp.into_inner() > 1_700_000_000.0, "{stamp}");
+    }
+
+    #[tokio::test]
+    async fn a_sent_result_sets_no_last_dead_gauge() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        let webhook = Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()));
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue, Some(webhook), None, true);
+        let recorder = DebuggingRecorder::new();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        d.run_pass(&rx).await;
+        let snapshot = recorder.snapshotter().snapshot().into_vec();
+        assert_eq!(
+            sample(&snapshot, names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, &[("kind", "webhook"), ("result", "sent")]),
+            Some(&DebugValue::Counter(1))
+        );
+        assert_eq!(sample(&snapshot, names::AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS, &[]), None);
     }
 
     #[tokio::test]

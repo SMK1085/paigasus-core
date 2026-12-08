@@ -150,6 +150,12 @@
 # min_follow_up_delay_secs = 60           # the shortest follow-up, from the time of the tool call. Range 1 to 86400
 # max_agent_timers_created_per_day = 100  # the most agent timers one inbox makes in a rolling 24 hours. Range 1 to 10000
 
+# The inbox sampler (SMA-910). It runs with the worker pool and reads the inbox lag, the pending
+# count and the archived-pending count.
+# [inbox_sampler]
+# interval_secs = 15                      # the time between two reads. Range 1 to 60
+# timeout_secs = 5                        # the statement timeout and client deadline of one read. Range 1 to 60, less than interval_secs
+
 # The outbox of the send_message tool (SMA-792). See "Outbox" in the README.
 # [outbox]
 # enabled = true                          # run the dispatcher. false stops only the dispatcher; send_message still queues
