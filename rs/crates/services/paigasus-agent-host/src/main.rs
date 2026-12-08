@@ -63,7 +63,7 @@ use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
-use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher};
+use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
@@ -172,6 +172,7 @@ async fn serve() -> anyhow::Result<()> {
         prime_inbox_metrics();
         prime_compaction_metrics();
         prime_tool_decision_metrics();
+        prime_outbox_metrics();
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
@@ -921,6 +922,14 @@ fn describe_agent_host_metrics() {
         "Age in seconds of the oldest not-final outbox delivery, labeled by kind. It is 0 when none is pending."
     );
     describe_gauge!(names::AGENT_HOST_OUTBOX_DEAD_DELIVERIES, "Outbox deliveries in the state dead.");
+    describe_histogram!(
+        names::AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
+        "Seconds from the base time of an outbox delivery (the redrive time, or else the message creation time) to its recorded sent, labeled by kind. The value includes any planned delay that pacing or a digest adds later."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
+        "The Unix time in seconds of the last outbox delivery that went to dead (a permanent result or an expiry)."
+    );
     describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
     describe_counter!(

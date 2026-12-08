@@ -9,10 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_agent_host::adapters::persistence::delivery_queue::{PgDeliveryQueue, QueueSettings};
 use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
 use paigasus_agent_host_core::ids::PrincipalId;
 use paigasus_agent_host_core::outbox::{ChannelKind, ClaimRequest, ClaimedSend, DeliveryQueue, DeliveryStore, FaultReason, Recorded, RedriveOutcome, SendResult};
+use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::lease::insert_run;
@@ -97,6 +99,53 @@ async fn exec(db: &DatabaseConnection, sql: &str) {
 }
 
 /// The bigint column `n` of `sql`: here, a whole number of seconds from the database `now()`.
+/// The samples of the delivery latency histogram that `snapshot` holds, as `(kind, values)`.
+fn latency_samples(snapshot: Snapshotter) -> Vec<(String, Vec<f64>)> {
+    snapshot
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, _, _, _)| key.key().name() == names::AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS)
+        .map(|(key, _, _, value)| {
+            let kind = key.key().labels().find(|l| l.key() == "kind").map(|l| l.value().to_string()).expect("a kind label");
+            let DebugValue::Histogram(values) = value else { panic!("not a histogram") };
+            (kind, values.into_iter().map(|v| v.into_inner()).collect())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sent_record_measures_the_latency_from_the_message() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let message = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, message, "120 seconds").await;
+    let c = claim(&s.queue).await.expect("the head");
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    assert_eq!(s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Applied);
+    let samples = latency_samples(snapshotter);
+    assert_eq!(samples.len(), 1, "{samples:?}");
+    assert_eq!(samples[0].0, "webhook");
+    assert_eq!(samples[0].1.len(), 1, "{samples:?}");
+    assert!((119.0..300.0).contains(&samples[0].1[0]), "{samples:?}");
+}
+
+#[tokio::test]
+async fn a_permanent_record_measures_no_latency() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let message = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, message, "120 seconds").await;
+    let c = claim(&s.queue).await.expect("the head");
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    assert_eq!(s.queue.record(&c, &SendResult::Permanent("http 400".into())).await.expect("record"), Recorded::Applied);
+    assert!(latency_samples(snapshotter).is_empty());
+}
+
 async fn secs_from_now(db: &DatabaseConnection, sql: &str) -> i64 {
     scalar_i64(db, sql).await
 }

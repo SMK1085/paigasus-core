@@ -283,6 +283,10 @@ pub const AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL: &str = "agent_host_outbox_chan
 pub const AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS: &str = "agent_host_outbox_oldest_pending_age_seconds";
 /// The count of `dead` outbox deliveries. A gauge. No label.
 pub const AGENT_HOST_OUTBOX_DEAD_DELIVERIES: &str = "agent_host_outbox_dead_deliveries";
+/// Seconds from the base time of an outbox delivery to its recorded `sent`. A histogram. Label: `kind`. The base time is the later of the redrive time and the message creation time. It includes any delay that pacing or a digest adds later.
+pub const AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS: &str = "agent_host_outbox_delivery_latency_seconds";
+/// The Unix time in seconds of the last outbox delivery that went to dead (a permanent result or an expiry). A gauge. No label.
+pub const AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS: &str = "agent_host_outbox_last_dead_timestamp_seconds";
 /// Committed full run commits, labeled by the run report. Label: `report` (`message`, `silent`).
 pub const AGENT_HOST_RUN_REPORTS_TOTAL: &str = "agent_host_run_reports_total";
 // Agent host tool-call permissions (SMA-793 spec §5.7). No label holds a tool name, an org or an
@@ -693,6 +697,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL,
     AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
     AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
+    AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
+    AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
     AGENT_HOST_RUN_REPORTS_TOTAL,
     AGENT_HOST_TOOL_DECISIONS_TOTAL,
     AGENT_HOST_TOOL_DECISION_SECONDS,
@@ -821,6 +827,8 @@ mod tests {
             AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL,
             AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
             AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
+            AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
+            AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
             AGENT_HOST_RUN_REPORTS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
