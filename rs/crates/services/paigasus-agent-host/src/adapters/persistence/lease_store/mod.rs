@@ -57,26 +57,9 @@ macro_rules! active_agent_join {
     };
 }
 
-/// The age in seconds, on the database clock, of the oldest due pending event of every inbox of an
-/// active agent with a served model (SMA-790 §6.14, SMA-852 §6.8), or 0 when there is none. It has
-/// no lease and no lock filter: an event in a leased inbox, or in an inbox that another acquirer
-/// holds locked, still counts. So a backlog behind a long or stuck run shows. The argument is the
-/// placeholder of the model ids. The sub-select is not correlated, so Postgres runs it once (an
-/// InitPlan).
-macro_rules! lag_select {
-    ($models:literal) => {
-        concat!(
-            "(SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(e.received_at))::float8, 0) \
-              FROM inbox_event e JOIN inbox j ON j.id = e.inbox_id ",
-            active_agent_join!("j", $models),
-            " WHERE e.status = 'pending' AND e.not_before <= now())"
-        )
-    };
-}
-
 /// The number of `pending` events of the inboxes whose agent is archived (SMA-852 §6.8). No worker
 /// takes these inboxes, so the events stay. The sub-select is not correlated. The alias `g` keeps
-/// it apart from the alias `a` of `active_agent_join!`.
+/// it apart from the alias `a` of `active_agent_join!`. The inbox sampler reads it (SMA-910).
 macro_rules! archived_pending_select {
     () => {
         "(SELECT count(*) FROM inbox_event e JOIN inbox j ON j.id = e.inbox_id \
@@ -85,20 +68,20 @@ macro_rules! archived_pending_select {
     };
 }
 
+// After the macros: `macro_rules!` scope is textual, and the sampler statement uses both.
+mod sampler;
+
+pub use sampler::PgInboxSampler;
+
 /// `$1` = `CANDIDATE_LIMIT` and `$2` = the model ids that this host serves. An inbox of an active
 /// agent with a served model, with a pending event that is due and with no live lease, the oldest
-/// event first (SMA-790 §6.1). Each row carries `lag`, the value of `lag_select!`, and
-/// `archived_pending`, the value of `archived_pending_select!`; both are the same in every row
-/// (§6.14). `FOR NO KEY UPDATE OF i` locks the inbox row only, never the `agent` row. It does not
+/// event first (SMA-790 §6.1). The inbox gauges are not read here: the inbox sampler reads them
+/// (SMA-910). `FOR NO KEY UPDATE OF i` locks the inbox row only, never the `agent` row. It does not
 /// conflict with the `FOR KEY SHARE` lock of an `inbox_event` insert, so ingress never waits for an
 /// acquirer. The filter has no `attempts < max_attempts` term: an inbox with only exhausted events
 /// must still be taken, so that its claim moves them to `dead` (spec §8.4.1).
 pub const CANDIDATES_SQL: &str = concat!(
-    "SELECT i.id, i.org_id, ",
-    lag_select!("$2"),
-    " AS lag, ",
-    archived_pending_select!(),
-    " AS archived_pending \
+    "SELECT i.id, i.org_id \
      FROM inbox i ",
     active_agent_join!("i", "$2"),
     " CROSS JOIN LATERAL (SELECT min(e.received_at) AS oldest FROM inbox_event e \
@@ -109,9 +92,6 @@ pub const CANDIDATES_SQL: &str = concat!(
      LIMIT $1 \
      FOR NO KEY UPDATE OF i SKIP LOCKED"
 );
-
-/// `$1` = the model ids. The lag and the archived-pending count when `CANDIDATES_SQL` gives no row.
-const LAG_SQL: &str = concat!("SELECT ", lag_select!("$1"), " AS lag, ", archived_pending_select!(), " AS archived_pending");
 
 /// `$1` = inbox, `$2` = token, `$3` = ttl in microseconds. Zero rows means that the lease is lost.
 /// It runs after `lock_live_lease`, so it does not wait on the row lock, and its expiry term reads
@@ -225,37 +205,14 @@ pub(crate) fn lost(operation: LeaseLostOperation) {
 #[async_trait]
 impl LeaseRepository for PgLeaseStore {
     async fn acquire_next(&self, holder: &str, ttl: Duration) -> Result<Option<LeaseHandle>, StoreError> {
+        // A store that serves no model takes nothing. The inbox sampler reads the gauges.
         if self.models.is_empty() {
-            // The store takes nothing, but the archived-pending gauge counts per poll: an archived
-            // agent can hold pending events when this binary serves no model.
-            let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LAG_SQL, [Vec::<String>::new().into()]);
-            if let Some(row) = self.db.query_one_raw(stmt).await.map_err(store)? {
-                metrics::gauge!(names::AGENT_HOST_INBOX_LAG_SECONDS).set(row.try_get::<f64>("", "lag").map_err(store)?);
-                #[allow(clippy::cast_precision_loss, reason = "a count of events; a gauge is an f64")]
-                metrics::gauge!(names::AGENT_HOST_ARCHIVED_PENDING_EVENTS).set(row.try_get::<i64>("", "archived_pending").map_err(store)? as f64);
-            }
             return Ok(None);
         }
-        let models = self.models.clone();
         let txn = self.db.begin().await.map_err(store)?;
         let limit = i64::try_from(CANDIDATE_LIMIT).unwrap_or(i64::MAX);
-        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), models.clone().into()]);
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), self.models.clone().into()]);
         let rows = txn.query_all_raw(stmt).await.map_err(store)?;
-        // Every candidate row holds the same lag and the same archived-pending count. With no
-        // candidate, one small statement reads them.
-        let (lag, archived_pending) = match rows.first() {
-            Some(row) => (row.try_get::<f64>("", "lag").map_err(store)?, row.try_get::<i64>("", "archived_pending").map_err(store)?),
-            None => {
-                let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LAG_SQL, [models.into()]);
-                match txn.query_one_raw(stmt).await.map_err(store)? {
-                    Some(row) => (row.try_get::<f64>("", "lag").map_err(store)?, row.try_get::<i64>("", "archived_pending").map_err(store)?),
-                    None => (0.0, 0),
-                }
-            }
-        };
-        metrics::gauge!(names::AGENT_HOST_INBOX_LAG_SECONDS).set(lag);
-        #[allow(clippy::cast_precision_loss, reason = "a count of events; a gauge is an f64")]
-        metrics::gauge!(names::AGENT_HOST_ARCHIVED_PENDING_EVENTS).set(archived_pending as f64);
         for row in rows {
             let id: Uuid = row.try_get("", "id").map_err(store)?;
             let org: Uuid = row.try_get("", "org_id").map_err(store)?;

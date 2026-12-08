@@ -212,13 +212,24 @@ pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_t
 pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
 /// The age in seconds of the oldest due pending event (`status = 'pending'`, `not_before <= now()`)
 /// of every inbox of an active agent with a model this binary has, on the database clock, or 0 when there is
-/// none. An event in a leased or locked inbox counts too. Read in each poll of `acquire_next`.
-/// No label.
+/// none. The base time is `GREATEST(received_at, not_before)`: the age is the time since the event
+/// became due, so an event that comes back after a retry delay does not look old at once. An event
+/// in a leased or locked inbox counts too. The inbox sampler reads it every
+/// `inbox_sampler.interval_secs` (SMA-910). No label.
 pub const AGENT_HOST_INBOX_LAG_SECONDS: &str = "agent_host_inbox_lag_seconds";
+/// The number of `pending` events of the inboxes of an active agent with a model this binary has,
+/// due or not, capped at 100001 (the sampler stops the count there). An event that a run holds
+/// stays `pending` until the run commit, so it counts. The inbox sampler reads it in the same
+/// statement as the lag (SMA-910). No label.
+pub const AGENT_HOST_INBOX_PENDING_EVENTS: &str = "agent_host_inbox_pending_events";
 /// The number of `pending` events of the inboxes whose agent is archived (SMA-852). No worker takes
-/// these inboxes, so the events stay pending. It is read in the same statement as the lag, in each
-/// poll of `acquire_next`. No label.
+/// these inboxes, so the events stay pending. The inbox sampler reads it in the same statement as
+/// the lag (SMA-910). No label.
 pub const AGENT_HOST_ARCHIVED_PENDING_EVENTS: &str = "agent_host_archived_pending_events";
+/// The Unix time in seconds of the last inbox sample that succeeded. The sampler sets it at its
+/// start, and after each read that succeeds. A failed or timed-out read does not move it (SMA-910).
+/// No label.
+pub const AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS: &str = "agent_host_inbox_sampler_last_success_timestamp_seconds";
 /// A histogram of the `attempts` of an event when it goes to `done` or `dead`. No label.
 pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
 // Agent host S3 memory store (SMA-829 spec §6.11). No label holds a path or a key.
@@ -653,7 +664,9 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_WORKER_RESTARTS_TOTAL,
     AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
     AGENT_HOST_INBOX_LAG_SECONDS,
+    AGENT_HOST_INBOX_PENDING_EVENTS,
     AGENT_HOST_ARCHIVED_PENDING_EVENTS,
+    AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
     AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
@@ -838,7 +851,9 @@ mod tests {
             AGENT_HOST_WORKER_RESTARTS_TOTAL,
             AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
             AGENT_HOST_INBOX_LAG_SECONDS,
+            AGENT_HOST_INBOX_PENDING_EVENTS,
             AGENT_HOST_ARCHIVED_PENDING_EVENTS,
+            AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
             AGENT_HOST_EVENT_ATTEMPTS,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");

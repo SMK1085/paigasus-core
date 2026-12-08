@@ -203,7 +203,7 @@ async fn metrics_count_requests_with_the_agent_host_prefix() {
     let (_, after_probes) = support::http_status(port, "/metrics").await.expect("metrics");
     // Compare only the series of the HTTP metrics layer. The background tasks start after
     // `/readyz` answers 200 and set their own series on their first pass, which can end between
-    // the snapshots: the scheduler, and the worker pool with `agent_host_inbox_lag_seconds` and
+    // the snapshots: the scheduler, and the inbox sampler with `agent_host_inbox_lag_seconds` and
     // `agent_host_archived_pending_events`.
     let probe_samples = |text: &str| -> Vec<String> { agent_host_samples(text).into_iter().filter(|l| l.starts_with("agent_host_http_")).map(str::to_owned).collect() };
     assert_eq!(probe_samples(&before), probe_samples(&after_probes), "probes must not add an agent_host_http_* sample");
