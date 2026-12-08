@@ -25,15 +25,24 @@ const LATENCY_BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0,
 /// Buckets of the token histograms (tokens, not seconds).
 const TOKEN_BUCKETS: &[f64] = &[500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0, 32_000.0, 64_000.0, 128_000.0];
 
+/// Buckets of the run duration histogram (seconds): a run takes seconds to an hour.
+const RUN_DURATION_BUCKETS: &[f64] = &[0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
+
 static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 
 /// The builder that `init` installs: the latency buckets for every family, and the token buckets
-/// for the token histograms. A test builds a recorder from it, so a lost bucket reds the test.
-fn configured_builder() -> PrometheusBuilder {
+/// for the token histograms, and the run buckets for the run duration. A test builds a recorder
+/// from it, so a lost bucket reds the test.
+///
+/// It sets no idle timeout, and the staleness alerts of `agent-host.rules.yml` depend on that: a
+/// frozen gauge must stay in the render.
+pub fn configured_builder() -> PrometheusBuilder {
     PrometheusBuilder::new()
         .set_buckets(LATENCY_BUCKETS)
         .expect("static non-empty buckets")
         .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_OVERHEAD_TOKENS.to_owned()), TOKEN_BUCKETS)
+        .expect("static non-empty buckets")
+        .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_DURATION_SECONDS.to_owned()), RUN_DURATION_BUCKETS)
         .expect("static non-empty buckets")
 }
 
@@ -88,6 +97,33 @@ mod tests {
         assert!(text.contains("agent_host_run_overhead_tokens_bucket{le=\"4000\"} 1"), "{text}");
         assert!(text.contains("agent_host_run_overhead_tokens_bucket{le=\"2000\"} 0"), "{text}");
         assert!(!text.contains("agent_host_run_overhead_tokens_bucket{le=\"0.005\"}"), "{text}");
+    }
+
+    #[test]
+    fn the_run_duration_histogram_has_run_buckets() {
+        let recorder = configured_builder().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(names::AGENT_HOST_RUN_DURATION_SECONDS).record(1200.0);
+        });
+        let text = handle.render();
+        assert!(text.contains("agent_host_run_duration_seconds_bucket{le=\"1800\"} 1"), "{text}");
+        assert!(text.contains("agent_host_run_duration_seconds_bucket{le=\"600\"} 0"), "{text}");
+        assert!(!text.contains("agent_host_run_duration_seconds_bucket{le=\"0.005\"}"), "{text}");
+    }
+
+    #[test]
+    fn a_gauge_that_is_not_set_again_stays_in_the_render() {
+        let recorder = configured_builder().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            metrics::gauge!("obs_test_frozen_gauge").set(42.0);
+        });
+        // The first render registers the gauge for the idle check. The second one sees it unchanged.
+        let _ = handle.render();
+        handle.run_upkeep();
+        let text = handle.render();
+        assert!(text.lines().any(|l| l == "obs_test_frozen_gauge 42"), "{text}");
     }
 
     #[tokio::test]

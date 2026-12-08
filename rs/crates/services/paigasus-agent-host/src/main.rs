@@ -850,7 +850,7 @@ fn describe_agent_host_metrics() {
         "Unix time in seconds of the last scheduler pass that finished."
     );
     describe_counter!(names::AGENT_HOST_TIMER_TOOL_CALLS_TOTAL, "Timer tool calls, labeled by tool and outcome (ok or refused).");
-    // The worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
+    // The worker run loop (SMA-790 spec §6.14).
     describe_counter!(
         names::AGENT_HOST_RUNS_TOTAL,
         "Runs that ended, labeled by class (completed, stopped, deterministic, transient, host_fault, screened, discarded or shutdown)."
@@ -936,9 +936,8 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
         "Decision records that the agent host could not write. Each one gave a Deny."
     );
-    // The name is provisional until SMA-798 moves it to `names::`.
     describe_counter!(
-        "agent_host_memory_refusals_total",
+        names::AGENT_HOST_MEMORY_REFUSALS_TOTAL,
         "Memory tool commands that the agent host refused, labeled by kind (conflict, cap, path, sealed, store)."
     );
 }

@@ -190,7 +190,7 @@ pub const AGENT_HOST_SCHEDULER_LAG_SECONDS: &str = "agent_host_scheduler_lag_sec
 pub const AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS: &str = "agent_host_scheduler_last_pass_timestamp_seconds";
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
-// Agent host worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
+// Agent host worker run loop (SMA-790 spec §6.14).
 /// Runs that ended. Label: `class` (`completed`, `stopped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
 pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
 /// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
@@ -223,6 +223,9 @@ pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
 pub const AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL: &str = "agent_host_memory_s3_skipped_objects_total";
 /// S3 memory change sets that were partly applied. The store may hold part of the set. No label.
 pub const AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL: &str = "agent_host_memory_s3_partial_applies_total";
+/// Memory tool commands that the agent host refused. Label: `kind` (`conflict`, `cap`, `path`,
+/// `sealed`, `store`).
+pub const AGENT_HOST_MEMORY_REFUSALS_TOTAL: &str = "agent_host_memory_refusals_total";
 // Agent host context window: the token counters and the fixed overhead of a run. No label holds an agent.
 /// Input tokens of agent model calls. Labels: `kind` (`uncached`, `cache_read`, `cache_write`),
 /// `phase` (`run`, `flush`, `summary`).
@@ -608,6 +611,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
+    AGENT_HOST_MEMORY_REFUSALS_TOTAL,
     AGENT_HOST_INPUT_TOKENS_TOTAL,
     AGENT_HOST_OUTPUT_TOKENS_TOTAL,
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
@@ -799,6 +803,7 @@ mod tests {
     fn the_agent_host_memory_s3_families_are_registered() {
         assert!(ALL.contains(&AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL), "the S3 skipped counter is missing from ALL");
         assert!(ALL.contains(&AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL), "the S3 partial counter is missing from ALL");
+        assert!(ALL.contains(&AGENT_HOST_MEMORY_REFUSALS_TOTAL), "the memory refusals counter is missing from ALL");
     }
 
     #[test]
