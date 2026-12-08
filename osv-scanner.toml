@@ -3,7 +3,7 @@
 # This is the JS/Python counterpart to the `[advisories] ignore` list in rs/deny.toml, and
 # it is held to the same standard: an entry must explain why the vulnerable code path is
 # unreachable in this repo, or why no upgrade exists — not merely that the finding is
-# inconvenient. `rs/deny.toml`'s RUSTSEC-2023-0071 entry is the model. An unjustified
+# inconvenient. `rs/deny.toml`'s RUSTSEC-2026-0543 entry is the model. An unjustified
 # waiver is worse than the alert backlog it replaces, because it is invisible.
 #
 # Prefer fixing over waiving. For a pinned npm transitive, add a range-scoped selector to
