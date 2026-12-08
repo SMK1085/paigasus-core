@@ -693,13 +693,13 @@ impl MembershipRepository for InMemoryMemberships {
             });
         }
         // `memberships` is a `HashMap`, so `retain`'s iteration order is unspecified — sort to
-        // match `DETACH_PROJECT_SQL`'s `ORDER BY created_at, id` (same key `list_by_principal`
+        // match `DETACH_PROJECT_SQL`'s `ORDER BY created_at, id` (same key `list_by_principal_uuid_trusted`
         // already sorts on below), so the fake agrees with Postgres and with itself run to run.
         deleted.sort_by_key(|r| (r.created_at, r.id));
         Ok(deleted)
     }
 
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         let memberships = self.0.memberships.lock().unwrap();
         let mut items: Vec<&Membership> = memberships.values().filter(|m| m.principal_id.uuid() == principal).collect();
         items.sort_by_key(|m| (m.created_at, m.id));
@@ -737,7 +737,7 @@ impl MembershipListQuery for InMemoryMemberships {
                 if stored != principal.canonical() {
                     return Err(RepositoryError::PrnMismatch);
                 }
-                self.list_by_principal(principal.uuid(), u64::MAX, 0).await?
+                self.list_by_principal_uuid_trusted(principal.uuid(), u64::MAX, 0).await?
             }
             MembershipAxis::Node(node) => self.node_rows(node, u64::MAX, 0).await?,
         };
@@ -786,7 +786,7 @@ impl PrincipalRepository for InMemoryTenancyPrincipals {
 
 /// In-memory `MembershipRepository` fake built for `principal_context`'s own paging tests
 /// (SMA-632 Task 2): `seed_for` seeds a fixed row count for one principal, and
-/// `list_call_count` reports how many times `list_by_principal` ran, so a test can assert both
+/// `list_call_count` reports how many times `list_by_principal_uuid_trusted` ran, so a test can assert both
 /// the returned row count and the number of pages the loop fetched. Every other
 /// `MembershipRepository` method panics — this fake exercises paging only, mirroring
 /// `authenticate_token.rs`/`authenticate_api_key.rs`'s own private `InMemoryMemberships` test
@@ -814,7 +814,7 @@ impl InMemoryMembershipRepository {
         }
     }
 
-    /// How many times `list_by_principal` has been called.
+    /// How many times `list_by_principal_uuid_trusted` has been called.
     pub fn list_call_count(&self) -> usize {
         self.list_calls.load(Ordering::SeqCst)
     }
@@ -823,21 +823,21 @@ impl InMemoryMembershipRepository {
 #[async_trait]
 impl MembershipRepository for InMemoryMembershipRepository {
     async fn attach(&self, _membership: &Membership, _stamp: &Stamp) -> Result<MembershipRecord, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn attach_in(&self, _tx: &dyn Transaction, _membership: &Membership, _stamp: &Stamp) -> Result<MembershipRecord, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn find(&self, _id: Uuid) -> Result<Option<MembershipRecord>, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn detach(&self, _id: Uuid) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn detach_in(&self, _tx: &dyn Transaction, _id: Uuid) -> Result<Vec<MembershipRecord>, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         self.list_calls.fetch_add(1, Ordering::SeqCst);
         let rows = self.rows.lock().unwrap();
         let items = rows.get(&principal).cloned().unwrap_or_default();

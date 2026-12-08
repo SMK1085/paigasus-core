@@ -252,17 +252,17 @@ async fn detach_org_cascades_but_leaves_other_principals_untouched() {
     let p2_org = membership_at(&ids, &principal2, TenancyNodeRef::Organization(org.id.clone()), clock.now());
     let p2_org_record = repo.attach(&p2_org, &stamp_of(&p2_org)).await.unwrap();
 
-    assert_eq!(repo.list_by_principal(principal1.uuid(), 10, 0).await.unwrap().len(), 3);
-    assert_eq!(repo.list_by_principal(principal2.uuid(), 10, 0).await.unwrap().len(), 1);
+    assert_eq!(repo.list_by_principal_uuid_trusted(principal1.uuid(), 10, 0).await.unwrap().len(), 3);
+    assert_eq!(repo.list_by_principal_uuid_trusted(principal2.uuid(), 10, 0).await.unwrap().len(), 1);
 
     // Detaching principal 1's org membership cascades: its team + project memberships in
     // that org go with it, but principal 2's org membership is untouched.
     repo.detach(p1_org_record.id).await.expect("detach should succeed");
     assert!(
-        repo.list_by_principal(principal1.uuid(), 10, 0).await.unwrap().is_empty(),
+        repo.list_by_principal_uuid_trusted(principal1.uuid(), 10, 0).await.unwrap().is_empty(),
         "principal 1's memberships should all be gone"
     );
-    let p2_remaining = repo.list_by_principal(principal2.uuid(), 10, 0).await.unwrap();
+    let p2_remaining = repo.list_by_principal_uuid_trusted(principal2.uuid(), 10, 0).await.unwrap();
     assert_eq!(p2_remaining.len(), 1, "principal 2's org membership must survive principal 1's cascade");
     assert_eq!(p2_remaining[0].id, p2_org_record.id);
 }
@@ -278,7 +278,7 @@ async fn detach_unknown_id_is_not_found() {
 }
 
 #[tokio::test]
-async fn list_by_principal_orders_by_created_at_and_paginates() {
+async fn list_by_principal_uuid_trusted_orders_by_created_at_and_paginates() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };
@@ -295,12 +295,12 @@ async fn list_by_principal_orders_by_created_at_and_paginates() {
     let project_membership = membership_at(&ids, &principal, TenancyNodeRef::Project(project.id.clone()), base + Duration::seconds(2));
     let project_record = repo.attach(&project_membership, &stamp_of(&project_membership)).await.unwrap();
 
-    let page1 = repo.list_by_principal(principal.uuid(), 2, 0).await.unwrap();
+    let page1 = repo.list_by_principal_uuid_trusted(principal.uuid(), 2, 0).await.unwrap();
     assert_eq!(page1.len(), 2);
     assert_eq!(page1[0].id, org_record.id, "page 1 item 0 should be the earliest (org)");
     assert_eq!(page1[1].id, team_record.id, "page 1 item 1 should be the team membership");
 
-    let page2 = repo.list_by_principal(principal.uuid(), 2, 2).await.unwrap();
+    let page2 = repo.list_by_principal_uuid_trusted(principal.uuid(), 2, 2).await.unwrap();
     assert_eq!(page2.len(), 1);
     assert_eq!(page2[0].id, project_record.id, "page 2 should hold the remaining (project) item");
 }
@@ -336,9 +336,9 @@ async fn list_on_org_node_returns_its_members() {
 /// later reads" defect this issue exists to remove.
 ///
 /// Covers all nine arms: attaches an org, a team AND a project membership for the same
-/// principal (so `list_by_principal` exercises every arm of `LIST_BY_PRINCIPAL_SQL` in one
+/// principal (so `list_by_principal_uuid_trusted` exercises every arm of `LIST_BY_PRINCIPAL_SQL` in one
 /// call), then for each of the three node kinds asserts `find` (one `FIND_SQL` arm),
-/// `list_by_principal` (one `LIST_BY_PRINCIPAL_SQL` arm) and `MembershipListQuery::list` on the
+/// `list_by_principal_uuid_trusted` (one `LIST_BY_PRINCIPAL_SQL` arm) and `MembershipListQuery::list` on the
 /// node axis (which routes to `LIST_BY_ORG_SQL`/`LIST_BY_TEAM_SQL`/`LIST_BY_PROJECT_SQL`
 /// respectively) all agree on the
 /// creator. Each membership is stamped by a DISTINCT actor: three memberships sharing one
@@ -377,9 +377,9 @@ async fn every_membership_read_path_agrees_on_the_creator() {
     let project_membership = Membership::new(ids.new_membership_id(), principal.clone(), TenancyNodeRef::Project(project.id.clone()), &project_stamp);
     let project_attached = repo.attach(&project_membership, &project_stamp).await.unwrap();
 
-    // One `list_by_principal` call exercises all three `LIST_BY_PRINCIPAL_SQL` UNION arms at
+    // One `list_by_principal_uuid_trusted` call exercises all three `LIST_BY_PRINCIPAL_SQL` UNION arms at
     // once, since all three memberships belong to this same principal.
-    let by_principal = repo.list_by_principal(principal.uuid(), 50, 0).await.unwrap();
+    let by_principal = repo.list_by_principal_uuid_trusted(principal.uuid(), 50, 0).await.unwrap();
 
     let cases: [(&paigasus_iam_core::MembershipRecord, TenancyNodeRef, &PrincipalId, &str); 3] = [
         (&org_attached, TenancyNodeRef::Organization(org.id.clone()), &org_actor, "LIST_BY_ORG_SQL"),
@@ -393,7 +393,7 @@ async fn every_membership_read_path_agrees_on_the_creator() {
         let found = repo.find(attached.id).await.unwrap().expect("membership exists");
         assert_eq!(found.created_by, expected, "FIND_SQL must select created_by ({node_list_label})");
 
-        let from_principal_list = by_principal.iter().find(|r| r.id == attached.id).expect("membership present in list_by_principal");
+        let from_principal_list = by_principal.iter().find(|r| r.id == attached.id).expect("membership present in list_by_principal_uuid_trusted");
         assert_eq!(from_principal_list.created_by, expected, "LIST_BY_PRINCIPAL_SQL must select created_by ({node_list_label})");
 
         let by_node = repo.list(&MembershipAxis::Node(node.clone()), None, 50, 0).await.unwrap();

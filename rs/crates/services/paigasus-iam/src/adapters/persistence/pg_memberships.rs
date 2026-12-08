@@ -10,8 +10,10 @@
 //! **Listing guards (SMA-649).** `MembershipListQuery::list` is the wire listing. It
 //! confirms the supplied PRN against the stored row on both axes before any row is read:
 //! `node_list_sql` for a node, `principal_list_uuid` for a principal (`NotFound` if absent,
-//! `PrnMismatch` on a difference). `MembershipRepository::list_by_principal` filters on a bare
-//! uuid and is for server-resolved ids only (authn introspection).
+//! `PrnMismatch` on a difference). `MembershipRepository::list_by_principal_uuid_trusted` filters on a bare
+//! uuid and confirms no PRN. It is for trusted callers only: the caller holds a `PrincipalId`
+//! that the server resolved, or the caller confirmed the supplied PRN against the stored
+//! principal before the call.
 
 use super::entities::{membership, organization, principal, project, team};
 use super::map_err;
@@ -61,7 +63,7 @@ fn model_to_actor(raw: Option<String>) -> Option<PrincipalId> {
     raw.and_then(|s| Prn::parse(&s).ok()).map(PrincipalId::from_prn)
 }
 
-/// Row shape shared by every raw-SQL membership listing (`find`/`list_by_principal`/
+/// Row shape shared by every raw-SQL membership listing (`find`/`list_by_principal_uuid_trusted`/
 /// `MembershipListQuery::list`): each variant of the union joins `membership` to its own target's table
 /// for that node's prn (D5: memberships carry no prn of their own, only the FK uuid).
 #[derive(Debug, Clone, FromQueryResult)]
@@ -101,7 +103,7 @@ SELECT m.id, pr.prn, pj.prn, m.created_at, m.created_by FROM "membership" m
   JOIN "principal" pr ON pr.id = m.principal_id JOIN "project" pj ON pj.id = m.project_id
  WHERE m.id = $1"#;
 
-/// `list_by_principal`'s UNION-ALL shape (binding SQL), `ORDER BY created_at, id` (rule 9)
+/// `list_by_principal_uuid_trusted`'s UNION-ALL shape (binding SQL), `ORDER BY created_at, id` (rule 9)
 /// with `LIMIT`/`OFFSET` bind params. `$4` is the SMA-676 kind filter; NULL = any kind.
 const LIST_BY_PRINCIPAL_SQL: &str = r#"
 SELECT m.id, pr.prn AS principal_prn, o.prn AS node_prn, m.created_at, m.created_by
@@ -119,7 +121,7 @@ SELECT m.id, pr.prn, pj.prn, m.created_at, m.created_by FROM "membership" m
 ORDER BY created_at, id LIMIT $2 OFFSET $3"#;
 
 /// `MembershipListQuery::list`'s node-axis single-target-table shape (no UNION needed — the node kind is already
-/// known from the resolved ref), same ordering/pagination as `list_by_principal`. `$4` is the
+/// known from the resolved ref), same ordering/pagination as `list_by_principal_uuid_trusted`. `$4` is the
 /// SMA-676 kind filter; NULL = any kind.
 const LIST_BY_ORG_SQL: &str = r#"
 SELECT m.id, pr.prn AS principal_prn, o.prn AS node_prn, m.created_at, m.created_by
@@ -374,7 +376,7 @@ impl MembershipRepository for PgMembershipRepository {
         Ok(deleted)
     }
 
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         self.list_rows(LIST_BY_PRINCIPAL_SQL, principal, None, limit, offset).await
     }
 }

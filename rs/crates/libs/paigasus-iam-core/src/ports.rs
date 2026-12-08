@@ -278,11 +278,13 @@ pub trait MembershipRepository: Send + Sync {
     /// columns, so these records are the only place the cascaded PRNs exist; each becomes one
     /// audit entry and one event, all sharing the call's single correlation id.
     async fn detach_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Vec<MembershipRecord>, RepositoryError>;
-    /// Filters on a bare uuid and does NOT confirm a PRN. For callers that hold a
-    /// server-resolved `PrincipalId` only (authn introspection,
-    /// `principal_context::load_all_memberships`). A PRN from the wire goes through
-    /// [`MembershipListQuery::list`], which confirms it against storage (SMA-649).
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
+    /// Filters on a bare uuid and confirms no PRN. Trusted callers only: the caller holds a
+    /// `PrincipalId` that the server resolved, or the caller confirmed the supplied PRN against
+    /// the stored principal before the call. Any other PRN from the wire goes through
+    /// [`MembershipListQuery::list`], which confirms it against storage (SMA-649). Callers today:
+    /// `principal_context::load_all_memberships` (server-resolved) and
+    /// `agent_principals::user_in_org` (confirmed by `standing`).
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
 }
 
 /// Which axis a membership listing reads: one principal's memberships, or one node's. The

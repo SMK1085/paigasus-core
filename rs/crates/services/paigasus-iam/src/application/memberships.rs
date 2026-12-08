@@ -354,7 +354,7 @@ mod tests {
             unimplemented!("this test double only exercises attach")
         }
 
-        async fn list_by_principal(&self, _principal: Uuid, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+        async fn list_by_principal_uuid_trusted(&self, _principal: Uuid, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
             unimplemented!("this test double only exercises attach")
         }
     }

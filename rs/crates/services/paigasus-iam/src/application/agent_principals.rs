@@ -182,7 +182,9 @@ impl AgentPrincipalService {
         }
         let mut offset = 0;
         loop {
-            let page = self.memberships.list_by_principal(principal.uuid(), MAX_LIMIT, offset).await?;
+            // The id came from the wire. `standing` checked `is_stored_form` and loaded the stored
+            // principal with `find_principal` before this call, so the trusted read is safe here.
+            let page = self.memberships.list_by_principal_uuid_trusted(principal.uuid(), MAX_LIMIT, offset).await?;
             for row in &page {
                 // A stored row always holds a valid node PRN. A row that does not is a storage
                 // fault, not an answer.

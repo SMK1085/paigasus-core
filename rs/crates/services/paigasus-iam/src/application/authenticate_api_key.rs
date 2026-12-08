@@ -379,10 +379,10 @@ mod tests {
         }
     }
 
-    /// `list_by_principal` fake: a plain, insertion-ordered map keyed by principal uuid —
+    /// `list_by_principal_uuid_trusted` fake: a plain, insertion-ordered map keyed by principal uuid —
     /// mirrors `authenticate_token.rs`'s own `InMemoryMemberships` test fake. The other
     /// `MembershipRepository` methods are unused by `AuthenticateApiKey` (only ever calls
-    /// `list_by_principal`) and panic if invoked.
+    /// `list_by_principal_uuid_trusted`) and panic if invoked.
     #[derive(Default)]
     struct InMemoryMemberships {
         rows: Mutex<HashMap<Uuid, Vec<MembershipRecord>>>,
@@ -427,7 +427,7 @@ mod tests {
         async fn detach_in(&self, _tx: &dyn paigasus_iam_core::Transaction, _id: Uuid) -> Result<Vec<MembershipRecord>, RepositoryError> {
             unimplemented!("AuthenticateApiKey never calls detach_in")
         }
-        async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+        async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
             let rows = self.rows.lock().unwrap();
             let items = rows.get(&principal).cloned().unwrap_or_default();
             Ok(items.into_iter().skip(offset as usize).take(limit as usize).collect())
