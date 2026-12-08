@@ -36,6 +36,8 @@ pub struct PacingInput {
 pub enum Pacing {
     Send,
     /// Do not send now. `hint` is the earliest time that the decision can change.
+    /// `None` means that the caller rechecks after a short delay. A hold that only in-flight
+    /// sends cause has no hint, because a failed send frees a slot at any time.
     Hold {
         hint: Option<Timestamp>,
     },
@@ -77,6 +79,11 @@ pub fn decide(input: &PacingInput) -> Pacing {
         return Pacing::Hold { hint: quiet_end_after(q, input.now) };
     }
     if input.sent_last_hour.saturating_add(input.sending) >= input.limit_per_hour {
+        // The sent count alone is under the limit: only in-flight sends fill it. A failed
+        // send frees a slot at once, so give no hint and let the caller recheck soon.
+        if input.sent_last_hour < input.limit_per_hour {
+            return Pacing::Hold { hint: None };
+        }
         return Pacing::Hold {
             hint: input.oldest_sent_in_hour.and_then(|t| t.checked_add(HOUR).ok()),
         };
@@ -142,6 +149,18 @@ mod tests {
         let q = quiet("Europe/Berlin", "22:00", "07:00");
         assert!(in_quiet(&q, at("2026-12-07T22:00:00+01:00")), "22:00 is quiet");
         assert!(!in_quiet(&q, at("2026-12-08T07:00:00+01:00")), "07:00 is not quiet");
+    }
+
+    #[test]
+    fn an_in_flight_hold_has_no_hint() {
+        let input = PacingInput {
+            limit_per_hour: 10,
+            sent_last_hour: 9,
+            sending: 1,
+            oldest_sent_in_hour: Some(ts("2026-12-07T10:05:00Z")),
+            ..input(ts("2026-12-07T10:30:00Z"), false, None)
+        };
+        assert_eq!(decide(&input), Pacing::Hold { hint: None });
     }
 
     #[test]
