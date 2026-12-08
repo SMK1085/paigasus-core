@@ -790,9 +790,11 @@ Do not run old and new dispatchers at the same time. This is not enough alone. S
 dispatcher before the old version starts, and a repeat can still happen. A receiver can accept a
 digest, and the host can fail to record the result. The claim of the digest stays in `sending`. It
 expires after the old version starts. Then the old dispatcher sends the members one by one with
-their own ids. Before the old version starts, check that no such claim exists. Run
-`SELECT count(*) FROM outbox_delivery WHERE state = 'sending' AND digest_id IS NOT NULL;`. The
-result must be 0. A claim that has not expired yet also counts, so wait and run the query again.
+their own ids. After every pod of the new version has stopped, run
+`SELECT count(*) FROM outbox_delivery WHERE state = 'sending' AND digest_id IS NOT NULL;`. With no
+pod running, nothing moves these rows out of `sending`, so the count does not go down by itself.
+If the count is 0, no digest can repeat. If it is not 0, the old version can send the members of
+these digests again. Then the receiver must deduplicate by the item `messageId`.
 
 **Rollback.** The old binary does not run `down`. Stop every pod of the new version first. A
 delivery that is still `pending` or `sending` is then lost: no binary sends it after the rollback.
