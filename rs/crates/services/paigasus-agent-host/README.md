@@ -731,12 +731,14 @@ rollback past a migration always needs a manual step.
 #### m0010: the sending index
 
 Migration `m0010_add_outbox_sending_index` adds the partial index `outbox_delivery_sending_idx`.
-It changes no data. An old pod that already runs continues to work. An old pod that RESTARTS after
-m0010 does not start, for the same reason as with m0009.
+It changes no data. An old pod that already runs continues to work with the schema. An old pod that
+RESTARTS after m0010 does not start, for the same reason as with m0009.
 
 **Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then run
-these statements, and start the old image. If the database also has m0009, do the rollback steps
-of m0009 after these.
+these statements, and start the old image. Do the rollback steps of m0009 only when the target
+binary is older than m0009. A binary that has m0009 but not m0010 (for example the first outbox
+release) needs m0009 in place. For such a rollback, keep m0009 and remove only the m0010 index and
+its migration row, as in the statements below.
 
 ```sql
 BEGIN;
@@ -747,7 +749,9 @@ COMMIT;
 
 #### m0009: the outbox
 
-If the database also has m0010, do the rollback steps of m0010 first.
+Do the rollback steps of m0009 only when the target binary is older than m0009. If the database
+also has m0010, do the rollback steps of m0010 first. If the target binary has m0009, keep m0009 and
+do only the steps of m0010.
 
 Migration `m0009_create_outbox` makes the tables `delivery_settings`, `delivery_channel`,
 `outbox_message` and `outbox_delivery`, and adds the column `report` to the table `run`.
@@ -762,6 +766,18 @@ Error: migration failed under the advisory lock: Custom Error: Migration file of
 ```
 
 So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+
+An old dispatcher does not apply pacing. Its claim query does not read `paced_until`, `held`, the
+quiet hours or the rate limit of the channel. It sends each due delivery alone, and it does not make
+digests. So during a mixed-version rollout a message can go out during quiet hours, over the rate
+limit, or alone instead of in a digest. A `held` delivery can also go out alone. To keep pacing
+strict, stop or drain every old dispatcher before the first new dispatcher starts.
+
+An old dispatcher does not send a message twice and does not lose one because of a digest. It claims
+only the head of a lane, and a member of a digest in flight is not the head while the head is
+`sending`. An old dispatcher can claim a digest head after the claim of the new pod expired. Then
+the old pod sends that message alone, and the new pod can have sent it in the digest too. This is
+the same at-least-once case as an expired claim between two new pods.
 
 **Rollback.** The old binary does not run `down`. Stop every pod of the new version first. A
 delivery that is still `pending` or `sending` is then lost: no binary sends it after the rollback.
