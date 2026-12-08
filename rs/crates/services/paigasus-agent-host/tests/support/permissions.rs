@@ -9,8 +9,9 @@
 //! The boot probe (SMA-793 task 19) checks the dependencies before the pool starts, so the stack
 //! also starts the fakes that the probe needs: a gRPC fake IAM (the `[iam]` address; it knows the
 //! key of `iam_api_key_file` and scopes it to `fake_iam::HOST_ORG`) and a gateway that answers
-//! the `GET` health call of the screen route with 204. A test sets `iam` and `screen_status` to
-//! make one probe step fail, and calls `delete_decision_stream` to fail the PubAck step.
+//! the `GET` health call of the screen route with 204. It answers a screened call (`POST`) with no
+//! finding. A test sets `iam` and `screen_status` to make one probe step fail, and calls
+//! `delete_decision_stream` to fail the PubAck step.
 //!
 //! The in-process tests that build a `HelikonAgentRunner` get their tool-call policy from
 //! [`policy_with`] or [`test_policy`].
@@ -162,14 +163,16 @@ impl PermissionsStack {
     }
 }
 
-/// A gateway that answers `GET` on the screen route with the status in `status`, and nothing else.
+/// A gateway that answers `GET` on the screen route with the status in `status`, and a `POST`
+/// (one screened tool call) with detection on and no finding. It serves nothing else.
 async fn serve_screen_health(status: Arc<AtomicU16>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let app = axum::Router::new().route(
         paigasus_agent_host::adapters::permissions::screen_client::SCREEN_PATH,
         axum::routing::get(move || {
             let code = axum::http::StatusCode::from_u16(status.load(Ordering::SeqCst)).expect("a valid status");
             async move { code }
-        }),
+        })
+        .post(|| async { axum::Json(serde_json::json!({"detection": "on", "findings": []})) }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind the screen health route");
     let addr = listener.local_addr().expect("local addr");

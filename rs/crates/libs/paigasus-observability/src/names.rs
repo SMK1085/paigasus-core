@@ -237,6 +237,28 @@ pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead
 /// Compactions of agent threads. Labels: `policy` (`summarize`, `rotate`), `outcome` (`done`,
 /// `failed`, `ineffective`, `context_exceeded`, `no_memory_tool`). No label holds an agent.
 pub const AGENT_HOST_COMPACTIONS_TOTAL: &str = "agent_host_compactions_total";
+// Agent host outbox (SMA-792). No label holds an org, a principal, a target or a message text.
+/// Outbox messages that a committed run wrote. No label.
+pub const AGENT_HOST_OUTBOX_MESSAGES_TOTAL: &str = "agent_host_outbox_messages_total";
+/// Outbox messages that a committed run wrote with no delivery, because the principal has no
+/// enabled channel. No label.
+pub const AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL: &str = "agent_host_outbox_undeliverable_total";
+/// Run commits whose host line for `/messages/recent.md` was dropped, because a cap or a
+/// conflict refused it. The messages stay queued. No label.
+pub const AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL: &str = "agent_host_outbox_recent_skipped_total";
+/// Outbox deliveries that reached a result. Labels: `kind` (`webhook`, `email`), `result` (`sent`,
+/// `retry`, `dead`). `dead` counts a permanent error and an expiry by the age rule.
+pub const AGENT_HOST_OUTBOX_DELIVERIES_TOTAL: &str = "agent_host_outbox_deliveries_total";
+/// Channel faults of outbox sends. Labels: `kind` (`webhook`, `email`), `reason` (`auth`,
+/// `target`, `secret`, `tls`, `connect`, `redirect`).
+pub const AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL: &str = "agent_host_outbox_channel_faults_total";
+/// The age in seconds of the oldest not-final outbox delivery. A gauge. Label: `kind`. It is 0
+/// when no delivery of the kind is pending.
+pub const AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS: &str = "agent_host_outbox_oldest_pending_age_seconds";
+/// The count of `dead` outbox deliveries. A gauge. No label.
+pub const AGENT_HOST_OUTBOX_DEAD_DELIVERIES: &str = "agent_host_outbox_dead_deliveries";
+/// Committed full run commits, labeled by the run report. Label: `report` (`message`, `silent`).
+pub const AGENT_HOST_RUN_REPORTS_TOTAL: &str = "agent_host_run_reports_total";
 // Agent host tool-call permissions (SMA-793 spec §5.7). No label holds a tool name, an org or an
 // argument.
 /// Final decisions of agent tool calls. Labels: `decision` (`allow`, `deny`, `defer`), `tier`
@@ -591,6 +613,14 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
     AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
     AGENT_HOST_COMPACTIONS_TOTAL,
+    AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
+    AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
+    AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
+    AGENT_HOST_OUTBOX_DELIVERIES_TOTAL,
+    AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL,
+    AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
+    AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
+    AGENT_HOST_RUN_REPORTS_TOTAL,
     AGENT_HOST_TOOL_DECISIONS_TOTAL,
     AGENT_HOST_TOOL_DECISION_SECONDS,
     AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
@@ -703,6 +733,22 @@ mod tests {
             AGENT_HOST_RUN_OVERHEAD_TOKENS,
             AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
             AGENT_HOST_COMPACTIONS_TOTAL,
+        ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_outbox_families_are_registered() {
+        for name in [
+            AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
+            AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
+            AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
+            AGENT_HOST_OUTBOX_DELIVERIES_TOTAL,
+            AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL,
+            AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
+            AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
+            AGENT_HOST_RUN_REPORTS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

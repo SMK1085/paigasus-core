@@ -236,6 +236,7 @@ mod tests {
 
     fn worker_settings() -> WorkerSettings {
         WorkerSettings {
+            outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,
                 max_attempts: 5,
@@ -278,6 +279,7 @@ mod tests {
         let leases = Arc::new(leases);
         let runner = Arc::new(runner);
         let ports = WorkerPorts {
+            ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(claims)),
             committer: Arc::new(FakeCommitter::default()),

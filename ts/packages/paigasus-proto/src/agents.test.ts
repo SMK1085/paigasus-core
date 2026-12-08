@@ -5,9 +5,11 @@ import { OutboxMessageSchema, TimerFiredSchema, TimerKind, TimerOrigin } from '.
 
 describe('agents/v1 types', () => {
   it('creates an OutboxMessage', () => {
-    const msg = create(OutboxMessageSchema, { runPrn: 'p', text: 'hi' });
-    expect(msg.runPrn).toBe('p');
-    expect(msg.text).toBe('hi');
+    const msg = create(OutboxMessageSchema, { subject: 'Report', body: 'done', inboxPrn: 'p', agentId: 'a' });
+    expect(msg.subject).toBe('Report');
+    expect(msg.body).toBe('done');
+    expect(msg.inboxPrn).toBe('p');
+    expect(msg.items).toEqual([]);
   });
 
   it('has the agents type name', () => {

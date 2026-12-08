@@ -51,7 +51,19 @@ pub fn completed_record(claim: &Claim, scope: MemoryScope) -> RunRecord {
         nonce: "0123456789abcdef0123456789abcdef".to_string(),
         close_thread: false,
         memory: MemoryCommitSet::new(scope, MemoryChangeSet::new()),
+        outbox: Vec::new(),
     }
+}
+
+/// Like [`committer`], with the fault point `faults`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn committer_with_faults(db: &DatabaseConnection, faults: Arc<dyn paigasus_agent_host_core::fault::FaultPoint>) -> Arc<PgRunCommitter> {
+    Arc::new(PgRunCommitter::new(
+        db.clone(),
+        MemoryCommit::InTransaction(PgMemoryStore::new(db.clone())),
+        MemoryCaps::default(),
+        faults,
+    ))
 }
 
 /// A committer on `db` with the in-transaction memory store, the default caps and no fault.

@@ -380,6 +380,19 @@ pub struct WhoAmIResponseDto {
     pub expires_at: Option<DateTime<Utc>>,
     pub memberships: Vec<MembershipDto>,
     pub role_grants: Vec<RoleGrantRefDto>,
+    /// The email of the caller's user; empty for a service account. `From` leaves it empty: the
+    /// handler sets it with [`WhoAmIResponseDto::with_email`].
+    pub email: String,
+}
+
+impl WhoAmIResponseDto {
+    /// The response with the caller's email. `None` (a service account) is the empty string, as
+    /// on gRPC.
+    #[must_use]
+    pub fn with_email(mut self, email: Option<String>) -> Self {
+        self.email = email.unwrap_or_default();
+        self
+    }
 }
 
 impl From<PrincipalContext> for WhoAmIResponseDto {
@@ -400,6 +413,7 @@ impl From<PrincipalContext> for WhoAmIResponseDto {
             expires_at,
             memberships: ctx.memberships.into_iter().map(MembershipDto::from).collect(),
             role_grants: ctx.role_grants.into_iter().map(RoleGrantRefDto::from).collect(),
+            email: String::new(),
         }
     }
 }

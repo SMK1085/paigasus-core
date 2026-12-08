@@ -65,6 +65,10 @@ pub struct FakeIam {
     agent_set: std::sync::Mutex<Option<pb::GetCompiledAgentPoliciesResponse>>,
     /// The org of the scope of every gateway key ([`GATEWAY_KEY_PREFIX`]). The default is [`HOST_ORG`].
     gateway_key_org: std::sync::Mutex<Uuid>,
+    /// The `email` of the `WhoAmI` answer (SMA-792). Empty by default.
+    who_am_i_email: std::sync::Mutex<String>,
+    /// The `authorization` metadata of each `WhoAmI` request, in arrival order.
+    who_am_i_credentials: std::sync::Mutex<Vec<String>>,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -85,6 +89,8 @@ impl FakeIam {
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
             agent_set: std::sync::Mutex::new(None),
             gateway_key_org: std::sync::Mutex::new(HOST_ORG),
+            who_am_i_email: std::sync::Mutex::default(),
+            who_am_i_credentials: std::sync::Mutex::default(),
         })
     }
 
@@ -92,6 +98,16 @@ impl FakeIam {
     /// org than the IAM key).
     pub fn set_gateway_key_org(&self, org: Uuid) {
         *self.gateway_key_org.lock().expect("the gateway key org lock") = org;
+    }
+
+    /// Set the `email` of the `WhoAmI` answer.
+    pub fn set_who_am_i_email(&self, email: &str) {
+        *self.who_am_i_email.lock().expect("the email lock") = email.to_owned();
+    }
+
+    /// The `authorization` metadata of each `WhoAmI` request, in arrival order.
+    pub fn who_am_i_credentials(&self) -> Vec<String> {
+        self.who_am_i_credentials.lock().expect("the who_am_i credential lock").clone()
     }
 
     /// How many `IntrospectApiKey` calls arrived.
@@ -195,8 +211,11 @@ impl AuthnService for Svc {
         }))
     }
 
-    async fn who_am_i(&self, _request: Request<WhoAmIRequest>) -> Result<Response<WhoAmIResponse>, Status> {
-        Err(Status::unimplemented("not served"))
+    async fn who_am_i(&self, request: Request<WhoAmIRequest>) -> Result<Response<WhoAmIResponse>, Status> {
+        let credential = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+        self.0.who_am_i_credentials.lock().expect("the who_am_i credential lock").push(credential);
+        let email = self.0.who_am_i_email.lock().expect("the email lock").clone();
+        Ok(Response::new(WhoAmIResponse { email, ..Default::default() }))
     }
 }
 

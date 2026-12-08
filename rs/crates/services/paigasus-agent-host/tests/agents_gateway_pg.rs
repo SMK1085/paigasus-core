@@ -73,6 +73,7 @@ fn router(db: &DatabaseConnection, gateway: GatewayModels) -> Router {
             inboxes: Arc::new(support::fake_inbox::FakeInbox::empty()),
             ingress: None,
             agents: Some(admin),
+            delivery: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(db.clone())),
         },
         None,

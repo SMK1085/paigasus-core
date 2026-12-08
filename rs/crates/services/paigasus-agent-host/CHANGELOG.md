@@ -79,6 +79,18 @@ manifest sets `publish = false`.
   Nothing registers them for a run before SMA-790.
 - The `[timers]` config section, with the creation budget.
 - The event type `agents.timer.fired`.
+- The outbox (SMA-792). The tool `send_message` queues a message to the principal of the inbox.
+  The run commit writes it, and the outbox dispatcher sends it to the webhook and email channels of
+  the principal, at least once, in order per inbox and channel. The migration `m0009_create_outbox`
+  adds the outbox and settings tables and `run.report`. See "Outbox" in the README.
+- The settings API of the delivery channels: the REST routes under
+  `/v1/orgs/{org}/principals/{principal}/delivery` and the gRPC service `DeliverySettingsService`.
+  Two new error codes: `delivery-precondition-failed` (412) and `target-not-allowed` (400).
+- The `[outbox]` config section, with `[outbox.webhook]` and `[outbox.smtp]`.
+- The outbox metrics `agent_host_outbox_messages_total`, `agent_host_outbox_undeliverable_total`,
+  `agent_host_outbox_recent_skipped_total`, `agent_host_outbox_deliveries_total`,
+  `agent_host_outbox_channel_faults_total`, `agent_host_outbox_oldest_pending_age_seconds`,
+  `agent_host_outbox_dead_deliveries` and `agent_host_run_reports_total`.
 
 ### Changed
 

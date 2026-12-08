@@ -364,7 +364,15 @@ mod tests {
     }
 
     fn scripted_agent(turns: Vec<Vec<ScriptedCall>>) -> (LlmAgent<RunCtx, SharedModel, String>, Arc<ToolTiers>) {
-        build_agent(&def(&["memory"]), SharedModel::new(ScriptedModel::new(turns)), None, 0, workspace()).expect("the tools have distinct names")
+        build_agent(
+            &def(&["memory"]),
+            SharedModel::new(ScriptedModel::new(turns)),
+            None,
+            0,
+            workspace(),
+            std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
+        )
+        .expect("the tools have distinct names")
     }
 
     /// Helikon pin (spec §5.5, C1): the context has mode `Default` and the policy, and every tool
@@ -395,7 +403,14 @@ mod tests {
 
     #[test]
     fn two_tools_with_one_name_are_refused() {
-        let Err(err) = build_agent(&def(&["memory", "memory"]), SharedModel::new(ScriptedModel::new(vec![])), None, 0, workspace()) else {
+        let Err(err) = build_agent(
+            &def(&["memory", "memory"]),
+            SharedModel::new(ScriptedModel::new(vec![])),
+            None,
+            0,
+            workspace(),
+            std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
+        ) else {
             panic!("a duplicate name is refused");
         };
         assert_eq!(err.0, "memory");

@@ -8,7 +8,11 @@
 //! 1. **Key scope.** The `scope_prn` of an API key is Root or exactly the target org. Out of
 //!    scope runs the probe ([`refusal_after_probe`]) and then refuses.
 //! 2. **The self-query.** `IsAuthorized` with the caller's own credential, the caller's own
-//!    principal PRN, the action, and the org PRN. There is no owner path.
+//!    principal PRN, the action, and the org PRN.
+//!
+//! [`authorize_org`] itself has no owner path. The delivery settings (SMA-792 spec §5.4) add one
+//! in `application::delivery`: a principal manages its own settings without the self-query when
+//! [`may_act_in_org`] holds and the principal has an inbox in the org.
 //!
 //! [`deny_unknown`] is step 2 of §6.5: the probe against the nil org, for an id with no row.
 
@@ -66,7 +70,8 @@ pub enum AuthError {
 }
 
 /// Spec §6.5 steps 3 and 4: the key scope (the probe on a refusal), then the self-query with
-/// `action` against `org`. There is no owner path.
+/// `action` against `org`. It has no owner path: the owner path of the delivery settings is
+/// [`may_act_in_org`], which the delivery service checks before it calls this function.
 pub(crate) async fn authorize_org(iam: &dyn Iam, caller: &Caller, org: Uuid, action: &'static str) -> Result<(), AuthError> {
     if let CallerKind::ApiKey { scope_prn } = &caller.kind
         && !key_scope_allows(scope_prn, org)
@@ -74,6 +79,18 @@ pub(crate) async fn authorize_org(iam: &dyn Iam, caller: &Caller, org: Uuid, act
         return Err(refusal_after_probe(iam, caller, org, action).await);
     }
     self_query(iam, caller, org, action).await
+}
+
+/// May the caller act in `org` at all, by the same rules as [`authorize_org`] but with no IAM
+/// call? An API key needs a scope that [`key_scope_allows`] allows. An OIDC caller needs a
+/// membership of `org`. It grants no action: the delivery service uses it for the owner path
+/// only (SMA-792 spec §5.4), so a key scoped to org A cannot change its settings in org B.
+#[must_use]
+pub(crate) fn may_act_in_org(caller: &Caller, org: Uuid) -> bool {
+    match &caller.kind {
+        CallerKind::ApiKey { scope_prn } => key_scope_allows(scope_prn, org),
+        CallerKind::Oidc { member_orgs } => member_orgs.contains(&org),
+    }
 }
 
 /// Spec §6.5 step 2: the answer for an id with no row. It runs the self-query with `action`
@@ -168,10 +185,11 @@ pub(crate) fn iam_reason(status: &Status) -> Option<String> {
     (info.domain == *paigasus_proto::error::IAM_DOMAIN).then(|| info.reason.clone())
 }
 
-/// Map an error of the self-query. `PermissionDenied` is read by its reason:
+/// Map an error of the self-query, or of another IAM call with the caller's own credential
+/// (`WhoAmI` for the delivery settings). `PermissionDenied` is read by its reason:
 /// `principal-inactive` and `provisioning-failed` are IAM refusing the caller's credential (401).
 /// Any other `PermissionDenied` means that IAM denied a self-query, which is a fault (500).
-fn authz_error(err: IamError) -> AuthError {
+pub(crate) fn authz_error(err: IamError) -> AuthError {
     match err {
         IamError::Connect(_) => AuthError::IamUnavailable,
         IamError::Rpc(status) => match status.code() {

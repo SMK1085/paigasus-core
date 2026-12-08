@@ -97,6 +97,7 @@ fn worker_with_screen(db: &DatabaseConnection, store: Arc<PgLeaseStore>, model: 
     models.register("scripted", SharedModel::new(model));
     let models = Arc::new(models);
     let ports = WorkerPorts {
+        ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,
         committer: committer(db),
@@ -113,6 +114,7 @@ fn worker_with_screen(db: &DatabaseConnection, store: Arc<PgLeaseStore>, model: 
         principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
+        outbox_max_messages_per_run: 5,
         claim: ClaimConfig {
             batch_limit: 20,
             max_attempts: 5,

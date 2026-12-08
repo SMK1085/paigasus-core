@@ -1,0 +1,716 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The delivery queue against a real Postgres: the lane head rule, the claim lease, the guarded
+//! record, the age rule and housekeeping (SMA-792 spec 5.5 and 5.14).
+
+mod support;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use paigasus_agent_host::adapters::persistence::delivery_queue::{PgDeliveryQueue, QueueSettings};
+use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
+use paigasus_agent_host_core::ids::PrincipalId;
+use paigasus_agent_host_core::outbox::{ChannelKind, ClaimRequest, ClaimedSend, DeliveryQueue, DeliveryStore, FaultReason, Recorded, RedriveOutcome, SendResult};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
+use support::inbox::{insert_inbox, migrated_postgres};
+use support::lease::insert_run;
+use support::outbox::{age_message, delivery_state, insert_channel, insert_delivery, queue_message};
+use support::{connect, scalar_bool, scalar_i64};
+use uuid::Uuid;
+
+const ORG: u128 = 1;
+const PRINCIPAL: u128 = 4;
+const INBOX: u128 = 2;
+const AGENT: u128 = 3;
+const RUN: u128 = 5;
+const THREAD: u128 = 6;
+const INBOX_B: u128 = 12;
+const AGENT_B: u128 = 13;
+const RUN_B: u128 = 15;
+const THREAD_B: u128 = 16;
+
+fn u(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn settings(batch: u32) -> QueueSettings {
+    QueueSettings {
+        claim_ttl: Duration::from_secs(120),
+        max_age: Duration::from_secs(168 * 3600),
+        backoff_base: Duration::from_secs(30),
+        retention_days: 30,
+        batch,
+    }
+}
+
+struct Setup {
+    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    url: String,
+    db: DatabaseConnection,
+    queue: PgDeliveryQueue,
+}
+
+/// A migrated database with two inboxes of one principal (two agents), each with a run.
+async fn setup() -> Option<Setup> {
+    let (node, url, db) = migrated_postgres().await?;
+    insert_inbox(&db, u(ORG), u(INBOX), u(AGENT), u(PRINCIPAL)).await;
+    insert_run(&db, u(INBOX), u(RUN), u(THREAD), 1).await;
+    insert_inbox(&db, u(ORG), u(INBOX_B), u(AGENT_B), u(PRINCIPAL)).await;
+    insert_run(&db, u(INBOX_B), u(RUN_B), u(THREAD_B), 1).await;
+    let queue = PgDeliveryQueue::new(db.clone(), settings(100));
+    Some(Setup { _node: node, url, db, queue })
+}
+
+fn all() -> ClaimRequest {
+    ClaimRequest {
+        kinds: vec![ChannelKind::Webhook, ChannelKind::Email],
+        busy: vec![],
+    }
+}
+
+async fn claim(q: &PgDeliveryQueue) -> Option<ClaimedSend> {
+    q.claim(&all()).await.expect("claim")
+}
+
+/// The one delivery of a message.
+async fn delivery_of(db: &DatabaseConnection, message: Uuid) -> Uuid {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!("SELECT id FROM outbox_delivery WHERE message_id = '{message}'"),
+        ))
+        .await
+        .expect("query")
+        .expect("one delivery");
+    row.try_get("", "id").expect("id")
+}
+
+fn message_of(c: &ClaimedSend) -> Uuid {
+    assert_eq!(c.items.len(), 1, "a single send has one item");
+    c.items[0].message.uuid()
+}
+
+async fn exec(db: &DatabaseConnection, sql: &str) {
+    db.execute_unprepared(sql).await.expect(sql);
+}
+
+/// The bigint column `n` of `sql`: here, a whole number of seconds from the database `now()`.
+async fn secs_from_now(db: &DatabaseConnection, sql: &str) -> i64 {
+    scalar_i64(db, sql).await
+}
+
+async fn webhook(s: &Setup) -> Uuid {
+    insert_channel(&s.db, u(ORG), u(PRINCIPAL), "webhook", true).await
+}
+
+#[tokio::test]
+async fn a_claim_takes_only_the_head_of_a_lane() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let _m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("the head is claimed");
+    assert_eq!(message_of(&c), m1);
+    assert_eq!(c.attempts, 1);
+    assert_eq!(c.channel.id, channel);
+    assert_eq!(c.channel.kind, ChannelKind::Webhook);
+    assert_eq!(c.channel.principal, PrincipalId::from_uuid(u(PRINCIPAL)));
+    assert!(c.channel.secret.is_some());
+    assert_eq!(c.items[0].agent_name, u(AGENT).to_string());
+    assert_eq!(c.items[0].subject.as_deref(), Some("subj"));
+    assert_eq!(c.digest_id, None);
+    let row = delivery_state(&s.db, c.head).await;
+    assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("sending", 1, true));
+    // The lease comes from the database clock: about claim_ttl from now.
+    let ttl = secs_from_now(
+        &s.db,
+        &format!("SELECT EXTRACT(EPOCH FROM claim_expires_at - now())::bigint AS n FROM outbox_delivery WHERE id = '{}'", c.head),
+    )
+    .await;
+    assert!((118..=121).contains(&ttl), "{ttl}");
+    // The head is in flight, so m2 waits behind it.
+    assert!(claim(&s.queue).await.is_none());
+}
+
+#[tokio::test]
+async fn two_inboxes_have_independent_lanes() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let a1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let _a2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let b1 = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET not_before = now() + interval '1 hour' WHERE message_id = '{a1}'")).await;
+    let c = claim(&s.queue).await.expect("B's head");
+    assert_eq!(message_of(&c), b1);
+    assert!(claim(&s.queue).await.is_none(), "a2 waits behind a1 in back-off");
+}
+
+#[tokio::test]
+async fn an_exempt_lane_is_not_blocked_by_a_paced_lane() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let paced = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let exempt = queue_message(&s.db, u(INBOX), u(RUN), true).await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET not_before = now() + interval '1 hour' WHERE message_id = '{paced}'")).await;
+    let c = claim(&s.queue).await.expect("the exempt head");
+    assert_eq!(message_of(&c), exempt);
+}
+
+#[tokio::test]
+async fn two_queues_never_claim_one_delivery_twice() {
+    let Some(s) = setup().await else { return };
+    // 10 inboxes of one principal, a webhook and an email channel: 20 lanes of 3 messages.
+    webhook(&s).await;
+    insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let mut heads = HashSet::new();
+    for i in 0..10u128 {
+        let (inbox, agent, run, thread) = (u(0x100 + i), u(0x200 + i), u(0x300 + i), u(0x400 + i));
+        insert_inbox(&s.db, u(ORG), inbox, agent, u(PRINCIPAL)).await;
+        insert_run(&s.db, inbox, run, thread, 1).await;
+        let first = queue_message(&s.db, inbox, run, false).await;
+        for _ in 0..2 {
+            queue_message(&s.db, inbox, run, false).await;
+        }
+        for row in
+            s.db.query_all_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                format!("SELECT id FROM outbox_delivery WHERE message_id = '{first}'"),
+            ))
+            .await
+            .expect("heads")
+        {
+            heads.insert(row.try_get::<Uuid>("", "id").expect("id"));
+        }
+    }
+    assert_eq!(heads.len(), 20);
+    let queues = [
+        Arc::new(PgDeliveryQueue::new(connect(&s.url).await, settings(100))),
+        Arc::new(PgDeliveryQueue::new(connect(&s.url).await, settings(100))),
+    ];
+    let mut tasks = Vec::new();
+    for q in &queues {
+        for _ in 0..8 {
+            let q = q.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut got = Vec::new();
+                while let Some(c) = q.claim(&all()).await.expect("claim") {
+                    got.push((c.head, c.attempts));
+                }
+                got
+            }));
+        }
+    }
+    let mut claimed: Vec<(Uuid, i32)> = Vec::new();
+    for t in tasks {
+        claimed.extend(t.await.expect("join"));
+    }
+    // A claimer can see None while another holds a channel lock (SKIP LOCKED). Drain the rest.
+    while let Some(c) = claim(&s.queue).await {
+        claimed.push((c.head, c.attempts));
+    }
+    let ids: HashSet<Uuid> = claimed.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids.len(), claimed.len(), "a delivery was claimed twice: {claimed:?}");
+    assert_eq!(ids, heads, "every lane head is claimed once, and no later delivery");
+    assert!(claimed.iter().all(|(_, a)| *a == 1));
+}
+
+#[tokio::test]
+async fn an_expired_claim_is_claimed_again_with_the_same_id() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let first = claim(&s.queue).await.expect("first claim");
+    assert_eq!(first.attempts, 1);
+    exec(&s.db, &format!("UPDATE outbox_delivery SET claim_expires_at = now() - interval '1 second' WHERE id = '{}'", first.head)).await;
+    let second = claim(&s.queue).await.expect("the expired claim is claimed again");
+    assert_eq!(second.head, first.head);
+    assert_eq!(message_of(&second), m1);
+    assert_eq!(second.attempts, 2);
+    let sent = SendResult::Sent { provider_id: Some("p1".into()) };
+    // The guard: the stale claim updates no row.
+    assert_eq!(s.queue.record(&first, &sent).await.expect("record"), Recorded::Superseded);
+    let row = delivery_state(&s.db, first.head).await;
+    assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("sending", 2, true));
+    assert!(scalar_bool(&s.db, &format!("SELECT sent_at IS NULL AND provider_id IS NULL AS v FROM outbox_delivery WHERE id = '{}'", first.head)).await);
+    assert_eq!(s.queue.record(&second, &sent).await.expect("record"), Recorded::Applied);
+    let row = delivery_state(&s.db, first.head).await;
+    assert_eq!((row.state.as_str(), row.claimed), ("sent", false));
+    assert!(
+        scalar_bool(
+            &s.db,
+            &format!("SELECT sent_at IS NOT NULL AND provider_id = 'p1' AS v FROM outbox_delivery WHERE id = '{}'", first.head)
+        )
+        .await
+    );
+    // A second record of the same claim is superseded too.
+    assert_eq!(s.queue.record(&second, &sent).await.expect("record"), Recorded::Superseded);
+}
+
+#[tokio::test]
+async fn a_permanent_error_is_dead_at_once_and_unblocks_the_lane() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let _m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("m1");
+    assert_eq!(s.queue.record(&c, &SendResult::Permanent("http 400".into())).await.expect("record"), Recorded::Applied);
+    let row = delivery_state(&s.db, c.head).await;
+    assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed), ("dead", Some("http 400"), false));
+    let next = claim(&s.queue).await.expect("m2 is the head now");
+    assert_eq!(message_of(&next), m2);
+}
+
+#[tokio::test]
+async fn a_transient_error_backs_off() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("m1");
+    assert_eq!(s.queue.record(&c, &SendResult::Transient("http 503".into())).await.expect("record"), Recorded::Applied);
+    let row = delivery_state(&s.db, c.head).await;
+    assert_eq!((row.state.as_str(), row.attempts, row.last_error.as_deref(), row.claimed), ("pending", 1, Some("http 503"), false));
+    let wait = secs_from_now(
+        &s.db,
+        &format!("SELECT EXTRACT(EPOCH FROM not_before - now())::bigint AS n FROM outbox_delivery WHERE id = '{}'", c.head),
+    )
+    .await;
+    assert!((29..=31).contains(&wait), "{wait}");
+    assert!(claim(&s.queue).await.is_none(), "in back-off");
+    // The second attempt doubles the back-off.
+    exec(&s.db, &format!("UPDATE outbox_delivery SET not_before = now() WHERE id = '{}'", c.head)).await;
+    let c2 = claim(&s.queue).await.expect("retry");
+    assert_eq!(c2.attempts, 2);
+    s.queue.record(&c2, &SendResult::Transient("timeout".into())).await.expect("record");
+    let wait = secs_from_now(
+        &s.db,
+        &format!("SELECT EXTRACT(EPOCH FROM not_before - now())::bigint AS n FROM outbox_delivery WHERE id = '{}'", c.head),
+    )
+    .await;
+    assert!((59..=61).contains(&wait), "{wait}");
+}
+
+#[tokio::test]
+async fn a_channel_fault_keeps_pending_and_gives_the_attempt_back() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let fault = SendResult::ChannelFault {
+        reason: FaultReason::Auth,
+        host_wide: false,
+        detail: "http 401".into(),
+    };
+    let fault_until = format!("SELECT EXTRACT(EPOCH FROM fault_until - now())::bigint AS n FROM delivery_channel WHERE id = '{channel}'");
+    let fault_count = format!("SELECT fault_count::bigint AS n FROM delivery_channel WHERE id = '{channel}'");
+    // The back-off uses fault_count before the increment (spec 5.5): 30 s, 30 s, then 60 s.
+    for (n, want) in [(1, 30), (2, 30), (3, 60)] {
+        let c = claim(&s.queue).await.expect("the head");
+        assert_eq!(c.attempts, 1, "the attempt was given back");
+        assert_eq!(s.queue.record(&c, &fault).await.expect("record"), Recorded::Applied);
+        let row = delivery_state(&s.db, c.head).await;
+        assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("pending", 0, false));
+        assert_eq!(scalar_i64(&s.db, &fault_count).await, n);
+        let wait = secs_from_now(&s.db, &fault_until).await;
+        assert!((want - 1..=want + 1).contains(&wait), "fault {n}: {wait}");
+        assert!(claim(&s.queue).await.is_none(), "the channel is paused");
+        exec(&s.db, &format!("UPDATE delivery_channel SET fault_until = now() - interval '1 second' WHERE id = '{channel}'")).await;
+    }
+    // A success resets the count.
+    let c = claim(&s.queue).await.expect("the head");
+    s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
+    assert_eq!(scalar_i64(&s.db, &fault_count).await, 0);
+}
+
+#[tokio::test]
+async fn the_age_limit_makes_a_delivery_dead() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, m1, "169 hours").await;
+    assert!(claim(&s.queue).await.is_none());
+    let row = delivery_state(&s.db, delivery_of(&s.db, m1).await).await;
+    assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed, row.attempts), ("dead", Some("expired"), false, 0));
+    // The dead head unblocks its lane.
+    assert_eq!(message_of(&claim(&s.queue).await.expect("m2")), m2);
+    // The claim-time expiry is reported once, by the next housekeeping pass.
+    let h = s.queue.housekeep().await.expect("housekeep");
+    assert_eq!((h.expired, h.expired_by_kind), (0, vec![(ChannelKind::Webhook, 1)]));
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired_by_kind, vec![]);
+}
+
+#[tokio::test]
+async fn a_redrive_restarts_the_age_from_redriven_at() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, m1, "200 hours").await;
+    assert!(claim(&s.queue).await.is_none());
+    let d = delivery_of(&s.db, m1).await;
+    assert_eq!(delivery_state(&s.db, d).await.state, "dead");
+    let store = PgDeliveryStore::new(s.db.clone());
+    assert_eq!(store.redrive(u(ORG), &PrincipalId::from_uuid(u(PRINCIPAL)), d).await.expect("redrive"), RedriveOutcome::Redriven);
+    let c = claim(&s.queue).await.expect("the redriven delivery is not expired");
+    assert_eq!((c.head, c.attempts), (d, 1));
+}
+
+#[tokio::test]
+async fn a_redriven_head_blocks_its_lane_until_sent() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("m1");
+    s.queue.record(&c, &SendResult::Permanent("http 422".into())).await.expect("record");
+    let store = PgDeliveryStore::new(s.db.clone());
+    assert_eq!(store.redrive(u(ORG), &PrincipalId::from_uuid(u(PRINCIPAL)), c.head).await.expect("redrive"), RedriveOutcome::Redriven);
+    let again = claim(&s.queue).await.expect("the redriven head");
+    assert_eq!(message_of(&again), m1, "m1 is the head again, not m2");
+    assert!(claim(&s.queue).await.is_none(), "m2 waits behind the redriven m1");
+    s.queue.record(&again, &SendResult::Sent { provider_id: None }).await.expect("record");
+    assert_eq!(message_of(&claim(&s.queue).await.expect("m2")), m2);
+}
+
+#[tokio::test]
+async fn a_disabled_channel_is_not_claimed_and_expires_by_housekeeping() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let d = delivery_of(&s.db, m1).await;
+    exec(&s.db, &format!("UPDATE delivery_channel SET enabled = false WHERE id = '{channel}'")).await;
+    assert!(claim(&s.queue).await.is_none());
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 0);
+    assert_eq!(delivery_state(&s.db, d).await.state, "pending");
+    age_message(&s.db, m1, "169 hours").await;
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 1);
+    let row = delivery_state(&s.db, d).await;
+    assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed), ("dead", Some("expired"), false));
+}
+
+#[tokio::test]
+async fn a_faulted_channel_expires_by_housekeeping() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let d = delivery_of(&s.db, m1).await;
+    exec(
+        &s.db,
+        &format!("UPDATE delivery_channel SET fault_until = now() + interval '1 hour', fault_count = 7 WHERE id = '{channel}'"),
+    )
+    .await;
+    age_message(&s.db, m1, "169 hours").await;
+    assert!(claim(&s.queue).await.is_none());
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 1);
+    assert_eq!(delivery_state(&s.db, d).await.last_error.as_deref(), Some("expired"));
+}
+
+#[tokio::test]
+async fn a_null_channel_delivery_is_marked_dead_by_housekeeping() {
+    let Some(s) = setup().await else { return };
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let seq = scalar_i64(&s.db, &format!("SELECT seq AS n FROM outbox_message WHERE id = '{m1}'")).await;
+    let pending = insert_delivery(&s.db, m1, None, u(INBOX), seq, "pending", 0).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let seq2 = scalar_i64(&s.db, &format!("SELECT seq AS n FROM outbox_message WHERE id = '{m2}'")).await;
+    let sending = insert_delivery(&s.db, m2, None, u(INBOX), seq2, "sending", 1).await;
+    s.queue.housekeep().await.expect("housekeep");
+    for d in [pending, sending] {
+        let row = delivery_state(&s.db, d).await;
+        assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed), ("dead", Some("channel deleted"), false));
+    }
+}
+
+#[tokio::test]
+async fn retention_deletes_old_final_rows_and_orphan_messages() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let mut old_sent = Vec::new();
+    for _ in 0..3 {
+        let m = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+        age_message(&s.db, m, "31 days").await;
+        exec(
+            &s.db,
+            &format!("UPDATE outbox_delivery SET state = 'sent', sent_at = now() - interval '31 days' WHERE message_id = '{m}'"),
+        )
+        .await;
+        old_sent.push(m);
+    }
+    // A not-final delivery of the same age that is in flight: the age rule leaves it to its record,
+    // and retention never deletes a not-final row.
+    let in_flight = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("the in-flight claim");
+    assert_eq!(message_of(&c), in_flight);
+    age_message(&s.db, in_flight, "31 days").await;
+    let recent = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET state = 'dead', last_error = 'x' WHERE message_id = '{recent}'")).await;
+    // At most `batch` delivery rows per call.
+    let q = PgDeliveryQueue::new(s.db.clone(), settings(2));
+    assert_eq!(q.housekeep().await.expect("housekeep").deleted, 2);
+    assert_eq!(q.housekeep().await.expect("housekeep").deleted, 1);
+    assert_eq!(q.housekeep().await.expect("housekeep").deleted, 0);
+    for m in &old_sent {
+        let left = scalar_i64(
+            &s.db,
+            &format!("SELECT (SELECT count(*) FROM outbox_delivery WHERE message_id = '{m}') + (SELECT count(*) FROM outbox_message WHERE id = '{m}') AS n"),
+        )
+        .await;
+        assert_eq!(left, 0, "the old sent delivery and its message are gone");
+    }
+    // A not-final delivery of the same age stays, and so does a recent final row.
+    assert_eq!(delivery_state(&s.db, c.head).await.state, "sending");
+    assert_eq!(delivery_state(&s.db, delivery_of(&s.db, recent).await).await.state, "dead");
+    assert_eq!(scalar_i64(&s.db, "SELECT count(*) AS n FROM outbox_message").await, 2);
+}
+
+#[tokio::test]
+async fn retention_counts_from_a_late_redrive() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    // Created 31 days ago, redriven at day 29 (2 days ago), and dead again.
+    let redriven = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, redriven, "31 days").await;
+    exec(
+        &s.db,
+        &format!("UPDATE outbox_delivery SET state = 'dead', last_error = 'x', redriven_at = now() - interval '2 days' WHERE message_id = '{redriven}'"),
+    )
+    .await;
+    // The control: the same age with no redrive.
+    let plain = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    age_message(&s.db, plain, "31 days").await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET state = 'dead', last_error = 'x' WHERE message_id = '{plain}'")).await;
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").deleted, 1);
+    assert_eq!(
+        delivery_state(&s.db, delivery_of(&s.db, redriven).await).await.state,
+        "dead",
+        "the redriven row keeps its full retention"
+    );
+    assert_eq!(scalar_i64(&s.db, &format!("SELECT count(*) AS n FROM outbox_delivery WHERE message_id = '{plain}'")).await, 0);
+}
+
+#[tokio::test]
+async fn housekeeping_expires_a_kind_that_no_replica_sends() {
+    let Some(s) = setup().await else { return };
+    // An enabled, healthy email channel, but no replica has `outbox.smtp`: no claim ever asks
+    // for `email`.
+    insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let d = delivery_of(&s.db, m1).await;
+    let webhook_only = ClaimRequest {
+        kinds: vec![ChannelKind::Webhook],
+        busy: vec![],
+    };
+    assert!(s.queue.claim(&webhook_only).await.expect("claim").is_none());
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 0, "not old yet");
+    age_message(&s.db, m1, "169 hours").await;
+    assert!(s.queue.claim(&webhook_only).await.expect("claim").is_none());
+    let h = s.queue.housekeep().await.expect("housekeep");
+    assert_eq!((h.expired, h.expired_by_kind), (1, vec![(ChannelKind::Email, 1)]));
+    let row = delivery_state(&s.db, d).await;
+    assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed), ("dead", Some("expired"), false));
+}
+
+#[tokio::test]
+async fn housekeeping_leaves_a_claim_in_flight() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("m1");
+    age_message(&s.db, m1, "169 hours").await;
+    assert_eq!(s.queue.housekeep().await.expect("housekeep").expired, 0);
+    assert_eq!(delivery_state(&s.db, c.head).await.state, "sending");
+    assert_eq!(s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Applied);
+}
+
+#[tokio::test]
+async fn housekeeping_reports_the_gauges() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, m1, "1 hour").await;
+    let m2 = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET state = 'dead', last_error = 'x' WHERE message_id = '{m2}'")).await;
+    let h = s.queue.housekeep().await.expect("housekeep");
+    assert_eq!(h.dead, 1);
+    let ages: HashMap<ChannelKind, f64> = h.oldest_pending_secs.into_iter().collect();
+    assert!((3590.0..3700.0).contains(&ages[&ChannelKind::Webhook]), "{ages:?}");
+    assert_eq!(ages[&ChannelKind::Email], 0.0, "a kind with no pending delivery reports 0");
+}
+
+#[tokio::test]
+async fn a_replica_without_email_skips_email_deliveries() {
+    let Some(s) = setup().await else { return };
+    insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let webhook_only = ClaimRequest {
+        kinds: vec![ChannelKind::Webhook],
+        busy: vec![],
+    };
+    assert!(s.queue.claim(&webhook_only).await.expect("claim").is_none());
+    let c = claim(&s.queue).await.expect("the email head");
+    assert_eq!((message_of(&c), c.channel.kind, c.channel.secret.clone()), (m1, ChannelKind::Email, None));
+}
+
+#[tokio::test]
+async fn a_locked_or_busy_channel_is_skipped_not_waited_for() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    // Another worker holds the channel row: the claim skips it at once (SKIP LOCKED).
+    let other = connect(&s.url).await;
+    let tx = other.begin().await.expect("begin");
+    tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{channel}' FOR NO KEY UPDATE"))
+        .await
+        .expect("lock");
+    let skipped = tokio::time::timeout(Duration::from_secs(5), s.queue.claim(&all()))
+        .await
+        .expect("the claim did not wait")
+        .expect("claim");
+    assert!(skipped.is_none());
+    assert_eq!(delivery_state(&s.db, delivery_of(&s.db, m1).await).await.attempts, 0, "the skipped claim wrote nothing");
+    let idle_in_tx = "SELECT count(*) AS n FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' AND datname = current_database()";
+    assert_eq!(scalar_i64(&s.db, idle_in_tx).await, 1, "only the lock holder; the skipped claim rolled back");
+    tx.commit().await.expect("commit");
+    // A channel that this replica sends on already is skipped too.
+    let busy = ClaimRequest {
+        kinds: vec![ChannelKind::Webhook],
+        busy: vec![channel],
+    };
+    assert!(s.queue.claim(&busy).await.expect("claim").is_none());
+    assert_eq!(message_of(&claim(&s.queue).await.expect("m1")), m1);
+}
+
+/// PR review: many due heads of one held channel do not fill the candidate batch. A claim still
+/// finds the head of another channel.
+#[tokio::test]
+async fn many_heads_of_a_held_channel_do_not_hide_another_channel() {
+    let Some(s) = setup().await else { return };
+    let held = webhook(&s).await;
+    for _ in 0..20 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    // Each delivery its own lane, so each is a due head, and all older than the other channel's.
+    exec(&s.db, "UPDATE outbox_delivery SET inbox_id = gen_random_uuid(), not_before = now() - interval '1 hour'").await;
+    let other = insert_channel(&s.db, u(ORG), u(PRINCIPAL), "email", true).await;
+    let m = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    let lock = connect(&s.url).await;
+    let tx = lock.begin().await.expect("begin");
+    tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{held}' FOR NO KEY UPDATE"))
+        .await
+        .expect("lock");
+    let c = claim(&s.queue).await.expect("the head of the other channel");
+    assert_eq!((c.channel.id, message_of(&c)), (other, m));
+    tx.commit().await.expect("commit");
+}
+
+/// PR review: a claim that is never sent goes back to `pending` at once, and its attempt does not
+/// count. A release with an old claim token changes nothing.
+#[tokio::test]
+async fn a_release_gives_the_claim_back() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("the head");
+    assert_eq!(s.queue.release(&c).await.expect("release"), Recorded::Applied);
+    let row = delivery_state(&s.db, c.head).await;
+    assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("pending", 0, false));
+    let again = claim(&s.queue).await.expect("claimed again at once");
+    assert_eq!((again.head, again.attempts), (c.head, 1));
+    assert_eq!(s.queue.release(&c).await.expect("release"), Recorded::Superseded, "the old claim token");
+    assert_eq!(delivery_state(&s.db, c.head).await.state, "sending");
+}
+
+#[tokio::test]
+async fn no_transaction_is_open_after_claim_returns() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let idle_in_tx = "SELECT count(*) AS n FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' AND datname = current_database()";
+    let c = claim(&s.queue).await.expect("m1");
+    assert_eq!(scalar_i64(&s.db, idle_in_tx).await, 0, "after a claim");
+    // The skip paths roll back too.
+    assert!(claim(&s.queue).await.is_none());
+    assert_eq!(scalar_i64(&s.db, idle_in_tx).await, 0, "after an empty claim");
+    s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
+    assert_eq!(scalar_i64(&s.db, idle_in_tx).await, 0, "after a record");
+}
+
+/// Local review: a redrive resets `attempts`, so a claim made before the redrive must not match
+/// the claim made after it. The claim token does not restart.
+#[tokio::test]
+async fn a_claim_from_before_a_redrive_is_superseded() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let stale = claim(&s.queue).await.expect("claim A");
+    assert_eq!(stale.attempts, 1);
+    exec(&s.db, &format!("UPDATE outbox_delivery SET claim_expires_at = now() - interval '1 second' WHERE id = '{}'", stale.head)).await;
+    let second = claim(&s.queue).await.expect("claim B after the lease of A expired");
+    assert_eq!(s.queue.record(&second, &SendResult::Permanent("http 400".into())).await.expect("record"), Recorded::Applied);
+    let store = PgDeliveryStore::new(s.db.clone());
+    assert_eq!(
+        store.redrive(u(ORG), &PrincipalId::from_uuid(u(PRINCIPAL)), stale.head).await.expect("redrive"),
+        RedriveOutcome::Redriven
+    );
+    let current = claim(&s.queue).await.expect("claim C after the redrive");
+    assert_eq!((current.head, current.attempts), (stale.head, 1), "the redrive restarted the attempts");
+    // Claim A records late. It must not change the delivery that claim C holds.
+    assert_eq!(s.queue.record(&stale, &SendResult::Permanent("http 400".into())).await.expect("record"), Recorded::Superseded);
+    assert_eq!(delivery_state(&s.db, stale.head).await.state, "sending");
+    assert_eq!(s.queue.record(&current, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Applied);
+    assert_eq!(delivery_state(&s.db, stale.head).await.state, "sent");
+}
+
+/// Local review: a record that waits for the channel lock still gets the full back-off. The
+/// deadline starts when the record holds the lock, not when its transaction started.
+#[tokio::test]
+async fn a_record_that_waits_for_the_channel_lock_keeps_the_full_back_off() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let fault = SendResult::ChannelFault {
+        reason: FaultReason::Connect,
+        host_wide: false,
+        detail: "connect".into(),
+    };
+    for (result, sql) in [
+        (
+            SendResult::Transient("http 503".into()),
+            "SELECT EXTRACT(EPOCH FROM not_before - clock_timestamp())::bigint AS n FROM outbox_delivery",
+        ),
+        (fault, "SELECT EXTRACT(EPOCH FROM fault_until - clock_timestamp())::bigint AS n FROM delivery_channel"),
+    ] {
+        exec(&s.db, "UPDATE outbox_delivery SET not_before = now()").await;
+        exec(&s.db, "UPDATE delivery_channel SET fault_until = NULL, fault_count = 0").await;
+        let c = claim(&s.queue).await.expect("the head");
+        let other = connect(&s.url).await;
+        let tx = other.begin().await.expect("begin");
+        tx.execute_unprepared(&format!("SELECT id FROM delivery_channel WHERE id = '{channel}' FOR NO KEY UPDATE"))
+            .await
+            .expect("lock");
+        let holder = scalar_i64_tx(&tx, "SELECT pg_backend_pid()::bigint AS n").await;
+        let queue = s.queue.clone();
+        let record = tokio::spawn(async move { queue.record(&c, &result).await });
+        // PR review: wait until Postgres reports a session blocked by the lock holder, so the
+        // record is known to wait on the lock (not, for example, on a pool connection).
+        let blocked = format!("SELECT count(*) AS n FROM pg_stat_activity WHERE {holder} = ANY(pg_blocking_pids(pid))");
+        let waited = tokio::time::Instant::now();
+        while scalar_i64(&s.db, &blocked).await == 0 {
+            assert!(waited.elapsed() < Duration::from_secs(10), "the record never waited for the channel lock");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!record.is_finished(), "the record waits for the channel lock");
+        tx.commit().await.expect("commit");
+        assert_eq!(record.await.expect("join").expect("record"), Recorded::Applied);
+        // The back-off is 30 s from the end of the wait, not 26 s.
+        let wait = secs_from_now(&s.db, sql).await;
+        assert!((29..=31).contains(&wait), "{sql}: {wait}");
+    }
+}
+
+/// A bigint column `n` read inside a transaction.
+async fn scalar_i64_tx(tx: &sea_orm::DatabaseTransaction, sql: &str) -> i64 {
+    let row = tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql.to_owned())).await.expect(sql).expect("one row");
+    row.try_get("", "n").expect("n")
+}

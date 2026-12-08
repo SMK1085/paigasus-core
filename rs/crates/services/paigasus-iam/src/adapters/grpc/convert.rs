@@ -478,7 +478,7 @@ pub fn to_introspect_response(ctx: &PrincipalContext) -> IntrospectResponse {
 /// unreachable, which is true of `Introspect` (it resolves only through the OIDC authenticator)
 /// and false of `WhoAmI` (`AuthEnforce` accepts an API-key bearer). Keeping two mappers lets
 /// `Introspect` keep its guarantee instead of loosening it for a second caller's sake.
-pub fn to_who_am_i_response(ctx: &PrincipalContext) -> WhoAmIResponse {
+pub fn to_who_am_i_response(ctx: &PrincipalContext, email: Option<&str>) -> WhoAmIResponse {
     let (issuer, subject) = match &ctx.principal.credential {
         Credential::Oidc { issuer, subject, .. } => (issuer.as_str().to_string(), subject.clone()),
         // A service account has no (issuer, subject) pair, and this response carries no
@@ -495,6 +495,8 @@ pub fn to_who_am_i_response(ctx: &PrincipalContext) -> WhoAmIResponse {
         expires_at: ctx.principal.expires_at().map(ts),
         memberships: ctx.memberships.iter().map(to_proto_membership).collect(),
         role_grants: ctx.role_grants.iter().map(to_proto_role_grant_ref).collect(),
+        // Empty for a service account. The email is private data: do not log it.
+        email: email.unwrap_or_default().to_owned(),
     }
 }
 
@@ -1727,13 +1729,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn to_who_am_i_response_carries_the_email() {
+        let ctx = api_key_context(None);
+        assert_eq!(to_who_am_i_response(&ctx, Some("a@b.test")).email, "a@b.test");
+        assert_eq!(to_who_am_i_response(&ctx, None).email, "");
+    }
+
     /// An API-key bearer is reachable here — AuthEnforce accepts one — so unlike
     /// `to_introspect_response`, this mapper has no `debug_assert!` on the ApiKey arm.
     #[test]
     fn to_who_am_i_response_leaves_issuer_and_subject_empty_for_an_api_key() {
         let expiry = Utc::now() + chrono::Duration::hours(1);
         let ctx = api_key_context(Some(expiry));
-        let response = to_who_am_i_response(&ctx);
+        let response = to_who_am_i_response(&ctx, None);
         assert_eq!(response.issuer, "");
         assert_eq!(response.subject, "");
         assert_eq!(response.expires_at, Some(ts(expiry)));
@@ -1744,7 +1753,7 @@ mod tests {
     #[test]
     fn to_who_am_i_response_omits_an_absent_expiry() {
         let ctx = api_key_context(None);
-        assert_eq!(to_who_am_i_response(&ctx).expires_at, None);
+        assert_eq!(to_who_am_i_response(&ctx, None).expires_at, None);
     }
 
     /// SMA-666: literal values, not "not empty". Both fixture values are not empty, so the old
@@ -1754,7 +1763,7 @@ mod tests {
     fn to_who_am_i_response_reports_an_oidc_caller_in_full() {
         let expiry = Utc::now() + chrono::Duration::hours(1);
         let ctx = oidc_context(expiry);
-        let response = to_who_am_i_response(&ctx);
+        let response = to_who_am_i_response(&ctx, None);
         assert_eq!(response.issuer, "https://idp.example.com");
         assert_eq!(response.subject, "subject-51");
         assert_eq!(response.expires_at, Some(ts(expiry)));
@@ -1771,7 +1780,7 @@ mod tests {
             scope_prn: "prn:pgs:iam:::organization/0192f1c0-0000-7000-8000-0000000000aa".to_string(),
             role_key: "billing-admin".to_string(),
         }];
-        let response = to_who_am_i_response(&ctx);
+        let response = to_who_am_i_response(&ctx, None);
         assert_eq!(response.role_grants.len(), 1);
         assert_eq!(response.role_grants[0].scope_prn, "prn:pgs:iam:::organization/0192f1c0-0000-7000-8000-0000000000aa");
         assert_eq!(response.role_grants[0].role_key, "billing-admin");

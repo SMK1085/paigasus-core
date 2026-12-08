@@ -10,8 +10,9 @@
 //!    upkeep task, 9. migrate under the advisory lock, refuse two organizations on the gateway
 //!    models (SMA-851 D3) and warn about each active agent whose model this host does not serve, 10. when `[nats]` is set, check each
 //!    channel inbox and the durable (spec §9.1), 11. install the application router in the boot
-//!    slot, 12. start the NATS source, the scheduler loop (when `timers.enabled` is true) and,
-//!    when the pool starts, the worker pool, 13. wait for a shutdown signal and drain.
+//!    slot, 12. start the NATS source, the scheduler loop (when `timers.enabled` is true), the
+//!    outbox dispatcher (when `outbox.enabled` is true) and, when the pool starts, the worker
+//!    pool, 13. wait for a shutdown signal and drain.
 //!
 //! The binary connects to the database first and binds second, as `paigasus-iam` does. A replica
 //! that migrates, or that waits for the lock, is then present and not ready, and not absent.
@@ -21,7 +22,7 @@ use std::time::Duration;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
-use paigasus_agent_host::adapters::grpc::AgentGrpcSlot;
+use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, DeliveryGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
@@ -37,6 +38,10 @@ use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::nats::agent_policy_events::run_invalidation;
 use paigasus_agent_host::adapters::nats::consumer::{NatsSource, bind_channels, connect_and_check};
+use paigasus_agent_host::adapters::outbox::email::EmailChannel;
+use paigasus_agent_host::adapters::outbox::resolver::SystemLookup;
+use paigasus_agent_host::adapters::outbox::secret_box::SecretBox;
+use paigasus_agent_host::adapters::outbox::webhook::{WebhookChannel, WebhookSettings, read_extra_roots};
 use paigasus_agent_host::adapters::permissions::observed::observed_decider;
 use paigasus_agent_host::adapters::permissions::policy_source::CachedAgentPolicySource;
 use paigasus_agent_host::adapters::permissions::principal_check::IamPrincipalCheck;
@@ -44,6 +49,8 @@ use paigasus_agent_host::adapters::permissions::probe::probe_permissions;
 use paigasus_agent_host::adapters::permissions::recorder::NatsDecisionRecorder;
 use paigasus_agent_host::adapters::permissions::screen_client::GatewayToolCallScreen;
 use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
+use paigasus_agent_host::adapters::persistence::delivery_queue::PgDeliveryQueue;
+use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
@@ -53,6 +60,8 @@ use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::application::agents::AgentAdmin;
+use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
+use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher};
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
@@ -61,16 +70,42 @@ use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, Work
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ids::AgentId;
+use paigasus_agent_host_core::outbox::{Channel, WebhookSecrets};
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
+use paigasus_proto::paigasus::agents::v1::delivery_settings_service_server::DeliverySettingsServiceServer;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use tokio::task::JoinSet;
 
-/// How long the drain waits for the server tasks after the shutdown broadcast.
+/// How long the drain waits for the server tasks after the shutdown broadcast. With the outbox
+/// dispatcher on, the drain waits at least for its sends in flight ([`drain_timeout`]).
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The drain time: [`DRAIN_TIMEOUT`], or the shutdown bound of the dispatcher when that is longer.
+/// Spec §5.5: the sends in flight end within `outbox.send_timeout_secs` and are recorded.
+fn drain_timeout(dispatcher_bound: Option<Duration>) -> Duration {
+    dispatcher_bound.map_or(DRAIN_TIMEOUT, |bound| DRAIN_TIMEOUT.max(bound))
+}
+
+/// The rules of the delivery settings API that come from the config. A host with no
+/// `outbox.smtp` refuses an email channel write.
+fn delivery_admin_settings(outbox: &paigasus_agent_host::config::OutboxConfig) -> DeliveryAdminSettings {
+    DeliveryAdminSettings {
+        allow_private_targets: outbox.webhook.allow_private_targets,
+        email_enabled: outbox.smtp.is_some(),
+    }
+}
+
+/// The longest TCP and TLS connect of one webhook send. `outbox.send_timeout_secs` bounds the
+/// whole send, so a shorter send limit also bounds the connect.
+const WEBHOOK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The start warning of a worker pool with no outbox dispatcher (spec §5.15).
+const NO_DISPATCHER_WARNING: &str =
+    "outbox.enabled is false while the worker pool runs: send_message still queues messages, but this replica sends none; the backlog shows in agent_host_outbox_oldest_pending_age_seconds";
 
 /// Dispatch before any runtime is built. `healthcheck` is what the image `HEALTHCHECK` runs: the
 /// image has no shell, so the binary probes itself.
@@ -112,6 +147,9 @@ async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
     config.validate()?;
     paigasus_logging::init("paigasus-agent-host", &config.log_level);
+    for warning in config.startup_warnings() {
+        tracing::warn!("{warning}");
+    }
 
     // SMA-852: the agents live in the database. The pool starts whenever the worker is on, and it
     // takes the inboxes of the agents that exist, also those that are created later.
@@ -121,6 +159,7 @@ async fn serve() -> anyhow::Result<()> {
     if !pool_starts {
         tracing::info!("worker.enabled is false; the worker pool is off");
     }
+    warn_if_no_dispatcher(pool_starts, config.outbox.enabled);
 
     // The recorder exists only when metrics are on. Without it, `/metrics` is never mounted.
     let metrics_handle = config.metrics.enabled.then(|| paigasus_observability::init("paigasus-agent-host"));
@@ -133,9 +172,11 @@ async fn serve() -> anyhow::Result<()> {
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
-    // lease store has its own pool, so a busy main pool cannot delay a heartbeat.
+    // lease store has its own pool, so a busy main pool cannot delay a heartbeat. The outbox
+    // dispatcher records each send of a pass on its own connection (SMA-792).
     let concurrency = config.worker.concurrency;
-    let db = connect(config.database_url.as_str(), 2 * concurrency + 8).await?;
+    let dispatcher_connections = if config.outbox.enabled { config.outbox.concurrency } else { 0 };
+    let db = connect(config.database_url.as_str(), 2 * concurrency + 8 + dispatcher_connections).await?;
     let lease_db = if pool_starts { Some(connect(config.database_url.as_str(), concurrency + 1).await?) } else { None };
 
     // Bind here, before the migration, so a bind failure shows at once and the socket listens for
@@ -178,14 +219,17 @@ async fn serve() -> anyhow::Result<()> {
         });
     }
     let grpc_slot = AgentGrpcSlot::default();
+    let delivery_slot = DeliveryGrpcSlot::default();
     if let Some((listener, grpc_addr)) = grpc_listener {
         let mut rx = rx.clone();
         let service = AgentServiceServer::new(grpc_slot.clone());
+        let delivery_service = DeliverySettingsServiceServer::new(delivery_slot.clone());
         servers.spawn(async move {
             tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
             tonic::transport::Server::builder()
                 .layer(paigasus_observability::CorrelationLayer)
                 .add_service(service)
+                .add_service(delivery_service)
                 .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
                     let _ = rx.changed().await;
                 })
@@ -235,7 +279,7 @@ async fn serve() -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, &slot, &grpc_slot, models) => r,
+        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot), models) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -245,19 +289,20 @@ async fn serve() -> anyhow::Result<()> {
     let BootTasks {
         nats,
         scheduler,
+        dispatcher,
         workers,
         invalidation,
     } = match outcome {
         Ok(tasks) if !interrupted => tasks,
         Ok(_) => {
             let _ = tx.send(());
-            drain(&mut servers).await;
+            drain(&mut servers, DRAIN_TIMEOUT).await;
             return Ok(());
         }
         Err(e) => {
             tracing::error!(error = %e, "boot failed after the listener was bound; draining");
             let _ = tx.send(());
-            drain(&mut servers).await;
+            drain(&mut servers, DRAIN_TIMEOUT).await;
             return Err(e);
         }
     };
@@ -293,6 +338,16 @@ async fn serve() -> anyhow::Result<()> {
         // cuts a fire short.
         servers.spawn(async move { run_scheduler_loop(scheduler, settings, rx).await });
         tracing::info!("the scheduler loop started");
+    }
+    let drain_for = drain_timeout(dispatcher.as_ref().map(Dispatcher::shutdown_bound));
+    if let Some(dispatcher) = dispatcher {
+        let rx = rx.clone();
+        // The loop ends on the shutdown watch. It makes no new claim after the signal, and each
+        // send in flight ends within `outbox.send_timeout_secs` and is recorded. `drain` waits
+        // that long (`drain_for`). A send that `drain` aborts anyway is never recorded: its claim
+        // expires and the delivery goes out again.
+        servers.spawn(async move { dispatcher.run(rx).await });
+        tracing::info!(concurrency = config.outbox.concurrency, "the outbox dispatcher started");
     }
     if let Some(WorkerPoolTask {
         worker,
@@ -332,7 +387,7 @@ async fn serve() -> anyhow::Result<()> {
         }
     };
     let _ = tx.send(());
-    drain(&mut servers).await;
+    drain(&mut servers, drain_for).await;
     early_error.map_or(Ok(()), Err)
 }
 
@@ -353,6 +408,7 @@ struct PolicyInvalidation {
 struct BootTasks {
     nats: Option<NatsTask>,
     scheduler: Option<Arc<dyn Scheduler>>,
+    dispatcher: Option<Dispatcher>,
     workers: Option<WorkerPoolTask>,
     invalidation: Option<PolicyInvalidation>,
 }
@@ -437,6 +493,7 @@ fn worker_pool_task(
         capabilities: Arc::new(HelikonCapabilities::new(models)),
         compacted_row,
         principals,
+        ids: Arc::new(MintIds),
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -447,6 +504,7 @@ fn worker_pool_task(
         },
         retry: config.retry.to_policy(),
         max_runs_per_lease: config.worker.max_runs_per_lease,
+        outbox_max_messages_per_run: config.outbox.max_messages_per_run,
         caps,
         host_fault: config.worker.host_fault_settings(),
     };
@@ -501,6 +559,46 @@ async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>, registry:
     Ok((Arc::new(policy), source, principals))
 }
 
+/// The outbox dispatcher (SMA-792 spec §5.5) with its channel adapters. The webhook channel is
+/// always built. The email channel exists only when `outbox.smtp` is set: a replica with no relay
+/// never claims an `email` delivery.
+///
+/// # Errors
+///
+/// When the webhook CA bundle or an SMTP file cannot be read, or a client does not build.
+fn outbox_dispatcher(db: &DatabaseConnection, config: &Config, secrets: Option<Arc<dyn WebhookSecrets>>) -> anyhow::Result<Dispatcher> {
+    let outbox = &config.outbox;
+    let settings = outbox.loop_settings();
+    let extra_roots = match &outbox.webhook.extra_ca_bundle_path {
+        Some(path) => read_extra_roots(path)?,
+        None => Vec::new(),
+    };
+    let webhook: Arc<dyn Channel> = Arc::new(WebhookChannel::new(WebhookSettings {
+        connect_timeout: WEBHOOK_CONNECT_TIMEOUT.min(settings.send_timeout),
+        total_timeout: settings.send_timeout,
+        allow_private_targets: outbox.webhook.allow_private_targets,
+        extra_roots,
+        lookup: Arc::new(SystemLookup),
+    })?);
+    let email: Option<Arc<dyn Channel>> = match &outbox.smtp {
+        Some(smtp) => Some(Arc::new(EmailChannel::new(smtp)?)),
+        None => {
+            tracing::info!("outbox.smtp is not set; this replica sends no email");
+            None
+        }
+    };
+    let queue = Arc::new(PgDeliveryQueue::new(db.clone(), outbox.queue_settings()));
+    Ok(Dispatcher::new(queue, ChannelSet { webhook: Some(webhook), email }, secrets, settings))
+}
+
+/// Logs [`NO_DISPATCHER_WARNING`] once when the worker pool runs and the dispatcher does not
+/// (spec §5.15). The messages are not lost: another replica, or a later start, sends them.
+fn warn_if_no_dispatcher(pool_starts: bool, dispatcher_enabled: bool) {
+    if pool_starts && !dispatcher_enabled {
+        tracing::warn!("{NO_DISPATCHER_WARNING}");
+    }
+}
+
 /// The active agents whose org is not `org`.
 fn agents_outside_org(agents: &[(AgentId, String)], org: uuid::Uuid) -> impl Iterator<Item = &AgentId> {
     agents.iter().map(|(id, _)| id).filter(move |id| id.org() != org)
@@ -509,7 +607,14 @@ fn agents_outside_org(agents: &[(AgentId, String)], org: uuid::Uuid) -> impl Ite
 /// Everything between the bind and ready: the migration, the NATS boot checks, the build of the
 /// worker pool (when `lease_db` is set) and the install of the application router. It returns an
 /// error and does not use `?` out of `serve`, so that `serve` always drains.
-async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, config: &Config, slot: &BootSlot, grpc_slot: &AgentGrpcSlot, models: Arc<ModelRegistry>) -> anyhow::Result<BootTasks> {
+async fn boot(
+    db: &DatabaseConnection,
+    lease_db: Option<DatabaseConnection>,
+    config: &Config,
+    slot: &BootSlot,
+    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot),
+    models: Arc<ModelRegistry>,
+) -> anyhow::Result<BootTasks> {
     let migration = migrate_under_lock(db, config.migration.lock_wait()).await?;
     tracing::info!(
         waited = ?migration.waited,
@@ -551,9 +656,21 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
         Some(iam) => Some(Arc::new(IamClient::connect(iam)?)),
         None => None,
     };
-    let (ingress, agents) = match &iam {
+    // SMA-792 spec §5.12: one secret box for the settings API and the dispatcher. With no key
+    // file, a webhook write is refused and the dispatcher faults each webhook delivery with the
+    // reason `secret`. No start-up database read is needed.
+    let secrets: Option<Arc<dyn WebhookSecrets>> = match &config.outbox.secret_key_file {
+        Some(path) => Some(Arc::new(SecretBox::from_key_file(path)?)),
+        None => {
+            tracing::warn!("outbox.secret_key_file is not set: webhook channels cannot be written, and their deliveries do not go out");
+            None
+        }
+    };
+    let (grpc_slot, delivery_slot) = grpc_slots;
+    let (ingress, agents, delivery) = match &iam {
         Some(iam) => {
             let iam = Arc::clone(iam);
+            let iam_for_delivery = Arc::clone(&iam);
             let ingress = Arc::new(Ingress {
                 iam: Arc::clone(&iam),
                 max_body_bytes: config.ingress.max_body_bytes,
@@ -567,11 +684,21 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
                 // SMA-851 D3: the API refuses a write that breaks the one-organization rule.
                 GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
             ));
-            (Some(ingress), Some(admin))
+            // SMA-792: the delivery settings API shares the IAM link too. A host with no secret key
+            // file refuses a webhook write, and a host with no `outbox.smtp` refuses an email write.
+            let delivery = Arc::new(DeliveryAdmin::new(
+                Arc::new(PgDeliveryStore::new(db.clone())),
+                Arc::clone(&iam_for_delivery),
+                secrets.clone(),
+                Arc::new(BundledTzResolver::new()),
+                Arc::new(MintIds),
+                delivery_admin_settings(&config.outbox),
+            ));
+            (Some(ingress), Some(admin), Some(delivery))
         }
         None => {
             tracing::info!("no [iam] section is set; the event ingress, the service-info route and the agent API are off");
-            (None, None)
+            (None, None, None)
         }
     };
     // Only the resolver and the scheduler: the timer store has no caller in this binary yet.
@@ -580,6 +707,12 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
         Some(Arc::new(PgScheduler::new(db.clone(), tz, config.timers.scheduler_settings())))
     } else {
         tracing::info!("timers.enabled is false; the scheduler loop is off");
+        None
+    };
+    let dispatcher = if config.outbox.enabled {
+        Some(outbox_dispatcher(db, config, secrets)?)
+    } else {
+        tracing::info!("outbox.enabled is false; the outbox dispatcher is off");
         None
     };
     // One commit mode for the process: `memory.backend` selects it, and the worker pool and the
@@ -599,17 +732,22 @@ async fn boot(db: &DatabaseConnection, lease_db: Option<DatabaseConnection>, con
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
     }
+    if let Some(admin) = &delivery {
+        delivery_slot.install(Arc::clone(admin))?;
+    }
     let state = AppState {
         db: db.clone(),
         inboxes,
         ingress,
         agents,
+        delivery,
         memory,
     };
     slot.install(app_router(state, None))?;
     Ok(BootTasks {
         nats,
         scheduler,
+        dispatcher,
         workers,
         invalidation,
     })
@@ -621,10 +759,10 @@ fn utf8_env() -> impl Iterator<Item = (String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
-/// Wait for the server tasks, at most [`DRAIN_TIMEOUT`]. A task that ignores the shutdown watch
-/// is aborted. An unbounded drain would let a failed boot serve 503 for ever.
-async fn drain(servers: &mut JoinSet<anyhow::Result<()>>) {
-    let drained = tokio::time::timeout(DRAIN_TIMEOUT, async { while servers.join_next().await.is_some() {} }).await;
+/// Wait for the server tasks, at most `timeout`. A task that ignores the shutdown watch is
+/// aborted. An unbounded drain would let a failed boot serve 503 for ever.
+async fn drain(servers: &mut JoinSet<anyhow::Result<()>>, timeout: Duration) {
+    let drained = tokio::time::timeout(timeout, async { while servers.join_next().await.is_some() {} }).await;
     if drained.is_err() {
         tracing::warn!(unreaped = servers.len(), "drain timed out with tasks not yet joined");
         servers.abort_all();
@@ -722,6 +860,26 @@ fn describe_agent_host_metrics() {
         "Duration of one run, from just before the claim to the end of the commit, in seconds."
     );
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
+    describe_counter!(names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, "Outbox messages that a committed run wrote.");
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
+        "Outbox messages written with no delivery, because the principal has no enabled channel."
+    );
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
+        "Run commits that dropped the host line of recent.md, because a cap or a conflict refused it."
+    );
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL,
+        "Outbox deliveries that reached a result, labeled by kind and result (sent, retry or dead)."
+    );
+    describe_counter!(names::AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL, "Channel faults of outbox sends, labeled by kind and reason.");
+    describe_gauge!(
+        names::AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
+        "Age in seconds of the oldest not-final outbox delivery, labeled by kind. It is 0 when none is pending."
+    );
+    describe_gauge!(names::AGENT_HOST_OUTBOX_DEAD_DELIVERIES, "Outbox deliveries in the state dead.");
+    describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
     describe_counter!(
         names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
@@ -790,6 +948,46 @@ mod tests {
     use super::*;
     use paigasus_observability::names::LeaseLostOperation;
 
+    /// The `[outbox]` defaults of the loader.
+    fn default_outbox() -> paigasus_agent_host::config::OutboxConfig {
+        Config::figment().extract_inner("outbox").expect("the outbox defaults")
+    }
+
+    /// Final review P8: the drain covers the send limit and the record of the dispatcher.
+    #[test]
+    fn the_drain_covers_the_sends_in_flight() {
+        assert_eq!(drain_timeout(None), DRAIN_TIMEOUT);
+        let mut outbox = default_outbox();
+        outbox.send_timeout_secs = 30;
+        let bound = outbox.loop_settings().shutdown_bound();
+        assert!(bound >= Duration::from_secs(30) + paigasus_agent_host::application::outbox_loop::RECORD_TIMEOUT);
+        assert_eq!(drain_timeout(Some(bound)), bound);
+        assert!(drain_timeout(Some(bound)) > Duration::from_secs(30));
+        // A short send limit keeps the floor.
+        assert_eq!(drain_timeout(Some(Duration::from_secs(1))), DRAIN_TIMEOUT);
+    }
+
+    /// Final review P10: the delivery API accepts an email channel exactly when a relay is set.
+    #[test]
+    fn email_enabled_follows_outbox_smtp() {
+        let mut outbox = default_outbox();
+        outbox.smtp = None;
+        assert!(!delivery_admin_settings(&outbox).email_enabled);
+        outbox.smtp = Some(paigasus_agent_host::config::SmtpConfig {
+            host: "relay.test".into(),
+            port: 587,
+            tls: paigasus_agent_host::config::SmtpTls::Starttls,
+            username: None,
+            password_file: None,
+            from: "agents@example.test".into(),
+            extra_ca_bundle_path: None,
+            allow_plaintext: false,
+        });
+        assert!(delivery_admin_settings(&outbox).email_enabled);
+        outbox.webhook.allow_private_targets = true;
+        assert!(delivery_admin_settings(&outbox).allow_private_targets);
+    }
+
     #[test]
     fn only_the_agents_of_other_orgs_are_listed() {
         let host = uuid::Uuid::from_u128(1);
@@ -799,6 +997,20 @@ mod tests {
         ];
         let other: Vec<_> = agents_outside_org(&agents, host).map(AgentId::uuid).collect();
         assert_eq!(other, [uuid::Uuid::from_u128(11)]);
+    }
+
+    /// Spec §5.15: a worker pool with no dispatcher logs one warning at start. No other
+    /// combination logs it.
+    #[test]
+    fn disabled_dispatcher_warns_once_at_start() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        warn_if_no_dispatcher(true, false);
+        assert_eq!(logs.text().matches(NO_DISPATCHER_WARNING).count(), 1, "{}", logs.text());
+        for (pool, dispatcher) in [(true, true), (false, false), (false, true)] {
+            warn_if_no_dispatcher(pool, dispatcher);
+        }
+        assert_eq!(logs.text().matches(NO_DISPATCHER_WARNING).count(), 1, "{}", logs.text());
+        assert_eq!(logs.text().lines().count(), 1, "one warning line: {}", logs.text());
     }
 
     #[test]

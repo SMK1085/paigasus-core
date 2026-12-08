@@ -20,8 +20,10 @@ use crate::adapters::helikon::gateway_model::IN_RUN_RETRY_AFTER_MAX;
 use crate::adapters::memory_s3::keys::{KeyPrefix, PrefixError};
 use crate::adapters::nats::channels::filters_overlap;
 use crate::adapters::nats::{DURABLE_NAME, STREAM_NAME};
+use crate::adapters::persistence::delivery_queue::QueueSettings;
 use crate::adapters::persistence::scheduler::SchedulerSettings;
 use crate::application::lease_keeper::{KeeperTiming, KeeperTimingError};
+use crate::application::outbox_loop::{OutboxLoopSettings, RECORD_TIMEOUT};
 use crate::application::scheduler_loop::LoopSettings;
 use crate::application::worker::breaker::HostFaultSettings;
 
@@ -86,6 +88,8 @@ pub struct Config {
     /// The screen of inbox events (SMA-853).
     pub screen: ScreenConfig,
     pub timers: TimersConfig,
+    /// The outbox of `send_message` (SMA-792).
+    pub outbox: OutboxConfig,
     /// The run limits of the worker (spec §6.12).
     pub run: RunSettings,
     /// The retry delay of a failed run (spec §6.9, §6.12).
@@ -161,6 +165,148 @@ impl ScreenSeverity {
             Self::High => Severity::High,
         }
     }
+}
+
+/// The outbox of the `send_message` tool (SMA-792). Every number has a range that
+/// [`Config::validate`] checks.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OutboxConfig {
+    /// Run the dispatcher loop. `false` stops only the dispatcher: `send_message` still queues
+    /// messages.
+    pub enabled: bool,
+    /// The time between two claim rounds of the dispatcher. When every slot is full, a send that
+    /// ends starts the next round at once. Range 1 to 300.
+    pub poll_interval_secs: u64,
+    /// The most sends in flight on this replica, each on another channel. Range 1 to 64.
+    pub concurrency: u32,
+    /// The time limit of one send. A send that takes longer is a transient error. Range 1 to
+    /// 3600, and more than [`SMTP_SEND_TIMEOUT_SECS`] when `smtp` is set. `claim_ttl_secs` must
+    /// be more than this plus the record limit plus [`OUTBOX_CLAIM_MARGIN_SECS`].
+    pub send_timeout_secs: u64,
+    /// The most messages that one run can queue. Range 1 to 50.
+    pub max_messages_per_run: u32,
+    /// The claim lease of a send: a claim that is not recorded in this time is claimed again.
+    /// Range 10 to 3600, and more than `send_timeout_secs` plus the record limit
+    /// ([`RECORD_TIMEOUT`], 10 s) plus [`OUTBOX_CLAIM_MARGIN_SECS`].
+    pub claim_ttl_secs: u64,
+    /// A delivery older than this goes `dead` with `last_error = 'expired'`. The age starts at the
+    /// message's `created_at`, or at `redriven_at` after a redrive. Range 1 to 8760.
+    pub max_age_hours: u64,
+    /// The first retry delay. It doubles with each attempt, up to 1 hour. Range 1 to 3600.
+    pub backoff_base_secs: u64,
+    /// Sent, digested and dead deliveries older than this are deleted. Range 1 to 3650, and
+    /// `retention_days * 24` must be more than `max_age_hours`.
+    pub retention_days: u32,
+    /// The file with the 32-byte key that seals webhook secrets. `None` means no key.
+    #[serde(default)]
+    pub secret_key_file: Option<std::path::PathBuf>,
+    /// The webhook channel.
+    #[serde(default)]
+    pub webhook: OutboxWebhookConfig,
+    /// The SMTP relay of the email channel. `None` means the email channel is off: this replica
+    /// never claims an `email` delivery.
+    #[serde(default)]
+    pub smtp: Option<SmtpConfig>,
+}
+
+/// The margin of `outbox.claim_ttl_secs` over the send limit and the record limit, for the time
+/// between the claim and the start of the send.
+pub const OUTBOX_CLAIM_MARGIN_SECS: u64 = 5;
+
+/// The time limit of one SMTP step and of a whole SMTP send, in seconds. The email adapter uses
+/// it. `outbox.send_timeout_secs` must be more than it when `outbox.smtp` is set, so that the
+/// adapter, not the outer limit, classifies a slow relay.
+pub const SMTP_SEND_TIMEOUT_SECS: u64 = 20;
+
+/// The most rows that one outbox housekeeping statement changes (the age rule and retention). A
+/// pass that has more work leaves it for the next pass.
+pub const OUTBOX_HOUSEKEEPING_BATCH: u32 = 100;
+
+impl OutboxConfig {
+    /// The settings of the dispatcher loop. The host pause after a host fault (for example an
+    /// SMTP 535) uses the same back-off base as a delivery retry.
+    #[must_use]
+    pub fn loop_settings(&self) -> OutboxLoopSettings {
+        OutboxLoopSettings {
+            poll_interval: Duration::from_secs(self.poll_interval_secs),
+            // `validate` holds the value in 1 to 64.
+            concurrency: self.concurrency as usize,
+            send_timeout: Duration::from_secs(self.send_timeout_secs),
+            fault_backoff_base: Duration::from_secs(self.backoff_base_secs),
+            housekeeping_batch: u64::from(OUTBOX_HOUSEKEEPING_BATCH),
+            claim_ttl: Duration::from_secs(self.claim_ttl_secs),
+        }
+    }
+
+    /// The settings of the Postgres delivery queue.
+    #[must_use]
+    pub fn queue_settings(&self) -> QueueSettings {
+        QueueSettings {
+            claim_ttl: Duration::from_secs(self.claim_ttl_secs),
+            max_age: Duration::from_secs(self.max_age_hours.saturating_mul(3600)),
+            backoff_base: Duration::from_secs(self.backoff_base_secs),
+            retention_days: self.retention_days,
+            batch: OUTBOX_HOUSEKEEPING_BATCH,
+        }
+    }
+}
+
+/// How the SMTP connection is secured (`outbox.smtp.tls`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtpTls {
+    /// Connect in plain text, then upgrade with `STARTTLS`. The upgrade is required.
+    Starttls,
+    /// TLS from the first byte (SMTPS).
+    Implicit,
+    /// No TLS. Only with `allow_plaintext = true`: a development flag.
+    None,
+}
+
+/// The SMTP relay of the email channel (SMA-792, spec §5.8). It holds no password: the password
+/// is read from `password_file` at start and is never logged.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SmtpConfig {
+    /// The relay host name.
+    pub host: String,
+    /// The relay port.
+    pub port: u16,
+    /// How the connection is secured. Default `starttls`.
+    #[serde(default = "default_smtp_tls")]
+    pub tls: SmtpTls,
+    /// The login name. It goes with `password_file`: set both or neither.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// A file with the password (a trailing line break is removed).
+    #[serde(default)]
+    pub password_file: Option<std::path::PathBuf>,
+    /// The one fixed sender address (`From`). Its domain is the domain of every `Message-ID`.
+    pub from: String,
+    /// A PEM file of extra trust anchors for the relay. It ADDS to the root store of the SMTP
+    /// client. It does not replace it. The bundle must hold roots only.
+    #[serde(default)]
+    pub extra_ca_bundle_path: Option<std::path::PathBuf>,
+    /// A development flag: allow `tls = "none"`. Default `false`.
+    #[serde(default)]
+    pub allow_plaintext: bool,
+}
+
+fn default_smtp_tls() -> SmtpTls {
+    SmtpTls::Starttls
+}
+
+/// The webhook channel of the outbox (SMA-792).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OutboxWebhookConfig {
+    /// A development flag: allow a webhook target with a private or other not globally
+    /// reachable address. Default `false`. [`Config::validate`] logs a warning when it is on.
+    #[serde(default)]
+    pub allow_private_targets: bool,
+    /// A PEM file of extra trust anchors for webhook targets. It ADDS to the platform roots. It
+    /// does not replace them. The bundle must hold roots only.
+    /// `adapters::outbox::webhook::read_extra_roots` reads it.
+    #[serde(default)]
+    pub extra_ca_bundle_path: Option<std::path::PathBuf>,
 }
 
 /// The timers (spec §9.1, §9.2). Every number has a range that [`Config::validate`] checks.
@@ -889,6 +1035,16 @@ pub enum ConfigError {
     ValueOutOfRange { key: &'static str, value: u64, min: u64, max: u64 },
     #[error("retry.max_delay_secs ({max}) must be at least retry.base_delay_secs ({base})")]
     RetryMaxBelowBase { base: u64, max: u64 },
+    #[error("outbox.retention_days * 24 ({retention_days} days) must be more than outbox.max_age_hours ({max_age_hours})")]
+    OutboxRetentionBelowMaxAge { retention_days: u32, max_age_hours: u64 },
+    #[error("outbox.claim_ttl_secs ({claim_ttl}) must be more than outbox.send_timeout_secs ({send_timeout}) plus the record limit ({record} s) plus a margin ({margin} s)")]
+    OutboxClaimTtlTooShort { send_timeout: u64, record: u64, margin: u64, claim_ttl: u64 },
+    #[error("outbox.send_timeout_secs ({send_timeout}) must be more than the SMTP send limit ({smtp} s) when outbox.smtp is set")]
+    OutboxSendTimeoutNotAboveSmtp { send_timeout: u64, smtp: u64 },
+    #[error("outbox.smtp.tls is \"none\": set outbox.smtp.allow_plaintext = true to send mail without TLS (development only)")]
+    OutboxSmtpPlaintext,
+    #[error("outbox.smtp.username and outbox.smtp.password_file must be set together")]
+    OutboxSmtpCredentials,
     #[error("the worker needs a [permissions] section (SMA-793)")]
     PermissionsMissing,
     #[error("[permissions] needs an [iam] section")]
@@ -959,6 +1115,7 @@ struct Defaults {
     memory: MemoryDefaults,
     screen: ScreenConfig,
     timers: TimersConfig,
+    outbox: OutboxConfig,
     run: RunSettings,
     retry: RetrySettings,
 }
@@ -1168,6 +1325,20 @@ impl Config {
                 min_follow_up_delay_secs: 60,
                 max_agent_timers_created_per_day: 100,
             },
+            outbox: OutboxConfig {
+                enabled: true,
+                poll_interval_secs: 2,
+                concurrency: 8,
+                send_timeout_secs: 30,
+                max_messages_per_run: 5,
+                claim_ttl_secs: 120,
+                max_age_hours: 168,
+                backoff_base_secs: 30,
+                retention_days: 30,
+                secret_key_file: None,
+                webhook: OutboxWebhookConfig::default(),
+                smtp: None,
+            },
             run: RunSettings { max_turns: 16, timeout_secs: 300 },
             retry: RetrySettings {
                 base_delay_secs: 30,
@@ -1183,6 +1354,20 @@ impl Config {
     #[allow(clippy::result_large_err)]
     pub fn load() -> Result<Self, FigmentError> {
         Self::figment().extract()
+    }
+
+    /// The warnings of a valid configuration that is unsafe outside local tests. `serve` logs
+    /// them after the log subscriber exists; `validate` runs before it and logs nothing.
+    #[must_use]
+    pub fn startup_warnings(&self) -> Vec<&'static str> {
+        let mut warnings = Vec::new();
+        if self.outbox.webhook.allow_private_targets {
+            warnings.push("outbox.webhook.allow_private_targets is on: a webhook can reach a private address; use it for local tests only");
+        }
+        if self.outbox.smtp.as_ref().is_some_and(|smtp| smtp.tls == SmtpTls::None) {
+            warnings.push("outbox.smtp.tls is none: mail goes to the relay in plain text; use it for local tests only");
+        }
+        warnings
     }
 
     /// Boot-time checks that serde does not make. Each range check runs before the rule that
@@ -1298,6 +1483,14 @@ impl Config {
         }
         let (w, r, retry) = (&self.worker, &self.run, &self.retry);
         for (key, value, min, max) in [
+            ("outbox.max_messages_per_run", u64::from(self.outbox.max_messages_per_run), 1, 50),
+            ("outbox.claim_ttl_secs", self.outbox.claim_ttl_secs, 10, 3600),
+            ("outbox.poll_interval_secs", self.outbox.poll_interval_secs, 1, 300),
+            ("outbox.concurrency", u64::from(self.outbox.concurrency), 1, 64),
+            ("outbox.send_timeout_secs", self.outbox.send_timeout_secs, 1, 3600),
+            ("outbox.max_age_hours", self.outbox.max_age_hours, 1, 8760),
+            ("outbox.backoff_base_secs", self.outbox.backoff_base_secs, 1, 3600),
+            ("outbox.retention_days", u64::from(self.outbox.retention_days), 1, 3650),
             ("worker.concurrency", u64::from(w.concurrency), 1, 64),
             ("worker.poll_interval_ms", w.poll_interval_ms, 100, 60_000),
             ("worker.max_runs_per_lease", u64::from(w.max_runs_per_lease), 1, 1000),
@@ -1310,6 +1503,39 @@ impl Config {
         ] {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange { key, value, min, max });
+            }
+        }
+        // The claim lease starts at the claim and is not renewed. The send, then the record, must
+        // end before it expires, or a second dispatcher sends the delivery again.
+        let record = RECORD_TIMEOUT.as_secs();
+        if self.outbox.send_timeout_secs + record + OUTBOX_CLAIM_MARGIN_SECS >= self.outbox.claim_ttl_secs {
+            return Err(ConfigError::OutboxClaimTtlTooShort {
+                send_timeout: self.outbox.send_timeout_secs,
+                record,
+                margin: OUTBOX_CLAIM_MARGIN_SECS,
+                claim_ttl: self.outbox.claim_ttl_secs,
+            });
+        }
+        if u64::from(self.outbox.retention_days) * 24 <= self.outbox.max_age_hours {
+            return Err(ConfigError::OutboxRetentionBelowMaxAge {
+                retention_days: self.outbox.retention_days,
+                max_age_hours: self.outbox.max_age_hours,
+            });
+        }
+        if let Some(smtp) = &self.outbox.smtp {
+            if smtp.tls == SmtpTls::None && !smtp.allow_plaintext {
+                return Err(ConfigError::OutboxSmtpPlaintext);
+            }
+            if smtp.username.is_some() != smtp.password_file.is_some() {
+                return Err(ConfigError::OutboxSmtpCredentials);
+            }
+            // The SMTP adapter ends a slow send itself and classifies it. An outer limit that is
+            // not longer cuts the send first, and a relay fault becomes a plain timeout.
+            if self.outbox.send_timeout_secs <= SMTP_SEND_TIMEOUT_SECS {
+                return Err(ConfigError::OutboxSendTimeoutNotAboveSmtp {
+                    send_timeout: self.outbox.send_timeout_secs,
+                    smtp: SMTP_SEND_TIMEOUT_SECS,
+                });
             }
         }
         if retry.max_delay_secs < retry.base_delay_secs {
@@ -1699,6 +1925,253 @@ mod tests {
             assert_eq!(t.min_schedule_interval_secs, 900);
             assert_eq!(t.min_follow_up_delay_secs, 60);
             assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_defaults() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let cfg = with_url();
+            assert!(cfg.outbox.enabled);
+            assert_eq!(cfg.outbox.poll_interval_secs, 2);
+            assert_eq!(cfg.outbox.concurrency, 8);
+            assert_eq!(cfg.outbox.send_timeout_secs, 30);
+            assert_eq!(cfg.outbox.max_messages_per_run, 5);
+            assert_eq!(cfg.outbox.claim_ttl_secs, 120);
+            assert_eq!(cfg.outbox.max_age_hours, 168);
+            assert_eq!(cfg.outbox.backoff_base_secs, 30);
+            assert_eq!(cfg.outbox.retention_days, 30);
+            assert_eq!(cfg.outbox.secret_key_file, None);
+            assert!(!cfg.outbox.webhook.allow_private_targets);
+            assert_eq!(cfg.outbox.webhook.extra_ca_bundle_path, None);
+            assert_eq!(cfg.outbox.smtp, None);
+            assert_eq!(cfg.validate(), Ok(()));
+            // The dispatcher and the queue get the same values as durations.
+            assert_eq!(
+                cfg.outbox.loop_settings(),
+                OutboxLoopSettings {
+                    poll_interval: Duration::from_secs(2),
+                    concurrency: 8,
+                    send_timeout: Duration::from_secs(30),
+                    fault_backoff_base: Duration::from_secs(30),
+                    housekeeping_batch: 100,
+                    claim_ttl: Duration::from_secs(120),
+                }
+            );
+            assert_eq!(
+                cfg.outbox.queue_settings(),
+                QueueSettings {
+                    claim_ttl: Duration::from_secs(120),
+                    max_age: Duration::from_secs(168 * 3600),
+                    backoff_base: Duration::from_secs(30),
+                    retention_days: 30,
+                    batch: OUTBOX_HOUSEKEEPING_BATCH,
+                }
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_from_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__ENABLED", "false");
+            jail.set_env("AGENT_HOST_OUTBOX__POLL_INTERVAL_SECS", "1");
+            jail.set_env("AGENT_HOST_OUTBOX__CONCURRENCY", "3");
+            jail.set_env("AGENT_HOST_OUTBOX__SEND_TIMEOUT_SECS", "10");
+            jail.set_env("AGENT_HOST_OUTBOX__MAX_MESSAGES_PER_RUN", "2");
+            jail.set_env("AGENT_HOST_OUTBOX__CLAIM_TTL_SECS", "60");
+            jail.set_env("AGENT_HOST_OUTBOX__MAX_AGE_HOURS", "24");
+            jail.set_env("AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS", "1");
+            jail.set_env("AGENT_HOST_OUTBOX__RETENTION_DAYS", "2");
+            jail.set_env("AGENT_HOST_OUTBOX__SECRET_KEY_FILE", "/etc/paigasus/outbox.key");
+            jail.set_env("AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH", "/etc/paigasus/webhook-ca.pem");
+            let cfg = with_url();
+            assert!(!cfg.outbox.enabled);
+            assert_eq!(cfg.outbox.max_messages_per_run, 2);
+            assert_eq!(cfg.outbox.secret_key_file.as_deref(), Some(std::path::Path::new("/etc/paigasus/outbox.key")));
+            assert_eq!(cfg.outbox.webhook.extra_ca_bundle_path.as_deref(), Some(std::path::Path::new("/etc/paigasus/webhook-ca.pem")));
+            assert_eq!(cfg.validate(), Ok(()));
+            assert_eq!(
+                cfg.outbox.loop_settings(),
+                OutboxLoopSettings {
+                    poll_interval: Duration::from_secs(1),
+                    concurrency: 3,
+                    send_timeout: Duration::from_secs(10),
+                    fault_backoff_base: Duration::from_secs(1),
+                    housekeeping_batch: 100,
+                    claim_ttl: Duration::from_secs(60),
+                }
+            );
+            assert_eq!(
+                cfg.outbox.queue_settings(),
+                QueueSettings {
+                    claim_ttl: Duration::from_secs(60),
+                    max_age: Duration::from_secs(24 * 3600),
+                    backoff_base: Duration::from_secs(1),
+                    retention_days: 2,
+                    batch: OUTBOX_HOUSEKEEPING_BATCH,
+                }
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn allow_private_targets_logs_a_warning() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS", "true");
+            let cfg = with_url();
+            assert!(cfg.outbox.webhook.allow_private_targets);
+            // Local review: `serve` validates before the log subscriber exists, so `validate`
+            // logs nothing. `serve` logs `startup_warnings` after `paigasus_logging::init`.
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+            assert_eq!(cfg.validate(), Ok(()));
+            assert_eq!(logs.text(), "", "validate logs nothing");
+            let warnings = cfg.startup_warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].starts_with("outbox.webhook.allow_private_targets is on"), "{warnings:?}");
+            // The flag off: no warning.
+            let mut off = cfg.clone();
+            off.outbox.webhook.allow_private_targets = false;
+            assert_eq!(off.validate(), Ok(()));
+            assert!(off.startup_warnings().is_empty());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn plaintext_needs_the_dev_flag() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__HOST", "relay.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__PORT", "25");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__FROM", "agents@example.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__TLS", "none");
+            let mut cfg = with_url();
+            assert_eq!(cfg.outbox.smtp.as_ref().map(|s| s.tls), Some(SmtpTls::None));
+            assert_eq!(cfg.validate(), Err(ConfigError::OutboxSmtpPlaintext));
+            cfg.outbox.smtp.as_mut().unwrap().allow_plaintext = true;
+            assert_eq!(cfg.validate(), Ok(()));
+            let warnings = cfg.startup_warnings();
+            assert!(warnings.len() == 1 && warnings[0].starts_with("outbox.smtp.tls is none"), "{warnings:?}");
+            // The default is STARTTLS, which needs no flag.
+            let mut starttls = cfg.clone();
+            starttls.outbox.smtp.as_mut().unwrap().tls = SmtpTls::Starttls;
+            starttls.outbox.smtp.as_mut().unwrap().allow_plaintext = false;
+            assert_eq!(starttls.validate(), Ok(()));
+            assert!(starttls.startup_warnings().is_empty());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn smtp_username_and_password_file_go_together() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__HOST", "relay.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__PORT", "587");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__FROM", "agents@example.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__USERNAME", "u");
+            let cfg = with_url();
+            assert_eq!(cfg.outbox.smtp.as_ref().unwrap().tls, SmtpTls::Starttls);
+            assert_eq!(cfg.validate(), Err(ConfigError::OutboxSmtpCredentials));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn smtp_needs_a_send_timeout_above_the_smtp_limit() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__HOST", "relay.test");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__PORT", "587");
+            jail.set_env("AGENT_HOST_OUTBOX__SMTP__FROM", "agents@example.test");
+            let mut cfg = with_url();
+            // The default of 30 s is above the 20 s of the SMTP adapter.
+            assert_eq!(cfg.validate(), Ok(()));
+            cfg.outbox.send_timeout_secs = 20;
+            assert_eq!(cfg.validate(), Err(ConfigError::OutboxSendTimeoutNotAboveSmtp { send_timeout: 20, smtp: 20 }));
+            cfg.outbox.send_timeout_secs = 21;
+            assert_eq!(cfg.validate(), Ok(()));
+            // With no relay, a short send limit is valid.
+            cfg.outbox.smtp = None;
+            cfg.outbox.send_timeout_secs = 5;
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_retention_must_exceed_max_age() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let mut cfg = with_url();
+            cfg.outbox.retention_days = 7;
+            cfg.outbox.max_age_hours = 168;
+            assert_eq!(
+                cfg.validate(),
+                Err(ConfigError::OutboxRetentionBelowMaxAge {
+                    retention_days: 7,
+                    max_age_hours: 168
+                })
+            );
+            cfg.outbox.max_age_hours = 167;
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    /// Local review: the claim lease must outlast the send, the record after it and a margin. A
+    /// lease that ends before the record lets a second replica send the delivery again.
+    #[test]
+    fn outbox_claim_ttl_must_cover_the_send_and_the_record() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let mut cfg = with_url();
+            // The defaults: 30 + 10 + 5 = 45 < 120.
+            assert_eq!(cfg.validate(), Ok(()));
+            let err = |send_timeout| ConfigError::OutboxClaimTtlTooShort {
+                send_timeout,
+                record: crate::application::outbox_loop::RECORD_TIMEOUT.as_secs(),
+                margin: OUTBOX_CLAIM_MARGIN_SECS,
+                claim_ttl: 60,
+            };
+            cfg.outbox.claim_ttl_secs = 60;
+            // 59 s is below the lease, but leaves no time for the record.
+            cfg.outbox.send_timeout_secs = 59;
+            assert_eq!(cfg.validate(), Err(err(59)));
+            cfg.outbox.send_timeout_secs = 45;
+            assert_eq!(cfg.validate(), Err(err(45)));
+            cfg.outbox.send_timeout_secs = 44;
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_max_messages_range() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            for (value, ok) in [(0_u32, false), (1, true), (50, true), (51, false)] {
+                let mut cfg = with_url();
+                cfg.outbox.max_messages_per_run = value;
+                let expected = if ok {
+                    Ok(())
+                } else {
+                    Err(ConfigError::ValueOutOfRange {
+                        key: "outbox.max_messages_per_run",
+                        value: u64::from(value),
+                        min: 1,
+                        max: 50,
+                    })
+                };
+                assert_eq!(cfg.validate(), expected, "{value}");
+            }
             Ok(())
         });
     }
@@ -3184,7 +3657,17 @@ mod tests {
     /// Uncomments the sections of the example file that a worker host needs, then loads it.
     #[test]
     fn the_example_file_parses_and_validates() {
-        const OPEN: [&str; 6] = ["[gateway]", "[[models]]", "[iam]", "[nats]", "[[nats.channels]]", "[permissions]"];
+        const OPEN: [&str; 9] = [
+            "[gateway]",
+            "[[models]]",
+            "[iam]",
+            "[nats]",
+            "[[nats.channels]]",
+            "[permissions]",
+            "[outbox]",
+            "[outbox.webhook]",
+            "[outbox.smtp]",
+        ];
         let text = include_str!("../agent-host.toml.example");
         let mut on = false;
         let mut out = String::new();
@@ -3209,6 +3692,10 @@ mod tests {
             jail.create_file("agent-host.toml", &out)?;
             let cfg = raw_url();
             assert!(cfg.worker.enabled && cfg.permissions.is_some());
+            // The outbox sections of the example are real keys (SMA-792).
+            assert!(cfg.outbox.secret_key_file.is_some() && cfg.outbox.webhook.extra_ca_bundle_path.is_some());
+            let smtp = cfg.outbox.smtp.as_ref().expect("the example holds an [outbox.smtp] section");
+            assert!(smtp.password_file.is_some() && smtp.extra_ca_bundle_path.is_some(), "{smtp:?}");
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });

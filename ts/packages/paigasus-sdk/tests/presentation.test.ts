@@ -10,7 +10,7 @@ describe('AC 2 — the override table is driven off the registry', () => {
   const reasons = ErrorReasonSchema.values.filter((v) => v.number !== 0);
 
   it('sees the whole registry', () => {
-    expect(reasons).toHaveLength(109);
+    expect(reasons).toHaveLength(111);
   });
 
   it.each(reasons.map((v) => [v.name, v.number] as const))('%s has an entry and round-trips', (_name, number) => {
@@ -74,5 +74,13 @@ describe('every other reason defers to the transport', () => {
   // The sentinel is not a real reason and is not in the table. It must not throw.
   it('returns null for the zero sentinel', () => {
     expect(presentationOverride(ErrorReason.UNSPECIFIED)).toBeNull();
+  });
+});
+
+describe('the delivery reasons (SMA-792)', () => {
+  // REST answers 412 (no row in the HTTP table) and gRPC answers FAILED_PRECONDITION (`conflict`).
+  // The pin keeps the two transports in agreement.
+  it('pins DELIVERY_PRECONDITION_FAILED to conflict', () => {
+    expect(presentationOverride(ErrorReason.DELIVERY_PRECONDITION_FAILED)).toBe('conflict');
   });
 });

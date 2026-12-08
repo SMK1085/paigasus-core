@@ -256,15 +256,18 @@ pub async fn wait_for_status(child: &mut Child, port: u16, path: &str, want: u16
 
 pub mod cache_sim;
 pub mod commit;
+pub mod delivery;
 pub mod fake_gateway;
 pub mod fake_iam;
 pub mod fake_inbox;
 pub mod inbox;
 pub mod lease;
 pub mod memory_registry;
+pub mod outbox;
 pub mod permissions;
 pub mod session;
 pub mod soak;
 pub mod stub_iam;
 pub mod timer;
+pub mod tls_receiver;
 pub mod wire;

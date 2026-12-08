@@ -112,6 +112,7 @@ fn tail() -> SessionTail {
 
 fn settings() -> WorkerSettings {
     WorkerSettings {
+        outbox_max_messages_per_run: 5,
         claim: ClaimConfig {
             batch_limit: 20,
             max_attempts: 5,
@@ -230,6 +231,7 @@ fn rig(parts: Parts) -> Rig {
         resolved.definition.tool_names = vec![MEMORY_TOOL_NAME.to_owned()];
     }
     let ports = WorkerPorts {
+        ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: leases.clone(),
         claims: Arc::new(FakeClaims::new(vec![claim()])),
         committer: committer.clone(),

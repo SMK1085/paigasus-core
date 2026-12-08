@@ -44,6 +44,7 @@ fn app_with(db: &DatabaseConnection, iam: StubIam) -> Router {
                 max_body_bytes: 262_144,
             })),
             agents: None,
+            delivery: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),
         },
         None,

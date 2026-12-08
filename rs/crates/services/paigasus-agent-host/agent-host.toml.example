@@ -149,3 +149,31 @@
 # max_fire_attempts = 10                  # failed fire attempts before a timer goes to failed. Range 1 to 1000
 # min_follow_up_delay_secs = 60           # the shortest follow-up, from the time of the tool call. Range 1 to 86400
 # max_agent_timers_created_per_day = 100  # the most agent timers one inbox makes in a rolling 24 hours. Range 1 to 10000
+
+# The outbox of the send_message tool (SMA-792). See "Outbox" in the README.
+# [outbox]
+# enabled = true                          # run the dispatcher. false stops only the dispatcher; send_message still queues
+# poll_interval_secs = 2                  # the time between two dispatcher passes. Range 1 to 300
+# concurrency = 8                         # the most sends in flight, each on another channel. Range 1 to 64
+# send_timeout_secs = 30                  # the time limit of one send. Range 1 to 3600, less than claim_ttl_secs; more than 20 with [outbox.smtp]
+# claim_ttl_secs = 120                    # the claim lease of one send. Range 10 to 3600
+# max_messages_per_run = 5                # the most messages one run can queue. Range 1 to 50
+# max_age_hours = 168                     # an older delivery goes to dead ("expired"). Range 1 to 8760
+# backoff_base_secs = 30                  # the first retry delay; it doubles up to 1 hour. Range 1 to 3600
+# retention_days = 30                     # final deliveries older than this are deleted. Range 1 to 3650; days * 24 > max_age_hours
+# secret_key_file = "/run/secrets/outbox.key"   # exactly 32 bytes, the same on every replica. Not set: no webhook channel works
+
+# [outbox.webhook]
+# allow_private_targets = false           # allow a private target address. For local tests and development only
+# extra_ca_bundle_path = "/etc/ssl/extra.pem"   # ADDs to the platform roots. Roots only. Read once at boot
+
+# The SMTP relay of the email channel. Not set: no email channel works, and this replica sends no email.
+# [outbox.smtp]
+# host = "smtp.example.com"               # required
+# port = 587                              # required
+# from = "agents@example.com"             # required; the one sender address
+# tls = "starttls"                        # starttls (default), implicit or none. none needs allow_plaintext = true
+# username = "agents"                     # set together with password_file
+# password_file = "/run/secrets/smtp-password"   # the password; a trailing line break is removed
+# extra_ca_bundle_path = "/etc/ssl/smtp-extra.pem"   # ADDs to the webpki roots of the SMTP client. Roots only
+# allow_plaintext = false                 # allow tls = "none". For local tests and development only

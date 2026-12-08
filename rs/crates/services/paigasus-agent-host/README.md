@@ -71,6 +71,27 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `timers.max_fire_attempts` | `AGENT_HOST_TIMERS__MAX_FIRE_ATTEMPTS` | `10` | Failed fire attempts before a timer goes to `failed`. Range: 1 to 1000. |
 | `timers.min_follow_up_delay_secs` | `AGENT_HOST_TIMERS__MIN_FOLLOW_UP_DELAY_SECS` | `60` | Shortest follow-up, from the time of the tool call. Range: 1 to 86400. |
 | `timers.max_agent_timers_created_per_day` | `AGENT_HOST_TIMERS__MAX_AGENT_TIMERS_CREATED_PER_DAY` | `100` | Most `agent` timers that one inbox can create in a rolling 24 hours, in any status. Range: 1 to 10000. |
+| `outbox.enabled` | `AGENT_HOST_OUTBOX__ENABLED` | `true` | Run the outbox dispatcher. `false` stops only the dispatcher: `send_message` still queues messages. A replica with the worker pool and no dispatcher logs one warning at start. |
+| `outbox.poll_interval_secs` | `AGENT_HOST_OUTBOX__POLL_INTERVAL_SECS` | `2` | Seconds between two claim rounds of the dispatcher. When every slot is full, a send that ends starts the next round at once. Range: 1 to 300. |
+| `outbox.concurrency` | `AGENT_HOST_OUTBOX__CONCURRENCY` | `8` | Most sends in flight on this replica, each on another channel. Range: 1 to 64. |
+| `outbox.send_timeout_secs` | `AGENT_HOST_OUTBOX__SEND_TIMEOUT_SECS` | `30` | Time limit of one send. A longer send is a transient error. Range: 1 to 3600. With `[outbox.smtp]` set, more than 20. The shutdown drain waits this long plus 12 s. |
+| `outbox.claim_ttl_secs` | `AGENT_HOST_OUTBOX__CLAIM_TTL_SECS` | `120` | Claim lease of one send. A claim that is not recorded in this time is claimed again. Range: 10 to 3600, and more than `outbox.send_timeout_secs` plus 15 s (the 10 s record limit and a 5 s margin). The lease is not renewed, so it must outlast the send and the record. |
+| `outbox.max_messages_per_run` | `AGENT_HOST_OUTBOX__MAX_MESSAGES_PER_RUN` | `5` | Most messages that one run can queue. The next call gets a refusal text. Range: 1 to 50. |
+| `outbox.max_age_hours` | `AGENT_HOST_OUTBOX__MAX_AGE_HOURS` | `168` | A delivery older than this goes to `dead` with `last_error = 'expired'`. The age starts at the creation of the message, or at the last redrive. Range: 1 to 8760. |
+| `outbox.backoff_base_secs` | `AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS` | `30` | First retry delay. It doubles with each attempt, up to 1 hour. There is no attempt limit. Range: 1 to 3600. |
+| `outbox.retention_days` | `AGENT_HOST_OUTBOX__RETENTION_DAYS` | `30` | Sent, digested and dead deliveries older than this are deleted. Range: 1 to 3650, and `retention_days * 24` must be more than `max_age_hours`. |
+| `outbox.secret_key_file` | `AGENT_HOST_OUTBOX__SECRET_KEY_FILE` | not set | A file with exactly 32 bytes: the AES-256-GCM key that seals the webhook secrets. Every replica needs the same file. Without it, a webhook write is refused and every webhook delivery is a channel fault (`reason="secret"`). |
+| `outbox.webhook.allow_private_targets` | `AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS` | `false` | Allow a webhook target with an address that is not globally reachable. For local tests and development only. The host logs a warning when it is on. |
+| `outbox.webhook.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for webhook targets. It ADDs to the platform roots. The bundle must hold roots only. The host reads it once at boot. |
+| `outbox.smtp` | none (TOML only, or each key by its variable) | not set | The SMTP relay of the email channel. Without it, an email write is refused and this replica claims no email delivery. |
+| `outbox.smtp.host` | `AGENT_HOST_OUTBOX__SMTP__HOST` | none (required in `[outbox.smtp]`) | Relay host name. |
+| `outbox.smtp.port` | `AGENT_HOST_OUTBOX__SMTP__PORT` | none (required in `[outbox.smtp]`) | Relay port. |
+| `outbox.smtp.tls` | `AGENT_HOST_OUTBOX__SMTP__TLS` | `starttls` | `starttls` (required upgrade), `implicit` (TLS from the first byte) or `none`. `none` needs `allow_plaintext = true`. |
+| `outbox.smtp.from` | `AGENT_HOST_OUTBOX__SMTP__FROM` | none (required in `[outbox.smtp]`) | The one sender address. Its domain is the domain of each `Message-ID`. |
+| `outbox.smtp.username` | `AGENT_HOST_OUTBOX__SMTP__USERNAME` | not set | Login name. Set it together with `password_file`. |
+| `outbox.smtp.password_file` | `AGENT_HOST_OUTBOX__SMTP__PASSWORD_FILE` | not set | A file with the password. A trailing line break is removed. No config key holds the password. |
+| `outbox.smtp.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__SMTP__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for the relay. It ADDs to the built-in webpki roots of the SMTP client (not the OS store). Roots only. |
+| `outbox.smtp.allow_plaintext` | `AGENT_HOST_OUTBOX__SMTP__ALLOW_PLAINTEXT` | `false` | Allow `tls = "none"`. For local tests and development only. |
 
 ### Event screen
 
@@ -704,7 +725,52 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0009: the outbox
+
+Migration `m0009_create_outbox` makes the tables `delivery_settings`, `delivery_channel`,
+`outbox_message` and `outbox_delivery`, and adds the column `report` to the table `run`.
+
+During a rollout, an old pod that already runs continues to work: it does not read the new
+tables, and the new column of `run` is nullable. The old pod has no `send_message` tool and no
+dispatcher, so its runs queue no messages. An old pod that RESTARTS after m0009 does not start. It
+stops with exit code 1 and this message:
+
+```text
+Error: migration failed under the advisory lock: Custom Error: Migration file of version 'm0009_create_outbox' is missing, this migration has been applied but its file is missing
+```
+
+So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. A
+delivery that is still `pending` or `sending` is then lost: no binary sends it after the rollback.
+Then do one of these steps:
+
+- Restore a backup that was made before the upgrade.
+- Or run these statements, and then start the old image. They delete every outbox message and
+  delivery, every delivery channel with its webhook secret, the delivery settings of every
+  principal, and the report kind of each run. Every other row stays. After this, do the steps of
+  m0008 if you roll back further.
+
+```sql
+BEGIN;
+ALTER TABLE run DROP COLUMN report;
+DROP TABLE outbox_delivery;
+DROP TABLE outbox_message;
+DROP TABLE delivery_channel;
+DROP TABLE delivery_settings;
+DELETE FROM agent_host_migrations WHERE version = 'm0009_create_outbox';
+COMMIT;
+```
+
+The `/messages/recent.md` memory files stay. They are ordinary memory files for the old binary.
+Keep `outbox.secret_key_file`: the old binary ignores the `[outbox]` section, and you need the
+same key again if you upgrade later. The secrets that the key opened are gone with the table.
+
+A test in `tests/schema_pg.rs` runs the statements of this section against Postgres.
+
 #### m0008: the compaction policy
+
+If the database also has m0009, do the rollback steps of m0009 first.
 
 **Upgrade rule.** An agent host pod of the previous release (PR A) must not run when the first new pod serves.
 That pod reads a `compacted` row with the old query, which has no kind filter. It uses the Helikon core 0.9.0 function `project`.
@@ -955,6 +1021,146 @@ Timer changes do not commit with a `failed` run. A `failed` run keeps its claime
 `pending`, so the next attempt runs the same events again. Each attempt makes a new timer id. With
 `claim.max_attempts` of 5, one intent would make five timers. Timer changes commit only with a
 run outcome that finishes its claimed events: `completed`, `deferred` or `stopped`.
+
+## Outbox
+
+An agent reports to its principal with the tool `send_message` (SMA-792). The run commit writes
+each message to the outbox in the same transaction as the run. The dispatcher of each replica then
+sends one delivery per enabled channel of the principal. Delivery is at least once: a receiver
+must remove duplicates by the message id.
+
+### The tool
+
+- An agent gets the tool only when its definition lists `send_message`.
+- Arguments: `body` (required, plain text or Markdown, at most 16 KiB) and `subject` (optional,
+  one line, at most 200 characters). Any other argument is refused.
+- The tier is `external_write`, so the gateway screen checks each call. The default agent policy
+  permits the tool unattended. An org with its own agent policy set must permit `send_message` for
+  `InvokeToolUnattended` by name. Otherwise every call is deferred.
+- A principal with no enabled channel gets no message. The tool tells the model this, and queues
+  nothing.
+- One run queues at most `outbox.max_messages_per_run` messages. The next call gets a refusal text.
+- Each queued message adds a line to the memory file `/messages/recent.md` (newest first, at most
+  20 lines). The run row gets `report = 'message'`, or `report = 'silent'` when the run queued none.
+
+### Channels
+
+- `webhook`: an HTTPS `POST` of a CloudEvent (`application/cloudevents+json`, source
+  `urn:paigasus:agents:outbox`, type `agents.outbox.message`). The headers `webhook-id` (the
+  message id), `webhook-timestamp` and `webhook-signature` follow the Standard Webhooks scheme:
+  `v1,<base64 HMAC-SHA256 over id.timestamp.body>`. After a rotation, the previous secret signs
+  too for 24 hours, so the header holds two signatures. Only one previous secret is kept: a
+  second rotation inside the 24 hours ends the older secret at once. A send in flight signs with
+  the secrets that its claim read, not with the secrets of the database at send time. After two quick
+  rotations, a receiver that already dropped the old secret can reject that one delivery. A 401 or
+  403 pauses the channel and keeps the delivery, which the next claim signs with the current
+  secret. A receiver that answers with another 4xx moves the delivery to `dead`. The client follows no redirect. It checks
+  every resolved address and refuses an address that is not globally reachable.
+- `email`: a `text/plain` mail through the relay of `[outbox.smtp]`. The `Subject` is the subject
+  of the message, or "Message from <agent name>". The header `X-Paigasus-Message-Id` holds the
+  message id. A mail has no reliable duplicate check, so a person can see a duplicate mail.
+
+Retries: a transient error (a connect error, a timeout, 408, 425, 429, 5xx, or an SMTP 4xx on the
+recipient) retries with back-off and has no attempt limit. A permanent error (400, 413, 415, 422,
+another 4xx, or an SMTP 5xx on the recipient) moves the delivery to `dead`. A channel fault (401,
+403, 404, 410, a 3xx, a target that fails the address check, or a secret that does not decrypt)
+pauses the channel and keeps its deliveries. An SMTP 530 or 535, or a TLS or connect error to the
+relay, pauses every email send of the replica. A relay that does not support `SMTPUTF8` (for a
+non-ASCII address) refuses only that message: the delivery goes to `dead`, and nothing pauses. A delivery that is older than
+`outbox.max_age_hours` goes to `dead` with `last_error = 'expired'`.
+
+Order: the deliveries of one agent inbox on one channel go out in `seq` order. A later message
+waits while an earlier one retries. A dead message does not block the messages after it.
+
+This version stores the quiet hours and the rate limit of a channel, but the dispatcher does not
+apply them yet.
+
+Dispatcher: each replica has at most `outbox.concurrency` sends in flight, and at most one per
+channel. A slow receiver holds only the slot of its own channel, for at most
+`outbox.send_timeout_secs`. The other channels go on. The result of a send is recorded with a time
+limit of 10 s. Housekeeping (the age rule, retention and the gauges) runs every 60 s, and again
+after `outbox.poll_interval_secs` while a run reaches the batch of 100 rows. So the gauges can be up
+to 60 s old. A housekeeping run does not stop the claims, and a claim that waits does not stop it: the loop polls both together. A housekeeping run ends after 30 s.
+
+Send admission: just before a send, the dispatcher checks two things. If an email host pause
+started after the claim, or the claim lease is too short for the send and the record, it sends
+nothing and gives the claim back. The delivery is then `pending` again, and the attempt does not
+count.
+
+The SMTP client has its own time limit of 20 s for a step and for the whole send. A slow relay is
+a host fault below 20 s, and a timeout (transient) above it. With `[outbox.smtp]` set,
+`outbox.send_timeout_secs` must be more than 20, so that the SMTP limit ends a slow send first.
+
+Shutdown: after the signal the dispatcher makes no new claim, starts no new send, stops a claim
+or a housekeeping run in progress, and waits only for its sends in flight.
+The drain of the process waits at least `outbox.send_timeout_secs` + 12 s (the record limit and a
+margin), 42 s with the defaults. Set the termination grace period of the pod above that, or a send
+can be cut. A cut send is not lost: its claim expires after `outbox.claim_ttl_secs`, and the
+delivery goes out again with the same message id.
+
+### Settings API
+
+The REST routes are under `/v1/orgs/{org}/principals/{principal}/delivery`. The gRPC service
+`paigasus.agents.v1.DeliverySettingsService` on `grpc_addr` has the same operations.
+
+| Route | gRPC | What it does |
+|---|---|---|
+| `GET .../delivery` | `GetDeliverySettings` | The time zone, the quiet hours and the channels. |
+| `PUT .../delivery` | `PutDeliverySettings` | Set the time zone and the quiet hours. |
+| `PUT .../delivery/channels/{kind}` | `PutChannel` | Make or change the `webhook` or `email` channel. A new webhook channel returns its secret once. |
+| `DELETE .../delivery/channels/{kind}` | `DeleteChannel` | Delete a channel. Its deliveries go to `dead` with `last_error = 'channel deleted'`. |
+| `POST .../delivery/channels/webhook/rotate-secret` | `RotateWebhookSecret` | A new secret, returned once. |
+| `GET .../delivery/dead` | `ListDeadDeliveries` | The dead deliveries, one page at a time. |
+| `POST .../delivery/dead/{delivery}/redrive` | `RedriveDelivery` | Send a dead delivery again. Its age starts again. |
+
+Authorization: the principal can change their own settings in an org where they have an inbox. An
+org admin with `ManageAgents` can change the settings of any principal with an inbox in the org.
+A principal sets their own email channel with no address: the host stores the email of their IAM
+user (`WhoAmI`). Only an admin can type an address, and only an admin can make the email channel of
+a service account. Only the owner sees the full webhook target. Other callers see the scheme and
+the host.
+
+`PutChannel` writes `enabled` and `rate_limit_per_hour` on every call. A call with no
+`rate_limit_per_hour` (or 0) sets the default of 10, and a gRPC call with no `enabled` disables the
+channel. The target is different: an update with no target (or an empty one) keeps the stored
+target. So an admin, who sees only the scheme and the host of a webhook, can disable a channel or
+change its limit and leave the URL of the principal as it is. On the self path an empty IAM email
+also keeps the stored address, so a service account can disable the email channel that an admin
+made for it. A call that makes a new channel needs a target: a webhook with no target gets
+`target-not-allowed`, and a self-path email with no IAM email gets `delivery-precondition-failed`.
+
+Errors, in addition to the codes of the agent API:
+
+| Status | Code | Meaning |
+|---|---|---|
+| 412 | `delivery-precondition-failed` | The host or the delivery does not allow the operation: no `outbox.secret_key_file` for a webhook write, no `[outbox.smtp]` for an email write, no IAM email for the principal, or a redrive of a delivery that is not dead or whose channel was deleted. |
+| 400 | `target-not-allowed` | The webhook target breaks the target rules. The message is always "target not allowed or not reachable", so the answer does not show why. |
+
+### Operator keys
+
+- `outbox.secret_key_file`: 32 random bytes, the same file on every replica (for example
+  `head -c 32 /dev/urandom > outbox.key`). A replica with another key cannot open the secrets, and
+  its webhook sends are channel faults (`reason="secret"`).
+- `outbox.smtp.password_file`: the relay password. No config key holds it, and no log shows it.
+
+### Deploy order
+
+Deploy IAM first. The agent host reads the email of the caller's IAM user through `WhoAmI` for the
+own email channel. An older IAM returns no email, and that write fails with
+`delivery-precondition-failed`.
+
+### Metrics
+
+`agent_host_outbox_messages_total`, `agent_host_outbox_undeliverable_total`,
+`agent_host_outbox_recent_skipped_total`, `agent_host_outbox_deliveries_total{kind, result}`
+(`sent`, `retry`, `dead`), `agent_host_outbox_channel_faults_total{kind, reason}`,
+`agent_host_outbox_oldest_pending_age_seconds{kind}`, `agent_host_outbox_dead_deliveries` and
+`agent_host_run_reports_total{report}`. Only a replica that runs the dispatcher sets the two
+gauges, from housekeeping once a minute. A replica with `outbox.enabled = false` sets no outbox
+gauge. So when no replica runs the dispatcher, the gauges have no sample: alert on the absence of
+`agent_host_outbox_oldest_pending_age_seconds`, not only on its value. A kind that no dispatcher
+can send (for example `email` when no replica has `[outbox.smtp]`) shows as a growing
+`agent_host_outbox_oldest_pending_age_seconds{kind="email"}`, up to `outbox.max_age_hours`.
 
 ## Migrations
 

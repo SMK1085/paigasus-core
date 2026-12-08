@@ -11,6 +11,7 @@ use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentResolver, RepositoryError};
 use sea_orm::ConnectionTrait;
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
+use support::outbox::insert_channel;
 use uuid::Uuid;
 
 fn u(n: u128) -> Uuid {
@@ -116,4 +117,21 @@ async fn the_resolver_refuses_a_value_above_u32() {
         .await
         .expect("set");
     assert!(matches!(PgAgentResolver::new(db).resolve(&InboxId::new(u(1), u(2))).await, Err(RepositoryError::Store(_))));
+}
+
+#[tokio::test]
+async fn the_resolver_reports_an_enabled_channel() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_agent(&db, u(1), u(3), "scripted", "Be brief.", &["send_message"]).await;
+    insert_inbox(&db, u(1), u(2), u(3), u(4)).await;
+    let resolver = PgAgentResolver::new(db.clone());
+    let inbox = InboxId::new(u(1), u(2));
+    assert!(!resolver.resolve(&inbox).await.expect("resolves").has_delivery_channel, "no channel");
+    insert_channel(&db, u(1), u(4), "email", false).await;
+    assert!(!resolver.resolve(&inbox).await.expect("resolves").has_delivery_channel, "a disabled channel");
+    insert_channel(&db, u(1), u(4), "webhook", true).await;
+    assert!(resolver.resolve(&inbox).await.expect("resolves").has_delivery_channel, "an enabled channel");
+    // A channel of another principal does not count.
+    insert_inbox(&db, u(1), u(5), u(3), u(6)).await;
+    assert!(!resolver.resolve(&InboxId::new(u(1), u(5))).await.expect("resolves").has_delivery_channel, "another principal");
 }

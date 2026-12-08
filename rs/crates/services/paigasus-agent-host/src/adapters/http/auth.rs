@@ -388,6 +388,10 @@ mod tests {
         async fn check_principal_bind(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<bool, IamError> {
             panic!("this fake serves no bind check");
         }
+
+        async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
+            unimplemented!("this fake serves no caller email")
+        }
     }
 
     fn key(principal: &str, scope_prn: &str) -> Leg<IntrospectApiKeyResponse> {

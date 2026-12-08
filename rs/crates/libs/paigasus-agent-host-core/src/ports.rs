@@ -15,11 +15,10 @@ use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
 pub use crate::fault::FaultPoint;
-use crate::ids::{AgentId, EventId, InboxId, OutboxMessageId, PrincipalId, ThreadId, TimerId};
+use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
 use crate::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use crate::memory::{CapError, MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
-use crate::outbox::OutboxMessage;
 use crate::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError};
 use crate::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult, StoredRow, ThreadGuard};
 pub use crate::screen::EventScreen;
@@ -232,18 +231,6 @@ pub trait MemoryStore: Send + Sync {
     async fn apply(&self, set: &MemoryCommitSet, caps: &MemoryCaps) -> Result<(), MemoryApplyError>;
     /// Remove every file of a scope.
     async fn delete_scope(&self, scope: &MemoryScope) -> Result<(), MemoryStoreError>;
-}
-
-/// The outbox of messages that leave the host. Owner: SMA-792.
-/// This is the read side of the durable outbound messages. Used outside a run: by the dispatcher.
-/// A run adds a message only in the buffer of the `RunCommitter`.
-/// Provisional: the owner may change the methods, not the responsibility.
-#[async_trait]
-pub trait Outbox: Send + Sync {
-    /// Read the next batch of unsent messages, up to `limit`.
-    async fn next_batch(&self, limit: u32) -> Result<Vec<OutboxMessage>, RepositoryError>;
-    /// Mark a message as sent.
-    async fn mark_sent(&self, id: &OutboxMessageId) -> Result<(), RepositoryError>;
 }
 
 /// The resolver that finds the agent of an inbox. Owner: SMA-790.

@@ -145,6 +145,7 @@ fn workspace(rig: &Rig) -> Arc<Mutex<MemoryWorkspace>> {
 
 fn run_spec(rig: &Rig, policy: PromptCache) -> RunSpec {
     RunSpec {
+        outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         agent: definition(policy),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),

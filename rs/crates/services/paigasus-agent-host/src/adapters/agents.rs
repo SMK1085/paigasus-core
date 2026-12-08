@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 /// The inbox, joined to the active agent of the same org. The join holds the org, so the same
 /// UUID in another org is another agent.
-const RESOLVE_SQL: &str = "SELECT a.id AS agent_id, a.name, a.model, a.instructions, a.tools, a.prompt_cache, a.overhead_budget_tokens, a.compaction, a.compact_at_tokens, a.verbatim_runs, a.summary_max_tokens, i.principal_id \
+const RESOLVE_SQL: &str = "SELECT a.id AS agent_id, a.name, a.model, a.instructions, a.tools, a.prompt_cache, a.overhead_budget_tokens, a.compaction, a.compact_at_tokens, a.verbatim_runs, a.summary_max_tokens, i.principal_id, \
+     EXISTS (SELECT 1 FROM delivery_channel c WHERE c.org_id = i.org_id AND c.principal_id = i.principal_id AND c.enabled) AS has_delivery_channel \
      FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id AND a.archived_at IS NULL \
      WHERE i.id = $1 AND i.org_id = $2";
 
@@ -46,6 +47,7 @@ impl AgentResolver for PgAgentResolver {
         let compact_at: Option<i64> = row.try_get("", "compact_at_tokens").map_err(store)?;
         let verbatim_runs: i32 = row.try_get("", "verbatim_runs").map_err(store)?;
         let summary_max: i64 = row.try_get("", "summary_max_tokens").map_err(store)?;
+        let has_delivery_channel: bool = row.try_get("", "has_delivery_channel").map_err(store)?;
         Ok(ResolvedAgent {
             definition: AgentDefinition {
                 id: AgentId::new(inbox.org(), agent),
@@ -65,6 +67,7 @@ impl AgentResolver for PgAgentResolver {
                 },
             },
             principal: PrincipalId::from_uuid(principal),
+            has_delivery_channel,
         })
     }
 }

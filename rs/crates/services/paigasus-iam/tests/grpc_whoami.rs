@@ -127,6 +127,7 @@ async fn who_am_i_provisions_a_new_identity() {
     assert!(who.principal_prn.starts_with("prn:pgs:iam:::principal/"), "{}", who.principal_prn);
     assert_eq!(who.issuer, idp.issuer);
     assert_eq!(who.subject, "grpc-whoami-new");
+    assert_eq!(who.email, "grpc-whoami-new@example.com", "WhoAmI returns the caller's own email (SMA-792)");
 
     // 3. Introspect now succeeds, because step 2 provisioned — same principal.
     let ctx = client.introspect(IntrospectRequest { token, dpop: None }).await.unwrap().into_inner();
@@ -347,6 +348,8 @@ async fn who_am_i_grpc_http_parity() {
     assert_eq!(http_body["status"], grpc_who.status, "status must agree across transports");
     assert_eq!(http_body["issuer"], grpc_who.issuer, "issuer must agree across transports");
     assert_eq!(http_body["subject"], grpc_who.subject, "subject must agree across transports");
+    assert_eq!(http_body["email"], grpc_who.email, "email must agree across transports");
+    assert_eq!(grpc_who.email, "grpc-whoami-parity@example.com");
 
     server.abort();
 }

@@ -27,6 +27,13 @@ fn call(tier: &str, findings: &[&str], max: i64, screened: bool) -> AgentCall {
     }
 }
 
+fn call_tool(tool: &str, tier: &str, max: i64) -> AgentCall {
+    AgentCall {
+        tool: tool.to_owned(),
+        ..call(tier, &[], max, true)
+    }
+}
+
 fn load(text: &str) -> AgentPolicies {
     AgentPolicies::load(text, AGENT_SCHEMA_REVISION).expect("the set loads")
 }
@@ -166,4 +173,34 @@ fn a_request_that_cannot_be_built_fails_closed() {
     assert_eq!(v.decision, AgentDecision::Deny);
     assert!(!v.invoke.permitted);
     assert!(v.unattended.is_none());
+}
+
+#[test]
+fn the_default_bundle_permits_send_message_unattended() {
+    let p = compiled(DEFAULT_AGENT_POLICY);
+    let v = decide_agent_call(&call_tool("send_message", "external_write", -1), &p);
+    assert_eq!(v.decision, AgentDecision::Allow);
+    assert!(v.unattended.expect("asked").permitted);
+}
+
+#[test]
+fn the_default_bundle_still_defers_another_external_write_tool() {
+    let p = compiled(DEFAULT_AGENT_POLICY);
+    let v = decide_agent_call(&call_tool("create_ticket", "external_write", -1), &p);
+    assert_eq!(v.decision, AgentDecision::Defer);
+}
+
+#[test]
+fn send_message_with_a_wrong_tier_is_not_permitted_unattended() {
+    // The extra permit makes `InvokeTool` pass for any tier, so only the
+    // `tool_risk == "external_write"` guard of the unattended rule can stop the call.
+    let p = compiled(&format!("{DEFAULT_AGENT_POLICY}\n{PERMIT_INVOKE}"));
+    let v = decide_agent_call(&call_tool("send_message", "destructive", -1), &p);
+    assert_eq!(v.decision, AgentDecision::Defer);
+}
+
+#[test]
+fn a_high_finding_still_denies_send_message() {
+    let p = compiled(DEFAULT_AGENT_POLICY);
+    assert_eq!(decide_agent_call(&call_tool("send_message", "external_write", 3), &p).decision, AgentDecision::Deny);
 }

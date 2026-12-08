@@ -287,6 +287,7 @@ message WhoAmIResponse {
   google.protobuf.Timestamp expires_at = 5; // absent when the credential has no expiry
   repeated Membership memberships = 6; // reuse tenancy message
   repeated RoleGrantRef role_grants = 7; // the principal's own role grants, sorted by (scope_prn, role_key)
+  string email = 8; // the email of the caller's user; empty for a service account (SMA-792)
 }
 
 message RoleGrantRef {

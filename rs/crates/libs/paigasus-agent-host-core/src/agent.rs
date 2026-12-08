@@ -22,4 +22,6 @@ pub struct AgentDefinition {
 pub struct ResolvedAgent {
     pub definition: AgentDefinition,
     pub principal: PrincipalId,
+    /// The principal has an enabled delivery channel. Without one, `send_message` queues nothing.
+    pub has_delivery_channel: bool,
 }

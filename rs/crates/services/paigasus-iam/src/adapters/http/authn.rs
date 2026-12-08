@@ -124,7 +124,8 @@ async fn whoami(State(state): State<AppState>, actor: Option<Extension<AuthConte
         credential: actor.credential,
     };
     let ctx = state.authn.context_for(principal).await?;
-    Ok(Json(ctx.into()))
+    let email = state.authn.email_of(&ctx.principal.principal_id).await?;
+    Ok(Json(WhoAmIResponseDto::from(ctx).with_email(email)))
 }
 
 #[cfg(test)]

@@ -8,23 +8,44 @@ __all__ = (
     "AgentServiceStub",
     "ArchiveAgentRequest",
     "ArchiveAgentResponse",
+    "Channel",
+    "ChannelKind",
     "Compaction",
     "ContextPolicy",
     "CreateAgentRequest",
     "CreateAgentResponse",
     "CreateInboxRequest",
     "CreateInboxResponse",
+    "DeadDelivery",
+    "DeleteChannelRequest",
+    "DeleteChannelResponse",
+    "DeliverySettings",
+    "DeliverySettingsServiceStub",
     "GetAgentRequest",
     "GetAgentResponse",
+    "GetDeliverySettingsRequest",
+    "GetDeliverySettingsResponse",
     "GetInboxRequest",
     "GetInboxResponse",
     "Inbox",
     "ListAgentsRequest",
     "ListAgentsResponse",
+    "ListDeadDeliveriesRequest",
+    "ListDeadDeliveriesResponse",
     "ListInboxesRequest",
     "ListInboxesResponse",
+    "OutboxItem",
     "OutboxMessage",
     "PromptCache",
+    "PutChannelRequest",
+    "PutChannelResponse",
+    "PutDeliverySettingsRequest",
+    "PutDeliverySettingsResponse",
+    "QuietHours",
+    "RedriveDeliveryRequest",
+    "RedriveDeliveryResponse",
+    "RotateWebhookSecretRequest",
+    "RotateWebhookSecretResponse",
     "TimerFired",
     "TimerKind",
     "TimerOrigin",
@@ -47,6 +68,34 @@ if TYPE_CHECKING:
 
 _COMPILER_VERSION = "0.10.1"
 betterproto2.check_compiler_version(_COMPILER_VERSION)
+
+
+class ChannelKind(betterproto2.Enum):
+    """
+    The kind of a delivery channel.
+    """
+
+    UNSPECIFIED = 0
+
+    WEBHOOK = 1
+
+    EMAIL = 2
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "CHANNEL_KIND_UNSPECIFIED",
+            1: "CHANNEL_KIND_WEBHOOK",
+            2: "CHANNEL_KIND_EMAIL",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "CHANNEL_KIND_UNSPECIFIED": 0,
+            "CHANNEL_KIND_WEBHOOK": 1,
+            "CHANNEL_KIND_EMAIL": 2,
+        }
 
 
 class Compaction(betterproto2.Enum):
@@ -262,6 +311,40 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class Channel(betterproto2.Message):
+    """
+    A delivery channel. It never holds the webhook secret.
+    """
+
+    id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    kind: "ChannelKind" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: ChannelKind(0)
+    )
+
+    target: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    The webhook URL or the email address. To an admin, a webhook target is scheme and host only.
+    """
+
+    enabled: "bool" = betterproto2.field(4, betterproto2.TYPE_BOOL)
+
+    rate_limit_per_hour: "int" = betterproto2.field(5, betterproto2.TYPE_UINT32)
+
+    updated_at: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    updated_by: "str" = betterproto2.field(7, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message("paigasus.agents.v1", "Channel", Channel)
+
+
+@dataclass(eq=False, repr=False)
 class ContextPolicy(betterproto2.Message):
     """
     The context policy of an agent. In a request, an absent field (or UNSPECIFIED) gets the
@@ -366,6 +449,108 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class DeadDelivery(betterproto2.Message):
+    """
+    A delivery that reached `dead`.
+    """
+
+    delivery_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    message_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    channel_kind: "ChannelKind" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: ChannelKind(0)
+    )
+    """
+    Unspecified when the channel was deleted.
+    """
+
+    subject: "str | None" = betterproto2.field(
+        4, betterproto2.TYPE_STRING, optional=True
+    )
+
+    last_error: "str | None" = betterproto2.field(
+        5, betterproto2.TYPE_STRING, optional=True
+    )
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    The time that the message was queued.
+    """
+
+    attempts: "int" = betterproto2.field(7, betterproto2.TYPE_INT32)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeadDelivery", DeadDelivery
+)
+
+
+@dataclass(eq=False, repr=False)
+class DeleteChannelRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    kind: "ChannelKind" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: ChannelKind(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeleteChannelRequest", DeleteChannelRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class DeleteChannelResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeleteChannelResponse", DeleteChannelResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class DeliverySettings(betterproto2.Message):
+    """
+    The time zone and the quiet hours of a principal.
+    """
+
+    time_zone: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    An IANA time zone name.
+    """
+
+    quiet_hours: "QuietHours | None" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Not set when the principal has no quiet hours.
+    """
+
+    updated_at: "datetime.datetime | None" = betterproto2.field(
+        3,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    updated_by: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeliverySettings", DeliverySettings
+)
+
+
+@dataclass(eq=False, repr=False)
 class GetAgentRequest(betterproto2.Message):
     agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -384,6 +569,37 @@ class GetAgentResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetAgentResponse", GetAgentResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetDeliverySettingsRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetDeliverySettingsRequest", GetDeliverySettingsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetDeliverySettingsResponse(betterproto2.Message):
+    settings: "DeliverySettings | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Not set until the first write.
+    """
+
+    channels: "list[Channel]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetDeliverySettingsResponse", GetDeliverySettingsResponse
 )
 
 
@@ -473,6 +689,36 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListDeadDeliveriesRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListDeadDeliveriesRequest", ListDeadDeliveriesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListDeadDeliveriesResponse(betterproto2.Message):
+    deliveries: "list[DeadDelivery]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListDeadDeliveriesResponse", ListDeadDeliveriesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ListInboxesRequest(betterproto2.Message):
     agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -501,25 +747,232 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class OutboxItem(betterproto2.Message):
+    """
+    One message in a digest.
+    """
+
+    message_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    thread_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    subject: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    body: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        5,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+
+default_message_pool.register_message("paigasus.agents.v1", "OutboxItem", OutboxItem)
+
+
+@dataclass(eq=False, repr=False)
 class OutboxMessage(betterproto2.Message):
     """
-    A message that the host sends out to the user of a run.
+    A message that the host sends out for the user of a run.
 
-    Direction: out. CloudEvents `type`: `agents.outbox.message`. The envelope `source` is
-    `urn:paigasus:agents`. The envelope `subject` is the inbox PRN, so this message has no
-    `inbox_prn`.
+    Direction: out. CloudEvents `type`: `agents.outbox.message` (a digest is
+    `agents.outbox.digest`). The envelope `source` is `urn:paigasus:agents:outbox`. The envelope
+    has no `subject`: the `subject` field here is the subject line of the message. A digest
+    lists its messages in `items`.
     """
 
-    run_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    subject: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
     """
-    Canonical PRN of the run that produced the message.
+    The subject line. Empty when the sender gave none.
     """
 
-    text: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    body: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    inbox_prn: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    Canonical PRN of the inbox of the agent that sent the message.
+    """
+
+    agent_id: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+    """
+    The ID of the agent that sent the message.
+    """
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        7,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    items: "list[OutboxItem]" = betterproto2.field(
+        8, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    The messages of a digest, oldest first. Empty for a single message.
+    """
 
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "OutboxMessage", OutboxMessage
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutChannelRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    kind: "ChannelKind" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: ChannelKind(0)
+    )
+
+    target: "str | None" = betterproto2.field(
+        4, betterproto2.TYPE_STRING, optional=True
+    )
+    """
+    A webhook URL, or an email address on the admin path. On the self path an email channel
+    takes the IAM email of the caller, and a target is refused. An empty value is the same as
+    not set.
+    """
+
+    enabled: "bool" = betterproto2.field(5, betterproto2.TYPE_BOOL)
+
+    rate_limit_per_hour: "int | None" = betterproto2.field(
+        6, betterproto2.TYPE_UINT32, optional=True
+    )
+    """
+    1 to 120. Not set or 0 means the default of 10.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PutChannelRequest", PutChannelRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutChannelResponse(betterproto2.Message):
+    channel: "Channel | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    secret: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The webhook secret, once, when the call created the channel. Empty otherwise.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PutChannelResponse", PutChannelResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutDeliverySettingsRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    time_zone: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    quiet_hours: "QuietHours | None" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Not set clears the quiet hours.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PutDeliverySettingsRequest", PutDeliverySettingsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutDeliverySettingsResponse(betterproto2.Message):
+    settings: "DeliverySettings | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    channels: "list[Channel]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PutDeliverySettingsResponse", PutDeliverySettingsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class QuietHours(betterproto2.Message):
+    """
+    A quiet-hours window in the time zone of the settings. The window can cross midnight.
+    """
+
+    start: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    "HH:MM".
+    """
+
+    end: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    "HH:MM".
+    """
+
+
+default_message_pool.register_message("paigasus.agents.v1", "QuietHours", QuietHours)
+
+
+@dataclass(eq=False, repr=False)
+class RedriveDeliveryRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    delivery_id: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "RedriveDeliveryRequest", RedriveDeliveryRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class RedriveDeliveryResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "RedriveDeliveryResponse", RedriveDeliveryResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class RotateWebhookSecretRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "RotateWebhookSecretRequest", RotateWebhookSecretRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class RotateWebhookSecretResponse(betterproto2.Message):
+    secret: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The new secret, once.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "RotateWebhookSecretResponse", RotateWebhookSecretResponse
 )
 
 
@@ -762,6 +1215,139 @@ class AgentServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.AgentService/ListInboxes",
             message,
             ListInboxesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+
+class DeliverySettingsServiceStub(betterproto2_grpclib.ServiceStub):
+    """
+    The delivery settings of a principal in an org: the channels that carry the outbox messages
+    of its agents. The caller is the principal, or it has `ManageAgents` on the org.
+    """
+
+    async def get_delivery_settings(
+        self,
+        message: "GetDeliverySettingsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetDeliverySettingsResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.DeliverySettingsService/GetDeliverySettings",
+            message,
+            GetDeliverySettingsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def put_delivery_settings(
+        self,
+        message: "PutDeliverySettingsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PutDeliverySettingsResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.DeliverySettingsService/PutDeliverySettings",
+            message,
+            PutDeliverySettingsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def put_channel(
+        self,
+        message: "PutChannelRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PutChannelResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.DeliverySettingsService/PutChannel",
+            message,
+            PutChannelResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def delete_channel(
+        self,
+        message: "DeleteChannelRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "DeleteChannelResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.DeliverySettingsService/DeleteChannel",
+            message,
+            DeleteChannelResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def rotate_webhook_secret(
+        self,
+        message: "RotateWebhookSecretRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "RotateWebhookSecretResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.DeliverySettingsService/RotateWebhookSecret",
+            message,
+            RotateWebhookSecretResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_dead_deliveries(
+        self,
+        message: "ListDeadDeliveriesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListDeadDeliveriesResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.DeliverySettingsService/ListDeadDeliveries",
+            message,
+            ListDeadDeliveriesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def redrive_delivery(
+        self,
+        message: "RedriveDeliveryRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "RedriveDeliveryResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.DeliverySettingsService/RedriveDelivery",
+            message,
+            RedriveDeliveryResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

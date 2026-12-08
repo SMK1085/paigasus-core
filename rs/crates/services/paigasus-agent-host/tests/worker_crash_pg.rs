@@ -256,6 +256,7 @@ fn worker(w: &World, store: Arc<PgLeaseStore>, committer: Arc<dyn RunCommitter>,
     models.register("scripted", SharedModel::new(model));
     let models = Arc::new(models);
     let ports = WorkerPorts {
+        ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,
         committer,
@@ -272,6 +273,7 @@ fn worker(w: &World, store: Arc<PgLeaseStore>, committer: Arc<dyn RunCommitter>,
         principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
+        outbox_max_messages_per_run: 5,
         claim: claim_config(),
         timing: timing(),
         limits: RunLimits {
@@ -464,6 +466,7 @@ async fn a_record(w: &World, a_token: LeaseToken) -> RunRecord {
         nonce: "0123456789abcdef0123456789abcdef".to_owned(),
         close_thread: false,
         memory: MemoryCommitSet::new(inbox_scope(&w.db, &w.inbox_id()).await, changes),
+        outbox: Vec::new(),
     }
 }
 

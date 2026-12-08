@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::ids::{EventId, InboxId, RunId, ThreadId};
 use crate::memory::MemoryCommitSet;
+use crate::outbox::QueuedMessage;
 use crate::ports::MemoryApplyError;
 
 /// The fencing token of a lease.
@@ -127,6 +128,9 @@ pub struct RunRecord {
     pub nonce: String,
     pub close_thread: bool,
     pub memory: MemoryCommitSet,
+    /// The messages that the run queued. A `Completed` or `Stopped` commit writes them in its own
+    /// transaction. A `Deterministic` commit writes none.
+    pub outbox: Vec<QueuedMessage>,
 }
 
 /// An event that the screen flagged.

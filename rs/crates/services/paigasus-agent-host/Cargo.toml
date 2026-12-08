@@ -42,6 +42,10 @@ paigasus-observability = { workspace = true }
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 metrics = { workspace = true }
 anyhow = { workspace = true }
+# `adapters::outbox::secret_box` — AES-256-GCM and SHA-256 for webhook secrets at rest.
+ring = { workspace = true }
+# `adapters::outbox::secret_box` — the `whsec_` display form of a secret.
+base64 = { workspace = true }
 # `adapters::helikon` — the agent runtime.
 # Exact pin (SMA-786 §6.9): the facade re-exports the core, and one facade release
 # can move the core to a new minor (0.8 to 0.9 in 0.12.0). A facade bump re-checks §6.9 of the spec.
@@ -57,6 +61,8 @@ paigasus-agent-host-core = { workspace = true }
 # `adapters::helikon::memory_tool::run_nonce` — a random value per run. `v4` needs `getrandom`,
 # which this native-only service crate may use. `tests/memory_pg.rs` also reads scope UUIDs.
 uuid = { workspace = true, features = ["serde", "v4"] }
+# `application::delivery::target` — the WHATWG parse of a webhook target (SMA-792).
+url = { workspace = true }
 jiff = { workspace = true }
 # `adapters::id` — the kernel mints a UUIDv7 from the host clock and `rand` entropy.
 paigasus-kernel = { workspace = true }
@@ -91,6 +97,9 @@ object_store = { workspace = true }
 # provider is installed before each client build. reqwest 0.13 uses `rustls-no-provider` (SMA-809),
 # so a test also installs it before it builds a `Client`, or reqwest panics.
 reqwest = { workspace = true }
+# `adapters::outbox::email` — the SMTP channel. The workspace entry keeps the default features off
+# (they pull `native-tls`) and uses rustls with the `ring` provider only (no `aws-lc-rs`).
+lettre = { workspace = true }
 rustls = { workspace = true }
 # `adapters::permissions::recorder` (SMA-793): the agent decision record, its limits, its subject and
 # the keyed argument digest. The agent host shares these with the gateway.
@@ -128,6 +137,8 @@ tempfile = "3"
 # `adapters::helikon::gateway_model` tests read the log capture, as the gateway and IAM do.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", features = ["test-support"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# `tests/support/tls_receiver.rs` — the local HTTPS receiver of the webhook tests (SMA-792).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [lints]
 workspace = true

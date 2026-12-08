@@ -10,9 +10,12 @@ use paigasus_agent_host_core::fault::FaultStage;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::LeaseHandle;
-use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
-use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommitSet, MemoryScope, MemoryWorkspace};
-use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
+use paigasus_agent_host_core::memory::layout::{MESSAGES_RECENT, render_run_start, run_start_context};
+use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommitSet, MemoryPath, MemoryScope, MemoryWorkspace, WorkspaceError};
+use paigasus_agent_host_core::outbox::QueuedMessage;
+use paigasus_agent_host_core::outbox::recent::prepend_recent;
+use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
+use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, IdSource, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
@@ -40,6 +43,8 @@ pub struct WorkerSettings {
     pub retry: RetryPolicy,
     /// The runs of one lease before the worker releases it (spec §6.1 step 5).
     pub max_runs_per_lease: u32,
+    /// The most messages that one run can queue with `send_message`.
+    pub outbox_max_messages_per_run: u32,
     pub caps: MemoryCaps,
     /// The pause of the pool after host faults in a row.
     pub host_fault: HostFaultSettings,
@@ -72,6 +77,8 @@ pub struct WorkerPorts {
     pub compacted_row: fn(String, u64) -> SessionRow,
     /// The check of the inbox principal at the start of each run (SMA-793 spec §5.10).
     pub principals: Arc<dyn PrincipalCheck>,
+    /// The ids of the queued outbox messages.
+    pub ids: Arc<dyn IdSource>,
 }
 
 /// The reason of the deterministic end when the inbox principal is not an active member of the
@@ -249,7 +256,7 @@ impl RunWorker {
                     retry: self.delays(&passed, None),
                     usage: None,
                 };
-                let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory);
+                let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory, Vec::new());
                 return match self.commit(keeper, denied).await {
                     Committed::Yes(step) => step,
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
@@ -287,6 +294,7 @@ impl RunWorker {
         // What the compaction after a full commit needs. The run takes the definition.
         let definition = agent.definition.clone();
         let calls = CallCounter::default();
+        let outbox = Arc::new(Mutex::new(OutboxWorkspace::new(self.settings.outbox_max_messages_per_run, agent.has_delivery_channel, p.ids.clone())));
         let spec = RunSpec {
             agent: agent.definition,
             run: claim.run.clone(),
@@ -296,6 +304,7 @@ impl RunWorker {
             fresh_thread: claim.fresh_thread,
             turn,
             workspace: ws.clone(),
+            outbox: outbox.clone(),
             cancel: cancel.clone(),
             limits: self.settings.limits,
         };
@@ -325,7 +334,6 @@ impl RunWorker {
         }
 
         let ids = passed.iter().map(|e| e.id).collect::<Vec<_>>();
-        let memory = ws.lock().await.take_changes();
         let job = CompactionJob {
             run: claim.run.clone(),
             token: claim.lease_token,
@@ -359,9 +367,25 @@ impl RunWorker {
             ),
         };
         let full = matches!(class, RunClass::Completed { .. } | RunClass::Stopped { .. });
-        // F6: the failure commit after an unencodable full commit keeps the memory changes.
-        let fallback = full.then(|| memory.clone());
-        let full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory);
+        // F6: the failure commit after an unencodable full commit keeps the memory changes of the
+        // agent only: no host line in `recent.md`, and no message.
+        let (memory, queued, fallback) = if full {
+            let fallback = ws.lock().await.pending();
+            let queued = outbox.lock().await.take();
+            let written = match self.write_recent(keeper, shutdown, claim, inbox, &ws, &queued).await {
+                Ok(written) => written,
+                Err(Recent::Interrupted(why)) => return interrupted_run(why),
+                Err(Recent::Store(e)) => return self.transient(keeper, claim, &passed, e, None, usage).await,
+            };
+            let taken = ws.lock().await.take_changes();
+            // A refused host line can leave the workspace without the agent's own changes (a
+            // conflict drops its group). The copy from before the write has them all.
+            let memory = if written { taken } else { fallback.clone() };
+            (memory, queued, Some(fallback))
+        } else {
+            (ws.lock().await.take_changes(), Vec::new(), None)
+        };
+        let full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
         match self.commit(keeper, full_record).await {
             // Only an `Ok` commit of `Completed` or `Stopped` leads to a compaction (spec §13.2).
             Committed::Yes(Step::Next { .. }) if full => Step::Next { compaction: Some(Box::new(job)) },
@@ -373,7 +397,7 @@ impl RunWorker {
                         retry: self.delays(&passed, None),
                         usage,
                     };
-                    let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory);
+                    let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory, Vec::new());
                     match self.commit(keeper, failure_record).await {
                         Committed::Yes(step) => step,
                         Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
@@ -382,6 +406,40 @@ impl RunWorker {
                 None => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
             },
             Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
+        }
+    }
+
+    /// Put the lines of the queued messages at the top of `/messages/recent.md` (spec §5.9). A cap
+    /// or a conflict keeps the messages and drops the line (`false`). A store error is a transient end.
+    async fn write_recent(
+        &self,
+        keeper: &LeaseKeeper,
+        shutdown: &CancellationToken,
+        claim: &Claim,
+        inbox: &InboxId,
+        ws: &Arc<Mutex<MemoryWorkspace>>,
+        queued: &[QueuedMessage],
+    ) -> Result<bool, Recent> {
+        if queued.is_empty() {
+            return Ok(true);
+        }
+        let path = MemoryPath::parse(MESSAGES_RECENT).expect("the recent path is valid");
+        let written = guarded(keeper, shutdown, async {
+            let mut ws = ws.lock().await;
+            let base = ws.read(&path).await?.unwrap_or_default();
+            ws.write(&path, prepend_recent(&base, queued)).await
+        })
+        .await
+        .map_err(Recent::Interrupted)?;
+        match written {
+            Ok(()) => Ok(true),
+            // F17: the run must not fail for a report line. The messages stay, the line goes.
+            Err(e @ (WorkspaceError::Cap(_) | WorkspaceError::Conflict { .. })) => {
+                tracing::warn!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = %e, "the host line for recent.md was not written; the messages stay");
+                metrics::counter!(names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL).increment(1);
+                Ok(false)
+            }
+            Err(e) => Err(Recent::Store(e.to_string())),
         }
     }
 
@@ -546,8 +604,24 @@ async fn release(keeper: LeaseKeeper, inbox: &InboxId, end: LeaseEnd) -> LeaseEn
     }
 }
 
+/// Why the host line of `recent.md` stopped the commit.
+enum Recent {
+    Interrupted(Interrupted),
+    Store(String),
+}
+
 /// The record of one run commit.
-fn record(claim: &Claim, passed: Vec<paigasus_agent_host_core::ids::EventId>, class: RunClass, session: Vec<SessionRow>, nonce: String, close_thread: bool, memory: MemoryCommitSet) -> RunRecord {
+#[allow(clippy::too_many_arguments, reason = "one record of the run commit; every field has its own source")]
+fn record(
+    claim: &Claim,
+    passed: Vec<paigasus_agent_host_core::ids::EventId>,
+    class: RunClass,
+    session: Vec<SessionRow>,
+    nonce: String,
+    close_thread: bool,
+    memory: MemoryCommitSet,
+    outbox: Vec<QueuedMessage>,
+) -> RunRecord {
     RunRecord {
         run: claim.run.clone(),
         token: claim.lease_token,
@@ -557,6 +631,7 @@ fn record(claim: &Claim, passed: Vec<paigasus_agent_host_core::ids::EventId>, cl
         nonce,
         close_thread,
         memory,
+        outbox,
     }
 }
 
@@ -655,6 +730,7 @@ mod tests {
 
     fn settings(max_runs_per_lease: u32) -> WorkerSettings {
         WorkerSettings {
+            outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,
                 max_attempts: 5,
@@ -714,6 +790,7 @@ mod tests {
         max_runs_per_lease: u32,
         /// The resolver read hangs and never returns.
         resolver_blocks: bool,
+        caps: MemoryCaps,
     }
 
     impl Default for Parts {
@@ -729,6 +806,7 @@ mod tests {
                 principals: FakePrincipalCheck::member(),
                 max_runs_per_lease: 8,
                 resolver_blocks: false,
+                caps: MemoryCaps::default(),
             }
         }
     }
@@ -742,6 +820,7 @@ mod tests {
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
+            ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(parts.claims)),
             committer: committer.clone(),
@@ -763,7 +842,13 @@ mod tests {
             committer,
             runner,
             memory,
-            worker: RunWorker::new(ports, settings(parts.max_runs_per_lease)),
+            worker: RunWorker::new(
+                ports,
+                WorkerSettings {
+                    caps: parts.caps,
+                    ..settings(parts.max_runs_per_lease)
+                },
+            ),
         }
     }
 
@@ -1758,5 +1843,188 @@ mod tests {
         assert_eq!(r.serve().await, LeaseEnd::NothingToClaim);
         assert_eq!(r.leases.releases(), 1);
         assert_eq!(r.runner.calls(), 0);
+    }
+
+    // ---- The outbox: messages and the recent.md line (Task 8) ----
+
+    fn recent_path() -> MemoryPath {
+        MemoryPath::parse("/messages/recent.md").expect("path")
+    }
+
+    /// A rig whose agent has a delivery channel, so `send_message` queues.
+    fn channel_parts(runner: FakeRunner) -> Parts {
+        let mut resolved = resolved_agent(agent(), principal());
+        resolved.has_delivery_channel = true;
+        Parts {
+            runner,
+            resolver: Ok(resolved),
+            ..Parts::default()
+        }
+    }
+
+    fn two_messages_runner() -> FakeRunner {
+        let mut runner = FakeRunner::ending(completed());
+        runner.messages = vec![(Some("first"), "body one"), (None, "body two")];
+        runner
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_commits_its_messages_and_a_recent_line() {
+        let r = rig(channel_parts(two_messages_runner()));
+        seed(&r.memory, "/messages/recent.md", "- old").await;
+        let version_at_start = r.memory.get(&scope(), &recent_path()).await.expect("get").expect("seeded").version;
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        let rec = &commits[0];
+        assert_eq!(rec.outbox.len(), 2);
+        let Some(MemoryChange::Put { content, expected, .. }) = rec.memory.changes.get(&recent_path()) else {
+            panic!("expected a put of recent.md, got {:?}", rec.memory.changes);
+        };
+        assert!(content.starts_with("- ") && content.ends_with("- old"), "{content}");
+        assert_eq!(content.lines().count(), 3);
+        assert_eq!(*expected, Expected::Version(version_at_start));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_host_merges_on_top_of_the_agents_own_recent_change() {
+        let mut runner = two_messages_runner();
+        runner.write = Some(("/messages/recent.md", "- mine"));
+        let r = rig(channel_parts(runner));
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        let rec = &commits[0];
+        assert_eq!(rec.memory.changes.len(), 1);
+        let Some(MemoryChange::Put { content, .. }) = rec.memory.changes.get(&recent_path()) else {
+            panic!("expected a put of recent.md");
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 3, "{content}");
+        assert_eq!(lines[2], "- mine");
+        assert!(lines[0].contains("body two") && lines[1].contains("first"), "{content}");
+    }
+
+    /// The agent removes `recent.md`: the base is empty, and the old line goes.
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_delete_of_recent_gives_an_empty_base() {
+        let mut runner = two_messages_runner();
+        runner.delete = Some("/messages/recent.md");
+        let r = rig(channel_parts(runner));
+        seed(&r.memory, "/messages/recent.md", "- old").await;
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        let Some(MemoryChange::Put { content, .. }) = commits[0].memory.changes.get(&recent_path()) else {
+            panic!("expected a put of recent.md");
+        };
+        assert_eq!(content.lines().count(), 2, "{content}");
+        assert!(!content.contains("- old"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_fallback_commit_writes_no_recent_line_and_no_message() {
+        let mut runner = two_messages_runner();
+        runner.write = Some(("/tasks/t1.md", "progress"));
+        let mut parts = channel_parts(runner);
+        parts.committer = FakeCommitter::with_commit_results(vec![Err(CommitError::Store(format!("{UNENCODABLE_PREFIX}22P05")))]);
+        let r = rig(parts);
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let c = r.committer.commits();
+        assert_eq!(c.len(), 2, "{:?}", r.committer.calls());
+        assert_eq!(c[0].outbox.len(), 2);
+        assert!(matches!(c[1].class, RunClass::Deterministic { .. }));
+        assert!(c[1].outbox.is_empty());
+        assert!(c[1].memory.changes.get(&recent_path()).is_none());
+        assert_eq!(c[1].memory.changes.len(), 1, "the agent's own other write stays");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cap_failure_keeps_the_messages_and_skips_the_line() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let mut runner = FakeRunner::ending(completed());
+        runner.messages = vec![(Some("first"), "body one")];
+        let mut parts = channel_parts(runner);
+        parts.caps = MemoryCaps {
+            max_file_bytes: 10,
+            ..MemoryCaps::default()
+        };
+        let r = rig(parts);
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits[0].outbox.len(), 1);
+        assert!(commits[0].memory.changes.get(&recent_path()).is_none());
+        let counters = Counters::take(&recorder);
+        assert_eq!(counters.get(names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL, None), 1);
+        assert_eq!(counters.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "completed"))), 1);
+    }
+
+    /// F17: a conflict on the host write is treated like a cap. This differs from spec §5.9.
+    #[tokio::test(start_paused = true)]
+    async fn a_conflict_on_the_host_write_keeps_the_messages_and_skips_the_line() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let drift = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runner = two_messages_runner();
+        runner.drift = Some(drift.clone());
+        let mut parts = channel_parts(runner);
+        parts.memory = TestMemoryStore {
+            drift: Some(drift),
+            ..TestMemoryStore::default()
+        };
+        let r = rig(parts);
+        seed(&r.memory, "/messages/recent.md", "- old").await;
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1, "{:?}", r.committer.calls());
+        assert_eq!(commits[0].outbox.len(), 2);
+        assert!(commits[0].memory.changes.get(&recent_path()).is_none());
+        let counters = Counters::take(&recorder);
+        assert_eq!(counters.get(names::AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL, None), 1);
+    }
+
+    /// F17 review: a conflict on the host write drops the agent's own changes from the workspace.
+    /// The commit must still hold them: the agent's own recent.md and a sibling file.
+    #[tokio::test(start_paused = true)]
+    async fn a_conflict_on_the_host_write_keeps_the_agents_own_changes() {
+        let drift = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runner = two_messages_runner();
+        runner.write = Some(("/messages/recent.md", "- mine"));
+        runner.also_write = Some(("/tasks/t1.md", "progress"));
+        runner.drift = Some(drift.clone());
+        let mut parts = channel_parts(runner);
+        parts.memory = TestMemoryStore {
+            drift: Some(drift),
+            ..TestMemoryStore::default()
+        };
+        let r = rig(parts);
+        seed(&r.memory, "/messages/recent.md", "- old").await;
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits[0].outbox.len(), 2);
+        let Some(MemoryChange::Put { content, .. }) = commits[0].memory.changes.get(&recent_path()) else {
+            panic!("the agent's own recent.md change is gone: {:?}", commits[0].memory.changes);
+        };
+        assert_eq!(content, "- mine");
+        assert_eq!(commits[0].memory.changes.len(), 2, "the sibling change stays");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_discarded_run_commits_nothing() {
+        let mut runner = two_messages_runner();
+        runner.wait_for_cancel = true;
+        let mut parts = channel_parts(runner);
+        parts.heartbeat = Err(HeartbeatError::LeaseLost);
+        let r = rig(parts);
+        assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+        assert!(r.committer.commits().is_empty(), "{:?}", r.committer.calls());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_with_no_message_does_not_touch_recent() {
+        let r = rig(channel_parts(FakeRunner::ending(completed())));
+        seed(&r.memory, "/messages/recent.md", "- old").await;
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert!(commits[0].outbox.is_empty());
+        assert!(commits[0].memory.changes.get(&recent_path()).is_none());
     }
 }

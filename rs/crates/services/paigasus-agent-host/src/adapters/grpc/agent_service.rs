@@ -7,9 +7,7 @@
 //! The order of a call: the slot (before boot installs the admin, `UNAVAILABLE`), the
 //! authentication (before any registry read), the PRN fields, then `AgentAdmin`.
 
-use std::future::Future;
-use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use paigasus_agent_host_core::context::{Compaction, ContextPolicyPatch, PromptCache};
@@ -24,51 +22,21 @@ use paigasus_proto::paigasus::agents::v1::{
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::status::{from_api_error, migrating, to_status};
+use super::slot::{GrpcAdmin, GrpcSlot};
 use crate::adapters::http::agents::dto::{org_prn, parse_org_prn};
-use crate::adapters::http::auth::{authenticate, bearer_token};
+use crate::adapters::iam::Iam;
 use crate::application::agents::{AdminError, AgentAdmin, ResourceKey};
-use crate::application::auth::Caller;
 
-/// The service name of the metrics.
-const SERVICE: &str = "AgentService";
+impl GrpcAdmin for AgentAdmin {
+    const SERVICE: &'static str = "AgentService";
 
-/// Holds the admin once boot installs it. Before that, each RPC is `UNAVAILABLE` with the
-/// `service-migrating` reason, as the HTTP boot slot answers 503. A clone shares the slot.
-#[derive(Clone, Default)]
-pub struct AgentGrpcSlot(Arc<OnceLock<Arc<AgentAdmin>>>);
-
-impl AgentGrpcSlot {
-    /// Fills the slot. This is the only way to become ready. `install` has one call site, so a
-    /// second call is a wiring defect.
-    pub fn install(&self, admin: Arc<AgentAdmin>) -> anyhow::Result<()> {
-        self.0.set(admin).map_err(|_| anyhow::anyhow!("the gRPC agent slot was already installed"))
-    }
-
-    /// The common path of an RPC: the slot, the authentication, then `f` with the admin, the
-    /// caller and the message. It records the call in the metrics.
-    async fn call<T, R, F, Fut>(&self, method: &'static str, request: Request<T>, f: F) -> Result<Response<R>, Status>
-    where
-        F: FnOnce(Arc<AgentAdmin>, Caller, T) -> Fut,
-        Fut: Future<Output = Result<R, AdminError>>,
-    {
-        let started = Instant::now();
-        let result = self.guarded(request, f).await;
-        paigasus_observability::record_grpc(SERVICE, method, started, &result);
-        result
-    }
-
-    async fn guarded<T, R, F, Fut>(&self, request: Request<T>, f: F) -> Result<Response<R>, Status>
-    where
-        F: FnOnce(Arc<AgentAdmin>, Caller, T) -> Fut,
-        Fut: Future<Output = Result<R, AdminError>>,
-    {
-        let admin = Arc::clone(self.0.get().ok_or_else(migrating)?);
-        let token = bearer_token(&request.metadata().clone().into_headers()).map_err(|e| to_status(&from_api_error(e)))?;
-        let caller = authenticate(admin.iam().as_ref(), &token).await.map_err(|e| to_status(&from_api_error(e)))?;
-        f(admin, caller, request.into_inner()).await.map(Response::new).map_err(|e| to_status(&e))
+    fn iam(&self) -> &Arc<dyn Iam> {
+        AgentAdmin::iam(self)
     }
 }
+
+/// The slot of the `AgentService`.
+pub type AgentGrpcSlot = GrpcSlot<AgentAdmin>;
 
 fn invalid(field: &'static str) -> AdminError {
     AdminError::InvalidField(field)

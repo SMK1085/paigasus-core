@@ -447,6 +447,14 @@ impl MemoryWorkspace {
         self.dir_guards.iter().map(|(d, _)| d.clone()).collect::<BTreeSet<_>>().into_iter().collect()
     }
 
+    /// A copy of the buffer, with its guards. It does not seal the workspace.
+    #[must_use]
+    pub fn pending(&self) -> MemoryCommitSet {
+        let mut set = MemoryCommitSet::new(self.scope.clone(), self.changes.clone());
+        set.guards = self.dir_guards.iter().map(|(d, _)| d.clone()).collect();
+        set
+    }
+
     /// Give the buffer to the commit and seal the workspace.
     pub fn take_changes(&mut self) -> MemoryCommitSet {
         self.sealed = true;

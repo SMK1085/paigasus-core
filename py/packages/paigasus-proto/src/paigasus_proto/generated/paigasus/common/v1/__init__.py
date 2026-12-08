@@ -922,6 +922,21 @@ class ErrorReason(betterproto2.Enum):
     organization.
     """
 
+    DELIVERY_PRECONDITION_FAILED = 919
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-792).
+    "delivery-precondition-failed" — the host or the delivery is not in a state that allows the
+    call: no email relay, no webhook secret key, no IAM email for the principal, a redrive of a
+    delivery that is not dead or whose channel was deleted. HTTP 412. The message says which.
+    """
+
+    TARGET_NOT_ALLOWED = 920
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-792).
+    "target-not-allowed" — a webhook target breaks the target rules. HTTP 400. The message is
+    one generic text and never says which rule.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1035,6 +1050,8 @@ class ErrorReason(betterproto2.Enum):
             916: "ERROR_REASON_UNKNOWN_TOOL",
             917: "ERROR_REASON_INVALID_AGENT_FIELD",
             918: "ERROR_REASON_GATEWAY_ORG_TAKEN",
+            919: "ERROR_REASON_DELIVERY_PRECONDITION_FAILED",
+            920: "ERROR_REASON_TARGET_NOT_ALLOWED",
         }
 
     @classmethod
@@ -1150,6 +1167,8 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_UNKNOWN_TOOL": 916,
             "ERROR_REASON_INVALID_AGENT_FIELD": 917,
             "ERROR_REASON_GATEWAY_ORG_TAKEN": 918,
+            "ERROR_REASON_DELIVERY_PRECONDITION_FAILED": 919,
+            "ERROR_REASON_TARGET_NOT_ALLOWED": 920,
         }
 
 
