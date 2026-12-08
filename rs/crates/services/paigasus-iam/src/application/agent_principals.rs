@@ -183,7 +183,11 @@ impl AgentPrincipalService {
         let mut offset = 0;
         loop {
             // The id came from the wire. `standing` checked `is_stored_form` and loaded the stored
-            // principal with `find_principal` before this call, so the trusted read is safe here.
+            // principal with `find_principal` before this call. `find_principal` loads by uuid and
+            // compares no PRN. So this check equals the stored-row compare only while stored
+            // principal PRNs keep empty region and org slots (the stored-PRN rule in the module
+            // docs). No database constraint enforces that rule. The trusted read is safe while
+            // that rule holds.
             let page = self.memberships.list_by_principal_uuid_trusted(principal.uuid(), MAX_LIMIT, offset).await?;
             for row in &page {
                 // A stored row always holds a valid node PRN. A row that does not is a storage

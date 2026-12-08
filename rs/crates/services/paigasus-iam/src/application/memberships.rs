@@ -67,7 +67,8 @@ fn parse_node_prn(raw: &str) -> Result<TenancyNodeRef, TenancyError> {
 /// slice, so a membership change invalidates nothing (D7).
 pub struct MembershipServiceDeps<M, I, C> {
     pub repo: M,
-    /// SMA-676 D8: the read port for a kind-filtered listing.
+    /// SMA-676 D8, SMA-649: the guarded read port for every wire listing
+    /// (`MembershipListQuery::list`).
     pub listing: Arc<dyn MembershipListQuery>,
     pub uow: Arc<dyn UnitOfWork>,
     pub outbox: Arc<dyn Outbox>,

@@ -336,11 +336,11 @@ async fn list_on_org_node_returns_its_members() {
 /// later reads" defect this issue exists to remove.
 ///
 /// Covers all nine arms: attaches an org, a team AND a project membership for the same
-/// principal (so `list_by_principal_uuid_trusted` exercises every arm of `LIST_BY_PRINCIPAL_SQL` in one
-/// call), then for each of the three node kinds asserts `find` (one `FIND_SQL` arm),
-/// `list_by_principal_uuid_trusted` (one `LIST_BY_PRINCIPAL_SQL` arm) and `MembershipListQuery::list` on the
-/// node axis (which routes to `LIST_BY_ORG_SQL`/`LIST_BY_TEAM_SQL`/`LIST_BY_PROJECT_SQL`
-/// respectively) all agree on the
+/// principal (so `list_by_principal_uuid_trusted` exercises every arm of
+/// `LIST_BY_PRINCIPAL_SQL` in one call), then for each of the three node kinds asserts `find`
+/// (one `FIND_SQL` arm), `list_by_principal_uuid_trusted` (one `LIST_BY_PRINCIPAL_SQL` arm) and
+/// `MembershipListQuery::list` on the node axis (which routes to
+/// `LIST_BY_ORG_SQL`/`LIST_BY_TEAM_SQL`/`LIST_BY_PROJECT_SQL` respectively) all agree on the
 /// creator. Each membership is stamped by a DISTINCT actor: three memberships sharing one
 /// actor would still pass even if a `created_by` column were swapped with another `text`
 /// column in one arm (a same-type reorder — Postgres only rejects a `UNION` column COUNT

@@ -283,7 +283,8 @@ pub trait MembershipRepository: Send + Sync {
     /// the stored principal before the call. Any other PRN from the wire goes through
     /// [`MembershipListQuery::list`], which confirms it against storage (SMA-649). Callers today:
     /// `principal_context::load_all_memberships` (server-resolved) and
-    /// `agent_principals::user_in_org` (confirmed by `standing`).
+    /// `agent_principals::user_in_org`. `standing` confirms the PRN against the stored-PRN rule
+    /// (empty region and org slots), not against the stored row; see the call site.
     async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
 }
 
