@@ -775,6 +775,57 @@ mod tests {
         }
     }
 
+    /// SMA-719: the node filter refuses a forged org or team PRN with `PrnMismatch`, with and
+    /// without a kind. The control rows prove that the canonical PRNs list the seeded rows.
+    #[tokio::test]
+    async fn list_refuses_a_forged_node_prn() {
+        use crate::application::fakes::FORGED_REGION;
+        let store = TenancyStore::default();
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        let person = seed_principal(&store, 0xabc1);
+        store.principal_kinds.lock().unwrap().insert(person.uuid(), PrincipalKind::User);
+        let (org, team) = seed_org_and_team(&store, 540, 541, now);
+        let svc = new_service(store);
+        let org_prn = OrganizationId::from_uuid(org).canonical();
+        let team_prn = TeamId::from_parts(org, team).canonical();
+        svc.attach(&person.canonical(), &org_prn, &actor(999)).await.unwrap();
+        svc.attach(&person.canonical(), &team_prn, &actor(999)).await.unwrap();
+        let page = Page::new(None, None).unwrap();
+        let shapes = [
+            ("team, wrong org slot", TeamId::from_parts(Uuid::from_u128(0xF0F0), team).canonical()),
+            (
+                "organization, forged region",
+                OrganizationId::from_prn(Prn::build("iam", FORGED_REGION, None, "organization", org).unwrap()).unwrap().canonical(),
+            ),
+            (
+                "team, forged region",
+                TeamId::from_prn(Prn::build("iam", FORGED_REGION, Some(org), "team", team).unwrap()).unwrap().canonical(),
+            ),
+        ];
+        for kind in [PrincipalKindFilter::Any, PrincipalKindFilter::Only(PrincipalKind::User)] {
+            for control in [&org_prn, &team_prn] {
+                let rows = svc.list(MembershipFilter::Node(control.clone()), kind, page).await.unwrap();
+                assert_eq!(rows.len(), 1, "{kind:?}: the canonical prn {control} must list the seeded membership");
+            }
+            for (shape, prn) in &shapes {
+                let err = svc.list(MembershipFilter::Node(prn.clone()), kind, page).await.unwrap_err();
+                assert_eq!(err, TenancyError::PrnMismatch, "{kind:?} {shape}");
+            }
+        }
+    }
+
+    /// SMA-719: a canonical node PRN that no node has answers `NotFound`, with and without a kind.
+    #[tokio::test]
+    async fn list_answers_not_found_for_an_unknown_node() {
+        let (svc, _person, _org) = one_member(55, 550).await;
+        let page = Page::new(None, None).unwrap();
+        let unknown = OrganizationId::from_uuid(Uuid::from_u128(0x0f4b)).canonical();
+        for kind in [PrincipalKindFilter::Any, PrincipalKindFilter::Only(PrincipalKind::User)] {
+            let err = svc.list(MembershipFilter::Node(unknown.clone()), kind, page).await.unwrap_err();
+            assert_eq!(err, TenancyError::NotFound, "{kind:?}");
+        }
+    }
+
     /// SMA-649 T1 (B3): the canonical PRN with an upper-case uuid is still correct. The guard
     /// compares canonical forms, never the raw request string.
     #[tokio::test]
