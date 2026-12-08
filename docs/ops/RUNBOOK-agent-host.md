@@ -271,7 +271,9 @@ fills faster than the workers drain it.
 - The workers are off (`worker.enabled = false`) on every pod.
 
 The gauge counts only inboxes of active agents with a model that this binary has. If an agent has a
-model that no pod has, its events wait with no worker. The gauge then rises.
+model that no pod has, its events wait with no worker. The sampler does not count these events, so
+this alert does not fire for them. The first SQL query below has no model filter, so it shows
+these events too. Compare the model of each agent with the `[[models]]` list of the pods.
 
 **Confirm:**
 
