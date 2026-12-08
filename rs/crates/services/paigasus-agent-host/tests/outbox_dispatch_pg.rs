@@ -20,12 +20,13 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::persistence::delivery_queue::{PgDeliveryQueue, QueueSettings};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, OutboxLoopSettings};
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, FaultReason, SealedSecret, SecretError, SendResult, WebhookSecret, WebhookSecrets};
+use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::lease::insert_run;
 use support::outbox::{delivery_state, insert_channel, queue_message};
-use support::{connect, scalar_i64};
+use support::{connect, scalar_bool, scalar_i64};
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
@@ -44,6 +45,9 @@ struct Call {
     seq: i64,
     secrets: usize,
     result: SendResult,
+    /// The messages of the send: one, or the members of a digest.
+    messages: Vec<Uuid>,
+    digest_id: Option<Uuid>,
 }
 
 type Answer = Box<dyn Fn(&ClaimedSend) -> SendResult + Send + Sync>;
@@ -92,7 +96,6 @@ impl Channel for FakeChannel {
         self.kind
     }
     async fn send(&self, claim: &ClaimedSend, secrets: &[WebhookSecret]) -> SendResult {
-        assert_eq!(claim.items.len(), 1, "PR 1 sends no digest");
         let item = &claim.items[0];
         let hold = self.hold.lock().unwrap().take();
         let result = (self.answer.lock().unwrap())(claim);
@@ -102,6 +105,8 @@ impl Channel for FakeChannel {
             seq: item.seq,
             secrets: secrets.len(),
             result: result.clone(),
+            messages: claim.items.iter().map(|i| i.message.uuid()).collect(),
+            digest_id: claim.digest_id,
         });
         if let Some(tx) = hold {
             let _ = tx.send(());
@@ -141,6 +146,8 @@ fn queue_settings() -> QueueSettings {
         backoff_base: Duration::from_secs(30),
         retention_days: 30,
         batch: 100,
+        exempt_rate_limit_per_hour: 30,
+        digest_max_items: 50,
     }
 }
 
@@ -157,7 +164,12 @@ fn dispatcher(db: &DatabaseConnection, webhook: Option<&Arc<FakeChannel>>, email
         housekeeping_batch: 100,
         claim_ttl: queue_settings().claim_ttl,
     };
-    Dispatcher::new(Arc::new(PgDeliveryQueue::new(db.clone(), queue_settings())), channels, Some(Arc::new(OpenAll)), settings)
+    Dispatcher::new(
+        Arc::new(PgDeliveryQueue::new(db.clone(), queue_settings(), Arc::new(BundledTzResolver::new()))),
+        channels,
+        Some(Arc::new(OpenAll)),
+        settings,
+    )
 }
 
 async fn exec(db: &DatabaseConnection, sql: &str) {
@@ -229,16 +241,22 @@ async fn add_inbox(db: &DatabaseConnection, principal: Uuid, n: u128) -> (Uuid, 
 /// The sum of the counter `name` over the series that carry every label of `labels`, from one
 /// snapshot (a snapshot drains the counters).
 fn counters(recorder: &DebuggingRecorder, name: &str, wants: &[&[(&str, &str)]]) -> Vec<u64> {
+    let named: Vec<(&str, &[(&str, &str)])> = wants.iter().map(|labels| (name, *labels)).collect();
+    named_counters(recorder, &named)
+}
+
+/// As [`counters`], with a name per series, from one snapshot.
+fn named_counters(recorder: &DebuggingRecorder, wants: &[(&str, &[(&str, &str)])]) -> Vec<u64> {
     let snapshot = recorder.snapshotter().snapshot().into_vec();
     wants
         .iter()
-        .map(|labels| {
+        .map(|(name, labels)| {
             snapshot
                 .iter()
                 .filter_map(|(key, _, _, v)| {
                     let DebugValue::Counter(n) = v else { return None };
                     let key = key.key();
-                    (key.name() == name && labels.iter().all(|(k, want)| key.labels().any(|l| l.key() == *k && l.value() == *want))).then_some(*n)
+                    (key.name() == *name && labels.iter().all(|(k, want)| key.labels().any(|l| l.key() == *k && l.value() == *want))).then_some(*n)
                 })
                 .sum()
         })
@@ -253,6 +271,8 @@ fn is_sorted(seqs: &[i64]) -> bool {
 async fn a_two_day_outage_loses_nothing_and_keeps_order() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    // F1: 12 sends in one real hour. This test is about order and outage, not the rate limit.
+    exec(&db, "UPDATE delivery_channel SET rate_limit_per_hour = 120").await;
     let mut inboxes = Vec::new();
     for n in 0..3 {
         inboxes.push(add_inbox(&db, u(PRINCIPAL), n).await);
@@ -290,6 +310,82 @@ async fn a_two_day_outage_loses_nothing_and_keeps_order() {
         assert!(is_sorted(&sent), "inbox {inbox} sent out of order: {sent:?}");
         let tried = channel.tried_seqs(*inbox);
         assert!(is_sorted(&tried), "a later message of inbox {inbox} was tried before an earlier one was done: {tried:?}");
+    }
+}
+
+/// Final review I2: the outage with pacing on (the default limit of 10 sends an hour). One pass
+/// claims one send per channel, so a pass is 5 simulated minutes: 12 passes an hour reach the
+/// limit. The time moves by SQL: every stored time, the hint included, moves 5 minutes into the
+/// past after each pass. A hint therefore ends when the oldest send leaves the hour, and the claim
+/// then marks the messages that were queued during the hold (final review I1).
+#[tokio::test]
+async fn an_outage_with_the_default_rate_limit_loses_nothing_and_keeps_order() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    assert_eq!(scalar_i64(&db, "SELECT rate_limit_per_hour::bigint AS n FROM delivery_channel").await, 10, "the default limit");
+    let mut inboxes = Vec::new();
+    for n in 0..3 {
+        inboxes.push(add_inbox(&db, u(PRINCIPAL), n).await);
+    }
+    let mut queued: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    // Interleave the inboxes, so the seqs of one inbox are not adjacent.
+    for _ in 0..15 {
+        for (inbox, run) in &inboxes {
+            queued.entry(*inbox).or_default().push(queue_message(&db, *inbox, *run, false).await);
+        }
+    }
+    let channel = FakeChannel::new(ChannelKind::Webhook, transient());
+    let d = dispatcher(&db, Some(&channel), None);
+    let (_tx, rx) = watch::channel(());
+    let not_final = "SELECT count(*) AS n FROM outbox_delivery WHERE state IN ('pending', 'sending')";
+    let mut late = Vec::new();
+    let mut passes = 0;
+    while scalar_i64(&db, not_final).await > 0 {
+        assert!(passes < 400, "not done after {passes} passes: {:?}", state_counts(&db).await);
+        d.run_pass(&rx).await;
+        if passes < 24 {
+            assert!(channel.calls().iter().all(|c| !matches!(c.result, SendResult::Sent { .. })));
+            assert_eq!(scalar_i64(&db, not_final).await, 45, "nothing is lost or dead during the outage");
+        }
+        passes += 1;
+        if passes == 24 {
+            channel.set(sent());
+        }
+        // Queue more messages once, during the first hold.
+        let holding = scalar_i64(&db, "SELECT count(*) AS n FROM delivery_channel WHERE paced_until > now()").await > 0;
+        if holding && late.is_empty() {
+            for (inbox, run) in &inboxes {
+                let m = queue_message(&db, *inbox, *run, false).await;
+                queued.entry(*inbox).or_default().push(m);
+                late.push(m);
+            }
+        }
+        age_all(&db, "5 minutes").await;
+        exec(&db, "UPDATE outbox_delivery SET sent_at = sent_at - interval '5 minutes' WHERE sent_at IS NOT NULL").await;
+        exec(&db, "UPDATE delivery_channel SET paced_until = paced_until - interval '5 minutes' WHERE paced_until IS NOT NULL").await;
+        make_due(&db).await;
+    }
+    assert!(!late.is_empty(), "pacing held the channel");
+    let calls = channel.calls();
+    let sent: Vec<&Call> = calls.iter().filter(|c| matches!(c.result, SendResult::Sent { .. })).collect();
+    let mut seen: HashMap<Uuid, usize> = HashMap::new();
+    for m in sent.iter().flat_map(|c| &c.messages) {
+        *seen.entry(*m).or_default() += 1;
+    }
+    assert_eq!(seen.len(), 48, "every message is sent");
+    assert!(seen.values().all(|n| *n == 1), "a message was sent twice: {seen:?}");
+    for (inbox, _) in &inboxes {
+        let order: Vec<Uuid> = sent.iter().filter(|c| c.inbox == *inbox).flat_map(|c| c.messages.clone()).collect();
+        assert_eq!(&order, &queued[inbox], "inbox {inbox} sent out of seq order");
+    }
+    let states: Vec<String> = state_counts(&db).await.into_iter().map(|(state, _)| state).collect();
+    assert!(states.iter().all(|s| s == "sent" || s == "digested"), "final states: {states:?}");
+    assert!(sent.iter().any(|c| c.digest_id.is_some()), "at least one digest");
+    for m in &late {
+        assert!(
+            sent.iter().any(|c| c.digest_id.is_some() && c.messages.contains(m)),
+            "the message {m} that was queued during the hold went out in a digest"
+        );
     }
 }
 
@@ -496,4 +592,65 @@ async fn two_dispatchers_never_send_one_delivery_twice_while_alive() {
     assert_eq!(seen.len(), 30);
     assert!(seen.values().all(|n| *n == 1), "a message was sent twice: {seen:?}");
     assert_eq!(state_counts(&db).await, [("sent".to_string(), 30)]);
+}
+
+/// F2: a paced lane that quiet hours hold does not hide the exempt lane of the same channel.
+#[tokio::test]
+async fn an_exempt_lane_is_not_blocked_by_a_paced_lane_in_quiet_hours() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    exec(
+        &db,
+        "UPDATE delivery_settings SET time_zone = 'UTC', quiet_start = (now() AT TIME ZONE 'UTC' - interval '1 hour')::time, \
+         quiet_end = (now() AT TIME ZONE 'UTC' + interval '1 hour')::time",
+    )
+    .await;
+    let (inbox, run) = add_inbox(&db, u(PRINCIPAL), 0).await;
+    let paced = queue_message(&db, inbox, run, false).await;
+    let exempt = queue_message(&db, inbox, run, true).await;
+    let channel = FakeChannel::new(ChannelKind::Webhook, sent());
+    let d = dispatcher(&db, Some(&channel), None);
+    let (_tx, rx) = watch::channel(());
+    assert_eq!(d.run_pass(&rx).await, 1, "one send in the pass");
+    let calls = channel.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].message, exempt, "the exempt message is sent in the same pass");
+    assert_eq!(delivery_state(&db, delivery_of(&db, exempt).await).await.state, "sent");
+    let p = delivery_of(&db, paced).await;
+    assert_eq!(delivery_state(&db, p).await.state, "pending");
+    assert!(scalar_bool(&db, &format!("SELECT held AS v FROM outbox_delivery WHERE id = '{p}'")).await, "the paced message is held");
+}
+
+/// Spec 5.6 and F11: the held messages of a lane go out in one send. The send counts once in
+/// `deliveries_total`, and once in `digests_total`.
+#[tokio::test]
+async fn a_digest_is_one_send_and_counts_once() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    let (inbox, run) = add_inbox(&db, u(PRINCIPAL), 0).await;
+    let mut messages = Vec::new();
+    for _ in 0..3 {
+        messages.push(queue_message(&db, inbox, run, false).await);
+    }
+    exec(&db, "UPDATE outbox_delivery SET held = true").await;
+    let channel = FakeChannel::new(ChannelKind::Webhook, sent());
+    let d = dispatcher(&db, Some(&channel), None);
+    let (_tx, rx) = watch::channel(());
+    let recorder = DebuggingRecorder::new();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    assert_eq!(d.run_pass(&rx).await, 1, "one send");
+    let calls = channel.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].messages, messages, "every held message, in seq order");
+    assert!(calls[0].digest_id.is_some());
+    assert_eq!(state_counts(&db).await, [("digested".to_string(), 2), ("sent".to_string(), 1)]);
+    let got = named_counters(
+        &recorder,
+        &[
+            (names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, &[("kind", "webhook"), ("result", "sent")]),
+            (names::AGENT_HOST_OUTBOX_DIGESTS_TOTAL, &[("kind", "webhook")]),
+        ],
+    );
+    let [sent, digests] = got[..] else { unreachable!() };
+    assert_eq!((sent, digests), (1, 1));
 }

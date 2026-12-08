@@ -252,6 +252,9 @@ pub const AGENT_HOST_OUTBOX_DELIVERIES_TOTAL: &str = "agent_host_outbox_deliveri
 /// Channel faults of outbox sends. Labels: `kind` (`webhook`, `email`), `reason` (`auth`,
 /// `target`, `secret`, `tls`, `connect`, `redirect`).
 pub const AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL: &str = "agent_host_outbox_channel_faults_total";
+/// Outbox digests that were sent: one send of the held messages of one lane. Label: `kind`
+/// (`webhook`, `email`). The send also counts once in `agent_host_outbox_deliveries_total`.
+pub const AGENT_HOST_OUTBOX_DIGESTS_TOTAL: &str = "agent_host_outbox_digests_total";
 /// The age in seconds of the oldest not-final outbox delivery. A gauge. Label: `kind`. It is 0
 /// when no delivery of the kind is pending.
 pub const AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS: &str = "agent_host_outbox_oldest_pending_age_seconds";
@@ -618,6 +621,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
     AGENT_HOST_OUTBOX_DELIVERIES_TOTAL,
     AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL,
+    AGENT_HOST_OUTBOX_DIGESTS_TOTAL,
     AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
     AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
     AGENT_HOST_RUN_REPORTS_TOTAL,
@@ -746,6 +750,7 @@ mod tests {
             AGENT_HOST_OUTBOX_RECENT_SKIPPED_TOTAL,
             AGENT_HOST_OUTBOX_DELIVERIES_TOTAL,
             AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL,
+            AGENT_HOST_OUTBOX_DIGESTS_TOTAL,
             AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
             AGENT_HOST_OUTBOX_DEAD_DELIVERIES,
             AGENT_HOST_RUN_REPORTS_TOTAL,

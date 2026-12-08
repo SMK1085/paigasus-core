@@ -148,7 +148,7 @@ async fn the_migration_goes_down_and_up_again() {
         eprintln!("skipping outbox_schema_pg: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(1)).await.expect("down of m0009");
+    Migrator::down(&db, Some(2)).await.expect("down of m0010, m0009");
     for table in ["delivery_settings", "delivery_channel", "outbox_message", "outbox_delivery"] {
         let sql = format!("SELECT to_regclass('{table}') IS NULL AS v");
         assert!(support::scalar_bool(&db, &sql).await, "{table} must be dropped");

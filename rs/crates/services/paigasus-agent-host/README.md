@@ -80,6 +80,9 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.max_age_hours` | `AGENT_HOST_OUTBOX__MAX_AGE_HOURS` | `168` | A delivery older than this goes to `dead` with `last_error = 'expired'`. The age starts at the creation of the message, or at the last redrive. Range: 1 to 8760. |
 | `outbox.backoff_base_secs` | `AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS` | `30` | First retry delay. It doubles with each attempt, up to 1 hour. There is no attempt limit. Range: 1 to 3600. |
 | `outbox.retention_days` | `AGENT_HOST_OUTBOX__RETENTION_DAYS` | `30` | Sent, digested and dead deliveries older than this are deleted. Range: 1 to 3650, and `retention_days * 24` must be more than `max_age_hours`. |
+| `outbox.exempt_rate_limit_per_hour` | `AGENT_HOST_OUTBOX__EXEMPT_RATE_LIMIT_PER_HOUR` | `30` | Most exempt sends (approval requests) of one channel in one hour. It is separate from the channel's own `rate_limit_per_hour`. Range: 1 to 1000. |
+| `outbox.digest_max_items` | `AGENT_HOST_OUTBOX__DIGEST_MAX_ITEMS` | `50` | Most held messages of one agent inbox in one digest. The rest goes in the next send. Range: 2 to 500. The message text of a digest is at most `2 x digest_max_items x digest_item_max_chars` characters: each item body is in `data.items` and in `data.body`. This counts the body text only. The receiver must accept the whole serialized request in bytes. The subjects, the ids, the timestamps, the thread ids, the heading and item lines of `data.body`, the CloudEvent envelope and extensions, JSON escaping and UTF-8 encoding all add to it. A 413 or another permanent error makes every message of the digest `dead`. |
+| `outbox.digest_item_max_chars` | `AGENT_HOST_OUTBOX__DIGEST_ITEM_MAX_CHARS` | `2000` | Most characters of one message body in a digest. A longer body is cut. Range: 100 to 16384. The message text of a digest is at most `2 x digest_max_items x digest_item_max_chars` characters. This counts the body text only. The receiver must accept the whole serialized request in bytes, which is larger (see `outbox.digest_max_items`). A 413 or another permanent error makes every message of the digest `dead`. |
 | `outbox.secret_key_file` | `AGENT_HOST_OUTBOX__SECRET_KEY_FILE` | not set | A file with exactly 32 bytes: the AES-256-GCM key that seals the webhook secrets. Every replica needs the same file. Without it, a webhook write is refused and every webhook delivery is a channel fault (`reason="secret"`). |
 | `outbox.webhook.allow_private_targets` | `AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS` | `false` | Allow a webhook target with an address that is not globally reachable. For local tests and development only. The host logs a warning when it is on. |
 | `outbox.webhook.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for webhook targets. It ADDs to the platform roots. The bundle must hold roots only. The host reads it once at boot. |
@@ -725,7 +728,30 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0010: the sending index
+
+Migration `m0010_add_outbox_sending_index` adds the partial index `outbox_delivery_sending_idx`.
+It changes no data. An old pod that already runs continues to work with the schema. An old pod that
+RESTARTS after m0010 does not start, for the same reason as with m0009.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then run
+these statements, and start the old image. Do the rollback steps of m0009 only when the target
+binary is older than m0009. A binary that has m0009 but not m0010 (for example the first outbox
+release) needs m0009 in place. For such a rollback, keep m0009 and remove only the m0010 index and
+its migration row, as in the statements below.
+
+```sql
+BEGIN;
+DROP INDEX outbox_delivery_sending_idx;
+DELETE FROM agent_host_migrations WHERE version = 'm0010_add_outbox_sending_index';
+COMMIT;
+```
+
 #### m0009: the outbox
+
+Do the rollback steps of m0009 only when the target binary is older than m0009. If the database
+also has m0010, do the rollback steps of m0010 first. If the target binary has m0009, keep m0009 and
+do only the steps of m0010.
 
 Migration `m0009_create_outbox` makes the tables `delivery_settings`, `delivery_channel`,
 `outbox_message` and `outbox_delivery`, and adds the column `report` to the table `run`.
@@ -740,6 +766,38 @@ Error: migration failed under the advisory lock: Custom Error: Migration file of
 ```
 
 So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+
+An old dispatcher does not apply pacing. Its claim query does not read `paced_until`, `held`, the
+quiet hours or the rate limit of the channel. It sends each due delivery alone, and it does not make
+digests. So during a mixed-version rollout a message can go out during quiet hours, over the rate
+limit, or alone instead of in a digest. A `held` delivery can also go out alone. To keep pacing
+strict, stop or drain every old dispatcher before the first new dispatcher starts.
+
+An old dispatcher does not send a message twice and does not lose one because of a digest. It claims
+only the head of a lane, and a member of a digest in flight is not the head while the head is
+`sending`. An old dispatcher can claim a digest head after the claim of the new pod expired. Then
+the old pod sends that message alone, and the new pod can have sent it in the digest too. This is
+the same at-least-once case as an expired claim between two new pods.
+
+A digest has a different identity from a single message. A single message uses its message id as
+the CloudEvent `id` and as the `webhook-id` header. A digest uses the digest id for both. Each item
+in `data.items` carries its own message id as `messageId`. So if a new pod sent a digest and its
+claim expired, an old dispatcher can send the members again one by one. Each repeat has its message
+id as `webhook-id`, and a receiver that deduplicates by `webhook-id` does not find it. A receiver
+that must not see a repeat deduplicates by the item `messageId`.
+
+Do not run old and new dispatchers at the same time. This is not enough alone. Stop every new
+dispatcher before the old version starts, and a repeat can still happen. A receiver can accept a
+digest, and the host can fail to record the result. The claim of the digest stays in `sending`. It
+expires after the old version starts. Then the old dispatcher sends the members one by one with
+their own ids. A response timeout has the same effect: the host records a transient error, and the
+members go back to `pending` with their `digest_id`. After every pod of the new version has
+stopped, run
+`SELECT count(*) FROM outbox_delivery WHERE state IN ('pending', 'sending') AND digest_id IS NOT NULL;`.
+With no pod running, the count does not go down by itself. If the count is 0, no digest can
+repeat. If it is not 0, the old version can send the members of these digests again, one by one.
+The count can also include digests that the host never sent. Then the receiver must deduplicate by
+the item `messageId`.
 
 **Rollback.** The old binary does not run `down`. Stop every pod of the new version first. A
 delivery that is still `pending` or `sending` is then lost: no binary sends it after the rollback.
@@ -1046,8 +1104,8 @@ must remove duplicates by the message id.
 ### Channels
 
 - `webhook`: an HTTPS `POST` of a CloudEvent (`application/cloudevents+json`, source
-  `urn:paigasus:agents:outbox`, type `agents.outbox.message`). The headers `webhook-id` (the
-  message id), `webhook-timestamp` and `webhook-signature` follow the Standard Webhooks scheme:
+  `urn:paigasus:agents:outbox`, type `agents.outbox.message`, or `agents.outbox.digest` for a
+  digest). The headers `webhook-id` (the message id, or the digest id), `webhook-timestamp` and `webhook-signature` follow the Standard Webhooks scheme:
   `v1,<base64 HMAC-SHA256 over id.timestamp.body>`. After a rotation, the previous secret signs
   too for 24 hours, so the header holds two signatures. Only one previous secret is kept: a
   second rotation inside the 24 hours ends the older secret at once. A send in flight signs with
@@ -1058,7 +1116,9 @@ must remove duplicates by the message id.
   every resolved address and refuses an address that is not globally reachable.
 - `email`: a `text/plain` mail through the relay of `[outbox.smtp]`. The `Subject` is the subject
   of the message, or "Message from <agent name>". The header `X-Paigasus-Message-Id` holds the
-  message id. A mail has no reliable duplicate check, so a person can see a duplicate mail.
+  message id. A mail has no reliable duplicate check, so a person can see a duplicate mail. A
+  digest mail has the subject "Messages from <agent name> (<count>)", the digest id in
+  `X-Paigasus-Message-Id` and in `Message-ID`, and the digest text as its body.
 
 Retries: a transient error (a connect error, a timeout, 408, 425, 429, 5xx, or an SMTP 4xx on the
 recipient) retries with back-off and has no attempt limit. A permanent error (400, 413, 415, 422,
@@ -1072,8 +1132,40 @@ non-ASCII address) refuses only that message: the delivery goes to `dead`, and n
 Order: the deliveries of one agent inbox on one channel go out in `seq` order. A later message
 waits while an earlier one retries. A dead message does not block the messages after it.
 
-This version stores the quiet hours and the rate limit of a channel, but the dispatcher does not
-apply them yet.
+Pacing: the dispatcher applies the quiet hours of the principal and the rate limit of the
+channel. The decision is made at each claim, under the channel lock, on the database clock. A
+message of an agent does not go out in the quiet hours of the principal's time zone, and at most
+`rate_limit_per_hour` paced sends of the channel go out in one hour. The limit counts recorded
+sends (`state = 'sent'` in the last hour) and live claims (`sending` with a claim that has not
+expired). It does not count every request. A request that fails with a transient error (for
+example HTTP 500) goes back to `pending` and no longer counts. Its retry can send another request
+in the same hour. A send that the receiver accepted, but whose result the host did not record, can
+go out again after its claim expires. The queue counts paced sends
+and exempt sends separately. An exempt send (for example an approval request) does not count
+against `rate_limit_per_hour`. So one channel can send both counts in one hour. A digest is one send, so more
+messages than that can go out in one hour. A held message waits, and its
+delivery is marked `held`. An approval request ignores the quiet hours. It has a separate limit,
+`outbox.exempt_rate_limit_per_hour`, so it never waits behind held agent messages. A change of the
+settings or of a channel makes the dispatcher decide again at the next claim.
+
+Digest: when pacing allows a send again, the held messages of one agent inbox go out in one send,
+a digest. The messages that are queued while pacing holds the channel are marked `held` when the
+hold ends, so they join the digest too. Exception: a change of the settings or of a channel that
+ends the hold clears `paced_until`. The next claim then does not mark these messages `held`. They
+can go out one by one, up to the rate limit, and not in one digest. No message is lost and the
+order holds. A digest starts at the oldest held message and takes the held messages after it, in
+`seq` order, up to `outbox.digest_max_items`. It stops at the first message that is not held or
+that waits for a retry, so it never skips a message. One held message goes out as a normal
+message. A digest is one CloudEvent of type `agents.outbox.digest` with the digest id as its `id`.
+Its `threadid` is the thread of the newest message. Its `data.items` lists each message with its
+id, thread, subject, time and body; a body is cut to `outbox.digest_item_max_chars` characters.
+`data.body` is the same list as plain text, and `data.subject` is empty. A digest counts once
+against the rate limit. A retry of a digest sends the same messages with the same digest id. If
+the oldest message of a digest expires before the retry, the other messages go out with the same
+digest id. A message that was already sent alone once (for example before a crash) is sent alone
+again, never inside a digest. Exception: an email whose connection drops after the relay took the
+mail can arrive again in a digest, because email has no duplicate check. The messages of two agents never share a digest. An approval
+request is never part of a digest.
 
 Dispatcher: each replica has at most `outbox.concurrency` sends in flight, and at most one per
 channel. A slow receiver holds only the slot of its own channel, for at most
@@ -1153,7 +1245,8 @@ own email channel. An older IAM returns no email, and that write fails with
 
 `agent_host_outbox_messages_total`, `agent_host_outbox_undeliverable_total`,
 `agent_host_outbox_recent_skipped_total`, `agent_host_outbox_deliveries_total{kind, result}`
-(`sent`, `retry`, `dead`), `agent_host_outbox_channel_faults_total{kind, reason}`,
+(`sent`, `retry`, `dead`; a digest counts once), `agent_host_outbox_channel_faults_total{kind, reason}`,
+`agent_host_outbox_digests_total{kind}` (sent digests),
 `agent_host_outbox_oldest_pending_age_seconds{kind}`, `agent_host_outbox_dead_deliveries` and
 `agent_host_run_reports_total{report}`. Only a replica that runs the dispatcher sets the two
 gauges, from housekeeping once a minute. A replica with `outbox.enabled = false` sets no outbox
