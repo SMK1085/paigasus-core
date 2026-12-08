@@ -975,6 +975,14 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_RUN_OVERHEAD_TOKENS,
         "The estimated fixed overhead of a run in tokens: the instructions, the tool definitions and the memory text of the run start."
     );
+    describe_histogram!(
+        names::AGENT_HOST_RUN_INPUT_TOKENS,
+        "Input tokens of the run phase of one run, cache reads and writes included. Flush and summary tokens are not counted."
+    );
+    describe_histogram!(
+        names::AGENT_HOST_RUN_OUTPUT_TOKENS,
+        "Output tokens of the run phase of one run. Flush and summary tokens are not counted."
+    );
     describe_counter!(
         names::AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
         "Runs whose estimated fixed overhead is above the overhead budget of the agent."

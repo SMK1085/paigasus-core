@@ -258,6 +258,12 @@ pub const AGENT_HOST_OUTPUT_TOKENS_TOTAL: &str = "agent_host_output_tokens_total
 /// The estimated fixed overhead of one run, in tokens: the instructions, the tool definitions and
 /// the memory text of the run start. A histogram. No label.
 pub const AGENT_HOST_RUN_OVERHEAD_TOKENS: &str = "agent_host_run_overhead_tokens";
+/// The input tokens of the run phase of one run, cache reads and writes included. A histogram. No
+/// label. Flush and summary tokens stay in the aggregate counters.
+pub const AGENT_HOST_RUN_INPUT_TOKENS: &str = "agent_host_run_input_tokens";
+/// The output tokens of the run phase of one run. A histogram. No label. Flush and summary tokens
+/// stay in the aggregate counters.
+pub const AGENT_HOST_RUN_OUTPUT_TOKENS: &str = "agent_host_run_output_tokens";
 /// Runs whose fixed overhead is above the overhead budget of the agent. No label.
 pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead_budget_breaches_total";
 /// Compactions of agent threads. Labels: `policy` (`summarize`, `rotate`), `outcome` (`done`,
@@ -688,6 +694,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_INPUT_TOKENS_TOTAL,
     AGENT_HOST_OUTPUT_TOKENS_TOTAL,
     AGENT_HOST_RUN_OVERHEAD_TOKENS,
+    AGENT_HOST_RUN_INPUT_TOKENS,
+    AGENT_HOST_RUN_OUTPUT_TOKENS,
     AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
     AGENT_HOST_COMPACTIONS_TOTAL,
     AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
@@ -810,6 +818,8 @@ mod tests {
             AGENT_HOST_INPUT_TOKENS_TOTAL,
             AGENT_HOST_OUTPUT_TOKENS_TOTAL,
             AGENT_HOST_RUN_OVERHEAD_TOKENS,
+            AGENT_HOST_RUN_INPUT_TOKENS,
+            AGENT_HOST_RUN_OUTPUT_TOKENS,
             AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
             AGENT_HOST_COMPACTIONS_TOTAL,
         ] {
