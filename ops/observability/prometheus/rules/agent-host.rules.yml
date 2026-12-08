@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+groups:
+  - name: agent-host
+    rules:
+      - alert: AgentHostInboxOldestPendingAge
+        # The oldest pending inbox event is older than 5m. The gauge is absent until the first good
+        # sample, so the alert is quiet before that. `max by (job)`: every replica samples the inbox.
+        expr: max by (job) (agent_host_inbox_lag_seconds) > 300
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Agent host inbox has an event pending for more than 5m"
+          description: "The oldest pending inbox event is older than 300s for 5m. The workers do not take events, or the inbox writes faster than they drain it. See RUNBOOK-agent-host.md, section AgentHostInboxOldestPendingAge."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxoldestpendingage"
+      - alert: AgentHostInboxSamplerStale
+        # The sampler writes its success timestamp once at start, then only after a good read. A
+        # sampler that never succeeds looks fresh until the timestamp is older than the threshold.
+        # Without this alert a dead sampler would freeze the lag gauge at a quiet value.
+        expr: max by (job, instance) (time() - agent_host_inbox_sampler_last_success_timestamp_seconds) > 120
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Agent host inbox sampler has not read the inbox for more than 2m"
+          description: "The inbox sampler of one instance has had no good read for more than 120s. The inbox lag gauge of that instance is stale. See RUNBOOK-agent-host.md, section AgentHostInboxSamplerStale."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale"
+      - alert: AgentHostDeadLetterGrowth
+        # Only the reason `max_attempts` counts: a `screened` event is an expected rejection. The
+        # counters are primed at 0, so increase() sees the first event. A restarted pod can still
+        # see a first sample above 0, so the two last-dead timestamp gauges cover that case. They
+        # are not primed, and appear after the first dead event.
+        expr: >-
+          sum by (job) (increase(agent_host_inbox_events_dead_total{reason="max_attempts"}[15m])) > 0
+          or sum by (job) (increase(agent_host_outbox_deliveries_total{result="dead"}[15m])) > 0
+          or max by (job) (agent_host_inbox_last_dead_timestamp_seconds) > time() - 900
+          or max by (job) (agent_host_outbox_last_dead_timestamp_seconds) > time() - 900
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: "Agent host dead-lettered an inbox event or an outbox delivery"
+          description: "An inbox event ran out of attempts, or an outbox delivery went dead, in the last 15m. The work is not retried. See RUNBOOK-agent-host.md, section AgentHostDeadLetterGrowth."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostdeadlettergrowth"
+      - alert: AgentHostSchedulerLag
+        # The timer scheduler fires timers more than 2m late. The scheduler series exist only when
+        # `timers.enabled` is true, so this alert is quiet when timers are off.
+        expr: max by (job) (agent_host_scheduler_lag_seconds) > 120
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Agent host scheduler fires timers more than 2m late"
+          description: "The oldest due timer is more than 120s late for 5m. The scheduler is slow, or a pass fails. See RUNBOOK-agent-host.md, section AgentHostSchedulerLag."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerlag"
+      - alert: AgentHostSchedulerStale
+        # The scheduler writes its success timestamp once at start, then only after a good pass. The
+        # series exist only when `timers.enabled` is true, so this alert is quiet without them.
+        expr: max by (job, instance) (time() - agent_host_scheduler_last_success_timestamp_seconds) > 300
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Agent host scheduler has had no good pass for more than 5m"
+          description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"
