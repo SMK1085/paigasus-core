@@ -53,6 +53,7 @@ use paigasus_agent_host::adapters::persistence::delivery_queue::PgDeliveryQueue;
 use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
+use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics;
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
@@ -167,6 +168,7 @@ async fn serve() -> anyhow::Result<()> {
         describe_agent_host_metrics();
         prime_context_metrics();
         prime_lost_metrics();
+        prime_inbox_metrics();
         prime_compaction_metrics();
         prime_tool_decision_metrics();
     }
@@ -817,7 +819,14 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, LEASE_LOST_HELP);
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
-    describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
+    describe_counter!(
+        names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL,
+        "Inbox events moved to dead, labeled by reason (max_attempts: a claim moved the event after the last attempt; screened: the screen moved it)."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS,
+        "The Unix time in seconds of the last inbox event that a claim moved to dead after the maximum attempts. A screened event does not set it."
+    );
     describe_counter!(
         names::AGENT_HOST_NATS_MESSAGES_TERMINATED_TOTAL,
         "NATS messages ended with term because the body is not a valid CloudEvent."

@@ -12,7 +12,7 @@ use paigasus_agent_host_core::ids::{InboxId, RunId, ThreadId};
 use paigasus_agent_host_core::lease::{ClaimError, LeaseHandle};
 use paigasus_agent_host_core::ports::ClaimRepository;
 use paigasus_agent_host_core::run::LeaseToken;
-use paigasus_observability::names::{self, LeaseLostOperation};
+use paigasus_observability::names::{self, InboxDeadReason, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
@@ -127,7 +127,7 @@ impl PgLeaseStore {
                 commit_or_poison(handle, txn.commit()).await.map_err(store)?;
                 handle.record_claim(token, claim.as_ref().map(|c| c.run.clone()));
                 if !dead.is_empty() {
-                    metrics::counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL).increment(u64::try_from(dead.len()).unwrap_or(u64::MAX));
+                    InboxDeadReason::MaxAttempts.count(u64::try_from(dead.len()).unwrap_or(u64::MAX));
                 }
                 for attempts in dead {
                     metrics::histogram!(names::AGENT_HOST_EVENT_ATTEMPTS).record(f64::from(attempts));

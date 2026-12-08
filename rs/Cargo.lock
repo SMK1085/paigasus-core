@@ -3777,6 +3777,7 @@ dependencies = [
  "http",
  "metrics",
  "metrics-exporter-prometheus",
+ "metrics-util",
  "paigasus-kernel",
  "rand 0.10.4",
  "serde_json",

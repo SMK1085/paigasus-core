@@ -164,8 +164,10 @@ pub const AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL: &str = "agent_host_inb
 pub const AGENT_HOST_LEASE_LOST_TOTAL: &str = "agent_host_lease_lost_total";
 /// Claims that committed with at least one event. Each claim opens one run.
 pub const AGENT_HOST_CLAIMS_TOTAL: &str = "agent_host_claims_total";
-/// Inbox events that a claim moved to `dead` (spec §8.4.1).
+/// Inbox events moved to dead. Label: `reason` (`max_attempts`: a claim moved the event after the last attempt, `claim.rs`; `screened`: the screen moved it, `run_commit/screen.rs`).
 pub const AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL: &str = "agent_host_inbox_events_dead_total";
+/// The Unix time in seconds of the last inbox event that a claim moved to dead after the maximum attempts. A screened event does not set it. No label.
+pub const AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS: &str = "agent_host_inbox_last_dead_timestamp_seconds";
 // Agent host NATS source (spec §9.3).
 /// NATS messages ended with `term` because the body does not parse.
 pub const AGENT_HOST_NATS_MESSAGES_TERMINATED_TOTAL: &str = "agent_host_nats_messages_terminated_total";
@@ -573,6 +575,46 @@ impl LeaseLostOperation {
     }
 }
 
+/// The `reason` label of `AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL`. Every dead inbox event is counted
+/// through this type, so `ALL` lists every value that can be emitted and `prime_all` sets each series to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxDeadReason {
+    /// A claim moved the event to dead after the last attempt.
+    MaxAttempts,
+    /// The screen moved the event to dead.
+    Screened,
+}
+
+impl InboxDeadReason {
+    /// Every value of the label.
+    pub const ALL: [Self; 2] = [Self::MaxAttempts, Self::Screened];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MaxAttempts => "max_attempts",
+            Self::Screened => "screened",
+        }
+    }
+
+    /// Counts `n` dead events of this reason. A `MaxAttempts` count also sets the last-dead gauge
+    /// to the Unix time in seconds. A `Screened` count does not.
+    pub fn count(self, n: u64) {
+        metrics::counter!(AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "reason" => self.as_str()).increment(n);
+        if self == Self::MaxAttempts {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            metrics::gauge!(AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS).set(now);
+        }
+    }
+
+    /// Sets the series of every reason to 0, so that the first dead event of each is visible to `increase()`.
+    pub fn prime_all() {
+        for reason in Self::ALL {
+            metrics::counter!(AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "reason" => reason.as_str()).increment(0);
+        }
+    }
+}
+
 /// Every metric family this workspace emits — the drift test (`tests/drift.rs`) extracts every
 /// `iam_`/`gateway_`/`agent_host_`-prefixed identifier from the committed dashboard/rule `expr`s, strips a
 /// trailing `_bucket`/`_sum`/`_count` histogram/summary suffix, and asserts each one is in `ALL`.
@@ -588,6 +630,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_LEASE_LOST_TOTAL,
     AGENT_HOST_CLAIMS_TOTAL,
     AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL,
+    AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS,
     AGENT_HOST_NATS_MESSAGES_TERMINATED_TOTAL,
     AGENT_HOST_NATS_MESSAGES_TENANCY_SKIPPED_TOTAL,
     AGENT_HOST_NATS_MESSAGES_UNMAPPED_TOTAL,
@@ -908,6 +951,60 @@ mod tests {
     #[test]
     fn the_iam_tool_policy_recompile_family_is_registered() {
         assert!(ALL.contains(&IAM_TOOL_POLICY_RECOMPILE_RESULTS_TOTAL), "{IAM_TOOL_POLICY_RECOMPILE_RESULTS_TOTAL} is missing from ALL");
+    }
+
+    type Sample = (String, Vec<(String, String)>, metrics_util::debugging::DebugValue);
+
+    fn dead_snapshot(f: impl FnOnce()) -> Vec<Sample> {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, f);
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(k, _, _, v)| (k.key().name().to_owned(), k.key().labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect(), v))
+            .collect()
+    }
+
+    fn reason_counter(snap: &[Sample], reason: &str) -> Option<u64> {
+        use metrics_util::debugging::DebugValue;
+        snap.iter().find_map(|(n, l, v)| match v {
+            DebugValue::Counter(c) if n == AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL && l == &[("reason".to_owned(), reason.to_owned())] => Some(*c),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn inbox_dead_reason_prime_sets_both_series_to_zero() {
+        let snap = dead_snapshot(InboxDeadReason::prime_all);
+        assert_eq!(snap.iter().filter(|(n, _, _)| n == AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL).count(), 2);
+        assert_eq!(reason_counter(&snap, "max_attempts"), Some(0));
+        assert_eq!(reason_counter(&snap, "screened"), Some(0));
+        assert!(snap.iter().all(|(n, _, _)| n != AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS), "priming sets no gauge");
+    }
+
+    #[test]
+    fn a_max_attempts_count_sets_the_last_dead_gauge() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(|| InboxDeadReason::MaxAttempts.count(2));
+        assert_eq!(reason_counter(&snap, "max_attempts"), Some(2));
+        let gauge = snap.iter().find(|(n, _, _)| n == AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS);
+        let Some((_, labels, DebugValue::Gauge(v))) = gauge else { panic!("no gauge: {gauge:?}") };
+        assert!(labels.is_empty());
+        assert!(v.into_inner() > 1_700_000_000.0, "{v}");
+    }
+
+    #[test]
+    fn a_screened_count_sets_no_last_dead_gauge() {
+        let snap = dead_snapshot(|| InboxDeadReason::Screened.count(1));
+        assert_eq!(reason_counter(&snap, "screened"), Some(1));
+        assert!(snap.iter().all(|(n, _, _)| n != AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS));
+    }
+
+    #[test]
+    fn the_last_dead_gauge_is_registered() {
+        assert!(ALL.contains(&AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS), "the last-dead gauge is missing from ALL");
     }
 
     #[test]

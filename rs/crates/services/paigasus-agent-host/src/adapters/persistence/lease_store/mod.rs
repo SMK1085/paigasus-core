@@ -13,12 +13,17 @@ use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{LeaseRepository, StoreError};
 use paigasus_agent_host_core::run::LeaseToken;
-use paigasus_observability::names::{self, LeaseLostOperation};
+use paigasus_observability::names::{self, InboxDeadReason, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 pub use claim::DEAD_REASON;
 use take::{take, ttl_micros};
+
+/// Sets the series of the inbox metrics to 0 at boot, so that `increase()` sees the first dead event.
+pub fn prime_inbox_metrics() {
+    InboxDeadReason::prime_all();
+}
 
 /// The number of candidate inboxes that `acquire_next` locks.
 pub const CANDIDATE_LIMIT: u64 = 8;
