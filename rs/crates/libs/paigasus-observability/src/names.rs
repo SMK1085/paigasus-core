@@ -162,6 +162,8 @@ pub const AGENT_HOST_INBOX_EVENTS_DUPLICATE_TOTAL: &str = "agent_host_inbox_even
 pub const AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL: &str = "agent_host_inbox_events_payload_mismatch_total";
 /// Lease losses of the agent host. The label `operation` is one value of `LeaseLostOperation`: `heartbeat`, `claim`, `commit`, `screen_out`, `back_off`, `host_fault`, `release_after_shutdown`, `deadline`, `flush`, `compaction`, `close_thread` or `compaction_guard`.
 pub const AGENT_HOST_LEASE_LOST_TOTAL: &str = "agent_host_lease_lost_total";
+/// Lease takes that found an expired lease that no release ended: a crash, a kill, a lost lease, a dropped lease or a re-take by the same holder. During a rolling deploy, each lease that an older binary released counts once. No label.
+pub const AGENT_HOST_LEASE_TAKEOVERS_TOTAL: &str = "agent_host_lease_takeovers_total";
 /// Claims that committed with at least one event. Each claim opens one run.
 pub const AGENT_HOST_CLAIMS_TOTAL: &str = "agent_host_claims_total";
 /// Inbox events moved to dead. Label: `reason` (`max_attempts`: a claim moved the event after the last attempt, `claim.rs`; `screened`: the screen moved it, `run_commit/screen.rs`).
@@ -628,6 +630,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_INBOX_EVENTS_DUPLICATE_TOTAL,
     AGENT_HOST_INBOX_EVENTS_PAYLOAD_MISMATCH_TOTAL,
     AGENT_HOST_LEASE_LOST_TOTAL,
+    AGENT_HOST_LEASE_TAKEOVERS_TOTAL,
     AGENT_HOST_CLAIMS_TOTAL,
     AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL,
     AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS,
@@ -1000,6 +1003,11 @@ mod tests {
         let snap = dead_snapshot(|| InboxDeadReason::Screened.count(1));
         assert_eq!(reason_counter(&snap, "screened"), Some(1));
         assert!(snap.iter().all(|(n, _, _)| n != AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS));
+    }
+
+    #[test]
+    fn the_lease_takeover_counter_is_registered() {
+        assert!(ALL.contains(&AGENT_HOST_LEASE_TAKEOVERS_TOTAL), "the lease takeover counter is missing from ALL");
     }
 
     #[test]

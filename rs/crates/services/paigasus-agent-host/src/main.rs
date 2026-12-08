@@ -818,6 +818,10 @@ fn describe_agent_host_metrics() {
         "Duplicate inbox inserts whose type or data differ from the stored row, labeled by channel."
     );
     describe_counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, LEASE_LOST_HELP);
+    describe_counter!(
+        names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL,
+        "Lease takes that found an expired lease that no release ended: a crash, a kill, a lost lease, a dropped lease or a re-take by the same holder."
+    );
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(
         names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL,

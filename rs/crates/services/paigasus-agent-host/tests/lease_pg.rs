@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
-use paigasus_agent_host::adapters::persistence::lease_store::{CANDIDATE_LIMIT, CANDIDATES_SQL, PgLeaseStore};
+use paigasus_agent_host::adapters::persistence::lease_store::{CANDIDATE_LIMIT, CANDIDATES_SQL, PgLeaseStore, RELEASE_SQL, TAKE_SQL};
 use paigasus_agent_host_core::ids::{EventId, InboxId, RunId};
 use paigasus_agent_host_core::inbox::NewInboxEvent;
 use paigasus_agent_host_core::lease::HeartbeatError;
@@ -348,4 +348,175 @@ async fn a_stale_release_leaves_the_new_lease_alone() {
     assert_eq!(count(&db, "SELECT count(*) AS n FROM inbox_lease WHERE token = 2 AND expires_at > clock_timestamp()").await, 1);
     let run_b = format!("SELECT count(*) AS n FROM run WHERE id = '{}' AND status = 'running' AND finished_at IS NULL", u(51));
     assert_eq!(count(&db, &run_b).await, 1, "the stale release changed the run of b");
+}
+
+// Lease takeover detection (SMA-910 spec §5.4). A take counts a takeover when it finds an expired
+// lease that no release ended.
+
+/// The takeover counter, from one snapshot.
+fn takeovers(recorder: &DebuggingRecorder) -> u64 {
+    support::lease::counter(recorder, names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL, None)
+}
+
+/// Inbox `u(10)` of an active agent with one due pending event, and a store that serves its model.
+async fn pending_inbox(db: &sea_orm::DatabaseConnection) -> PgLeaseStore {
+    insert_inbox(db, u(1), u(10), u(3), u(4)).await;
+    insert_pending_event(db, u(10), u(101), 5).await;
+    PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(vec!["scripted".to_owned()])
+}
+
+#[tokio::test]
+async fn a_first_take_is_not_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let handle = store.acquire_next("w1", TTL).await.expect("acquire_next").expect("some");
+    assert_eq!(handle.token(), LeaseToken(1));
+    assert_eq!(takeovers(&recorder), 0);
+}
+
+#[tokio::test]
+async fn a_take_after_a_release_is_not_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let first = store.acquire_next("w1", TTL).await.expect("acquire_next").expect("some");
+    store.release(first).await.expect("release");
+    let second = store.acquire_next("w2", TTL).await.expect("acquire_next").expect("some");
+    assert_eq!(second.token(), LeaseToken(2));
+    assert_eq!(takeovers(&recorder), 0);
+}
+
+#[tokio::test]
+async fn a_take_of_an_expired_unreleased_lease_is_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let _first = store.acquire_next("w1", TTL).await.expect("acquire_next").expect("some");
+    expire(&db, u(10)).await;
+    let second = store.acquire_next("w2", TTL).await.expect("acquire_next").expect("some");
+    assert_eq!(second.token(), LeaseToken(2));
+    assert_eq!(takeovers(&recorder), 1);
+}
+
+#[tokio::test]
+async fn a_retake_by_the_same_holder_after_expiry_is_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let _first = store.acquire_next("w", TTL).await.expect("acquire_next").expect("some");
+    expire(&db, u(10)).await;
+    let second = store.acquire_next("w", TTL).await.expect("acquire_next").expect("some");
+    assert_eq!(second.token(), LeaseToken(2));
+    assert_eq!(takeovers(&recorder), 1);
+}
+
+/// A take after a release sets `released = false` again, so a later expiry with no release is a
+/// takeover.
+#[tokio::test]
+async fn an_expiry_after_a_retake_of_a_released_lease_is_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let first = store.acquire_next("w1", TTL).await.expect("acquire_next").expect("some");
+    store.release(first).await.expect("release");
+    let _second = store.acquire_next("w2", TTL).await.expect("acquire_next").expect("some");
+    expire(&db, u(10)).await;
+    let third = store.acquire_next("w3", TTL).await.expect("acquire_next").expect("some");
+    assert_eq!(third.token(), LeaseToken(3));
+    assert_eq!(takeovers(&recorder), 1);
+}
+
+/// `acquire` runs the same take as `acquire_next` and counts a takeover too. Without this count,
+/// the `+0` of the lock-wait test below proves nothing.
+#[tokio::test]
+async fn an_acquire_of_an_expired_unreleased_lease_is_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let _first = store.acquire(&inbox_id(10), "w1", TTL).await.expect("acquire").expect("some");
+    expire(&db, u(10)).await;
+    let second = store.acquire(&inbox_id(10), "w2", TTL).await.expect("acquire").expect("some");
+    assert_eq!(second.token(), LeaseToken(2));
+    assert_eq!(takeovers(&recorder), 1);
+}
+
+/// A release commits while a take waits on the row lock of the release. The conflict branch of the
+/// take reads the locked row after the wait, so it sees `released = true` and counts nothing.
+#[tokio::test]
+async fn a_release_that_commits_while_a_take_waits_is_not_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let first = store.acquire(&inbox_id(10), "w1", TTL).await.expect("acquire").expect("some");
+    let txn = db.begin().await.expect("begin");
+    let released = txn
+        .execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, RELEASE_SQL, [u(10).into(), first.token().0.into()]))
+        .await
+        .expect("release statement");
+    assert_eq!(released.rows_affected(), 1, "the release statement must hold the row lock of the live lease");
+    let holder_pid = backend_pid(&txn).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let inbox = inbox_id(10);
+    let take = store.acquire(&inbox, "w2", TTL);
+    let holder = async {
+        // Guard: the take waits on the row lock before the commit, so it cannot read the row
+        // before the release.
+        wait_until_blocked_by(&db, holder_pid, Duration::from_secs(5)).await;
+        txn.commit().await.expect("commit the release");
+    };
+    let (taken, ()) = tokio::time::timeout(Duration::from_secs(15), async { tokio::join!(take, holder) }).await.expect("the take ends");
+    let second = taken.expect("acquire").expect("the take after the release returns a handle");
+    assert_eq!(second.token(), LeaseToken(2));
+    assert_eq!(takeovers(&recorder), 0);
+}
+
+#[tokio::test]
+async fn a_rolled_back_take_changes_no_flag() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    let _first = store.acquire_next("w1", TTL).await.expect("acquire_next").expect("some");
+    expire(&db, u(10)).await;
+    let flags = format!("SELECT (NOT released AND NOT taken_over AND token = 1) AS v FROM inbox_lease WHERE inbox_id = '{}'", u(10));
+    assert!(support::scalar_bool(&db, &flags).await, "an expired lease that no release ended has released = false");
+    let txn = db.begin().await.expect("begin");
+    let ttl = i64::try_from(TTL.as_micros()).expect("ttl");
+    let row = txn
+        .query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, TAKE_SQL, [u(10).into(), "w2".into(), ttl.into()]))
+        .await
+        .expect("take statement")
+        .expect("the take finds the expired lease");
+    assert!(row.try_get::<bool>("", "taken_over").expect("taken_over"), "inside the transaction the take is a takeover");
+    txn.rollback().await.expect("rollback");
+    assert!(support::scalar_bool(&db, &flags).await, "the rolled-back take changed a flag");
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let second = store.acquire_next("w2", TTL).await.expect("acquire_next").expect("some");
+    assert_eq!(second.token(), LeaseToken(2));
+    assert_eq!(takeovers(&recorder), 1);
+}
+
+/// A lease row written before migration m0010 has the column defaults (`released = true`), so its
+/// take is not a takeover.
+#[tokio::test]
+async fn a_lease_from_before_the_migration_is_not_a_takeover() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let store = pending_inbox(&db).await;
+    db.execute_unprepared(&format!(
+        "INSERT INTO inbox_lease (inbox_id, holder, token, expires_at) VALUES ('{}', 'old', 7, now() - interval '1 second')",
+        u(10)
+    ))
+    .await
+    .expect("insert a lease row with the default flags");
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let handle = store.acquire_next("w1", TTL).await.expect("acquire_next").expect("some");
+    assert_eq!(handle.token(), LeaseToken(8));
+    assert_eq!(takeovers(&recorder), 0);
 }

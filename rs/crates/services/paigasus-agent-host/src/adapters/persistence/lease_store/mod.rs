@@ -18,11 +18,21 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTran
 use uuid::Uuid;
 
 pub use claim::DEAD_REASON;
-use take::{take, ttl_micros};
+pub use take::TAKE_SQL;
+use take::{Taken, take, ttl_micros};
 
-/// Sets the series of the inbox metrics to 0 at boot, so that `increase()` sees the first dead event.
+/// Sets the series of the inbox metrics to 0 at boot, so that `increase()` sees the first dead
+/// event and the first lease takeover.
 pub fn prime_inbox_metrics() {
     InboxDeadReason::prime_all();
+    metrics::counter!(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL).increment(0);
+}
+
+/// Count one lease takeover. Call it only after the take committed.
+fn count_takeover(taken: &Taken) {
+    if taken.taken_over {
+        metrics::counter!(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL).increment(1);
+    }
 }
 
 /// The number of candidate inboxes that `acquire_next` locks.
@@ -109,13 +119,16 @@ const LAG_SQL: &str = concat!("SELECT ", lag_select!("$1"), " AS lag, ", archive
 const HEARTBEAT_SQL: &str = "UPDATE inbox_lease SET expires_at = clock_timestamp() + ($3::bigint * interval '1 microsecond') \
      WHERE inbox_id = $1 AND token = $2 AND expires_at > clock_timestamp()";
 
-/// `$1` = inbox, `$2` = token. A release expires the lease one microsecond in the past. The row
-/// stays, so the next token is larger.
+/// `$1` = inbox, `$2` = token. A release expires the lease one microsecond in the past and sets
+/// `released = true`, so the next take is not a takeover (SMA-910 spec §5.4). The row stays, so the
+/// next token is larger. A release after the expiry changes nothing, so a lease that ran past its
+/// expiry counts as a takeover when it is taken.
 ///
 /// The expiry term can be evaluated before a lock wait. That is harmless here: a release only moves
 /// `expires_at` into the past, so a late release changes nothing that a fence reads. A take changes
-/// the row, so Postgres checks the token term again after the wait.
-pub(crate) const RELEASE_SQL: &str = "UPDATE inbox_lease SET expires_at = clock_timestamp() - interval '1 microsecond' \
+/// the row, so Postgres checks the token term again after the wait. It is public so that the lease
+/// tests run the real statement.
+pub const RELEASE_SQL: &str = "UPDATE inbox_lease SET expires_at = clock_timestamp() - interval '1 microsecond', released = true \
      WHERE inbox_id = $1 AND token = $2 AND expires_at > clock_timestamp()";
 
 /// `$1` = run, `$2` = token. A release discards the open run of the handle. It has no expiry term.
@@ -246,9 +259,11 @@ impl LeaseRepository for PgLeaseStore {
         for row in rows {
             let id: Uuid = row.try_get("", "id").map_err(store)?;
             let org: Uuid = row.try_get("", "org_id").map_err(store)?;
-            if let Some(token) = take(&txn, id, holder, ttl).await? {
+            if let Some(taken) = take(&txn, id, holder, ttl).await? {
                 txn.commit().await.map_err(store)?;
-                return Ok(Some(LeaseHandle::new(InboxId::new(org, id), token, holder.to_string())));
+                // After the commit: a take that rolls back counts nothing.
+                count_takeover(&taken);
+                return Ok(Some(LeaseHandle::new(InboxId::new(org, id), taken.token, holder.to_string())));
             }
         }
         txn.commit().await.map_err(store)?;
@@ -256,9 +271,15 @@ impl LeaseRepository for PgLeaseStore {
     }
 
     /// It has no agent or model filter: the caller names the inbox. The resolver answers `NotFound`
-    /// for an inbox of an archived agent, so a run on it ends there (SMA-852 §6.8).
+    /// for an inbox of an archived agent, so a run on it ends there (SMA-852 §6.8). The take is one
+    /// statement outside a transaction, so it has committed when it returns, and a takeover counts
+    /// here as in `acquire_next`.
     async fn acquire(&self, inbox: &InboxId, holder: &str, ttl: Duration) -> Result<Option<LeaseHandle>, StoreError> {
-        Ok(take(&self.db, inbox.uuid(), holder, ttl).await?.map(|token| LeaseHandle::new(inbox.clone(), token, holder.to_string())))
+        let Some(taken) = take(&self.db, inbox.uuid(), holder, ttl).await? else {
+            return Ok(None);
+        };
+        count_takeover(&taken);
+        Ok(Some(LeaseHandle::new(inbox.clone(), taken.token, holder.to_string())))
     }
 
     async fn heartbeat(&self, handle: &LeaseHandle, ttl: Duration) -> Result<(), HeartbeatError> {
@@ -306,5 +327,34 @@ impl LeaseRepository for PgLeaseStore {
         txn.execute_raw(stmt).await.map_err(store)?;
         txn.commit().await.map_err(store)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+    use super::*;
+
+    #[test]
+    fn prime_inbox_metrics_sets_every_series_to_zero() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, prime_inbox_metrics);
+        let series: Vec<(String, Vec<String>, u64)> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(k, _, _, v)| {
+                let DebugValue::Counter(n) = v else { panic!("{k:?} is not a counter") };
+                (k.key().name().to_owned(), k.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect(), n)
+            })
+            .collect();
+        assert_eq!(series.len(), 3, "{series:?}");
+        for reason in ["max_attempts", "screened"] {
+            let label = vec![format!("reason={reason}")];
+            assert!(series.contains(&(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL.to_owned(), label, 0)), "{reason}: {series:?}");
+        }
+        assert!(series.contains(&(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL.to_owned(), vec![], 0)), "{series:?}");
     }
 }
