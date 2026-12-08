@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Conversion between `jiff::Timestamp` and the microseconds that Postgres stores.
-//! `timestamptz` has a precision of one microsecond.
+//! `timestamptz` has a precision of one microsecond. Also the parser of a Postgres `time` column
+//! that a query reads as text.
 
 use jiff::Timestamp;
 use paigasus_agent_host_core::ports::StoreError;
@@ -15,6 +16,11 @@ pub fn to_micros(t: Timestamp) -> i64 {
 /// The timestamp for a count of microseconds since the Unix epoch.
 pub fn from_micros(us: i64) -> Result<Timestamp, StoreError> {
     Timestamp::from_microsecond(us).map_err(|e| StoreError(format!("timestamp out of range: {e}")))
+}
+
+/// The civil time of a Postgres `time` column read as `::text` (for example `22:00:00`).
+pub fn parse_time(s: &str) -> Result<jiff::civil::Time, StoreError> {
+    s.parse().map_err(|e| StoreError(format!("bad quiet time {s:?}: {e}")))
 }
 
 #[cfg(test)]

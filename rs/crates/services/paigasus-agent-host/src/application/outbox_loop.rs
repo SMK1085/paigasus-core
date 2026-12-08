@@ -126,6 +126,8 @@ struct SendOutcome {
     kind: ChannelKind,
     head: Uuid,
     channel: Uuid,
+    /// The claim is a digest (it has a `digest_id`).
+    digest: bool,
     /// The send, or why the send task did not send and released the claim.
     sent: Result<SendResult, Refusal>,
     /// The record of the send, or the release.
@@ -339,6 +341,7 @@ impl Dispatcher {
                     kind,
                     head: claim.head,
                     channel: claim.channel.id,
+                    digest: claim.digest_id.is_some(),
                     sent,
                     recorded,
                 };
@@ -401,7 +404,14 @@ impl Dispatcher {
 
     /// Count, log and apply the host pause for one send.
     fn finish(&self, outcome: SendOutcome) {
-        let SendOutcome { kind, head, channel, sent, recorded } = outcome;
+        let SendOutcome {
+            kind,
+            head,
+            channel,
+            digest,
+            sent,
+            recorded,
+        } = outcome;
         let result = match sent {
             Ok(result) => result,
             Err(refusal) => {
@@ -430,10 +440,15 @@ impl Dispatcher {
             SendResult::Permanent(_) => Some("dead"),
             SendResult::ChannelFault { .. } => None,
         };
+        // A digest is one send, so it counts once here, as a single send does. A dead digest also
+        // counts once, although every member row goes `dead`.
         match label {
             Some("dead") => count_dead(kind, 1),
             Some(label) => metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => label).increment(1),
             None => {}
+        }
+        if digest && matches!(result, SendResult::Sent { .. }) {
+            metrics::counter!(names::AGENT_HOST_OUTBOX_DIGESTS_TOTAL, "kind" => kind.as_str()).increment(1);
         }
         match result {
             // The send task reset the host fault count.

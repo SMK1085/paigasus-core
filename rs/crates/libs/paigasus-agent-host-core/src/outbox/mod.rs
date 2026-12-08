@@ -3,6 +3,7 @@
 //! Outbox domain types and the dispatcher ports.
 
 pub mod address;
+pub mod pacing;
 mod ports;
 pub mod recent;
 mod retry;
@@ -35,6 +36,9 @@ pub enum OutboxPayload {
     /// A placeholder for SMA-795 (spec 5.13).
     ApprovalRequest {},
 }
+
+/// The event type of a digest: the held messages of one lane in one send (spec 5.6).
+pub const DIGEST_EVENT_TYPE: &str = "agents.outbox.digest";
 
 /// The kind of an outbox message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

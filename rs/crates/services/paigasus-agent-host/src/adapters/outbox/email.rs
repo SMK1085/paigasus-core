@@ -22,6 +22,8 @@ use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
 use lettre::{Address, AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, FaultReason, SendResult, WebhookSecret};
 
+use super::event::digest_text;
+
 pub use crate::config::{SmtpConfig, SmtpTls};
 
 /// The time limit of one SMTP step (connect, command, reply), and of the whole send. `lettre`
@@ -66,7 +68,8 @@ pub fn classify_smtp(stage: SmtpStage, code: Option<u16>) -> SendResult {
     }
 }
 
-/// The header `X-Paigasus-Message-Id`: the outbox message id, the idempotency key.
+/// The header `X-Paigasus-Message-Id`: the outbox message id, or the digest id of a digest. It is
+/// the idempotency key.
 #[derive(Clone)]
 struct PaigasusMessageId(String);
 
@@ -92,6 +95,8 @@ pub struct EmailChannel {
     step_timeout: Duration,
     /// The relay needs `STARTTLS`.
     starttls: bool,
+    /// `outbox.digest_item_max_chars`: the most characters of one item body in a digest.
+    digest_item_max_chars: usize,
 }
 
 impl EmailChannel {
@@ -101,8 +106,8 @@ impl EmailChannel {
     /// # Errors
     ///
     /// When `from` is not an address, a file cannot be read, or the TLS settings do not build.
-    pub fn new(cfg: &SmtpConfig) -> anyhow::Result<Self> {
-        Self::new_with_step_timeout(cfg, SMTP_STEP_TIMEOUT)
+    pub fn new(cfg: &SmtpConfig, digest_item_max_chars: usize) -> anyhow::Result<Self> {
+        Self::new_with_step_timeout(cfg, SMTP_STEP_TIMEOUT, digest_item_max_chars)
     }
 
     /// As [`EmailChannel::new`], with another time limit for one SMTP step. The tests use a short one.
@@ -110,7 +115,7 @@ impl EmailChannel {
     /// # Errors
     ///
     /// As [`EmailChannel::new`].
-    pub fn new_with_step_timeout(cfg: &SmtpConfig, step_timeout: Duration) -> anyhow::Result<Self> {
+    pub fn new_with_step_timeout(cfg: &SmtpConfig, step_timeout: Duration, digest_item_max_chars: usize) -> anyhow::Result<Self> {
         #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider (no post-quantum groups); deny.toml bans aws-lc, so ring stays")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let address: Address = cfg.from.parse().context("outbox.smtp.from is not an email address")?;
@@ -132,23 +137,38 @@ impl EmailChannel {
             host_domain,
             step_timeout,
             starttls: cfg.tls == SmtpTls::Starttls,
+            digest_item_max_chars,
         })
     }
 
+    /// The mail of a claim. A single send: the message's subject (or "Message from <agent
+    /// name>"), its body, and the message id in `Message-ID` and `X-Paigasus-Message-Id`. A
+    /// digest: the subject "Messages from <agent name> (<n>)", the digest text, the digest id in
+    /// both id headers, and the thread of the newest item in `Message-ID`.
     fn message(&self, claim: &ClaimedSend, to: Address) -> Result<Message, lettre::error::Error> {
-        // A digest body is built in a later task. Until then the first item is the mail.
-        let item = &claim.items[0];
-        let subject = item.subject.clone().unwrap_or_else(|| format!("Message from {}", item.agent_name));
-        let message_id = item.message.uuid().hyphenated().to_string();
-        let thread_id = item.thread.uuid().hyphenated().to_string();
+        let newest = claim.items.last().expect("send refuses a claim with no item");
+        let (subject, id, body) = match claim.digest_id {
+            Some(digest) => (
+                format!("Messages from {} ({})", newest.agent_name, claim.items.len()),
+                digest,
+                digest_text(claim, self.digest_item_max_chars),
+            ),
+            None => (
+                newest.subject.clone().unwrap_or_else(|| format!("Message from {}", newest.agent_name)),
+                newest.message.uuid(),
+                newest.body.clone(),
+            ),
+        };
+        let id = id.hyphenated().to_string();
+        let thread_id = newest.thread.uuid().hyphenated().to_string();
         MessageBuilder::new()
             .from(self.from.clone())
             .to(Mailbox::new(None, to))
             .subject(subject)
-            .message_id(Some(format!("<{message_id}.{thread_id}@{}>", self.host_domain)))
-            .header(PaigasusMessageId(message_id))
+            .message_id(Some(format!("<{id}.{thread_id}@{}>", self.host_domain)))
+            .header(PaigasusMessageId(id))
             .header(ContentType::TEXT_PLAIN)
-            .body(item.body.clone())
+            .body(body)
     }
 }
 

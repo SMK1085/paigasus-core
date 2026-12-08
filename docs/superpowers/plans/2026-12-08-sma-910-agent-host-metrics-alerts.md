@@ -270,6 +270,9 @@ Expected: FAIL (the type does not exist; the label is missing).
 
 ### Task 3: Migration m0010, the lease release flags
 
+> Note (2026-12-08, merge of `main`): this migration is now `m0011_add_lease_release_flags`.
+> `main` shipped `m0010_add_outbox_sending_index` (SMA-792) first. The test names use `m0011`.
+
 **Files:**
 - Create: `rs/crates/services/paigasus-agent-host/src/adapters/persistence/migration/m0010_add_lease_release_flags.rs`
 - Modify: `…/migration/mod.rs:5-35` (declare and register it last)

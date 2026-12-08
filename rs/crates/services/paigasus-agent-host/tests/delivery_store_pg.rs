@@ -176,6 +176,48 @@ async fn a_settings_change_clears_paced_until() {
     assert_eq!(n(&s.db, "SELECT count(*) AS n FROM delivery_channel WHERE paced_until IS NOT NULL").await, 0);
 }
 
+/// Task 20 review: a claim that read the old settings holds the channel row and writes a hint.
+/// The settings change waits for that row lock, so it clears the hint after the claim commits.
+#[tokio::test]
+async fn a_settings_change_clears_a_hint_that_a_concurrent_claim_writes() {
+    let Some(s) = setup().await else { return };
+    s.store.put_channel(u(ORG), &me(), &email_write(100), "prn:a").await.expect("put");
+    // The claim: the channel row lock, then the hint of the old quiet hours, not yet committed.
+    let holder = connect(&s.url).await;
+    let tx = holder.begin().await.expect("begin");
+    tx.execute_unprepared("SELECT id FROM delivery_channel FOR NO KEY UPDATE").await.expect("lock");
+    tx.execute_unprepared("UPDATE delivery_channel SET paced_until = now() + interval '1 hour'").await.expect("hint");
+    let holder_pid = {
+        let row = tx
+            .query_one_raw(sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT pg_backend_pid()::bigint AS n".to_string()))
+            .await
+            .expect("pid")
+            .expect("row");
+        row.try_get::<i64>("", "n").expect("n")
+    };
+    let store = PgDeliveryStore::new(connect(&s.url).await);
+    let put = tokio::spawn(async move {
+        let plain = DeliverySettings {
+            time_zone: "UTC".to_string(),
+            quiet: None,
+        };
+        store.put_settings(u(ORG), &me(), &plain, "prn:a").await
+    });
+    // Wait until the settings change waits for the claim, or ends without a wait.
+    let blocked = format!("SELECT count(*) AS n FROM pg_stat_activity WHERE {holder_pid} = ANY(pg_blocking_pids(pid))");
+    let started = tokio::time::Instant::now();
+    while n(&s.db, &blocked).await == 0 && !put.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(10), "the settings change neither waited nor ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tx.commit().await.expect("commit the claim");
+    put.await.expect("join").expect("put settings");
+    assert!(
+        scalar_bool(&s.db, "SELECT paced_until IS NULL AS v FROM delivery_channel").await,
+        "the hint of the old settings survived the settings change"
+    );
+}
+
 #[tokio::test]
 async fn rotate_keeps_the_previous_secret_for_24_hours() {
     let Some(s) = setup().await else { return };

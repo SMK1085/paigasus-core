@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! m0010 — add the release flags of the inbox lease (SMA-910).
+//! m0011 — add the release flags of the inbox lease (SMA-910).
 //!
 //! `inbox_lease.released` is true when the holder gave the lease back. `inbox_lease.taken_over` is
 //! true when a new holder took the lease while the old lease was still unreleased and expired.

@@ -502,7 +502,7 @@ async fn a_rolled_back_take_changes_no_flag() {
     assert_eq!(takeovers(&recorder), 1);
 }
 
-/// A lease row written before migration m0010 has the column defaults (`released = true`), so its
+/// A lease row written before migration m0011 has the column defaults (`released = true`), so its
 /// take is not a takeover.
 #[tokio::test]
 async fn a_lease_from_before_the_migration_is_not_a_takeover() {

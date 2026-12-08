@@ -113,7 +113,7 @@ deploy ends.
 - **Under-counted.** An old binary does not reset `released`. A row that an old binary inserts gets
   the default `released = true`. A takeover of such a lease is then not counted.
 
-Migration `m0010` adds the columns `released` and `taken_over` to `inbox_lease`.
+Migration `m0011` adds the columns `released` and `taken_over` to `inbox_lease`.
 
 ### 2.3 Timers and scheduler
 
@@ -172,17 +172,18 @@ The flush and summary tokens are in the counters only. The per-run histograms ho
 | `agent_host_outbox_messages_total` | counter | none | Messages that a committed run wrote. |
 | `agent_host_outbox_undeliverable_total` | counter | none | Messages that a run wrote with no delivery. |
 | `agent_host_outbox_recent_skipped_total` | counter | none | Run commits whose `/messages/recent.md` line was dropped. |
-| `agent_host_outbox_deliveries_total` | counter | `kind`, `result` (`sent`, `retry`, `dead`) | Deliveries that reached a result. `dead` starts at 0 for each `kind`. |
+| `agent_host_outbox_deliveries_total` | counter | `kind`, `result` (`sent`, `retry`, `dead`) | Sends that reached a result. A digest is one send, so it counts once. `dead` starts at 0 for each `kind`. |
 | `agent_host_outbox_channel_faults_total` | counter | `kind`, `reason` | Channel faults of sends. |
+| `agent_host_outbox_digests_total` | counter | `kind` | Digests that were sent. A digest is one send of the held messages of one agent inbox. |
 | `agent_host_outbox_oldest_pending_age_seconds` | gauge | `kind` | The age of the oldest delivery that is not final. 0 when none. |
 | `agent_host_outbox_dead_deliveries` | gauge | none | The count of `dead` deliveries. |
 | `agent_host_outbox_last_dead_timestamp_seconds` | gauge | none | The Unix time of the last delivery that went to `dead`. |
-| `agent_host_outbox_delivery_latency_seconds` | histogram | `kind` | Seconds from the base time of a delivery to its recorded `sent`. |
+| `agent_host_outbox_delivery_latency_seconds` | histogram | `kind` | Seconds from the base time of a delivery to its recorded `sent`. The value includes a pacing hold. A digest gives one sample, from its first member. |
 | `agent_host_run_reports_total` | counter | `report` (`message`, `silent`) | Committed runs, by the run report. |
 
 The delivery latency base time is `coalesce(outbox_delivery.redriven_at, outbox_message.created_at)`.
-The value includes any planned delay. A later pacing step or a digest can add such a delay. So a
-high latency does not always mean that the dispatcher is slow.
+The value includes any planned delay: a back-off, a pacing hold, or a quiet-hours hold before a
+digest. So a high latency does not always mean that the dispatcher is slow.
 
 ### 2.7 Tool-call decisions
 

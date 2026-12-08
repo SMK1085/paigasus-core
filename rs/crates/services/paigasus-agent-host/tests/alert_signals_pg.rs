@@ -162,6 +162,8 @@ fn dispatcher(db: &DatabaseConnection) -> Dispatcher {
         backoff_base: Duration::from_secs(30),
         retention_days: 30,
         batch: 100,
+        exempt_rate_limit_per_hour: 30,
+        digest_max_items: 50,
     };
     let settings = OutboxLoopSettings {
         poll_interval: Duration::from_secs(1),
@@ -175,7 +177,12 @@ fn dispatcher(db: &DatabaseConnection) -> Dispatcher {
         webhook: Some(Arc::new(RejectingWebhook)),
         email: None,
     };
-    Dispatcher::new(Arc::new(PgDeliveryQueue::new(db.clone(), queue)), channels, Some(Arc::new(OpenAll)), settings)
+    Dispatcher::new(
+        Arc::new(PgDeliveryQueue::new(db.clone(), queue, Arc::new(BundledTzResolver::new()))),
+        channels,
+        Some(Arc::new(OpenAll)),
+        settings,
+    )
 }
 
 /// A new inbox of a new agent (model `scripted`) of `org` and `principal`.

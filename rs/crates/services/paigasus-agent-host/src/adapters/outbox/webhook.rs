@@ -38,6 +38,8 @@ pub struct WebhookSettings {
     /// Trust anchors that ADD to the platform roots (`outbox.webhook.extra_ca_bundle_path`).
     pub extra_roots: Vec<CertificateDer<'static>>,
     pub lookup: Arc<dyn Lookup>,
+    /// `outbox.digest_item_max_chars`: the most characters of one item body in a digest.
+    pub digest_item_max_chars: usize,
 }
 
 /// Read the PEM bundle of `outbox.webhook.extra_ca_bundle_path`. The certificates ADD to the
@@ -75,6 +77,7 @@ pub fn sign(secrets: &[WebhookSecret], id: &str, timestamp: i64, body: &[u8]) ->
 pub struct WebhookChannel {
     client: reqwest::Client,
     allow_private: bool,
+    digest_item_max_chars: usize,
 }
 
 impl WebhookChannel {
@@ -105,6 +108,7 @@ impl WebhookChannel {
         Ok(WebhookChannel {
             client: builder.build().context("build the webhook client")?,
             allow_private: settings.allow_private_targets,
+            digest_item_max_chars: settings.digest_item_max_chars,
         })
     }
 }
@@ -131,7 +135,8 @@ impl Channel for WebhookChannel {
         let Ok(url) = parse_webhook_target(&claim.channel.target, self.allow_private) else {
             return target_fault();
         };
-        let event = outbox_event(claim);
+        // `webhook-id` is the event id: the message id, or the digest id of a digest.
+        let event = outbox_event(claim, self.digest_item_max_chars);
         let body = event.to_bytes();
         let timestamp = jiff::Timestamp::now().as_second();
         let signature = sign(secrets, event.id(), timestamp, &body);

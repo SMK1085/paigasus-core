@@ -200,6 +200,14 @@ pub struct OutboxConfig {
     /// Sent, digested and dead deliveries older than this are deleted. Range 1 to 3650, and
     /// `retention_days * 24` must be more than `max_age_hours`.
     pub retention_days: u32,
+    /// The hourly rate limit of the exempt deliveries (approval requests) of one channel. It is
+    /// separate from the channel's own `rate_limit_per_hour`. Range 1 to 1000.
+    pub exempt_rate_limit_per_hour: u32,
+    /// The most held messages of one lane in one digest. Range 2 to 500.
+    pub digest_max_items: u32,
+    /// The most characters of one message body in a digest; a longer body is cut. Range 100 to
+    /// 16384 (the body limit of `send_message`).
+    pub digest_item_max_chars: u32,
     /// The file with the 32-byte key that seals webhook secrets. `None` means no key.
     #[serde(default)]
     pub secret_key_file: Option<std::path::PathBuf>,
@@ -250,6 +258,8 @@ impl OutboxConfig {
             backoff_base: Duration::from_secs(self.backoff_base_secs),
             retention_days: self.retention_days,
             batch: OUTBOX_HOUSEKEEPING_BATCH,
+            exempt_rate_limit_per_hour: self.exempt_rate_limit_per_hour,
+            digest_max_items: self.digest_max_items,
         }
     }
 }
@@ -1366,6 +1376,9 @@ impl Config {
                 max_age_hours: 168,
                 backoff_base_secs: 30,
                 retention_days: 30,
+                exempt_rate_limit_per_hour: 30,
+                digest_max_items: 50,
+                digest_item_max_chars: 2000,
                 secret_key_file: None,
                 webhook: OutboxWebhookConfig::default(),
                 smtp: None,
@@ -1522,6 +1535,9 @@ impl Config {
             ("outbox.max_age_hours", self.outbox.max_age_hours, 1, 8760),
             ("outbox.backoff_base_secs", self.outbox.backoff_base_secs, 1, 3600),
             ("outbox.retention_days", u64::from(self.outbox.retention_days), 1, 3650),
+            ("outbox.exempt_rate_limit_per_hour", u64::from(self.outbox.exempt_rate_limit_per_hour), 1, 1000),
+            ("outbox.digest_max_items", u64::from(self.outbox.digest_max_items), 2, 500),
+            ("outbox.digest_item_max_chars", u64::from(self.outbox.digest_item_max_chars), 100, 16_384),
             ("worker.concurrency", u64::from(w.concurrency), 1, 64),
             ("worker.poll_interval_ms", w.poll_interval_ms, 100, 60_000),
             ("worker.max_runs_per_lease", u64::from(w.max_runs_per_lease), 1, 1000),
@@ -1983,6 +1999,9 @@ mod tests {
             assert_eq!(cfg.outbox.max_age_hours, 168);
             assert_eq!(cfg.outbox.backoff_base_secs, 30);
             assert_eq!(cfg.outbox.retention_days, 30);
+            assert_eq!(cfg.outbox.exempt_rate_limit_per_hour, 30);
+            assert_eq!(cfg.outbox.digest_max_items, 50);
+            assert_eq!(cfg.outbox.digest_item_max_chars, 2000);
             assert_eq!(cfg.outbox.secret_key_file, None);
             assert!(!cfg.outbox.webhook.allow_private_targets);
             assert_eq!(cfg.outbox.webhook.extra_ca_bundle_path, None);
@@ -2008,6 +2027,8 @@ mod tests {
                     backoff_base: Duration::from_secs(30),
                     retention_days: 30,
                     batch: OUTBOX_HOUSEKEEPING_BATCH,
+                    exempt_rate_limit_per_hour: 30,
+                    digest_max_items: 50,
                 }
             );
             Ok(())
@@ -2027,6 +2048,9 @@ mod tests {
             jail.set_env("AGENT_HOST_OUTBOX__MAX_AGE_HOURS", "24");
             jail.set_env("AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS", "1");
             jail.set_env("AGENT_HOST_OUTBOX__RETENTION_DAYS", "2");
+            jail.set_env("AGENT_HOST_OUTBOX__EXEMPT_RATE_LIMIT_PER_HOUR", "40");
+            jail.set_env("AGENT_HOST_OUTBOX__DIGEST_MAX_ITEMS", "7");
+            jail.set_env("AGENT_HOST_OUTBOX__DIGEST_ITEM_MAX_CHARS", "500");
             jail.set_env("AGENT_HOST_OUTBOX__SECRET_KEY_FILE", "/etc/paigasus/outbox.key");
             jail.set_env("AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH", "/etc/paigasus/webhook-ca.pem");
             let cfg = with_url();
@@ -2054,8 +2078,11 @@ mod tests {
                     backoff_base: Duration::from_secs(1),
                     retention_days: 2,
                     batch: OUTBOX_HOUSEKEEPING_BATCH,
+                    exempt_rate_limit_per_hour: 40,
+                    digest_max_items: 7,
                 }
             );
+            assert_eq!(cfg.outbox.digest_item_max_chars, 500);
             Ok(())
         });
     }
@@ -2189,6 +2216,59 @@ mod tests {
             assert_eq!(cfg.validate(), Err(err(45)));
             cfg.outbox.send_timeout_secs = 44;
             assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_exempt_rate_limit_range() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            for (value, ok) in [(0_u32, false), (1, true), (1000, true), (1001, false)] {
+                let mut cfg = with_url();
+                cfg.outbox.exempt_rate_limit_per_hour = value;
+                let expected = if ok {
+                    Ok(())
+                } else {
+                    Err(ConfigError::ValueOutOfRange {
+                        key: "outbox.exempt_rate_limit_per_hour",
+                        value: u64::from(value),
+                        min: 1,
+                        max: 1000,
+                    })
+                };
+                assert_eq!(cfg.validate(), expected, "{value}");
+            }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn outbox_digest_ranges() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let cases: [(&'static str, u32, u32); 2] = [("outbox.digest_max_items", 2, 500), ("outbox.digest_item_max_chars", 100, 16_384)];
+            for (key, min, max) in cases {
+                for (value, ok) in [(min - 1, false), (min, true), (max, true), (max + 1, false)] {
+                    let mut cfg = with_url();
+                    if key == "outbox.digest_max_items" {
+                        cfg.outbox.digest_max_items = value;
+                    } else {
+                        cfg.outbox.digest_item_max_chars = value;
+                    }
+                    let expected = if ok {
+                        Ok(())
+                    } else {
+                        Err(ConfigError::ValueOutOfRange {
+                            key,
+                            value: u64::from(value),
+                            min: u64::from(min),
+                            max: u64::from(max),
+                        })
+                    };
+                    assert_eq!(cfg.validate(), expected, "{key} = {value}");
+                }
+            }
             Ok(())
         });
     }

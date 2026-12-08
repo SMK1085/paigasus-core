@@ -249,11 +249,20 @@ Runbook anchors: `tests/drift.rs` in `paigasus-observability` gets a check that 
   one that `OLDEST_SQL` in `delivery_queue.rs` already uses. It is in one constant, so a later
   pacing step can move it in one place.) The runbook says that the value includes any planned
   delay.
+  (Update, 2026-12-08, after the merge of SMA-792 pacing and digest: the base time does not
+  change. A pacing hold is a planned delay, so the latency and the oldest-pending age include
+  it. The age rule of a claim, `HEAD_SQL` and `DIGEST_ROWS_SQL`, now also uses the one
+  `base_time!()` macro. A digest is one send: `SENT_SQL` records one latency sample, from the
+  base time of the head. The head has the lowest `seq` of the digest. The other members go to
+  `digested` and record no sample.)
 - A prime of `agent_host_outbox_deliveries_total{result="dead"}` for every `kind` value, in a
   `prime_outbox_metrics()` called from `main.rs`.
 - The dead counter increments in `application/outbox_loop.rs` (`Dispatcher::finish` and
   `record_housekeeping`), not in `PgDeliveryQueue::record`. The outbox last-dead timestamp is set
   at those two places.
+  A digest that fails for good counts one dead send, as `main` counts one send for every other
+  result of a digest. Every member row goes `dead`, and `agent_host_outbox_dead_deliveries`
+  counts the rows. An expiry counts one for each expired row.
 - These are the only outbox changes in phase 1 (C9).
 
 ### 5.8 Local stack and dashboard
@@ -575,7 +584,7 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 - Helikon: content for each model call and tool call under an opt-in (N4).
 - Trace export for IAM and the gateway, and `traceparent` on gateway calls (N3).
 - `traceparent` injection in event producers (N6).
-- The outbox latency base time when SMA-792 PR 2 adds pacing (5.7).
+- ~~The outbox latency base time when SMA-792 PR 2 adds pacing (5.7).~~ Done on 2026-12-08: see 5.7.
 - The agent host in the kind e2e (6A.4).
 
 ## 10. Open questions for Sven

@@ -18,7 +18,7 @@ use paigasus_agent_host_core::registry::{PAGE_SIZE_DEFAULT, Page, PageRequest};
 use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, DatabaseConnection, IsolationLevel, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
-use super::time::from_micros;
+use super::time::{from_micros, parse_time};
 
 const HAS_INBOX_SQL: &str = "SELECT EXISTS (SELECT 1 FROM inbox WHERE org_id = $1 AND principal_id = $2) AS v";
 
@@ -45,7 +45,11 @@ const UPSERT_SETTINGS_SQL: &str = "INSERT INTO delivery_settings (org_id, princi
 const ENSURE_SETTINGS_SQL: &str = "INSERT INTO delivery_settings (org_id, principal_id, updated_by) VALUES ($1, $2, $3) \
      ON CONFLICT (org_id, principal_id) DO UPDATE SET time_zone = delivery_settings.time_zone";
 
-const CLEAR_PACED_SQL: &str = "UPDATE delivery_channel SET paced_until = NULL WHERE org_id = $1 AND principal_id = $2 AND paced_until IS NOT NULL";
+/// `$1` = org, `$2` = principal. No `paced_until IS NOT NULL` filter: every channel row of the
+/// principal matches, so the update waits for a claim that holds the channel row and read the old
+/// settings. It then clears the hint that the claim wrote (spec 5.6: a settings change clears the
+/// hint).
+const CLEAR_PACED_SQL: &str = "UPDATE delivery_channel SET paced_until = NULL WHERE org_id = $1 AND principal_id = $2";
 
 /// `$1` = id, `$2` = org, `$3` = principal, `$4` = kind, `$5` = target, `$6` = enabled, `$7` = rate,
 /// `$8` = secret, `$9` = key id, `$10` = by. An update never changes the secret.
@@ -80,9 +84,11 @@ const CHANNEL_ID_SQL: &str = "SELECT id FROM delivery_channel WHERE org_id = $1 
 
 const LOCK_CHANNEL_SQL: &str = "SELECT id FROM delivery_channel WHERE org_id = $1 AND principal_id = $2 AND kind = $3 FOR UPDATE";
 
-/// Every waiting delivery of the channel ends as `dead`, and the claim time is cleared.
+/// Every waiting delivery of the channel ends as `dead`, and the claim time is cleared. The rows
+/// are locked in `seq` order, as a digest release locks them, so the two cannot deadlock.
 const KILL_DELIVERIES_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_error = 'channel deleted', claim_expires_at = NULL \
-     WHERE channel_id = $1 AND state IN ('pending', 'sending')";
+     WHERE state IN ('pending', 'sending') AND id IN (SELECT id FROM outbox_delivery \
+     WHERE channel_id = $1 AND state IN ('pending', 'sending') ORDER BY seq, id FOR UPDATE)";
 
 const DELETE_CHANNEL_SQL: &str = "DELETE FROM delivery_channel WHERE id = $1";
 
@@ -122,10 +128,6 @@ fn kind_of(s: &str) -> Result<ChannelKind, RepositoryError> {
 
 fn ts(us: i64) -> Result<Timestamp, RepositoryError> {
     from_micros(us).map_err(store)
-}
-
-fn parse_time(s: &str) -> Result<jiff::civil::Time, RepositoryError> {
-    s.parse().map_err(|e| RepositoryError::Store(format!("bad quiet time {s:?}: {e}")))
 }
 
 fn row_to_channel(row: &QueryResult) -> Result<ChannelRecord, RepositoryError> {
@@ -173,8 +175,8 @@ impl DeliveryStore for PgDeliveryStore {
                 let end: Option<String> = row.try_get("", "quiet_end").map_err(store)?;
                 let quiet = match (start, end) {
                     (Some(s), Some(e)) => Some(QuietHours {
-                        start: parse_time(&s)?,
-                        end: parse_time(&e)?,
+                        start: parse_time(&s).map_err(store)?,
+                        end: parse_time(&e).map_err(store)?,
                     }),
                     _ => None,
                 };
