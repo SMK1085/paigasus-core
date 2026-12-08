@@ -45,7 +45,11 @@ const UPSERT_SETTINGS_SQL: &str = "INSERT INTO delivery_settings (org_id, princi
 const ENSURE_SETTINGS_SQL: &str = "INSERT INTO delivery_settings (org_id, principal_id, updated_by) VALUES ($1, $2, $3) \
      ON CONFLICT (org_id, principal_id) DO UPDATE SET time_zone = delivery_settings.time_zone";
 
-const CLEAR_PACED_SQL: &str = "UPDATE delivery_channel SET paced_until = NULL WHERE org_id = $1 AND principal_id = $2 AND paced_until IS NOT NULL";
+/// `$1` = org, `$2` = principal. No `paced_until IS NOT NULL` filter: every channel row of the
+/// principal matches, so the update waits for a claim that holds the channel row and read the old
+/// settings. It then clears the hint that the claim wrote (spec 5.6: a settings change clears the
+/// hint).
+const CLEAR_PACED_SQL: &str = "UPDATE delivery_channel SET paced_until = NULL WHERE org_id = $1 AND principal_id = $2";
 
 /// `$1` = id, `$2` = org, `$3` = principal, `$4` = kind, `$5` = target, `$6` = enabled, `$7` = rate,
 /// `$8` = secret, `$9` = key id, `$10` = by. An update never changes the secret.

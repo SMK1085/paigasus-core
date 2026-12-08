@@ -842,6 +842,10 @@ async fn the_rate_limit_holds_the_eleventh_message_in_an_hour() {
     assert_eq!(message_of(&claim(&s.queue).await.expect("9 in the hour")), m11);
 }
 
+/// Both lanes are paced, so the candidate query gives one head for the channel. When the two
+/// claims overlap, the second one skips the locked channel (`SKIP LOCKED`) and decides nothing.
+/// When it starts after the first one commits, the in-flight count holds it. Either way at most
+/// one claim passes; the RED run without `decide` showed two claims in a round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_queues_on_two_lanes_of_one_channel_never_pass_the_limit_together() {
     let Some(s) = setup().await else { return };
@@ -967,4 +971,27 @@ async fn a_send_message_from_a_run_commit_is_paced() {
     let d = delivery_of(&s.db, u(25)).await;
     assert!(claim(&s.queue).await.is_none(), "a message of an agent waits in quiet hours");
     assert!(held(&s.db, d).await);
+}
+
+/// Task 20 review: an unknown zone holds the paced lanes with a short hint, and the exempt lane
+/// of the same channel still goes out.
+#[tokio::test]
+async fn an_unknown_zone_holds_the_paced_lanes_and_not_the_exempt_lane() {
+    let Some(s) = setup().await else { return };
+    let channel = webhook(&s).await;
+    quiet_now(&s.db).await;
+    exec(&s.db, "UPDATE delivery_settings SET time_zone = 'Nowhere/Zone'").await;
+    let paced = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let exempt = queue_message(&s.db, u(INBOX), u(RUN), true).await;
+    let c = claim(&s.queue).await.expect("the exempt head");
+    assert_eq!(message_of(&c), exempt);
+    let d = delivery_of(&s.db, paced).await;
+    assert!(held(&s.db, d).await);
+    assert_eq!(delivery_state(&s.db, d).await.state, "pending");
+    let wait = secs_from_now(
+        &s.db,
+        &format!("SELECT EXTRACT(EPOCH FROM paced_until - now())::bigint AS n FROM delivery_channel WHERE id = '{channel}'"),
+    )
+    .await;
+    assert!((8..=11).contains(&wait), "the short recheck hint: {wait}");
 }

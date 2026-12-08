@@ -21,8 +21,11 @@
 //! lane writes nothing. The candidate query skips the paced lanes of a channel whose hint is in the
 //! future, and takes one head for each `(channel, exempt)`, so a held paced lane never hides the
 //! exempt lane. A hold returns before the head check, so the age rule of a held head runs only in
-//! housekeeping (up to one pass later). A hold with no hint does not hide the channel, so each
-//! claim decides again; the `held` update skips rows that are already marked.
+//! housekeeping (up to one pass later). A paced hold that `decide` gives no hint for (sends in
+//! flight only, or an unknown zone) writes a short hint (`NO_HINT_RECHECK`), so it does not stay
+//! in the candidate batch on each claim. An exempt hold writes no hint, so its head stays a
+//! candidate: 16 channels (`CANDIDATE_LIMIT`) whose exempt lanes are all at the exempt limit at
+//! the same time fill the batch and delay the other channels until a hold ends. This is accepted.
 //!
 //! **Record (transaction 2).** Lock the channel row (`FOR NO KEY UPDATE`), then one update of the
 //! head guarded on `state = 'sending' AND claim_seq = $claimed`. Zero rows means that a newer claim
@@ -50,8 +53,9 @@
 //! All times that decide correctness come from the database clock, the pacing `now` included.
 //! Digests (a head with members) are not claimed here: every claim is a single send.
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -111,15 +115,25 @@ const SETTINGS_SQL: &str = "SELECT time_zone, quiet_start::text AS quiet_start, 
      FROM delivery_settings WHERE org_id = $1 AND principal_id = $2";
 
 /// `$1` = channel, `$2` = exempt (the lane's flag). The counts of the rate limit, on the database
-/// clock. A digest in flight counts as one send. A claim with an expired lease does not count.
+/// clock. A digest in flight counts as one send. A claim with an expired lease does not count. The
+/// one-hour bound is in the `WHERE` too, so the sent index limits the rows that the count reads.
 const PACING_COUNTS_SQL: &str = "SELECT count(*) FILTER (WHERE state = 'sent' AND sent_at > now() - interval '1 hour') AS sent_last_hour, \
      count(DISTINCT coalesce(digest_id, id)) FILTER (WHERE state = 'sending' AND claim_expires_at > now()) AS sending, \
      (EXTRACT(EPOCH FROM min(sent_at) FILTER (WHERE state = 'sent' AND sent_at > now() - interval '1 hour')) * 1000000)::bigint AS oldest_us, \
      (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS now_us \
-     FROM outbox_delivery WHERE channel_id = $1 AND exempt = $2 AND state IN ('sent', 'sending')";
+     FROM outbox_delivery WHERE channel_id = $1 AND exempt = $2 \
+     AND (state = 'sending' OR (state = 'sent' AND sent_at > now() - interval '1 hour'))";
 
 /// `$1` = channel, `$2` = the hint in epoch microseconds.
 const PACED_UNTIL_SQL: &str = "UPDATE delivery_channel SET paced_until = 'epoch'::timestamptz + $2::bigint * interval '1 microsecond' WHERE id = $1";
+
+/// `$1` = channel, `$2` = seconds. The hint of a paced hold that `decide` gives no hint for.
+const RECHECK_SQL: &str = "UPDATE delivery_channel SET paced_until = now() + make_interval(secs => $2) WHERE id = $1";
+
+/// The hint of a paced hold with no hint of its own: a rate hold by sends in flight only, or an
+/// unknown time zone. The channel leaves the candidates for this time, so a hold that every claim
+/// finds again does not fill the candidate batch and hide other channels.
+const NO_HINT_RECHECK: Duration = Duration::from_secs(10);
 
 /// `$1` = channel. The ready paced deliveries of every lane of the channel, locked in `seq` order.
 const HOLD_SQL: &str = "UPDATE outbox_delivery SET held = true WHERE id IN (SELECT id FROM outbox_delivery \
@@ -259,6 +273,9 @@ pub struct PgDeliveryQueue {
     /// A claim that expires a head gives no claim, so it counts the expiry here.
     /// `housekeep` reports and resets the counts.
     claim_expiries: Arc<ClaimExpiries>,
+    /// The channels with an unknown quiet-hours zone that this process has warned about. The
+    /// next claims of such a channel log at debug.
+    unknown_zone_warned: Arc<Mutex<HashSet<Uuid>>>,
 }
 
 impl PgDeliveryQueue {
@@ -269,6 +286,7 @@ impl PgDeliveryQueue {
             settings,
             tz,
             claim_expiries: Arc::default(),
+            unknown_zone_warned: Arc::default(),
         }
     }
 
@@ -288,9 +306,10 @@ impl PgDeliveryQueue {
                 tx.rollback().await.map_err(store)?;
                 return Ok(None);
             }
-            if let Some(hint) = hint {
-                tx.execute_raw(stmt(PACED_UNTIL_SQL, vec![channel.into(), to_micros(hint).into()])).await.map_err(store)?;
-            }
+            match hint {
+                Some(hint) => tx.execute_raw(stmt(PACED_UNTIL_SQL, vec![channel.into(), to_micros(hint).into()])).await.map_err(store)?,
+                None => tx.execute_raw(stmt(RECHECK_SQL, vec![channel.into(), secs(NO_HINT_RECHECK)])).await.map_err(store)?,
+            };
             tx.execute_raw(stmt(HOLD_SQL, vec![channel.into()])).await.map_err(store)?;
             tx.commit().await.map_err(store)?;
             return Ok(None);
@@ -335,7 +354,11 @@ impl PgDeliveryQueue {
             match self.quiet(tx, ch).await? {
                 Ok(quiet) => quiet,
                 Err(zone) => {
-                    tracing::warn!(channel = %ch.id, zone = %zone, "the time zone of the quiet hours is unknown; the paced lanes of the channel are held");
+                    if self.unknown_zone_warned.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(ch.id) {
+                        tracing::warn!(channel = %ch.id, zone = %zone, "the time zone of the quiet hours is unknown; the paced lanes of the channel are held");
+                    } else {
+                        tracing::debug!(channel = %ch.id, zone = %zone, "the time zone of the quiet hours is unknown; the paced lanes of the channel are held");
+                    }
                     return Ok(Pacing::Hold { hint: None });
                 }
             }
