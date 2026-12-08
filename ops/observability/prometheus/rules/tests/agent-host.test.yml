@@ -44,7 +44,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, job: agent-host, instance: a }
             exp_annotations:
-              summary: "Agent host inbox sampler has not read the inbox for more than 2m"
+              summary: "Agent host inbox sampler on a has not read the inbox for more than 2m"
               description: "The inbox sampler of one instance has had no good read for more than 120s. The inbox lag gauge of that instance is stale. See RUNBOOK-agent-host.md, section AgentHostInboxSamplerStale."
               runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale"
 
@@ -71,7 +71,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, job: agent-host, instance: b }
             exp_annotations:
-              summary: "Agent host inbox sampler has not read the inbox for more than 2m"
+              summary: "Agent host inbox sampler on b has not read the inbox for more than 2m"
               description: "The inbox sampler of one instance has had no good read for more than 120s. The inbox lag gauge of that instance is stale. See RUNBOOK-agent-host.md, section AgentHostInboxSamplerStale."
               runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale"
 
@@ -216,7 +216,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, job: agent-host, instance: a }
             exp_annotations:
-              summary: "Agent host scheduler has had no good pass for more than 5m"
+              summary: "Agent host scheduler on a has had no good pass for more than 5m"
               description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
               runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"
 
@@ -243,6 +243,6 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, job: agent-host, instance: b }
             exp_annotations:
-              summary: "Agent host scheduler has had no good pass for more than 5m"
+              summary: "Agent host scheduler on b has had no good pass for more than 5m"
               description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
               runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"

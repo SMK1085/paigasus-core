@@ -67,7 +67,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "agent_host_inbox_pending_events",
+          "expr": "max(agent_host_inbox_pending_events)",
           "legendFormat": "pending"
         }
       ]
@@ -232,7 +232,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - agent_host_inbox_sampler_last_success_timestamp_seconds",
+          "expr": "max(time() - agent_host_inbox_sampler_last_success_timestamp_seconds)",
           "legendFormat": "age"
         }
       ]
