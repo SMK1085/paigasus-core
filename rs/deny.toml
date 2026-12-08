@@ -7,16 +7,6 @@ yanked = "deny"             # reject crates yanked from crates.io
 # vulnerability advisories are deny-by-default in v2 — no separate key needed
 unmaintained = "workspace"  # police crates we pull in, not every deep transitive (noise control)
 ignore = [
-  # RUSTSEC-2023-0071 ("Marvin Attack"): the `rsa` crate's PKCS#1v1.5 implementation leaks
-  # PRIVATE-key timing information over the network during decrypt/sign. Pulled in
-  # transitively via jsonwebtoken's `rust_crypto` CryptoProvider feature (SMA-443 Task 7's
-  # OIDC validator — `aws_lc_rs`, the other provider choice, needs a cmake/C toolchain this
-  # repo's build environments don't carry). `paigasus-iam` only ever uses RSA in
-  # SIGNATURE-VERIFICATION mode: `DecodingKey::from_jwk` builds a key from an IdP's
-  # published JWKS PUBLIC (n, e) components, and the validator never holds or exercises an
-  # RSA private key — the vulnerable decrypt/sign timing path is unreached. No patched
-  # `rsa` release exists upstream ("No safe upgrade is available").
-  "RUSTSEC-2023-0071",
   # RUSTSEC-2026-0543: "chrono is unmaintained". It is informational, not a vulnerability, and
   # it lists no patched version. The advisory recommends `jiff` or `time`. paigasus-gateway,
   # paigasus-iam and paigasus-iam-core use chrono directly. cedar-policy-core, sea-orm,
