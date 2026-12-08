@@ -84,9 +84,11 @@ const CHANNEL_ID_SQL: &str = "SELECT id FROM delivery_channel WHERE org_id = $1 
 
 const LOCK_CHANNEL_SQL: &str = "SELECT id FROM delivery_channel WHERE org_id = $1 AND principal_id = $2 AND kind = $3 FOR UPDATE";
 
-/// Every waiting delivery of the channel ends as `dead`, and the claim time is cleared.
+/// Every waiting delivery of the channel ends as `dead`, and the claim time is cleared. The rows
+/// are locked in `seq` order, as a digest release locks them, so the two cannot deadlock.
 const KILL_DELIVERIES_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_error = 'channel deleted', claim_expires_at = NULL \
-     WHERE channel_id = $1 AND state IN ('pending', 'sending')";
+     WHERE state IN ('pending', 'sending') AND id IN (SELECT id FROM outbox_delivery \
+     WHERE channel_id = $1 AND state IN ('pending', 'sending') ORDER BY seq, id FOR UPDATE)";
 
 const DELETE_CHANNEL_SQL: &str = "DELETE FROM delivery_channel WHERE id = $1";
 

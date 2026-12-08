@@ -313,6 +313,82 @@ async fn a_two_day_outage_loses_nothing_and_keeps_order() {
     }
 }
 
+/// Final review I2: the outage with pacing on (the default limit of 10 sends an hour). One pass
+/// claims one send per channel, so a pass is 5 simulated minutes: 12 passes an hour reach the
+/// limit. The time moves by SQL: every stored time, the hint included, moves 5 minutes into the
+/// past after each pass. A hint therefore ends when the oldest send leaves the hour, and the claim
+/// then marks the messages that were queued during the hold (final review I1).
+#[tokio::test]
+async fn an_outage_with_the_default_rate_limit_loses_nothing_and_keeps_order() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    assert_eq!(scalar_i64(&db, "SELECT rate_limit_per_hour::bigint AS n FROM delivery_channel").await, 10, "the default limit");
+    let mut inboxes = Vec::new();
+    for n in 0..3 {
+        inboxes.push(add_inbox(&db, u(PRINCIPAL), n).await);
+    }
+    let mut queued: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    // Interleave the inboxes, so the seqs of one inbox are not adjacent.
+    for _ in 0..15 {
+        for (inbox, run) in &inboxes {
+            queued.entry(*inbox).or_default().push(queue_message(&db, *inbox, *run, false).await);
+        }
+    }
+    let channel = FakeChannel::new(ChannelKind::Webhook, transient());
+    let d = dispatcher(&db, Some(&channel), None);
+    let (_tx, rx) = watch::channel(());
+    let not_final = "SELECT count(*) AS n FROM outbox_delivery WHERE state IN ('pending', 'sending')";
+    let mut late = Vec::new();
+    let mut passes = 0;
+    while scalar_i64(&db, not_final).await > 0 {
+        assert!(passes < 400, "not done after {passes} passes: {:?}", state_counts(&db).await);
+        d.run_pass(&rx).await;
+        if passes < 24 {
+            assert!(channel.calls().iter().all(|c| !matches!(c.result, SendResult::Sent { .. })));
+            assert_eq!(scalar_i64(&db, not_final).await, 45, "nothing is lost or dead during the outage");
+        }
+        passes += 1;
+        if passes == 24 {
+            channel.set(sent());
+        }
+        // Queue more messages once, during the first hold.
+        let holding = scalar_i64(&db, "SELECT count(*) AS n FROM delivery_channel WHERE paced_until > now()").await > 0;
+        if holding && late.is_empty() {
+            for (inbox, run) in &inboxes {
+                let m = queue_message(&db, *inbox, *run, false).await;
+                queued.entry(*inbox).or_default().push(m);
+                late.push(m);
+            }
+        }
+        age_all(&db, "5 minutes").await;
+        exec(&db, "UPDATE outbox_delivery SET sent_at = sent_at - interval '5 minutes' WHERE sent_at IS NOT NULL").await;
+        exec(&db, "UPDATE delivery_channel SET paced_until = paced_until - interval '5 minutes' WHERE paced_until IS NOT NULL").await;
+        make_due(&db).await;
+    }
+    assert!(!late.is_empty(), "pacing held the channel");
+    let calls = channel.calls();
+    let sent: Vec<&Call> = calls.iter().filter(|c| matches!(c.result, SendResult::Sent { .. })).collect();
+    let mut seen: HashMap<Uuid, usize> = HashMap::new();
+    for m in sent.iter().flat_map(|c| &c.messages) {
+        *seen.entry(*m).or_default() += 1;
+    }
+    assert_eq!(seen.len(), 48, "every message is sent");
+    assert!(seen.values().all(|n| *n == 1), "a message was sent twice: {seen:?}");
+    for (inbox, _) in &inboxes {
+        let order: Vec<Uuid> = sent.iter().filter(|c| c.inbox == *inbox).flat_map(|c| c.messages.clone()).collect();
+        assert_eq!(&order, &queued[inbox], "inbox {inbox} sent out of seq order");
+    }
+    let states: Vec<String> = state_counts(&db).await.into_iter().map(|(state, _)| state).collect();
+    assert!(states.iter().all(|s| s == "sent" || s == "digested"), "final states: {states:?}");
+    assert!(sent.iter().any(|c| c.digest_id.is_some()), "at least one digest");
+    for m in &late {
+        assert!(
+            sent.iter().any(|c| c.digest_id.is_some() && c.messages.contains(m)),
+            "the message {m} that was queued during the hold went out in a digest"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_outage_longer_than_max_age_ends_expired() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };

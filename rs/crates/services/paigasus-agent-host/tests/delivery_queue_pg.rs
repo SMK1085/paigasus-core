@@ -1316,3 +1316,117 @@ async fn a_digest_holds_at_most_digest_max_items() {
     let rest = claim(&queue).await.expect("the fourth");
     assert_eq!((rest.items.len(), rest.digest_id), (1, None));
 }
+
+// --- Final review of PR 2 ---
+
+/// I1: the hold marks only the rows that are ready at that time. Messages that are queued while
+/// the hint holds the channel are marked when the hint ends, so they join the digest.
+#[tokio::test]
+async fn messages_queued_during_a_hold_join_the_digest_after_the_hint() {
+    let Some(s) = setup().await else { return };
+    let channel = open_webhook(&s).await;
+    quiet_now(&s.db).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    assert!(claim(&s.queue).await.is_none(), "quiet hours hold and mark m1");
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m3 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    assert!(!held(&s.db, delivery_of(&s.db, m2).await).await, "m2 is queued after the hold");
+    // The quiet hours end. The hint stays set, but it is in the past.
+    exec(&s.db, "UPDATE delivery_settings SET quiet_start = NULL, quiet_end = NULL").await;
+    exec(&s.db, &format!("UPDATE delivery_channel SET paced_until = now() - interval '1 second' WHERE id = '{channel}'")).await;
+    let c = claim(&s.queue).await.expect("the digest");
+    assert!(c.digest_id.is_some(), "one digest, not a single send");
+    assert_eq!(c.items.iter().map(|i| i.message.uuid()).collect::<Vec<_>>(), [m1, m2, m3]);
+    assert_eq!(paced_until(&s.db, channel).await, None, "the claim clears the hint");
+}
+
+/// N2: a follower with a counted attempt went out alone once, so it never joins a digest.
+#[tokio::test]
+async fn a_follower_with_a_counted_attempt_does_not_join_a_digest() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    hold_all(&s.db).await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET attempts = 1 WHERE message_id = '{m2}'")).await;
+    let c = claim(&s.queue).await.expect("m1");
+    assert_eq!((message_of(&c), c.digest_id), (m1, None), "m2 stops the digest");
+}
+
+/// T21-5: a digest in flight counts as one send for another lane of the channel.
+#[tokio::test]
+async fn a_digest_in_flight_counts_once_for_another_lane() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    for _ in 0..5 {
+        let m = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+        mark_sent(&s.db, m, "1 minute").await;
+    }
+    for _ in 0..6 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let digest = claim(&s.queue).await.expect("the digest");
+    assert_eq!(digest.items.len(), 6);
+    let other = queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    let c = claim(&s.queue).await.expect("5 sent and 1 in flight are below the limit of 10");
+    assert_eq!(message_of(&c), other);
+}
+
+/// N1: a digest release (head, then members) and `DeleteChannel` lock the rows in the same order,
+/// so they do not deadlock. The transaction below runs the statements of `release` by hand, so the
+/// test can stop between the head and the members.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_digest_release_and_a_channel_delete_do_not_deadlock() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    for _ in 0..2 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let c = claim(&s.queue).await.expect("the digest");
+    let digest = c.digest_id.expect("a digest id");
+    // A sequential scan reads the rows in physical order, not in `seq` order. Make the new
+    // connections use one, and put the head row after the member row.
+    exec(
+        &s.db,
+        "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET enable_indexscan = off', current_database()); \
+         EXECUTE format('ALTER DATABASE %I SET enable_indexonlyscan = off', current_database()); \
+         EXECUTE format('ALTER DATABASE %I SET enable_bitmapscan = off', current_database()); END $$",
+    )
+    .await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET held = held WHERE id = '{}'", c.head)).await;
+    let release = connect(&s.url).await;
+    let tx = release.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "UPDATE outbox_delivery SET state = 'pending', attempts = attempts - 1, claim_expires_at = NULL WHERE id = '{}'",
+        c.head
+    ))
+    .await
+    .expect("the head");
+    let store = PgDeliveryStore::new(connect(&s.url).await);
+    let delete = tokio::spawn(async move { store.delete_channel(u(ORG), &PrincipalId::from_uuid(u(PRINCIPAL)), ChannelKind::Webhook).await });
+    // Wait until the delete waits for a row lock.
+    let mut waits = false;
+    for _ in 0..500 {
+        if scalar_i64(&s.db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'").await > 0 {
+            waits = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(waits, "the delete waits for the head");
+    let members = tx
+        .execute_unprepared(&format!(
+            "UPDATE outbox_delivery SET state = 'pending', claim_expires_at = NULL WHERE state = 'sending' AND id IN \
+             (SELECT id FROM outbox_delivery WHERE digest_id = '{digest}' AND id <> '{}' AND state = 'sending' ORDER BY seq FOR UPDATE)",
+            c.head
+        ))
+        .await;
+    assert!(members.is_ok(), "the release of the members: {members:?}");
+    tx.commit().await.expect("commit");
+    let deleted = tokio::time::timeout(Duration::from_secs(10), delete).await.expect("the delete ends").expect("join");
+    assert!(deleted.expect("the delete"), "the channel existed");
+    assert_eq!(states(&s.db, INBOX).await, ["dead", "dead"]);
+}

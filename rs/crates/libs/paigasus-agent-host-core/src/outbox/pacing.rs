@@ -136,6 +136,14 @@ mod tests {
         );
     }
 
+    /// The exact edges of a window that crosses midnight: the start is inside, the end is outside.
+    #[test]
+    fn a_midnight_crossing_window_includes_its_start_and_excludes_its_end() {
+        let q = quiet("Europe/Berlin", "22:00", "07:00");
+        assert!(in_quiet(&q, at("2026-12-07T22:00:00+01:00")), "22:00 is quiet");
+        assert!(!in_quiet(&q, at("2026-12-08T07:00:00+01:00")), "07:00 is not quiet");
+    }
+
     #[test]
     fn the_eleventh_message_in_an_hour_is_held() {
         let now = ts("2026-12-07T10:30:00Z");

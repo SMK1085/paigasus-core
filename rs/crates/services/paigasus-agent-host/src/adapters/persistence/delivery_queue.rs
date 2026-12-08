@@ -20,8 +20,12 @@
 //! every lane of the channel `held`, because the hint holds the whole channel. A hold on an exempt
 //! lane writes nothing. The candidate query skips the paced lanes of a channel whose hint is in the
 //! future, and takes one head for each `(channel, exempt)`, so a held paced lane never hides the
-//! exempt lane. A hold returns before the head check, so the age rule of a held head runs only in
-//! housekeeping (up to one pass later). A paced hold that `decide` gives no hint for (sends in
+//! exempt lane. When pacing allows a paced lane of a channel that still has a hint (the hint has
+//! ended), the claim runs the same marking again before the head check and clears the hint, so the
+//! messages that were queued during the hold join the digest (spec 5.6: the overflow goes out as a
+//! digest). A claim that then finds no head rolls back both; the next claim does them again. A
+//! hold returns before the head check, so the age rule of a held head runs only in housekeeping
+//! (up to one pass later). A paced hold that `decide` gives no hint for (sends in
 //! flight only, or an unknown zone) writes a short hint (`NO_HINT_RECHECK`), so it does not stay
 //! in the candidate batch on each claim. An exempt hold writes no hint, so its head stays a
 //! candidate: 16 channels (`CANDIDATE_LIMIT`) whose exempt lanes are all at the exempt limit at
@@ -30,12 +34,14 @@
 //! **Digest (spec 5.6).** When pacing allows a send and the head is `held`, has no `digest_id`
 //! and no counted attempt, the claim locks the deliveries of the head's lane from the head on, in
 //! `seq` order (plain `FOR UPDATE`, at most `digest_max_items`). The head is always member 1. The
-//! next rows join while each is `held`, `pending`, ready and has no `digest_id`; the first row
+//! next rows join while each is `held`, `pending`, ready, has no `digest_id` and no counted
+//! attempt; the first row
 //! that is not stops the digest, so a digest never skips a delivery. One member is a single send.
 //! Two or more get one new `digest_id` (`gen_random_uuid()`), and every member gets `sending` and
 //! the claim lease; `attempts` and `claim_seq` change on the head only. A head with a counted
-//! attempt (a single send that crashed or failed) stays a single send, so its message never
-//! arrives once alone and again in a digest with another id. A head that already has a
+//! attempt (a single send that crashed or failed) stays a single send, and such a row never joins
+//! a digest as a later member, so its message never arrives once alone and again in a digest with
+//! another id. A head that already has a
 //! `digest_id` (a retry, a crash after the send, or a release) reloads exactly the not-final
 //! members of that `digest_id` and adds none, so a retry has the same idempotency key. When the
 //! head of a digest expired, the members that are left go out with the same `digest_id`. Digests
@@ -57,7 +63,8 @@
 //! admission) is given back with one guarded update of the head: `pending`, and the attempt does
 //! not count. For a digest, the same transaction then gives back the other members (locked in
 //! `seq` order); they keep the `digest_id`. It locks no channel row, and its delivery rows in
-//! `seq` order, so it cannot wait in a cycle.
+//! `seq` order. `DeleteChannel` also locks the delivery rows of the channel in `seq` order, so the
+//! two cannot wait in a cycle.
 //!
 //! **Lock order.** The channel row, then the delivery rows in `seq` order (Global Constraints).
 //! Housekeeping is the exception: it writes delivery rows with no channel lock first. This is
@@ -125,7 +132,7 @@ const CANDIDATES_SQL: &str = concat!(
 /// `$1` = channel, `$2` = kinds. The channel conditions are checked again under the lock. The
 /// previous secret is read only inside its grace time.
 const LOCK_CHANNEL_SQL: &str = "SELECT id, kind, target, org_id, principal_id, secret_ciphertext, rate_limit_per_hour, \
-     CASE WHEN previous_secret_expires_at > now() THEN previous_secret_ciphertext END AS previous_secret \
+     paced_until IS NOT NULL AS hinted, CASE WHEN previous_secret_expires_at > now() THEN previous_secret_ciphertext END AS previous_secret \
      FROM delivery_channel WHERE id = $1 AND enabled AND (fault_until IS NULL OR fault_until <= now()) AND kind = ANY($2) \
      FOR NO KEY UPDATE SKIP LOCKED";
 
@@ -153,6 +160,9 @@ const RECHECK_SQL: &str = "UPDATE delivery_channel SET paced_until = now() + mak
 /// unknown time zone. The channel leaves the candidates for this time, so a hold that every claim
 /// finds again does not fill the candidate batch and hide other channels.
 const NO_HINT_RECHECK: Duration = Duration::from_secs(10);
+
+/// `$1` = channel. The hint of a hold that has ended.
+const CLEAR_HINT_SQL: &str = "UPDATE delivery_channel SET paced_until = NULL WHERE id = $1";
 
 /// `$1` = channel. The ready paced deliveries of every lane of the channel, locked in `seq` order.
 const HOLD_SQL: &str = "UPDATE outbox_delivery SET held = true WHERE id IN (SELECT id FROM outbox_delivery \
@@ -193,7 +203,7 @@ const HEAD_SQL: &str = concat!(
 const DIGEST_ROWS_SQL: &str = concat!(
     "SELECT ",
     item_columns!(),
-    ", d.held, d.state, d.not_before <= now() AS ready",
+    ", d.held, d.state, d.attempts, d.not_before <= now() AS ready",
     item_tables!(),
     "WHERE d.channel_id = $1 AND d.inbox_id = $2 AND NOT d.exempt AND d.seq >= $3 AND d.state IN ('pending', 'sending') \
      ORDER BY d.seq LIMIT $4 FOR UPDATE OF d"
@@ -389,6 +399,7 @@ impl PgDeliveryQueue {
         };
         let snapshot = row_to_channel(&ch)?;
         let rate: i32 = ch.try_get("", "rate_limit_per_hour").map_err(store)?;
+        let hinted: bool = ch.try_get("", "hinted").map_err(store)?;
         if let Pacing::Hold { hint } = self.pace(&tx, &snapshot, exempt, count(rate)).await? {
             if exempt {
                 tx.rollback().await.map_err(store)?;
@@ -401,6 +412,12 @@ impl PgDeliveryQueue {
             tx.execute_raw(stmt(HOLD_SQL, vec![channel.into()])).await.map_err(store)?;
             tx.commit().await.map_err(store)?;
             return Ok(None);
+        }
+        if hinted && !exempt {
+            // The hold has ended. Mark the paced deliveries that were queued while the hint held
+            // the channel, so that they join the digest, then clear the hint.
+            tx.execute_raw(stmt(HOLD_SQL, vec![channel.into()])).await.map_err(store)?;
+            tx.execute_raw(stmt(CLEAR_HINT_SQL, vec![channel.into()])).await.map_err(store)?;
         }
         let values = vec![delivery.into(), channel.into(), self.settings.max_age.as_secs_f64().into()];
         let Some(head) = tx.query_one_raw(stmt(HEAD_SQL, values)).await.map_err(store)? else {
@@ -463,7 +480,8 @@ impl PgDeliveryQueue {
             let joins = row.try_get::<bool>("", "held").map_err(store)?
                 && row.try_get::<String>("", "state").map_err(store)? == "pending"
                 && row.try_get::<bool>("", "ready").map_err(store)?
-                && row.try_get::<Option<Uuid>>("", "digest_id").map_err(store)?.is_none();
+                && row.try_get::<Option<Uuid>>("", "digest_id").map_err(store)?.is_none()
+                && row.try_get::<i32>("", "attempts").map_err(store)? == 0;
             if !joins {
                 break;
             }

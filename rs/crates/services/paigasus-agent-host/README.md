@@ -81,8 +81,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.backoff_base_secs` | `AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS` | `30` | First retry delay. It doubles with each attempt, up to 1 hour. There is no attempt limit. Range: 1 to 3600. |
 | `outbox.retention_days` | `AGENT_HOST_OUTBOX__RETENTION_DAYS` | `30` | Sent, digested and dead deliveries older than this are deleted. Range: 1 to 3650, and `retention_days * 24` must be more than `max_age_hours`. |
 | `outbox.exempt_rate_limit_per_hour` | `AGENT_HOST_OUTBOX__EXEMPT_RATE_LIMIT_PER_HOUR` | `30` | Most exempt sends (approval requests) of one channel in one hour. It is separate from the channel's own `rate_limit_per_hour`. Range: 1 to 1000. |
-| `outbox.digest_max_items` | `AGENT_HOST_OUTBOX__DIGEST_MAX_ITEMS` | `50` | Most held messages of one agent inbox in one digest. The rest goes in the next send. Range: 2 to 500. |
-| `outbox.digest_item_max_chars` | `AGENT_HOST_OUTBOX__DIGEST_ITEM_MAX_CHARS` | `2000` | Most characters of one message body in a digest. A longer body is cut. Range: 100 to 16384. |
+| `outbox.digest_max_items` | `AGENT_HOST_OUTBOX__DIGEST_MAX_ITEMS` | `50` | Most held messages of one agent inbox in one digest. The rest goes in the next send. Range: 2 to 500. The receiver must accept a body of `2 x digest_max_items x digest_item_max_chars` characters (each item body is in `data.items` and in `data.body`). A 413 or another permanent error makes every message of the digest `dead`. |
+| `outbox.digest_item_max_chars` | `AGENT_HOST_OUTBOX__DIGEST_ITEM_MAX_CHARS` | `2000` | Most characters of one message body in a digest. A longer body is cut. Range: 100 to 16384. The receiver must accept a body of `2 x digest_max_items x digest_item_max_chars` characters. A 413 or another permanent error makes every message of the digest `dead`. |
 | `outbox.secret_key_file` | `AGENT_HOST_OUTBOX__SECRET_KEY_FILE` | not set | A file with exactly 32 bytes: the AES-256-GCM key that seals the webhook secrets. Every replica needs the same file. Without it, a webhook write is refused and every webhook delivery is a channel fault (`reason="secret"`). |
 | `outbox.webhook.allow_private_targets` | `AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS` | `false` | Allow a webhook target with an address that is not globally reachable. For local tests and development only. The host logs a warning when it is on. |
 | `outbox.webhook.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for webhook targets. It ADDs to the platform roots. The bundle must hold roots only. The host reads it once at boot. |
@@ -1080,13 +1080,15 @@ waits while an earlier one retries. A dead message does not block the messages a
 Pacing: the dispatcher applies the quiet hours of the principal and the rate limit of the
 channel. The decision is made at each claim, under the channel lock, on the database clock. A
 message of an agent does not go out in the quiet hours of the principal's time zone, and at most
-`rate_limit_per_hour` messages of the channel go out in one hour. A held message waits, and its
+`rate_limit_per_hour` sends of the channel go out in one hour. A digest is one send, so more
+messages than that can go out in one hour. A held message waits, and its
 delivery is marked `held`. An approval request ignores the quiet hours. It has a separate limit,
 `outbox.exempt_rate_limit_per_hour`, so it never waits behind held agent messages. A change of the
 settings or of a channel makes the dispatcher decide again at the next claim.
 
 Digest: when pacing allows a send again, the held messages of one agent inbox go out in one send,
-a digest. A digest starts at the oldest held message and takes the held messages after it, in
+a digest. The messages that are queued while pacing holds the channel are marked `held` when the
+hold ends, so they join the digest too. A digest starts at the oldest held message and takes the held messages after it, in
 `seq` order, up to `outbox.digest_max_items`. It stops at the first message that is not held or
 that waits for a retry, so it never skips a message. One held message goes out as a normal
 message. A digest is one CloudEvent of type `agents.outbox.digest` with the digest id as its `id`.
@@ -1096,7 +1098,8 @@ id, thread, subject, time and body; a body is cut to `outbox.digest_item_max_cha
 against the rate limit. A retry of a digest sends the same messages with the same digest id. If
 the oldest message of a digest expires before the retry, the other messages go out with the same
 digest id. A message that was already sent alone once (for example before a crash) is sent alone
-again, never inside a digest. The messages of two agents never share a digest. An approval
+again, never inside a digest. Exception: an email whose connection drops after the relay took the
+mail can arrive again in a digest, because email has no duplicate check. The messages of two agents never share a digest. An approval
 request is never part of a digest.
 
 Dispatcher: each replica has at most `outbox.concurrency` sends in flight, and at most one per
