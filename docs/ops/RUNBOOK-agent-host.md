@@ -203,14 +203,22 @@ The local stack is Prometheus and Grafana in `ops/observability/`. See
 export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 
 # 1. Start Postgres and the agent host. The script makes a throwaway Postgres container.
-rs/crates/services/paigasus-agent-host/scripts/dev.sh
-#    /metrics: http://0.0.0.0:8086/metrics (http_addr, when metrics.addr is not set)
-#    Serve /metrics on its own listener: set AGENT_HOST_METRICS__ADDR=127.0.0.1:9096
+#    dev.sh binds the HTTP API to a random loopback port, and Prometheus in Docker cannot reach
+#    it. So put /metrics on its own listener, on the port that prometheus.yml scrapes.
+AGENT_HOST_METRICS__ADDR=0.0.0.0:8086 rs/crates/services/paigasus-agent-host/scripts/dev.sh
+#    /metrics: http://127.0.0.1:8086/metrics
 
 # 2. Start Prometheus and Grafana.
 cd ops/observability
 docker compose up
 ```
+
+This start serves metrics only. `dev.sh` starts only Postgres, and it sets
+`AGENT_HOST_WORKER__ENABLED=false` by default. With the workers off, no sampler runs and no event
+gets a run, so the Inbox, Runs and Tokens rows stay empty. To run events, set
+`AGENT_HOST_WORKER__ENABLED=true`. The worker then needs the `[permissions]` section, and
+`[permissions]` needs the `[iam]`, `[gateway]` and `[nats]` sections (see the README). Start IAM,
+the gateway and NATS first.
 
 The ingress and the agent API need the `[iam]` section, and every request needs a valid IAM
 bearer token. To run a whole event without a model provider, build the agent host with the feature
@@ -400,8 +408,10 @@ WHERE d.state = 'dead' ORDER BY m.created_at DESC LIMIT 20;
 **Remediation:**
 
 1. Read `last_error` of the rows. Fix the cause: a payload, a tool, a channel setting.
-2. For an inbox event, send the event to the inbox again after the fix. This runbook does not
-   describe a redrive route for inbox events.
+2. For an inbox event, send a replacement event after the fix, with a new CloudEvent `id`. The
+   inbox keeps one event for each `(inbox_id, source, ce_id)`. If you send the same `id` again,
+   the ingress returns HTTP 202 with the existing event, the event stays `dead`, and no run
+   starts. This runbook does not describe a redrive route for inbox events.
 3. For a delivery, use the redrive route (`POST .../delivery/dead/{delivery}/redrive`). Its age
    starts again, and so does its latency base time.
 4. The alert has `for: 0m` and a 15m window. It stays active for up to 15m after the event. To
