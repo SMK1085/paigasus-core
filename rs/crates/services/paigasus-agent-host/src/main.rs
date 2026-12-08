@@ -883,6 +883,14 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS,
         "Unix time in seconds of the last scheduler pass that finished."
     );
+    describe_gauge!(
+        names::AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS,
+        "Unix time in seconds of the last scheduler pass whose lag read succeeded. A failed lag read does not move it. The series exists only when timers.enabled is true."
+    );
+    describe_histogram!(
+        names::AGENT_HOST_TIMER_FIRE_LAG_SECONDS,
+        "Seconds from the scheduled time of a timer to the fire that inserted its event, labeled by kind. The series exists only when timers.enabled is true."
+    );
     describe_counter!(names::AGENT_HOST_TIMER_TOOL_CALLS_TOTAL, "Timer tool calls, labeled by tool and outcome (ok or refused).");
     // The worker run loop (SMA-790 spec §6.14).
     describe_counter!(

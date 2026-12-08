@@ -43,9 +43,23 @@ pub async fn run_pass(scheduler: &dyn Scheduler, pass_limit: u32, shutdown: &wat
     Ok(processed)
 }
 
+/// Set the lag gauge from one lag read. An `Ok` sets the lag and then the success timestamp to
+/// `now_unix_secs`. An `Err` sets neither, so the old lag and the old timestamp stay, and the
+/// timestamp shows how old they are.
+pub fn record_lag(result: &Result<Duration, RepositoryError>, now_unix_secs: f64) {
+    let Ok(lag) = result else { return };
+    metrics::gauge!(names::AGENT_HOST_SCHEDULER_LAG_SECONDS).set(lag.as_secs_f64());
+    metrics::gauge!(names::AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS).set(now_unix_secs);
+}
+
+fn now_unix_secs() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
 /// Runs a pass at each tick until the shutdown watch changes. A pass that processes exactly
 /// `pass_limit` rows is full, and the next pass starts at once. After each pass the loop records
-/// the duration, the lag and the Unix time of the end. The scheduler counts its own errors, so
+/// the duration, the lag and the Unix time of the end. The loop sets the success timestamp at its
+/// start, so the series exists before the first read; a failed lag read does not move it. The scheduler counts its own errors, so
 /// the loop only logs one and waits for the next tick.
 ///
 /// # Errors
@@ -53,6 +67,7 @@ pub async fn run_pass(scheduler: &dyn Scheduler, pass_limit: u32, shutdown: &wat
 /// None. The task must not end on an error, because `main` treats an ended task as fatal. It
 /// returns `Ok(())` only on shutdown.
 pub async fn run_scheduler_loop(scheduler: Arc<dyn Scheduler>, settings: LoopSettings, mut shutdown: watch::Receiver<()>) -> anyhow::Result<()> {
+    metrics::gauge!(names::AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS).set(now_unix_secs());
     let mut interval = tokio::time::interval(settings.poll_interval);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -68,11 +83,12 @@ pub async fn run_scheduler_loop(scheduler: Arc<dyn Scheduler>, settings: LoopSet
             if shutdown.has_changed().unwrap_or(true) {
                 return Ok(());
             }
-            match scheduler.due_lag().await {
-                Ok(lag) => metrics::gauge!(names::AGENT_HOST_SCHEDULER_LAG_SECONDS).set(lag.as_secs_f64()),
-                Err(error) => tracing::warn!(%error, "the scheduler could not read the lag"),
+            let lag = scheduler.due_lag().await;
+            if let Err(error) = &lag {
+                tracing::warn!(%error, "the scheduler could not read the lag");
             }
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let now = now_unix_secs();
+            record_lag(&lag, now);
             metrics::gauge!(names::AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS).set(now);
             match result {
                 Ok(processed) if processed >= settings.pass_limit => {}
@@ -98,7 +114,7 @@ mod tests {
     use paigasus_observability::names;
     use tokio::sync::watch;
 
-    use super::{LoopSettings, run_pass, run_scheduler_loop};
+    use super::{LoopSettings, record_lag, run_pass, run_scheduler_loop};
 
     /// A scheduler that returns scripted answers. After the script it answers 0.
     struct Fake {
@@ -106,6 +122,8 @@ mod tests {
         calls: Mutex<Vec<tokio::time::Instant>>,
         /// The count of `due_lag` calls.
         lag_reads: Mutex<usize>,
+        /// True: `due_lag` answers an error.
+        lag_fails: bool,
         /// Sent inside the call with this index (1-based).
         shutdown_at: Option<(usize, watch::Sender<()>)>,
     }
@@ -116,6 +134,7 @@ mod tests {
                 script: Mutex::new(script.into()),
                 calls: Mutex::new(Vec::new()),
                 lag_reads: Mutex::new(0),
+                lag_fails: false,
                 shutdown_at: None,
             })
         }
@@ -142,6 +161,9 @@ mod tests {
         }
         async fn due_lag(&self) -> Result<Duration, RepositoryError> {
             *self.lag_reads.lock().unwrap() += 1;
+            if self.lag_fails {
+                return Err(RepositoryError::Store("down".into()));
+            }
             Ok(Duration::from_secs(7))
         }
     }
@@ -197,6 +219,7 @@ mod tests {
             script: Mutex::new(VecDeque::from(vec![Ok(1), Ok(1), Ok(1), Ok(1)])),
             calls: Mutex::new(Vec::new()),
             lag_reads: Mutex::new(0),
+            lag_fails: false,
             shutdown_at: Some((2, tx)),
         });
         let n = run_pass(&*fake, 5, &rx).await.unwrap();
@@ -211,6 +234,7 @@ mod tests {
             script: Mutex::new(VecDeque::from(vec![Ok(1), Ok(1)])),
             calls: Mutex::new(Vec::new()),
             lag_reads: Mutex::new(0),
+            lag_fails: false,
             shutdown_at: Some((1, tx)),
         });
         let task = tokio::spawn(run_scheduler_loop(fake.clone(), settings(5), rx));
@@ -242,11 +266,65 @@ mod tests {
         assert_eq!(gauge(names::AGENT_HOST_SCHEDULER_LAG_SECONDS), Some(7.0));
         let last = gauge(names::AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS).expect("the last-pass gauge");
         assert!(last > 1_700_000_000.0, "a Unix time in seconds, got {last}");
+        let success = gauge(names::AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS).expect("the success gauge");
+        assert!(success > 1_700_000_000.0, "a Unix time in seconds, got {success}");
         assert!(
             values
                 .iter()
                 .any(|(n, v)| n == names::AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS && matches!(v, DebugValue::Histogram(h) if !h.is_empty())),
             "the pass duration histogram has a sample"
         );
+    }
+
+    fn gauge_values(snapshotter: &metrics_util::debugging::Snapshotter) -> Vec<(String, f64)> {
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(k, _, _, v)| match v {
+                DebugValue::Gauge(g) => Some((k.key().name().to_string(), g.into_inner())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn one(values: &[(String, f64)], name: &str) -> Option<f64> {
+        values.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+    }
+
+    #[test]
+    fn a_failed_lag_read_keeps_the_success_timestamp() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            record_lag(&Ok(Duration::from_secs(7)), 100.0);
+            record_lag(&Err(RepositoryError::Store("down".into())), 200.0);
+        });
+        let values = gauge_values(&snapshotter);
+        assert_eq!(one(&values, names::AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS), Some(100.0));
+        assert_eq!(one(&values, names::AGENT_HOST_SCHEDULER_LAG_SECONDS), Some(7.0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_primes_the_success_timestamp_at_start() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let (tx, rx) = watch::channel(());
+        let fake = Arc::new(Fake {
+            script: Mutex::new(VecDeque::new()),
+            calls: Mutex::new(Vec::new()),
+            lag_reads: Mutex::new(0),
+            lag_fails: true,
+            shutdown_at: None,
+        });
+        let task = tokio::spawn(run_scheduler_loop(fake, settings(5), rx));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let values = gauge_values(&snapshotter);
+        let primed = one(&values, names::AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS).expect("the gauge exists although every lag read fails");
+        assert!(primed > 1_700_000_000.0, "a Unix time in seconds, got {primed}");
+        assert_eq!(one(&values, names::AGENT_HOST_SCHEDULER_LAG_SECONDS), None, "a failed read sets no lag");
+        tx.send(()).unwrap();
+        task.await.unwrap().unwrap();
     }
 }

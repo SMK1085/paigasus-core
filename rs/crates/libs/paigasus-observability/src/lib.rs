@@ -28,6 +28,9 @@ const TOKEN_BUCKETS: &[f64] = &[500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_00
 /// Buckets of the run duration histogram (seconds): a run takes seconds to an hour.
 const RUN_DURATION_BUCKETS: &[f64] = &[0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
 
+/// Buckets of the timer fire lag histogram (seconds): a fire is 0.1 s to an hour late.
+const FIRE_LAG_BUCKETS: &[f64] = &[0.1, 0.5, 1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 900.0, 1800.0, 3600.0];
+
 static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 
 /// The builder that `init` installs: the latency buckets for every family, and the token buckets
@@ -43,6 +46,8 @@ pub fn configured_builder() -> PrometheusBuilder {
         .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_OVERHEAD_TOKENS.to_owned()), TOKEN_BUCKETS)
         .expect("static non-empty buckets")
         .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_DURATION_SECONDS.to_owned()), RUN_DURATION_BUCKETS)
+        .expect("static non-empty buckets")
+        .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_TIMER_FIRE_LAG_SECONDS.to_owned()), FIRE_LAG_BUCKETS)
         .expect("static non-empty buckets")
 }
 
@@ -110,6 +115,19 @@ mod tests {
         assert!(text.contains("agent_host_run_duration_seconds_bucket{le=\"1800\"} 1"), "{text}");
         assert!(text.contains("agent_host_run_duration_seconds_bucket{le=\"600\"} 0"), "{text}");
         assert!(!text.contains("agent_host_run_duration_seconds_bucket{le=\"0.005\"}"), "{text}");
+    }
+
+    #[test]
+    fn the_fire_lag_histogram_has_fire_buckets() {
+        let recorder = configured_builder().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(names::AGENT_HOST_TIMER_FIRE_LAG_SECONDS, "kind" => "follow_up").record(200.0);
+        });
+        let text = handle.render();
+        assert!(text.contains("agent_host_timer_fire_lag_seconds_bucket{kind=\"follow_up\",le=\"300\"} 1"), "{text}");
+        assert!(text.contains("agent_host_timer_fire_lag_seconds_bucket{kind=\"follow_up\",le=\"120\"} 0"), "{text}");
+        assert!(!text.contains("agent_host_timer_fire_lag_seconds_bucket{kind=\"follow_up\",le=\"0.005\"}"), "{text}");
     }
 
     #[test]

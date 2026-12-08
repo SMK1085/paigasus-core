@@ -192,6 +192,14 @@ pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_schedul
 pub const AGENT_HOST_SCHEDULER_LAG_SECONDS: &str = "agent_host_scheduler_lag_seconds";
 /// The Unix time in seconds of the last scheduler pass that finished.
 pub const AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS: &str = "agent_host_scheduler_last_pass_timestamp_seconds";
+/// The Unix time in seconds of the last scheduler pass whose lag read succeeded. The loop sets it
+/// at its start, and after each lag read that succeeds. A failed lag read does not move it
+/// (SMA-910). No label. The series exists only when `timers.enabled` is true.
+pub const AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS: &str = "agent_host_scheduler_last_success_timestamp_seconds";
+/// The time in seconds from the `scheduled_at` of a timer to the fire that inserted its event.
+/// It is recorded after the commit, and only when the fire inserted an event. Label: `kind`
+/// (`follow_up` or `schedule`). The series exists only when `timers.enabled` is true.
+pub const AGENT_HOST_TIMER_FIRE_LAG_SECONDS: &str = "agent_host_timer_fire_lag_seconds";
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
 // Agent host worker run loop (SMA-790 spec §6.14).
@@ -655,6 +663,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS,
     AGENT_HOST_SCHEDULER_LAG_SECONDS,
     AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS,
+    AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS,
+    AGENT_HOST_TIMER_FIRE_LAG_SECONDS,
     AGENT_HOST_TIMER_TOOL_CALLS_TOTAL,
     AGENT_HOST_RUNS_TOTAL,
     AGENT_HOST_RUN_DURATION_SECONDS,
@@ -834,6 +844,8 @@ mod tests {
             AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS,
             AGENT_HOST_SCHEDULER_LAG_SECONDS,
             AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS,
+            AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS,
+            AGENT_HOST_TIMER_FIRE_LAG_SECONDS,
             AGENT_HOST_TIMER_TOOL_CALLS_TOTAL,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
