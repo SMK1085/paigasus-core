@@ -7,7 +7,7 @@
 //! never race past them. `detach` cascades an org membership's removal onto the same
 //! principal's team/project memberships in that org (rule 5), also in one transaction.
 //!
-//! **Listing guards (SMA-649).** `MembershipKindQuery::list_of_kind` is the wire listing. It
+//! **Listing guards (SMA-649).** `MembershipListQuery::list` is the wire listing. It
 //! confirms the supplied PRN against the stored row on both axes before any row is read:
 //! `node_list_sql` for a node, `principal_list_uuid` for a principal (`NotFound` if absent,
 //! `PrnMismatch` on a difference). `MembershipRepository::list_by_principal` filters on a bare
@@ -19,7 +19,7 @@ use super::uow::{SeaOrmTransaction, recover_txn};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::{
-    Membership, MembershipAxis, MembershipKindQuery, MembershipRecord, MembershipRepository, NodeStatus, PreconditionKind, PrincipalId, PrincipalKind, RepositoryError, Stamp, TenancyNodeRef,
+    Membership, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, NodeStatus, PreconditionKind, PrincipalId, PrincipalKind, RepositoryError, Stamp, TenancyNodeRef,
     Transaction,
 };
 use paigasus_kernel::Prn;
@@ -434,8 +434,8 @@ impl PgMembershipRepository {
 /// kind). Both arms run their guard first: `principal_list_uuid` for a principal,
 /// `node_list_sql` for a node.
 #[async_trait]
-impl MembershipKindQuery for PgMembershipRepository {
-    async fn list_of_kind(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+impl MembershipListQuery for PgMembershipRepository {
+    async fn list(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         match axis {
             MembershipAxis::Principal(principal) => {
                 let principal_uuid = self.principal_list_uuid(principal).await?;

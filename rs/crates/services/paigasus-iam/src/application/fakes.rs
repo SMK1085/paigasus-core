@@ -17,7 +17,7 @@ use paigasus_iam_core::tool_policy::{
 };
 use paigasus_iam_core::{
     AccessRequest, Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, BulkReplayRequest, Clock, ConflictKind, DeadLetterEntry,
-    DeadLetterFilter, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipKindQuery, MembershipRecord, MembershipRepository,
+    DeadLetterFilter, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository,
     Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper, PolicyStore, PreconditionKind, Principal, PrincipalId, PrincipalKind,
     PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher,
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
@@ -54,7 +54,7 @@ pub struct TenancyStore {
     /// real schema's `role_grant` table being wholly separate from `membership`.
     pub role_grants: Arc<Mutex<HashMap<Uuid, RoleGrant>>>,
     /// SMA-676: the `principal.kind` column, shared by every kind-filtered in-memory fake
-    /// (`InMemoryRoleGrantQuery` here, `MembershipKindQuery for InMemoryMemberships` in Task
+    /// (`InMemoryRoleGrantQuery` here, `MembershipListQuery for InMemoryMemberships` in Task
     /// 6). A principal with no entry has no known kind and drops out of every kind-filtered
     /// listing — mirroring the real inner join on `principal` dropping the same row.
     pub principal_kinds: Arc<Mutex<HashMap<Uuid, PrincipalKind>>>,
@@ -724,8 +724,8 @@ impl MembershipRepository for InMemoryMemberships {
 /// supplied canonical PRN -> `PrnMismatch`); the node arm reuses `list_by_node`'s guard.
 /// `kind = None` keeps every row, also for a principal that has no `principal_kinds` entry.
 #[async_trait]
-impl MembershipKindQuery for InMemoryMemberships {
-    async fn list_of_kind(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+impl MembershipListQuery for InMemoryMemberships {
+    async fn list(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         let all = match axis {
             MembershipAxis::Principal(principal) => {
                 let stored = { self.0.principals.lock().unwrap().get(&principal.uuid()).cloned() }.ok_or(RepositoryError::NotFound)?;
@@ -1004,7 +1004,7 @@ impl RoleGrantStore for InMemoryRoleGrants {
 /// the query — and the SAME `principal_kinds` map as the `TenancyStore` it was built over, so
 /// `set_kind` here and a kind set directly on that shared store agree: a principal with no
 /// entry has no row, and `PgRoleGrantStore::find`'s inner join drops its grants from a
-/// kind-filtered answer, so this fake drops them too. Task 6's `MembershipKindQuery for
+/// kind-filtered answer, so this fake drops them too. Task 6's `MembershipListQuery for
 /// InMemoryMemberships` reads the same `principal_kinds` map, over the same `TenancyStore`.
 #[derive(Clone, Default)]
 pub struct InMemoryRoleGrantQuery {
