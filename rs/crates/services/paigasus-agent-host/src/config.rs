@@ -391,7 +391,7 @@ impl TimersConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InboxSamplerConfig {
-    /// The time between two reads. Range 1 to 300.
+    /// The time between two reads. Range 1 to 60.
     pub interval_secs: u64,
     /// The statement timeout and the client deadline of one read. Range 1 to 60, and less than
     /// `interval_secs`.
@@ -1531,7 +1531,7 @@ impl Config {
             ("run.timeout_secs", r.timeout_secs, 1, 3600),
             ("retry.base_delay_secs", retry.base_delay_secs, 1, 3600),
             ("retry.max_delay_secs", retry.max_delay_secs, 1, 86_400),
-            ("inbox_sampler.interval_secs", self.inbox_sampler.interval_secs, 1, 300),
+            ("inbox_sampler.interval_secs", self.inbox_sampler.interval_secs, 1, 60),
             ("inbox_sampler.timeout_secs", self.inbox_sampler.timeout_secs, 1, 60),
         ] {
             if !(min..=max).contains(&value) {
@@ -2244,10 +2244,10 @@ mod tests {
             cfg.inbox_sampler = InboxSamplerConfig { interval_secs: 5, timeout_secs: 4 };
             assert_eq!(cfg.validate(), Ok(()));
             for (interval_secs, timeout_secs, key, value, max) in [
-                (0, 1, "inbox_sampler.interval_secs", 0, 300),
-                (301, 1, "inbox_sampler.interval_secs", 301, 300),
+                (0, 1, "inbox_sampler.interval_secs", 0, 60),
+                (61, 1, "inbox_sampler.interval_secs", 61, 60),
                 (15, 0, "inbox_sampler.timeout_secs", 0, 60),
-                (300, 61, "inbox_sampler.timeout_secs", 61, 60),
+                (60, 61, "inbox_sampler.timeout_secs", 61, 60),
             ] {
                 cfg.inbox_sampler = InboxSamplerConfig { interval_secs, timeout_secs };
                 assert_eq!(cfg.validate(), Err(ConfigError::ValueOutOfRange { key, value, min: 1, max }));

@@ -59,8 +59,8 @@ fn now_unix_secs() -> f64 {
 /// Runs a pass at each tick until the shutdown watch changes. A pass that processes exactly
 /// `pass_limit` rows is full, and the next pass starts at once. After each pass the loop records
 /// the duration, the lag and the Unix time of the end. The loop sets the success timestamp at its
-/// start, so the series exists before the first read; a failed lag read does not move it. The scheduler counts its own errors, so
-/// the loop only logs one and waits for the next tick.
+/// start, so the series exists before the first read. A failed lag read does not move it. The
+/// scheduler counts its own errors, so the loop only logs one and waits for the next tick.
 ///
 /// # Errors
 ///

@@ -40,9 +40,10 @@ const RUN_TOKEN_BUCKETS: &[f64] = &[1_000.0, 4_000.0, 16_000.0, 64_000.0, 128_00
 
 static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 
-/// The builder that `init` installs: the latency buckets for every family, and the token buckets
-/// for the token histograms, and the run buckets for the run duration. A test builds a recorder
-/// from it, so a lost bucket reds the test.
+/// The builder that `init` installs: the latency buckets for every family, and a bucket override
+/// for each of these histograms: the run duration, the timer fire lag, the outbox delivery latency,
+/// the run tokens (input and output) and the overhead tokens. A test builds a recorder from it, so
+/// a lost bucket reds the test.
 ///
 /// It sets no idle timeout, and the staleness alerts of `agent-host.rules.yml` depend on that: a
 /// frozen gauge must stay in the render.

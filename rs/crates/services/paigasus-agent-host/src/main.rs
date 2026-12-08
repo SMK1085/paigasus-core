@@ -177,10 +177,11 @@ async fn serve() -> anyhow::Result<()> {
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
     // lease store has its own pool, so a busy main pool cannot delay a heartbeat. The outbox
-    // dispatcher records each send of a pass on its own connection (SMA-792).
+    // dispatcher records each send of a pass on its own connection (SMA-792). The inbox sampler
+    // holds one more connection of this pool for the length of a read.
     let concurrency = config.worker.concurrency;
     let dispatcher_connections = if config.outbox.enabled { config.outbox.concurrency } else { 0 };
-    let db = connect(config.database_url.as_str(), 2 * concurrency + 8 + dispatcher_connections).await?;
+    let db = connect(config.database_url.as_str(), 2 * concurrency + 8 + 1 + dispatcher_connections).await?;
     let lease_db = if pool_starts { Some(connect(config.database_url.as_str(), concurrency + 1).await?) } else { None };
 
     // Bind here, before the migration, so a bind failure shows at once and the socket listens for
@@ -842,7 +843,7 @@ fn describe_agent_host_metrics() {
     describe_counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, LEASE_LOST_HELP);
     describe_counter!(
         names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL,
-        "Lease takes that found an expired lease that no release ended: a crash, a kill, a lost lease, a dropped lease or a re-take by the same holder."
+        "Lease takes that found an expired lease that no release ended: a crash, a kill, a lost lease, a dropped lease or a re-take by the same holder. During a rolling deploy, each lease that an older binary released counts once."
     );
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
     describe_counter!(

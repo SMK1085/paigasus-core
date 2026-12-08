@@ -765,3 +765,31 @@ async fn m0010_down_drops_only_the_two_columns() {
     let rest = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('inbox_id', 'holder', 'token', 'expires_at')";
     assert_eq!(support::scalar_i64(&db, rest).await, 4, "the table and its other columns must stay");
 }
+
+/// The README section about the rollback of m0010. The test runs the SQL block of that section, so
+/// the README text and the real schema cannot drift apart. After the statements, m0010 is as if it
+/// was never applied: `up` applies it again.
+#[tokio::test]
+async fn the_manual_rollback_of_m0010_in_the_readme_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let readme = include_str!("../README.md");
+    let section = readme.split("#### m0010: the lease release flags").nth(1).expect("the m0010 section");
+    let section = section.split("\n#### ").next().expect("the end of the section");
+    let block = section.split("```sql\n").nth(1).expect("the SQL block").split("```").next().expect("the end of the block");
+    let statements: Vec<&str> = block.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(statements.first().copied(), Some("BEGIN"));
+    assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
+    for sql in &statements[1..statements.len() - 1] {
+        let done = db.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!sql.contains("agent_host_migrations") || done.rows_affected() == 1, "{sql}");
+    }
+    let flags = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('released', 'taken_over')";
+    assert_eq!(support::scalar_i64(&db, flags).await, 0, "both columns must be gone");
+    let rest = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('inbox_id', 'holder', 'token', 'expires_at')";
+    assert_eq!(support::scalar_i64(&db, rest).await, 4, "the table and its other columns must stay");
+    Migrator::up(&db, None).await.expect("up applies m0010 again");
+    assert_eq!(support::scalar_i64(&db, flags).await, 2);
+}

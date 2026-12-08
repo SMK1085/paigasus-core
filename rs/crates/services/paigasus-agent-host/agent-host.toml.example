@@ -153,7 +153,7 @@
 # The inbox sampler (SMA-910). It runs with the worker pool and reads the inbox lag, the pending
 # count and the archived-pending count.
 # [inbox_sampler]
-# interval_secs = 15                      # the time between two reads. Range 1 to 300
+# interval_secs = 15                      # the time between two reads. Range 1 to 60
 # timeout_secs = 5                        # the statement timeout and client deadline of one read. Range 1 to 60, less than interval_secs
 
 # The outbox of the send_message tool (SMA-792). See "Outbox" in the README.

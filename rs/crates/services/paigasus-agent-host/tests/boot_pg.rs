@@ -217,6 +217,33 @@ async fn metrics_count_requests_with_the_agent_host_prefix() {
     assert!((total - (base + 1.0)).abs() < f64::EPSILON, "the count must grow by exactly 1 (from {base} to {total})");
 }
 
+/// The value of the one sample line that starts with `name` and holds every part of `parts`.
+fn sample_value(exposition: &str, name: &str, parts: &[&str]) -> f64 {
+    let hits: Vec<&str> = agent_host_samples(exposition)
+        .into_iter()
+        .filter(|l| l.starts_with(name) && parts.iter().all(|p| l.contains(p)))
+        .collect();
+    assert_eq!(hits.len(), 1, "expected one `{name}` sample with {parts:?}; /metrics:\n{exposition}");
+    hits[0].rsplit_once(' ').expect("a value").1.trim().parse::<f64>().expect("a number")
+}
+
+/// A booted host renders every counter that an alert reads with `increase()` at 0. This tests the
+/// prime calls of `main`: a counter that starts at 1 hides its first event from `increase()`.
+#[tokio::test]
+async fn a_booted_host_renders_the_primed_alert_counters_at_zero() {
+    let Some((_node, url)) = support::start_raw_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let (mut child, port) = support::spawn_service(&url);
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+    let (status, text) = support::http_status(port, "/metrics").await.expect("metrics");
+    assert_eq!(status, 200);
+    assert!(sample_value(&text, "agent_host_lease_takeovers_total", &[]).abs() < f64::EPSILON);
+    assert!(sample_value(&text, "agent_host_inbox_events_dead_total{", &["reason=\"max_attempts\""]).abs() < f64::EPSILON);
+    assert!(sample_value(&text, "agent_host_outbox_deliveries_total{", &["kind=\"webhook\"", "result=\"dead\""]).abs() < f64::EPSILON);
+}
+
 /// The inbox of a timer boot test, with one due follow-up. Its `next_fire_at` is a minute old.
 async fn insert_due_follow_up(db: &sea_orm::DatabaseConnection) -> uuid::Uuid {
     let inbox = uuid::Uuid::new_v4();

@@ -18,7 +18,7 @@ pub const PENDING_CAP: u64 = 100_001;
 
 /// The time that an adapter gets after its own deadline to roll back. The loop cuts a sample at
 /// `SamplerSettings::timeout` plus this margin, so the explicit rollback of an adapter that keeps
-/// its deadline is not cut.
+/// its deadline is normally not cut.
 pub const ROLLBACK_MARGIN: Duration = Duration::from_secs(1);
 
 /// One read of the inbox gauges.

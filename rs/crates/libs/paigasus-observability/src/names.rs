@@ -629,8 +629,11 @@ impl InboxDeadReason {
     }
 
     /// Counts `n` dead events of this reason. A `MaxAttempts` count also sets the last-dead gauge
-    /// to the Unix time in seconds. A `Screened` count does not.
+    /// to the Unix time in seconds. A `Screened` count does not. A count of 0 does nothing.
     pub fn count(self, n: u64) {
+        if n == 0 {
+            return;
+        }
         metrics::counter!(AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "reason" => self.as_str()).increment(n);
         if self == Self::MaxAttempts {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
