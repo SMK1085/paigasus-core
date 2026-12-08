@@ -18,223 +18,222 @@
       "id": 1,
       "type": "row",
       "title": "Inbox",
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 0
       },
-      "panels": [
-        {
-          "id": 2,
-          "type": "stat",
-          "title": "Pending events",
-          "description": "agent_host_inbox_pending_events; the sampler caps the count at 100001",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 1
-          },
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "mappings": [
-                {
-                  "type": "range",
-                  "options": {
-                    "from": 100001,
-                    "to": 1000000000000000.0,
-                    "result": {
-                      "text": "≥ 100000"
-                    }
-                  }
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Pending events",
+      "description": "agent_host_inbox_pending_events; the sampler caps the count at 100001",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [
+            {
+              "type": "range",
+              "options": {
+                "from": 100001,
+                "to": 1000000000000000.0,
+                "result": {
+                  "text": "≥ 100000"
                 }
-              ]
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "agent_host_inbox_pending_events",
-              "legendFormat": "pending"
+              }
             }
           ]
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 3,
-          "type": "timeseries",
-          "title": "Inbox lag",
-          "description": "agent_host_inbox_lag_seconds, oldest pending event by job",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 1
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "max by (job) (agent_host_inbox_lag_seconds)",
-              "legendFormat": "{{job}}"
-            }
-          ]
+          "expr": "agent_host_inbox_pending_events",
+          "legendFormat": "pending"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Inbox lag",
+      "description": "agent_host_inbox_lag_seconds, oldest pending event by job",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 4,
-          "type": "timeseries",
-          "title": "Events inserted",
-          "description": "agent_host_inbox_events_inserted_total by channel",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 9
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (channel) (rate(agent_host_inbox_events_inserted_total[$__rate_interval]))",
-              "legendFormat": "{{channel}}"
-            }
-          ]
+          "expr": "max by (job) (agent_host_inbox_lag_seconds)",
+          "legendFormat": "{{job}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Events inserted",
+      "description": "agent_host_inbox_events_inserted_total by channel",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 5,
-          "type": "timeseries",
-          "title": "Events duplicate",
-          "description": "agent_host_inbox_events_duplicate_total by channel",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 9
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (channel) (rate(agent_host_inbox_events_duplicate_total[$__rate_interval]))",
-              "legendFormat": "{{channel}}"
-            }
-          ]
+          "expr": "sum by (channel) (rate(agent_host_inbox_events_inserted_total[$__rate_interval]))",
+          "legendFormat": "{{channel}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Events duplicate",
+      "description": "agent_host_inbox_events_duplicate_total by channel",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 6,
-          "type": "timeseries",
-          "title": "Dead events (1h)",
-          "description": "agent_host_inbox_events_dead_total by reason, screened included",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 17
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (reason) (increase(agent_host_inbox_events_dead_total[1h]))",
-              "legendFormat": "{{reason}}"
-            }
-          ]
+          "expr": "sum by (channel) (rate(agent_host_inbox_events_duplicate_total[$__rate_interval]))",
+          "legendFormat": "{{channel}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Dead events (1h)",
+      "description": "agent_host_inbox_events_dead_total by reason, screened included",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 7,
-          "type": "stat",
-          "title": "Sampler age",
-          "description": "Seconds since the last successful inbox sample",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 17
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            },
-            "overrides": []
+          "expr": "sum by (reason) (increase(agent_host_inbox_events_dead_total[1h]))",
+          "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Sampler age",
+      "description": "Seconds since the last successful inbox sample",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "time() - agent_host_inbox_sampler_last_success_timestamp_seconds",
-              "legendFormat": "age"
-            }
-          ]
+          "expr": "time() - agent_host_inbox_sampler_last_success_timestamp_seconds",
+          "legendFormat": "age"
         }
       ]
     },
@@ -242,253 +241,252 @@
       "id": 8,
       "type": "row",
       "title": "Runs",
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 25
       },
-      "panels": [
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Runs by class",
+      "description": "agent_host_runs_total by class",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 9,
-          "type": "timeseries",
-          "title": "Runs by class",
-          "description": "agent_host_runs_total by class",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 26
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
+          "expr": "sum by (class) (rate(agent_host_runs_total[$__rate_interval]))",
+          "legendFormat": "{{class}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Run duration",
+      "description": "agent_host_run_duration_seconds p50 and p95",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (class) (rate(agent_host_runs_total[$__rate_interval]))",
-              "legendFormat": "{{class}}"
-            }
-          ]
+          "expr": "histogram_quantile(0.5, sum(rate(agent_host_run_duration_seconds_bucket[$__rate_interval])) by (le))",
+          "legendFormat": "p50"
         },
         {
-          "id": 10,
-          "type": "timeseries",
-          "title": "Run duration",
-          "description": "agent_host_run_duration_seconds p50 and p95",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 26
-          },
+          "refId": "B",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.5, sum(rate(agent_host_run_duration_seconds_bucket[$__rate_interval])) by (le))",
-              "legendFormat": "p50"
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.95, sum(rate(agent_host_run_duration_seconds_bucket[$__rate_interval])) by (le))",
-              "legendFormat": "p95"
-            }
-          ]
+          "expr": "histogram_quantile(0.95, sum(rate(agent_host_run_duration_seconds_bucket[$__rate_interval])) by (le))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Claim rate",
+      "description": "agent_host_claims_total",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 34
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 11,
-          "type": "timeseries",
-          "title": "Claim rate",
-          "description": "agent_host_claims_total",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 34
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "rate(agent_host_claims_total[$__rate_interval])",
-              "legendFormat": "claims"
-            }
-          ]
+          "expr": "rate(agent_host_claims_total[$__rate_interval])",
+          "legendFormat": "claims"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Lease takeovers",
+      "description": "agent_host_lease_takeovers_total",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 34
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 12,
-          "type": "timeseries",
-          "title": "Lease takeovers",
-          "description": "agent_host_lease_takeovers_total",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 34
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "rate(agent_host_lease_takeovers_total[$__rate_interval])",
-              "legendFormat": "takeovers"
-            }
-          ]
+          "expr": "rate(agent_host_lease_takeovers_total[$__rate_interval])",
+          "legendFormat": "takeovers"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Lease lost",
+      "description": "agent_host_lease_lost_total by operation",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 13,
-          "type": "timeseries",
-          "title": "Lease lost",
-          "description": "agent_host_lease_lost_total by operation",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 42
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (operation) (rate(agent_host_lease_lost_total[$__rate_interval]))",
-              "legendFormat": "{{operation}}"
-            }
-          ]
+          "expr": "sum by (operation) (rate(agent_host_lease_lost_total[$__rate_interval]))",
+          "legendFormat": "{{operation}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Worker restarts",
+      "description": "agent_host_worker_restarts_total",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 14,
-          "type": "timeseries",
-          "title": "Worker restarts",
-          "description": "agent_host_worker_restarts_total",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 42
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "rate(agent_host_worker_restarts_total[$__rate_interval])",
-              "legendFormat": "restarts"
-            }
-          ]
+          "expr": "rate(agent_host_worker_restarts_total[$__rate_interval])",
+          "legendFormat": "restarts"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Workers paused by host fault",
+      "description": "agent_host_worker_host_fault_paused",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 50
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 15,
-          "type": "stat",
-          "title": "Workers paused by host fault",
-          "description": "agent_host_worker_host_fault_paused",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 50
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "max(agent_host_worker_host_fault_paused)",
-              "legendFormat": "paused"
-            }
-          ]
+          "expr": "max(agent_host_worker_host_fault_paused)",
+          "legendFormat": "paused"
         }
       ]
     },
@@ -496,145 +494,144 @@
       "id": 16,
       "type": "row",
       "title": "Timers",
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 58
       },
-      "panels": [
-        {
-          "id": 17,
-          "type": "timeseries",
-          "title": "Scheduler lag",
-          "description": "agent_host_scheduler_lag_seconds by job",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 59
-          },
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "max by (job) (agent_host_scheduler_lag_seconds)",
-              "legendFormat": "{{job}}"
-            }
-          ]
+      "panels": []
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Scheduler lag",
+      "description": "agent_host_scheduler_lag_seconds by job",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 59
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 18,
-          "type": "timeseries",
-          "title": "Timer fire lag p95",
-          "description": "agent_host_timer_fire_lag_seconds p95 by kind",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 59
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.95, sum(rate(agent_host_timer_fire_lag_seconds_bucket[$__rate_interval])) by (le, kind))",
-              "legendFormat": "{{kind}} p95"
-            }
-          ]
+          "expr": "max by (job) (agent_host_scheduler_lag_seconds)",
+          "legendFormat": "{{job}}"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Timer fire lag p95",
+      "description": "agent_host_timer_fire_lag_seconds p95 by kind",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 59
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 19,
-          "type": "timeseries",
-          "title": "Timers fired",
-          "description": "agent_host_timer_fired_total by kind and outcome",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 67
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (kind, outcome) (rate(agent_host_timer_fired_total[$__rate_interval]))",
-              "legendFormat": "{{kind}} {{outcome}}"
-            }
-          ]
+          "expr": "histogram_quantile(0.95, sum(rate(agent_host_timer_fire_lag_seconds_bucket[$__rate_interval])) by (le, kind))",
+          "legendFormat": "{{kind}} p95"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Timers fired",
+      "description": "agent_host_timer_fired_total by kind and outcome",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 67
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 20,
-          "type": "timeseries",
-          "title": "Timer fire errors",
-          "description": "agent_host_timer_fire_errors_total by class",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 67
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
+          "expr": "sum by (kind, outcome) (rate(agent_host_timer_fired_total[$__rate_interval]))",
+          "legendFormat": "{{kind}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Timer fire errors",
+      "description": "agent_host_timer_fire_errors_total by class",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 67
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (class) (rate(agent_host_timer_fire_errors_total[$__rate_interval]))",
-              "legendFormat": "{{class}}"
-            }
-          ]
+          "expr": "sum by (class) (rate(agent_host_timer_fire_errors_total[$__rate_interval]))",
+          "legendFormat": "{{class}}"
         }
       ]
     },
@@ -642,154 +639,153 @@
       "id": 21,
       "type": "row",
       "title": "Outbox",
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 75
       },
-      "panels": [
+      "panels": []
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Delivery latency",
+      "description": "agent_host_outbox_delivery_latency_seconds p50 and p95 by kind",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 76
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 22,
-          "type": "timeseries",
-          "title": "Delivery latency",
-          "description": "agent_host_outbox_delivery_latency_seconds p50 and p95 by kind",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 76
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.5, sum(rate(agent_host_outbox_delivery_latency_seconds_bucket[$__rate_interval])) by (le, kind))",
-              "legendFormat": "{{kind}} p50"
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.95, sum(rate(agent_host_outbox_delivery_latency_seconds_bucket[$__rate_interval])) by (le, kind))",
-              "legendFormat": "{{kind}} p95"
-            }
-          ]
+          "expr": "histogram_quantile(0.5, sum(rate(agent_host_outbox_delivery_latency_seconds_bucket[$__rate_interval])) by (le, kind))",
+          "legendFormat": "{{kind}} p50"
         },
         {
-          "id": 23,
-          "type": "timeseries",
-          "title": "Deliveries",
-          "description": "agent_host_outbox_deliveries_total by kind and result",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 76
-          },
+          "refId": "B",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "reqps"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (kind, result) (rate(agent_host_outbox_deliveries_total[$__rate_interval]))",
-              "legendFormat": "{{kind}} {{result}}"
-            }
-          ]
+          "expr": "histogram_quantile(0.95, sum(rate(agent_host_outbox_delivery_latency_seconds_bucket[$__rate_interval])) by (le, kind))",
+          "legendFormat": "{{kind}} p95"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Deliveries",
+      "description": "agent_host_outbox_deliveries_total by kind and result",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 76
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 24,
-          "type": "timeseries",
-          "title": "Oldest pending age",
-          "description": "agent_host_outbox_oldest_pending_age_seconds by kind",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 84
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "max by (kind) (agent_host_outbox_oldest_pending_age_seconds)",
-              "legendFormat": "{{kind}}"
-            }
-          ]
+          "expr": "sum by (kind, result) (rate(agent_host_outbox_deliveries_total[$__rate_interval]))",
+          "legendFormat": "{{kind}} {{result}}"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Oldest pending age",
+      "description": "agent_host_outbox_oldest_pending_age_seconds by kind",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 84
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 25,
-          "type": "stat",
-          "title": "Dead deliveries",
-          "description": "agent_host_outbox_dead_deliveries",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 84
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            },
-            "overrides": []
+          "expr": "max by (kind) (agent_host_outbox_oldest_pending_age_seconds)",
+          "legendFormat": "{{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "type": "stat",
+      "title": "Dead deliveries",
+      "description": "agent_host_outbox_dead_deliveries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 84
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "max(agent_host_outbox_dead_deliveries)",
-              "legendFormat": "dead"
-            }
-          ]
+          "expr": "max(agent_host_outbox_dead_deliveries)",
+          "legendFormat": "dead"
         }
       ]
     },
@@ -797,163 +793,162 @@
       "id": 26,
       "type": "row",
       "title": "Tokens",
-      "collapsed": true,
+      "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 92
       },
-      "panels": [
+      "panels": []
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Input tokens per run",
+      "description": "agent_host_run_input_tokens p50 and p95",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 93
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 27,
-          "type": "timeseries",
-          "title": "Input tokens per run",
-          "description": "agent_host_run_input_tokens p50 and p95",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 93
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.5, sum(rate(agent_host_run_input_tokens_bucket[$__rate_interval])) by (le))",
-              "legendFormat": "p50"
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.95, sum(rate(agent_host_run_input_tokens_bucket[$__rate_interval])) by (le))",
-              "legendFormat": "p95"
-            }
-          ]
+          "expr": "histogram_quantile(0.5, sum(rate(agent_host_run_input_tokens_bucket[$__rate_interval])) by (le))",
+          "legendFormat": "p50"
         },
         {
-          "id": 28,
-          "type": "timeseries",
-          "title": "Output tokens per run",
-          "description": "agent_host_run_output_tokens p50 and p95",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 93
-          },
+          "refId": "B",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            },
-            "overrides": []
+          "expr": "histogram_quantile(0.95, sum(rate(agent_host_run_input_tokens_bucket[$__rate_interval])) by (le))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Output tokens per run",
+      "description": "agent_host_run_output_tokens p50 and p95",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 93
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.5, sum(rate(agent_host_run_output_tokens_bucket[$__rate_interval])) by (le))",
-              "legendFormat": "p50"
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "histogram_quantile(0.95, sum(rate(agent_host_run_output_tokens_bucket[$__rate_interval])) by (le))",
-              "legendFormat": "p95"
-            }
-          ]
+          "expr": "histogram_quantile(0.5, sum(rate(agent_host_run_output_tokens_bucket[$__rate_interval])) by (le))",
+          "legendFormat": "p50"
         },
         {
-          "id": 29,
-          "type": "timeseries",
-          "title": "Input tokens rate",
-          "description": "agent_host_input_tokens_total by kind and phase",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 101
-          },
+          "refId": "B",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            },
-            "overrides": []
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (kind, phase) (rate(agent_host_input_tokens_total[$__rate_interval]))",
-              "legendFormat": "{{kind}} {{phase}}"
-            }
-          ]
+          "expr": "histogram_quantile(0.95, sum(rate(agent_host_run_output_tokens_bucket[$__rate_interval])) by (le))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "type": "timeseries",
+      "title": "Input tokens rate",
+      "description": "agent_host_input_tokens_total by kind and phase",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 101
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
         },
+        "overrides": []
+      },
+      "targets": [
         {
-          "id": 30,
-          "type": "timeseries",
-          "title": "Output tokens rate",
-          "description": "agent_host_output_tokens_total by phase",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 101
-          },
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            },
-            "overrides": []
+          "expr": "sum by (kind, phase) (rate(agent_host_input_tokens_total[$__rate_interval]))",
+          "legendFormat": "{{kind}} {{phase}}"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Output tokens rate",
+      "description": "agent_host_output_tokens_total by phase",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 101
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "expr": "sum by (phase) (rate(agent_host_output_tokens_total[$__rate_interval]))",
-              "legendFormat": "{{phase}}"
-            }
-          ]
+          "expr": "sum by (phase) (rate(agent_host_output_tokens_total[$__rate_interval]))",
+          "legendFormat": "{{phase}}"
         }
       ]
     }
