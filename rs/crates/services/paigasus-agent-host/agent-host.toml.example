@@ -162,6 +162,8 @@
 # backoff_base_secs = 30                  # the first retry delay; it doubles up to 1 hour. Range 1 to 3600
 # retention_days = 30                     # final deliveries older than this are deleted. Range 1 to 3650; days * 24 > max_age_hours
 # exempt_rate_limit_per_hour = 30         # the most approval requests of one channel in one hour. Range 1 to 1000
+# digest_max_items = 50                   # the most held messages of one agent inbox in one digest. Range 2 to 500
+# digest_item_max_chars = 2000            # a longer message body is cut in a digest. Range 100 to 16384
 # secret_key_file = "/run/secrets/outbox.key"   # exactly 32 bytes, the same on every replica. Not set: no webhook channel works
 
 # [outbox.webhook]

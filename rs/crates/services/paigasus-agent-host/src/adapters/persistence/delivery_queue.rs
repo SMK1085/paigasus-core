@@ -27,9 +27,27 @@
 //! candidate: 16 channels (`CANDIDATE_LIMIT`) whose exempt lanes are all at the exempt limit at
 //! the same time fill the batch and delay the other channels until a hold ends. This is accepted.
 //!
+//! **Digest (spec 5.6).** When pacing allows a send and the head is `held`, has no `digest_id`
+//! and no counted attempt, the claim locks the deliveries of the head's lane from the head on, in
+//! `seq` order (plain `FOR UPDATE`, at most `digest_max_items`). The head is always member 1. The
+//! next rows join while each is `held`, `pending`, ready and has no `digest_id`; the first row
+//! that is not stops the digest, so a digest never skips a delivery. One member is a single send.
+//! Two or more get one new `digest_id` (`gen_random_uuid()`), and every member gets `sending` and
+//! the claim lease; `attempts` and `claim_seq` change on the head only. A head with a counted
+//! attempt (a single send that crashed or failed) stays a single send, so its message never
+//! arrives once alone and again in a digest with another id. A head that already has a
+//! `digest_id` (a retry, a crash after the send, or a release) reloads exactly the not-final
+//! members of that `digest_id` and adds none, so a retry has the same idempotency key. When the
+//! head of a digest expired, the members that are left go out with the same `digest_id`. Digests
+//! are per lane: two agents never share one.
+//!
 //! **Record (transaction 2).** Lock the channel row (`FOR NO KEY UPDATE`), then one update of the
 //! head guarded on `state = 'sending' AND claim_seq = $claimed`. Zero rows means that a newer claim
-//! took the delivery (`Recorded::Superseded`). The guard is the claim token `claim_seq`, not
+//! took the delivery (`Recorded::Superseded`). For a digest, when the head update changed its row,
+//! one more update moves the other members (locked in `seq` order): success makes them
+//! `digested`, a transient error makes them `pending` with the head's `not_before` (the
+//! `digest_id` stays), a permanent error makes them `dead`, and a channel fault makes them
+//! `pending`. The guard is the claim token `claim_seq`, not
 //! `attempts`: a redrive resets `attempts` and a channel fault gives an attempt back, but nothing
 //! lowers `claim_seq`, so a claim from before a redrive can never match a later claim. The back-off
 //! deadlines of a record use `clock_timestamp()`, so a wait for the channel lock does not shorten
@@ -37,7 +55,9 @@
 //!
 //! **Release.** A claim that the dispatcher does not send (a host pause or a short lease at send
 //! admission) is given back with one guarded update of the head: `pending`, and the attempt does
-//! not count. It locks only the head row, so it cannot wait in a cycle.
+//! not count. For a digest, the same transaction then gives back the other members (locked in
+//! `seq` order); they keep the `digest_id`. It locks no channel row, and its delivery rows in
+//! `seq` order, so it cannot wait in a cycle.
 //!
 //! **Lock order.** The channel row, then the delivery rows in `seq` order (Global Constraints).
 //! Housekeeping is the exception: it writes delivery rows with no channel lock first. This is
@@ -51,7 +71,6 @@
 //! next pass.
 //!
 //! All times that decide correctness come from the database clock, the pacing `now` included.
-//! Digests (a head with members) are not claimed here: every claim is a single send.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -139,19 +158,62 @@ const NO_HINT_RECHECK: Duration = Duration::from_secs(10);
 const HOLD_SQL: &str = "UPDATE outbox_delivery SET held = true WHERE id IN (SELECT id FROM outbox_delivery \
      WHERE channel_id = $1 AND NOT exempt AND state = 'pending' AND not_before <= now() AND NOT held ORDER BY seq, id FOR UPDATE)";
 
+/// The columns of one claimed item (`row_to_item`), from `d` (the delivery), `m`, `i` and `a`.
+macro_rules! item_columns {
+    () => {
+        "d.id, d.seq, d.digest_id, d.message_id, m.kind, m.org_id, m.inbox_id, m.thread_id, m.run_id, m.subject, m.body, \
+         a.id AS agent_id, a.name AS agent_name, (EXTRACT(EPOCH FROM m.created_at) * 1000000)::bigint AS created_us"
+    };
+}
+
+/// The tables of `item_columns!`.
+macro_rules! item_tables {
+    () => {
+        " FROM outbox_delivery d JOIN outbox_message m ON m.id = d.message_id JOIN inbox i ON i.id = m.inbox_id JOIN agent a ON a.id = i.agent_id "
+    };
+}
+
 /// `$1` = delivery, `$2` = channel, `$3` = max age in seconds. The head check again, under the
 /// channel lock. `expired` applies the age rule on the database clock.
 const HEAD_SQL: &str = concat!(
-    "SELECT d.seq, d.digest_id, d.message_id, m.kind, m.org_id, m.inbox_id, m.thread_id, m.run_id, m.subject, m.body, \
-     a.id AS agent_id, a.name AS agent_name, (EXTRACT(EPOCH FROM m.created_at) * 1000000)::bigint AS created_us, \
-     (now() - coalesce(d.redriven_at, m.created_at)) > make_interval(secs => $3) AS expired \
-     FROM outbox_delivery d JOIN outbox_message m ON m.id = d.message_id JOIN inbox i ON i.id = m.inbox_id JOIN agent a ON a.id = i.agent_id \
-     WHERE d.id = $1 AND d.channel_id = $2 AND ",
+    "SELECT ",
+    item_columns!(),
+    ", d.held, d.attempts, (now() - coalesce(d.redriven_at, m.created_at)) > make_interval(secs => $3) AS expired",
+    item_tables!(),
+    "WHERE d.id = $1 AND d.channel_id = $2 AND ",
     ready!(),
     " AND ",
     lane_head!(),
     " FOR UPDATE OF d"
 );
+
+/// `$1` = channel, `$2` = lane inbox, `$3` = head seq, `$4` = `digest_max_items`. The rows of a
+/// new digest: the paced lane of the head from the head on, locked in `seq` order. The caller
+/// takes the prefix of rows that can join.
+const DIGEST_ROWS_SQL: &str = concat!(
+    "SELECT ",
+    item_columns!(),
+    ", d.held, d.state, d.not_before <= now() AS ready",
+    item_tables!(),
+    "WHERE d.channel_id = $1 AND d.inbox_id = $2 AND NOT d.exempt AND d.seq >= $3 AND d.state IN ('pending', 'sending') \
+     ORDER BY d.seq LIMIT $4 FOR UPDATE OF d"
+);
+
+/// `$1` = digest id, `$2` = channel. The not-final members of a digest, locked in `seq` order.
+/// A member that expired or that a redrive took out of the digest is not one.
+const MEMBERS_SQL: &str = concat!(
+    "SELECT ",
+    item_columns!(),
+    item_tables!(),
+    "WHERE d.digest_id = $1 AND d.channel_id = $2 AND d.state IN ('pending', 'sending') ORDER BY d.seq FOR UPDATE OF d"
+);
+
+const NEW_DIGEST_ID_SQL: &str = "SELECT gen_random_uuid() AS id";
+
+/// `$1` = member ids (the head included), `$2` = claim lease in seconds, `$3` = digest id. The
+/// rows are locked. `CLAIM_SQL` then counts the attempt and the claim token of the head.
+const DIGEST_CLAIM_SQL: &str = "UPDATE outbox_delivery SET digest_id = $3, state = 'sending', \
+     claim_expires_at = clock_timestamp() + make_interval(secs => $2) WHERE id = ANY($1)";
 
 /// `$1` = delivery.
 const EXPIRE_SQL: &str = "UPDATE outbox_delivery SET state = 'dead', last_error = 'expired', claim_expires_at = NULL WHERE id = $1";
@@ -185,6 +247,30 @@ const PERMANENT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'dead', 
 
 /// The attempt is given back. A channel fault and a release (a claim that was never sent).
 const FAULT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'pending', attempts = attempts - 1, claim_expires_at = NULL", guard!());
+
+/// The members of a digest other than the head: `$1` = digest id, `$2` = head. Run only after the
+/// guarded update of the head changed its row. The rows are locked in `seq` order.
+macro_rules! members {
+    () => {
+        " WHERE state = 'sending' AND id IN (SELECT id FROM outbox_delivery WHERE digest_id = $1 AND id <> $2 AND state = 'sending' \
+         ORDER BY seq FOR UPDATE)"
+    };
+}
+
+const MEMBERS_DIGESTED_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'digested', sent_at = now(), claim_expires_at = NULL", members!());
+
+/// `$3` = last error. The members wait for the head's back-off and keep the `digest_id`.
+const MEMBERS_TRANSIENT_SQL: &str = concat!(
+    "UPDATE outbox_delivery SET state = 'pending', not_before = (SELECT h.not_before FROM outbox_delivery h WHERE h.id = $2), \
+     last_error = $3, claim_expires_at = NULL",
+    members!()
+);
+
+/// `$3` = last error.
+const MEMBERS_DEAD_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'dead', last_error = $3, claim_expires_at = NULL", members!());
+
+/// A channel fault and a release. Only the head counted an attempt.
+const MEMBERS_PENDING_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'pending', claim_expires_at = NULL", members!());
 
 /// `$1` = channel, `$2` = back-off in seconds, from the time the lock is held.
 const CHANNEL_FAULT_SQL: &str = "UPDATE delivery_channel SET fault_until = clock_timestamp() + make_interval(secs => $2), fault_count = fault_count + 1 WHERE id = $1";
@@ -245,6 +331,8 @@ pub struct QueueSettings {
     pub batch: u32,
     /// The hourly rate limit of the exempt lane of one channel (`outbox.exempt_rate_limit_per_hour`).
     pub exempt_rate_limit_per_hour: u32,
+    /// The most members of one digest (`outbox.digest_max_items`).
+    pub digest_max_items: u32,
 }
 
 /// The count of claim-time expiries since the last housekeeping pass, per channel kind.
@@ -325,17 +413,73 @@ impl PgDeliveryQueue {
             self.claim_expiries.slot(snapshot.kind).fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         }
+        let (digest_id, items) = self.digest(&tx, &head, delivery, channel).await?;
+        if let Some(digest) = digest_id {
+            let ids: Vec<Uuid> = items.iter().map(|i| i.delivery).collect();
+            tx.execute_raw(stmt(DIGEST_CLAIM_SQL, vec![ids.into(), secs(self.settings.claim_ttl), digest.into()]))
+                .await
+                .map_err(store)?;
+        }
         let (attempts, claim_seq) = claim_head(&tx, delivery, self.settings.claim_ttl).await?;
         let send = ClaimedSend {
             head: delivery,
             attempts,
             claim_seq,
-            digest_id: head.try_get("", "digest_id").map_err(store)?,
+            digest_id,
             channel: snapshot,
-            items: vec![row_to_item(delivery, &head)?],
+            items,
         };
         tx.commit().await.map_err(store)?;
         Ok(Some(send))
+    }
+
+    /// The members of the send of the locked `head`, in `seq` order, and its digest id. See the
+    /// module docs. The caller writes the claim.
+    async fn digest(&self, tx: &DatabaseTransaction, head: &QueryResult, delivery: Uuid, channel: Uuid) -> Result<(Option<Uuid>, Vec<ClaimedItem>), RepositoryError> {
+        let single = || -> Result<(Option<Uuid>, Vec<ClaimedItem>), RepositoryError> { Ok((None, vec![row_to_item(head)?])) };
+        if let Some(digest) = head.try_get::<Option<Uuid>>("", "digest_id").map_err(store)? {
+            let rows = tx.query_all_raw(stmt(MEMBERS_SQL, vec![digest.into(), channel.into()])).await.map_err(store)?;
+            let items = rows.iter().map(row_to_item).collect::<Result<Vec<_>, _>>()?;
+            if items.first().map(|i| i.delivery) != Some(delivery) {
+                return Err(RepositoryError::Store(format!("the members of digest {digest} do not start with its head")));
+            }
+            return Ok((Some(digest), items));
+        }
+        let held: bool = head.try_get("", "held").map_err(store)?;
+        let attempts: i32 = head.try_get("", "attempts").map_err(store)?;
+        if !held || attempts != 0 {
+            return single();
+        }
+        let inbox: Uuid = head.try_get("", "inbox_id").map_err(store)?;
+        let seq: i64 = head.try_get("", "seq").map_err(store)?;
+        let max = i64::from(self.settings.digest_max_items);
+        let rows = tx
+            .query_all_raw(stmt(DIGEST_ROWS_SQL, vec![channel.into(), inbox.into(), seq.into(), max.into()]))
+            .await
+            .map_err(store)?;
+        let mut items = vec![row_to_item(head)?];
+        // The head is row 1 (the lowest `seq` of its lane). The rows after it join while they can.
+        for row in rows.iter().skip_while(|r| r.try_get::<Uuid>("", "id").ok() == Some(delivery)) {
+            let joins = row.try_get::<bool>("", "held").map_err(store)?
+                && row.try_get::<String>("", "state").map_err(store)? == "pending"
+                && row.try_get::<bool>("", "ready").map_err(store)?
+                && row.try_get::<Option<Uuid>>("", "digest_id").map_err(store)?.is_none();
+            if !joins {
+                break;
+            }
+            items.push(row_to_item(row)?);
+        }
+        if items.len() < 2 {
+            return single();
+        }
+        let id = tx
+            .query_one_raw(stmt(NEW_DIGEST_ID_SQL, vec![]))
+            .await
+            .map_err(store)?
+            .ok_or_else(|| RepositoryError::Store("gen_random_uuid returned no row".to_string()))?
+            .try_get("", "id")
+            .map_err(store)?;
+        Ok((Some(id), items))
     }
 
     /// The pacing decision of the lane with `exempt` on the locked channel `ch`. `limit` is the
@@ -431,11 +575,12 @@ fn row_to_channel(row: &QueryResult) -> Result<ChannelSnapshot, RepositoryError>
     })
 }
 
-fn row_to_item(delivery: Uuid, row: &QueryResult) -> Result<ClaimedItem, RepositoryError> {
+/// One item from the columns of `item_columns!`.
+fn row_to_item(row: &QueryResult) -> Result<ClaimedItem, RepositoryError> {
     let org: Uuid = row.try_get("", "org_id").map_err(store)?;
     let kind: String = row.try_get("", "kind").map_err(store)?;
     Ok(ClaimedItem {
-        delivery,
+        delivery: row.try_get("", "id").map_err(store)?,
         message: OutboxMessageId::from_uuid(row.try_get("", "message_id").map_err(store)?),
         seq: row.try_get("", "seq").map_err(store)?,
         kind: OutboxKind::parse(&kind).ok_or_else(|| RepositoryError::Store(format!("unknown message kind {kind:?}")))?,
@@ -500,6 +645,16 @@ impl DeliveryQueue for PgDeliveryQueue {
             tx.rollback().await.map_err(store)?;
             return Ok(Recorded::Superseded);
         }
+        if let Some(digest) = claim.digest_id {
+            let members = |extra: Vec<Value>| -> Vec<Value> { vec![digest.into(), claim.head.into()].into_iter().chain(extra).collect() };
+            let (sql, values) = match result {
+                SendResult::Sent { .. } => (MEMBERS_DIGESTED_SQL, members(vec![])),
+                SendResult::Transient(error) => (MEMBERS_TRANSIENT_SQL, members(vec![error.clone().into()])),
+                SendResult::Permanent(error) => (MEMBERS_DEAD_SQL, members(vec![error.clone().into()])),
+                SendResult::ChannelFault { .. } => (MEMBERS_PENDING_SQL, members(vec![])),
+            };
+            tx.execute_raw(stmt(sql, values)).await.map_err(store)?;
+        }
         match result {
             SendResult::Sent { .. } => {
                 tx.execute_raw(stmt(CHANNEL_OK_SQL, vec![claim.channel.id.into()])).await.map_err(store)?;
@@ -516,11 +671,20 @@ impl DeliveryQueue for PgDeliveryQueue {
     }
 
     async fn release(&self, claim: &ClaimedSend) -> Result<Recorded, RepositoryError> {
-        // One statement on the delivery row only: no channel lock is needed, because the channel
-        // does not change.
+        // The delivery rows only: no channel lock is needed, because the channel does not change.
         let values = vec![claim.head.into(), claim.claim_seq.into()];
-        let changed = self.db.execute_raw(stmt(FAULT_SQL, values)).await.map_err(store)?.rows_affected();
-        Ok(if changed == 0 { Recorded::Superseded } else { Recorded::Applied })
+        let Some(digest) = claim.digest_id else {
+            let changed = self.db.execute_raw(stmt(FAULT_SQL, values)).await.map_err(store)?.rows_affected();
+            return Ok(if changed == 0 { Recorded::Superseded } else { Recorded::Applied });
+        };
+        let tx = self.db.begin().await.map_err(store)?;
+        if tx.execute_raw(stmt(FAULT_SQL, values)).await.map_err(store)?.rows_affected() == 0 {
+            tx.rollback().await.map_err(store)?;
+            return Ok(Recorded::Superseded);
+        }
+        tx.execute_raw(stmt(MEMBERS_PENDING_SQL, vec![digest.into(), claim.head.into()])).await.map_err(store)?;
+        tx.commit().await.map_err(store)?;
+        Ok(Recorded::Applied)
     }
 
     async fn housekeep(&self) -> Result<Housekept, RepositoryError> {

@@ -81,6 +81,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.backoff_base_secs` | `AGENT_HOST_OUTBOX__BACKOFF_BASE_SECS` | `30` | First retry delay. It doubles with each attempt, up to 1 hour. There is no attempt limit. Range: 1 to 3600. |
 | `outbox.retention_days` | `AGENT_HOST_OUTBOX__RETENTION_DAYS` | `30` | Sent, digested and dead deliveries older than this are deleted. Range: 1 to 3650, and `retention_days * 24` must be more than `max_age_hours`. |
 | `outbox.exempt_rate_limit_per_hour` | `AGENT_HOST_OUTBOX__EXEMPT_RATE_LIMIT_PER_HOUR` | `30` | Most exempt sends (approval requests) of one channel in one hour. It is separate from the channel's own `rate_limit_per_hour`. Range: 1 to 1000. |
+| `outbox.digest_max_items` | `AGENT_HOST_OUTBOX__DIGEST_MAX_ITEMS` | `50` | Most held messages of one agent inbox in one digest. The rest goes in the next send. Range: 2 to 500. |
+| `outbox.digest_item_max_chars` | `AGENT_HOST_OUTBOX__DIGEST_ITEM_MAX_CHARS` | `2000` | Most characters of one message body in a digest. A longer body is cut. Range: 100 to 16384. |
 | `outbox.secret_key_file` | `AGENT_HOST_OUTBOX__SECRET_KEY_FILE` | not set | A file with exactly 32 bytes: the AES-256-GCM key that seals the webhook secrets. Every replica needs the same file. Without it, a webhook write is refused and every webhook delivery is a channel fault (`reason="secret"`). |
 | `outbox.webhook.allow_private_targets` | `AGENT_HOST_OUTBOX__WEBHOOK__ALLOW_PRIVATE_TARGETS` | `false` | Allow a webhook target with an address that is not globally reachable. For local tests and development only. The host logs a warning when it is on. |
 | `outbox.webhook.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__WEBHOOK__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for webhook targets. It ADDs to the platform roots. The bundle must hold roots only. The host reads it once at boot. |
@@ -1047,8 +1049,8 @@ must remove duplicates by the message id.
 ### Channels
 
 - `webhook`: an HTTPS `POST` of a CloudEvent (`application/cloudevents+json`, source
-  `urn:paigasus:agents:outbox`, type `agents.outbox.message`). The headers `webhook-id` (the
-  message id), `webhook-timestamp` and `webhook-signature` follow the Standard Webhooks scheme:
+  `urn:paigasus:agents:outbox`, type `agents.outbox.message`, or `agents.outbox.digest` for a
+  digest). The headers `webhook-id` (the message id, or the digest id), `webhook-timestamp` and `webhook-signature` follow the Standard Webhooks scheme:
   `v1,<base64 HMAC-SHA256 over id.timestamp.body>`. After a rotation, the previous secret signs
   too for 24 hours, so the header holds two signatures. Only one previous secret is kept: a
   second rotation inside the 24 hours ends the older secret at once. A send in flight signs with
@@ -1059,7 +1061,9 @@ must remove duplicates by the message id.
   every resolved address and refuses an address that is not globally reachable.
 - `email`: a `text/plain` mail through the relay of `[outbox.smtp]`. The `Subject` is the subject
   of the message, or "Message from <agent name>". The header `X-Paigasus-Message-Id` holds the
-  message id. A mail has no reliable duplicate check, so a person can see a duplicate mail.
+  message id. A mail has no reliable duplicate check, so a person can see a duplicate mail. A
+  digest mail has the subject "Messages from <agent name> (<count>)", the digest id in
+  `X-Paigasus-Message-Id` and in `Message-ID`, and the digest text as its body.
 
 Retries: a transient error (a connect error, a timeout, 408, 425, 429, 5xx, or an SMTP 4xx on the
 recipient) retries with back-off and has no attempt limit. A permanent error (400, 413, 415, 422,
@@ -1080,6 +1084,20 @@ message of an agent does not go out in the quiet hours of the principal's time z
 delivery is marked `held`. An approval request ignores the quiet hours. It has a separate limit,
 `outbox.exempt_rate_limit_per_hour`, so it never waits behind held agent messages. A change of the
 settings or of a channel makes the dispatcher decide again at the next claim.
+
+Digest: when pacing allows a send again, the held messages of one agent inbox go out in one send,
+a digest. A digest starts at the oldest held message and takes the held messages after it, in
+`seq` order, up to `outbox.digest_max_items`. It stops at the first message that is not held or
+that waits for a retry, so it never skips a message. One held message goes out as a normal
+message. A digest is one CloudEvent of type `agents.outbox.digest` with the digest id as its `id`.
+Its `threadid` is the thread of the newest message. Its `data.items` lists each message with its
+id, thread, subject, time and body; a body is cut to `outbox.digest_item_max_chars` characters.
+`data.body` is the same list as plain text, and `data.subject` is empty. A digest counts once
+against the rate limit. A retry of a digest sends the same messages with the same digest id. If
+the oldest message of a digest expires before the retry, the other messages go out with the same
+digest id. A message that was already sent alone once (for example before a crash) is sent alone
+again, never inside a digest. The messages of two agents never share a digest. An approval
+request is never part of a digest.
 
 Dispatcher: each replica has at most `outbox.concurrency` sends in flight, and at most one per
 channel. A slow receiver holds only the slot of its own channel, for at most
@@ -1159,7 +1177,8 @@ own email channel. An older IAM returns no email, and that write fails with
 
 `agent_host_outbox_messages_total`, `agent_host_outbox_undeliverable_total`,
 `agent_host_outbox_recent_skipped_total`, `agent_host_outbox_deliveries_total{kind, result}`
-(`sent`, `retry`, `dead`), `agent_host_outbox_channel_faults_total{kind, reason}`,
+(`sent`, `retry`, `dead`; a digest counts once), `agent_host_outbox_channel_faults_total{kind, reason}`,
+`agent_host_outbox_digests_total{kind}` (sent digests),
 `agent_host_outbox_oldest_pending_age_seconds{kind}`, `agent_host_outbox_dead_deliveries` and
 `agent_host_run_reports_total{report}`. Only a replica that runs the dispatcher sets the two
 gauges, from housekeeping once a minute. A replica with `outbox.enabled = false` sets no outbox

@@ -37,6 +37,9 @@ pub enum OutboxPayload {
     ApprovalRequest {},
 }
 
+/// The event type of a digest: the held messages of one lane in one send (spec 5.6).
+pub const DIGEST_EVENT_TYPE: &str = "agents.outbox.digest";
+
 /// The kind of an outbox message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutboxKind {

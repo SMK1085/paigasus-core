@@ -50,6 +50,7 @@ fn settings(batch: u32) -> QueueSettings {
         retention_days: 30,
         batch,
         exempt_rate_limit_per_hour: 30,
+        digest_max_items: 50,
     }
 }
 
@@ -994,4 +995,324 @@ async fn an_unknown_zone_holds_the_paced_lanes_and_not_the_exempt_lane() {
     )
     .await;
     assert!((8..=11).contains(&wait), "the short recheck hint: {wait}");
+}
+
+// --- The digest (spec 5.6, Task 21) ---
+
+/// A webhook channel with a rate limit that pacing does not reach in a test.
+async fn open_webhook(s: &Setup) -> Uuid {
+    let channel = webhook(s).await;
+    exec(&s.db, "UPDATE delivery_channel SET rate_limit_per_hour = 120").await;
+    channel
+}
+
+/// Mark every pending paced delivery `held`, as a pacing hold does.
+async fn hold_all(db: &DatabaseConnection) {
+    exec(db, "UPDATE outbox_delivery SET held = true WHERE state = 'pending' AND NOT exempt").await;
+}
+
+/// The deliveries of one inbox in `seq` order: `(id, state, digest_id)`.
+async fn lane(db: &DatabaseConnection, inbox: u128) -> Vec<(Uuid, String, Option<Uuid>)> {
+    db.query_all_raw(Statement::from_string(
+        DatabaseBackend::Postgres,
+        format!("SELECT id, state, digest_id FROM outbox_delivery WHERE inbox_id = '{}' ORDER BY seq", u(inbox)),
+    ))
+    .await
+    .expect("lane")
+    .into_iter()
+    .map(|r| (r.try_get("", "id").expect("id"), r.try_get("", "state").expect("state"), r.try_get("", "digest_id").expect("digest_id")))
+    .collect()
+}
+
+async fn states(db: &DatabaseConnection, inbox: u128) -> Vec<String> {
+    lane(db, inbox).await.into_iter().map(|(_, state, _)| state).collect()
+}
+
+fn deliveries(c: &ClaimedSend) -> Vec<Uuid> {
+    c.items.iter().map(|i| i.delivery).collect()
+}
+
+/// The rows of every member that a digest claim holds: `sending` with a claim lease, and the
+/// head only with the counted attempt.
+async fn assert_claimed(db: &DatabaseConnection, c: &ClaimedSend, head_attempts: i32) {
+    for item in &c.items {
+        let row = delivery_state(db, item.delivery).await;
+        let attempts = if item.delivery == c.head { head_attempts } else { 0 };
+        assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("sending", attempts, true), "{}", item.delivery);
+    }
+}
+
+#[tokio::test]
+async fn a_digest_of_three_held_messages_is_one_send() {
+    let Some(s) = setup().await else { return };
+    let channel = open_webhook(&s).await;
+    quiet_now(&s.db).await;
+    let messages = [
+        queue_message(&s.db, u(INBOX), u(RUN), false).await,
+        queue_message(&s.db, u(INBOX), u(RUN), false).await,
+        queue_message(&s.db, u(INBOX), u(RUN), false).await,
+    ];
+    assert!(claim(&s.queue).await.is_none(), "quiet hours hold and mark the lane");
+    // The quiet hours end: pacing allows a send again.
+    exec(&s.db, "UPDATE delivery_settings SET quiet_start = NULL, quiet_end = NULL").await;
+    exec(&s.db, &format!("UPDATE delivery_channel SET paced_until = NULL WHERE id = '{channel}'")).await;
+    let c = claim(&s.queue).await.expect("the digest");
+    let digest = c.digest_id.expect("a digest id");
+    assert_eq!(c.items.iter().map(|i| i.message.uuid()).collect::<Vec<_>>(), messages, "every member, in seq order");
+    assert_eq!((c.head, c.attempts), (c.items[0].delivery, 1));
+    assert_claimed(&s.db, &c, 1).await;
+    assert!(lane(&s.db, INBOX).await.iter().all(|(_, _, d)| *d == Some(digest)), "one digest id on every member");
+    assert_eq!(s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Applied);
+    assert_eq!(states(&s.db, INBOX).await, ["sent", "digested", "digested"]);
+    assert_eq!(
+        scalar_i64(&s.db, "SELECT count(*) AS n FROM outbox_delivery WHERE claim_expires_at IS NOT NULL").await,
+        0,
+        "no member keeps a claim lease"
+    );
+}
+
+#[tokio::test]
+async fn a_digest_never_skips_a_delivery_that_is_not_ready() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let _m3 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    hold_all(&s.db).await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET not_before = now() + interval '1 hour' WHERE message_id = '{m2}'")).await;
+    let c = claim(&s.queue).await.expect("m1");
+    assert_eq!((message_of(&c), c.digest_id), (m1, None), "one member is a single send");
+    s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
+    assert!(claim(&s.queue).await.is_none(), "m3 is not sent before m2");
+    assert_eq!(states(&s.db, INBOX).await, ["sent", "pending", "pending"]);
+}
+
+#[tokio::test]
+async fn a_burst_that_pacing_did_not_hold_goes_out_as_single_messages() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    for m in [m1, m2] {
+        let c = claim(&s.queue).await.expect("a single send");
+        assert_eq!((message_of(&c), c.digest_id), (m, None));
+        s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
+    }
+    assert_eq!(states(&s.db, INBOX).await, ["sent", "sent"]);
+}
+
+#[tokio::test]
+async fn a_digest_retry_resends_the_same_members_with_the_same_id() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    for _ in 0..3 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let first = claim(&s.queue).await.expect("the digest");
+    assert_eq!(first.items.len(), 3);
+    s.queue.record(&first, &SendResult::Transient("http 503".into())).await.expect("record");
+    // Every member waits for the head's back-off, and keeps the digest id.
+    assert_eq!(states(&s.db, INBOX).await, ["pending", "pending", "pending"]);
+    assert_eq!(
+        scalar_i64(&s.db, "SELECT count(DISTINCT not_before) AS n FROM outbox_delivery").await,
+        1,
+        "the members have the head's not_before"
+    );
+    assert_eq!(scalar_i64(&s.db, "SELECT count(*) AS n FROM outbox_delivery WHERE last_error = 'http 503'").await, 3);
+    let late = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    hold_all(&s.db).await;
+    exec(&s.db, "UPDATE outbox_delivery SET not_before = now()").await;
+    let again = claim(&s.queue).await.expect("the retry");
+    assert_eq!(again.digest_id, first.digest_id);
+    assert_eq!(deliveries(&again), deliveries(&first), "the same members, the late message not added");
+    assert_eq!(again.attempts, 2);
+    assert_claimed(&s.db, &again, 2).await;
+    let late = delivery_of(&s.db, late).await;
+    assert_eq!(delivery_state(&s.db, late).await.state, "pending");
+    s.queue.record(&again, &SendResult::Sent { provider_id: None }).await.expect("record");
+    assert_eq!(states(&s.db, INBOX).await, ["sent", "digested", "digested", "pending"]);
+    // The late message goes out on its own.
+    let next = claim(&s.queue).await.expect("the late message");
+    assert_eq!((next.head, next.digest_id), (late, None));
+}
+
+#[tokio::test]
+async fn a_crash_after_a_digest_send_resends_the_same_members() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    for _ in 0..3 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let first = claim(&s.queue).await.expect("the digest");
+    assert_eq!(first.items.len(), 3);
+    // No record: the claim lease of every member runs out.
+    exec(&s.db, "UPDATE outbox_delivery SET claim_expires_at = now() WHERE state = 'sending'").await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    hold_all(&s.db).await;
+    let again = claim(&s.queue).await.expect("the resend");
+    assert_eq!((again.digest_id, deliveries(&again)), (first.digest_id, deliveries(&first)));
+    assert_claimed(&s.db, &again, 2).await;
+    assert_eq!(s.queue.record(&first, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Superseded);
+}
+
+/// F7: a held head that crashed in a single send goes out again, alone, with the same message id:
+/// it never joins a digest, so the receiver does not get it twice under two ids.
+#[tokio::test]
+async fn a_crashed_held_single_send_goes_out_alone_again() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    hold_all(&s.db).await;
+    let first = claim(&s.queue).await.expect("m1 alone");
+    assert_eq!((message_of(&first), first.digest_id), (m1, None));
+    exec(&s.db, "UPDATE outbox_delivery SET claim_expires_at = now() WHERE state = 'sending'").await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    hold_all(&s.db).await;
+    let again = claim(&s.queue).await.expect("m1 again");
+    assert_eq!((message_of(&again), again.digest_id, again.attempts), (m1, None, 2));
+    s.queue.record(&again, &SendResult::Sent { provider_id: None }).await.expect("record");
+    // The two held messages after it form a digest.
+    let digest = claim(&s.queue).await.expect("the digest of the rest");
+    assert_eq!(digest.items.len(), 2);
+    assert!(digest.digest_id.is_some());
+}
+
+/// F3: a released digest gives every member back. No member keeps `sending`, and the next claim
+/// sends the same digest.
+#[tokio::test]
+async fn a_released_digest_returns_every_member() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    for _ in 0..3 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let c = claim(&s.queue).await.expect("the digest");
+    assert_eq!(c.items.len(), 3);
+    assert_eq!(s.queue.release(&c).await.expect("release"), Recorded::Applied);
+    for d in deliveries(&c) {
+        let row = delivery_state(&s.db, d).await;
+        assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("pending", 0, false), "{d}");
+    }
+    let again = claim(&s.queue).await.expect("claimed again at once");
+    assert_eq!((again.digest_id, deliveries(&again), again.attempts), (c.digest_id, deliveries(&c), 1));
+    assert_eq!(s.queue.release(&c).await.expect("release"), Recorded::Superseded, "the old claim token");
+    assert_claimed(&s.db, &again, 1).await;
+}
+
+/// Spec 5.5: a channel fault gives every member back, with the attempt of the head; a permanent
+/// error makes every member dead.
+#[tokio::test]
+async fn a_digest_fault_and_a_permanent_error_move_every_member() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    for _ in 0..3 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let c = claim(&s.queue).await.expect("the digest");
+    let fault = SendResult::ChannelFault {
+        reason: FaultReason::Auth,
+        host_wide: false,
+        detail: "HTTP 401".into(),
+    };
+    s.queue.record(&c, &fault).await.expect("record");
+    for d in deliveries(&c) {
+        let row = delivery_state(&s.db, d).await;
+        assert_eq!((row.state.as_str(), row.attempts, row.claimed), ("pending", 0, false), "{d}");
+    }
+    exec(&s.db, "UPDATE delivery_channel SET fault_until = NULL").await;
+    let again = claim(&s.queue).await.expect("the same digest");
+    assert_eq!((again.digest_id, deliveries(&again)), (c.digest_id, deliveries(&c)));
+    s.queue.record(&again, &SendResult::Permanent("HTTP 400".into())).await.expect("record");
+    assert_eq!(states(&s.db, INBOX).await, ["dead", "dead", "dead"]);
+    assert_eq!(
+        scalar_i64(&s.db, "SELECT count(*) AS n FROM outbox_delivery WHERE last_error = 'HTTP 400' AND claim_expires_at IS NULL").await,
+        3
+    );
+}
+
+/// F8: the head of a digest expires; the members that are left go out with the same digest id.
+#[tokio::test]
+async fn an_expired_digest_head_leaves_the_members_with_the_same_id() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    for _ in 0..2 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let c = claim(&s.queue).await.expect("the digest");
+    s.queue.record(&c, &SendResult::Transient("http 503".into())).await.expect("record");
+    age_message(&s.db, m1, "169 hours").await;
+    exec(&s.db, "UPDATE outbox_delivery SET not_before = now()").await;
+    assert!(claim(&s.queue).await.is_none(), "the claim expires the head");
+    let again = claim(&s.queue).await.expect("the rest of the digest");
+    assert_eq!(again.digest_id, c.digest_id);
+    assert_eq!(deliveries(&again), deliveries(&c)[1..]);
+    assert_eq!(states(&s.db, INBOX).await, ["dead", "sending", "sending"]);
+}
+
+#[tokio::test]
+async fn a_digest_counts_once_against_the_rate_limit() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    exec(&s.db, "UPDATE delivery_channel SET rate_limit_per_hour = 2").await;
+    for _ in 0..5 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let digest = claim(&s.queue).await.expect("the digest");
+    assert_eq!(digest.items.len(), 5);
+    s.queue.record(&digest, &SendResult::Sent { provider_id: None }).await.expect("record");
+    let single = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let c = claim(&s.queue).await.expect("one send of 2 in the hour");
+    assert_eq!((message_of(&c), c.digest_id), (single, None));
+    s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
+    let third = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    assert!(claim(&s.queue).await.is_none(), "two sends in the hour");
+    assert!(held(&s.db, delivery_of(&s.db, third).await).await);
+}
+
+#[tokio::test]
+async fn digests_are_per_lane() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    for _ in 0..2 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+        queue_message(&s.db, u(INBOX_B), u(RUN_B), false).await;
+    }
+    hold_all(&s.db).await;
+    let mut ids = HashSet::new();
+    for _ in 0..2 {
+        let c = claim(&s.queue).await.expect("a digest");
+        assert_eq!(c.items.len(), 2);
+        let inboxes: HashSet<Uuid> = c.items.iter().map(|i| i.inbox.uuid()).collect();
+        assert_eq!(inboxes.len(), 1, "one lane per digest");
+        ids.insert(c.digest_id.expect("a digest id"));
+        s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
+    }
+    assert_eq!(ids.len(), 2, "no shared digest id");
+    assert_eq!(states(&s.db, INBOX).await, ["sent", "digested"]);
+    assert_eq!(states(&s.db, INBOX_B).await, ["sent", "digested"]);
+}
+
+/// `digest_max_items` bounds a digest; the rest waits for the next claim.
+#[tokio::test]
+async fn a_digest_holds_at_most_digest_max_items() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    for _ in 0..4 {
+        queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    }
+    hold_all(&s.db).await;
+    let queue = PgDeliveryQueue::new(s.db.clone(), QueueSettings { digest_max_items: 3, ..settings(100) }, tz());
+    let c = claim(&queue).await.expect("the digest");
+    assert_eq!(c.items.len(), 3);
+    queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record");
+    let rest = claim(&queue).await.expect("the fourth");
+    assert_eq!((rest.items.len(), rest.digest_id), (1, None));
 }

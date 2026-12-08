@@ -173,7 +173,7 @@ fn claim(agent_name: &str, subject: Option<&str>) -> ClaimedSend {
 
 async fn send(script: Script, tls: SmtpTls, step_timeout: Duration) -> SendResult {
     let (port, _) = relay(script).await;
-    let channel = EmailChannel::new_with_step_timeout(&config(port, tls, None), step_timeout).expect("build the channel");
+    let channel = EmailChannel::new_with_step_timeout(&config(port, tls, None), step_timeout, 2000).expect("build the channel");
     channel.send(&claim("helper", None), &[]).await
 }
 
@@ -249,7 +249,7 @@ async fn a_535_reply_to_auth_is_a_host_wide_auth_fault_and_hides_the_password() 
     .await;
     let cfg = config(port, SmtpTls::None, Some(file));
     assert!(!format!("{cfg:?}").contains(PASSWORD));
-    let channel = EmailChannel::new(&cfg).expect("build the channel");
+    let channel = EmailChannel::new(&cfg, 2000).expect("build the channel");
     let result = channel.send(&claim("helper", None), &[]).await;
     let SendResult::ChannelFault {
         reason: FaultReason::Auth,
@@ -296,7 +296,7 @@ async fn a_550_reply_to_a_recipient_is_permanent() {
 #[tokio::test]
 async fn a_crlf_in_the_agent_name_cannot_inject_a_header() {
     let (port, mails) = relay(Script::default()).await;
-    let channel = EmailChannel::new(&config(port, SmtpTls::None, None)).expect("build the channel");
+    let channel = EmailChannel::new(&config(port, SmtpTls::None, None), 2000).expect("build the channel");
     let result = channel.send(&claim("evil\r\nBcc: victim@example.test", None), &[]).await;
     // The builder either refuses the text (permanent) or encodes it. It never makes a new header.
     if matches!(result, SendResult::Sent { .. }) {
@@ -313,7 +313,7 @@ async fn a_crlf_in_the_agent_name_cannot_inject_a_header() {
 #[tokio::test]
 async fn a_non_ascii_address_without_smtputf8_is_permanent_not_a_host_fault() {
     let (port, mails) = relay(Script::default()).await;
-    let channel = EmailChannel::new_with_step_timeout(&config(port, SmtpTls::None, None), Duration::from_secs(5)).expect("build the channel");
+    let channel = EmailChannel::new_with_step_timeout(&config(port, SmtpTls::None, None), Duration::from_secs(5), 2000).expect("build the channel");
     let mut c = claim("helper", None);
     c.channel.target = "s\u{f6}mething@example.test".into();
     let result = channel.send(&c, &[]).await;

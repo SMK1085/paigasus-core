@@ -45,6 +45,9 @@ struct Call {
     seq: i64,
     secrets: usize,
     result: SendResult,
+    /// The messages of the send: one, or the members of a digest.
+    messages: Vec<Uuid>,
+    digest_id: Option<Uuid>,
 }
 
 type Answer = Box<dyn Fn(&ClaimedSend) -> SendResult + Send + Sync>;
@@ -93,7 +96,6 @@ impl Channel for FakeChannel {
         self.kind
     }
     async fn send(&self, claim: &ClaimedSend, secrets: &[WebhookSecret]) -> SendResult {
-        assert_eq!(claim.items.len(), 1, "PR 1 sends no digest");
         let item = &claim.items[0];
         let hold = self.hold.lock().unwrap().take();
         let result = (self.answer.lock().unwrap())(claim);
@@ -103,6 +105,8 @@ impl Channel for FakeChannel {
             seq: item.seq,
             secrets: secrets.len(),
             result: result.clone(),
+            messages: claim.items.iter().map(|i| i.message.uuid()).collect(),
+            digest_id: claim.digest_id,
         });
         if let Some(tx) = hold {
             let _ = tx.send(());
@@ -143,6 +147,7 @@ fn queue_settings() -> QueueSettings {
         retention_days: 30,
         batch: 100,
         exempt_rate_limit_per_hour: 30,
+        digest_max_items: 50,
     }
 }
 
@@ -236,16 +241,22 @@ async fn add_inbox(db: &DatabaseConnection, principal: Uuid, n: u128) -> (Uuid, 
 /// The sum of the counter `name` over the series that carry every label of `labels`, from one
 /// snapshot (a snapshot drains the counters).
 fn counters(recorder: &DebuggingRecorder, name: &str, wants: &[&[(&str, &str)]]) -> Vec<u64> {
+    let named: Vec<(&str, &[(&str, &str)])> = wants.iter().map(|labels| (name, *labels)).collect();
+    named_counters(recorder, &named)
+}
+
+/// As [`counters`], with a name per series, from one snapshot.
+fn named_counters(recorder: &DebuggingRecorder, wants: &[(&str, &[(&str, &str)])]) -> Vec<u64> {
     let snapshot = recorder.snapshotter().snapshot().into_vec();
     wants
         .iter()
-        .map(|labels| {
+        .map(|(name, labels)| {
             snapshot
                 .iter()
                 .filter_map(|(key, _, _, v)| {
                     let DebugValue::Counter(n) = v else { return None };
                     let key = key.key();
-                    (key.name() == name && labels.iter().all(|(k, want)| key.labels().any(|l| l.key() == *k && l.value() == *want))).then_some(*n)
+                    (key.name() == *name && labels.iter().all(|(k, want)| key.labels().any(|l| l.key() == *k && l.value() == *want))).then_some(*n)
                 })
                 .sum()
         })
@@ -532,4 +543,38 @@ async fn an_exempt_lane_is_not_blocked_by_a_paced_lane_in_quiet_hours() {
     let p = delivery_of(&db, paced).await;
     assert_eq!(delivery_state(&db, p).await.state, "pending");
     assert!(scalar_bool(&db, &format!("SELECT held AS v FROM outbox_delivery WHERE id = '{p}'")).await, "the paced message is held");
+}
+
+/// Spec 5.6 and F11: the held messages of a lane go out in one send. The send counts once in
+/// `deliveries_total`, and once in `digests_total`.
+#[tokio::test]
+async fn a_digest_is_one_send_and_counts_once() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    let (inbox, run) = add_inbox(&db, u(PRINCIPAL), 0).await;
+    let mut messages = Vec::new();
+    for _ in 0..3 {
+        messages.push(queue_message(&db, inbox, run, false).await);
+    }
+    exec(&db, "UPDATE outbox_delivery SET held = true").await;
+    let channel = FakeChannel::new(ChannelKind::Webhook, sent());
+    let d = dispatcher(&db, Some(&channel), None);
+    let (_tx, rx) = watch::channel(());
+    let recorder = DebuggingRecorder::new();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    assert_eq!(d.run_pass(&rx).await, 1, "one send");
+    let calls = channel.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].messages, messages, "every held message, in seq order");
+    assert!(calls[0].digest_id.is_some());
+    assert_eq!(state_counts(&db).await, [("digested".to_string(), 2), ("sent".to_string(), 1)]);
+    let got = named_counters(
+        &recorder,
+        &[
+            (names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, &[("kind", "webhook"), ("result", "sent")]),
+            (names::AGENT_HOST_OUTBOX_DIGESTS_TOTAL, &[("kind", "webhook")]),
+        ],
+    );
+    let [sent, digests] = got[..] else { unreachable!() };
+    assert_eq!((sent, digests), (1, 1));
 }

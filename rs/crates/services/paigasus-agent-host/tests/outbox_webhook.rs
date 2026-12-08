@@ -44,6 +44,7 @@ fn settings(receiver: &TlsReceiver, allow_private: bool) -> WebhookSettings {
         allow_private_targets: allow_private,
         extra_roots: vec![receiver.ca()],
         lookup: Arc::new(TestLookup),
+        digest_item_max_chars: 5,
     }
 }
 
@@ -115,6 +116,35 @@ async fn the_signature_verifies_with_the_secret() {
     let header = r.header("webhook-signature").expect("webhook-signature");
     let parts: Vec<&str> = header.split(' ').collect();
     assert_eq!(parts, vec![format!("v1,{}", hmac_b64(&current, &signed)), format!("v1,{}", hmac_b64(&previous, &signed))]);
+}
+
+/// A digest: `webhook-id` is the digest id, the signature covers it, and each item body is cut to
+/// `digest_item_max_chars`.
+#[tokio::test]
+async fn a_digest_uses_the_digest_id_as_webhook_id() {
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let mut c = claim(&receiver.url("/hook"));
+    c.digest_id = Some(Uuid::from_u128(0xd1));
+    let mut second = c.items[0].clone();
+    second.message = OutboxMessageId::from_uuid(Uuid::from_u128(0x14));
+    second.seq = 2;
+    c.items.push(second);
+    let current = secret(1);
+    assert_eq!(channel.send(&c, std::slice::from_ref(&current)).await, SendResult::Sent { provider_id: None });
+    let got = receiver.received();
+    let r = &got[0];
+    let id = r.header("webhook-id").expect("webhook-id");
+    assert_eq!(id, Uuid::from_u128(0xd1).hyphenated().to_string());
+    let event = paigasus_cloudevents::parse(&r.body).expect("a CloudEvent body");
+    assert_eq!((event.id(), event.ty()), (id, "agents.outbox.digest"));
+    let items = event.data().expect("data")["items"].as_array().expect("items").clone();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["body"], BODY[..5]);
+    let ts = r.header("webhook-timestamp").expect("webhook-timestamp");
+    let mut signed = format!("{id}.{ts}.").into_bytes();
+    signed.extend_from_slice(&r.body);
+    assert_eq!(r.header("webhook-signature"), Some(format!("v1,{}", hmac_b64(&current, &signed)).as_str()));
 }
 
 #[tokio::test]

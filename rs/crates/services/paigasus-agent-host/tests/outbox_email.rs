@@ -7,8 +7,10 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use jiff::Timestamp;
 use paigasus_agent_host::adapters::outbox::email::{EmailChannel, SmtpConfig, SmtpTls};
+use paigasus_agent_host::adapters::outbox::event::digest_text;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ChannelSnapshot, ClaimedItem, ClaimedSend, FaultReason, OutboxKind, SendResult};
 use testcontainers::core::IntoContainerPort;
@@ -21,6 +23,8 @@ const MAILHOG: (&str, &str) = ("mailhog/mailhog", "v1.0.1@sha256:8d76a3d4ffa32a3
 const FROM: &str = "agents@paigasus.test";
 const TO: &str = "reader@example.test";
 const BODY: &str = "The weekly numbers are in.";
+/// `outbox.digest_item_max_chars` of these tests.
+const ITEM_MAX: usize = 2000;
 
 fn config(port: u16) -> SmtpConfig {
     SmtpConfig {
@@ -114,7 +118,7 @@ fn header<'a>(message: &'a serde_json::Value, name: &str) -> &'a str {
 #[tokio::test]
 async fn mailhog_receives_the_mail_with_the_headers() {
     let Some((_node, smtp, http)) = start_mailhog().await else { return };
-    let channel = EmailChannel::new(&config(smtp)).expect("build the channel");
+    let channel = EmailChannel::new(&config(smtp), ITEM_MAX).expect("build the channel");
     let result = channel.send(&claim(Some("Weekly report")), &[]).await;
     assert!(matches!(result, SendResult::Sent { .. }), "{result:?}");
 
@@ -130,10 +134,63 @@ async fn mailhog_receives_the_mail_with_the_headers() {
     assert_eq!(mail["Content"]["Body"].as_str().map(str::trim), Some(BODY));
 }
 
+/// The body of a mail as text, decoded from its transfer encoding.
+fn decoded_body(mail: &serde_json::Value) -> String {
+    let raw = mail["Content"]["Body"].as_str().expect("a body");
+    let encoding = mail["Content"]["Headers"]["Content-Transfer-Encoding"][0].as_str().unwrap_or("7bit");
+    match encoding {
+        "base64" => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(raw.replace(['\r', '\n'], "")).expect("base64");
+            String::from_utf8(bytes).expect("utf-8")
+        }
+        "quoted-printable" => {
+            let joined = raw.replace("=\r\n", "");
+            let (mut bytes, mut rest) = (Vec::new(), joined.as_bytes());
+            while let Some((&b, tail)) = rest.split_first() {
+                if b == b'=' && tail.len() >= 2 {
+                    let hex = std::str::from_utf8(&tail[..2]).expect("hex");
+                    bytes.push(u8::from_str_radix(hex, 16).expect("a hex byte"));
+                    rest = &tail[2..];
+                } else {
+                    bytes.push(b);
+                    rest = tail;
+                }
+            }
+            String::from_utf8(bytes).expect("utf-8")
+        }
+        _ => raw.to_string(),
+    }
+}
+
+/// A digest: the `Message-ID` and `X-Paigasus-Message-Id` use the digest id and the thread of
+/// the newest item, the subject counts the messages, and the body is the digest text.
+#[tokio::test]
+async fn a_digest_mail_uses_the_digest_id() {
+    let Some((_node, smtp, http)) = start_mailhog().await else { return };
+    let channel = EmailChannel::new(&config(smtp), ITEM_MAX).expect("build the channel");
+    let mut c = claim(Some("first"));
+    c.digest_id = Some(Uuid::from_u128(0xd1));
+    let mut second = c.items[0].clone();
+    second.message = OutboxMessageId::from_uuid(Uuid::from_u128(0x14));
+    second.thread = ThreadId::from_uuid(Uuid::from_u128(0x17));
+    second.seq = 2;
+    second.subject = None;
+    c.items.push(second);
+    let result = channel.send(&c, &[]).await;
+    assert!(matches!(result, SendResult::Sent { .. }), "{result:?}");
+    let mail = only_message(http).await;
+    let digest = Uuid::from_u128(0xd1).hyphenated().to_string();
+    let newest_thread = Uuid::from_u128(0x17).hyphenated().to_string();
+    assert_eq!(header(&mail, "Subject"), "Messages from helper (2)");
+    assert_eq!(header(&mail, "Message-ID"), format!("<{digest}.{newest_thread}@paigasus.test>"));
+    assert_eq!(header(&mail, "X-Paigasus-Message-Id"), digest);
+    assert_eq!(decoded_body(&mail).replace("\r\n", "\n").trim_end(), digest_text(&c, ITEM_MAX).trim_end());
+}
+
 #[tokio::test]
 async fn no_subject_gives_message_from_the_agent_name() {
     let Some((_node, smtp, http)) = start_mailhog().await else { return };
-    let channel = EmailChannel::new(&config(smtp)).expect("build the channel");
+    let channel = EmailChannel::new(&config(smtp), ITEM_MAX).expect("build the channel");
     let result = channel.send(&claim(None), &[]).await;
     assert!(matches!(result, SendResult::Sent { .. }), "{result:?}");
     assert_eq!(header(&only_message(http).await, "Subject"), "Message from helper");
@@ -141,7 +198,7 @@ async fn no_subject_gives_message_from_the_agent_name() {
 
 #[tokio::test]
 async fn a_target_that_is_not_an_address_is_permanent() {
-    let channel = EmailChannel::new(&config(1)).expect("build the channel");
+    let channel = EmailChannel::new(&config(1), ITEM_MAX).expect("build the channel");
     let mut bad = claim(None);
     bad.channel.target = "not an address".into();
     assert!(matches!(channel.send(&bad, &[]).await, SendResult::Permanent(_)));
@@ -154,7 +211,7 @@ async fn a_closed_relay_port_is_a_host_fault() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.local_addr().expect("addr").port()
     };
-    let channel = EmailChannel::new(&config(port)).expect("build the channel");
+    let channel = EmailChannel::new(&config(port), ITEM_MAX).expect("build the channel");
     let result = channel.send(&claim(None), &[]).await;
     assert!(
         matches!(

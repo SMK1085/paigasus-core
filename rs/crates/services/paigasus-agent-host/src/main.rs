@@ -573,15 +573,17 @@ fn outbox_dispatcher(db: &DatabaseConnection, config: &Config, secrets: Option<A
         Some(path) => read_extra_roots(path)?,
         None => Vec::new(),
     };
+    let item_max = usize::try_from(outbox.digest_item_max_chars)?;
     let webhook: Arc<dyn Channel> = Arc::new(WebhookChannel::new(WebhookSettings {
         connect_timeout: WEBHOOK_CONNECT_TIMEOUT.min(settings.send_timeout),
         total_timeout: settings.send_timeout,
         allow_private_targets: outbox.webhook.allow_private_targets,
         extra_roots,
         lookup: Arc::new(SystemLookup),
+        digest_item_max_chars: item_max,
     })?);
     let email: Option<Arc<dyn Channel>> = match &outbox.smtp {
-        Some(smtp) => Some(Arc::new(EmailChannel::new(smtp)?)),
+        Some(smtp) => Some(Arc::new(EmailChannel::new(smtp, item_max)?)),
         None => {
             tracing::info!("outbox.smtp is not set; this replica sends no email");
             None
@@ -874,6 +876,10 @@ fn describe_agent_host_metrics() {
         "Outbox deliveries that reached a result, labeled by kind and result (sent, retry or dead)."
     );
     describe_counter!(names::AGENT_HOST_OUTBOX_CHANNEL_FAULTS_TOTAL, "Channel faults of outbox sends, labeled by kind and reason.");
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_DIGESTS_TOTAL,
+        "Outbox digests (held messages of one lane in one send) that were sent, labeled by kind."
+    );
     describe_gauge!(
         names::AGENT_HOST_OUTBOX_OLDEST_PENDING_AGE_SECONDS,
         "Age in seconds of the oldest not-final outbox delivery, labeled by kind. It is 0 when none is pending."
