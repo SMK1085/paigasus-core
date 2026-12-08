@@ -309,6 +309,12 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
     let lag = must(&text, "agent_host_scheduler_lag_seconds", &[]);
     assert!(lag >= 590.0, "the scheduler lag reads the held 600 s timer: {lag}");
     assert_fresh(&text, "agent_host_scheduler_last_success_timestamp_seconds");
+    // The loop also writes the success stamp once at its start, so freshness alone does not prove
+    // the pass write. A good lag read writes the success stamp with the same `now` as the last-pass
+    // stamp. The start write is an earlier clock read, before the pass's database round trips.
+    let success = must(&text, "agent_host_scheduler_last_success_timestamp_seconds", &[]);
+    let last_pass = must(&text, "agent_host_scheduler_last_pass_timestamp_seconds", &[]);
+    assert_eq!(success, last_pass, "the success stamp is the one of the last pass, not the start value");
     hook.release.notify_one();
     assert_eq!(held.await.expect("join the fire").expect("the held fire"), 1, "B fires the timer after the release");
 
