@@ -12,6 +12,28 @@ use jiff::{SignedDuration, Span, Timestamp};
 use super::Slot;
 use crate::ports::{TzError, TzResolver};
 
+/// The first zone transition after `t`.
+fn transition_after(tz: &TimeZone, t: Timestamp) -> Result<Timestamp, WalkError> {
+    tz.following(t)
+        .next()
+        .map(|tr| tr.timestamp())
+        .ok_or_else(|| WalkError::Tz("the zone has no transition after the time".to_string()))
+}
+
+/// The instant of the civil time `c` in `tz`. A time in a gap resolves to the transition, the first
+/// valid instant after the gap. A time in a fold resolves to the first occurrence.
+///
+/// # Errors
+/// `Tz` when the zone has no transition where one must be, or a conversion fails.
+pub(crate) fn first_instant(tz: &TimeZone, c: DateTime) -> Result<Timestamp, WalkError> {
+    let tz_err = |e: jiff::Error| WalkError::Tz(e.to_string());
+    match tz.to_ambiguous_timestamp(c).offset() {
+        AmbiguousOffset::Unambiguous { offset } => offset.to_timestamp(c).map_err(tz_err),
+        AmbiguousOffset::Gap { after, .. } => transition_after(tz, after.to_timestamp(c).map_err(tz_err)?),
+        AmbiguousOffset::Fold { before, .. } => before.to_timestamp(c).map_err(tz_err),
+    }
+}
+
 /// The most steps that one walk to the next time takes.
 pub const WALK_BOUND: u32 = 10_000;
 /// The number of days that the civil gap check covers.
@@ -170,13 +192,7 @@ impl CronSchedule {
     /// `Tz` when the zone has no transition where one must be, or a conversion fails.
     pub fn resolve(&self, c: DateTime) -> Result<Resolution, WalkError> {
         let tz_err = |e: jiff::Error| WalkError::Tz(e.to_string());
-        let transition_after = |t: Timestamp| {
-            self.tz
-                .following(t)
-                .next()
-                .map(|tr| tr.timestamp())
-                .ok_or_else(|| WalkError::Tz("the zone has no transition after the time".to_string()))
-        };
+        let transition_after = |t: Timestamp| transition_after(&self.tz, t);
         match self.tz.to_ambiguous_timestamp(c).offset() {
             AmbiguousOffset::Unambiguous { offset } => Ok(Resolution::Single(offset.to_timestamp(c).map_err(tz_err)?)),
             AmbiguousOffset::Gap { after, .. } => Ok(Resolution::Single(transition_after(after.to_timestamp(c).map_err(tz_err)?)?)),

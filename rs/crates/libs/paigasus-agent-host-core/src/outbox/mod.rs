@@ -3,6 +3,7 @@
 //! Outbox domain types and the dispatcher ports.
 
 pub mod address;
+pub mod pacing;
 mod ports;
 pub mod recent;
 mod retry;
