@@ -1088,6 +1088,29 @@ async fn a_digest_never_skips_a_delivery_that_is_not_ready() {
 }
 
 #[tokio::test]
+async fn a_digest_stops_at_the_first_expired_member() {
+    let Some(s) = setup().await else { return };
+    open_webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m2 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    let m3 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    hold_all(&s.db).await;
+    // The head is old, but a redrive gave it a fresh age. The second member is past the age limit.
+    age_message(&s.db, m1, "200 hours").await;
+    age_message(&s.db, m2, "200 hours").await;
+    exec(&s.db, &format!("UPDATE outbox_delivery SET redriven_at = now() WHERE message_id = '{m1}'")).await;
+    let c = claim(&s.queue).await.expect("the head");
+    assert_eq!((message_of(&c), c.digest_id, c.items.len()), (m1, None, 1), "the expired member does not join");
+    assert_eq!(s.queue.record(&c, &SendResult::Sent { provider_id: None }).await.expect("record"), Recorded::Applied);
+    // The expired member is the next head: its own claim expires it, and the lane goes on.
+    assert!(claim(&s.queue).await.is_none());
+    let d2 = delivery_of(&s.db, m2).await;
+    let row = delivery_state(&s.db, d2).await;
+    assert_eq!((row.state.as_str(), row.last_error.as_deref(), row.claimed), ("dead", Some("expired"), false));
+    assert_eq!(message_of(&claim(&s.queue).await.expect("m3")), m3);
+}
+
+#[tokio::test]
 async fn a_burst_that_pacing_did_not_hold_goes_out_as_single_messages() {
     let Some(s) = setup().await else { return };
     open_webhook(&s).await;

@@ -197,13 +197,15 @@ const HEAD_SQL: &str = concat!(
     " FOR UPDATE OF d"
 );
 
-/// `$1` = channel, `$2` = lane inbox, `$3` = head seq, `$4` = `digest_max_items`. The rows of a
-/// new digest: the paced lane of the head from the head on, locked in `seq` order. The caller
-/// takes the prefix of rows that can join.
+/// `$1` = channel, `$2` = lane inbox, `$3` = head seq, `$4` = `digest_max_items`, `$5` = max age
+/// in seconds. The rows of a new digest: the paced lane of the head from the head on, locked in
+/// `seq` order. `expired` is the age rule of `HEAD_SQL`. The caller takes the prefix of rows that
+/// can join.
 const DIGEST_ROWS_SQL: &str = concat!(
     "SELECT ",
     item_columns!(),
-    ", d.held, d.state, d.attempts, d.not_before <= now() AS ready",
+    ", d.held, d.state, d.attempts, d.not_before <= now() AS ready, \
+     (now() - coalesce(d.redriven_at, m.created_at)) > make_interval(secs => $5) AS expired",
     item_tables!(),
     "WHERE d.channel_id = $1 AND d.inbox_id = $2 AND NOT d.exempt AND d.seq >= $3 AND d.state IN ('pending', 'sending') \
      ORDER BY d.seq LIMIT $4 FOR UPDATE OF d"
@@ -471,15 +473,20 @@ impl PgDeliveryQueue {
         let seq: i64 = head.try_get("", "seq").map_err(store)?;
         let max = i64::from(self.settings.digest_max_items);
         let rows = tx
-            .query_all_raw(stmt(DIGEST_ROWS_SQL, vec![channel.into(), inbox.into(), seq.into(), max.into()]))
+            .query_all_raw(stmt(
+                DIGEST_ROWS_SQL,
+                vec![channel.into(), inbox.into(), seq.into(), max.into(), self.settings.max_age.as_secs_f64().into()],
+            ))
             .await
             .map_err(store)?;
         let mut items = vec![row_to_item(head)?];
-        // The head is row 1 (the lowest `seq` of its lane). The rows after it join while they can.
+        // The head is row 1 (the lowest `seq` of its lane). The rows after it join while they can. An expired row stops the digest: it
+        // stays `pending` and its own claim expires it.
         for row in rows.iter().skip_while(|r| r.try_get::<Uuid>("", "id").ok() == Some(delivery)) {
             let joins = row.try_get::<bool>("", "held").map_err(store)?
                 && row.try_get::<String>("", "state").map_err(store)? == "pending"
                 && row.try_get::<bool>("", "ready").map_err(store)?
+                && !row.try_get::<bool>("", "expired").map_err(store)?
                 && row.try_get::<Option<Uuid>>("", "digest_id").map_err(store)?.is_none()
                 && row.try_get::<i32>("", "attempts").map_err(store)? == 0;
             if !joins {
