@@ -223,9 +223,11 @@ gets a run, so the Inbox, Runs and Tokens rows stay empty. To run events, set
 the gateway and NATS first.
 
 The ingress and the agent API need the `[iam]` section, and every request needs a valid IAM
-bearer token. To run a whole event without a model provider, build the agent host with the feature
-`test-model`. Set `PAIGASUS_TEST_MODEL_SCRIPT` to a JSON script file. The host then registers the
-model `scripted`. A release build with this feature does not compile.
+bearer token. To run a whole event without a model provider, use the feature `test-model`.
+`dev.sh` runs `cargo run` without features, so it cannot start this build. Start the host
+yourself, with the environment that `dev.sh` prints: `cargo run --locked -p paigasus-agent-host
+--features test-model`. Set `PAIGASUS_TEST_MODEL_SCRIPT` to a JSON script file. The host then
+registers the model `scripted`. A release build with this feature does not compile.
 
 The listener `0.0.0.0:8086` has no authentication, and it is open on every interface of the
 machine. Use it only on a development machine, and block the port in the firewall on an untrusted
@@ -287,7 +289,10 @@ fills faster than the workers drain it.
 The sampler runs only on a pod with `worker.enabled = true`. If the workers are off on every pod,
 no sampler runs: the inbox gauges disappear, and this alert and `AgentHostInboxSamplerStale` do
 not fire. `TargetDown` does not fire either, because the pods still serve `/metrics`. Check
-`count(agent_host_inbox_lag_seconds)`. A result with no series means that no sampler runs.
+`count(agent_host_inbox_sampler_last_success_timestamp_seconds)`. A result with no series means
+that no sampler runs. If the timestamp exists but `agent_host_inbox_lag_seconds` does not, the
+sampler started but no read has succeeded yet: read the pod log after the line
+`the inbox sampler started`.
 
 The gauge counts only inboxes of active agents with a model that this binary has. If an agent has a
 model that no pod has, its events wait with no worker. The sampler does not count these events, so
@@ -322,7 +327,9 @@ FROM inbox_lease WHERE inbox_id = '<inbox id>';
 2. If the runs are slow, check the gateway and the model provider.
 3. If the pool is too small, add pods, or raise the claim and worker settings.
 4. If the events belong to an agent with an unknown model, add the model to the `[[models]]` list
-   of the pods, or archive the agent.
+   of the pods. Archive the agent only to dispose of it on purpose: archiving does not process
+   its `pending` events (no worker claims the inbox of an archived agent), and it cancels the
+   active timers of the agent.
 5. To tune the alert, change `300` or `for: 5m` in the rules file.
 
 ### AgentHostInboxSamplerStale
@@ -401,9 +408,11 @@ sum by (kind, reason) (increase(agent_host_outbox_channel_faults_total[1h]))
 ```
 
 ```sql
--- dead inbox events
-SELECT id, inbox_id, ce_type, attempts, received_at, last_error
-FROM inbox_event WHERE status = 'dead' ORDER BY received_at DESC LIMIT 20;
+-- dead inbox events. inbox_event has no time of death. The last attempt was due at
+-- not_before, so an old event that died recently sorts near the top. Remove the LIMIT,
+-- or filter on inbox_id or ce_type, to see all of them.
+SELECT id, inbox_id, ce_type, attempts, received_at, not_before, last_error
+FROM inbox_event WHERE status = 'dead' ORDER BY not_before DESC, received_at DESC LIMIT 50;
 
 -- dead deliveries
 SELECT d.id, d.channel_id, d.attempts, d.last_error, m.created_at
