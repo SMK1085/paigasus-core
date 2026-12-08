@@ -24,8 +24,9 @@ use crate::domain::{CallerContext, org_of};
 /// of IAM's `LOG_RATE_LIMIT_INTERVAL` (`paigasus-iam/src/application/log_rate_limit.rs:11`).
 pub const STORE_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
-/// D10 (SMA-729): at most one unscoped-request log line per endpoint in this interval. It is a
-/// separate constant, so a change of `STORE_LOG_INTERVAL` does not move it.
+/// SMA-729: at most one unscoped-request log line per endpoint in this interval, the interval of
+/// the SMA-677 D10 store-log policy. It is a separate constant, so a change of
+/// `STORE_LOG_INTERVAL` does not move it.
 pub const UNSCOPED_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The `role` label of the gateway's Redis breaker series (spec § 4.8).
