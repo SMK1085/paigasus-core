@@ -134,7 +134,9 @@ implements has a method named `list`. The compiler proves this.
   caller confirmed the supplied PRN against the stored principal before the call. Any other
   PRN from the wire goes through `MembershipListQuery::list`." It then names the two callers
   as examples of each case (`principal_context::load_all_memberships`: server-resolved;
-  `agent_principals::user_in_org`: confirmed by `standing`).
+  `agent_principals::user_in_org`: confirmed by `standing` against the stored-PRN rule, that
+  is, stored principal PRNs keep empty region and org slots; no database constraint enforces
+  that rule, and the call-site comment says so).
 - The same criterion replaces the "authn introspection only" sentence in the module doc of
   `pg_memberships.rs`.
 - A call-site comment at `agent_principals.rs` (the `list_by_principal_uuid_trusted` call)
@@ -175,7 +177,9 @@ because `list` with `kind = None` runs the same SQL with `$4 = NULL`.
 
 ## Acceptance
 
-Use `git grep` (it skips the ignored `rs/target/`), not `grep -r`.
+Use `git grep` (it skips the ignored `rs/target/`), not `grep -r`. Before the `cargo` and `moon`
+commands, run `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"`, so that the shell uses
+the repository-pinned tools.
 
 - `git grep -nE 'MembershipKindQuery|list_of_kind|list_by_node' -- rs` finds nothing.
 - `git grep -nP 'list_by_principal(?!_uuid_trusted)' -- rs` finds only `RoleGrantStore` uses

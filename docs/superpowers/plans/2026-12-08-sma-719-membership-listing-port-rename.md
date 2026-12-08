@@ -21,7 +21,9 @@ compiling and green. A new pair of unit tests pins the fake's node guard before 
 - Do not edit historical files under `docs/superpowers/` (other than this plan and the SMA-719 spec).
 - Every source file keeps its SPDX header. Commits: conventional, scope `rs`, end with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Never `--no-verify`, never `--amend`.
-- Shell setup for every command: `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"`, run from `rs/`.
+- Shell setup for every command: `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"`. Run
+  `cargo` commands from `rs/`. Run `git grep … -- rs` and `moon` commands from the repository
+  root: from `rs/`, the pathspec `rs` matches nothing, and an empty-output check passes without a search.
 - A filtered nextest run that hits Docker-backed tests sets `PAIGASUS_REQUIRE_DOCKER=1`.
 - Use `git grep`, not `grep -r` (it skips `rs/target/`).
 - Names (fixed by the spec):
@@ -162,7 +164,9 @@ Expected: 2 passed. (They pin existing behaviour; they must pass now.)
   stored principal before the call. Any other PRN from the wire goes through
   [`MembershipListQuery::list`], which confirms it against storage (SMA-649). Callers today:
   `principal_context::load_all_memberships` (server-resolved) and
-  `agent_principals::user_in_org` (confirmed by `standing`)." Use the same criterion in the
+  `agent_principals::user_in_org` (confirmed by `standing` against the stored-PRN rule: stored
+  principal PRNs keep empty region and org slots, and no database constraint enforces it; see
+  the call site)." Use the same criterion in the
   module doc of `pg_memberships.rs`.
 - [ ] **Step 3: Call-site comment** above the call in `agent_principals::user_in_org`: the id came
   from the wire, and `standing` checked `is_stored_form` and loaded the stored principal with
@@ -178,7 +182,7 @@ Expected: 2 passed. (They pin existing behaviour; they must pass now.)
 **Files:** none changed unless a check fails.
 
 - [ ] **Step 1:** `git grep -nE 'MembershipKindQuery|list_of_kind|list_by_node' -- rs` prints nothing.
-- [ ] **Step 2:** `git grep -c 'list_by_principal' -- rs` against `lbp-before.txt`. Write a per-file before/after table into the PR notes. Each file's drop equals its membership hits; the hits that remain are RoleGrantStore uses only.
+- [ ] **Step 2:** `git grep -cP 'list_by_principal(?!_uuid_trusted)' -- rs` against `lbp-before.txt`. Write a per-file before/after table into the PR notes. Each file's drop equals its membership hits; the hits that remain are RoleGrantStore uses only.
 - [ ] **Step 3:** Production call sites of `list_by_principal_uuid_trusted` outside the trait, its implementers, `#[cfg(test)]` modules, `fakes.rs` and `tests/`: exactly `principal_context.rs` and `agent_principals.rs`.
 - [ ] **Step 4:** `cargo nextest list -p paigasus-iam -p paigasus-iam-core --message-format oneline > tests-after.txt`, then diff the name sets with `tests-before.txt`. Allowed differences only: the five renames (Tasks 2, 3, 4) and the two new tests (Task 1).
 - [ ] **Step 5:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `moon run paigasus-iam-rs:test paigasus-iam-core-rs:test paigasus-iam-rs:lint`. Expected: all green with Docker on.
