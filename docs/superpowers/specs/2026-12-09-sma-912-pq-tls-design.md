@@ -27,8 +27,13 @@ The probe on 2026-12-08 measured the cost: `aws-lc-rs` builds with gcc only in
   `prefer-post-quantum` on.
 - G2. One function selects and installs the provider. All 34 call sites use it. No
   `#[allow(deprecated)]` for the rustls provider stays in the tree.
-- G3. `ring` leaves `rs/Cargo.lock` completely. `rs/deny.toml` bans `ring` with no exception,
-  so it cannot come back unnoticed.
+- G3. `ring` leaves the resolved dependency graph completely: `cargo tree --locked -i ring
+  --target all -e all` prints nothing. `rs/deny.toml` bans `ring` with no exception, so it
+  cannot come back unnoticed. Note: `rs/Cargo.lock` can still hold a `ring` entry for an
+  optional dependency that no build turns on. Today `x509-parser` (an optional `rcgen`
+  dependency) is in the lock with `ring`, but `cargo tree -i x509-parser --all-features
+  --target all` prints nothing. The builder checks, after the change, which `ring` lock entries
+  remain and why, and records the answer in the PR.
 - G4. The outbox crypto (`secret_box.rs` AES-256-GCM, `webhook.rs` HMAC-SHA256) moves from
   `ring` to `aws_lc_rs` with a byte-identical format. A secret that the old code sealed opens
   with the new code.
@@ -233,8 +238,9 @@ handshake with the client from `provider()`.
 
 - The full gate graph from the root `CLAUDE.md` passes in CI (`moon ci`, `repo:deny`,
   `repo:machete`, `repo:affected-smoke`, `repo:publish-metadata`).
-- `cargo tree -i ring --locked` in `rs/` reports no match. `rs/Cargo.lock` holds no `ring`
-  package.
+- `cargo tree --locked -i ring --target all -e all` in `rs/` prints nothing, and
+  `cargo deny check bans` passes with the new `ring` ban. Every `ring` entry left in
+  `rs/Cargo.lock` is explained in the PR (see G3).
 - The outbox fixture test (7.4) and the RFC 4231 vector pass.
 - The post-quantum test (7.6) passes.
 - The Docker-backed suites of the three services pass. They cover Postgres (sqlx), Redis,
