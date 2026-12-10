@@ -37,6 +37,8 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         runAsNonRoot: true
+        # fsGroup makes the 0440 Secret files readable by group 65532.
+        fsGroup: 65532
         # NO readOnlyRootFilesystem. RUNBOOK-containers.md § 7: that posture is untested for
         # every image in this repo.
       # paigasus.validateAgentHost (R7) requires more than outbox.send_timeout_secs + 12, so a pod
@@ -116,6 +118,7 @@ spec:
         - name: secret-gateway
           secret:
             secretName: {{ $apiKeySecret | quote }}
+            defaultMode: 0440
             items:
               - key: api-key
                 path: api-key
@@ -124,6 +127,7 @@ spec:
         - name: {{ printf "secret-%s" ($f.name | toString) }}
           secret:
             secretName: {{ $f.secretName | quote }}
+            defaultMode: 0440
             items:
               - key: {{ $f.key | quote }}
                 path: {{ $f.key | quote }}

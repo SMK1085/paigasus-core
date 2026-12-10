@@ -249,11 +249,46 @@ print("OK" if not bad else "objects with agentHost off: " + " ".join(bad))' 2>&1
   fi
 }
 
+# SMA-911. Every Secret volume of the agent-host Deployment has defaultMode 288 (0440), and the pod
+# has fsGroup 65532. The files are root-owned: the group grant lets uid 65532 read them. The render
+# holds two Secret volumes: secret-gateway and one secretFiles entry.
+agent_host_secret_modes() {  # agent_host_secret_modes <label> <args...>
+  local label="$1"; shift
+  local out verdict
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" "$@" 2>&1)"; then
+    echo "FAIL [$label]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  verdict="$(printf '%s' "$out" | python3 -c '
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
+deps = [d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"].endswith("-agent-host")]
+if len(deps) != 1:
+    print("want one agent-host Deployment, got %d" % len(deps)); sys.exit(0)
+spec = deps[0]["spec"]["template"]["spec"]
+problems = []
+if spec.get("securityContext", {}).get("fsGroup") != 65532:
+    problems.append("fsGroup is %r, want 65532" % spec.get("securityContext", {}).get("fsGroup"))
+vols = [v for v in spec["volumes"] if "secret" in v]
+if len(vols) != 2:
+    problems.append("want 2 Secret volumes, got %d" % len(vols))
+for v in vols:
+    if v["secret"].get("defaultMode") != 288:
+        problems.append("volume %s defaultMode is %r, want 288" % (v["name"], v["secret"].get("defaultMode")))
+print("OK" if not problems else "; ".join(problems))' 2>&1)" || true
+  if [ "$verdict" = "OK" ]; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: $verdict"; ec=1
+  fi
+}
+
 check "iam only"        "iam"         --set zones.gateway.enabled=false
 check "iam and gateway" "gateway iam" --set zones.gateway.enabled=true
 agent_host_projection "agent host" -f "$HERE/agent-host/values.yaml" \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
 agent_host_config_verbatim "agent host config indented first line"
+agent_host_secret_modes "agent host secret volumes 0440 and fsGroup" -f "$HERE/agent-host/values.yaml" \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
 agent_host_off_no_prometheus "agent host off, Prometheus switches on"
 
 if [ "$ec" -eq 0 ]; then echo "== chart maps OK =="; fi

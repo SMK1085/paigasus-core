@@ -542,7 +542,7 @@ by default. Read `charts/paigasus/README.md` (section "The agent host") for the 
 | `agentHost.gateway.apiKeySecret` | Optional. A Secret with the key `api-key`. |
 | `agentHost.secretFiles` | Optional. A list of `{name, secretName, key}`. |
 | `agentHost.secretsVersion` | Optional. Change it to restart the pod. |
-| `agentHost.configToml` | Required. The text of `agent-host.toml`. The chart copies it as written. |
+| `agentHost.configToml` | Required. The text of `agent-host.toml`. The chart writes it as given. The file always ends with one newline. This does not change the TOML. |
 | `agentHost.resources` | Optional. Kubernetes resource requests and limits. |
 | `agentHost.metrics.serviceMonitor.{enabled,interval,additionalLabels}` | Optional. A Prometheus Operator ServiceMonitor. |
 | `agentHost.metrics.prometheusRule.{enabled,additionalLabels}` | Optional. A Prometheus Operator PrometheusRule with the alert rules. |

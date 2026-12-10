@@ -404,8 +404,8 @@ When it is on, the chart renders these objects. Each name is the chart fullname 
 `-agent-host`, except the ConfigMap. Its name ends in `-agent-host-config`. The release `paigasus`
 of the chart `paigasus` gives `paigasus-paigasus-agent-host` and `paigasus-paigasus-agent-host-config`.
 
-- A ConfigMap with the key `agent-host.toml`. The value is `agentHost.configToml`, as written.
-  The chart does not parse it into new text. `toToml` would write `4096` as `4096.0`.
+- A ConfigMap with the key `agent-host.toml`. The chart writes `agentHost.configToml` as given.
+  The file always ends with one newline. This does not change the TOML. The chart does not parse it into new text. `toToml` would write `4096` as `4096.0`.
 - A Deployment with the `Recreate` strategy. The pod reads `agent-host.toml` from its working
   directory, `/etc/paigasus/agent-host`. The ConfigMap checksum is in the pod annotations, so a
   change to `configToml` restarts the pod.
