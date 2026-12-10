@@ -62,7 +62,46 @@ struct Tree {
     o1: TenancyNodeRef,
     t1: TenancyNodeRef,
     p1: TenancyNodeRef,
+    /// A second team under O1, with its own project.
+    t1b: TenancyNodeRef,
+    p1b: TenancyNodeRef,
     o2: TenancyNodeRef,
+    /// A team under O2 that has the same slug as `t1`, and a project under it.
+    t2: TenancyNodeRef,
+    p2: TenancyNodeRef,
+}
+
+async fn seed_team(db: &DatabaseConnection, org: &OrganizationId, n: u128, slug: &str) -> TeamId {
+    let t = TeamId::from_parts(org.uuid(), Uuid::from_u128(n));
+    exec(
+        db,
+        format!(
+            r#"INSERT INTO "team" (id, org_id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{}', '{}', '{}', '{slug}', 'Team', 'active', now(), now())"#,
+            t.uuid(),
+            org.uuid(),
+            t.canonical()
+        ),
+    )
+    .await;
+    t
+}
+
+async fn seed_project(db: &DatabaseConnection, team: &TeamId, n: u128, slug: &str) -> ProjectId {
+    let p = ProjectId::from_parts(team.org_uuid(), Uuid::from_u128(n));
+    exec(
+        db,
+        format!(
+            r#"INSERT INTO "project" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{}', '{}', '{}', '{}', '{slug}', 'Project', 'active', now(), now())"#,
+            p.uuid(),
+            team.uuid(),
+            team.org_uuid(),
+            p.canonical()
+        ),
+    )
+    .await;
+    p
 }
 
 async fn seed_tree(db: &DatabaseConnection) -> Tree {
@@ -80,37 +119,35 @@ async fn seed_tree(db: &DatabaseConnection) -> Tree {
         )
         .await;
     }
-    let t1 = TeamId::from_parts(o1.uuid(), Uuid::from_u128(0x1100));
-    exec(
-        db,
-        format!(
-            r#"INSERT INTO "team" (id, org_id, prn, slug, name, status, created_at, updated_at)
-               VALUES ('{}', '{}', '{}', 't1', 'Team', 'active', now(), now())"#,
-            t1.uuid(),
-            o1.uuid(),
-            t1.canonical()
-        ),
-    )
-    .await;
-    let p1 = ProjectId::from_parts(o1.uuid(), Uuid::from_u128(0x1110));
-    exec(
-        db,
-        format!(
-            r#"INSERT INTO "project" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at)
-               VALUES ('{}', '{}', '{}', '{}', 'p1', 'Project', 'active', now(), now())"#,
-            p1.uuid(),
-            t1.uuid(),
-            o1.uuid(),
-            p1.canonical()
-        ),
-    )
-    .await;
+    let t1 = seed_team(db, &o1, 0x1100, "t1").await;
+    let p1 = seed_project(db, &t1, 0x1110, "p1").await;
+    let t1b = seed_team(db, &o1, 0x1200, "t1b").await;
+    let p1b = seed_project(db, &t1b, 0x1210, "p1b").await;
+    let t2 = seed_team(db, &o2, 0x2100, "t1").await;
+    let p2 = seed_project(db, &t2, 0x2110, "p1").await;
     Tree {
         o1: TenancyNodeRef::Organization(o1),
         t1: TenancyNodeRef::Team(t1),
         p1: TenancyNodeRef::Project(p1),
+        t1b: TenancyNodeRef::Team(t1b),
+        p1b: TenancyNodeRef::Project(p1b),
         o2: TenancyNodeRef::Organization(o2),
+        t2: TenancyNodeRef::Team(t2),
+        p2: TenancyNodeRef::Project(p2),
     }
+}
+
+/// Eight users, one member on each node of the tree. Names sort in the order a..h.
+async fn seed_members(db: &DatabaseConnection, tree: &Tree) -> Vec<PrincipalId> {
+    let nodes = [&tree.o1, &tree.t1, &tree.p1, &tree.o2, &tree.t1b, &tree.p1b, &tree.t2, &tree.p2];
+    let mut users = Vec::new();
+    for (i, node) in nodes.into_iter().enumerate() {
+        let n = 1 + i as u128;
+        let u = seed_user(db, n, &format!("u{n}@x.io"), &format!("User {n}"), "active").await;
+        join(db, &u, node).await;
+        users.push(u);
+    }
+    users
 }
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -152,20 +189,18 @@ async fn an_org_scope_returns_members_of_the_org_its_teams_and_its_projects() {
         return;
     };
     let tree = seed_tree(&db).await;
-    let (a, b, c, d) = (
-        seed_user(&db, 1, "a@x.io", "Ann", "active").await,
-        seed_user(&db, 2, "b@x.io", "Bob", "active").await,
-        seed_user(&db, 3, "c@x.io", "Cy", "active").await,
-        seed_user(&db, 4, "d@x.io", "Di", "active").await,
-    );
-    join(&db, &a, &tree.o1).await;
-    join(&db, &b, &tree.t1).await;
-    join(&db, &c, &tree.p1).await;
-    join(&db, &d, &tree.o2).await;
+    // u[0] O1, u[1] T1, u[2] P1, u[3] O2, u[4] T1b, u[5] P1b, u[6] T2, u[7] P2
+    let u = seed_members(&db, &tree).await;
 
     let dir = PgUserDirectory::new(db.clone());
-    let hits = dir.search(&q("", Some(&tree.o1))).await.unwrap();
-    assert_eq!(ids(&hits), vec![a, b, c]);
+    let o1 = dir.search(&q("", Some(&tree.o1))).await.unwrap();
+    assert_eq!(
+        ids(&o1),
+        vec![u[0].clone(), u[1].clone(), u[2].clone(), u[4].clone(), u[5].clone()],
+        "O1 excludes the O2, T2 and P2 members"
+    );
+    let o2 = dir.search(&q("", Some(&tree.o2))).await.unwrap();
+    assert_eq!(ids(&o2), vec![u[3].clone(), u[6].clone(), u[7].clone()]);
 }
 
 #[tokio::test]
@@ -174,18 +209,22 @@ async fn a_team_scope_returns_the_team_and_its_projects_only() {
         return;
     };
     let tree = seed_tree(&db).await;
-    let (a, b, c) = (
-        seed_user(&db, 1, "a@x.io", "Ann", "active").await,
-        seed_user(&db, 2, "b@x.io", "Bob", "active").await,
-        seed_user(&db, 3, "c@x.io", "Cy", "active").await,
-    );
-    join(&db, &a, &tree.o1).await;
-    join(&db, &b, &tree.t1).await;
-    join(&db, &c, &tree.p1).await;
+    let u = seed_members(&db, &tree).await;
 
     let dir = PgUserDirectory::new(db.clone());
-    assert_eq!(ids(&dir.search(&q("", Some(&tree.t1))).await.unwrap()), vec![b, c.clone()]);
-    assert_eq!(ids(&dir.search(&q("", Some(&tree.p1))).await.unwrap()), vec![c]);
+    let t1 = dir.search(&q("", Some(&tree.t1))).await.unwrap();
+    assert_eq!(
+        ids(&t1),
+        vec![u[1].clone(), u[2].clone()],
+        "T1 excludes the O1 member, the other O1 team's project member and the O2 tree"
+    );
+    let t1b = dir.search(&q("", Some(&tree.t1b))).await.unwrap();
+    assert_eq!(ids(&t1b), vec![u[4].clone(), u[5].clone()]);
+    let t2 = dir.search(&q("", Some(&tree.t2))).await.unwrap();
+    assert_eq!(ids(&t2), vec![u[6].clone(), u[7].clone()]);
+    assert_eq!(ids(&dir.search(&q("", Some(&tree.p1))).await.unwrap()), vec![u[2].clone()]);
+    assert_eq!(ids(&dir.search(&q("", Some(&tree.p1b))).await.unwrap()), vec![u[5].clone()]);
+    assert_eq!(ids(&dir.search(&q("", Some(&tree.p2))).await.unwrap()), vec![u[7].clone()]);
 }
 
 #[tokio::test]

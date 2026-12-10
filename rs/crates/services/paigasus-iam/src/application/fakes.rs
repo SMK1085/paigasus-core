@@ -1975,42 +1975,69 @@ mod tests {
 
     #[tokio::test]
     async fn the_fake_scope_covers_child_nodes() {
+        // The same tree as `tests/user_directory_pg.rs`: O1 has T1 (P1) and T1b (P1b). O2 has T2 (P2).
         let dir = InMemoryUserDirectory::default();
         let store = &dir.store;
         let now = Utc.timestamp_opt(0, 0).unwrap();
         let stamp = test_stamp(now, 1);
-        let org_id = OrganizationId::from_uuid(Uuid::from_u128(100));
-        let team_id = TeamId::from_parts(Uuid::from_u128(100), Uuid::from_u128(101));
-        let project_id = ProjectId::from_parts(Uuid::from_u128(100), Uuid::from_u128(102));
-        store
-            .orgs
-            .lock()
-            .unwrap()
-            .insert(org_id.uuid(), Organization::new(org_id.clone(), Slug::parse("o").unwrap(), "O", &stamp).unwrap());
-        store
-            .teams
-            .lock()
-            .unwrap()
-            .insert(team_id.uuid(), Team::new(team_id.clone(), Slug::parse("t").unwrap(), "T", &stamp).unwrap());
-        store
-            .projects
-            .lock()
-            .unwrap()
-            .insert(project_id.uuid(), Project::new(project_id.clone(), team_id.clone(), Slug::parse("p").unwrap(), "P", &stamp).unwrap());
-        let nodes = [TenancyNodeRef::Organization(org_id), TenancyNodeRef::Team(team_id), TenancyNodeRef::Project(project_id)];
+        let org = |n: u128, slug: &str| {
+            let id = OrganizationId::from_uuid(Uuid::from_u128(n));
+            store
+                .orgs
+                .lock()
+                .unwrap()
+                .insert(id.uuid(), Organization::new(id.clone(), Slug::parse(slug).unwrap(), "O", &stamp).unwrap());
+            id
+        };
+        let team = |org: &OrganizationId, n: u128, slug: &str| {
+            let id = TeamId::from_parts(org.uuid(), Uuid::from_u128(n));
+            store.teams.lock().unwrap().insert(id.uuid(), Team::new(id.clone(), Slug::parse(slug).unwrap(), "T", &stamp).unwrap());
+            id
+        };
+        let project = |team: &TeamId, n: u128, slug: &str| {
+            let id = ProjectId::from_parts(team.org_uuid(), Uuid::from_u128(n));
+            store
+                .projects
+                .lock()
+                .unwrap()
+                .insert(id.uuid(), Project::new(id.clone(), team.clone(), Slug::parse(slug).unwrap(), "P", &stamp).unwrap());
+            id
+        };
+        let (o1, o2) = (org(100, "o1"), org(200, "o2"));
+        let t1 = team(&o1, 101, "t1");
+        let p1 = project(&t1, 102, "p1");
+        let t1b = team(&o1, 103, "t1b");
+        let p1b = project(&t1b, 104, "p1b");
+        let t2 = team(&o2, 201, "t1");
+        let p2 = project(&t2, 202, "p1");
+        // One member per node, in the order O1, T1, P1, O2, T1b, P1b, T2, P2.
+        let nodes = [
+            TenancyNodeRef::Organization(o1),
+            TenancyNodeRef::Team(t1),
+            TenancyNodeRef::Project(p1),
+            TenancyNodeRef::Organization(o2),
+            TenancyNodeRef::Team(t1b),
+            TenancyNodeRef::Project(p1b),
+            TenancyNodeRef::Team(t2),
+            TenancyNodeRef::Project(p2),
+        ];
         for (i, node) in nodes.iter().enumerate() {
             let n = 10 + i as u128;
             dir.seed_user(directory_user(n, &format!("u{n}@x.io"), &format!("User {n}")), PrincipalStatus::Active);
-            let membership = Membership::new(Uuid::from_u128(200 + n), principal(n), node.clone(), &stamp);
+            let membership = Membership::new(Uuid::from_u128(500 + n), principal(n), node.clone(), &stamp);
             store.memberships.lock().unwrap().insert(membership.id, membership);
         }
-        let ids = |hits: Vec<UserSearchHit>| hits.into_iter().map(|h| h.user.principal_id).collect::<Vec<_>>();
-        assert_eq!(
-            ids(dir.search(&query("", Some(nodes[0].clone()), None, 10)).await.unwrap()),
-            vec![principal(10), principal(11), principal(12)]
-        );
-        assert_eq!(ids(dir.search(&query("", Some(nodes[1].clone()), None, 10)).await.unwrap()), vec![principal(11), principal(12)]);
-        assert_eq!(ids(dir.search(&query("", Some(nodes[2].clone()), None, 10)).await.unwrap()), vec![principal(12)]);
+        let members = |hits: Vec<UserSearchHit>| hits.into_iter().map(|h| h.user.principal_id).collect::<Vec<_>>();
+        let of = |idx: &[u128]| idx.iter().map(|i| principal(10 + i)).collect::<Vec<_>>();
+        let scoped = |i: usize| query("", Some(nodes[i].clone()), None, 10);
+        assert_eq!(members(dir.search(&scoped(0)).await.unwrap()), of(&[0, 1, 2, 4, 5]), "O1 excludes the O2, T2 and P2 members");
+        assert_eq!(members(dir.search(&scoped(3)).await.unwrap()), of(&[3, 6, 7]));
+        assert_eq!(members(dir.search(&scoped(1)).await.unwrap()), of(&[1, 2]), "T1 excludes the other O1 team's project member");
+        assert_eq!(members(dir.search(&scoped(4)).await.unwrap()), of(&[4, 5]));
+        assert_eq!(members(dir.search(&scoped(6)).await.unwrap()), of(&[6, 7]));
+        assert_eq!(members(dir.search(&scoped(2)).await.unwrap()), of(&[2]));
+        assert_eq!(members(dir.search(&scoped(5)).await.unwrap()), of(&[5]));
+        assert_eq!(members(dir.search(&scoped(7)).await.unwrap()), of(&[7]));
     }
 }
 
