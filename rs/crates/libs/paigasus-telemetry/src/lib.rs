@@ -12,6 +12,7 @@ mod http;
 mod observer;
 mod provider;
 mod sampler;
+mod span;
 mod traceparent;
 
 #[cfg(test)]
@@ -27,8 +28,4 @@ pub use error::InitError;
 
 pub use provider::{BoxedLayer, Installed, ServiceInfo, Telemetry, init};
 
-/// Temporary re-exports so that no item is dead code before the agent host uses them.
-#[doc(hidden)]
-pub mod pipeline {
-    pub use crate::traceparent::{format_traceparent, parse_traceparent};
-}
+pub use span::{CONTENT_TRUNCATED_KEY, INPUT_KEY, OUTPUT_KEY, add_event, link_traceparent, set_content, set_error_status, set_metadata, traceparent_of};
