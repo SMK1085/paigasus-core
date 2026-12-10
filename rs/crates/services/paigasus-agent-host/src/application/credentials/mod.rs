@@ -88,6 +88,12 @@ impl CredentialAdmin {
         Self { iam, vault, sealer, limits }
     }
 
+    /// The IAM link. The transport authenticates the caller through it.
+    #[must_use]
+    pub fn iam(&self) -> &Arc<dyn Iam> {
+        &self.iam
+    }
+
     /// Create a credential of `principal` in `org`, with generation 1.
     pub async fn create(&self, caller: &Caller, org: Uuid, principal: PrincipalId, draft: CredentialDraft) -> Result<CredentialRecord, AdminError> {
         let path = self.access(caller, org, &principal, Op::BoundWrite, sets_private_cidrs(&draft.binding)).await?;
