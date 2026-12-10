@@ -937,6 +937,40 @@ class ErrorReason(betterproto2.Enum):
     one generic text and never says which rule.
     """
 
+    CREDENTIAL_CONFLICT = 921
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-794).
+    "credential-conflict" — a credential breaks a uniqueness rule. HTTP 409, gRPC
+    ALREADY_EXISTS. The metadata key `field` is `name`, `hosts` or `placeholder_env`.
+    """
+
+    CREDENTIAL_LIMIT_REACHED = 922
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-794).
+    "credential-limit-reached" — the principal has the maximum number of credentials.
+    HTTP 409, gRPC FAILED_PRECONDITION.
+    """
+
+    INVALID_CREDENTIAL_FIELD = 923
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-794).
+    "invalid-credential-field" — a field of a credential is not valid. HTTP 400, gRPC
+    INVALID_ARGUMENT. The metadata key `field` names the field. The message never holds a value.
+    """
+
+    CREDENTIAL_CHANGED = 924
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-794).
+    "credential-changed" — the credential changed during the call. HTTP 409, gRPC ABORTED.
+    """
+
+    VAULT_UNAVAILABLE = 925
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-794).
+    "vault-unavailable" — the vault cannot seal or open a secret now. HTTP 503, gRPC
+    UNAVAILABLE.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1052,6 +1086,11 @@ class ErrorReason(betterproto2.Enum):
             918: "ERROR_REASON_GATEWAY_ORG_TAKEN",
             919: "ERROR_REASON_DELIVERY_PRECONDITION_FAILED",
             920: "ERROR_REASON_TARGET_NOT_ALLOWED",
+            921: "ERROR_REASON_CREDENTIAL_CONFLICT",
+            922: "ERROR_REASON_CREDENTIAL_LIMIT_REACHED",
+            923: "ERROR_REASON_INVALID_CREDENTIAL_FIELD",
+            924: "ERROR_REASON_CREDENTIAL_CHANGED",
+            925: "ERROR_REASON_VAULT_UNAVAILABLE",
         }
 
     @classmethod
@@ -1169,6 +1208,11 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_GATEWAY_ORG_TAKEN": 918,
             "ERROR_REASON_DELIVERY_PRECONDITION_FAILED": 919,
             "ERROR_REASON_TARGET_NOT_ALLOWED": 920,
+            "ERROR_REASON_CREDENTIAL_CONFLICT": 921,
+            "ERROR_REASON_CREDENTIAL_LIMIT_REACHED": 922,
+            "ERROR_REASON_INVALID_CREDENTIAL_FIELD": 923,
+            "ERROR_REASON_CREDENTIAL_CHANGED": 924,
+            "ERROR_REASON_VAULT_UNAVAILABLE": 925,
         }
 
 

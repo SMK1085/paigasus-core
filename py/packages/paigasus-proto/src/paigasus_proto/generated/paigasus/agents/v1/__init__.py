@@ -8,32 +8,53 @@ __all__ = (
     "AgentServiceStub",
     "ArchiveAgentRequest",
     "ArchiveAgentResponse",
+    "BasicKind",
     "Channel",
     "ChannelKind",
+    "ClientAuth",
     "Compaction",
     "ContextPolicy",
     "CreateAgentRequest",
     "CreateAgentResponse",
+    "CreateCredentialRequest",
+    "CreateCredentialResponse",
     "CreateInboxRequest",
     "CreateInboxResponse",
+    "Credential",
+    "CredentialBinding",
+    "CredentialKind",
+    "CredentialSecret",
+    "CredentialServiceStub",
+    "CredentialState",
     "DeadDelivery",
     "DeleteChannelRequest",
     "DeleteChannelResponse",
+    "DeleteCredentialRequest",
+    "DeleteCredentialResponse",
     "DeliverySettings",
     "DeliverySettingsServiceStub",
+    "EgressDomains",
     "GetAgentRequest",
     "GetAgentResponse",
+    "GetCredentialRequest",
+    "GetCredentialResponse",
     "GetDeliverySettingsRequest",
     "GetDeliverySettingsResponse",
     "GetInboxRequest",
     "GetInboxResponse",
+    "HeaderFormat",
+    "HostPattern",
     "Inbox",
     "ListAgentsRequest",
     "ListAgentsResponse",
+    "ListCredentialsRequest",
+    "ListCredentialsResponse",
     "ListDeadDeliveriesRequest",
     "ListDeadDeliveriesResponse",
     "ListInboxesRequest",
     "ListInboxesResponse",
+    "OAuthClientCredentialsKind",
+    "OAuthRefreshKind",
     "OutboxItem",
     "OutboxMessage",
     "PromptCache",
@@ -44,13 +65,18 @@ __all__ = (
     "QuietHours",
     "RedriveDeliveryRequest",
     "RedriveDeliveryResponse",
+    "ReplaceCredentialSecretRequest",
+    "ReplaceCredentialSecretResponse",
     "RotateWebhookSecretRequest",
     "RotateWebhookSecretResponse",
+    "StaticHeaderKind",
     "TimerFired",
     "TimerKind",
     "TimerOrigin",
     "UpdateAgentRequest",
     "UpdateAgentResponse",
+    "UpdateCredentialRequest",
+    "UpdateCredentialResponse",
 )
 
 import datetime
@@ -98,6 +124,30 @@ class ChannelKind(betterproto2.Enum):
         }
 
 
+class ClientAuth(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    CLIENT_SECRET_BASIC = 1
+
+    CLIENT_SECRET_POST = 2
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "CLIENT_AUTH_UNSPECIFIED",
+            1: "CLIENT_AUTH_CLIENT_SECRET_BASIC",
+            2: "CLIENT_AUTH_CLIENT_SECRET_POST",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "CLIENT_AUTH_UNSPECIFIED": 0,
+            "CLIENT_AUTH_CLIENT_SECRET_BASIC": 1,
+            "CLIENT_AUTH_CLIENT_SECRET_POST": 2,
+        }
+
+
 class Compaction(betterproto2.Enum):
     """
     How an agent keeps a long thread small.
@@ -127,6 +177,62 @@ class Compaction(betterproto2.Enum):
             "COMPACTION_SUMMARIZE": 1,
             "COMPACTION_ROTATE": 2,
             "COMPACTION_OFF": 3,
+        }
+
+
+class CredentialState(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    ACTIVE = 1
+
+    DISABLED = 2
+
+    NEEDS_REAUTHORIZATION = 3
+
+    UNREADABLE = 4
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "CREDENTIAL_STATE_UNSPECIFIED",
+            1: "CREDENTIAL_STATE_ACTIVE",
+            2: "CREDENTIAL_STATE_DISABLED",
+            3: "CREDENTIAL_STATE_NEEDS_REAUTHORIZATION",
+            4: "CREDENTIAL_STATE_UNREADABLE",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "CREDENTIAL_STATE_UNSPECIFIED": 0,
+            "CREDENTIAL_STATE_ACTIVE": 1,
+            "CREDENTIAL_STATE_DISABLED": 2,
+            "CREDENTIAL_STATE_NEEDS_REAUTHORIZATION": 3,
+            "CREDENTIAL_STATE_UNREADABLE": 4,
+        }
+
+
+class HeaderFormat(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    BEARER = 1
+
+    RAW = 2
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "HEADER_FORMAT_UNSPECIFIED",
+            1: "HEADER_FORMAT_BEARER",
+            2: "HEADER_FORMAT_RAW",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "HEADER_FORMAT_UNSPECIFIED": 0,
+            "HEADER_FORMAT_BEARER": 1,
+            "HEADER_FORMAT_RAW": 2,
         }
 
 
@@ -284,6 +390,13 @@ class Agent(betterproto2.Message):
     The context policy. Every field is set.
     """
 
+    egress_domains: "list[str]" = betterproto2.field(
+        12, betterproto2.TYPE_STRING, repeated=True
+    )
+    """
+    The egress domains that the agent may reach through the egress proxy. Empty means none.
+    """
+
 
 default_message_pool.register_message("paigasus.agents.v1", "Agent", Agent)
 
@@ -308,6 +421,14 @@ class ArchiveAgentResponse(betterproto2.Message):
 default_message_pool.register_message(
     "paigasus.agents.v1", "ArchiveAgentResponse", ArchiveAgentResponse
 )
+
+
+@dataclass(eq=False, repr=False)
+class BasicKind(betterproto2.Message):
+    username: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message("paigasus.agents.v1", "BasicKind", BasicKind)
 
 
 @dataclass(eq=False, repr=False)
@@ -406,6 +527,13 @@ class CreateAgentRequest(betterproto2.Message):
     An absent field gets the default.
     """
 
+    egress_domains: "EgressDomains | None" = betterproto2.field(
+        7, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    An absent message means no egress domains.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "CreateAgentRequest", CreateAgentRequest
@@ -421,6 +549,44 @@ class CreateAgentResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "CreateAgentResponse", CreateAgentResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class CreateCredentialRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    name: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    kind: "CredentialKind | None" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    binding: "CredentialBinding | None" = betterproto2.field(
+        5, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    secret: "CredentialSecret | None" = betterproto2.field(
+        6, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "CreateCredentialRequest", CreateCredentialRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class CreateCredentialResponse(betterproto2.Message):
+    credential: "Credential | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "CreateCredentialResponse", CreateCredentialResponse
 )
 
 
@@ -445,6 +611,131 @@ class CreateInboxResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "CreateInboxResponse", CreateInboxResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class Credential(betterproto2.Message):
+    """
+    The public view of a credential. It never holds the secret.
+    """
+
+    credential_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    org_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    name: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    kind: "CredentialKind | None" = betterproto2.field(
+        5, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    binding: "CredentialBinding | None" = betterproto2.field(
+        6, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    state: "CredentialState" = betterproto2.field(
+        7, betterproto2.TYPE_ENUM, default_factory=lambda: CredentialState(0)
+    )
+
+    generation: "int" = betterproto2.field(8, betterproto2.TYPE_INT64)
+    """
+    The generation increases when the secret is replaced.
+    """
+
+    create_time: "datetime.datetime | None" = betterproto2.field(
+        9,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    created_by: "str" = betterproto2.field(10, betterproto2.TYPE_STRING)
+
+    update_time: "datetime.datetime | None" = betterproto2.field(
+        11,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    updated_by: "str" = betterproto2.field(12, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message("paigasus.agents.v1", "Credential", Credential)
+
+
+@dataclass(eq=False, repr=False)
+class CredentialBinding(betterproto2.Message):
+    hosts: "list[HostPattern]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    allow_wildcard: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+    allow_private_cidrs: "list[str]" = betterproto2.field(
+        3, betterproto2.TYPE_STRING, repeated=True
+    )
+
+    upstream_ca_pem: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    placeholder_env: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "CredentialBinding", CredentialBinding
+)
+
+
+@dataclass(eq=False, repr=False)
+class CredentialKind(betterproto2.Message):
+    """
+
+
+    Oneofs:
+        - kind:
+    """
+
+    static_header: "StaticHeaderKind | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True, group="kind"
+    )
+
+    basic: "BasicKind | None" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, optional=True, group="kind"
+    )
+
+    oauth_refresh: "OAuthRefreshKind | None" = betterproto2.field(
+        3, betterproto2.TYPE_MESSAGE, optional=True, group="kind"
+    )
+
+    oauth_client_credentials: "OAuthClientCredentialsKind | None" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, optional=True, group="kind"
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "CredentialKind", CredentialKind
+)
+
+
+@dataclass(eq=False, repr=False)
+class CredentialSecret(betterproto2.Message):
+    """
+    The secret of a credential. A request carries it. No response returns it. For
+    OAuthClientCredentials the client secret is in `value`. `client_secret` is not used by any
+    kind today. The host must convert this message at once into its redacting domain type, and
+    must never log it or print it with Debug.
+    """
+
+    value: "bytes" = betterproto2.field(1, betterproto2.TYPE_BYTES)
+
+    client_secret: "bytes" = betterproto2.field(2, betterproto2.TYPE_BYTES)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "CredentialSecret", CredentialSecret
 )
 
 
@@ -518,6 +809,26 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class DeleteCredentialRequest(betterproto2.Message):
+    credential_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeleteCredentialRequest", DeleteCredentialRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class DeleteCredentialResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeleteCredentialResponse", DeleteCredentialResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class DeliverySettings(betterproto2.Message):
     """
     The time zone and the quiet hours of a principal.
@@ -551,6 +862,23 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class EgressDomains(betterproto2.Message):
+    """
+    A list of egress domains. A message (not a repeated field) lets a request tell an absent value
+    from an empty list.
+    """
+
+    domains: "list[str]" = betterproto2.field(
+        1, betterproto2.TYPE_STRING, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "EgressDomains", EgressDomains
+)
+
+
+@dataclass(eq=False, repr=False)
 class GetAgentRequest(betterproto2.Message):
     agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -569,6 +897,28 @@ class GetAgentResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetAgentResponse", GetAgentResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetCredentialRequest(betterproto2.Message):
+    credential_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetCredentialRequest", GetCredentialRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetCredentialResponse(betterproto2.Message):
+    credential: "Credential | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetCredentialResponse", GetCredentialResponse
 )
 
 
@@ -623,6 +973,16 @@ class GetInboxResponse(betterproto2.Message):
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetInboxResponse", GetInboxResponse
 )
+
+
+@dataclass(eq=False, repr=False)
+class HostPattern(betterproto2.Message):
+    host: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    port: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+
+
+default_message_pool.register_message("paigasus.agents.v1", "HostPattern", HostPattern)
 
 
 @dataclass(eq=False, repr=False)
@@ -689,6 +1049,38 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListCredentialsRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prn: "str | None" = betterproto2.field(
+        2, betterproto2.TYPE_STRING, optional=True
+    )
+
+    page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListCredentialsRequest", ListCredentialsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListCredentialsResponse(betterproto2.Message):
+    credentials: "list[Credential]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListCredentialsResponse", ListCredentialsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ListDeadDeliveriesRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -743,6 +1135,46 @@ class ListInboxesResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ListInboxesResponse", ListInboxesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class OAuthClientCredentialsKind(betterproto2.Message):
+    token_url: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    client_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    scopes: "list[str]" = betterproto2.field(3, betterproto2.TYPE_STRING, repeated=True)
+
+    client_auth: "ClientAuth" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: ClientAuth(0)
+    )
+
+    audience: "str | None" = betterproto2.field(
+        5, betterproto2.TYPE_STRING, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "OAuthClientCredentialsKind", OAuthClientCredentialsKind
+)
+
+
+@dataclass(eq=False, repr=False)
+class OAuthRefreshKind(betterproto2.Message):
+    token_url: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    client_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    scopes: "list[str]" = betterproto2.field(3, betterproto2.TYPE_STRING, repeated=True)
+
+    client_auth: "ClientAuth" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: ClientAuth(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "OAuthRefreshKind", OAuthRefreshKind
 )
 
 
@@ -952,6 +1384,44 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ReplaceCredentialSecretRequest(betterproto2.Message):
+    credential_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    kind: "CredentialKind | None" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    binding: "CredentialBinding | None" = betterproto2.field(
+        3, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    secret: "CredentialSecret | None" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ReplaceCredentialSecretRequest",
+    ReplaceCredentialSecretRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class ReplaceCredentialSecretResponse(betterproto2.Message):
+    credential: "Credential | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ReplaceCredentialSecretResponse",
+    ReplaceCredentialSecretResponse,
+)
+
+
+@dataclass(eq=False, repr=False)
 class RotateWebhookSecretRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -973,6 +1443,20 @@ class RotateWebhookSecretResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "RotateWebhookSecretResponse", RotateWebhookSecretResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class StaticHeaderKind(betterproto2.Message):
+    header: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    format: "HeaderFormat" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: HeaderFormat(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "StaticHeaderKind", StaticHeaderKind
 )
 
 
@@ -1053,6 +1537,13 @@ class UpdateAgentRequest(betterproto2.Message):
     An absent field keeps the stored value.
     """
 
+    egress_domains: "EgressDomains | None" = betterproto2.field(
+        8, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    An absent message keeps the stored value. A present message with no domains clears them.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "UpdateAgentRequest", UpdateAgentRequest
@@ -1068,6 +1559,37 @@ class UpdateAgentResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "UpdateAgentResponse", UpdateAgentResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class UpdateCredentialRequest(betterproto2.Message):
+    credential_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    name: "str | None" = betterproto2.field(2, betterproto2.TYPE_STRING, optional=True)
+
+    state: "CredentialState | None" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, optional=True
+    )
+    """
+    Only ACTIVE and DISABLED are accepted.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "UpdateCredentialRequest", UpdateCredentialRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class UpdateCredentialResponse(betterproto2.Message):
+    credential: "Credential | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "UpdateCredentialResponse", UpdateCredentialResponse
 )
 
 
@@ -1215,6 +1737,124 @@ class AgentServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.AgentService/ListInboxes",
             message,
             ListInboxesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+
+class CredentialServiceStub(betterproto2_grpclib.ServiceStub):
+    """
+    The credential vault. A credential is a secret that the egress proxy injects into the
+    requests of a sandbox for the hosts of its binding. The secret never leaves the host.
+    """
+
+    async def create_credential(
+        self,
+        message: "CreateCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "CreateCredentialResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.CredentialService/CreateCredential",
+            message,
+            CreateCredentialResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_credential(
+        self,
+        message: "GetCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetCredentialResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.CredentialService/GetCredential",
+            message,
+            GetCredentialResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_credentials(
+        self,
+        message: "ListCredentialsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListCredentialsResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.CredentialService/ListCredentials",
+            message,
+            ListCredentialsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def update_credential(
+        self,
+        message: "UpdateCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "UpdateCredentialResponse":
+        """
+        Moves a credential only between ACTIVE and DISABLED, and renames it.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.CredentialService/UpdateCredential",
+            message,
+            UpdateCredentialResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def replace_credential_secret(
+        self,
+        message: "ReplaceCredentialSecretRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ReplaceCredentialSecretResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.CredentialService/ReplaceCredentialSecret",
+            message,
+            ReplaceCredentialSecretResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def delete_credential(
+        self,
+        message: "DeleteCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "DeleteCredentialResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.CredentialService/DeleteCredential",
+            message,
+            DeleteCredentialResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

@@ -37,6 +37,9 @@ plugins:
       - 'message_attribute=.paigasus.iam.v1.User=#[derive(::paigasus_proto::audit::Auditable)]'
       - 'message_attribute=.paigasus.iam.v1.ExternalIdentity=#[derive(::paigasus_proto::audit::Auditable)]'
       - 'message_attribute=.paigasus.gateway.v1.ToolDecisionEvent=#[derive(::paigasus_proto::audit::Auditable)]'
+      # SMA-919 — the secret message gets no derived Debug. lib.rs has a redacting impl. A message
+      # that holds a CredentialSecret then prints it as [REDACTED] through its derived Debug.
+      - 'skip_debug=.paigasus.agents.v1.CredentialSecret'
   - remote: buf.build/community/neoeinstein-tonic:v0.5.0
     out: ../rs/crates/libs/paigasus-proto/src/generated
     opt:

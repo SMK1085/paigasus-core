@@ -172,6 +172,7 @@ async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid,
         instructions: "Be brief.".to_owned(),
         tools: vec!["memory".to_owned()],
         context: None,
+        egress_domains: None,
     };
     match rpc.name {
         "CreateAgent" => client
@@ -183,6 +184,7 @@ async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid,
                     instructions: "Be brief.".to_owned(),
                     tools: vec!["memory".to_owned()],
                     context: None,
+                    egress_domains: None,
                 },
                 token,
             ))
@@ -373,6 +375,7 @@ async fn create_agent_wires_to_agent_admin_and_returns_the_agent() {
                 instructions: "Be brief.".to_owned(),
                 tools: vec!["memory".to_owned()],
                 context: None,
+                egress_domains: None,
             },
             Some(TOKEN),
         ))
@@ -446,6 +449,7 @@ async fn update_agent_wires_and_a_stale_version_is_aborted_with_the_version_meta
         instructions: "i".to_owned(),
         tools: vec![],
         context: None,
+        egress_domains: None,
     };
     let status = client.update_agent(req(update(5), Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::Aborted);
@@ -483,6 +487,7 @@ async fn archive_agent_wires_and_sets_archive_time() {
         instructions: "i".to_owned(),
         tools: vec![],
         context: None,
+        egress_domains: None,
     };
     let status = client.update_agent(req(update, Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::FailedPrecondition);
@@ -595,6 +600,7 @@ fn create_with(context: Option<ContextPolicy>) -> CreateAgentRequest {
         instructions: "i".to_owned(),
         tools: vec![],
         context,
+        egress_domains: None,
     }
 }
 
@@ -607,6 +613,7 @@ fn update_with(version: i64, context: Option<ContextPolicy>) -> UpdateAgentReque
         instructions: "i".to_owned(),
         tools: vec![],
         context,
+        egress_domains: None,
     }
 }
 

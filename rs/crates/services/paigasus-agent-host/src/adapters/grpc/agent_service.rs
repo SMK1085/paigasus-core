@@ -165,6 +165,8 @@ fn agent_message(record: &AgentRecord) -> Agent {
             verbatim_runs: Some(def.context.verbatim_runs),
             summary_max_tokens: Some(def.context.summary_max_tokens),
         }),
+        // The domain type has no egress domains yet. A later task of SMA-794 stores and maps them.
+        egress_domains: Vec::new(),
     };
     set_time!(agent.create_time, record.created_at);
     set_time!(agent.update_time, record.updated_at);

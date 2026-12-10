@@ -71,3 +71,53 @@ fn timer_fired_json_names() {
         ]
     );
 }
+
+#[test]
+fn credential_secret_debug_is_redacted() {
+    use paigasus_proto::paigasus::agents::v1::{CreateCredentialRequest, CredentialSecret, ReplaceCredentialSecretRequest};
+    use prost::bytes::Bytes;
+
+    let secret = CredentialSecret {
+        value: Bytes::from_static(b"s3cr3t-s3cr3t-s3cr3t"),
+        client_secret: Bytes::from_static(b"s3cr3t-s3cr3t-s3cr3t"),
+    };
+    let create = CreateCredentialRequest {
+        secret: Some(secret.clone()),
+        ..Default::default()
+    };
+    let replace = ReplaceCredentialSecretRequest {
+        secret: Some(secret.clone()),
+        ..Default::default()
+    };
+    for text in [
+        format!("{secret:?}"),
+        format!("{secret:#?}"),
+        format!("{create:?}"),
+        format!("{create:#?}"),
+        format!("{replace:?}"),
+        format!("{replace:#?}"),
+    ] {
+        assert!(text.contains("[REDACTED]"), "no redaction marker in {text}");
+        assert!(!text.contains("s3cr3t"), "the text form leaks: {text}");
+        assert!(!text.contains("115, 51"), "the byte-list form leaks: {text}");
+        // The base64 form of the secret starts with this text.
+        assert!(!text.contains("czNjcjN0"), "the base64 form leaks: {text}");
+    }
+}
+
+#[test]
+fn every_new_reason_round_trips() {
+    use paigasus_proto::paigasus::common::v1::ErrorReason;
+
+    let cases = [
+        ("credential-conflict", ErrorReason::CredentialConflict),
+        ("credential-limit-reached", ErrorReason::CredentialLimitReached),
+        ("invalid-credential-field", ErrorReason::InvalidCredentialField),
+        ("credential-changed", ErrorReason::CredentialChanged),
+        ("vault-unavailable", ErrorReason::VaultUnavailable),
+    ];
+    for (wire, reason) in cases {
+        assert_eq!(ErrorReason::from_wire_reason(wire), Some(reason), "{wire}");
+        assert_eq!(reason.as_wire_reason().as_deref(), Some(wire));
+    }
+}

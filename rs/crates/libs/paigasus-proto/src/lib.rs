@@ -60,3 +60,11 @@ pub mod capability;
 
 /// Wire-string helpers for the canonical error registry (`common::v1::ErrorReason`/`ErrorDomain`).
 pub mod error;
+
+/// The generated `CredentialSecret` has no derived `Debug` (`skip_debug` in `buf.gen.yaml`), so
+/// that a message holding it never prints the secret. This impl prints a fixed text.
+impl ::core::fmt::Debug for paigasus::agents::v1::CredentialSecret {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.write_str("CredentialSecret([REDACTED])")
+    }
+}
