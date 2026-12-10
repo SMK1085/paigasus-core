@@ -10,13 +10,17 @@ publish = false
 [dependencies]
 thiserror = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 idna = { workspace = true }
 http = { workspace = true }
 ipnet = { workspace = true }
 zeroize = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
+base64 = { workspace = true }
+# SMA-912: swap to aws-lc-rs. Only `src/seal/aead.rs` names this crate.
+ring = { workspace = true }
+# The agent host holds the sealer as `dyn Sealer`, so its async method needs async-trait.
+async-trait = { workspace = true }
 
 [lints]
 workspace = true
