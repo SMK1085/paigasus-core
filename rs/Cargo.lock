@@ -3839,6 +3839,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "paigasus-telemetry"
+version = "0.0.0"
+dependencies = [
+ "figment",
+ "http",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "url",
+]
+
+[[package]]
 name = "paigasus-test-docker"
 version = "0.0.0"
 dependencies = [
