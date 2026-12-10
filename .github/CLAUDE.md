@@ -349,8 +349,10 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 - `release.yml` must never gain a `pull_request` or `pull_request_target` trigger (SMA-579).
 - Each image releases through **its own chain** in `release.yml`: `images-build-<key>` →
   `approve-images-<key>` → `publish-images-<key>` → `tag-<key>`, for `iam`, `gateway`,
-  `iam-console` and `gateway-console` (SMA-688). `ci/images/chains.toml` is the one registry of
-  the chain keys, their kind, version file, changelog and image names.
+  `iam-console` and `gateway-console` (SMA-688), and `agent-host` (SMA-911).
+  `ci/images/chains.toml` is the one registry of the chain keys, their kind, version file,
+  changelog and image names. The `agent-host` entry also sets `values_path`, because the agent
+  host is no zone: `repo:helm-render` row 8a reads its image at `agentHost.image`.
   `release_plan.py`, `release_decision.py`, `helm_render.py` and `release_guard.py` read it.
   V16 asserts that `release.yml` and `CHAIN_APPROVALS` agree with it.
   `iam` is a string prefix of `iam-console`:
@@ -361,8 +363,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 
   `release_guard.py` V8 asserts that a publisher's job depends, in the job graph,
   on the approval job of ITS OWN chain — a kernel approval job never gates an image push job. All
-  five approval jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
-  `approve-images-iam-console`, `approve-images-gateway-console`) share the
+  six approval jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
+  `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`)
+  share the
   one `release-approval` environment, though. GitHub approves a pending deployment by environment,
   not by job, so one human approval releases every chain that waits for approval in the same run.
   MEASURED on the first live release (run 35648073131, 2026-09-21): the run listed one pending

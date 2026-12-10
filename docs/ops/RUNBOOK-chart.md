@@ -46,6 +46,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `oidc.caBundle.version` | no | Change it after the ConfigMap changes, so all three Deployments restart |
 | `postgres.existingSecret` | yes | A Secret with key `database-url`: the complete Postgres DSN |
 | `postgres.secretVersion` | no | Change it after the Secret changes, so the IAM pod restarts |
+| `agentHost.*` | no | Deploys the agent host. It is off by default and it is not a zone. See `docs/ops/RUNBOOK-agent-host.md` section 6 and `charts/paigasus/README.md` ("The agent host") |
 
 ## 2. Refused combinations
 
@@ -79,6 +80,8 @@ checks, and that file renders on every install. The chart refuses:
 - an `extraEnv` name that the chart sets itself, or a name that starts with such a name and `__`
   (§ 9);
 - `httpRoute` that is not a map, or `httpRoute.enabled` that is not a boolean;
+- a bad `agentHost` block (refusals R0 to R8): see `charts/paigasus/README.md` ("The agent host") and
+  `docs/ops/RUNBOOK-agent-host.md` section 6;
 - with `httpRoute.enabled: true`: an absent, null, empty or non-list `httpRoute.parentRefs`; a
   parentRef without a string `name`; a parentRef with neither `sectionName` nor `port`; an
   `ingress.host` with an upper-case letter;

@@ -394,6 +394,61 @@ them.
 `tests/refusals.sh` holds the five refusals and three valid renders. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
 
+## The agent host (`agentHost`)
+
+`agentHost` deploys `paigasus-agent-host`. It is not a zone. It has no console and no route, and it
+is not in `PAIGASUS_ZONES`. It is off by default (`agentHost.enabled: false`). The operator view is
+in `docs/ops/RUNBOOK-agent-host.md` section 6.
+
+When it is on, the chart renders these objects. Each name is the chart fullname plus
+`-agent-host`, except the ConfigMap. Its name ends in `-agent-host-config`. The release `paigasus`
+of the chart `paigasus` gives `paigasus-paigasus-agent-host` and `paigasus-paigasus-agent-host-config`.
+
+- A ConfigMap with the key `agent-host.toml`. The chart writes `agentHost.configToml` as given.
+  The file always ends with one newline. This does not change the TOML. The chart does not parse it into new text. `toToml` would write `4096` as `4096.0`.
+- A Deployment with the `Recreate` strategy. The pod reads `agent-host.toml` from its working
+  directory, `/etc/paigasus/agent-host`. The ConfigMap checksum is in the pod annotations, so a
+  change to `configToml` restarts the pod.
+- A Service on port 8086.
+- A ServiceMonitor, when `agentHost.metrics.serviceMonitor.enabled` is true.
+- A PrometheusRule, when `agentHost.metrics.prometheusRule.enabled` is true.
+
+Rules for the templates:
+
+- Read `agentHost` only through `paigasus.agentHostInto` in `templates/_agent-host.tpl`. A release
+  that `helm upgrade --reuse-values` upgrades from before this block has no `agentHost` map.
+  The one exception is the map check of R0.
+- The PrometheusRule rules are the bytes of `files/agent-host.rules.yml`. The chart does not send
+  the file through `tpl`, because the annotations hold Prometheus templates. The file must stay
+  byte-equal to `ops/observability/prometheus/rules/agent-host.rules.yml`.
+  `repo:observability-drift` checks this. A rule change edits three files: the source, the copy
+  and `tests/golden/agent-host.yaml`.
+- No secret goes into the ConfigMap. The database DSN comes from `agentHost.database.existingSecret`
+  (key `database-url`). The gateway key and the `secretFiles` entries are mounted files.
+- Row 8a of `repo:helm-render` reads the image tag through `values_path` in
+  `ci/images/chains.toml`. The agent-host chain is `agent-host`. Row 8c lists it in
+  `UNRELEASED_CHAINS` until its first release. The next pull request after the release removes it.
+
+The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh` checks each one.
+
+- R0. `agentHost` is not a map, or `enabled`, `metrics.serviceMonitor.enabled` or
+  `metrics.prometheusRule.enabled` is not a boolean. This refusal also applies when the block is off.
+- R1. `database.existingSecret` is empty.
+- R2. `configToml` is empty, is not a string, or is not valid TOML.
+- R3. `configToml` sets `http_addr` or `database_url`.
+- R4. A URL key in `configToml` holds user info. The keys are `nats.url`,
+  `permissions.decisions.url`, `gateway.base_url`, `iam.grpc_addr` and `memory.s3.endpoint`. A
+  value with no scheme is also checked.
+- R5. The ServiceMonitor is on, and `configToml` sets `metrics.addr` or `metrics.enabled = false`.
+- R6. `gateway.apiKeySecret` is set, and `configToml` sets `gateway.api_key_file`, or has no
+  `gateway.base_url`, or has no `[[models]]` entry.
+- R7. `terminationGracePeriodSeconds` is not larger than `outbox.send_timeout_secs` + 12. The
+  default send timeout is 30 s.
+- R8. A `secretFiles` entry has no `name`, `secretName` or `key`; a `name` is not a DNS-1123 label
+  (at most 56 characters); or two entries have one `name`. The `name` `gateway` is reserved.
+
+R1 to R8 apply only when `agentHost.enabled` is true.
+
 ## The default image tags
 
 Each `image.tag` in `values.yaml` is pinned to the published version of that image. The version
@@ -421,8 +476,11 @@ unrelated rendering details (indentation, key order) and would need a deliberate
 a silent regeneration.
 `tests/golden/iam-dpop.yaml` pins the DPoP projection of SMA-700 (DPoP on with two URLs).
 `tests/golden/iam-history-conditions.yaml` pins the history-conditions projection of SMA-753.
+`tests/golden/agent-host.yaml` pins the agent host (SMA-911). It renders the values file
+`tests/agent-host/values.yaml` and the config `tests/agent-host/agent-host.toml`. The crate test of
+`paigasus-agent-host` parses the same config file.
 
-`tests/render.sh --update` re-baselines all five files from the current chart. This is a deliberate
+`tests/render.sh --update` re-baselines all six files from the current chart. This is a deliberate
 act, done by a human reviewing the resulting diff, never a mechanical step to clear a red. A
 golden-file change is the reviewable artifact of a chart change: read the diff before committing
 it.

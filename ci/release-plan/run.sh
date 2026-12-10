@@ -324,7 +324,8 @@ negative_control() {
   # SMA-688. Every chain output exactly once. `^<key>=` with the `=` is load-bearing: `skip_iam`
   # is a string prefix of `skip_iam-console`, so a pattern without it counts two keys as one.
   for key in skip_iam version_iam skip_gateway version_gateway \
-    skip_iam-console version_iam-console skip_gateway-console version_gateway-console; do
+    skip_iam-console version_iam-console skip_gateway-console version_gateway-console \
+    skip_agent-host version_agent-host; do
     line_count="$(grep -c "^${key}=" "$gh_out_tmp" || true)"
     if [ "$line_count" != "1" ]; then
       printf '  FAIL row 5: GITHUB_OUTPUT held %s line(s) for %s, expected exactly 1\n' \
@@ -335,14 +336,14 @@ negative_control() {
   rm -f "$gh_out_tmp"
 
   # SMA-688. $1 a row label, $2 an output file. Asserts the fail-safe write of spec § 4.3: exactly
-  # nine lines, nothing_to_release=false, and skip_<key>=false and an EMPTY version_<key>= for each
-  # of the four registry keys. The exact line count also catches a line for a key that is not in
+  # eleven lines, nothing_to_release=false, and skip_<key>=false and an EMPTY version_<key>= for
+  # each of the five registry keys. The exact line count also catches a line for a key that is not in
   # the registry (for example skip_IAM_X) and a second verdict line.
   _expect_failsafe_outputs() {
     local label="$1" file="$2" key n
     n="$(grep -c '' "$file" || true)"
-    if [ "$n" != "9" ]; then
-      printf '  FAIL %s: GITHUB_OUTPUT held %s line(s), expected the 9 fail-safe lines\n' \
+    if [ "$n" != "11" ]; then
+      printf '  FAIL %s: GITHUB_OUTPUT held %s line(s), expected the 11 fail-safe lines\n' \
         "$label" "$n" >&2
       printf '  --- %s contents ---\n' "$file" >&2
       cat "$file" >&2
@@ -352,7 +353,7 @@ negative_control() {
       printf '  FAIL %s: nothing_to_release=false was not written\n' "$label" >&2
       failures=$((failures + 1))
     fi
-    for key in iam gateway iam-console gateway-console; do
+    for key in iam gateway iam-console gateway-console agent-host; do
       if ! grep -qx "skip_${key}=false" "$file" || ! grep -qx "version_${key}=" "$file"; then
         printf '  FAIL %s: the fail-safe pair skip_%s=false and version_%s= was not written\n' \
           "$label" "$key" "$key" >&2
@@ -369,8 +370,8 @@ negative_control() {
   # Reordering this file re-arms that trap in one edit, which is why the row exists.
   #
   # SMA-688: without the package manager the wrapper cannot run `release_plan.py --keys`. It reads the keys from
-  # ci/images/chains.toml with sed, and writes all nine outputs fail-safe (spec § 4.3). So the
-  # restricted PATH now also holds `sed`, and the row asserts all nine outputs, not the verdict only.
+  # ci/images/chains.toml with sed, and writes all eleven outputs fail-safe (spec § 4.3). So the
+  # restricted PATH now also holds `sed`, and the row asserts all eleven outputs, not the verdict only.
   #
   # A hermetic PATH, not a guessed one. `PATH=/usr/bin:/bin` would be a silent no-op on any host
   # that installs the package manager system-wide; a directory holding symlinks to exactly the externals this arm
@@ -500,9 +501,9 @@ negative_control() {
   cat > "$stub_root/release_plan.py" <<'PYEOF'
 import sys
 if "--keys" in sys.argv:
-    print("iam\ngateway\niam-console\ngateway-console")
+    print("iam\ngateway\niam-console\ngateway-console\nagent-host")
     raise SystemExit(0)
-print("release-plan: fixture -- a malformed decision missing three chain keys")
+print("release-plan: fixture -- a malformed decision missing four chain keys")
 print("nothing_to_release=true")
 print("skip_iam=true")
 print("version_iam=1.0.0")
@@ -516,10 +517,11 @@ PYEOF
     printf '       key, expected 0 (the fail-safe direction)\n' >&2
     failures=$((failures + 1))
   fi
-  # SMA-688: all nine outputs. The stub names four keys and prints one of them, so every other
-  # key must come from the fail-safe branch.
+  # SMA-688: all eleven outputs (SMA-911: five keys). The stub names five keys and prints one of
+  # them, so every other key must come from the fail-safe branch.
   for key in nothing_to_release skip_iam version_iam skip_gateway version_gateway \
-    skip_iam-console version_iam-console skip_gateway-console version_gateway-console; do
+    skip_iam-console version_iam-console skip_gateway-console version_gateway-console \
+    skip_agent-host version_agent-host; do
     if ! grep -q "^${key}=" "$stub_out"; then
       printf '  FAIL row 9: %s was not written when the checker output was missing a chain key\n' \
         "$key" >&2
@@ -534,7 +536,7 @@ PYEOF
 
   # Rows 10 to 13 — SMA-688, the keys branch (spec § 4.3). Each stub replaces release_plan.py in a
   # COPY of this directory under a stub repository root (the row-9 technique), and gives a --keys
-  # answer the wrapper must refuse. The stub's decision run prints a COMPLETE decision for all four
+  # answer the wrapper must refuse. The stub's decision run prints a COMPLETE decision for all five
   # keys with every skip_ set to true. So a wrapper that runs the decision after a refused --keys
   # answer and trusts it writes true, and the fail-safe assertions red.
   #   Row 10: --keys prints no key.              chains.toml is present -> the bash read, exit 0.
@@ -555,7 +557,7 @@ PYEOF
       empty)   : > "$stub/ci/images/chains.toml" ;;
       missing) : ;;
     esac
-    printf 'import sys\nif "--keys" in sys.argv:\n    sys.stdout.write(%s)\n    raise SystemExit(%s)\nprint("nothing_to_release=true")\nfor k in ("iam", "gateway", "iam-console", "gateway-console"):\n    print(f"skip_{k}=true")\n    print(f"version_{k}=1.0.0")\n' \
+    printf 'import sys\nif "--keys" in sys.argv:\n    sys.stdout.write(%s)\n    raise SystemExit(%s)\nprint("nothing_to_release=true")\nfor k in ("iam", "gateway", "iam-console", "gateway-console", "agent-host"):\n    print(f"skip_{k}=true")\n    print(f"version_{k}=1.0.0")\n' \
       "$keys_body" "$keys_exit" > "$stub/ci/release-plan/release_plan.py"
     out="$(mktemp)"
     GITHUB_OUTPUT="$out" GITHUB_EVENT_NAME=push bash "$stub/ci/release-plan/run.sh" --github-output \

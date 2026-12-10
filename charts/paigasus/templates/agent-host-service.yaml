@@ -1,0 +1,20 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- include "paigasus.validate" . -}}
+{{- if include "paigasus.agentHostEnabled" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "paigasus.agentHostName" . }}
+  # The agent-host labels (SMA-911). The ServiceMonitor selects on them. The IAM Service also has
+  # a port named http, so no other Service of the chart may carry these labels.
+  labels:
+    {{- include "paigasus.agentHostLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "paigasus.agentHostLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8086
+      targetPort: http
+{{- end }}

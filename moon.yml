@@ -366,6 +366,9 @@ tasks:
       - 'rs/crates/libs/paigasus-observability/**/*'
       # The anchor check reads every runbook that a rule's runbook_url names (SMA-910).
       - 'docs/ops/RUNBOOK-*.md'
+      # SMA-911: the chart's PrometheusRule carries a byte copy of agent-host.rules.yml. The
+      # drift test compares the two, so a change to the copy alone must run this task.
+      - 'charts/paigasus/files/**/*'
       # Compiles and links from inside `rs/`, so cargo reads this file on its upward walk and it
       # influences this task's output (SMA-594). Same argument as parity-corpus-drift above.
       - 'rs/.cargo/config.toml'
@@ -1157,10 +1160,11 @@ tasks:
       - 'ci/helm-render/**/*'
       - 'ci/python-env/run.sh'
       # SMA-688: row 8a reads the chain registry and each chain's version file. Without these
-      # five, a version bump that forgets the chart tag serves a cached PASS.
+      # six, a version bump that forgets the chart tag serves a cached PASS.
       - 'ci/images/chains.toml'
       - 'ci/kind/values/**/*'
       - 'contracts/proto/paigasus/common/v1/service_info.proto'
+      - 'rs/crates/services/paigasus-agent-host/Cargo.toml'
       - 'rs/crates/services/paigasus-gateway/Cargo.toml'
       - 'rs/crates/services/paigasus-iam/Cargo.toml'
       - 'ts/apps/gateway-console/package.json'

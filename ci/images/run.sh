@@ -19,7 +19,7 @@
 #        ci/images/run.sh build-console [iam|gateway]   # SMA-513: console image; [iam|gateway] scopes the build
 #        ci/images/run.sh all-consoles                    # SMA-513: build both consoles + smoke; takes no service arg
 #        ci/images/run.sh context-check                   # SMA-671: fail on a host artifact in a Docker build context
-# <key> is a chain key of ci/images/chains.toml: iam, gateway, iam-console or gateway-console.
+# <key> is a chain key of ci/images/chains.toml: iam, gateway, agent-host, iam-console or gateway-console.
 # Two switches of the console smoke (`smoke <console-key>` and `all-consoles`):
 #   PAIGASUS_SMOKE_KERNEL_CONTROL  unset or `on` runs the kernel control row; `off` skips it
 #                                  (release.yml). Any other value is a usage error.
@@ -2764,7 +2764,7 @@ rehearse() {
 
 # One usage string for both the missing-command case and the unknown-command case below, so the
 # two never drift apart. Lists every command the case block accepts, in the order it accepts them.
-USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host] | ci/images/run.sh build-oci <iam|gateway|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
+USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host] | ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
 cmd="${1:?$USAGE}"
 target="${2:-}"
 services=("iam" "gateway")
@@ -2814,18 +2814,12 @@ case "$cmd" in
     ;;
   build-oci)
     if [ -z "$target" ] || [ -z "${3:-}" ]; then
-      echo "usage: ci/images/run.sh build-oci <iam|gateway|iam-console|gateway-console> <outdir>" >&2
+      echo "usage: ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir>" >&2
       exit 1
     fi
     # SMA-688: the pins of the key's own Dockerfile. assert_pins reads rs/Dockerfile and the
     # chisel release; assert_console_pins reads ts/Dockerfile. An unknown key stops here.
     oci_kind="$(kind_for_key "$target")"
-    # SMA-786 spec A7: agent-host is a cargo key for build and smoke only. It has no release
-    # chain, so it has no OCI archive and no publish path.
-    if [ "$target" = agent-host ]; then
-      echo "::error::build-oci does not support agent-host: it has no release chain, no OCI archive and no publish path (SMA-786)." >&2
-      exit 1
-    fi
     if [ "$oci_kind" = npm ]; then assert_console_pins; else assert_pins; fi
     build_oci "$target" "$3"
     ;;

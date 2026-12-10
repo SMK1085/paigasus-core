@@ -732,10 +732,10 @@ yet".
    - add a `## [<version>] - <date>` section to that crate's `CHANGELOG.md`.
    `repo:actionlint` check 11 fails the pull request when the changelog section is missing.
 2. Merge it. The `plan` job selects the service, because its version has no tag.
-3. Approve the `approve-images-<svc>` job. Each chain has its own approval job. All five approval
+3. Approve the `approve-images-<svc>` job. Each chain has its own approval job. All six approval
    jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
-   `approve-images-iam-console`, `approve-images-gateway-console`) use the
-   same `release-approval` environment. GitHub approves a pending deployment by environment, not by
+   `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`) use
+   the same `release-approval` environment. GitHub approves a pending deployment by environment, not by
    job. So one approval releases every chain that waits for approval in the same run. This was
    measured on the first live release (run 35648073131): one approval released both image
    chains. To release
@@ -749,9 +749,26 @@ yet".
 5. After the first push of a new package, set the GHCR package to public and link it to the
    repository. GitHub makes every new package private.
 
+### First release of the agent-host chain (SMA-911)
+
+SMA-911 adds the chain `agent-host` at version `0.4.0`. The merge to `main` plans the tag
+`paigasus-agent-host-v0.4.0`, and `images-build-agent-host` starts at once. The publish job waits
+for the approval. Do these steps in this sequence:
+
+1. Before you approve, create the Docker Hub repository `docker.io/smaschek/paigasus-agent-host`
+   and set it to public. Without it, the `decide` step gets a 401 answer and fails.
+2. Approve the `release-approval` environment for `approve-images-agent-host`.
+3. After the first push, set the GHCR package `paigasus-agent-host` to public and link it to the
+   repository.
+4. At once, open the pull request that removes `UNRELEASED_CHAINS["agent-host"]` from
+   `ci/helm-render/helm_render.py`. The same pull request restores the self-test assertion that
+   `UNRELEASED_CHAINS` "must ship empty". Until that pull request merges, `repo:helm-render` row 8c
+   is red for every pull request that touches a `repo:helm-render` input, because the entry names
+   a chain that now has a tag.
+
 ### Verify a published image
 
-Replace `<svc>` with `iam` or `gateway`, and `<digest>` with the digest from the release job log.
+Replace `<svc>` with `iam`, `gateway` or `agent-host`, and `<digest>` with the digest from the release job log.
 
 Verify the GHCR image:
 
