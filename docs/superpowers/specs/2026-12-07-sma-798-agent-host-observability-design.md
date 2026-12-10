@@ -642,10 +642,29 @@ capture_content = true
   header name and value. The names `content-type`, `content-encoding`, `content-length` and
   `host` are refused. An error names the file and the line number. It never shows the value.
 - A key rotation needs a restart. The runbook says so (R15).
-- **Langfuse headers.** The runbook gives the header set from the current Langfuse docs. The
-  research found two forms (`Authorization: Basic base64(pk:sk)` in older docs, and
-  `Authorization: Bearer` with `langfuse-project-id` in the current page). Nobody tested either
-  against a server. The code does not depend on the form.
+- **Langfuse headers and endpoint.** The current Langfuse docs (checked 2026-12-10 at
+  `langfuse.com/integrations/native/opentelemetry` and the Public API page) give this set. The
+  runbook copies it into the example `headers_file`:
+
+  ```text
+  Authorization: Bearer sk-lf-...
+  langfuse-project-id: <project id>
+  x-langfuse-ingestion-version: 4
+  ```
+
+  - The Bearer token is the secret key only. The current pages do not mention the older
+    `Authorization: Basic base64(pk:sk)` form.
+  - Without `x-langfuse-ingestion-version: 4`, the docs say that ingested data can be late by up
+    to 10 minutes (the Public API page says 15).
+  - The signal URL is `<host>/api/public/otel/v1/traces`. The base `<host>/api/public/otel` is
+    only for clients that append `/v1/traces`. Our `endpoint` is the full signal URL, so we use
+    the first form.
+  - Langfuse accepts OTLP over HTTP/protobuf and HTTP/JSON. It does not accept gRPC. Our
+    exporter uses HTTP/protobuf.
+  - A self-hosted Langfuse must be v3.22.0 or later. The docs tell users with `4xx` errors to
+    upgrade to the latest version.
+  - Nobody tested this set against a server. The code does not depend on it, because the
+    headers come from the file. The first Langfuse deployment confirms it.
 - No exporter in config means no OTel layer, no provider and no new runtime cost.
 
 **Span limits and the memory bound (R13).**
