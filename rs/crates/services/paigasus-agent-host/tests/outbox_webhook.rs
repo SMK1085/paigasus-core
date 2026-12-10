@@ -18,6 +18,8 @@ use paigasus_agent_host::adapters::outbox::resolver::Lookup;
 use paigasus_agent_host::adapters::outbox::webhook::{WebhookChannel, WebhookSettings};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ChannelSnapshot, ClaimedItem, ClaimedSend, FaultReason, OutboxKind, SendResult, WebhookSecret};
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::kx_group;
 use support::tls_receiver::{HOST, TlsReceiver};
 use uuid::Uuid;
 
@@ -336,4 +338,44 @@ async fn the_detail_shows_no_url_path() {
             );
         }
     }
+}
+
+/// A receiver that offers only these key exchange groups. The rest of the provider is the default.
+fn only_groups(groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>) -> Arc<CryptoProvider> {
+    Arc::new(CryptoProvider {
+        kx_groups: groups,
+        ..(*paigasus_tls::provider()).clone()
+    })
+}
+
+/// Send one webhook to this receiver and return the group that the handshake negotiated.
+async fn negotiated_group(receiver: &TlsReceiver) -> Option<rustls::NamedGroup> {
+    let channel = WebhookChannel::new(settings(receiver, true)).expect("build the channel");
+    assert_eq!(channel.send(&claim(&receiver.url("/hook")), &[secret(1)]).await, SendResult::Sent { provider_id: None });
+    let got = receiver.received();
+    assert_eq!(got.len(), 1);
+    got[0].kx_group
+}
+
+/// SMA-912: the real webhook client offers a post-quantum hybrid group, and a receiver that
+/// prefers the default groups picks it.
+#[tokio::test]
+async fn the_webhook_client_negotiates_x25519mlkem768() {
+    let receiver = TlsReceiver::start(200).await;
+    assert_eq!(negotiated_group(&receiver).await, Some(rustls::NamedGroup::X25519MLKEM768));
+}
+
+/// A receiver without ML-KEM (most receivers today) still gets the webhook, over X25519.
+#[tokio::test]
+async fn a_receiver_without_ml_kem_gets_the_webhook_over_x25519() {
+    let receiver = TlsReceiver::start_with_provider(200, only_groups(vec![kx_group::X25519])).await;
+    assert_eq!(negotiated_group(&receiver).await, Some(rustls::NamedGroup::X25519));
+}
+
+/// A receiver that has only secp256r1 needs a HelloRetryRequest, because the client sends key
+/// shares for X25519MLKEM768 and X25519 first. The send still succeeds.
+#[tokio::test]
+async fn a_receiver_that_needs_a_hello_retry_gets_the_webhook_over_secp256r1() {
+    let receiver = TlsReceiver::start_with_provider(200, only_groups(vec![kx_group::SECP256R1])).await;
+    assert_eq!(negotiated_group(&receiver).await, Some(rustls::NamedGroup::secp256r1));
 }

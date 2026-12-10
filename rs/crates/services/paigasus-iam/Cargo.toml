@@ -186,6 +186,12 @@ p256 = { version = "0.14", features = ["pkcs8", "pem"] }
 # workspace (SMA-912, ADR-0029). `axum-server` takes its provider from the rustls features.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
+# The mock IdP builds its `ServerConfig` with `paigasus_tls::provider()`, and the tests compare
+# `rustls::NamedGroup` values (SMA-912).
+rustls = { workspace = true }
+# `tests/support::RecordingAcceptor` names `tokio_rustls::server::TlsStream` to read the negotiated
+# key exchange group after the handshake. Same line as `paigasus-agent-host` (SMA-912).
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 # `adapters::authz::denial_audit` tests — `#[tokio::test(start_paused = true)]` deterministically
 # fast-forwards past `AUDIT_PERSIST_TIMEOUT` instead of a real multi-second sleep (feature-only
 # addition: `tokio` is already a normal dependency above, unified with this for test builds).
