@@ -2,7 +2,8 @@
 
 - Linear: [SMA-798](https://linear.app/smaschek/issue/SMA-798/observability-run-inbox-timer-and-outbox-telemetry)
 - Date: 2026-12-07 (revision 2, after the builder check and the spec challenge)
-- Status: draft, for approval (revision 3: Q1 and Q2 answered)
+- Status: Revision 5 (2026-12-10): section 7 reworked after the phase 2 spec challenge. For approval.
+  Revision 3 was approved on 2026-12-08 (phase 1 shipped as SMA-910, PR 599).
 - Depends on: SMA-790 (Done), SMA-322 (Done), SMA-792 / PR 597 (outbox; must be merged before
   phase 1 code starts)
 
@@ -75,8 +76,10 @@ Tracing must be **pluggable**. Langfuse is a named future target, and other tool
   timestamp** is checked for each instance: `max by (job, instance) (time() - ts)`.
 - C5. A new Docker-backed test binary goes into the `docker-containers` filter in
   `rs/.config/nextest.toml`. `tests/docker_inventory.rs` checks this.
-- C6. New crates must pass `:deny`, `:osv` and `:machete`. The workspace is ring-only:
-  `deny.toml` bans `aws-lc-rs`, `aws-lc-sys`, `openssl-sys` and `native-tls`.
+- C6. New crates must pass `:deny`, `:osv` and `:machete`. ADR-0029 (Accepted 2026-12-08,
+  implemented by SMA-912) makes aws-lc-rs the single rustls provider and reverses the old
+  ring-only rule. `deny.toml` keeps the bans on `openssl-sys` and `native-tls`. A new crate
+  selects no TLS provider of its own (revision 4).
 - C7. A significant choice gets a Notion ADR before code. Phase 2 needs one. Phase 1b needs none:
   it follows the chart's existing patterns and the release-chain procedure of `ci/images/chains.toml`.
 - C8. Linear closes an issue on the first merged PR that names it, and it links PRs by branch
@@ -414,35 +417,208 @@ and `docker.io/smaschek/paigasus-agent-host`. The first release publishes a new 
 
 ## 7. Phase 2 — pluggable trace export
 
-Phase 2 is a second PR, on this branch (SMA-798). It starts after the ADR (7.1) is Accepted.
+Phase 2 is a second PR, on the branch `feature/sma-798-observability-run-inbox-timer-and-outbox`
+(SMA-798). It starts after the ADR (7.1) is Accepted. SMA-911 (phase 1b) is open in parallel.
+If this PR merges first, Linear closes SMA-798 while SMA-911 is still open. That is accepted:
+SMA-911 has its own issue and closes on its own PR.
+
+### 7.0 Changes in revision 5
+
+Revision 5 applies the rulings R1 to R15 on the phase 2 spec challenge (2026-12-10).
+
+- R1. A custom sampler decides the root allow list at span start. It writes an exporter mask
+  into `TraceState`. The `on_end` filter only reads that mask (7.2).
+- R2. `agent_host.run` opens only after a claim returns events. The `agent_host.inbox.claim`
+  span, the attribute `paigasus.claim.empty` and the empty-claim drop are removed (7.3).
+- R3. The HTTP adapter has a timeout for each request, a connect timeout and a 64 KiB cap on the
+  response body. `timeout_secs` is set for each exporter (default 10) (7.2).
+- R4. The host reads no `OTEL_*` variable. The adapter builds the outgoing header map itself, and
+  the code sets every SDK value. A test proves that the variables change nothing (7.2, 8).
+- R5. Shutdown is an explicit `async fn shutdown`. `serve` awaits it on every exit. The
+  processors shut down in parallel, each with a bound (7.2).
+- R6. `langfuse.user.id` is the inbox principal of the run, not the event `source` (7.3).
+- R7. The content rule is a prefix list. It strips span, span event and link attributes. Error
+  events do not become status text or exceptions (7.4).
+- R8. The log test uses the production layer stack, with a positive control and a bite proof
+  (7.4, 8).
+- R9. Three new tests: a blocking exporter, the HTTP adapter against a local server, and one
+  Docker-backed span-tree test with the real runner and committer (8).
+- R10. The host counts dropped spans and export failures through an observer trait. Two new
+  metrics are primed at 0. There is no new alert in phase 2 (7.2).
+- R11. Content capture is a setting of the runner adapter, not of the worker. The telemetry
+  helpers have no OTel type in their signatures (7.2, 7.3, 7.4).
+- R12. `agent_host.timer.fire` opens in `attempt` after the timer row is locked (7.3).
+- R13. Smaller items: span fields, span limits, the memory bound, the CA rule, endpoint and
+  header checks, the digest span, the `traceparent` parser, the `.enter()` ban and the filter
+  targets (7.2, 7.3).
+- R14. `trace_id` and `span_id` in JSON log lines move to a follow-up (section 9).
+- R15. Phase 2 does not wait for another TLS change. A key rotation needs a restart. The chart
+  mount for `headers_file` and the compaction content are follow-ups (7.2, section 9).
 
 ### 7.1 ADR
 
-A new ADR in the paigasus-core "Architecture Decision Records" Notion database: "Pluggable trace
-export from services over OTLP". It records:
+ADR-0030 in the paigasus-core "Architecture Decision Records" Notion database: "Pluggable trace
+export from services over OTLP". The draft is ready for review. It records:
 
 - Services export traces through a list of exporters in config. OTLP over HTTP/protobuf is the
-  first kind. Helikon ADR-5 chose OpenTelemetry with GenAI conventions for the SDK and left export
-  wiring as an example. This ADR covers the service side.
-- The plug-in point (7.2), the content rule (7.4), the root-span allow list, the defaults (no
-  exporter, no export).
-- The HTTP client: built by the service with the ring provider, passed to the OTLP exporter with
-  `with_http_client`, and the CA rule for exporter endpoints (ADD or REPLACE, per `rs/CLAUDE.md`).
-- A principal identifier (for example a CloudEvents `source` that holds a PRN) is metadata, not
-  content. It goes to every exporter, with or without `capture_content` (Sven, Q2, 2026-12-08).
+  first kind. Helikon ADR-5 chose OpenTelemetry with GenAI conventions for the SDK and left the
+  export wiring as an example. This ADR covers the service side.
+- The plug-in point is a serde-tagged enum (7.2). A new kind is a new variant.
+- One tracer provider. A sampler applies the root allow list at span start. Each exporter has a
+  `FilteringProcessor` that applies the mask and the content rule.
+- Content is opt-in for each exporter. An exporter without the opt-in gets no attribute that
+  matches the content prefix list.
+- Config is the only source of telemetry settings. The host reads no `OTEL_*` variable.
+- The service owns the HTTP client: an adapter over the service's `reqwest::Client`, with a
+  timeout. TLS follows ADR-0029. The OTel crates enable no TLS feature and select no rustls
+  provider.
+- A principal identifier is metadata, not content. It goes to every exporter, with or without
+  `capture_content` (Sven, Q2, 2026-12-08).
+- An explicit async shutdown flushes the exporters with a deadline. Dropped spans and export
+  failures are counted through an observer trait.
 - Rejected: a Langfuse SDK per service; a required OpenTelemetry Collector (it stays an option);
-  a trait-object exporter registry (all kinds compile into the binary, so an enum is enough).
+  a trait-object exporter registry (all kinds compile into the binary, so an enum is enough); a
+  `reqwest::blocking::Client`; the root filter in `on_end` only.
 
 ### 7.2 Crate and plug-in point
 
-- A new lib crate `paigasus-telemetry` holds the OTel code. `paigasus-logging` stays small. Its
-  `init` gets a variant that takes an optional extra layer, puts the env filter on the JSON layer
-  only (a per-layer filter), and when the OTel layer is on, adds `trace_id` and `span_id` to JSON
-  log lines.
-- The OTel layer has its own fixed filter: the host's and Helikon's targets at INFO, and
-  `opentelemetry` and the HTTP client crates off. So `RUST_LOG` does not change what is exported.
-- One `SdkTracerProvider` with one span processor for each configured exporter, and one
-  `tracing-opentelemetry` layer over it. So every exporter sees the same trace and span ids.
+**Crate and versions.**
+
+- A new lib crate `paigasus-telemetry` holds the OTel code. Versions (research of 2026-12-10;
+  nothing OTel is in `rs/Cargo.lock` today, and Helikon 0.12 uses OTel only as a
+  dev-dependency, so no shared context type constrains the choice): `opentelemetry`,
+  `opentelemetry_sdk`, `opentelemetry-otlp` and `opentelemetry-http` 0.33.1, and
+  `tracing-opentelemetry` 0.34.0. All with `default-features = false`. `opentelemetry-otlp`
+  gets the features `http-proto` and `trace` only. A probe showed no `aws-lc-*`, `openssl-sys`
+  or `native-tls` from these crates. They need `reqwest` 0.13.1 or later (the workspace has
+  0.13.5).
+- The public helpers of `paigasus-telemetry` have no OTel type in their signatures (R11). The
+  host calls, for example, `link_traceparent(&tracing::Span, &str, &[(&'static str, String)])`,
+  `traceparent_of(&tracing::Span) -> Option<String>`, `set_content(&tracing::Span, key, &str)`
+  and `set_metadata(&tracing::Span, key, &str)`. Only `paigasus-telemetry` names OTel types.
+
+**One provider and the root allow list (R1).**
+
+- `paigasus_telemetry::init` builds one `SdkTracerProvider` and one `tracing-opentelemetry`
+  layer. Each configured exporter adds one chain to the provider: `FilteringProcessor` →
+  `BatchSpanProcessor` → `ObservedExporter` → OTLP `SpanExporter` → `TokioHttpClient`. So every
+  exporter sees the same trace ids and span ids.
+- The rule: **a span goes to exporter X only when the root of its trace is in X's
+  `root_spans`.**
+- The decision is made at span start. A child span ends before its root, so a filter in
+  `on_end` cannot know the root of a child. The challenge showed this. `on_end` therefore only
+  reads a decision that already exists.
+- `RootSampler` implements `ShouldSample` and is the provider's only sampler:
+  - A span with a parent copies the decision and the `TraceState` of its parent.
+  - A root span gets the set of exporters whose `root_spans` holds the span name. An empty set
+    gives `SamplingDecision::Drop`. Otherwise the sampler applies `sample_ratio` (trace id ratio).
+    A sampled root gets `RecordAndSample` and the `TraceState` entry `paigasus=<mask>`. The mask
+    has one bit for each exporter index, in lowercase hex.
+  - So `sample_ratio` applies to allowed roots only, and every child follows its root.
+- The `FilteringProcessor` of exporter `i` reads `span_context.trace_state()` in `on_end`. It
+  passes the span on only when bit `i` is set.
+- Boot refuses more than 32 exporters, so the mask fits in a `u32` (my call).
+- `tracing-opentelemetry` 0.34 starts the OTel span late: at the first enter, at the first child,
+  or at the close. The sampler runs then. A host root span sets no `otel.name`, so its name at
+  that time is the name in `root_spans`.
+- The mask is local. The host never writes a `tracestate` into an outgoing `traceparent`, and it
+  ignores an incoming `tracestate` (R13).
+- `nats_message` and the other existing roots are not in the default lists. They get `Drop`, so
+  their spans are not recorded and reach no exporter.
+
+**The `FilteringProcessor`.** Its `on_end` takes the `SpanData` and does these steps in order:
+
+1. It returns at once when bit `i` of the mask is not set. This is not a drop. It is not counted.
+2. When the exporter has no `capture_content`, it removes every content attribute (7.4).
+3. It truncates every string attribute value to 32 KiB: on the span, on each span event and on
+   each link (R13).
+4. When its in-flight count is at `max_queue_size`, it drops the span and counts it with the
+   reason `queue_full`. After the shutdown starts, it drops the span with the reason `shutdown`.
+5. Otherwise it adds 1 to the in-flight count and passes the span to the inner
+   `BatchSpanProcessor`. The `ObservedExporter` subtracts the batch length after each export,
+   success or failure.
+
+The in-flight count covers the queued spans and the spans in an export. So the inner queue of the
+batch processor never overflows without a count. `on_end` never blocks the run path.
+
+**The HTTP adapter (R3, R4).**
+
+- The `BatchSpanProcessor` runs on its own OS thread and drives the export with
+  `futures_executor::block_on`. That thread has no tokio runtime. An async `reqwest::Client` is
+  not supported there directly.
+- `paigasus-telemetry` therefore has a `TokioHttpClient` that implements
+  `opentelemetry_http::HttpClient`. It holds a `reqwest::Client`, a tokio `Handle` captured at
+  `init`, the endpoint URL, the exporter's header map and the timeout.
+- `send_bytes` spawns the request on the runtime through the `Handle`. Inside the spawned task,
+  `tokio::time::timeout(timeout_secs, ..)` bounds the request and the body read. The timer runs
+  inside the task because the batch thread has no runtime for a tokio timer.
+- The caller holds the `JoinHandle` in an abort-on-drop guard. When the export future is dropped,
+  the guard aborts the task. A spawn after the runtime stopped returns an error, not a panic.
+- The `reqwest::Client` sets `connect_timeout` to the smaller of 5 s and `timeout_secs`. It
+  follows no redirect (`redirect::Policy::none()`), so a header is never sent to a second host.
+- The adapter reads at most 64 KiB of the response body. It discards the rest.
+- `timeout_secs` is set for each exporter (default 10, range 1 to 60).
+- The adapter sends each request to the configured `endpoint`, as given. `opentelemetry-otlp`
+  0.33 also uses `with_endpoint` as given and appends nothing (research, 2026-12-10).
+- The adapter builds the outgoing header map itself. From the SDK request it keeps only
+  `content-type` and `content-encoding`. Then it adds the headers of the exporter's
+  `headers_file`. It drops every other SDK header. The code does not call `with_headers`.
+- Why: the OTLP builder reads `OTEL_EXPORTER_OTLP_HEADERS` and
+  `OTEL_EXPORTER_OTLP_TRACES_HEADERS` at build time and adds them to every request
+  (`opentelemetry-otlp` 0.33.1, `exporter/http/mod.rs:293-298`). The own header map stops that.
+- Rejected: `reqwest::blocking::Client`. It starts a second runtime thread and needs the
+  `blocking` feature.
+
+**No environment configuration (R4).**
+
+- The host reads no `OTEL_*` variable. The host config is the only source.
+- The code sets each value that the SDK can also read from the environment: the protocol
+  (HTTP/protobuf), the compression (none), the timeout, every `BatchConfig` field
+  (`max_queue_size`, `max_export_batch_size`, `scheduled_delay`, `max_export_timeout`,
+  `max_concurrent_exports` = 1), the sampler, the `SpanLimits` and the `Resource`.
+- The `Resource` comes from `Resource::builder_empty()` with `service.name` and
+  `service.version`. So `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME` change nothing.
+- If the 0.33 builder exposes a retry policy, the code sets it too. A retry runs on the batch
+  thread, so it does not block the run path.
+- A test sets each variable that the SDK reads and checks that nothing changes (section 8).
+
+**TLS and the CA rule (R13, R15).**
+
+- Each exporter has its own `reqwest::Client`. The host builds it after the process TLS setup
+  (ADR-0029, and the provider that the host installs at boot today).
+- The OTel crates enable no TLS feature and select no rustls provider. Phase 2 does not wait for
+  another TLS change. It uses the host's TLS setup that exists when it merges.
+- `extra_ca_bundle_path` (optional, for each exporter) **ADDS** to the trust store, as the other
+  `extra_` knobs do (`rs/CLAUDE.md`). It is the eleventh CA knob, and it is on the ADD side.
+
+**Config and its checks.** The repo's style applies: figment, the `AGENT_HOST_` env prefix,
+secrets in `*_file` paths with redacted `Debug` and `Serialize`.
+
+```toml
+[telemetry.traces]
+sample_ratio = 1.0                       # applies to allowed roots; children follow the root
+shutdown_timeout_secs = 5
+
+[[telemetry.traces.exporters]]
+kind = "otlp"
+name = "tempo"                           # the metric label `exporter`; bounded by config
+endpoint = "http://localhost:4318/v1/traces"
+capture_content = false                  # default
+root_spans = ["agent_host.run", "agent_host.compaction", "agent_host.timer.fire"]  # default
+timeout_secs = 10                        # default
+max_queue_size = 2048                    # default
+max_export_batch_size = 512              # default
+scheduled_delay_ms = 5000                # default
+
+[[telemetry.traces.exporters]]
+kind = "otlp"
+name = "langfuse"
+endpoint = "https://cloud.langfuse.com/api/public/otel/v1/traces"
+headers_file = "/run/secrets/langfuse-otlp-headers"   # redacted; never inline
+extra_ca_bundle_path = "/etc/ssl/extra/ca.pem"        # optional; ADDS
+capture_content = true
+```
+
 - The plug-in point is a serde-tagged enum:
 
   ```rust
@@ -452,96 +628,224 @@ export from services over OTLP". It records:
 
   A new backend kind is a new variant and one `match` arm in `paigasus-telemetry`. No service
   changes.
-- Each exporter's processor is wrapped in a `FilteringProcessor` (a `SpanProcessor` whose
-  `on_end` takes the `SpanData`, applies the exporter's rules, and passes it to the inner
-  `BatchSpanProcessor`). The rules are: the root-span allow list, the empty-claim drop (7.3), and
-  the content strip (7.4).
-- Config, in the repo's style (figment, `AGENT_HOST_` env prefix, secrets in `*_file` paths with
-  redacted `Debug` and `Serialize`):
-
-  ```toml
-  [telemetry.traces]
-  sample_ratio = 1.0                       # parent-based
-
-  [[telemetry.traces.exporters]]
-  kind = "otlp"
-  name = "tempo"                           # bounded by config; used in logs
-  endpoint = "http://localhost:4318/v1/traces"
-  capture_content = false                  # default
-  root_spans = ["agent_host.run", "agent_host.compaction", "agent_host.timer.fire"]  # default
-
-  [[telemetry.traces.exporters]]
-  kind = "otlp"
-  name = "langfuse"
-  endpoint = "https://cloud.langfuse.com/api/public/otel/v1/traces"
-  headers_file = "/run/secrets/langfuse-otlp-headers"   # redacted; never inline
-  capture_content = true
-  ```
-
-  The builder confirms whether the pinned `opentelemetry-otlp` appends `/v1/traces` to the
-  endpoint, and the examples and the runbook follow that.
+- `endpoint` is the full signal URL, so the path `/v1/traces` is part of the value.
+- Boot checks each exporter. A bad exporter config fails the boot. A backend that is down never
+  fails the boot (R13). Boot refuses:
+  - a `name` that is not unique or does not match `[a-z0-9_-]{1,32}` (my call; A1);
+  - an `endpoint` that does not parse, or whose scheme is not `http` or `https`;
+  - an `endpoint` with userinfo or with a query;
+  - an `http://` endpoint to a host that is not loopback, when `headers_file` is set or
+    `capture_content` is true;
+  - an empty `root_spans`, a `timeout_secs` out of range, or a `sample_ratio` outside 0 to 1;
+  - more than 32 exporters.
+- `headers_file` is parsed strictly at boot. Each non-empty line is `Name: value`, with a valid
+  header name and value. The names `content-type`, `content-encoding`, `content-length` and
+  `host` are refused. An error names the file and the line number. It never shows the value.
+- A key rotation needs a restart. The runbook says so (R15).
+- **Langfuse headers.** The runbook gives the header set from the current Langfuse docs. The
+  research found two forms (`Authorization: Basic base64(pk:sk)` in older docs, and
+  `Authorization: Bearer` with `langfuse-project-id` in the current page). Nobody tested either
+  against a server. The code does not depend on the form.
 - No exporter in config means no OTel layer, no provider and no new runtime cost.
-- Memory bounds (A4): each batch processor has a set `max_queue_size` and
-  `max_export_batch_size`, and drops spans when its queue is full. `SpanLimits` for events and
-  links are raised to at least `claim.batch_limit` (500), or the overflow is counted in an
-  attribute `paigasus.events.dropped`. Export errors go to the log at a rate limit.
-- Shutdown flushes the provider with a deadline. `init` returns a guard that does this.
-- `content_capture: bool` (true when at least one exporter has `capture_content`) is returned by
-  the telemetry init and injected into the worker settings. No global.
+
+**Span limits and the memory bound (R13).**
+
+- `SpanLimits` are set in code: at most 628 events for each span (500 for the claim batch limit,
+  plus 128) and 500 links. The other limits keep the SDK defaults (128).
+- The host adds no attribute for dropped events or links. The OTLP `dropped_*_count` fields
+  carry that.
+- The memory bound for one exporter is `max_queue_size` spans. A span holds at most 128
+  attributes, 628 events and 500 links, and every string value is at most 32 KiB. The bound
+  applies to each exporter on its own.
+
+**Visibility (R10).**
+
+- `paigasus-telemetry` has a trait `TraceExportObserver`. It has no dependency on a metrics crate.
+  It reports `spans_dropped(exporter, reason, count)` and `export_failed(exporter)`.
+- The `ObservedExporter` counts each failed export. It logs the failure at a rate limit: at most
+  one warning for each exporter in 60 s, with the count since the last warning. The log line holds
+  the exporter name and the HTTP status or the error class. It never holds a header value or the
+  response body.
+- The host implements the observer with two metrics in `names.rs` and `names::ALL` (C1):
+
+  | Name | Type | Labels |
+  |---|---|---|
+  | `agent_host_trace_spans_dropped_total` | counter | `exporter`, `reason` (`queue_full`, `shutdown`) |
+  | `agent_host_trace_export_failures_total` | counter | `exporter` |
+
+- `exporter` is the configured name. Config bounds it, so it is not an id (A1).
+- The host primes both counters at 0 for each configured exporter and each `reason`.
+- The runbook gets an entry for the two counters. Phase 2 adds no alert (follow-up, section 9).
+
+**Shutdown (R5).**
+
+- `init` returns a `Telemetry` value with `async fn shutdown(self, deadline: Duration)`.
+  `Telemetry` owns the processors through a wrapper. The provider gets a thin delegate for each.
+- `shutdown` calls `shutdown_with_timeout(deadline)` on all processors in parallel, each in its
+  own `tokio::task::spawn_blocking`. The SDK call blocks its thread, and the `TokioHttpClient`
+  needs the runtime, so the runtime must still run.
+- `telemetry.traces.shutdown_timeout_secs` (default 5) is the deadline for each processor.
+- `serve` in `main.rs` loads and checks the config and calls `init`. Its body then moves into an
+  inner function. `serve` awaits `telemetry.shutdown(..)` on every result of that function, after
+  the drain and before `serve` returns.
+- Today `serve` returns from several places: the `?` exits, the shutdown signal during boot
+  (`main.rs:306`), a boot failure after the bind (`main.rs:312`) and the end after the drain
+  (`main.rs:404`). All of them now go through the one awaited shutdown.
+- `drain_for` plus `shutdown_timeout_secs` must fit in the termination grace period of the pod.
+  The runbook says so.
+
+**Logging and the layer filter.**
+
+- `paigasus-logging` stays small. Its `init` (today `init(service, default_level)` at
+  `paigasus-logging/src/lib.rs:28`, with one global env filter) gets a variant that takes an
+  optional extra layer. The env filter moves onto the JSON layer only (a per-layer filter).
+- JSON log lines get no `trace_id` and no `span_id` in phase 2 (R14, section 9).
+- The OTel layer has its own fixed filter: the Helikon target prefix `paigasus::core` and the
+  host's target `paigasus_agent_host` at INFO. Every other target is off, `opentelemetry*`,
+  `reqwest` and `hyper` included. So `RUST_LOG` does not change what is exported.
+- The layer is built with `with_location(false)`, `with_threads(false)`,
+  `with_tracked_inactivity(false)`, `with_error_events_to_status(false)` and
+  `with_error_events_to_exceptions(false)` (R7). So spans carry no `code.*`, `thread.*` or
+  busy/idle attributes, and an error event sets no status and adds no exception.
+- A `tracing` event inside an exported span becomes an OTel span event. The fixed filter decides
+  which events pass.
 
 ### 7.3 Spans in the agent host
 
-- `agent_host.run` — the root span (explicit `parent: None`) for one claim. Attributes:
-  `paigasus.run.id`, `paigasus.inbox.id`, `paigasus.thread.id`, `paigasus.agent.id`,
-  `paigasus.run.event_count`, at the end `paigasus.run.class` and the token totals. Span
-  attributes may hold ids; metric labels may not (A1).
-  - A claim that returns no events sets `paigasus.claim.empty = true`. The `FilteringProcessor`
-    drops such roots, so an empty claim exports nothing.
-  - **Links:** for each event whose envelope has a valid CloudEvents distributed-tracing
-    `traceparent` extension, one span link to that context, with link attributes
-    `cloudevents.event_id`, `cloudevents.event_source`, `cloudevents.event_type`.
-  - **Span events:** for each event, one span event `cloudevents.event` with the same three
-    attributes. So every event is in the trace, keyed by its CloudEvents id, with or without
-    `traceparent` (N6).
-  - Langfuse values: the host passes a `TracerHandle` with session id = thread id and the tag
-    `agent-host` into the run context (today it passes `TracerHandle::default()`, so this is a
-    host change). `langfuse.user.id` gets the principal PRN of the trigger, because a principal
-    identifier is metadata (Q2). My call: the `source` of the first event in the claim, when that
-    `source` is a PRN. Otherwise the attribute is not set.
-- `agent_host.inbox.claim` — a child around `claim_events`.
-- Helikon `invoke_agent` / `chat` / `execute_tool` — children of `agent_host.run`, with no
-  change to Helikon. Rule: the future that holds the claim, the run and the commit is wrapped with
-  `.instrument(span)`. No `enter()` guard is held across an `await`. The lease keeper heartbeat
-  task stays out of the run trace. (Helikon core 0.9 and runtime-tokio 0.4 start no task.)
-- `agent_host.run.commit` — a child around `commit_record`, with one child
-  `agent_host.run.commit.attempt` for each attempt (attribute `paigasus.commit.attempt`, error
-  status on rollback). `agent_host.outbox.write` is a child of the attempt span, with
+**Rules for every span.**
+
+- A future is attached to its span with `.instrument(span)`. A nextest in the agent host fails
+  when `src/` holds `.enter()` (R13). `in_scope` around a synchronous closure stays allowed: it
+  cannot hold a guard across an `await`.
+- The lease keeper heartbeat task stays out of the run trace. (Helikon core 0.9 and runtime-tokio
+  0.4 start no task.)
+- Span attributes may hold ids. Metric labels may not (A1).
+
+**`agent_host.run`** — the root span (explicit `parent: None`) for one claim with events.
+
+- The span opens only after `keeper.claim(..)` returns `Ok(Some(claim))` (`run.rs:144-146`, R2).
+  An empty claim opens no span.
+- The serve loop (`run.rs:130-176`) calls one new function `claim_and_run` for each claim. It
+  times the claim, opens the root span on `Some`, and awaits `run_claim` and the commit with
+  `.instrument(span)` (R13).
+- Attributes: `paigasus.claim.duration_ms` (the time of the claim call), `paigasus.run.id`,
+  `paigasus.inbox.id`, `paigasus.thread.id`, `paigasus.agent.id`, `paigasus.run.event_count`,
+  and at the end `paigasus.run.class` and the token totals.
+- The span declares every field at creation. The ids are declared `Empty` and recorded right
+  after creation (R13). `count_run` (`run.rs:592`) records `paigasus.run.class` on the current
+  span, so each run end records its class once.
+- Status (R7): the host sets the status from the run class. `transient`, `deterministic`,
+  `host_fault` and `discarded` set `ERROR`. `completed`, `screened` and `shutdown` leave it unset
+  (my call).
+- An empty claim can move events to `dead` (`reason="max_attempts"`). It exports no trace. The
+  metric `agent_host_inbox_events_dead_total` and `AgentHostDeadLetterGrowth` (5.6) cover it.
+- **Links:** for each event whose envelope has a valid CloudEvents distributed-tracing
+  `traceparent` extension, one span link to that context, with link attributes
+  `cloudevents.event_id`, `cloudevents.event_source`, `cloudevents.event_type`. The host calls
+  `link_traceparent`.
+- **`traceparent` parser (R13):** it accepts version `00` only, exactly 55 characters, lowercase
+  hex, a trace id and a span id that are not all zero, and two flag digits. It ignores
+  `tracestate`. A value that fails gives no link and no error.
+- **Span events:** for each event, one span event `cloudevents.event` with the same three
+  attributes. So every event is in the trace, keyed by its CloudEvents id, with or without
+  `traceparent` (N6).
+
+**Langfuse metadata (R6, R11).**
+
+- `HelikonAgentRunner::run` (`runner.rs:133-155`) builds a `TracerHandle` with
+  `TracerHandle::builder()`: `with_session_id` (the thread id), `with_user_id` (the principal)
+  and `with_tag("agent-host")`.
+  `run_context` in `adapters/helikon/permissions.rs` (about line 224) gets a new parameter for it.
+  Today it passes `TracerHandle::default()`.
+- The user id is the inbox principal `spec.principal`, as canonical PRN text. It is not the
+  `source` of an event: the HTTP ingress sets `source` to `urn:paigasus:agents:http:<prn>`
+  (`ingress.rs:37,104`), and a timer event has a host `source`. A principal identifier is metadata
+  (Q2), so it goes to every exporter.
+- Phase 2 adds no `actorprn` attribute.
+- Helikon core 0.9 then records the `langfuse.*` fields on its `agent.run` span (`invoke_agent`)
+  and on each `agent.turn` span (`agent.rs:992-1019`, `1444-1464`).
+- The runner also sets `langfuse.session.id` and `langfuse.user.id` on `agent_host.run` with
+  `set_metadata`, so the trace root carries them too. `HelikonAgentRunner::flush` does the same
+  on the compaction root.
+- Known gap: Helikon records `langfuse.trace.tags` as a JSON string, and Langfuse expects a
+  string array. The host does not work around this. Follow-up in the Helikon repo (section 9).
+
+**Children of `agent_host.run`.** The span tree of one run with a tool call and an outbox write
+is (R9):
+
+```text
+agent_host.run
+├── invoke_agent <agent>            (Helikon `agent.run`)
+│   └── agent.turn
+│       ├── chat <model>
+│       └── execute_tool <tool>
+└── agent_host.run.commit
+    └── agent_host.run.commit.attempt
+        └── agent_host.outbox.write
+```
+
+- Helikon `agent.run` has no explicit parent (`agent.rs:992`), so the current span
+  `agent_host.run` becomes its parent. This needs no Helikon change.
+- `agent_host.run.commit` is a child around `commit_record` (`run_commit/commit.rs:86`). It has one
+  child `agent_host.run.commit.attempt` for each `attempt`, with the attribute
+  `paigasus.commit.attempt` and the status `ERROR` on a rollback.
+- `agent_host.outbox.write` is a child of the attempt span around `write_outbox`, with
   `paigasus.outbox.message_count`.
-- Compaction (the flush turn and the summary call) runs after `run_claim`. It gets its own root
-  `agent_host.compaction` with a link to the run span, so its Helikon spans do not become orphan
-  traces.
-- `agent_host.outbox.deliver` — a root span for each send in the outbox loop, with `kind`, the
-  result and `paigasus.run.id`. (My call: no stored `traceparent` on `outbox_message`, to keep
-  the SMA-792 code untouched; the run id joins them.) It is not in the default `root_spans` list.
-- `agent_host.timer.fire` — a short root span in the scheduler fire. The timer event it inserts
-  gets a `traceparent` extension, so the run that handles it links to the fire.
-- `nats_message` and other existing roots are not in the default allow list, so they do not reach
-  an exporter.
+
+**`agent_host.compaction`.** The compaction (the flush turn and the summary call) runs after the
+run. It gets its own root `agent_host.compaction`, so its Helikon spans do not become orphan
+traces. The host creates this span while it still holds the run span, calls
+`compaction_span.follows_from(&run_span)`, and then drops the run span (R11). A `tracing` span
+closes when its last handle drops, so the host does not hold the run span during the compaction.
+The compaction root carries no content in phase 2 (R15).
+
+**`agent_host.outbox.deliver`.** A root span for each send in the outbox loop
+(`outbox_loop.rs`, the spawned send task). Attributes: `paigasus.outbox.kind`, the result, and
+`paigasus.run.id` of the head item (`ClaimedSend.items[0].run`). A digest send also gets
+`paigasus.outbox.digest_size` (the item count). The span never holds `subject` or `body` (R13).
+(My call: no stored `traceparent` on `outbox_message`, to keep the SMA-792 code untouched; the
+run id joins them.) It is not in the default `root_spans`.
+
+**`agent_host.timer.fire` (R12).** A short root span in the scheduler fire.
+
+- `PgScheduler::attempt` (`scheduler.rs:253`) opens it after the `SELECT … FOR UPDATE OF t SKIP
+  LOCKED` returns a row (`scheduler.rs:261-264`) and before `build_fire_event`. A pass with no
+  due row opens no span. The rest of the fire runs inside the span.
+- `build_fire_event` gets a new parameter `traceparent: Option<&str>`. The value comes from
+  `traceparent_of(&span)`, only when the span is sampled. The event then carries a `traceparent`
+  extension, so the run that handles it links to the fire.
+- A fire that retries writes a new `traceparent`. That is not a payload mismatch: the duplicate
+  check compares the type and the data only (`inbox_repository.rs:147`).
+- `fire_due` (`scheduler.rs:408-416`) opens no span. Each fire is its own root.
 
 ### 7.4 Content
 
-- Content means the run input text (the rendered events) and the run output text, with the
-  GenAI input-message and output-message attribute keys. The builder confirms which keys Langfuse
-  shows as input and output, and uses those.
-- Content is set only through one helper that calls `OpenTelemetrySpanExt::set_attribute`. That
-  path is OTel-only, so the JSON log layer never sees content. Content is never a `tracing` field.
-- The keys are in one closed constant `CONTENT_KEYS`. The `FilteringProcessor` of an exporter
-  without `capture_content` removes these keys from span attributes and from span event
-  attributes.
-- The host sets content only when `content_capture` is true.
+- Content means the run input text (the rendered events of the user turn) and the run output
+  text. `HelikonAgentRunner::run` sets them on `agent_host.run` with `set_content`, as
+  `langfuse.observation.input` and `langfuse.observation.output` (R11). Langfuse reads these keys
+  first (research, 2026-12-10). Tempo shows them as plain attributes.
+- `content_capture: bool` (true when at least one exporter has `capture_content`) is a field of
+  `HelikonAgentRunner`. `main.rs` sets it when it builds the runner. It is not a worker setting,
+  and there is no global (R11). The runner sets content only when the field is true.
+- `set_content` calls `OpenTelemetrySpanExt::set_attribute`. That path is OTel-only, so the JSON
+  log layer never sees content. Content is never a `tracing` field.
 - Each content attribute is truncated to 32 KiB, with `paigasus.content.truncated = true`.
-- Tests: two in-memory exporters, one with and one without `capture_content`; and a run with
-  content capture on writes no content to the JSON log (`paigasus_logging::test_support`).
+- **The content rule (R7).** An attribute is content when its key equals one of these prefixes or
+  starts with it. The list is one closed constant `CONTENT_KEY_PREFIXES`:
+  - `gen_ai.prompt`, `gen_ai.completion`, `gen_ai.input.`, `gen_ai.output.`,
+    `gen_ai.tool.call.`;
+  - `langfuse.observation.input`, `langfuse.observation.output`, `langfuse.trace.input`,
+    `langfuse.trace.output`;
+  - `mlflow.span`, `input.value`, `output.value`.
+- The `FilteringProcessor` of an exporter without `capture_content` removes these keys from span
+  attributes, span event attributes and link attributes.
+- The list also covers keys that the host does not set today. So a later setter cannot leak
+  content through the strip.
+- Error strings and the fields of `tracing` events follow the JSON-log rule, not the content rule.
+  Such a field is in the JSON log already, so it may also be in a span event. The JSON-log rule
+  (A2) keeps content out of both. The layer turns no error event into a status text or an
+  exception (7.2).
+- Tests: section 8.
 
 ### 7.5 Local stack
 
@@ -553,18 +857,17 @@ export from services over OTLP". It records:
 - The agent-host dashboard gets a row **Traces** with a Tempo search panel (TraceQL
   `{ name = "agent_host.run" }`).
 - Verification: start the local stack and the agent host with the scripted test model, send one
-  event that makes the agent use a tool and write to the outbox, and see one trace:
-  `agent_host.run` → `agent_host.inbox.claim`, `invoke_agent` → `chat` / `execute_tool`,
-  `agent_host.run.commit` → attempt → `agent_host.outbox.write`, with a `cloudevents.event` span
-  event for the trigger. The runbook records the steps. An automated test with an in-memory
-  exporter checks the span tree, the links, the empty-claim drop and the root allow list.
+  event that makes the agent use a tool and write to the outbox, and see one trace with the tree
+  of 7.3, with `paigasus.claim.duration_ms` on the root and a `cloudevents.event` span event for
+  the trigger. The runbook records the steps.
+- The automated tests of section 8 (phase 2 rows) pass, and each one is proven to bite.
 
 ## 8. Testing summary
 
 | What | How |
 |---|---|
 | Metric names | `names.rs` registration tests, `repo:observability-drift` |
-| Primes | one `prime_*_at_zero` test for each new prime |
+| Primes | one `prime_*_at_zero` test for each new prime, the two trace counters included (phase 2) |
 | Buckets | one render test for each override |
 | Takeover counter | `*_pg`: expired with no release → +1; released then taken → +0; first take → +0; a release that commits while a take waits → +0; a take that rolls back → +0 |
 | Inbox sampler | `*_pg`: values, the cap, the `not_before` base time, the timestamp not set on a failed read |
@@ -572,7 +875,18 @@ export from services over OTLP". It records:
 | Fire lag, delivery latency, per-run tokens | `*_pg` or unit tests on rendered text |
 | Alerts | promtool tests (5.6), Rust fault test (6), runbook anchor check |
 | Chart | golden case `agent-host`, refusal test, rules-copy drift check (phase 1b) |
-| Span tree, links, filters, content | in-memory exporter tests (phase 2) |
+| Root allow list (phase 2) | in-memory exporters: a child of an allowed root reaches only the exporters whose list holds the root; a root in no list gives `Drop`; `sample_ratio` applies to allowed roots only; the mask survives a child that ends before its root |
+| Content strip (phase 2) | two in-memory exporters, one with and one without `capture_content`; one key for each prefix, on a span, a span event and a link; the 32 KiB cap |
+| Content not in the JSON log (phase 2) | the production layer stack on a thread-local subscriber: a new `paigasus_logging::test_support` variant with the JSON layer on a buffer writer and the OTel layer over an in-memory exporter, `capture_content = true`. Positive control: the marker is in the exported span. Check: the marker is not in the JSON text. Bite proof: change `set_content` to `Span::record` and see the check fail |
+| Blocking exporter (phase 2) | an exporter whose export never returns: runs take their normal time, the in-flight count stays at `max_queue_size`, and `queue_full` drops are counted |
+| HTTP adapter (phase 2) | `TokioHttpClient` against a local axum server on a `multi_thread` runtime: the path is the configured endpoint as given; the header set is exact; the body decodes as an OTLP protobuf request; a server that never answers gives an error within `timeout_secs` plus 1 s, and the task is aborted |
+| No `OTEL_*` effect (phase 2) | one test process sets `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, the `*_TIMEOUT`, `*_COMPRESSION` and `*_PROTOCOL` variables, the four `OTEL_BSP_*` variables, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, the three `OTEL_SPAN_*_COUNT_LIMIT` variables, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SERVICE_NAME` and `OTEL_SDK_DISABLED`, and checks that the request, the resource and the limits do not change |
+| Config checks (phase 2) | one refusal test for each rule of 7.2; a `headers_file` error names the line number and not the value; a backend that is down does not fail the boot |
+| `traceparent` (phase 2) | valid input gives a link; negative tests: uppercase hex, version other than `00`, zero trace id, zero span id, a wrong length, extra fields; `tracestate` is ignored |
+| Span tree (phase 2) | one Docker-backed `*_pg` test with `HelikonAgentRunner`, the scripted test model and `PgRunCommitter`, in the `docker-containers` filter (C5): the tree of 7.3, the links, the span events, `paigasus.claim.duration_ms`, the status from the class, and no span for an empty claim |
+| Timer, compaction, outbox spans (phase 2) | the fire event carries the `traceparent` of `agent_host.timer.fire`; `agent_host.compaction` has a link to the run; `agent_host.outbox.deliver` has the head run id and `paigasus.outbox.digest_size`, and no subject or body |
+| Shutdown (phase 2) | the processors shut down in parallel, each within `shutdown_timeout_secs`; a processor whose shutdown blocks does not hold the others past the deadline |
+| No `.enter()` (phase 2) | a nextest in the agent host fails on `.enter()` in `src/` |
 | No exporter configured | the subscriber builds with no OTel layer |
 | `RUST_LOG=warn` | spans are still exported |
 
@@ -582,10 +896,17 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 
 - Cost per run, when the Gateway reports a price for each call (N1).
 - Helikon: content for each model call and tool call under an opt-in (N4).
+- Helikon: record `langfuse.trace.tags` as a string array, not a JSON string (7.3).
 - Trace export for IAM and the gateway, and `traceparent` on gateway calls (N3).
 - `traceparent` injection in event producers (N6).
 - ~~The outbox latency base time when SMA-792 PR 2 adds pacing (5.7).~~ Done on 2026-12-08: see 5.7.
 - The agent host in the kind e2e (6A.4).
+- `trace_id` and `span_id` in JSON log lines when the OTel layer is on (R14).
+- An alert on `agent_host_trace_export_failures_total` and `agent_host_trace_spans_dropped_total`
+  (R10).
+- The chart: a mount for `headers_file`, and a termination grace period that holds `drain_for`
+  plus `shutdown_timeout_secs`, after SMA-911 merges (R15).
+- Content on the compaction root (`agent_host.compaction`) (R15).
 
 ## 10. Open questions for Sven
 
@@ -597,6 +918,9 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 ## 11. Left to the builder
 
 - Histogram bucket boundaries inside the ranges of 5.5.
-- The exact config keys of 7.2 and the sampler config, in the style of the existing configs.
-- The `opentelemetry` crate versions that pass `:deny` and `:osv` with the ring-only rule.
-- The queue sizes and the span limits of 7.2.
+- The exact config keys of 7.2, in the style of the existing configs. The defaults of 7.2 stay.
+- ~~The `opentelemetry` crate versions.~~ Settled in revision 4 (7.2). The builder confirms that
+  they pass `:deny`, `:osv` and `:machete` in the real workspace.
+- ~~The queue sizes and the span limits of 7.2.~~ Settled in revision 5 (7.2).
+- Whether the 0.33 OTLP builder exposes a retry policy. If it does, the builder sets it in code
+  (7.2).
