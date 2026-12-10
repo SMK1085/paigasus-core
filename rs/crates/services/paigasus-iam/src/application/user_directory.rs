@@ -73,6 +73,11 @@ pub struct UserDirectoryService {
     clock: Arc<dyn Clock>,
 }
 
+/// The longest search text IAM accepts, in characters. The console uses the same value.
+const MAX_QUERY_CHARS: usize = 200;
+/// The longest cursor IAM accepts, in bytes. The console uses the same value.
+const MAX_CURSOR_BYTES: usize = 1024;
+
 /// One page of a user search. `next_cursor` is `None` on the last page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSearchPage {
@@ -133,6 +138,14 @@ impl UserDirectoryService {
             }
             Some(node) => Some(self.nodes.resolve_and_authorize(&self.authorize, actor, Action::ListMemberships, node, "SearchUsers").await?),
         };
+        // Bound the input after authorization, so a denied caller still gets `Forbidden`.
+        if query.trim().chars().count() > MAX_QUERY_CHARS || cursor.len() > MAX_CURSOR_BYTES {
+            return Err(if cursor.len() > MAX_CURSOR_BYTES {
+                TenancyError::InvalidCursor("cursor")
+            } else {
+                TenancyError::InvalidPagination
+            });
+        }
         let after = decode_cursor(cursor)?;
         let limit = match u64::from(limit) {
             0 => DEFAULT_LIMIT,
@@ -425,6 +438,32 @@ mod tests {
         let p3 = f.svc.search(&actor(), "", "", &p2.next_cursor.unwrap(), 2).await.unwrap();
         assert_eq!(ids(&p3), vec![pid(15)]);
         assert_eq!(p3.next_cursor, None, "a short page has no cursor");
+    }
+
+    #[tokio::test]
+    async fn a_query_over_200_characters_is_refused_and_200_is_accepted() {
+        let f = fixture();
+        f.allow_root();
+        assert!(f.svc.search(&actor(), &"é".repeat(200), "", "", 10).await.is_ok(), "200 chars (400 bytes) pass");
+        assert_eq!(f.svc.search(&actor(), &"a".repeat(201), "", "", 10).await.unwrap_err(), TenancyError::InvalidPagination);
+    }
+
+    #[tokio::test]
+    async fn a_cursor_over_1024_bytes_is_invalid_cursor() {
+        let f = fixture();
+        f.allow_root();
+        // A well-formed cursor, so only the length check can refuse it.
+        let long = encode_cursor(&UserSortKey {
+            name_key: "a".repeat(1000),
+            prn: "p".to_string(),
+        });
+        assert!(long.len() > MAX_CURSOR_BYTES);
+        assert_eq!(f.svc.search(&actor(), "", "", &long, 10).await.unwrap_err(), TenancyError::InvalidCursor("cursor"));
+        let short = encode_cursor(&UserSortKey {
+            name_key: "a".repeat(10),
+            prn: "p".to_string(),
+        });
+        assert!(f.svc.search(&actor(), "", "", &short, 10).await.is_ok(), "a normal cursor passes");
     }
 
     #[tokio::test]
