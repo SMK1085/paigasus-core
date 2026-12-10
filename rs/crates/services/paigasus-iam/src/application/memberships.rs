@@ -23,7 +23,7 @@ use crate::application::error::TenancyError;
 use crate::application::pagination::Page;
 use crate::application::principal_kind::PrincipalKindFilter;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, IdGenerator, Membership, MembershipAxis, MembershipKindQuery, MembershipRecord, MembershipRepository, Outbox,
+    Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, IdGenerator, Membership, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Outbox,
     PrincipalId, Stamp, TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
@@ -42,7 +42,7 @@ pub enum MembershipFilter {
 /// the kernel's stable error-kind token), and must be service `"iam"`, resource type
 /// `"principal"` (else `InvalidPrn` with the PRN's canonical form). It checks ONLY the syntax,
 /// the service and the type. The region and the organization slot are confirmed against the
-/// stored principal by the repository (`attach_in`, `MembershipKindQuery::list_of_kind`,
+/// stored principal by the repository (`attach_in`, `MembershipListQuery::list`,
 /// SMA-649).
 fn parse_principal_prn(raw: &str) -> Result<PrincipalId, TenancyError> {
     let prn = Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
@@ -67,8 +67,9 @@ fn parse_node_prn(raw: &str) -> Result<TenancyNodeRef, TenancyError> {
 /// slice, so a membership change invalidates nothing (D7).
 pub struct MembershipServiceDeps<M, I, C> {
     pub repo: M,
-    /// SMA-676 D8: the read port for a kind-filtered listing.
-    pub kinds: Arc<dyn MembershipKindQuery>,
+    /// SMA-676 D8, SMA-649: the guarded read port for every wire listing
+    /// (`MembershipListQuery::list`).
+    pub listing: Arc<dyn MembershipListQuery>,
     pub uow: Arc<dyn UnitOfWork>,
     pub outbox: Arc<dyn Outbox>,
     pub audit: Arc<dyn AuditLog>,
@@ -83,7 +84,7 @@ pub struct MembershipServiceDeps<M, I, C> {
 #[derive(Clone)]
 pub struct MembershipService<M, I, C> {
     repo: M,
-    kinds: Arc<dyn MembershipKindQuery>,
+    listing: Arc<dyn MembershipListQuery>,
     uow: Arc<dyn UnitOfWork>,
     outbox: Arc<dyn Outbox>,
     audit: Arc<dyn AuditLog>,
@@ -100,7 +101,7 @@ where
     pub fn new(deps: MembershipServiceDeps<M, I, C>) -> Self {
         Self {
             repo: deps.repo,
-            kinds: deps.kinds,
+            listing: deps.listing,
             uow: deps.uow,
             outbox: deps.outbox,
             audit: deps.audit,
@@ -248,7 +249,7 @@ where
     /// Lists memberships by principal or node, `ORDER BY created_at, id` (design doc §5.1
     /// rule 9). SMA-676 D8: `kind` AND-s with the filter; an unknown kind is refused first
     /// (D7). SMA-649: both axes go through the one guarded port,
-    /// `MembershipKindQuery::list_of_kind`, which confirms the supplied principal or node PRN
+    /// `MembershipListQuery::list`, which confirms the supplied principal or node PRN
     /// against storage (`NotFound`, `PrnMismatch`) before it reads a row.
     pub async fn list(&self, filter: MembershipFilter, kind: PrincipalKindFilter, page: Page) -> Result<Vec<MembershipRecord>, TenancyError> {
         let kind = kind.resolve()?;
@@ -256,7 +257,7 @@ where
             MembershipFilter::Principal(raw) => MembershipAxis::Principal(parse_principal_prn(&raw)?),
             MembershipFilter::Node(raw) => MembershipAxis::Node(parse_node_prn(&raw)?),
         };
-        Ok(self.kinds.list_of_kind(&axis, kind, page.limit, page.offset).await?)
+        Ok(self.listing.list(&axis, kind, page.limit, page.offset).await?)
     }
 }
 
@@ -275,7 +276,7 @@ mod tests {
     fn new_service(store: TenancyStore) -> MembershipService<InMemoryMemberships, SeqIds, FixedClock> {
         MembershipService::new(MembershipServiceDeps {
             repo: InMemoryMemberships(store.clone()),
-            kinds: Arc::new(InMemoryMemberships(store.clone())),
+            listing: Arc::new(InMemoryMemberships(store.clone())),
             uow: Arc::new(FakeUnitOfWork::default()),
             outbox: Arc::new(FakeOutbox::default()),
             audit: Arc::new(FakeAuditLog::default()),
@@ -296,7 +297,7 @@ mod tests {
         let uow = FakeUnitOfWork::default();
         let svc = MembershipService::new(MembershipServiceDeps {
             repo: InMemoryMemberships(store.clone()),
-            kinds: Arc::new(InMemoryMemberships(store.clone())),
+            listing: Arc::new(InMemoryMemberships(store.clone())),
             uow: Arc::new(uow.clone()),
             outbox: Arc::new(outbox.clone()),
             audit: Arc::new(audit.clone()),
@@ -354,11 +355,7 @@ mod tests {
             unimplemented!("this test double only exercises attach")
         }
 
-        async fn list_by_principal(&self, _principal: Uuid, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-            unimplemented!("this test double only exercises attach")
-        }
-
-        async fn list_by_node(&self, _node: &TenancyNodeRef, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+        async fn list_by_principal_uuid_trusted(&self, _principal: Uuid, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
             unimplemented!("this test double only exercises attach")
         }
     }
@@ -556,7 +553,7 @@ mod tests {
         let uow = FakeUnitOfWork::default();
         let svc = MembershipService::new(MembershipServiceDeps {
             repo: StoredPrnDiffersRepo,
-            kinds: Arc::new(InMemoryMemberships::default()),
+            listing: Arc::new(InMemoryMemberships::default()),
             uow: Arc::new(uow.clone()),
             outbox: Arc::new(outbox.clone()),
             audit: Arc::new(audit.clone()),
@@ -771,6 +768,57 @@ mod tests {
         let unknown = PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(0x0f4a)).unwrap()).canonical();
         for kind in [PrincipalKindFilter::Any, PrincipalKindFilter::Only(PrincipalKind::User)] {
             let err = svc.list(MembershipFilter::Principal(unknown.clone()), kind, page).await.unwrap_err();
+            assert_eq!(err, TenancyError::NotFound, "{kind:?}");
+        }
+    }
+
+    /// SMA-719: the node filter refuses a forged org or team PRN with `PrnMismatch`, with and
+    /// without a kind. The control rows prove that the canonical PRNs list the seeded rows.
+    #[tokio::test]
+    async fn list_refuses_a_forged_node_prn() {
+        use crate::application::fakes::FORGED_REGION;
+        let store = TenancyStore::default();
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        let person = seed_principal(&store, 0xabc1);
+        store.principal_kinds.lock().unwrap().insert(person.uuid(), PrincipalKind::User);
+        let (org, team) = seed_org_and_team(&store, 540, 541, now);
+        let svc = new_service(store);
+        let org_prn = OrganizationId::from_uuid(org).canonical();
+        let team_prn = TeamId::from_parts(org, team).canonical();
+        svc.attach(&person.canonical(), &org_prn, &actor(999)).await.unwrap();
+        svc.attach(&person.canonical(), &team_prn, &actor(999)).await.unwrap();
+        let page = Page::new(None, None).unwrap();
+        let shapes = [
+            ("team, wrong org slot", TeamId::from_parts(Uuid::from_u128(0xF0F0), team).canonical()),
+            (
+                "organization, forged region",
+                OrganizationId::from_prn(Prn::build("iam", FORGED_REGION, None, "organization", org).unwrap()).unwrap().canonical(),
+            ),
+            (
+                "team, forged region",
+                TeamId::from_prn(Prn::build("iam", FORGED_REGION, Some(org), "team", team).unwrap()).unwrap().canonical(),
+            ),
+        ];
+        for kind in [PrincipalKindFilter::Any, PrincipalKindFilter::Only(PrincipalKind::User)] {
+            for control in [&org_prn, &team_prn] {
+                let rows = svc.list(MembershipFilter::Node(control.clone()), kind, page).await.unwrap();
+                assert_eq!(rows.len(), 1, "{kind:?}: the canonical prn {control} must list the seeded membership");
+            }
+            for (shape, prn) in &shapes {
+                let err = svc.list(MembershipFilter::Node(prn.clone()), kind, page).await.unwrap_err();
+                assert_eq!(err, TenancyError::PrnMismatch, "{kind:?} {shape}");
+            }
+        }
+    }
+
+    /// SMA-719: a canonical node PRN that no node has answers `NotFound`, with and without a kind.
+    #[tokio::test]
+    async fn list_answers_not_found_for_an_unknown_node() {
+        let (svc, _person, _org) = one_member(55, 550).await;
+        let page = Page::new(None, None).unwrap();
+        let unknown = OrganizationId::from_uuid(Uuid::from_u128(0x0f4b)).canonical();
+        for kind in [PrincipalKindFilter::Any, PrincipalKindFilter::Only(PrincipalKind::User)] {
+            let err = svc.list(MembershipFilter::Node(unknown.clone()), kind, page).await.unwrap_err();
             assert_eq!(err, TenancyError::NotFound, "{kind:?}");
         }
     }

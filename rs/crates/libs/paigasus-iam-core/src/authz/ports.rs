@@ -190,5 +190,5 @@ mod tests {
     fn assert_reconciler_object_safe(_: &dyn SystemPolicyReconciler, _: &dyn SystemRoleReconciler) {}
 
     #[allow(dead_code)]
-    fn assert_query_object_safe(_: &dyn RoleGrantQuery, _: &dyn crate::ports::MembershipKindQuery) {}
+    fn assert_query_object_safe(_: &dyn RoleGrantQuery, _: &dyn crate::ports::MembershipListQuery) {}
 }
