@@ -130,9 +130,6 @@ async fn run_injected_event(extra: &[(&'static str, String)]) -> Option<(String,
     insert_agent(&db, org, agent, "scripted", "Use the memory tool.", &["memory"]).await;
     insert_inbox(&db, org, inbox, agent, owner).await;
 
-    // reqwest 0.13 needs an installed CryptoProvider before it builds a `Client` (SMA-809).
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let body = serde_json::json!({"specversion": "1.0", "id": "evt-1", "source": "caller", "type": "user.message", "data": {"text": INJECTED}});
     let resp = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/v1/inboxes/{inbox}/events"))

@@ -87,8 +87,6 @@ impl WebhookChannel {
     ///
     /// When an extra root is not a valid certificate, or the client does not build.
     pub fn new(settings: WebhookSettings) -> anyhow::Result<Self> {
-        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider (no post-quantum groups); deny.toml bans aws-lc, so ring stays")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let roots = settings
             .extra_roots
             .iter()

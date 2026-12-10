@@ -214,8 +214,6 @@ fn smoke_pick(rows: &[Row]) -> Vec<(String, &'static str)> {
 
 /// The client for the Hugging Face API: the shared builder (no redirects), no env proxy.
 fn hf_client() -> Result<reqwest::Client, String> {
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     build_extra_ca_client("judge_bench", None, READ_TIMEOUT, |b| b.timeout(READ_TIMEOUT).no_proxy()).map_err(|_| "the HTTP client did not build".to_owned())
 }
 

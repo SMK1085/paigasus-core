@@ -59,8 +59,7 @@ tower-http = { workspace = true }
 # `adapters::http::AppState.db` + the `/readyz` ping.
 sea-orm = { workspace = true }
 # `adapters::oidc::jwks::HttpJwksFetcher` — discovery + JWKS document fetch over HTTPS
-# (rustls, per the workspace baseline); first service consumer (SMA-443 Task 6).
-rustls = { workspace = true }
+# (rustls with the aws-lc-rs provider, per the workspace baseline); first service consumer (SMA-443 Task 6).
 reqwest = { workspace = true }
 # `adapters::oidc::jwks` — `jsonwebtoken::jwk::{Jwk, JwkSet}` is the JWKS cache/rotation
 # payload type; the validator (Task 7) additionally uses `DecodingKey`/`decode`/`Validation`,
@@ -91,6 +90,11 @@ prost = { workspace = true }
 # build the m0001 DDL (production code, not test-only: `PgPrincipalRepository` + the
 # migrator are wired at boot, not just under `#[cfg(test)]`).
 sea-orm-migration = { workspace = true }
+# Postgres TLS (SMA-912 G6). sea-orm has no aws-lc runtime feature, so this direct line turns on
+# sqlx's `tls-rustls-aws-lc-rs` (aws-lc-rs provider, webpki-roots trust store). Never the
+# `-native-roots` variant: it changes the Postgres trust store. Guard:
+# `adapters::persistence::tests::sqlx_is_built_with_tls`.
+sqlx = { version = "0.9", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
 # `adapters::persistence::pg_repository` + `migration` implement `#[async_trait]` traits
 # (`PrincipalRepository`, `MigrationTrait`) — production code, so this moved out of
 # dev-dependencies (Task 6 had it dev-only for the in-memory test fakes).
@@ -161,12 +165,14 @@ figment = { workspace = true, features = ["test"] }
 tokio-stream = { workspace = true, features = ["net"] }
 # `tests/roundtrip.rs` — AC #2: a real Postgres round-trip via an ephemeral Docker
 # container. Dev-only: never enters the published/shipped binary.
-testcontainers = "0.27"
+testcontainers = { version = "0.27", default-features = false }
 # `tests/redis_jwks_cache.rs` — AC #8: a real Redis round-trip via an ephemeral Docker
 # container (SMA-443 Task 8), same pattern as the Postgres round-trip above. `nats` adds the
 # same for `tests/nats_publisher.rs` (SMA-471): the module also carries `NatsServerCmd`, whose
 # `with_jetstream()` is what starts the server with `--jetstream` — the stock image does not.
-testcontainers-modules = { version = "0.15", features = ["postgres", "redis", "nats"] }
+testcontainers-modules = { version = "0.15", default-features = false, features = ["postgres", "redis", "nats"] }
+# `adapters::persistence::tests::sqlx_is_built_with_tls` reads `sqlx_core::net::tls::available()`.
+sqlx-core = { version = "0.9", default-features = false }
 # `adapters::oidc::validator` tests — mints runtime EC P-256 keypairs so ES256 tokens can
 # be signed locally without committing PEM/JWK fixtures (spec §8 mock-IdP refinement,
 # SMA-443 Task 7). Dev-only: never enters the shipped binary; the workspace baseline
@@ -174,11 +180,9 @@ testcontainers-modules = { version = "0.15", features = ["postgres", "redis", "n
 p256 = { version = "0.14", features = ["pkcs8", "pem"] }
 # `tests/support::start_mock_idp` — the in-process mock IdP serves discovery + JWKS over
 # HTTPS with a runtime self-signed certificate (SMA-443 Task 10; the fetcher hard-requires
-# https, spec §4.2). `ring` is pinned explicitly on both: their defaults would pull
-# `aws-lc-rs` in as a SECOND rustls CryptoProvider, breaking rustls's sole-provider
-# auto-selection everywhere AND adding a native cmake build dep (see the jsonwebtoken
-# note above for the workspace's pure-Rust posture).
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# https, spec §4.2). `rcgen` uses its `aws_lc_rs` feature, the one rustls provider of the
+# workspace (SMA-912, ADR-0029). `axum-server` takes its provider from the rustls features.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 # `adapters::authz::denial_audit` tests — `#[tokio::test(start_paused = true)]` deterministically
 # fast-forwards past `AUDIT_PERSIST_TIMEOUT` instead of a real multi-second sleep (feature-only
@@ -210,6 +214,12 @@ paigasus-redis = { workspace = true, features = ["test-support"] }
 # The one Docker-skip policy (SMA-538), moved out of `tests/support/docker.rs` by SMA-726 D22.
 # That file now only re-exports it. Dev-only.
 paigasus-test-docker = { workspace = true }
+
+[package.metadata.cargo-machete]
+# `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider
+# and the webpki-roots trust store for Postgres. Without it, sqlx has no TLS and PgSslMode::Prefer
+# connects in plaintext. Guard: adapters::persistence::tests::sqlx_is_built_with_tls (SMA-912 G6).
+ignored = ["sqlx"]
 
 [lints]
 workspace = true

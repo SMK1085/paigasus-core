@@ -12,8 +12,8 @@ publish = false
 # [dependencies]. The two testcontainers pins are the ones paigasus-iam already resolves, so the
 # `ContainerAsync<Redis>` this crate returns is the same type IAM's tests name.
 [dependencies]
-testcontainers = "0.27"
-testcontainers-modules = { version = "0.15", features = ["redis"] }
+testcontainers = { version = "0.27", default-features = false }
+testcontainers-modules = { version = "0.15", default-features = false, features = ["redis"] }
 # `mapped_port` sleeps between port probes.
 tokio = { workspace = true, features = ["time"] }
 
