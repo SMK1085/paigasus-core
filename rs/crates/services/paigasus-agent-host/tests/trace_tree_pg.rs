@@ -12,17 +12,22 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures::FutureExt;
+use paigasus_agent_host::adapters::persistence::scheduler::{PgScheduler, SchedulerSettings};
 use paigasus_agent_host::application::worker::run::LeaseEnd;
 use paigasus_agent_host_core::context::{Compaction, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
+use paigasus_agent_host_core::ports::Scheduler;
+use paigasus_agent_host_core::timer::{BundledTzResolver, WALK_BOUND};
 use paigasus_telemetry::testing::{Capture, FinishedSpan, capture, traces_config};
 use paigasus_telemetry::{DEFAULT_ROOT_SPANS, INPUT_KEY, OUTPUT_KEY};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::json;
 use support::cache_sim::{CallKind, CallRecord, Script, SimReply};
-use support::soak::{Rig, RigOptions};
+use support::soak::{BETWEEN_RUNS, Rig, RigOptions, SUMMARY_TEXT, event_text};
 use uuid::Uuid;
 
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -317,4 +322,196 @@ async fn a_lost_lease_at_the_commit_marks_the_attempt_and_the_run_as_errors() {
     assert_eq!(root.attributes["paigasus.run.class"], "discarded");
     assert!(root.status_error, "{root:?}");
     assert_eq!(root.status_description, "discarded");
+}
+
+/// A rig whose agent compacts by `rotate`. A run says `ok`, a flush says `nothing to save`. With
+/// the soak values, run 9 is the first run over the threshold, so it compacts.
+async fn compaction_rig() -> Option<Rig> {
+    Rig::start(
+        RigOptions {
+            prompt_cache: PromptCache::FiveMinutes,
+            compaction: Compaction::Rotate,
+            verbatim_runs: 2,
+        },
+        |_| {
+            Arc::new(|record: &CallRecord| {
+                let reply = match record.kind {
+                    CallKind::Run => SimReply::Text("ok".to_owned()),
+                    CallKind::Flush => SimReply::Text("nothing to save".to_owned()),
+                    CallKind::Summary => SimReply::Text(SUMMARY_TEXT.to_owned()),
+                };
+                async move { reply }.boxed()
+            })
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_compaction_root_links_to_the_run() {
+    let (cap, _guard) = exporters();
+    let Some(rig) = compaction_rig().await else {
+        eprintln!("skipping trace_tree_pg: Docker unavailable");
+        return;
+    };
+    let mut last = Vec::new();
+    for n in 1..=9 {
+        rig.event(rig.thread, &event_text(n)).await;
+        let (end, calls) = rig.serve().await;
+        assert_eq!(end, LeaseEnd::Released);
+        rig.sim.advance(BETWEEN_RUNS);
+        last = calls;
+    }
+    assert!(last.iter().any(|c| c.kind == CallKind::Flush), "run 9 compacts: {:?}", last.iter().map(|c| c.kind).collect::<Vec<_>>());
+
+    let spans = cap.spans("a");
+    let compaction = named(&spans, "agent_host.compaction");
+    assert_eq!(compaction.parent_span_id, ROOT_PARENT, "{compaction:?}");
+    let run = compaction.attributes["paigasus.run.id"].clone();
+    assert_eq!(compaction.attributes["paigasus.thread.id"], rig.thread.to_string());
+    let run_root = one(
+        &spans,
+        |s| s.name == "agent_host.run" && s.attributes.get("paigasus.run.id") == Some(&run),
+        "the run root of the compacted run",
+    );
+    assert_ne!(run_root.trace_id, compaction.trace_id, "the compaction is its own trace");
+    assert!(
+        compaction.links.iter().any(|l| l.trace_id == run_root.trace_id && l.span_id == run_root.span_id),
+        "a link to the run root: {compaction:?}"
+    );
+    assert!(
+        spans.iter().any(|s| s.name.starts_with("invoke_agent ") && descends(&spans, s, compaction)),
+        "the flush turn under the compaction: {spans:#?}"
+    );
+    assert!(
+        spans.iter().any(|s| s.name.starts_with("chat ") && descends(&spans, s, compaction)),
+        "a flush model call under the compaction: {spans:#?}"
+    );
+    let user = PrincipalId::from_uuid(principal(&rig).await).as_prn().canonical();
+    assert_eq!(compaction.attributes["langfuse.user.id"], user, "{compaction:?}");
+    assert_eq!(compaction.attributes["langfuse.session.id"], rig.thread.to_string(), "{compaction:?}");
+    assert_eq!(spans.iter().filter(|s| s.name == "agent_host.compaction").count(), 1, "runs 1 to 8 open no compaction root");
+}
+
+fn scheduler(rig: &Rig) -> PgScheduler {
+    PgScheduler::new(
+        rig.db.clone(),
+        Arc::new(BundledTzResolver::new()),
+        SchedulerSettings {
+            statement_timeout: Duration::from_secs(5),
+            max_fire_attempts: 3,
+            backoff_base: Duration::from_secs(60),
+            walk_bound: WALK_BOUND,
+        },
+    )
+}
+
+/// One due `follow_up` timer on the inbox of the rig.
+async fn due_timer(rig: &Rig) -> Uuid {
+    let id = Uuid::new_v4();
+    support::timer::insert_follow_up_row(&rig.db, rig.inbox, id, "agent", "date_trunc('second', now()) - interval '1 second'", "check").await;
+    id
+}
+
+/// The envelope of the one timer event of the rig.
+async fn timer_envelope(rig: &Rig) -> serde_json::Value {
+    let events = support::timer::timer_events(&rig.db, rig.inbox).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    events.into_iter().next().expect("one event").envelope
+}
+
+#[tokio::test]
+async fn the_fire_event_carries_the_traceparent_of_the_fire_span() {
+    let (cap, _guard) = exporters();
+    let Some(rig) = rig(Model::SendThenAnswer).await else {
+        eprintln!("skipping trace_tree_pg: Docker unavailable");
+        return;
+    };
+    let timer = due_timer(&rig).await;
+    assert_eq!(scheduler(&rig).fire_due(1).await.expect("pass"), 1);
+    let spans = cap.spans("a");
+    let fire = named(&spans, "agent_host.timer.fire");
+    assert_eq!(fire.parent_span_id, ROOT_PARENT, "{fire:?}");
+    assert_eq!(fire.attributes["paigasus.timer.id"], timer.to_string());
+    assert_eq!(fire.attributes["paigasus.inbox.id"], rig.inbox.to_string());
+    assert!(!fire.status_error, "{fire:?}");
+    let envelope = timer_envelope(&rig).await;
+    assert_eq!(envelope["traceparent"], format!("00-{}-{}-01", fire.trace_id, fire.span_id), "{envelope}");
+}
+
+#[tokio::test]
+async fn an_unsampled_fire_writes_no_traceparent() {
+    let cfg = paigasus_telemetry::TracesConfig {
+        sample_ratio: 0.0,
+        ..traces_config(&[("a", &DEFAULT_ROOT_SPANS, true)])
+    };
+    let (cap, _guard) = capture(&cfg);
+    let Some(rig) = rig(Model::SendThenAnswer).await else {
+        eprintln!("skipping trace_tree_pg: Docker unavailable");
+        return;
+    };
+    due_timer(&rig).await;
+    assert_eq!(scheduler(&rig).fire_due(1).await.expect("pass"), 1);
+    let envelope = timer_envelope(&rig).await;
+    assert!(envelope.get("traceparent").is_none(), "{envelope}");
+    assert!(cap.spans("a").is_empty(), "nothing is sampled");
+}
+
+#[tokio::test]
+async fn a_failed_fire_sets_the_error_status() {
+    let (cap, _guard) = exporters();
+    let Some(rig) = rig(Model::SendThenAnswer).await else {
+        eprintln!("skipping trace_tree_pg: Docker unavailable");
+        return;
+    };
+    let timer = due_timer(&rig).await;
+    // The fire count update overflows: a permanent failure of the row (SQLSTATE 22003).
+    rig.db
+        .execute_unprepared(&format!("UPDATE timer SET fire_count = 9223372036854775807 WHERE id = '{timer}'"))
+        .await
+        .expect("set the fire count");
+    assert_eq!(scheduler(&rig).fire_due(1).await.expect("pass"), 1);
+    assert!(support::timer::timer_events(&rig.db, rig.inbox).await.is_empty(), "the insert rolled back");
+    let spans = cap.spans("a");
+    let fire = named(&spans, "agent_host.timer.fire");
+    assert!(fire.status_error, "{fire:?}");
+    assert_eq!(fire.status_description, "permanent");
+}
+
+#[tokio::test]
+async fn a_pass_with_no_due_timer_opens_no_span() {
+    let (cap, _guard) = exporters();
+    let Some(rig) = rig(Model::SendThenAnswer).await else {
+        eprintln!("skipping trace_tree_pg: Docker unavailable");
+        return;
+    };
+    // A timer that is not due yet.
+    support::timer::insert_follow_up_row(&rig.db, rig.inbox, Uuid::new_v4(), "agent", "date_trunc('second', now()) + interval '1 hour'", "later").await;
+    assert_eq!(scheduler(&rig).fire_due(1).await.expect("pass"), 0);
+    // Positive control: the same pipeline exports an allowed root of the host target.
+    drop(tracing::info_span!(target: "paigasus_agent_host::test", "agent_host.timer.fire"));
+    let spans = cap.spans("a");
+    assert_eq!(spans.len(), 1, "only the control span: {spans:#?}");
+}
+
+#[tokio::test]
+async fn the_fire_runs_inside_the_fire_span() {
+    let (cap, _guard) = exporters();
+    let Some(rig) = rig(Model::SendThenAnswer).await else {
+        eprintln!("skipping trace_tree_pg: Docker unavailable");
+        return;
+    };
+    due_timer(&rig).await;
+    // An archived agent: the fire cancels the timer and logs a warning inside `fire_row`.
+    rig.db
+        .execute_unprepared(&format!("UPDATE agent SET archived_at = now() WHERE id = '{}'", rig.agent))
+        .await
+        .expect("archive the agent");
+    assert_eq!(scheduler(&rig).fire_due(1).await.expect("pass"), 1);
+    let spans = cap.spans("a");
+    let fire = named(&spans, "agent_host.timer.fire");
+    assert!(
+        fire.events.iter().any(|e| e.name.contains("the timer is cancelled")),
+        "the warning of the fire is an event of the fire span: {fire:?}"
+    );
 }

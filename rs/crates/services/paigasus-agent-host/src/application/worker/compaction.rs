@@ -22,6 +22,7 @@ use paigasus_agent_host_core::run::{CloseThread, CommitError, CompactionRecord, 
 use paigasus_observability::names;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
 
 use super::guard::{Interrupted, guarded};
 use super::ports::{CallCounter, FlushEnd, FlushSpec, RunLimits, SummaryEnd, SummarySpec, UserTurn};
@@ -206,18 +207,17 @@ fn guard_update(job: &CompactionJob, write: GuardWrite) -> GuardUpdate {
 impl RunWorker {
     /// The compaction of the thread of `job` (spec §13.2 to §13.6). The run commit already
     /// finished the claim, so every write is fenced by the lease only. `run_span` is the root span
-    /// of the run before the compaction. It stays open until the compaction ends.
+    /// of the run before the compaction. A compaction that does work links its own root to it and
+    /// then drops it. Every other path drops it when it decides (SMA-798 spec 7.3).
     pub(crate) async fn compact(&self, keeper: &LeaseKeeper, job: CompactionJob, shutdown: &CancellationToken, run_span: tracing::Span) -> CompactionStep {
-        let step = match self.try_compact(keeper, &job, shutdown).await {
+        match self.try_compact(keeper, &job, shutdown, run_span).await {
             Ok(()) => CompactionStep::Next,
             Err(step) => step,
-        };
-        drop(run_span);
-        step
+        }
     }
 
     /// Steps 1 to 3: the policy, the guard and the trigger.
-    async fn try_compact(&self, keeper: &LeaseKeeper, job: &CompactionJob, shutdown: &CancellationToken) -> Flow<()> {
+    async fn try_compact(&self, keeper: &LeaseKeeper, job: &CompactionJob, shutdown: &CancellationToken, run_span: tracing::Span) -> Flow<()> {
         let p = &self.ports;
         let policy = &job.agent.context;
         let policy_mode = match policy.compaction {
@@ -282,7 +282,18 @@ impl RunWorker {
                         "compact_at_tokens is above the input room of the model; the host clamps the threshold to the room"
                     );
                 }
-                self.compact_thread(keeper, job, mode, threshold, context_tokens, shutdown).await
+                // The compaction root (SMA-798 spec 7.3). It opens only here, so a compaction that
+                // does no work exports no root. The run span closes when its last handle drops, so
+                // the root links to it and then drops it before the work starts.
+                let span = tracing::info_span!(
+                    parent: None,
+                    "agent_host.compaction",
+                    paigasus.run.id = %job.run.uuid(),
+                    paigasus.thread.id = %job.thread.uuid(),
+                );
+                span.follows_from(&run_span);
+                drop(run_span);
+                self.compact_thread(keeper, job, mode, threshold, context_tokens, shutdown).instrument(span).await
             }
         }
     }
