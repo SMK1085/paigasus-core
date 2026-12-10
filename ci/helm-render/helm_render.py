@@ -851,7 +851,8 @@ def _image_at(values, zone, role):
 
 def check8a(values, registry, versions):
     """Row 8a: each chain has exactly ONE image block, that block sits at the chain's own
-    zones.<zone>.<role>.image path (not merely somewhere in the tree), and its tag equals the
+    zones.<zone>.<role>.image path, or at <values_path>.image when the chain has `values_path` (not
+    merely somewhere in the tree), and its tag equals the
     chain's version."""
 
     def body():

@@ -104,8 +104,8 @@ spec:
               readOnly: true
 {{- end }}
 {{- range $f := $files }}
-            - name: {{ printf "secret-%s" $f.name }}
-              mountPath: {{ printf "%s/%s" $secretsDir $f.name }}
+            - name: {{ printf "secret-%s" ($f.name | toString) }}
+              mountPath: {{ printf "%s/%s" $secretsDir ($f.name | toString) }}
               readOnly: true
 {{- end }}
       volumes:
@@ -121,7 +121,7 @@ spec:
                 path: api-key
 {{- end }}
 {{- range $f := $files }}
-        - name: {{ printf "secret-%s" $f.name }}
+        - name: {{ printf "secret-%s" ($f.name | toString) }}
           secret:
             secretName: {{ $f.secretName | quote }}
             items:

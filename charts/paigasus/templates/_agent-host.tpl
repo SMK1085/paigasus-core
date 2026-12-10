@@ -114,6 +114,13 @@ is true.
 {{- end -}}
 {{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
 {{- $a := $o.v -}}
+{{- /* R0, maps. A typo such as metrics.prometheusRule=true would render nothing, and a string additionalLabels stops merge. */ -}}
+{{- range $p := list (list "metrics") (list "metrics" "serviceMonitor") (list "metrics" "prometheusRule") (list "metrics" "serviceMonitor" "additionalLabels") (list "metrics" "prometheusRule" "additionalLabels") -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $a $p dict) -}}
+{{- if not (kindIs "map" $w.v) -}}
+{{- fail (printf "agentHost.%s must be a map, got %s %q; %s" (join "." $p) (kindOf $w.v) (toString $w.v) (ternary "set the labels as key: value pairs" (printf "to switch it on, set agentHost.%s.enabled" (join "." $p)) (eq (last $p) "additionalLabels"))) -}}
+{{- end -}}
+{{- end -}}
 {{- range $p := list (list "enabled") (list "metrics" "serviceMonitor" "enabled") (list "metrics" "prometheusRule" "enabled") -}}
 {{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $a $p false) -}}
 {{- if not (kindIs "bool" $w.v) -}}

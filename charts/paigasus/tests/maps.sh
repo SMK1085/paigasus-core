@@ -229,11 +229,32 @@ print("OK" if got == want else "ConfigMap data[agent-host.toml] is %r, want %r" 
   fi
 }
 
+# SMA-911. With both Prometheus switches on and agentHost off, the render holds no ServiceMonitor
+# and no PrometheusRule.
+agent_host_off_no_prometheus() {  # agent_host_off_no_prometheus <label>
+  local label="$1" out verdict
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" \
+      --set agentHost.metrics.serviceMonitor.enabled=true \
+      --set agentHost.metrics.prometheusRule.enabled=true 2>&1)"; then
+    echo "FAIL [$label]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  verdict="$(printf '%s' "$out" | python3 -c '
+import sys, yaml
+bad = [d["kind"] for d in yaml.safe_load_all(sys.stdin.read()) if d and d.get("kind") in ("ServiceMonitor", "PrometheusRule")]
+print("OK" if not bad else "objects with agentHost off: " + " ".join(bad))' 2>&1)" || true
+  if [ "$verdict" = "OK" ]; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: $verdict"; ec=1
+  fi
+}
+
 check "iam only"        "iam"         --set zones.gateway.enabled=false
 check "iam and gateway" "gateway iam" --set zones.gateway.enabled=true
 agent_host_projection "agent host" -f "$HERE/agent-host/values.yaml" \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
 agent_host_config_verbatim "agent host config indented first line"
+agent_host_off_no_prometheus "agent host off, Prometheus switches on"
 
 if [ "$ec" -eq 0 ]; then echo "== chart maps OK =="; fi
 exit "$ec"

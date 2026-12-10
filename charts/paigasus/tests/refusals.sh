@@ -464,6 +464,19 @@ expect_fail "R8 reserved name gateway" "agentHost.secretFiles[0].name \"gateway\
 expect_render "R1 to R8 do not run when disabled" --set agentHost.enabled=false --set-json 'agentHost.configToml="http_addr = \"x\"\n"'
 expect_render "ServiceMonitor and PrometheusRule on" "${AH[@]}" --set agentHost.metrics.serviceMonitor.enabled=true --set agentHost.metrics.prometheusRule.enabled=true
 expect_render "PrometheusRule on, agent host off" --set agentHost.metrics.prometheusRule.enabled=true
+# SMA-911 R0 maps. A switch typed one level too high must refuse, not render nothing.
+expect_fail "metrics a string" "agentHost.metrics must be a map, got string" --set-string agentHost.metrics=x
+expect_fail "serviceMonitor a bool" "agentHost.metrics.serviceMonitor must be a map, got bool \"true\"; to switch it on, set agentHost.metrics.serviceMonitor.enabled" --set agentHost.metrics.serviceMonitor=true
+expect_fail "prometheusRule a bool" "agentHost.metrics.prometheusRule must be a map, got bool \"true\"; to switch it on, set agentHost.metrics.prometheusRule.enabled" --set agentHost.metrics.prometheusRule=true
+expect_fail "serviceMonitor.additionalLabels a string" "agentHost.metrics.serviceMonitor.additionalLabels must be a map, got string" --set-string agentHost.metrics.serviceMonitor.additionalLabels=x
+expect_fail "prometheusRule.additionalLabels a string" "agentHost.metrics.prometheusRule.additionalLabels must be a map, got string" --set-string agentHost.metrics.prometheusRule.additionalLabels=x
+# A numeric secretFiles name passes R8 (it uses toString) and must render as the text 12.
+if out="$(render "${AH[@]}" --set 'agentHost.secretFiles[0].name=12' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k')" \
+    && grep -qF -- 'name: secret-12' <<<"$out" && ! grep -qF -- '%!s' <<<"$out"; then
+  echo "  ok [R8 numeric secretFiles name renders secret-12]"
+else
+  echo "FAIL [R8 numeric secretFiles name renders secret-12]"; printf '%s\n' "$out"; ec=1
+fi
 
 expect_render "iam only" --set zones.gateway.enabled=false
 expect_render "iam and gateway" --set zones.gateway.enabled=true \
