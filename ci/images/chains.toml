@@ -20,7 +20,10 @@
 # entry in images.yml, and its own jobs in release.yml. It also needs a CHAIN_APPROVALS
 # entry in release_guard.py. V16 checks both the release.yml jobs and that entry.
 # Until the new chain's first release, it also needs an UNRELEASED_CHAINS entry in
-# ci/helm-render/helm_render.py; row 8c fails when that entry stays after the release.
+# ci/helm-render/helm_render.py; row 8c fails when that entry stays after the release. The
+# helm_render.py self-test fails on any entry, so the same PR must also change that
+# assertion. The chain's first version must equal the chart appVersion: row 8c needs the
+# tag paigasus-<key>-v<appVersion> once the entry is gone.
 # Three more places hard-code the chain keys, and no reader of this file finds them:
 #   - the _OK_CONSOLE_MAIN fixture of the release_guard.py self-test gets the four jobs, the
 #     env.SERVICE and the two plan outputs of the new chain;

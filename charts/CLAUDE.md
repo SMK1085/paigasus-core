@@ -59,8 +59,8 @@ Operator detail is in `docs/ops/RUNBOOK-chart.md`; developer detail in `charts/p
   change touches three files: the source, the copy and `tests/golden/agent-host.yaml`. The
   PrometheusRule template does not use `tpl` on it.
 - **`agentHost` is not a zone.** Row 8a of `repo:helm-render` reads its image tag through
-  `values_path` in `ci/images/chains.toml`. Row 8c lists the chain in `UNRELEASED_CHAINS` until its
-  first release.
+  `values_path` in `ci/images/chains.toml`. Row 8c needs the tag `paigasus-agent-host-v<appVersion>`
+  (first release 0.4.0).
 - **The agent-host refusals live in `templates/_agent-host.tpl`.** Read `agentHost` only through
   `paigasus.agentHostInto`. `configToml` is raw TOML text. Never run it through `toToml`: it writes
   `4096` as `4096.0`, and the agent host then refuses the number.
