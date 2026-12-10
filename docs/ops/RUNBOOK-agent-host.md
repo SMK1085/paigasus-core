@@ -523,6 +523,8 @@ lag read fails. If both are old, the loop does not run.
 
 Phase 2. Not yet available.
 
+---
+
 ## 6. Deploy with the Helm chart
 
 The chart `charts/paigasus` can deploy the agent host (SMA-911). The block is `agentHost`. It is off
@@ -587,9 +589,11 @@ The worker is the part of the agent host that runs the agents (`[worker] enabled
 
 - With the worker off, you get the HTTP API, the migration, the database metrics and three of the
   five alerts. The two sampler alerts cannot fire.
-- With the worker on, you need four things outside the chart: the agent host's own Postgres
-  database; NATS with the agent-host identities; an IAM gRPC endpoint over TLS; and a gateway over
-  `https`.
+- With the worker on, you need four things outside the chart.
+  - The agent host's own Postgres database.
+  - NATS with the agent-host identities.
+  - An IAM gRPC endpoint over TLS.
+  - A gateway over `https`.
 
 The chart's own IAM backend has a plain-text gRPC listener. The agent host accepts plain text only
 for a loopback host. So the worker cannot use the IAM backend of the same chart today. A TLS gRPC
@@ -617,5 +621,6 @@ Secret.
 
 Use `helm rollback <release> <revision>`. A migration does not roll back. An older binary does not
 start on a database that holds a migration it does not know. See "Rollback" in the crate README
-(`rs/crates/services/paigasus-agent-host/README.md`). Restore the database first when the older
-version has fewer migrations.
+(`rs/crates/services/paigasus-agent-host/README.md`). Stop every pod of the new version. Then
+restore a backup from before the upgrade, or follow the rollback steps of that migration in the
+crate README.
