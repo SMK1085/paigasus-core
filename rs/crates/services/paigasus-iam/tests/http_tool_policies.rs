@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -12,6 +13,7 @@ use axum::http::StatusCode;
 use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::{AppState, router};
 use paigasus_iam::adapters::id::KernelIdGenerator;
+use paigasus_iam::config::ToolPoliciesConfig;
 use paigasus_iam_core::tool_policy::{STARTER_TOOL_POLICY_SOURCE, base_schema_json, tenant_schema_json};
 use paigasus_iam_core::{IdGenerator, PrincipalId};
 use paigasus_kernel::Prn;
@@ -61,6 +63,11 @@ async fn setup(enabled: bool, result: &str) -> Option<Env> {
 }
 
 async fn setup_with(enabled: bool, compiler_present: bool, result: &str) -> Option<Env> {
+    setup_full(enabled, compiler_present, result, None).await
+}
+
+/// `max_mcp_servers`: `None` keeps the default limit.
+async fn setup_full(enabled: bool, compiler_present: bool, result: &str, max_mcp_servers: Option<usize>) -> Option<Env> {
     let (node, db) = support::start_migrated_postgres().await?;
     let dir = TempDir::new().expect("tempdir");
     let path = if compiler_present {
@@ -68,7 +75,22 @@ async fn setup_with(enabled: bool, compiler_present: bool, result: &str) -> Opti
     } else {
         dir.path().join("no-such-compiler")
     };
-    let (app, state, idp) = if enabled {
+    let (app, state, idp) = if let Some(max) = max_mcp_servers {
+        let idp = support::start_mock_idp().await;
+        let mut cfg = support::test_config(&idp);
+        cfg.tool_policies = ToolPoliciesConfig {
+            enabled,
+            compiler_path: path.clone(),
+            max_mcp_servers: max,
+            ..ToolPoliciesConfig::default()
+        };
+        let state = AppState::new(db, &cfg).await.expect("AppState::new");
+        let compiler = paigasus_iam::adapters::policy_compiler::probe(&cfg.tool_policies)
+            .await
+            .map(|c| Arc::new(c) as Arc<dyn paigasus_iam_core::tool_policy::PolicyCompiler>);
+        let state = state.with_tool_policies(compiler, &cfg.tool_policies);
+        (router(state.clone()), state, idp)
+    } else if enabled {
         support::app_with_tool_policies(db, &path).await
     } else {
         let (state, idp) = support::state_with_tool_policies(db, false, &path).await;
@@ -788,6 +810,9 @@ async fn the_mcp_server_routes_round_trip_over_http() {
     assert_eq!((status, code(&body).as_str()), (StatusCode::BAD_REQUEST, "mcp-server-label-invalid"), "{body}");
     let (status, body) = put("github", "https://a.example.com/", true).await;
     assert_eq!((status, code(&body).as_str()), (StatusCode::CONFLICT, "mcp-server-duplicate-label"), "{body}");
+    // A bad URL is 400 with its code.
+    let (status, body) = put("bad-url", "ftp://a.example.com/", true).await;
+    assert_eq!((status, code(&body).as_str()), (StatusCode::BAD_REQUEST, "mcp-server-url-invalid"), "{body}");
 
     // An org member is forbidden.
     let member = env.token_with("mcp-member", "org_member").await;
@@ -844,4 +869,19 @@ async fn an_org_admin_of_another_org_is_denied_the_mcp_server_routes() {
         let (status, answer) = send(&env.app, method, &uri, body, Some(&token)).await;
         assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{method} {uri}: {answer}");
     }
+}
+
+/// A new label over `max_mcp_servers` is 409 `mcp-server-limit-exceeded`. An update at the limit is 200.
+#[tokio::test]
+async fn an_mcp_server_put_over_the_limit_is_409() {
+    let Some(env) = setup_full(true, true, &tenant_accepted(), Some(1)).await else { return };
+    let base = format!("/v1/organizations/{}/mcp-servers", env.org);
+    let body = json!({"url": "https://a.example.com/", "enabled": true});
+
+    let (status, out) = send(&env.app, "PUT", &format!("{base}/one"), Some(body.clone()), Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK, "the control: the first server: {out}");
+    let (status, out) = send(&env.app, "PUT", &format!("{base}/two"), Some(body.clone()), Some(&env.admin)).await;
+    assert_eq!((status, out["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("mcp-server-limit-exceeded")), "{out}");
+    let (status, out) = send(&env.app, "PUT", &format!("{base}/one"), Some(body), Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK, "an update at the limit: {out}");
 }

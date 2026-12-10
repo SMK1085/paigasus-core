@@ -649,8 +649,8 @@ class ErrorReason(betterproto2.Enum):
 
     MCP_SERVER_DUPLICATE_LABEL = 69
     """
-    "mcp-server-duplicate-label" — an MCP server with this label exists in the organization. gRPC
-    ALREADY_EXISTS, HTTP 409.
+    "mcp-server-duplicate-label" — a put with the same spelling of a label is an update. Only a label
+    that differs in letter case from an existing label is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
     """
 
     MISSING_AUTHORIZATION = 300

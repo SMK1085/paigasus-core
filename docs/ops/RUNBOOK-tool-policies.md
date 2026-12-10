@@ -470,7 +470,9 @@ no attribute, so the re-compile job treats it as additive. The starter policy re
 - On boot, IAM compiles the stale sets again. Read "When the job runs" and "The results" for the
   steps. After the rollout, start the job one more time with `POST /v1/tool-policy-recompile`.
 - A set that holds a history rule does not compile. Do the steps of section 5 for it.
-- Before you roll back the gateway, find the live sets that read the new attribute:
+- The deploy order is the gateway first, then IAM. The rollback order is the opposite: IAM first,
+  then the gateway. The rule in the detector release about an older IAM is also true here.
+- Before you roll back the gateway or IAM, find the live sets that read the new attribute:
 
   ```sql
   SELECT kind, org_id, version
@@ -480,8 +482,15 @@ no attribute, so the re-compile job treats it as additive. The starter policy re
   ```
 
   Each row is a set that fails on a gateway that does not send the key. An IAM at revision 2
-  refuses to compile it. Roll back IAM first, then the gateway. The rule in the detector release
-  about an older IAM is also true here.
+  refuses to compile it. The organization must change the set first. The query also finds other
+  text that holds `request.key`, for example a comment or a string, so read each row before you
+  act.
+- Before you roll back IAM to a build older than this release, run the `down` step of the migration
+  `m0020_mcp_server`. The `down` step drops the table `mcp_server`, so it deletes every registered
+  MCP server. An older IAM does not know the applied migration. The migration library
+  (sea-orm-migration 2.0.4) then refuses to boot it with the error
+  `Migration file of version 'm0020_mcp_server' is missing`. Save the registry before you run the
+  `down` step. Register the servers again after the next upgrade.
 
 #### The MCP server registry
 
@@ -495,12 +504,13 @@ This release adds a registry of MCP servers for each organization. IAM stores it
 - A write changes the registry with `PUT` or `DELETE` on
   `/v1/organizations/{id}/mcp-servers/{label}`. A read uses
   `GET /v1/organizations/{id}/mcp-servers`. The gRPC calls are `PutMcpServer`, `DeleteMcpServer`
-  and `ListMcpServers`. A `PUT` makes or replaces the entry. A label that differs from an existing
-  label only in case gets `mcp-server-duplicate-label` (HTTP 409). A `DELETE` of an absent label
+  and `ListMcpServers`. A `PUT` makes or replaces the entry. A `PUT` with the same spelling of a label
+  is an update. A label that differs from an existing label only in letter case gets
+  `mcp-server-duplicate-label` (HTTP 409). A `DELETE` of an absent label
   returns `deleted = false` and writes nothing. An invalid label or URL gets HTTP 400.
 - A URL uses `https` or `http`. It has no user information, no query and no fragment. It has at
-  most 2048 bytes. IAM stores the parsed and normalised form. The audit log and the event hold
-  only `scheme://host[:port]`.
+  most 2048 bytes. IAM stores the parsed and normalised form. The audit log holds only
+  `scheme://host[:port]`. The event holds no URL.
 - The role `org_admin` can write and read the registry. The new system role `mcp_user` holds the
   action `InvokeMcpTool` (scopes organization, team and project). The role `gateway_user` does not
   hold it, so no existing key gets MCP access by this deploy. The gateway role `tool_policy_reader`

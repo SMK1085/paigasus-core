@@ -338,6 +338,10 @@ mod tests {
     #[test]
     fn an_openai_name_with_a_dot_is_still_refused() {
         let doc = json!([{"type": "function", "function": {"name": "a.b"}}]);
-        assert!(parse_import(ImportFormat::OpenAiChatCompletions, &doc, None, &limits()).is_err());
+        let problems = parse_import(ImportFormat::OpenAiChatCompletions, &doc, None, &limits()).unwrap_err();
+        assert_eq!(
+            problems,
+            vec![invalid(Some("a.b"), r#"tool name part "a.b" is not valid (MCP name: [A-Za-z0-9_.-]{1,128}, else [A-Za-z0-9_-]{1,64})"#)]
+        );
     }
 }

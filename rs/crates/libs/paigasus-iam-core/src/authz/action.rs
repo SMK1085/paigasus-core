@@ -70,7 +70,7 @@ pub enum Action {
     InvokeMcpTool,
     /// Create, update and delete the MCP servers of an organization. A non-restore write. Held by `org_admin`.
     ManageMcpServers,
-    /// Read the MCP servers of an organization. Held by `org_admin`.
+    /// Read the MCP servers of an organization. Held by `org_admin` and `tool_policy_reader`, the gateway service role. `GetCompiledToolPolicies` gives it the enabled servers.
     ReadMcpServers,
     /// Mint a user principal (SMA-584). Authorized at `Root` only: a user principal has no
     /// owner tenancy node (users attach to orgs/teams later, via memberships), so there is no

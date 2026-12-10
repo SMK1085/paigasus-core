@@ -323,6 +323,9 @@ async fn mcp_user_at_a_team_allows_invoke_mcp_tool_on_that_team() {
     assert!(env.allowed_self(&token, &prn, "InvokeMcpTool", &team_prn).await, "allowed on the team of the grant");
     assert!(!env.allowed_self(&token, &prn, "InvokeMcpTool", &env.org_prn).await, "not allowed on the organization above it");
     assert!(!env.allowed_self(&token, &prn, "ManageMcpServers", &team_prn).await, "mcp_user holds InvokeMcpTool only");
+
+    let (gw_token, gw_prn) = env.principal_with("gateway-team-user", "gateway_user", &team_prn).await;
+    assert!(!env.allowed_self(&gw_token, &gw_prn, "InvokeMcpTool", &team_prn).await, "gateway_user does not hold InvokeMcpTool");
 }
 
 /// `forbid-archived-writes` covers `InvokeMcpTool`: a grant at the organization does not allow it

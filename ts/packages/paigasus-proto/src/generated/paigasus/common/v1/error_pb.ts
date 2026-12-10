@@ -595,8 +595,8 @@ export enum ErrorReason {
   MCP_SERVER_LIMIT_EXCEEDED = 68,
 
   /**
-   * "mcp-server-duplicate-label" — an MCP server with this label exists in the organization. gRPC
-   * ALREADY_EXISTS, HTTP 409.
+   * "mcp-server-duplicate-label" — a put with the same spelling of a label is an update. Only a label
+   * that differs in letter case from an existing label is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
    *
    * @generated from enum value: ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL = 69;
    */
