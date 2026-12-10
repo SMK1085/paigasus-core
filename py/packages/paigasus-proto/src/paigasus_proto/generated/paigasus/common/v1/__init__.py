@@ -644,7 +644,7 @@ class ErrorReason(betterproto2.Enum):
     MCP_SERVER_LIMIT_EXCEEDED = 68
     """
     "mcp-server-limit-exceeded" — the organization already holds the maximum number of MCP
-    servers. gRPC RESOURCE_EXHAUSTED, HTTP 429.
+    servers. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
     MCP_SERVER_DUPLICATE_LABEL = 69

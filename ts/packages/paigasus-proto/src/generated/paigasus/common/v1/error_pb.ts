@@ -588,7 +588,7 @@ export enum ErrorReason {
 
   /**
    * "mcp-server-limit-exceeded" — the organization already holds the maximum number of MCP
-   * servers. gRPC RESOURCE_EXHAUSTED, HTTP 429.
+   * servers. gRPC FAILED_PRECONDITION, HTTP 409.
    *
    * @generated from enum value: ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED = 68;
    */
