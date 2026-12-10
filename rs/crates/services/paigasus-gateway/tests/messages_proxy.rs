@@ -404,8 +404,6 @@ async fn client_abort_cancels_upstream() {
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let resp = reqwest::Client::new()
         .post(format!("http://{addr}/v1/messages"))
         .header("x-api-key", CALLER_KEY)

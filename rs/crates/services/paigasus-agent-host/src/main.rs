@@ -177,6 +177,7 @@ async fn serve() -> anyhow::Result<()> {
         None => (None, None),
     };
     paigasus_logging::init_with_layer("paigasus-agent-host", &config.log_level, layer);
+    tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
     finish(run(config).await, async move {
         if let Some(telemetry) = telemetry {
             telemetry.shutdown(deadline).await;

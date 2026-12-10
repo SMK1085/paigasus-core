@@ -110,8 +110,6 @@ async fn keycloak_end_to_end_config_only_oidc() {
 
     // One reqwest client for the test's own IdP calls, trusting the self-signed cert (the test
     // playing the role of the CLI — distinct from the service's JWKS fetcher).
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let http = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(10))

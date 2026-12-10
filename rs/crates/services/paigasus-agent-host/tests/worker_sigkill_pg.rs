@@ -141,9 +141,6 @@ async fn a_killed_worker_is_taken_over_and_the_event_is_done_once() {
     insert_inbox(&db, org, inbox, agent, owner).await;
 
     // Step 3: one CloudEvent through the HTTP ingress.
-    // reqwest 0.13 needs an installed CryptoProvider before it builds a `Client` (SMA-809).
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let body = serde_json::json!({"specversion": "1.0", "id": "evt-1", "source": "caller", "type": "user.message", "data": {"text": "remember this"}});
     let resp = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/v1/inboxes/{inbox}/events"))

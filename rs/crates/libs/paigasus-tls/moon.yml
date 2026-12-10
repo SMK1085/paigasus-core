@@ -1,0 +1,20 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'paigasus-tls-rs'
+layer: 'library'
+language: 'rust'
+
+# SMA-528 — the transitive dependsOn closure's sources, consumed by build/test/lint via
+# `@group(upstreams)` in .moon/tasks/rust.yml. Moon confers affectedness ONLY through a task's own
+# `inputs`; dependsOn and `^:build` schedule an upstream but never select this crate. Empty because
+# this crate has no in-tree dependencies. Asserted to strict equality by repo:affected-smoke's A6.
+fileGroups:
+  upstreams: []
+
+tasks:
+  test:
+    # SMA-912 G5: the post-quantum guard runs again on a rustls or aws-lc-rs bump. Only lint keys
+    # on these two files elsewhere; this crate's test is cheap (no Docker), so it keys on them too.
+    inputs:
+      - '/rs/Cargo.lock'
+      - '/rs/Cargo.toml'

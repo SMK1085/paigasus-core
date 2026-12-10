@@ -115,7 +115,7 @@ fn normalized_endpoint(raw: &str) -> Result<String, ClientError> {
 
 /// Build the store client.
 ///
-/// The function installs the `ring` crypto provider first, because reqwest 0.13 has no default.
+/// TLS uses the aws-lc-rs provider that the `object_store` and `reqwest` features select.
 /// The production caller passes `std::env::vars_os()` filtered to UTF-8 pairs.
 ///
 /// Proxy (measured, spec G5, Review Focus 6): reqwest 0.13.5 reads `HTTP_PROXY`, `HTTPS_PROXY`,
@@ -131,8 +131,6 @@ fn normalized_endpoint(raw: &str) -> Result<String, ClientError> {
 ///
 /// A [`ClientError`] from [`s3_builder`], or `Build` when the client cannot be made.
 pub fn build_store(cfg: &MemoryS3Config, env: impl IntoIterator<Item = (String, String)>) -> Result<Arc<dyn ObjectStore>, ClientError> {
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let store = s3_builder(cfg, env)?.build().map_err(|_| ClientError::Build { class: "build".into() })?;
     Ok(Arc::new(store))
 }
