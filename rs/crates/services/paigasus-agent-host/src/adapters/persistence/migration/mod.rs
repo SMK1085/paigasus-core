@@ -13,6 +13,7 @@ mod m0008_add_compaction;
 mod m0009_create_outbox;
 mod m0010_add_outbox_sending_index;
 mod m0011_add_lease_release_flags;
+mod m0012_create_credential;
 
 /// The migration bookkeeping table. It differs from the default so that the agent host does not
 /// share state with another service on the same server.
@@ -35,6 +36,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0009_create_outbox::Migration),
             Box::new(m0010_add_outbox_sending_index::Migration),
             Box::new(m0011_add_lease_release_flags::Migration),
+            Box::new(m0012_create_credential::Migration),
         ]
     }
 
@@ -52,5 +54,13 @@ mod tests {
         let name = Migrator::migration_table_name();
         assert_eq!(name.to_string(), MIGRATION_TABLE);
         assert_ne!(MIGRATION_TABLE, "seaql_migrations");
+    }
+
+    /// The egress-proxy sidecar starts only when `REQUIRED_MIGRATION` is applied. That name must
+    /// be the LAST migration: the sidecar reads every column that the tip adds.
+    #[test]
+    fn the_sidecar_waits_for_the_last_migration() {
+        let last = Migrator::migrations().last().map(|m| m.name().to_owned());
+        assert_eq!(last.as_deref(), Some(paigasus_egress_core::control::REQUIRED_MIGRATION));
     }
 }

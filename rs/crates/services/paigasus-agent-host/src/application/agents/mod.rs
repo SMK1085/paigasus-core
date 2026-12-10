@@ -77,7 +77,7 @@ impl AgentAdmin {
     /// Create an agent in `org`.
     pub async fn create(&self, caller: &Caller, org: Uuid, write: AgentWrite) -> Result<AgentRecord, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
-        let fields = write.resolve(&ContextPolicy::default());
+        let fields = write.resolve(&ContextPolicy::default(), &[]);
         self.check_fields(&fields)?;
         let id = AgentId::new(org, self.ids.new_uuid());
         let record = self.registry.create(&id, &fields, self.gateway.rule_for(&fields.model_id)).await?;

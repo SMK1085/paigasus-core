@@ -131,6 +131,7 @@ fn write(name: &str, model: &str, instructions: &str, tools: &[String], context:
             verbatim_runs: context.verbatim_runs,
             summary_max_tokens: context.summary_max_tokens,
         },
+        egress_domains: None,
     })
 }
 
@@ -379,6 +380,7 @@ mod tests {
                     ..ContextPolicy::default()
                 },
             },
+            egress_domains: Vec::new(),
             version: 1,
             created_at: jiff::Timestamp::UNIX_EPOCH,
             updated_at: jiff::Timestamp::UNIX_EPOCH,
@@ -410,6 +412,7 @@ mod tests {
                     ..ContextPolicy::default()
                 },
             },
+            egress_domains: Vec::new(),
             version: 1,
             created_at: jiff::Timestamp::UNIX_EPOCH,
             updated_at: jiff::Timestamp::UNIX_EPOCH,

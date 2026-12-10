@@ -128,6 +128,8 @@ fn fields(name: String, model: String, instructions: String, tools: Vec<String>,
         instructions,
         tool_names: tools,
         context: context_patch(context)?,
+        // Task 10 maps the proto field into this slot.
+        egress_domains: None,
     })
 }
 

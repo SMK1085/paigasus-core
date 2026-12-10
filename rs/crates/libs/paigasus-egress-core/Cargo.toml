@@ -21,6 +21,8 @@ base64 = { workspace = true }
 ring = { workspace = true }
 # The agent host holds the sealer as `dyn Sealer`, so its async method needs async-trait.
 async-trait = { workspace = true }
+# `ports` — the created and updated times of a `CredentialRecord`.
+chrono = { workspace = true }
 
 [lints]
 workspace = true

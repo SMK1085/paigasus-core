@@ -57,6 +57,13 @@ paigasus-helikon-providers-anthropic = { version = "=0.5.0", default-features = 
 # `application::lease_keeper` — the cancellation token. It is the type that Helikon re-exports.
 tokio-util = { workspace = true }
 paigasus-agent-host-core = { workspace = true }
+# `adapters::persistence::credential_store` — the `CredentialVault` port, its rows and the host
+# overlap rule (SMA-919). A path dependency, as in the egress-proxy sidecar.
+paigasus-egress-core = { path = "../../libs/paigasus-egress-core", version = "0.0.0" }
+# `adapters::persistence::credential_store` — the `cidr[]` column of the private ranges.
+ipnet = { workspace = true }
+# `adapters::persistence::credential_store` — the record times of `CredentialRecord`.
+chrono = { workspace = true }
 # `adapters::persistence` and `application::ingest` — ids and microsecond timestamps.
 # `adapters::helikon::memory_tool::run_nonce` — a random value per run. `v4` needs `getrandom`,
 # which this native-only service crate may use. `tests/memory_pg.rs` also reads scope UUIDs.
