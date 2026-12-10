@@ -78,14 +78,17 @@ impl Telemetry {
         // The admission wait uses the same budget: `deadline` bounds the whole shutdown.
         let start = Instant::now();
         // The cap keeps the addition in range. A deadline of a year is not a real budget.
-        let until = start + deadline.min(Duration::from_secs(365 * 24 * 3600));
+        let budget = deadline.min(Duration::from_secs(365 * 24 * 3600));
+        // The admission wait can use half of the budget at most. A stalled `on_end` then cannot
+        // take the flush time of the processor shutdowns below: each keeps half of the budget.
+        let until = start + budget / 2;
         for processor in &self.processors {
             processor.begin_shutdown(until);
         }
         // `begin_shutdown` waits for every admitted `on_end`, so each admitted span is in its
-        // queue before the shutdown below closes the queue. At the deadline it counts each span
-        // that is still admitted as a `shutdown` drop instead.
-        let deadline = deadline.saturating_sub(start.elapsed());
+        // queue before the shutdown below closes the queue. At `until` it counts each span that
+        // is still admitted as a `shutdown` drop instead.
+        let deadline = budget.saturating_sub(start.elapsed());
         let mut joins = JoinSet::new();
         for processor in self.processors {
             joins.spawn_blocking(move || {
@@ -504,6 +507,113 @@ mod tests {
         let spans = store.lock().expect("store");
         assert_eq!(spans.len(), 1, "the capturing exporter has its span");
         assert_eq!(finished(&spans[0]).name, "agent_host.run");
+    }
+
+    /// `slow` takes 200 ms for each export. `stuck` never returns from an export.
+    struct StallExporter {
+        store: crate::testing::Store,
+        stuck: bool,
+    }
+
+    impl fmt::Debug for StallExporter {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("StallExporter").field("stuck", &self.stuck).finish_non_exhaustive()
+        }
+    }
+
+    impl SpanExporter for StallExporter {
+        fn export(&self, batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> + Send {
+            let store = self.store.clone();
+            let stuck = self.stuck;
+            async move {
+                if stuck {
+                    std::future::pending::<()>().await;
+                }
+                // The batch worker thread runs this future, so a blocking sleep is safe here.
+                std::thread::sleep(Duration::from_millis(200));
+                store.lock().expect("store").extend(batch);
+                Ok(())
+            }
+        }
+    }
+
+    /// Counts like `Counts`. A `queue_full` drop of `stuck` stalls inside the admitted `on_end`
+    /// until `release` is set.
+    #[derive(Default)]
+    struct StallObserver {
+        counts: Counts,
+        stalled: std::sync::atomic::AtomicBool,
+        release: std::sync::atomic::AtomicBool,
+    }
+
+    impl TraceExportObserver for StallObserver {
+        fn spans_dropped(&self, exporter: &str, reason: DropReason, count: u64) {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.counts.spans_dropped(exporter, reason, count);
+            if exporter == "stuck" && reason == DropReason::QueueFull {
+                self.stalled.store(true, SeqCst);
+                while !self.release.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        fn export_failed(&self, exporter: &str) {
+            self.counts.export_failed(exporter);
+        }
+    }
+
+    /// A stalled admitted `on_end` must not take the flush budget of the other processors, and a
+    /// processor shutdown that times out must count the spans that it did not export.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_admission_keeps_a_flush_budget_and_a_timeout_counts_the_queue() {
+        let roots: &[&str] = &["agent_host.run"];
+        let mut cfg = traces_config(&[("slow", roots, false), ("stuck", roots, false)]);
+        for e in &mut cfg.exporters {
+            let ExporterConfig::Otlp(o) = e;
+            if o.name == "slow" {
+                // The spans wait in the queue until the shutdown flushes them.
+                o.max_queue_size = 4;
+                o.max_export_batch_size = 4;
+                o.scheduled_delay_ms = 60_000;
+            } else {
+                o.max_queue_size = 1;
+                o.max_export_batch_size = 1;
+            }
+        }
+        let observer = Arc::new(StallObserver::default());
+        let mut stores = BTreeMap::new();
+        let installed = build(&cfg, SERVICE, observer.clone(), |o| {
+            let store = crate::testing::Store::default();
+            stores.insert(o.name.clone(), store.clone());
+            Ok(StallExporter { store, stuck: o.name == "stuck" })
+        })
+        .expect("build")
+        .expect("installed");
+        let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(installed.layer));
+        // The first span fills `stuck`: its export never returns, so it holds the only slot.
+        tracing::dispatcher::with_default(&dispatch, || tracing::info_span!(target: T, "agent_host.run").in_scope(|| {}));
+        // The second span reaches the queue of `slow`, then stalls in the `queue_full` drop of
+        // `stuck`, inside the admitted `on_end`.
+        let emitter = {
+            let dispatch = dispatch.clone();
+            std::thread::spawn(move || tracing::dispatcher::with_default(&dispatch, || tracing::info_span!(target: T, "agent_host.run").in_scope(|| {})))
+        };
+        while !observer.stalled.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let start = Instant::now();
+        installed.telemetry.shutdown(Duration::from_secs(1)).await;
+        let took = start.elapsed();
+        let slow = stores["slow"].lock().expect("store").len();
+        observer.release.store(true, std::sync::atomic::Ordering::SeqCst);
+        emitter.join().expect("emitter");
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert_eq!(slow, 2, "`slow` flushed both queued spans: the stalled admission left it a flush budget");
+        assert_eq!(observer.counts.dropped("slow", DropReason::Shutdown), 0);
+        assert_eq!(observer.counts.dropped("stuck", DropReason::QueueFull), 1);
+        // One span was still admitted when the wait stopped, and one was in the export that never
+        // returned when the processor shutdown timed out.
+        assert_eq!(observer.counts.dropped("stuck", DropReason::Shutdown), 2);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

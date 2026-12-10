@@ -10,7 +10,7 @@ use crate::sampler::{MASK_KEY, mask_of};
 use opentelemetry::trace::{SpanContext, TraceState};
 use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
 use std::fmt;
 use std::sync::Arc;
@@ -136,8 +136,12 @@ impl<P> FilteringProcessor<P> {
     /// The wait stops at `until`, because an admitted `on_end` runs the code of the observer and
     /// of the inner processor, and this filter does not control that code. At `until`, each call
     /// that is still admitted is counted as one `shutdown` drop. A late call that then reaches the
-    /// queue before the queue closes is counted, but also exported. A span can be counted in
-    /// error, but no span is lost without a count.
+    /// queue before the queue closes is counted, but also exported.
+    ///
+    /// `shutdown_with_timeout` counts the other case: when the inner shutdown fails (for example
+    /// at its timeout), each span that is still in the queue or in an export is one `shutdown`
+    /// drop. The batch worker can still export such a span later, if the process lives long
+    /// enough. So a span can be counted in error, but no span is lost without a count.
     pub fn begin_shutdown(&self, until: Instant) {
         // `SeqCst` on the flag and on `admitting`, here and in `on_end`: either `on_end` sees the
         // flag, or this loop sees its increment.
@@ -223,8 +227,19 @@ impl<P: SpanProcessor> SpanProcessor for FilteringProcessor<P> {
         self.inner.force_flush()
     }
 
+    /// When the inner shutdown fails, the SDK does not say how many spans it did not flush. The
+    /// in-flight count does: it holds each span in the queue or in an export. Each of them is
+    /// counted as a `shutdown` drop. A repeated call (`AlreadyShutdown`) counts nothing.
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        self.inner.shutdown_with_timeout(timeout)
+        let result = self.inner.shutdown_with_timeout(timeout);
+        if matches!(result, Err(ref error) if !matches!(error, OTelSdkError::AlreadyShutdown)) {
+            let unexported = self.in_flight.load(Ordering::Acquire);
+            if unexported > 0 {
+                tracing::warn!(exporter = %self.name, unexported, "trace shutdown failed with spans that were not exported");
+                self.observer.spans_dropped(&self.name, DropReason::Shutdown, unexported as u64);
+            }
+        }
+        result
     }
 
     // Production does not use this forward: the provider holds the filter through an `Arc`, so

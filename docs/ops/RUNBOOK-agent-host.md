@@ -684,7 +684,10 @@ them yet.
     `scheduled_delay_ms`.
   - `reason="shutdown"`: the exporter was shutting down, and a span arrived. A few of these on
     each pod stop are normal. A large count means that the pod stopped during busy work. Check
-    the grace period (section 5.5).
+    the grace period (section 5.5). This reason also counts each span that was still in the
+    queue or in an export when the shutdown of the exporter failed or reached
+    `shutdown_timeout_secs`. A slow or unreachable backend causes these. The worker can still
+    send such a span if the process lives longer, so the count can be too high, but not too low.
 - `agent_host_trace_export_failures_total{exporter}` counts export calls that failed. Check these
   items in order:
   1. The backend: is it reachable from the pod, and does it answer on the `endpoint`?
