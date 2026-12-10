@@ -3498,6 +3498,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "paigasus-egress-proxy"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "figment",
+ "futures",
+ "metrics-exporter-prometheus",
+ "nix",
+ "paigasus-egress-core",
+ "paigasus-logging",
+ "paigasus-observability",
+ "paigasus-test-docker",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "testcontainers",
+ "testcontainers-modules",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "paigasus-gateway"
 version = "0.4.0"
 dependencies = [

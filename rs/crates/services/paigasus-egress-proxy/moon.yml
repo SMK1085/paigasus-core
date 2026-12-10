@@ -1,0 +1,37 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'paigasus-egress-proxy-rs'
+layer: 'application'
+language: 'rust'
+
+# Every in-tree dependency, hand-written: Moon does not resolve a `workspace = true` dependency.
+dependsOn:
+  - 'paigasus-egress-core-rs'
+  - 'paigasus-logging-rs'
+  - 'paigasus-observability-rs'
+  - 'paigasus-test-docker-rs'
+
+# The transitive dependsOn closure's sources, consumed by build/test/lint via
+# `@group(upstreams)` in .moon/tasks/rust.yml. Asserted by repo:affected-smoke's A6.
+fileGroups:
+  upstreams:
+    - '/rs/crates/libs/paigasus-egress-core/src/**/*'
+    - '/rs/crates/libs/paigasus-egress-core/Cargo.toml'
+    # Transitive through observability's `dependsOn` on the kernel.
+    - '/rs/crates/libs/paigasus-kernel/src/**/*'
+    - '/rs/crates/libs/paigasus-kernel/Cargo.toml'
+    - '/rs/crates/libs/paigasus-logging/src/**/*'
+    - '/rs/crates/libs/paigasus-logging/Cargo.toml'
+    - '/rs/crates/libs/paigasus-observability/src/**/*'
+    - '/rs/crates/libs/paigasus-observability/Cargo.toml'
+    - '/rs/crates/libs/paigasus-test-docker/src/**/*'
+    - '/rs/crates/libs/paigasus-test-docker/Cargo.toml'
+
+tasks:
+  build:
+    deps: ['^:build']
+  test:
+    deps: ['^:build']
+    # The Postgres tests start containers. They share a runner with the console e2e tasks.
+    options:
+      mutex: 'heavy-integration'

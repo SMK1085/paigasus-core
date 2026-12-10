@@ -37,6 +37,7 @@ members = [
   "crates/libs/paigasus-service-info",
   "crates/libs/paigasus-test-docker",
   "crates/services/paigasus-agent-host",
+  "crates/services/paigasus-egress-proxy",
   "crates/services/paigasus-gateway",
   "crates/services/paigasus-iam",
 ]
@@ -116,6 +117,9 @@ thiserror = "2"
 idna = "1"
 ipnet = { version = "2", features = ["serde"] }
 zeroize = "1"
+# nix: the egress-proxy sidecar hardening (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) and its uid check
+# (SMA-919). Consumers add no feature beyond these.
+nix = { version = "0.31", features = ["process", "resource", "user"] }
 # jiff: core time type (SMA-786 section 6.2). Helikon core 0.8 and croner 5 need jiff 1 (SMA-851).
 # SMA-788 §5.1, C7, C8: the bundled tz database, so no timer code reads the host zoneinfo.
 jiff = { version = "1", features = ["tzdb-bundle-always"] }

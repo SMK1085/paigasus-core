@@ -1,0 +1,30 @@
+# The egress-proxy sidecar configuration (SMA-919, PR 1). Every key can also come from the
+# environment: `EGRESS_PROXY_<KEY>`, with `__` between nested keys
+# (for example `EGRESS_PROXY_VAULT__PRIMARY_KEY_ID`). PR 2 adds the egress keys
+# (`allow_domains`, `allowed_ports`, `allow_private_cidrs`, `deny_cidrs`, `strip_headers`,
+# `max_runs`, `max_connections_per_run`). Until then, an unknown key stops the start.
+
+# Required. The agent-host database: the sidecar waits until its migration
+# `m0012_create_credential` is applied. Prefer the environment for a URL with a password.
+database_url = "postgres://egress_proxy@localhost:5432/agent_host"
+
+# Health (`/healthz`, `/readyz`) and metrics (`/metrics`).
+http_addr = "0.0.0.0:8087"
+log_level = "info"
+
+# The uid of the agent-host worker. Only this uid may connect to the control socket. The
+# sidecar refuses to start as uid 0 or as this uid.
+worker_uid = 65532
+
+# Required, absolute. The control socket (mode 0660), in a directory that the agent host shares.
+control_socket = "/run/paigasus-egress/control/control.sock"
+# Required, absolute. `control_socket` must not be inside it: every `*.sock` in it is deleted at
+# startup.
+runs_dir = "/run/paigasus-egress/runs"
+
+[vault]
+# Required, at least one. Each file holds exactly 32 raw bytes. The key id is the first 8 bytes
+# of SHA-256 over the key, in hex.
+key_files = ["/etc/paigasus-egress/keys/kek-1"]
+# Required. The hex id of the key that new seals use.
+primary_key_id = "0123456789abcdef"
