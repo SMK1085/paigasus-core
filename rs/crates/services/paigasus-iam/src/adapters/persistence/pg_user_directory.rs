@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Postgres-backed `UserDirectory` (SMA-928). One statement per scope kind.
+//!
+//! - The match is `lower(col) LIKE lower($1) ESCAPE '\'` on the email and the display name.
+//!   `like_pattern` escapes the three LIKE wildcards, so `%`, `_` and `\` match literally.
+//! - The scope predicate is an `EXISTS` over `"membership"`, not a join. A user with three
+//!   memberships in scope is still one row.
+//! - The order and the keyset cursor use `COLLATE "C"`, so they compare in byte order. The
+//!   in-memory fake sorts by bytes too.
+//! - Only the `"user"` table is read, so a service account never matches.
+//! - A stored email that does not parse is returned as it is (`UserSummary::email` is a `String`).
+
+use super::map_err;
+use async_trait::async_trait;
+use paigasus_iam_core::{PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
+use paigasus_kernel::Prn;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, Value};
+
+#[derive(Clone)]
+pub struct PgUserDirectory {
+    db: DatabaseConnection,
+}
+
+impl PgUserDirectory {
+    #[must_use]
+    pub fn new(db: DatabaseConnection) -> Self {
+        PgUserDirectory { db }
+    }
+}
+
+/// The LIKE pattern for a search text: escapes `\` first, then `%` and `_`, then wraps the
+/// result in `%…%`.
+pub(crate) fn like_pattern(text: &str) -> String {
+    let escaped = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+fn backend(message: &'static str) -> RepositoryError {
+    RepositoryError::Backend(Box::new(std::io::Error::other(message)))
+}
+
+/// Builds the statement text. `$5` is the node uuid when the scope predicate uses it.
+fn search_sql(scope_predicate: &str) -> String {
+    format!(
+        r#"SELECT p.prn AS prn, u.email AS email, u.display_name AS display_name, p.status AS status, lower(u.display_name) AS name_key
+  FROM "user" u JOIN "principal" p ON p.id = u.principal_id
+ WHERE (lower(u.email) LIKE lower($1) ESCAPE '\' OR lower(u.display_name) LIKE lower($1) ESCAPE '\')
+   AND ($2::text IS NULL OR (lower(u.display_name) COLLATE "C", p.prn COLLATE "C") > ($2::text COLLATE "C", $3::text COLLATE "C"))
+   {scope_predicate}
+ ORDER BY lower(u.display_name) COLLATE "C", p.prn COLLATE "C"
+ LIMIT $4"#
+    )
+}
+
+const ORG_SCOPE: &str = r#"AND EXISTS (SELECT 1 FROM "membership" m WHERE m.principal_id = u.principal_id
+        AND (m.org_id = $5 OR m.team_id IN (SELECT id FROM "team" WHERE org_id = $5)
+             OR m.project_id IN (SELECT id FROM "project" WHERE org_id = $5)))"#;
+const TEAM_SCOPE: &str = r#"AND EXISTS (SELECT 1 FROM "membership" m WHERE m.principal_id = u.principal_id
+        AND (m.team_id = $5 OR m.project_id IN (SELECT id FROM "project" WHERE team_id = $5)))"#;
+const PROJECT_SCOPE: &str = r#"AND EXISTS (SELECT 1 FROM "membership" m WHERE m.principal_id = u.principal_id AND m.project_id = $5)"#;
+
+#[async_trait]
+impl UserDirectory for PgUserDirectory {
+    async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError> {
+        let (after_name, after_prn): (Option<String>, Option<String>) = match &query.after {
+            Some(k) => (Some(k.name_key.clone()), Some(k.prn.clone())),
+            None => (None, None),
+        };
+        let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
+        let mut values: Vec<Value> = vec![like_pattern(&query.text).into(), after_name.into(), after_prn.into(), limit.into()];
+        let predicate = match &query.scope {
+            None => "",
+            Some(node) => {
+                values.push(node.resource_uuid().into());
+                match node {
+                    TenancyNodeRef::Organization(_) => ORG_SCOPE,
+                    TenancyNodeRef::Team(_) => TEAM_SCOPE,
+                    TenancyNodeRef::Project(_) => PROJECT_SCOPE,
+                }
+            }
+        };
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, search_sql(predicate), values);
+        let rows = self.db.query_all_raw(stmt).await.map_err(map_err)?;
+        rows.into_iter()
+            .map(|row| {
+                let prn: String = row.try_get("", "prn").map_err(map_err)?;
+                let email: String = row.try_get("", "email").map_err(map_err)?;
+                let display_name: String = row.try_get("", "display_name").map_err(map_err)?;
+                let status: String = row.try_get("", "status").map_err(map_err)?;
+                let name_key: String = row.try_get("", "name_key").map_err(map_err)?;
+                let principal_id = Prn::parse(&prn).map(PrincipalId::from_prn).map_err(|_| backend("a stored principal prn does not parse"))?;
+                let status = PrincipalStatus::parse(&status).ok_or_else(|| backend("a stored principal status is unknown"))?;
+                Ok(UserSearchHit {
+                    user: UserSummary {
+                        principal_id,
+                        email,
+                        display_name,
+                        status,
+                    },
+                    key: UserSortKey { name_key, prn },
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn like_pattern_escapes_the_three_wildcards() {
+        assert_eq!(like_pattern("a%b_c\\d"), r"%a\%b\_c\\d%");
+        assert_eq!(like_pattern(""), "%%");
+    }
+}

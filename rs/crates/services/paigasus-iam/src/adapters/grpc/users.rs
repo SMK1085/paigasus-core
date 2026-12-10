@@ -44,7 +44,7 @@ use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::user_service_server::UserService;
 use paigasus_proto::paigasus::iam::v1::{
     ChangeUserEmailRequest, ChangeUserEmailResponse, CreateUserRequest, CreateUserResponse, FindUserByEmailRequest, FindUserByEmailResponse, LinkExternalIdentityRequest, LinkExternalIdentityResponse,
-    UnlinkExternalIdentityRequest, UnlinkExternalIdentityResponse,
+    LookupUserForMembershipRequest, LookupUserForMembershipResponse, SearchUsersRequest, SearchUsersResponse, UnlinkExternalIdentityRequest, UnlinkExternalIdentityResponse,
 };
 use tonic::{Request, Response, Status};
 
@@ -219,6 +219,16 @@ impl UserService for UserGrpc {
         .await;
         record_grpc("User", "ChangeUserEmail", started, &result);
         result
+    }
+
+    // Task 6 replaces this
+    async fn search_users(&self, _request: Request<SearchUsersRequest>) -> Result<Response<SearchUsersResponse>, Status> {
+        Err(Status::unimplemented("Task 6 replaces this"))
+    }
+
+    // Task 6 replaces this
+    async fn lookup_user_for_membership(&self, _request: Request<LookupUserForMembershipRequest>) -> Result<Response<LookupUserForMembershipResponse>, Status> {
+        Err(Status::unimplemented("Task 6 replaces this"))
     }
 }
 

@@ -22,7 +22,7 @@ use paigasus_iam_core::{
     PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher,
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
-use paigasus_iam_core::{Email, EmailChange, ExternalIdentity, IdentityLinkStore, Issuer, UserWithIdentities};
+use paigasus_iam_core::{Email, EmailChange, ExternalIdentity, IdentityLinkStore, Issuer, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities};
 use paigasus_kernel::Prn;
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1783,6 +1783,78 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
     }
 }
 
+/// In-memory `UserDirectory` (SMA-928). Users are seeded here. Memberships and the node tree
+/// come from the shared `store`. A principal seeded as a service account never matches.
+///
+/// It lowercases with Rust `to_lowercase`. Postgres `lower()` differs outside ASCII, so a
+/// parity test between the two uses ASCII names only.
+#[derive(Clone, Default)]
+pub struct InMemoryUserDirectory {
+    pub store: TenancyStore,
+    users: Arc<Mutex<Vec<(User, PrincipalStatus)>>>,
+    service_accounts: Arc<Mutex<HashSet<Uuid>>>,
+}
+
+impl InMemoryUserDirectory {
+    pub fn seed_user(&self, user: User, status: PrincipalStatus) {
+        self.users.lock().unwrap().push((user, status));
+    }
+
+    pub fn seed_service_account(&self, id: PrincipalId) {
+        self.service_accounts.lock().unwrap().insert(id.uuid());
+    }
+
+    /// True when the membership node is the scope or lies below it.
+    fn covers(&self, scope: &TenancyNodeRef, node: &TenancyNodeRef) -> bool {
+        match (scope, node) {
+            (s, n) if s == n => true,
+            (TenancyNodeRef::Organization(o), TenancyNodeRef::Team(t)) => t.org_uuid() == o.uuid(),
+            (TenancyNodeRef::Organization(o), TenancyNodeRef::Project(p)) => p.org_uuid() == o.uuid(),
+            (TenancyNodeRef::Team(t), TenancyNodeRef::Project(p)) => self.store.projects.lock().unwrap().get(&p.uuid()).is_some_and(|project| project.team_id.uuid() == t.uuid()),
+            _ => false,
+        }
+    }
+}
+
+#[async_trait]
+impl UserDirectory for InMemoryUserDirectory {
+    async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError> {
+        let needle = query.text.to_lowercase();
+        let service_accounts = self.service_accounts.lock().unwrap().clone();
+        let memberships: Vec<Membership> = self.store.memberships.lock().unwrap().values().cloned().collect();
+        let mut hits: Vec<UserSearchHit> = self
+            .users
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(u, _)| !service_accounts.contains(&u.principal_id.uuid()))
+            .filter(|(u, _)| u.email.as_str().to_lowercase().contains(&needle) || u.display_name.to_lowercase().contains(&needle))
+            .filter(|(u, _)| match &query.scope {
+                None => true,
+                Some(scope) => memberships.iter().any(|m| m.principal_id.uuid() == u.principal_id.uuid() && self.covers(scope, &m.node)),
+            })
+            .map(|(u, status)| UserSearchHit {
+                user: UserSummary {
+                    principal_id: u.principal_id.clone(),
+                    email: u.email.as_str().to_string(),
+                    display_name: u.display_name.clone(),
+                    status: *status,
+                },
+                key: UserSortKey {
+                    name_key: u.display_name.to_lowercase(),
+                    prn: u.principal_id.canonical(),
+                },
+            })
+            .collect();
+        hits.sort_by(|a, b| (a.key.name_key.as_bytes(), a.key.prn.as_bytes()).cmp(&(b.key.name_key.as_bytes(), b.key.prn.as_bytes())));
+        if let Some(after) = &query.after {
+            hits.retain(|h| (h.key.name_key.as_bytes(), h.key.prn.as_bytes()) > (after.name_key.as_bytes(), after.prn.as_bytes()));
+        }
+        hits.truncate(usize::try_from(query.limit).unwrap_or(usize::MAX));
+        Ok(hits)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1865,6 +1937,80 @@ mod tests {
             repo.create(&project, &stamp).await.unwrap_err(),
             RepositoryError::Precondition(PreconditionKind::ParentArchived)
         ));
+    }
+
+    fn directory_user(n: u128, email: &str, name: &str) -> User {
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        User::new(principal(n), Email::parse(email).unwrap(), name.to_string(), None, None, now, now)
+    }
+
+    fn query(text: &str, scope: Option<TenancyNodeRef>, after: Option<UserSortKey>, limit: u64) -> UserSearchQuery {
+        UserSearchQuery {
+            text: text.to_string(),
+            scope,
+            after,
+            limit,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fake_orders_by_name_key_then_prn_in_byte_order() {
+        let dir = InMemoryUserDirectory::default();
+        dir.seed_user(directory_user(3, "c@x.io", "Zed"), PrincipalStatus::Active);
+        dir.seed_user(directory_user(2, "b@x.io", "amy"), PrincipalStatus::Active);
+        dir.seed_user(directory_user(1, "a@x.io", "Amy"), PrincipalStatus::Active);
+        let all = dir.search(&query("", None, None, 10)).await.unwrap();
+        let order: Vec<(String, String)> = all.iter().map(|h| (h.key.name_key.clone(), h.key.prn.clone())).collect();
+        let mut expected = order.clone();
+        expected.sort();
+        assert_eq!(order, expected);
+        assert_eq!(all[0].key.name_key, "amy");
+        assert_eq!(all[0].user.principal_id, principal(1), "equal name keys fall back to the smaller prn");
+        assert_eq!(all[2].user.principal_id, principal(3));
+
+        let page = dir.search(&query("", None, Some(all[0].key.clone()), 1)).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].user.principal_id, principal(2), "the cursor skips up to and including `after`");
+    }
+
+    #[tokio::test]
+    async fn the_fake_scope_covers_child_nodes() {
+        let dir = InMemoryUserDirectory::default();
+        let store = &dir.store;
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        let stamp = test_stamp(now, 1);
+        let org_id = OrganizationId::from_uuid(Uuid::from_u128(100));
+        let team_id = TeamId::from_parts(Uuid::from_u128(100), Uuid::from_u128(101));
+        let project_id = ProjectId::from_parts(Uuid::from_u128(100), Uuid::from_u128(102));
+        store
+            .orgs
+            .lock()
+            .unwrap()
+            .insert(org_id.uuid(), Organization::new(org_id.clone(), Slug::parse("o").unwrap(), "O", &stamp).unwrap());
+        store
+            .teams
+            .lock()
+            .unwrap()
+            .insert(team_id.uuid(), Team::new(team_id.clone(), Slug::parse("t").unwrap(), "T", &stamp).unwrap());
+        store
+            .projects
+            .lock()
+            .unwrap()
+            .insert(project_id.uuid(), Project::new(project_id.clone(), team_id.clone(), Slug::parse("p").unwrap(), "P", &stamp).unwrap());
+        let nodes = [TenancyNodeRef::Organization(org_id), TenancyNodeRef::Team(team_id), TenancyNodeRef::Project(project_id)];
+        for (i, node) in nodes.iter().enumerate() {
+            let n = 10 + i as u128;
+            dir.seed_user(directory_user(n, &format!("u{n}@x.io"), &format!("User {n}")), PrincipalStatus::Active);
+            let membership = Membership::new(Uuid::from_u128(200 + n), principal(n), node.clone(), &stamp);
+            store.memberships.lock().unwrap().insert(membership.id, membership);
+        }
+        let ids = |hits: Vec<UserSearchHit>| hits.into_iter().map(|h| h.user.principal_id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(dir.search(&query("", Some(nodes[0].clone()), None, 10)).await.unwrap()),
+            vec![principal(10), principal(11), principal(12)]
+        );
+        assert_eq!(ids(dir.search(&query("", Some(nodes[1].clone()), None, 10)).await.unwrap()), vec![principal(11), principal(12)]);
+        assert_eq!(ids(dir.search(&query("", Some(nodes[2].clone()), None, 10)).await.unwrap()), vec![principal(12)]);
     }
 }
 
