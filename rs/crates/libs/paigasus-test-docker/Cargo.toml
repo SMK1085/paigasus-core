@@ -12,7 +12,10 @@ publish = false
 # [dependencies]. The two testcontainers pins are the ones paigasus-iam already resolves, so the
 # `ContainerAsync<Redis>` this crate returns is the same type IAM's tests name.
 [dependencies]
-testcontainers = { version = "0.27", default-features = false }
+# `aws-lc-rs` keeps TLS for a Docker host at `https://` or at `tcp://` with `DOCKER_TLS_VERIFY=1`.
+# Without a crypto feature, bollard rejects `https://` and connects to `tcp://` in plaintext.
+# The three services list this crate, so feature unification gives them the same TLS (SMA-912).
+testcontainers = { version = "0.27", default-features = false, features = ["aws-lc-rs"] }
 testcontainers-modules = { version = "0.15", default-features = false, features = ["redis"] }
 # `mapped_port` sleeps between port probes.
 tokio = { workspace = true, features = ["time"] }

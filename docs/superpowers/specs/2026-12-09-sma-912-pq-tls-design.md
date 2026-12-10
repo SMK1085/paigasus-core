@@ -282,8 +282,11 @@ naive port, code and oracle both use `aws_lc_rs`, so the tests prove nothing. Ch
    the real `WebhookChannel::new`, assert `X25519MLKEM768`. The IAM mock IdP
    (`tests/support/mod.rs:287`) does the same with the real `HttpJwksFetcher`. These two prove
    the reqwest path end to end.
-3. Proof that the tests bite: the builder changes `provider()` once to a provider whose kx list
-   starts with X25519, and records that tests 1 and 2 go red. The change is not committed.
+3. Proof that the tests bite: the builder changes `provider()` once and records that tests 1
+   and 2 go red. The change is not committed. Test 1 bites on a provider whose kx list starts
+   with X25519. Test 2 needs a provider WITHOUT `X25519MLKEM768`: a rustls 0.23.48 server picks
+   the group in the CLIENT's order, so a server that only reorders its groups still negotiates
+   `X25519MLKEM768` (corrected during implementation, 2026-12-10).
 
 ### 7.7 Registration of the new crate
 
