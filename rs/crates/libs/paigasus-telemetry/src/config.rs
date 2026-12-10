@@ -297,6 +297,9 @@ pub enum HeadersFileError {
     Read {
         /// The path of the file.
         path: PathBuf,
+        /// The cause. An I/O error holds no file content.
+        #[source]
+        source: std::io::Error,
     },
     /// A line is not a valid header.
     #[error("headers file {} line {line}: {reason}", path.display())]
@@ -313,7 +316,7 @@ pub enum HeadersFileError {
 /// Read a `headers_file`: one `name: value` header on each line. It accepts CRLF line ends, empty
 /// lines and spaces around the name and the value.
 pub fn read_headers_file(path: &Path) -> Result<SecretHeaders, HeadersFileError> {
-    let text = std::fs::read_to_string(path).map_err(|_| HeadersFileError::Read { path: path.to_path_buf() })?;
+    let text = std::fs::read_to_string(path).map_err(|source| HeadersFileError::Read { path: path.to_path_buf(), source })?;
     let mut map = HeaderMap::new();
     for (i, raw) in text.split('\n').enumerate() {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
@@ -330,7 +333,14 @@ pub fn read_headers_file(path: &Path) -> Result<SecretHeaders, HeadersFileError>
         if RESERVED_HEADERS.contains(&name.as_str()) {
             return Err(fail("reserved header name"));
         }
-        let value = HeaderValue::from_str(value.trim()).map_err(|_| fail("invalid header value"))?;
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(fail("empty header value"));
+        }
+        let mut value = HeaderValue::from_str(value).map_err(|_| fail("invalid header value"))?;
+        // A sensitive value prints as `Sensitive` in a `Debug` of the request, and HTTP/2 does
+        // not index it.
+        value.set_sensitive(true);
         map.append(name, value);
     }
     Ok(SecretHeaders(map))
@@ -591,10 +601,33 @@ mod tests {
         let err = read_headers_file(&p2).expect_err("bad value");
         assert!(!err.to_string().contains("sk-secret-2"));
         assert!(!format!("{err:?}").contains("sk-secret-2"));
-        // A missing file names the path.
+        // A missing file names the path, and keeps the I/O cause.
         let missing = path.with_file_name("missing");
         let err = read_headers_file(&missing).expect_err("missing");
         assert!(err.to_string().contains(missing.to_str().expect("utf8")));
+        let source = std::error::Error::source(&err).and_then(|s| s.downcast_ref::<std::io::Error>()).expect("an io source");
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn an_empty_header_value_is_refused() {
+        for text in ["Authorization:\n", "x-ok: 1\nAuthorization:   \r\n"] {
+            let (_dir, path) = write_headers(text);
+            let err = read_headers_file(&path).expect_err(text);
+            let line = text.matches('\n').count();
+            assert!(matches!(err, HeadersFileError::Line { line: l, reason: "empty header value", .. } if l == line), "{text:?}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn every_header_value_is_sensitive() {
+        let (_dir, path) = write_headers("Authorization: Bearer sk-lf-1\nlangfuse-project-id: p1\n");
+        let h = read_headers_file(&path).expect("parse");
+        assert_eq!(h.iter().count(), 2);
+        for (name, value) in h.iter() {
+            assert!(value.is_sensitive(), "{name}");
+            assert!(!format!("{value:?}").contains("sk-lf-1"), "{name}");
+        }
     }
 
     #[test]

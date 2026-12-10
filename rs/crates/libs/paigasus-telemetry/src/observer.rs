@@ -87,6 +87,12 @@ impl FailureWarnLimiter {
 }
 
 /// A short, safe name for an export error. It never holds a header value or a response body.
+///
+/// The texts that it reads come from `opentelemetry-otlp` 0.33.1, not from this crate:
+/// `HTTP export failed with status code: {code}` (`src/exporter/http/mod.rs:554`) and
+/// `HTTP export failed: network error` (`mod.rs:532`). The test
+/// `error_class_reads_the_errors_of_the_real_otlp_exporter` in `provider.rs` pins them. If an
+/// update changes them, the class falls back to `export_error`, which is still safe.
 pub fn error_class(error: &OTelSdkError) -> String {
     match error {
         OTelSdkError::Timeout(_) => "timeout".to_string(),

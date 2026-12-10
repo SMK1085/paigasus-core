@@ -26,7 +26,13 @@ pub struct RootSampler {
 
 impl RootSampler {
     /// `root_spans[i]` is the list of root span names of the exporter with index `i`.
+    ///
+    /// # Panics
+    ///
+    /// When there are more than 32 lists: the mask has one bit for each exporter. The config
+    /// check refuses such a config before this.
     pub fn new(root_spans: Vec<Vec<String>>, sample_ratio: f64) -> Self {
+        assert!(root_spans.len() <= u32::BITS as usize, "at most 32 exporters, got {}", root_spans.len());
         Self {
             lists: root_spans,
             ratio: sample_ratio,
@@ -36,7 +42,8 @@ impl RootSampler {
 
 impl ShouldSample for RootSampler {
     fn should_sample(&self, parent_context: Option<&Context>, trace_id: TraceId, name: &str, span_kind: &SpanKind, attributes: &[KeyValue], links: &[Link]) -> SamplingResult {
-        if let Some(cx) = parent_context.filter(|cx| cx.has_active_span()) {
+        // The SDK makes a new root for a parent that is not valid, so the sampler does too.
+        if let Some(cx) = parent_context.filter(|cx| cx.has_active_span() && cx.span().span_context().is_valid()) {
             let parent = cx.span().span_context().clone();
             let decision = if parent.is_sampled() { SamplingDecision::RecordAndSample } else { SamplingDecision::Drop };
             return SamplingResult {
@@ -121,6 +128,28 @@ mod tests {
         let unsampled = parent_cx(false, TraceState::NONE);
         let r = sample(&sampler, Some(&unsampled), "agent_host.run");
         assert_eq!(r.decision, SamplingDecision::Drop);
+    }
+
+    #[test]
+    fn a_listed_root_under_an_invalid_parent_is_a_root() {
+        let sampler = RootSampler::new(vec![s(&["agent_host.run"])], 1.0);
+        let invalid = Context::new().with_remote_span_context(SpanContext::empty_context());
+        let r = sample(&sampler, Some(&invalid), "agent_host.run");
+        assert_eq!(r.decision, SamplingDecision::RecordAndSample);
+        assert_eq!(r.trace_state.get(MASK_KEY), Some("1"));
+    }
+
+    #[test]
+    fn thirty_two_lists_are_allowed() {
+        let sampler = RootSampler::new(vec![s(&["agent_host.run"]); 32], 1.0);
+        let r = sample(&sampler, None, "agent_host.run");
+        assert_eq!(r.trace_state.get(MASK_KEY), Some("ffffffff"));
+    }
+
+    #[test]
+    #[should_panic(expected = "at most 32 exporters")]
+    fn more_than_thirty_two_lists_panic() {
+        let _ = RootSampler::new(vec![s(&["agent_host.run"]); 33], 1.0);
     }
 
     #[test]

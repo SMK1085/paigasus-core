@@ -14,12 +14,18 @@ pub enum InitError {
     CaRead {
         /// The path of the file.
         path: PathBuf,
+        /// The cause.
+        #[source]
+        source: std::io::Error,
     },
     /// The extra CA file holds no valid PEM certificate.
     #[error("the CA file {} is not a valid PEM bundle", path.display())]
     CaParse {
         /// The path of the file.
         path: PathBuf,
+        /// The cause. A CA bundle is public.
+        #[source]
+        source: reqwest::Error,
     },
     /// The extra CA file holds no certificate.
     #[error("the CA file {} holds no certificate", path.display())]
@@ -32,6 +38,9 @@ pub enum InitError {
     Client {
         /// The name of the exporter.
         exporter: String,
+        /// The cause. The client holds no header value: the adapter adds them to each request.
+        #[source]
+        source: reqwest::Error,
     },
     /// The config failed a boot check. The host checks it before `init`, so this is a guard.
     #[error(transparent)]
@@ -44,5 +53,8 @@ pub enum InitError {
     Exporter {
         /// The name of the exporter.
         exporter: String,
+        /// The cause, boxed so that no OTel type is in this API. The endpoint has no user info.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
 }

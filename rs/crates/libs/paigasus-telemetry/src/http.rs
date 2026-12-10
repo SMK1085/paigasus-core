@@ -25,8 +25,8 @@ pub(crate) fn connect_timeout(timeout: Duration) -> Duration {
 
 /// Read extra trust roots from a PEM bundle. They add to the trust store.
 pub fn read_extra_roots(path: &Path) -> Result<Vec<reqwest::Certificate>, InitError> {
-    let pem = std::fs::read(path).map_err(|_| InitError::CaRead { path: path.to_path_buf() })?;
-    let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|_| InitError::CaParse { path: path.to_path_buf() })?;
+    let pem = std::fs::read(path).map_err(|source| InitError::CaRead { path: path.to_path_buf(), source })?;
+    let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|source| InitError::CaParse { path: path.to_path_buf(), source })?;
     if roots.is_empty() {
         return Err(InitError::CaEmpty { path: path.to_path_buf() });
     }
@@ -63,7 +63,10 @@ impl TokioHttpClient {
         if !extra_roots.is_empty() {
             builder = builder.tls_certs_merge(extra_roots);
         }
-        let client = builder.build().map_err(|_| InitError::Client { exporter: exporter.to_string() })?;
+        let client = builder.build().map_err(|source| InitError::Client {
+            exporter: exporter.to_string(),
+            source,
+        })?;
         Ok(Self {
             client,
             endpoint,
@@ -139,11 +142,44 @@ mod tests {
         Arc::new(TokioHttpClient::new(endpoint.parse().expect("url"), headers, Vec::new(), timeout, tokio::runtime::Handle::current(), "t").expect("client"))
     }
 
+    fn ca_file(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ca.pem");
+        std::fs::write(&path, text).expect("write");
+        (dir, path)
+    }
+
+    #[test]
+    fn a_missing_ca_file_is_a_read_error_with_its_cause() {
+        let (dir, _) = ca_file("");
+        let missing = dir.path().join("missing.pem");
+        let err = read_extra_roots(&missing).expect_err("missing");
+        assert!(matches!(&err, InitError::CaRead { path, .. } if *path == missing), "{err:?}");
+        let source = std::error::Error::source(&err).and_then(|s| s.downcast_ref::<std::io::Error>()).expect("an io source");
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_ca_file_without_a_pem_block_is_empty() {
+        let (_dir, path) = ca_file("no pem block here\n");
+        let err = read_extra_roots(&path).expect_err("empty");
+        assert!(matches!(&err, InitError::CaEmpty { path: p } if *p == path), "{err:?}");
+    }
+
+    #[test]
+    fn a_ca_file_with_a_broken_pem_block_is_a_parse_error_with_its_cause() {
+        let (_dir, path) = ca_file("-----BEGIN CERTIFICATE-----\nnot base64 !!!\n-----END CERTIFICATE-----\n");
+        let err = read_extra_roots(&path).expect_err("broken");
+        assert!(matches!(&err, InitError::CaParse { path: p, .. } if *p == path), "{err:?}");
+        assert!(std::error::Error::source(&err).is_some(), "{err:?}");
+    }
+
     fn sdk_request(uri: &str) -> http::Request<Bytes> {
         http::Request::builder()
             .method("POST")
             .uri(uri)
             .header("content-type", "application/x-protobuf")
+            .header("content-encoding", "gzip")
             .header("x-sdk-extra", "1")
             .header("authorization", "Basic env")
             .body(Bytes::from_static(b"body"))
@@ -203,6 +239,7 @@ mod tests {
             "content-length",
             "accept",
             "content-type",
+            "content-encoding",
             "authorization",
             "langfuse-project-id",
             "x-langfuse-ingestion-version",

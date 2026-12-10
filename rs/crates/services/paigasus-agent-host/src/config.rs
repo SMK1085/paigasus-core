@@ -1147,7 +1147,8 @@ pub enum ConfigError {
     ModelIdEmpty(String),
     #[error("agents: the agents \"{first}\" and \"{other}\" use gateway models and belong to different organizations")]
     GatewayAgentsOrgMismatch { first: String, other: String },
-    #[error("telemetry.traces: {0}")]
+    // Each check error already names its key, so the variant adds no prefix.
+    #[error(transparent)]
     Telemetry(paigasus_telemetry::ConfigCheckError),
 }
 
@@ -1827,7 +1828,7 @@ mod tests {
             jail.create_file("agent-host.toml", &toml("Bad"))?;
             let err = with_url().validate().expect_err("an upper-case name is refused");
             assert_eq!(err, ConfigError::Telemetry(paigasus_telemetry::ConfigCheckError::Name { index: 0 }));
-            assert!(err.to_string().starts_with("telemetry.traces: "), "{err}");
+            assert_eq!(err.to_string(), "telemetry.traces.exporters[0].name must match [a-z0-9_-]{1,32}");
             // Positive control: the same exporter with a valid name passes.
             jail.create_file("agent-host.toml", &toml("bad"))?;
             assert_eq!(with_url().validate(), Ok(()));

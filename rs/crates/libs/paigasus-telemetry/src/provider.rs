@@ -147,11 +147,11 @@ pub fn init(cfg: &TracesConfig, service: ServiceInfo, runtime: tokio::runtime::H
 
 /// The OTLP/HTTP protobuf exporter of one config entry.
 fn otlp_exporter(o: &OtlpExporterConfig, runtime: &tokio::runtime::Handle) -> Result<opentelemetry_otlp::SpanExporter, InitError> {
-    let failed = || InitError::Exporter { exporter: o.name.clone() };
+    let failed = |source: Box<dyn std::error::Error + Send + Sync>| InitError::Exporter { exporter: o.name.clone(), source };
     let headers = o.headers_file.as_deref().map(read_headers_file).transpose()?.unwrap_or_default();
     let roots = o.extra_ca_bundle_path.as_deref().map(read_extra_roots).transpose()?.unwrap_or_default();
     let timeout = Duration::from_secs(o.timeout_secs);
-    let endpoint = url::Url::parse(&o.endpoint).map_err(|_| failed())?;
+    let endpoint = url::Url::parse(&o.endpoint).map_err(|e| failed(e.into()))?;
     let client = TokioHttpClient::new(endpoint, headers, roots, timeout, runtime.clone(), &o.name)?;
     opentelemetry_otlp::SpanExporter::builder()
         .with_http()
@@ -163,7 +163,7 @@ fn otlp_exporter(o: &OtlpExporterConfig, runtime: &tokio::runtime::Handle) -> Re
         // batch thread, never on a run.
         .with_retry_policy(RetryPolicy::recommended())
         .build()
-        .map_err(|_| failed())
+        .map_err(|e| failed(e.into()))
 }
 
 /// Build the pipeline with the exporter that `exporter` makes for each config entry.
@@ -527,6 +527,59 @@ mod tests {
         assert_eq!(spans[0].name, "agent_host.run");
         let expected = BTreeMap::from([("service.name".to_string(), SERVICE.name.to_string()), ("service.version".to_string(), SERVICE.version.to_string())]);
         assert_eq!(resource_of(&request), expected);
+    }
+
+    fn one_span() -> SpanData {
+        use opentelemetry::InstrumentationScope;
+        use opentelemetry::trace::{SpanKind, Status};
+        SpanData {
+            span_context: SpanContext::new(TraceId::from(1u128), SpanId::from(1u64), TraceFlags::SAMPLED, false, TraceState::NONE),
+            parent_span_id: SpanId::INVALID,
+            parent_span_is_remote: false,
+            span_kind: SpanKind::Internal,
+            name: "s".into(),
+            start_time: std::time::SystemTime::UNIX_EPOCH,
+            end_time: std::time::SystemTime::UNIX_EPOCH,
+            attributes: vec![],
+            dropped_attributes_count: 0,
+            events: Default::default(),
+            links: Default::default(),
+            status: Status::Unset,
+            instrumentation_scope: InstrumentationScope::builder("t").build(),
+        }
+    }
+
+    /// Export one span through the production OTLP exporter to `endpoint`, and classify the error.
+    async fn class_of_export_to(endpoint: String) -> String {
+        let mut cfg = traces_config(&[("a", &["agent_host.run"], false)]);
+        set_otlp(&mut cfg, |o| o.endpoint = endpoint.clone());
+        let ExporterConfig::Otlp(o) = &cfg.exporters[0];
+        let exporter = otlp_exporter(o, &tokio::runtime::Handle::current()).expect("exporter");
+        let error = exporter.export(vec![one_span()]).await.expect_err("the export fails");
+        error_class(&error)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_exporter_error_keeps_its_cause() {
+        let mut cfg = traces_config(&[("a", &["agent_host.run"], false)]);
+        set_otlp(&mut cfg, |o| o.endpoint = "not a url".to_string());
+        let ExporterConfig::Otlp(o) = &cfg.exporters[0];
+        let error = otlp_exporter(o, &tokio::runtime::Handle::current()).expect_err("a bad endpoint");
+        assert_eq!(error.to_string(), "cannot build the OTLP exporter a");
+        let source = std::error::Error::source(&error).expect("a cause");
+        assert!(source.downcast_ref::<url::ParseError>().is_some(), "{source:?}");
+    }
+
+    /// Pins the `opentelemetry-otlp` error texts that `error_class` reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn error_class_reads_the_errors_of_the_real_otlp_exporter() {
+        let app = axum::Router::new().fallback(|| async { (http::StatusCode::UNAUTHORIZED, "Bearer sk-echo") });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        assert_eq!(class_of_export_to(format!("http://{addr}/v1/traces")).await, "status 401");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        assert_eq!(class_of_export_to(format!("http://127.0.0.1:{closed}/v1/traces")).await, "network");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
