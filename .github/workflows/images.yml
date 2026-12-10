@@ -92,8 +92,8 @@ jobs:
     # only; `main` and a dispatch also run arm64 (spec M5), so a PR can get the arm64 evidence
     # with `gh workflow run images.yml --ref <branch>`.
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    # Two cold --release builds of a tree that has already overflowed the runner disk once.
-    # Both services build in ONE leg: the smoke suite needs both images on one daemon.
+    # Three cold --release builds of a tree that has already overflowed the runner disk once.
+    # All three services build in ONE leg: the smoke suite needs the images on one daemon.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -153,6 +153,8 @@ jobs:
       - name: Chisel dpkg status generator self-test
         run: ci/images/run.sh chisel-self-test
 
+      # This step builds three images (iam, gateway, agent-host). The step name stays as it is,
+      # because ci/images/console-selftest.sh W1 pins it.
       - name: Build both images as OCI archives
         run: |
           ci/images/run.sh build-oci iam out
