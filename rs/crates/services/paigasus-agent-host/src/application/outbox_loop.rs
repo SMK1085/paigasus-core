@@ -1515,6 +1515,15 @@ mod tests {
         for text in &texts {
             assert!(a.values().all(|v| !v.contains(text.as_str())), "{text} in {a:?}");
         }
+        // An event inside the send becomes a span event. It must not carry a subject or a body.
+        for event in &span.events {
+            let e = &event.attributes;
+            assert!(e.keys().all(|k| !k.contains("subject") && !k.contains("body")), "{event:?}");
+            for text in &texts {
+                assert!(!event.name.contains(text.as_str()), "{text} in {event:?}");
+                assert!(e.values().all(|v| !v.contains(text.as_str())), "{text} in {event:?}");
+            }
+        }
     }
 
     #[tokio::test]
