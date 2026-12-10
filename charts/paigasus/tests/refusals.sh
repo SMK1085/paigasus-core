@@ -446,6 +446,7 @@ expect_fail "R4 nats.url user info after leading whitespace" "agentHost.configTo
 expect_fail "R4 gateway.base_url user info after one slash" "agentHost.configToml: gateway.base_url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https:/u:p@gw.example.test\"\n"'
 expect_fail "R4 gateway.base_url user info after no slash" "agentHost.configToml: gateway.base_url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https:u:p@gw.example.test\"\n"'
 expect_fail "R4 gateway.base_url user info after a slash and backslashes" "agentHost.configToml: gateway.base_url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = '"'"'https:/\\\\u:p@gw.example.test'"'"'\n"'
+expect_fail "R4 nats.url user info with a backslash in the password" "agentHost.configToml: nats.url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = '"'"'nats://u:p\\w@nats.example.test:4222'"'"'\n"'
 expect_render "R4 nats.url with no scheme and no user info" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = \"nats.example.test:4222\"\n"'
 expect_render "R4 an at sign in the path is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test/a@b\"\n[[models]]\nname = \"c\"\n"'
 expect_render "R4 an at sign in the query is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test?a=b@c\"\n"'
