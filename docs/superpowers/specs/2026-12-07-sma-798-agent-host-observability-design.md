@@ -574,13 +574,16 @@ batch processor never overflows without a count. `on_end` never blocks the run p
 
 - The host reads no `OTEL_*` variable. The host config is the only source.
 - The code sets each value that the SDK can also read from the environment: the protocol
-  (HTTP/protobuf), the compression (none), the timeout, every `BatchConfig` field
-  (`max_queue_size`, `max_export_batch_size`, `scheduled_delay`, `max_export_timeout`,
-  `max_concurrent_exports` = 1), the sampler, the `SpanLimits` and the `Resource`.
+  (HTTP/protobuf), the timeout, the `BatchConfig` fields `max_queue_size`,
+  `max_export_batch_size` and `scheduled_delay`, the sampler, the `SpanLimits` and the
+  `Resource`. In `opentelemetry_sdk` 0.33.1 the setters for `max_export_timeout` and
+  `max_concurrent_exports` exist only behind an experimental async-runtime feature, and the sync
+  processor does not use those fields. No compression feature is compiled, so the exporter sends
+  no compression and ignores an environment value (`Compression` has only `Gzip` and `Zstd`).
 - The `Resource` comes from `Resource::builder_empty()` with `service.name` and
   `service.version`. So `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME` change nothing.
-- If the 0.33 builder exposes a retry policy, the code sets it too. A retry runs on the batch
-  thread, so it does not block the run path.
+- The code sets the retry policy with `with_retry_policy` (0.33 has it). A retry sleeps on the
+  batch thread, so it does not block the run path.
 - A test sets each variable that the SDK reads and checks that nothing changes (section 8).
 
 **TLS and the CA rule (R13, R15).**
@@ -724,8 +727,9 @@ capture_content = true
   host's target `paigasus_agent_host` at INFO. Every other target is off, `opentelemetry*`,
   `reqwest` and `hyper` included. So `RUST_LOG` does not change what is exported.
 - The layer is built with `with_location(false)`, `with_threads(false)`,
-  `with_tracked_inactivity(false)`, `with_error_events_to_status(false)` and
-  `with_error_events_to_exceptions(false)` (R7). So spans carry no `code.*`, `thread.*` or
+  `with_tracked_inactivity(false)`, `with_error_events_to_status(false)`,
+  `with_error_events_to_exceptions(false)`, `with_error_fields_to_exceptions(false)` and
+  `with_error_records_to_exceptions(false)` (R7). So spans carry no `code.*`, `thread.*` or
   busy/idle attributes, and an error event sets no status and adds no exception.
 - A `tracing` event inside an exported span becomes an OTel span event. The fixed filter decides
   which events pass.
@@ -755,7 +759,7 @@ capture_content = true
   after creation (R13). `count_run` (`run.rs:592`) records `paigasus.run.class` on the current
   span, so each run end records its class once.
 - Status (R7): the host sets the status from the run class. `transient`, `deterministic`,
-  `host_fault` and `discarded` set `ERROR`. `completed`, `screened` and `shutdown` leave it unset
+  `host_fault` and `discarded` set `ERROR`. `completed`, `screened`, `stopped` and `shutdown` leave it unset
   (my call).
 - An empty claim can move events to `dead` (`reason="max_attempts"`). It exports no trace. The
   metric `agent_host_inbox_events_dead_total` and `AgentHostDeadLetterGrowth` (5.6) cover it.
@@ -948,5 +952,4 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 - ~~The `opentelemetry` crate versions.~~ Settled in revision 4 (7.2). The builder confirms that
   they pass `:deny`, `:osv` and `:machete` in the real workspace.
 - ~~The queue sizes and the span limits of 7.2.~~ Settled in revision 5 (7.2).
-- Whether the 0.33 OTLP builder exposes a retry policy. If it does, the builder sets it in code
-  (7.2).
+- ~~Whether the 0.33 OTLP builder exposes a retry policy.~~ Settled: it does (7.2).
