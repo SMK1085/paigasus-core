@@ -71,6 +71,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `timers.max_fire_attempts` | `AGENT_HOST_TIMERS__MAX_FIRE_ATTEMPTS` | `10` | Failed fire attempts before a timer goes to `failed`. Range: 1 to 1000. |
 | `timers.min_follow_up_delay_secs` | `AGENT_HOST_TIMERS__MIN_FOLLOW_UP_DELAY_SECS` | `60` | Shortest follow-up, from the time of the tool call. Range: 1 to 86400. |
 | `timers.max_agent_timers_created_per_day` | `AGENT_HOST_TIMERS__MAX_AGENT_TIMERS_CREATED_PER_DAY` | `100` | Most `agent` timers that one inbox can create in a rolling 24 hours, in any status. Range: 1 to 10000. |
+| `inbox_sampler.interval_secs` | `AGENT_HOST_INBOX_SAMPLER__INTERVAL_SECS` | `15` | Seconds between two reads of the inbox sampler. The sampler runs with the worker pool and sets the inbox lag, the pending count and the archived-pending count. Range: 1 to 60. |
+| `inbox_sampler.timeout_secs` | `AGENT_HOST_INBOX_SAMPLER__TIMEOUT_SECS` | `5` | Statement timeout and client deadline of one read, in seconds. A failed or timed-out read changes no gauge. Range: 1 to 60, and less than `inbox_sampler.interval_secs`. |
 | `outbox.enabled` | `AGENT_HOST_OUTBOX__ENABLED` | `true` | Run the outbox dispatcher. `false` stops only the dispatcher: `send_message` still queues messages. A replica with the worker pool and no dispatcher logs one warning at start. |
 | `outbox.poll_interval_secs` | `AGENT_HOST_OUTBOX__POLL_INTERVAL_SECS` | `2` | Seconds between two claim rounds of the dispatcher. When every slot is full, a send that ends starts the next round at once. Range: 1 to 300. |
 | `outbox.concurrency` | `AGENT_HOST_OUTBOX__CONCURRENCY` | `8` | Most sends in flight on this replica, each on another channel. Range: 1 to 64. |
@@ -728,11 +730,50 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0011: the lease release flags
+
+Migration `m0011_add_lease_release_flags` adds the columns `released` and `taken_over` to the
+table `inbox_lease`. The columns let the host count a lease takeover for the metric
+`agent_host_lease_takeovers_total`.
+
+During a rollout, an old pod that already runs continues to work. The new columns have defaults,
+and the old statements name their columns. An old pod that RESTARTS after m0011 does not start. It
+stops with exit code 1 and this message:
+
+```text
+Error: migration failed under the advisory lock: Custom Error: Migration file of version 'm0011_add_lease_release_flags' is missing, this migration has been applied but its file is missing
+```
+
+So do not restart an old pod, and do not scale the old version up, after the first new pod migrated.
+During the rollout, the takeover count can be too high or too low. See the runbook
+`docs/ops/RUNBOOK-agent-host.md`, section 2.2.1.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then do
+one of these steps:
+
+- Restore a backup that was made before the upgrade.
+- Or run these statements, and then start the old image. They delete the two flag columns of
+  `inbox_lease`. Every row stays. If you also roll back m0010 or m0009, do their steps after
+  these.
+
+```sql
+BEGIN;
+ALTER TABLE inbox_lease DROP COLUMN taken_over, DROP COLUMN released;
+DELETE FROM agent_host_migrations WHERE version = 'm0011_add_lease_release_flags';
+COMMIT;
+```
+
+The test `m0011_down_drops_only_the_two_columns` in `tests/schema_pg.rs` runs the same `down`
+statement against Postgres. The test
+`the_manual_rollback_of_m0011_in_the_readme_works` runs the SQL block above.
+
 #### m0010: the sending index
 
 Migration `m0010_add_outbox_sending_index` adds the partial index `outbox_delivery_sending_idx`.
 It changes no data. An old pod that already runs continues to work with the schema. An old pod that
 RESTARTS after m0010 does not start, for the same reason as with m0009.
+
+If the database also has m0011, do the rollback steps of m0011 first.
 
 **Rollback.** The old binary does not run `down`. Stop every pod of the new version first. Then run
 these statements, and start the old image. Do the rollback steps of m0009 only when the target
@@ -750,8 +791,9 @@ COMMIT;
 #### m0009: the outbox
 
 Do the rollback steps of m0009 only when the target binary is older than m0009. If the database
-also has m0010, do the rollback steps of m0010 first. If the target binary has m0009, keep m0009 and
-do only the steps of m0010.
+also has m0011, do the rollback steps of m0011 first. If the database also has m0010, do the
+rollback steps of m0010 next. If the target binary has m0009, keep m0009 and do only the steps of
+the newer migrations that the target binary does not have.
 
 Migration `m0009_create_outbox` makes the tables `delivery_settings`, `delivery_channel`,
 `outbox_message` and `outbox_delivery`, and adds the column `report` to the table `run`.

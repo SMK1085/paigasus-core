@@ -816,3 +816,79 @@ async fn replica_a_backs_off_and_replica_b_fires_one_event_with_the_scheduled_sl
     let slot = Timestamp::from_microsecond(seeded.scheduled_at_us).expect("ts");
     assert_eq!(events[0].ce_id, format!("timer:{id}:{}", format_fire_at(slot)));
 }
+
+/// The values of the fire lag histogram of one `kind`. A snapshot of a `DebuggingRecorder` drains
+/// the histograms, so each call returns only the samples since the last call.
+fn fire_lag_samples(snapshotter: &metrics_util::debugging::Snapshotter, kind: &str) -> Vec<f64> {
+    use metrics_util::debugging::DebugValue;
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == names::AGENT_HOST_TIMER_FIRE_LAG_SECONDS && key.key().labels().any(|l| l.key() == "kind" && l.value() == kind))
+        .flat_map(|(_, _, _, value)| match value {
+            DebugValue::Histogram(h) => h.into_iter().map(|v| v.into_inner()).collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_inserted_fire_records_its_lag_from_scheduled_at() {
+    let Some(env) = env().await else {
+        eprintln!("skipping scheduler_pg: Docker unavailable");
+        return;
+    };
+    let ib = new_inbox(&env).await;
+    due_follow_up(&env, &ib, 90).await;
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let sched = scheduler(&env.db, settings());
+    assert_eq!(sched.fire_due(1).await.expect("pass"), 1);
+
+    let samples = fire_lag_samples(&snapshotter, "follow_up");
+    assert_eq!(samples.len(), 1, "one sample for the kind follow_up: {samples:?}");
+    assert!((89.0..200.0).contains(&samples[0]), "the lag is about 90 s, got {}", samples[0]);
+}
+
+#[tokio::test]
+async fn a_duplicate_fire_records_no_lag() {
+    let Some(env) = env().await else {
+        eprintln!("skipping scheduler_pg: Docker unavailable");
+        return;
+    };
+    let ib = new_inbox(&env).await;
+    let now = db_now(&env).await;
+    let slot = (now - SignedDuration::from_hours(3)).to_zoned_datetime(TimeZone::UTC).datetime();
+    let slot = slot.with().minute(0).second(0).subsec_nanosecond(0).build().expect("slot");
+    let at = slot.to_zoned_datetime(TimeZone::UTC).expect("zoned").timestamp();
+    let id = due_schedule(&env, &ib, "0 * * * *", "UTC", &civil_text(slot), at).await;
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let outcomes = Arc::new(OutcomeHook(Mutex::new(Vec::new())));
+    let sched = scheduler(&env.db, settings()).with_after_insert_hook(outcomes.clone());
+    assert_eq!(sched.fire_due(10).await.expect("pass"), 1);
+    assert_eq!(fire_lag_samples(&snapshotter, "schedule").len(), 1, "the first fire inserted and recorded a lag");
+
+    exec(
+        &env,
+        &format!(
+            "UPDATE timer SET next_slot = '{}'::timestamp, scheduled_at = to_timestamp({at}), next_fire_at = to_timestamp({at}) WHERE id = '{id}'",
+            civil_text(slot),
+            at = at.as_second()
+        ),
+    )
+    .await;
+    assert_eq!(sched.fire_due(10).await.expect("pass"), 1);
+    // The first read drained the first fire's sample, so any sample here comes from the second fire.
+    assert!(fire_lag_samples(&snapshotter, "schedule").is_empty(), "the duplicate fire adds no sample");
+    let seen = outcomes.0.lock().expect("lock").clone();
+    assert!(
+        matches!(seen.as_slice(), [InsertOutcome::Inserted { .. }, InsertOutcome::Duplicate { .. }]),
+        "the second fire is a duplicate: {seen:?}"
+    );
+}

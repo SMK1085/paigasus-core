@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: Apache-2.0
+rule_files: [../agent-host.rules.yml]
+evaluation_interval: 1m
+tests:
+  # AgentHostInboxOldestPendingAge: lag > 300 for 5m. Fires at 6m, quiet at 4m (inside for).
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_lag_seconds{job="agent-host",instance="a"}'
+        values: '400x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentHostInboxOldestPendingAge
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AgentHostInboxOldestPendingAge
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "Agent host inbox has an event pending for more than 5m"
+              description: "The oldest pending inbox event is older than 300s for 5m. The workers do not take events, or the inbox writes faster than they drain it. See RUNBOOK-agent-host.md, section AgentHostInboxOldestPendingAge."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxoldestpendingage"
+
+  # AgentHostInboxOldestPendingAge: a low lag stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_lag_seconds{job="agent-host",instance="a"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentHostInboxOldestPendingAge
+        exp_alerts: []
+
+  # AgentHostInboxSamplerStale: a timestamp that never moves fires after threshold + for.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_sampler_last_success_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentHostInboxSamplerStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AgentHostInboxSamplerStale
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: a }
+            exp_annotations:
+              summary: "Agent host inbox sampler on a has not read the inbox for more than 2m"
+              description: "The inbox sampler of one instance has had no good read for more than 120s. The inbox lag gauge of that instance is stale. See RUNBOOK-agent-host.md, section AgentHostInboxSamplerStale."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale"
+
+  # AgentHostInboxSamplerStale: a timestamp that tracks the clock stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_sampler_last_success_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentHostInboxSamplerStale
+        exp_alerts: []
+
+  # AgentHostInboxSamplerStale: two instances, only the stale one fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_sampler_last_success_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0+60x20'
+      - series: 'agent_host_inbox_sampler_last_success_timestamp_seconds{job="agent-host",instance="b"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentHostInboxSamplerStale
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: b }
+            exp_annotations:
+              summary: "Agent host inbox sampler on b has not read the inbox for more than 2m"
+              description: "The inbox sampler of one instance has had no good read for more than 120s. The inbox lag gauge of that instance is stale. See RUNBOOK-agent-host.md, section AgentHostInboxSamplerStale."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale"
+
+  # AgentHostDeadLetterGrowth (inbox): a max_attempts increase fires at once.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_events_dead_total{job="agent-host",instance="a",reason="max_attempts"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "Agent host dead-lettered an inbox event or an outbox delivery"
+              description: "An inbox event ran out of attempts, or an outbox delivery went dead, in the last 15m. The work is not retried. See RUNBOOK-agent-host.md, section AgentHostDeadLetterGrowth."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostdeadlettergrowth"
+
+  # AgentHostDeadLetterGrowth (inbox): a screened increase alone stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_events_dead_total{job="agent-host",instance="a",reason="screened"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts: []
+
+  # AgentHostDeadLetterGrowth (inbox, first sample above 0): increase() reads 0, the timestamp arm fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_events_dead_total{job="agent-host",instance="a",reason="max_attempts"}'
+        values: '5x10'
+      - series: 'agent_host_inbox_last_dead_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '60x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "Agent host dead-lettered an inbox event or an outbox delivery"
+              description: "An inbox event ran out of attempts, or an outbox delivery went dead, in the last 15m. The work is not retried. See RUNBOOK-agent-host.md, section AgentHostDeadLetterGrowth."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostdeadlettergrowth"
+
+  # AgentHostDeadLetterGrowth (inbox): an old last-dead timestamp and a flat counter stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_inbox_events_dead_total{job="agent-host",instance="a",reason="max_attempts"}'
+        values: '5x30'
+      - series: 'agent_host_inbox_last_dead_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts: []
+
+  # AgentHostDeadLetterGrowth (outbox): a dead delivery fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_outbox_deliveries_total{job="agent-host",instance="a",kind="webhook",result="dead"}'
+        values: '0 0 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "Agent host dead-lettered an inbox event or an outbox delivery"
+              description: "An inbox event ran out of attempts, or an outbox delivery went dead, in the last 15m. The work is not retried. See RUNBOOK-agent-host.md, section AgentHostDeadLetterGrowth."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostdeadlettergrowth"
+
+  # AgentHostDeadLetterGrowth (outbox): growth of result=sent alone stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_outbox_deliveries_total{job="agent-host",instance="a",kind="webhook",result="sent"}'
+        values: '0 0 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts: []
+
+  # AgentHostDeadLetterGrowth (outbox, timestamp arm): a recent last-dead timestamp fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_outbox_last_dead_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '60x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AgentHostDeadLetterGrowth
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "Agent host dead-lettered an inbox event or an outbox delivery"
+              description: "An inbox event ran out of attempts, or an outbox delivery went dead, in the last 15m. The work is not retried. See RUNBOOK-agent-host.md, section AgentHostDeadLetterGrowth."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostdeadlettergrowth"
+
+  # AgentHostSchedulerLag: lag > 120 for 5m. Fires at 6m, quiet at 4m.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_scheduler_lag_seconds{job="agent-host",instance="a"}'
+        values: '200x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentHostSchedulerLag
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AgentHostSchedulerLag
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "Agent host scheduler fires timers more than 2m late"
+              description: "The oldest due timer is more than 120s late for 5m. The scheduler is slow, or a pass fails. See RUNBOOK-agent-host.md, section AgentHostSchedulerLag."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerlag"
+
+  # AgentHostSchedulerLag: a low lag stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_scheduler_lag_seconds{job="agent-host",instance="a"}'
+        values: '60x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentHostSchedulerLag
+        exp_alerts: []
+
+  # AgentHostSchedulerStale: a timestamp that never moves fires after threshold + for; quiet at 4m.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_scheduler_lag_seconds{job="agent-host",instance="a"}'
+        values: '0x12'
+      - series: 'agent_host_scheduler_last_success_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentHostSchedulerStale
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: AgentHostSchedulerStale
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: a }
+            exp_annotations:
+              summary: "Agent host scheduler on a has had no good pass for more than 5m"
+              description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"
+
+  # AgentHostSchedulerStale: a timestamp that tracks the clock stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_scheduler_last_success_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0+60x12'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AgentHostSchedulerStale
+        exp_alerts: []
+
+  # AgentHostSchedulerStale: two instances, only the stale one fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_scheduler_last_success_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0+60x12'
+      - series: 'agent_host_scheduler_last_success_timestamp_seconds{job="agent-host",instance="b"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AgentHostSchedulerStale
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: b }
+            exp_annotations:
+              summary: "Agent host scheduler on b has had no good pass for more than 5m"
+              description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"

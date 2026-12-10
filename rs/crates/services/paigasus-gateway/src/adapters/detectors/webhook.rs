@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::detectors::count_webhook_failure;
-use crate::application::detectors::warn_limit::WarnLimiter;
+use crate::application::warn_limit::WarnLimiter;
 use crate::config::{ProviderSecrets, WebhookConfig};
 use crate::domain::detectors::{ADAPTER, DetectBatch, Detector, DetectorError, WebhookFailure, failure_finding};
 use crate::domain::limits::Clock;

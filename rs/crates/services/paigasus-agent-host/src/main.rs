@@ -12,7 +12,7 @@
 //!    channel inbox and the durable (spec §9.1), 11. install the application router in the boot
 //!    slot, 12. start the NATS source, the scheduler loop (when `timers.enabled` is true), the
 //!    outbox dispatcher (when `outbox.enabled` is true) and, when the pool starts, the worker
-//!    pool, 13. wait for a shutdown signal and drain.
+//!    pool and the inbox sampler, 13. wait for a shutdown signal and drain.
 //!
 //! The binary connects to the database first and binds second, as `paigasus-iam` does. A replica
 //! that migrates, or that waits for the lock, is then present and not ready, and not absent.
@@ -52,7 +52,8 @@ use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry
 use paigasus_agent_host::adapters::persistence::delivery_queue::PgDeliveryQueue;
 use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
-use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
+use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics;
+use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
@@ -61,7 +62,8 @@ use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
-use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher};
+use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
+use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
@@ -167,16 +169,19 @@ async fn serve() -> anyhow::Result<()> {
         describe_agent_host_metrics();
         prime_context_metrics();
         prime_lost_metrics();
+        prime_inbox_metrics();
         prime_compaction_metrics();
         prime_tool_decision_metrics();
+        prime_outbox_metrics();
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
     // lease store has its own pool, so a busy main pool cannot delay a heartbeat. The outbox
-    // dispatcher records each send of a pass on its own connection (SMA-792).
+    // dispatcher records each send of a pass on its own connection (SMA-792). The inbox sampler
+    // holds one more connection of this pool for the length of a read.
     let concurrency = config.worker.concurrency;
     let dispatcher_connections = if config.outbox.enabled { config.outbox.concurrency } else { 0 };
-    let db = connect(config.database_url.as_str(), 2 * concurrency + 8 + dispatcher_connections).await?;
+    let db = connect(config.database_url.as_str(), 2 * concurrency + 8 + 1 + dispatcher_connections).await?;
     let lease_db = if pool_starts { Some(connect(config.database_url.as_str(), concurrency + 1).await?) } else { None };
 
     // Bind here, before the migration, so a bind failure shows at once and the socket listens for
@@ -291,6 +296,7 @@ async fn serve() -> anyhow::Result<()> {
         scheduler,
         dispatcher,
         workers,
+        sampler,
         invalidation,
     } = match outcome {
         Ok(tasks) if !interrupted => tasks,
@@ -362,6 +368,13 @@ async fn serve() -> anyhow::Result<()> {
         servers.spawn(async move { run_worker_pool(worker, leases, settings, holder_prefix, rx).await });
         tracing::info!(concurrency = settings.concurrency, "the worker pool started");
     }
+    if let Some((sampler, settings)) = sampler {
+        let rx = rx.clone();
+        // The sampler reads the inbox gauges with the worker pool, in a task of its own, so the
+        // gauges stay fresh when every worker is busy (SMA-910 spec §5.3).
+        servers.spawn(async move { run_inbox_sampler(sampler, settings, rx).await });
+        tracing::info!(interval_secs = settings.interval.as_secs(), "the inbox sampler started");
+    }
 
     tracing::info!(%config.http_addr, "paigasus-agent-host started");
 
@@ -410,6 +423,8 @@ struct BootTasks {
     scheduler: Option<Arc<dyn Scheduler>>,
     dispatcher: Option<Dispatcher>,
     workers: Option<WorkerPoolTask>,
+    /// The inbox sampler and its settings. It starts with the worker pool.
+    sampler: Option<(Arc<dyn InboxSampler>, SamplerSettings)>,
     invalidation: Option<PolicyInvalidation>,
 }
 
@@ -454,8 +469,12 @@ fn fault_point() -> Arc<dyn FaultPoint> {
     Arc::new(paigasus_agent_host_core::fault::NoFaults)
 }
 
-/// Build the worker pool on the real adapters. The take, the heartbeat and the release use the
-/// lease pool. The claim, the run and the commit use the main pool.
+/// The worker pool and the inbox sampler that starts with it.
+type WorkerPoolTasks = (WorkerPoolTask, (Arc<dyn InboxSampler>, SamplerSettings));
+
+/// Build the worker pool on the real adapters, and the inbox sampler of the same models. The
+/// take, the heartbeat and the release use the lease pool. The claim, the run, the commit and the
+/// sampler use the main pool.
 fn worker_pool_task(
     db: &DatabaseConnection,
     lease_db: DatabaseConnection,
@@ -464,13 +483,17 @@ fn worker_pool_task(
     memory: MemoryCommit,
     policy: Arc<ToolCallPolicy>,
     principals: Arc<dyn PrincipalCheck>,
-) -> anyhow::Result<WorkerPoolTask> {
+) -> anyhow::Result<WorkerPoolTasks> {
     let faults = fault_point();
     let caps = config.memory.caps.to_caps();
     let heartbeat_timeout = config.lease.heartbeat_statement_timeout();
     let resolver = PgAgentResolver::new(db.clone());
-    // The store takes the inboxes of the active agents whose model this host serves.
-    let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(HelikonCapabilities::new(Arc::clone(&models)).model_ids()));
+    // The store takes the inboxes of the active agents whose model this host serves. The sampler
+    // reads the gauges of the same inboxes.
+    let model_ids = HelikonCapabilities::new(Arc::clone(&models)).model_ids();
+    let sampler_settings = config.inbox_sampler.settings();
+    let sampler: Arc<dyn InboxSampler> = Arc::new(PgInboxSampler::new(db.clone(), model_ids.clone(), sampler_settings.timeout));
+    let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(model_ids));
     let screen = event_screen(&config.screen)?;
     match config.screen.adapter {
         ScreenAdapter::InjectionMarkers => {
@@ -508,7 +531,7 @@ fn worker_pool_task(
         caps,
         host_fault: config.worker.host_fault_settings(),
     };
-    Ok(WorkerPoolTask {
+    let pool = WorkerPoolTask {
         worker: Arc::new(RunWorker::new(ports, settings)),
         leases,
         settings: PoolSettings {
@@ -517,7 +540,8 @@ fn worker_pool_task(
             lease_ttl: Duration::from_secs(config.lease.ttl_secs),
         },
         holder_prefix: holder_prefix(),
-    })
+    };
+    Ok((pool, (sampler, sampler_settings)))
 }
 
 /// The tool-call policy of the worker (SMA-793 spec §5.6, §5.7) and its policy source. The
@@ -721,15 +745,15 @@ async fn boot(
     // application state share it. For `s3` the build runs the boot probe (SMA-829).
     let memory = MemoryCommit::build(&config.memory, db.clone(), utf8_env()).await?;
     // `serve` sets `lease_db` only when the pool starts: `worker.enabled` is true.
-    let (workers, invalidation) = match lease_db {
+    let (workers, sampler, invalidation) = match lease_db {
         Some(lease_db) => {
             let (policy, source, principals) = tool_call_policy(config, iam.as_ref(), &registry).await?;
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
-            let workers = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals)?;
-            (Some(workers), Some(PolicyInvalidation { client, source }))
+            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals)?;
+            (Some(workers), Some(sampler), Some(PolicyInvalidation { client, source }))
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
@@ -751,6 +775,7 @@ async fn boot(
         scheduler,
         dispatcher,
         workers,
+        sampler,
         invalidation,
     })
 }
@@ -818,8 +843,19 @@ fn describe_agent_host_metrics() {
         "Duplicate inbox inserts whose type or data differ from the stored row, labeled by channel."
     );
     describe_counter!(names::AGENT_HOST_LEASE_LOST_TOTAL, LEASE_LOST_HELP);
+    describe_counter!(
+        names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL,
+        "Lease takes that found an expired lease that no release ended: a crash, a kill, a lost lease, a dropped lease or a re-take by the same holder. During a rolling deploy, each lease that an older binary released counts once."
+    );
     describe_counter!(names::AGENT_HOST_CLAIMS_TOTAL, "Committed claims of inbox events. Each claim opens one run.");
-    describe_counter!(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, "Inbox events moved to dead after the maximum number of attempts.");
+    describe_counter!(
+        names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL,
+        "Inbox events moved to dead, labeled by reason (max_attempts: a claim moved the event after the last attempt; screened: the screen moved it)."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS,
+        "The Unix time in seconds of the last inbox event that a claim moved to dead after the maximum attempts. A screened event does not set it."
+    );
     describe_counter!(
         names::AGENT_HOST_NATS_MESSAGES_TERMINATED_TOTAL,
         "NATS messages ended with term because the body is not a valid CloudEvent."
@@ -851,8 +887,16 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_SCHEDULER_LAST_PASS_TIMESTAMP_SECONDS,
         "Unix time in seconds of the last scheduler pass that finished."
     );
+    describe_gauge!(
+        names::AGENT_HOST_SCHEDULER_LAST_SUCCESS_TIMESTAMP_SECONDS,
+        "Unix time in seconds of the last scheduler pass whose lag read succeeded. A failed lag read does not move it. The series exists only when timers.enabled is true."
+    );
+    describe_histogram!(
+        names::AGENT_HOST_TIMER_FIRE_LAG_SECONDS,
+        "Seconds from the scheduled time of a timer to the fire that inserted its event, labeled by kind. The series exists only when timers.enabled is true."
+    );
     describe_counter!(names::AGENT_HOST_TIMER_TOOL_CALLS_TOTAL, "Timer tool calls, labeled by tool and outcome (ok or refused).");
-    // The worker run loop (SMA-790 spec §6.14). The names are provisional; SMA-798 owns them.
+    // The worker run loop (SMA-790 spec §6.14).
     describe_counter!(
         names::AGENT_HOST_RUNS_TOTAL,
         "Runs that ended, labeled by class (completed, stopped, deterministic, transient, host_fault, screened, discarded or shutdown)."
@@ -885,6 +929,14 @@ fn describe_agent_host_metrics() {
         "Age in seconds of the oldest not-final outbox delivery, labeled by kind. It is 0 when none is pending."
     );
     describe_gauge!(names::AGENT_HOST_OUTBOX_DEAD_DELIVERIES, "Outbox deliveries in the state dead.");
+    describe_histogram!(
+        names::AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
+        "Seconds from the base time of an outbox delivery (the redrive time, or else the message creation time) to its recorded sent, labeled by kind. The value includes any planned delay that pacing or a digest adds later."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
+        "The Unix time in seconds of the last outbox delivery that went to dead (a permanent result or an expiry)."
+    );
     describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
     describe_counter!(
@@ -895,11 +947,19 @@ fn describe_agent_host_metrics() {
     describe_gauge!(names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED, "1 while the worker pool pauses after host faults in a row, else 0.");
     describe_gauge!(
         names::AGENT_HOST_INBOX_LAG_SECONDS,
-        "Age in seconds of the oldest due pending event of the agents that this host can take: active, with a served model. It is 0 when nothing is due."
+        "Age in seconds since the oldest due pending event became due (GREATEST(received_at, not_before)), for the agents that this host can take: active, with a served model. The inbox sampler reads it. It is 0 when nothing is due."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_INBOX_PENDING_EVENTS,
+        "Pending events of the agents that this host can take, due or not, capped at 100001. An event that a run holds stays pending until the commit. The inbox sampler reads it."
     );
     describe_gauge!(
         names::AGENT_HOST_ARCHIVED_PENDING_EVENTS,
-        "Pending events of the inboxes whose agent is archived. No worker takes these events."
+        "Pending events of the inboxes whose agent is archived. No worker takes these events. The inbox sampler reads it."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
+        "Unix time in seconds of the last inbox sample that succeeded. A failed or timed-out sample does not move it."
     );
     describe_histogram!(names::AGENT_HOST_EVENT_ATTEMPTS, "The attempts of an inbox event when it goes to done or dead.");
     describe_counter!(
@@ -922,6 +982,14 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_RUN_OVERHEAD_TOKENS,
         "The estimated fixed overhead of a run in tokens: the instructions, the tool definitions and the memory text of the run start."
     );
+    describe_histogram!(
+        names::AGENT_HOST_RUN_INPUT_TOKENS,
+        "Input tokens of the run phase of one run, cache reads and writes included. Flush and summary tokens are not counted."
+    );
+    describe_histogram!(
+        names::AGENT_HOST_RUN_OUTPUT_TOKENS,
+        "Output tokens of the run phase of one run. Flush and summary tokens are not counted."
+    );
     describe_counter!(
         names::AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL,
         "Runs whose estimated fixed overhead is above the overhead budget of the agent."
@@ -942,9 +1010,8 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
         "Decision records that the agent host could not write. Each one gave a Deny."
     );
-    // The name is provisional until SMA-798 moves it to `names::`.
     describe_counter!(
-        "agent_host_memory_refusals_total",
+        names::AGENT_HOST_MEMORY_REFUSALS_TOTAL,
         "Memory tool commands that the agent host refused, labeled by kind (conflict, cap, path, sealed, store)."
     );
 }

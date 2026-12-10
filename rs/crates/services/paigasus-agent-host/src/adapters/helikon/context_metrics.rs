@@ -84,6 +84,10 @@ pub fn record_usage(phase: UsagePhase, usage: &TokenUsage) {
     counter!(names::AGENT_HOST_INPUT_TOKENS_TOTAL, "kind" => "cache_read", "phase" => label).increment(usage.cached_input_tokens);
     counter!(names::AGENT_HOST_INPUT_TOKENS_TOTAL, "kind" => "cache_write", "phase" => label).increment(usage.cache_creation_input_tokens);
     counter!(names::AGENT_HOST_OUTPUT_TOKENS_TOTAL, "phase" => label).increment(usage.output_tokens);
+    if phase == UsagePhase::Run {
+        histogram!(names::AGENT_HOST_RUN_INPUT_TOKENS).record(usage.input_tokens as f64);
+        histogram!(names::AGENT_HOST_RUN_OUTPUT_TOKENS).record(usage.output_tokens as f64);
+    }
 }
 
 /// The estimated tokens of the three parts of the fixed overhead of a run.
@@ -294,6 +298,38 @@ mod tests {
         assert_eq!(counters.get(&format!("{IN}{{kind=cache_read,phase=run}}")), Some(&600));
         assert_eq!(counters.get(&format!("{IN}{{kind=cache_write,phase=run}}")), Some(&300));
         assert_eq!(counters.get(&format!("{OUT}{{phase=run}}")), Some(&50));
+    }
+
+    /// The samples of the histograms by name.
+    fn samples(recorder: &DebuggingRecorder) -> HashMap<String, Vec<f64>> {
+        let mut out = HashMap::new();
+        for (key, _, _, value) in recorder.snapshotter().snapshot().into_vec() {
+            if let DebugValue::Histogram(values) = value {
+                out.insert(key.key().name().to_owned(), values.iter().map(|v| v.into_inner()).collect());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_run_usage_records_one_sample_per_token_histogram() {
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, || record_usage(UsagePhase::Run, &usage(1000, 600, 300, 50)));
+        let samples = samples(&recorder);
+        assert_eq!(samples.get("agent_host_run_input_tokens"), Some(&vec![1000.0]));
+        assert_eq!(samples.get("agent_host_run_output_tokens"), Some(&vec![50.0]));
+    }
+
+    #[test]
+    fn flush_and_summary_usage_record_no_run_sample() {
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, || {
+            record_usage(UsagePhase::Flush, &usage(10, 4, 2, 3));
+            record_usage(UsagePhase::Summary, &usage(10, 4, 2, 3));
+        });
+        let samples = samples(&recorder);
+        assert_eq!(samples.get("agent_host_run_input_tokens"), None, "{samples:?}");
+        assert_eq!(samples.get("agent_host_run_output_tokens"), None, "{samples:?}");
     }
 
     #[test]

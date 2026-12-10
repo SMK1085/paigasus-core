@@ -22,10 +22,10 @@ use paigasus_observability::names;
 use tokio::time::Instant;
 
 use super::judge_cache::{CachedVerdict, JudgeCache};
-use super::warn_limit::WarnLimiter;
 use super::{count_judge_call, count_judge_tokens};
 use crate::adapters::judge::prompt::{SYSTEM_PROMPT, user_message};
 use crate::application::charge_guard::ChargeSource;
+use crate::application::warn_limit::WarnLimiter;
 use crate::config::JudgeBilling;
 use crate::domain::detectors::{DetectBatch, Detector, DetectorError, Subject};
 use crate::domain::judge::{DETECTOR_JUDGE, JUDGE_BLOCK, JudgeError, JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, TokenUsage};

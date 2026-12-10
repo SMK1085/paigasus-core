@@ -576,6 +576,13 @@ async fn screen_out_of_every_event_screens_the_run() {
     };
     assert_eq!(total(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL), 2);
     assert_eq!(total(names::AGENT_HOST_EVENTS_SCREENED_TOTAL), 2);
+    // Every dead sample is a screened one, and a screen does not stamp the last-dead gauge.
+    let dead_samples: Vec<_> = snap.iter().filter(|(k, _, _, _)| k.key().name() == names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL).collect();
+    assert!(!dead_samples.is_empty());
+    for (k, _, _, _) in &dead_samples {
+        assert!(k.key().labels().any(|l| l.key() == "reason" && l.value() == "screened"), "{k:?}");
+    }
+    assert!(snap.iter().all(|(k, _, _, _)| k.key().name() != names::AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS));
     let attempts: Vec<f64> = snap
         .iter()
         .filter(|(k, _, _, _)| k.key().name() == names::AGENT_HOST_EVENT_ATTEMPTS)
