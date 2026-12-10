@@ -3478,6 +3478,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "paigasus-egress-core"
+version = "0.0.0"
+dependencies = [
+ "idna",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "paigasus-gateway"
 version = "0.4.0"
 dependencies = [
