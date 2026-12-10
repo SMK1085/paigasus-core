@@ -18,7 +18,9 @@ import {
   detachMembership,
   detachMembershipForm,
   lookupUserForNode,
+  lookupUserInput,
   searchUsersForNode,
+  searchUsersInput,
   type PickerUser,
 } from './commands';
 
@@ -56,11 +58,15 @@ export async function detachMembershipAction(_previous: ActionState, form: FormD
 export async function searchUsersAction(nodePrn: string, text: string, all: boolean): Promise<IamResult<readonly PickerUser[]>> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  return searchUsersForNode({ users: clients.value.users }, { nodePrn, text, all });
+  const parsed = searchUsersInput.safeParse({ nodePrn, text, all });
+  if (!parsed.success) return { ok: false, error: invalidFormInput() };
+  return searchUsersForNode({ users: clients.value.users }, parsed.data);
 }
 
 export async function lookupUserAction(nodePrn: string, email: string): Promise<IamResult<PickerUser>> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  return lookupUserForNode({ users: clients.value.users }, { nodePrn, email });
+  const parsed = lookupUserInput.safeParse({ nodePrn, email });
+  if (!parsed.success) return { ok: false, error: invalidFormInput() };
+  return lookupUserForNode({ users: clients.value.users }, parsed.data);
 }

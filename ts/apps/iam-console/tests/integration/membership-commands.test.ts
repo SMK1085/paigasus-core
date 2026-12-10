@@ -7,9 +7,19 @@ import { Code } from '@connectrpc/connect';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTeam, createTeamForm } from '../../app/(console)/orgs/[org]/commands';
-import { attachMembership, attachMembershipForm, detachMembership, detachMembershipForm, lookupUserForNode, searchUsersForNode } from '../../app/(console)/orgs/commands';
+import {
+  attachMembership,
+  attachMembershipForm,
+  detachMembership,
+  detachMembershipForm,
+  lookupUserForNode,
+  lookupUserInput,
+  searchUsersForNode,
+  searchUsersInput,
+} from '../../app/(console)/orgs/commands';
 import { organizationPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam } from '@paigasus/console-core/testing';
+import { MAX_SEARCH_TEXT } from '../../lib/paging';
 import { IDS, callsSince, clientsFor } from './support';
 
 let iam: FakeIam;
@@ -157,5 +167,21 @@ describe('searchUsersForNode and lookupUserForNode', () => {
 
     expect(result).toEqual({ ok: true, value: USER });
     expect(calls('users.lookupUserForMembership').map((call) => call.request)).toEqual([expect.objectContaining({ nodePrn: TEAM_A1, email: 'ann@example.com' })]);
+  });
+
+  it('searchUsersInput trims the text, and refuses a short, long or non-string text and a non-boolean all', () => {
+    expect(searchUsersInput.safeParse({ nodePrn: TEAM_A1, text: '  an  ', all: false })).toMatchObject({ success: true, data: { text: 'an' } });
+    expect(searchUsersInput.safeParse({ nodePrn: TEAM_A1, text: 'a', all: false }).success).toBe(false);
+    expect(searchUsersInput.safeParse({ nodePrn: TEAM_A1, text: 'a'.repeat(MAX_SEARCH_TEXT + 1), all: false }).success).toBe(false);
+    expect(searchUsersInput.safeParse({ nodePrn: TEAM_A1, text: 42, all: false }).success).toBe(false);
+    expect(searchUsersInput.safeParse({ nodePrn: TEAM_A1, text: 'an', all: 'yes' }).success).toBe(false);
+    expect(searchUsersInput.safeParse({ nodePrn: '', text: 'an', all: false }).success).toBe(false);
+  });
+
+  it('lookupUserInput trims the email, and refuses a short, long or non-string email', () => {
+    expect(lookupUserInput.safeParse({ nodePrn: TEAM_A1, email: ' a@b ' })).toMatchObject({ success: true, data: { email: 'a@b' } });
+    expect(lookupUserInput.safeParse({ nodePrn: TEAM_A1, email: 'a@' }).success).toBe(false);
+    expect(lookupUserInput.safeParse({ nodePrn: TEAM_A1, email: 'a'.repeat(321) }).success).toBe(false);
+    expect(lookupUserInput.safeParse({ nodePrn: TEAM_A1, email: 7 }).success).toBe(false);
   });
 });

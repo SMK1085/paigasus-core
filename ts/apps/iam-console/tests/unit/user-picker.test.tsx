@@ -197,4 +197,29 @@ describe('UserPicker', () => {
     await user.type(field, 'prn:pgs:iam:::principal/x');
     expect(field.value).toBe('prn:pgs:iam:::principal/x');
   });
+
+  it('shows a failure message, not "No results found.", when the search call rejects', async () => {
+    const user = typer();
+    const search = vi.fn<Search>(() => Promise.reject(new Error('network')));
+    mount(search, vi.fn<Lookup>());
+    await enter(user, 'ann');
+    await settle();
+
+    expect(await screen.findByText('The search failed. Try again.')).toBeTruthy();
+    expect(screen.queryByText('No results found.')).toBeNull();
+  });
+
+  it('shows a failure message when the lookup call rejects', async () => {
+    const user = typer();
+    const lookup = vi.fn<Lookup>(() => Promise.reject(new Error('network')));
+    mount(
+      vi.fn<Search>(() => ok([])),
+      lookup,
+    );
+    await enter(user, 'ann@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find ann@example.com' }));
+
+    expect(await screen.findByText('The lookup failed. Try again.')).toBeTruthy();
+  });
 });

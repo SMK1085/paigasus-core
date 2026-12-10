@@ -7,6 +7,7 @@ import 'server-only';
 import { z } from 'zod';
 import { callIam, invalidFormInput, nameField, organizationPrn, parseTenancyPrn, prnField, toActionResult, type ActionResult, type IamClients, type IamResult } from '@paigasus/console-core';
 import { slugField } from '../../../lib/form';
+import { MAX_SEARCH_TEXT } from '../../../lib/paging';
 import { toUserRow, type UserRow } from '../../../lib/users';
 
 /** The shape of the form, not IAM's rules. IAM validates the slug grammar and answers with a reason. */
@@ -37,6 +38,14 @@ export async function detachMembership(deps: { readonly tenancy: Pick<IamClients
 export type PickerUser = UserRow;
 
 const PICKER_LIMIT = 20;
+
+/**
+ * A Server Action is a public POST, and TypeScript types do not exist at runtime, so the two picker
+ * actions parse their arguments here. The text bound is the one of the Users page (`MAX_SEARCH_TEXT`),
+ * and the 2-character minimum is the picker's, enforced on the server too. IAM has no length bound.
+ */
+export const searchUsersInput = z.object({ nodePrn: prnField, text: z.string().trim().min(2).max(MAX_SEARCH_TEXT), all: z.boolean() });
+export const lookupUserInput = z.object({ nodePrn: prnField, email: z.string().trim().min(3).max(320) });
 
 /**
  * The picker's search (SMA-928 spec § 6.2). A Root caller searches every user (`all`). Any other

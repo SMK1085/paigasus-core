@@ -24,6 +24,7 @@ export type UserPickerProps = {
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 const MIN_CHARS = 2;
 const DEBOUNCE_MS = 250;
+const SEARCH_FAILED = 'The search failed. Try again.';
 const FIND_PREFIX = 'find:';
 
 /** The answer to one search. `users` is empty for a refused search: no results, and the email path stays. */
@@ -60,32 +61,45 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
       return;
     }
     timerRef.current = setTimeout(() => {
-      void search(nodePrn, trimmed, canSearchAll).then((result) => {
-        if (sequenceRef.current !== mine) return;
-        if (result.ok) {
-          setAnswer({ text: trimmed, users: result.value });
-          return;
-        }
-        setAnswer({ text: trimmed, users: [] });
-        // A refused search is not an error for the user: the picker offers the exact-email entry.
-        if (result.error.presentation !== 'forbidden') setMessage(formMessage(result.error));
-      });
+      search(nodePrn, trimmed, canSearchAll).then(
+        (result) => {
+          if (sequenceRef.current !== mine) return;
+          if (result.ok) {
+            setAnswer({ text: trimmed, users: result.value });
+            return;
+          }
+          setAnswer({ text: trimmed, users: [] });
+          // A refused search is not an error for the user: the picker offers the exact-email entry.
+          if (result.error.presentation !== 'forbidden') setMessage(formMessage(result.error));
+        },
+        () => {
+          // The call itself failed (network, or a throw). Say so, and do not claim "No results".
+          if (sequenceRef.current !== mine) return;
+          setAnswer({ text: trimmed, users: [] });
+          setMessage(SEARCH_FAILED);
+        },
+      );
     }, DEBOUNCE_MS);
   }
 
   function onValueChange(value: string): void {
     if (value.startsWith(FIND_PREFIX)) {
       setMessage(null);
-      void lookup(nodePrn, value.slice(FIND_PREFIX.length)).then((result) => {
-        if (result.ok) {
-          setChosen(result.value);
-          setAnswer(null);
-        } else if (result.error.reason === ErrorReason.NOT_FOUND || result.error.presentation === 'not-found') {
-          setMessage('No user has this email.');
-        } else {
-          setMessage(formMessage(result.error));
-        }
-      });
+      lookup(nodePrn, value.slice(FIND_PREFIX.length)).then(
+        (result) => {
+          if (result.ok) {
+            setChosen(result.value);
+            setAnswer(null);
+          } else if (result.error.reason === ErrorReason.NOT_FOUND || result.error.presentation === 'not-found') {
+            setMessage('No user has this email.');
+          } else {
+            setMessage(formMessage(result.error));
+          }
+        },
+        () => {
+          setMessage('The lookup failed. Try again.');
+        },
+      );
       return;
     }
     const picked = answer?.users.find((user) => user.prn === value);
@@ -119,7 +133,7 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
         filter={false}
         label="User"
         placeholder="Search by name or email"
-        emptyMessage={text.length < MIN_CHARS ? 'Type at least 2 characters.' : 'No results found.'}
+        emptyMessage={text.length < MIN_CHARS ? 'Type at least 2 characters.' : message === SEARCH_FAILED ? 'No results to show.' : 'No results found.'}
       />
       {message === null ? null : (
         <p role="alert" className="text-destructive text-sm">
