@@ -32,6 +32,12 @@ use crate::adapters::iam::{CallerCredential, Iam, IamError};
 pub const MANAGE_AGENTS_ACTION: &str = "ManageAgents";
 /// The IAM action of a read of the agent registry. It is the wire form of `Action::ReadAgents`.
 pub const READ_AGENTS_ACTION: &str = "ReadAgents";
+/// The IAM action of a write to the credential vault on the admin path (SMA-919 spec §6.6). It is
+/// the wire form of `Action::ManageCredentials` in `paigasus-iam-core`.
+pub const MANAGE_CREDENTIALS_ACTION: &str = "ManageCredentials";
+/// The IAM action of a read of the credential vault on the admin path. It is the wire form of
+/// `Action::ReadCredentials`.
+pub const READ_CREDENTIALS_ACTION: &str = "ReadCredentials";
 
 /// The PRN parts of the IAM tenancy nodes.
 pub(crate) const IAM_SERVICE: &str = "iam";
@@ -91,6 +97,17 @@ pub(crate) fn may_act_in_org(caller: &Caller, org: Uuid) -> bool {
         CallerKind::ApiKey { scope_prn } => key_scope_allows(scope_prn, org),
         CallerKind::Oidc { member_orgs } => member_orgs.contains(&org),
     }
+}
+
+/// Is the caller an API key with a Root scope? [`may_act_in_org`] is true in every org for such a
+/// key, so the owner path of the credential vault refuses it (SMA-919 spec §6.6). A scope that
+/// does not parse is not Root here; [`may_act_in_org`] refuses it anyway.
+#[must_use]
+pub(crate) fn is_root_scoped(caller: &Caller) -> bool {
+    let CallerKind::ApiKey { scope_prn } = &caller.kind else {
+        return false;
+    };
+    Prn::parse(scope_prn).is_ok_and(|prn| prn.service() == IAM_SERVICE && prn.resource_type() == ROOT)
 }
 
 /// Spec §6.5 step 2: the answer for an id with no row. It runs the self-query with `action`

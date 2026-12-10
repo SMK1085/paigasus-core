@@ -76,6 +76,22 @@ impl AgentApiError {
             AdminError::NotFound => (StatusCode::NOT_FOUND, "not-found", "the resource does not exist", Vec::new()),
             AdminError::FailedPrecondition(message) => (StatusCode::PRECONDITION_FAILED, "delivery-precondition-failed", message, Vec::new()),
             AdminError::TargetNotAllowed => (StatusCode::BAD_REQUEST, "target-not-allowed", TARGET_NOT_ALLOWED, Vec::new()),
+            // The credential answers (SMA-919). The metadata holds a field name, never a value.
+            AdminError::CredentialConflict(field) => (
+                StatusCode::CONFLICT,
+                "credential-conflict",
+                "another credential of the principal has this value",
+                vec![("field", (*field).to_owned())],
+            ),
+            AdminError::CredentialLimit => (StatusCode::CONFLICT, "credential-limit-reached", "the principal has the maximum number of credentials", Vec::new()),
+            AdminError::InvalidCredentialField(field) => (
+                StatusCode::BAD_REQUEST,
+                "invalid-credential-field",
+                "a field of the credential is not valid",
+                vec![("field", (*field).to_owned())],
+            ),
+            AdminError::CredentialChanged => (StatusCode::CONFLICT, "credential-changed", "the credential changed during the call", Vec::new()),
+            AdminError::VaultUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "vault-unavailable", "the credential vault is not available", Vec::new()),
         }
     }
 }
@@ -131,6 +147,11 @@ mod tests {
             (AdminError::NotFound, ErrorReason::NotFound),
             (AdminError::FailedPrecondition("no IAM email for this principal"), ErrorReason::DeliveryPreconditionFailed),
             (AdminError::TargetNotAllowed, ErrorReason::TargetNotAllowed),
+            (AdminError::CredentialConflict("hosts"), ErrorReason::CredentialConflict),
+            (AdminError::CredentialLimit, ErrorReason::CredentialLimitReached),
+            (AdminError::InvalidCredentialField("secret"), ErrorReason::InvalidCredentialField),
+            (AdminError::CredentialChanged, ErrorReason::CredentialChanged),
+            (AdminError::VaultUnavailable, ErrorReason::VaultUnavailable),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");
