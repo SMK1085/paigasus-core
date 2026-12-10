@@ -207,7 +207,7 @@ impl Replay {
         let event = &self.events()[i];
         let now_ms = ts_ms(event);
         let evaluation = evaluate(self.history.conditions(), &self.window(i), &[self.event(i)], 0, now_ms, self.history.catalog());
-        let facts = Facts::new(principal(event), ORG, RequestInfo::new("prn:test", "chat_completions", "model"), SessionInfo::new("session", 1));
+        let facts = Facts::new(principal(event), ORG, RequestInfo::new("prn:test", "chat_completions", "model", ""), SessionInfo::new("session", 1));
         let call = ToolInvocation::new(text(event, "tool"), ToolInput::Json(text(event, "arguments").to_owned()), Declared::Yes);
         match decide_with_slots(&call, &facts, &Findings::new(), &evaluation.slots, &self.policies).decision {
             Effect::Allow => "allow",

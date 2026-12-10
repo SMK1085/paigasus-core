@@ -419,7 +419,13 @@ impl RequestToolPolicy {
             Some(self.cache.tenant_until(org, &floor, on, deadline).await)
         };
         let (policies, tenant, history) = policies_of(&self.cache, org, &floor, tenant);
-        let facts = Facts::new(to_cedar_uid(&principal), org, RequestInfo::new(ctx.scope.clone(), ingress(format), model), SessionInfo::placeholder()).with_detection(self.detectors.enabled);
+        let facts = Facts::new(
+            to_cedar_uid(&principal),
+            org,
+            RequestInfo::new(ctx.scope.clone(), ingress(format), model, ctx.api_key_id.clone().unwrap_or_default()),
+            SessionInfo::placeholder(),
+        )
+        .with_detection(self.detectors.enabled);
         let set = PolicySet::Available {
             policies,
             floor_only: Arc::clone(&floor.floor_only),
@@ -459,7 +465,13 @@ impl RequestToolPolicy {
         // The tenant set is not consulted in mode off (P-4), even when the lookup returned one.
         let tenant = (fin.mode != TenantMode::Off).then_some(tenant);
         let (policies, part, history) = policies_of(&self.cache, org, &floor, tenant);
-        let facts = Facts::new(to_cedar_uid(&principal), org, RequestInfo::new(ctx.scope.clone(), ingress(format), model), SessionInfo::placeholder()).with_detection(self.detectors.enabled);
+        let facts = Facts::new(
+            to_cedar_uid(&principal),
+            org,
+            RequestInfo::new(ctx.scope.clone(), ingress(format), model, ctx.api_key_id.clone().unwrap_or_default()),
+            SessionInfo::placeholder(),
+        )
+        .with_detection(self.detectors.enabled);
         (
             PolicySet::Available {
                 policies,
@@ -750,6 +762,19 @@ mod tests {
 
     fn ctx() -> DecisionContext {
         DecisionContext::new(PRINCIPAL, ORG_A_PRN, Some("req-1".into()))
+    }
+
+    #[tokio::test]
+    async fn the_request_facts_carry_the_api_key_id() {
+        let policy = testing::policy(&FakeSource::new(testing::FLOOR, FORBID_X), settings(TenantMode::Enforce));
+        let org: Uuid = ORG_A_PRN.rsplit('/').next().expect("org id").parse().expect("uuid");
+        for (key, want) in [(Some("k1".to_owned()), "k1"), (None, "")] {
+            let mut c = ctx();
+            c.api_key_id = key;
+            let (set, _) = policy.policy_set(&c, Some(org), TenantMode::Enforce, OnUnavailable::Closed, "m", Format::OpenAiChat).await;
+            let PolicySet::Available { facts, .. } = set else { panic!("policy set unavailable") };
+            assert_eq!(facts.request.key, want);
+        }
     }
 
     const FORBID_COMPUTER: &str = r#"@id("p") permit(principal, action, resource); @id("t") forbid(principal, action == Pgs::Gateway::Action::"computer", resource);"#;

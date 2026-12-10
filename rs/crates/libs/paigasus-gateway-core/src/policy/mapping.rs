@@ -219,7 +219,7 @@ mod tests {
         let facts = Facts::new(
             to_cedar_uid(&prn),
             Uuid::nil(),
-            RequestInfo::new("prn:pgs:gateway:::scope/x", ingress(Format::OpenAiChat), "m"),
+            RequestInfo::new("prn:pgs:gateway:::scope/x", ingress(Format::OpenAiChat), "m", ""),
             SessionInfo::placeholder(),
         );
         let v = decide(&inv, &facts, &Findings::new(), &policies);

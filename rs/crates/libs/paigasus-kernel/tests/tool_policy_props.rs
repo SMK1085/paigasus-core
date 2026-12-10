@@ -172,7 +172,7 @@ fn facts(principal: &str, model: &str, session: SessionInfo) -> Facts {
         entity_type: "Pgs::Iam::Principal".into(),
         entity_id: principal.into(),
     };
-    Facts::new(uid, ORG.parse().expect("uuid"), RequestInfo::new("prn:pgs:gateway:::scope/x", "responses", model), session)
+    Facts::new(uid, ORG.parse().expect("uuid"), RequestInfo::new("prn:pgs:gateway:::scope/x", "responses", model, ""), session)
 }
 
 fn case_strategy() -> impl Strategy<Value = Case> {

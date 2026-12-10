@@ -931,7 +931,7 @@ mod tests {
         Facts::new(
             to_cedar_uid(&prn),
             Uuid::nil(),
-            RequestInfo::new("prn:pgs:gateway:::scope/x", crate::policy::ingress(Format::OpenAiChat), "m"),
+            RequestInfo::new("prn:pgs:gateway:::scope/x", crate::policy::ingress(Format::OpenAiChat), "m", ""),
             SessionInfo::placeholder(),
         )
     }

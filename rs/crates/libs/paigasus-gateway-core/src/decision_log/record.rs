@@ -416,7 +416,7 @@ mod tests {
                     entity_id: "p".into(),
                 },
                 Uuid::nil(),
-                paigasus_kernel::tool_policy::RequestInfo::new("s", "chat_completions", "m"),
+                paigasus_kernel::tool_policy::RequestInfo::new("s", "chat_completions", "m", ""),
                 SessionInfo::placeholder(),
             ),
             &paigasus_kernel::tool_policy::Findings::new(),

@@ -327,7 +327,7 @@ mod tests {
             entity_type: "Pgs::Iam::Principal".into(),
             entity_id: "u".into(),
         };
-        Facts::new(uid, Uuid::nil(), RequestInfo::new("prn:pgs:gateway:::scope/x", "responses", "m"), SessionInfo::new("", turn))
+        Facts::new(uid, Uuid::nil(), RequestInfo::new("prn:pgs:gateway:::scope/x", "responses", "m", ""), SessionInfo::new("", turn))
     }
 
     fn findings(kinds: &[&str]) -> Findings {

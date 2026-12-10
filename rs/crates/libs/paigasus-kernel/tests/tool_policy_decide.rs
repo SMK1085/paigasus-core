@@ -19,7 +19,7 @@ fn facts() -> Facts {
     Facts::new(
         to_cedar_uid(&prn),
         ORG.parse().expect("uuid"),
-        RequestInfo::new("prn:pgs:gateway:::scope/x", "chat_completions", "m"),
+        RequestInfo::new("prn:pgs:gateway:::scope/x", "chat_completions", "m", ""),
         SessionInfo::placeholder(),
     )
 }
@@ -211,7 +211,7 @@ fn a_request_that_cannot_be_built_is_floor_denied() {
             entity_id: "x".into(),
         },
         ORG.parse().expect("uuid"),
-        RequestInfo::new("s", "responses", "m"),
+        RequestInfo::new("s", "responses", "m", ""),
         SessionInfo::placeholder(),
     );
     let p = policies(BIG, ALL, &["pay"]);
@@ -226,7 +226,7 @@ fn bad_facts() -> Facts {
             entity_id: "x".into(),
         },
         ORG.parse().expect("uuid"),
-        RequestInfo::new("s", "responses", "m"),
+        RequestInfo::new("s", "responses", "m", ""),
         SessionInfo::placeholder(),
     )
 }
@@ -513,4 +513,31 @@ fn a_permit_on_a_missing_slot_does_not_allow() {
     assert_eq!(v.decision, Effect::Deny, "an errored permit does not allow");
     assert!(!v.errored_forbid);
     assert_eq!(v.errored, vec![pref(PolicyOrigin::Tenant, "p")]);
+}
+
+fn facts_with_key(key: &str) -> Facts {
+    let prn = Prn::parse("prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000004").expect("valid PRN");
+    Facts::new(
+        to_cedar_uid(&prn),
+        ORG.parse().expect("uuid"),
+        RequestInfo::new("prn:pgs:gateway:::scope/x", "chat_completions", "m", key),
+        SessionInfo::placeholder(),
+    )
+}
+
+#[test]
+fn a_key_level_forbid_denies_only_that_key() {
+    let tenant = r#"@id("all") permit(principal, action, resource); @id("k") forbid(principal, action, resource) when { context.request.key == "key-1" };"#;
+    let p = policies("", tenant, &["pay"]);
+    assert_eq!(decide(&call("pay", "{}"), &facts_with_key("key-1"), &Findings::new(), &p).decision, Effect::Deny);
+    assert_eq!(decide(&call("pay", "{}"), &facts_with_key("key-2"), &Findings::new(), &p).decision, Effect::Allow);
+    assert_eq!(decide(&call("pay", "{}"), &facts_with_key(""), &Findings::new(), &p).decision, Effect::Allow);
+}
+
+#[test]
+fn a_forbid_on_an_absent_attribute_errors_and_denies() {
+    let tenant = r#"@id("all") permit(principal, action, resource); @id("n") forbid(principal, action, resource) when { context.request.nope == "x" };"#;
+    let p = policies("", tenant, &["pay"]);
+    let v = decide(&call("pay", "{}"), &facts(), &Findings::new(), &p);
+    assert_eq!((v.decision, v.errored_forbid), (Effect::Deny, true));
 }
