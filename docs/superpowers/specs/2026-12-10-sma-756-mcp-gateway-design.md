@@ -6,8 +6,8 @@ decisions), SMA-753 (history), SMA-754 and SMA-855 (detectors, result screening)
 (decision log). Related: SMA-794 (credential-injecting egress proxy). Follow-ups filed during the
 brainstorm: SMA-917 (team and key grants in IAM) and SMA-918 (resources and prompts with Cedar).
 
-Status: revision 3, after the builder check and the adversarial challenge (verdict "needs rework",
-folded in; see Appendix A). Waiting for Gate 1.
+Status: revision 4. Approved by Sven at Gate 1 on 2026-12-10, with Q8-A and Q9-B, after the
+builder check and the adversarial challenge (verdict "needs rework", folded in; see Appendix A).
 
 ## 1. Intent
 
@@ -51,8 +51,9 @@ LiteLLM uses the same two-layer model.
 - Stored upstream credentials. The gateway forwards a credential that the client sends (§ 5.2.3).
   Stored secrets are for SMA-794.
 - One combined `/mcp` endpoint that merges all servers.
-- A console screen to register servers, and a gateway route that imports a server's tools. Phase 1
-  has the IAM API only (§ 5.1.4).
+- A console screen to register servers. Phase 1 has the IAM API and the gateway export route only
+  (§ 5.1.4).
+- An import that writes to the catalog in one step. The export route only reads (§ 5.1.4).
 - The stdio transport and the old HTTP+SSE transport.
 - Stream resumption (`Last-Event-ID`) (§ 5.4.6).
 - Mapping LLM function names to MCP tool names. Each path uses the name it sees (§ 3, Q5).
@@ -89,12 +90,12 @@ LiteLLM uses the same two-layer model.
 | Q6 | How to build | **Approach 1.** A thin JSON-RPC proxy in `paigasus-gateway`. The pure parts go in `paigasus-gateway-core`. |
 | Q7 | MCP tool names outside the catalog grammar | **B.** Widen the grammar of the name part for MCP names (§ 5.1.3). A name outside the wider grammar is always hidden and refused. |
 
-### 3.2 Open for Gate 1
+### 3.2 Taken at Gate 1 (2026-12-10)
 
-| Id | Question | Proposal |
+| Id | Question | Decision |
 |---|---|---|
-| Q8 | Which role holds the new action `InvokeMcpTool` | **A new system role `mcp_user`.** If `gateway_user` holds it, every existing key and principal with `gateway_user` gets MCP egress on deploy, and a tenant cannot give model access without MCP access (§ 5.2.2). |
-| Q9 | How a tenant gets a server's `tools/list` to import | **Phase 1: the tenant calls the upstream server directly** with its own credential, then calls `ImportTools`. The tenant guide shows the commands. A gateway import route is a follow-up (§ 5.1.4). |
+| Q8 | Which role holds the new action `InvokeMcpTool` | **A.** A new system role `mcp_user`. Reason: if `gateway_user` held it, every existing key and principal with `gateway_user` would get MCP egress on deploy, and a tenant could not give model access without MCP access (§ 5.2.2). |
+| Q9 | How a tenant gets a server's `tools/list` to import | **B.** A gateway export route, `GET /mcp/{label}/tools`, returns the unfiltered list to a catalog manager (§ 5.1.4). |
 
 ### 3.3 Prior art (research on 2026-12-10)
 
@@ -214,13 +215,33 @@ The catalog grammar today allows `[A-Za-z0-9_-]{1,64}` for each part and at most
   no list, so it cannot see a collision. The tenant guide says so. No other change is made to a
   name.
 
-#### 5.1.4 Importing a server's tools (Q9 proposal)
+#### 5.1.4 Exporting a server's tools for import (Q9)
 
-In enforce mode, the gateway hides every tool that is not in the catalog. So the tenant cannot use
-the gateway to see the full list. In phase 1, the tenant calls the upstream server directly with
-its own credential (`initialize`, then `tools/list`), then calls `ImportTools` with the MCP format
-and the label as the namespace. The tenant guide shows the commands. In log-only mode, the decision
-log also names each tool that the gateway would hide.
+In enforce mode, the gateway hides every tool that is not in the catalog. So the MCP endpoint cannot
+show the full list. A separate export route gives it to a catalog manager:
+
+- `GET /mcp/{label}/tools`. It exists with `[mcp] enabled = true`, in the same route group, body
+  cap and rate limit as § 5.2.
+- **Auth.** The caller authenticates as in § 5.2.2. The gateway checks the IAM action
+  `ManageToolCatalog` against the org PRN, with the caller's own credential. The caller does not
+  need `InvokeMcpTool`. An unknown, disabled or foreign label gives the same 404 as § 5.2.2.
+- **The upstream credential** comes in `paigasus-upstream-authorization`, as in § 5.2.3.
+- **Steps.** The gateway sends `initialize` (with no client capabilities and the newest supported
+  version), then `notifications/initialized`, then `tools/list` until `nextCursor` is absent, then
+  `DELETE` for the session. All upstream rules apply: the address check (§ 5.8), the status table
+  (§ 5.2.5), the version check (§ 5.3), the strict parse (§ 5.4.1) and the caps.
+- **Limits.** At most 20 pages and at most 4 MiB in total (settings). Over a limit gives 502
+  `mcp-upstream-unavailable`, with the detail in the log.
+- **Answer.** `200` with `{"tools": [...]}`: every tool item of every page, unfiltered and in the
+  MCP form. This is the document that `ImportTools` accepts with the MCP format and the label as
+  the namespace. The gateway applies no policy, no detector and no hiding to it, because it is a
+  read for an admin, not a call. It also returns tools with names outside the grammar, and
+  `ImportTools` lists them in `skipped` (§ 5.1.3).
+- **Records.** The route writes no decision event and no history. It writes one log line with the
+  org, the label and the tool count, and it counts the outcome
+  (`gateway_mcp_tool_exports_total{outcome}`).
+- The route only reads. The tenant calls `ImportTools` with the answer. The tenant guide shows the
+  two steps.
 
 ### 5.2 The route, auth and upstream connection
 
@@ -240,8 +261,9 @@ log also names each tool that the gateway would hide.
 - A new IAM action, `InvokeMcpTool`, is checked against the scope PRN with the caller's own
   credential, on `POST`, `GET` and `DELETE`. It is a write action, so the `forbid-archived-writes`
   policy covers it. `STARTER_POLICY_REVISION` goes to 12, with its hash.
-- The role that holds `InvokeMcpTool` is Q8. Proposal: a new system role `mcp_user`, which a tenant
-  grants at an org, team or project node, as `gateway_user`. `platform_admin` also holds it.
+- A new system role `mcp_user` holds `InvokeMcpTool` (Q8). A tenant grants it at an org, team or
+  project node, with the same scope kinds as `gateway_user` (`paigasus-iam-core/src/authz/roles.rs`).
+  `platform_admin` also holds the action. `gateway_user` does not.
 - The gateway finds `{label}` in the cached registry of the caller's org.
   - An unknown label, a disabled server and a label of another org give the same 404
     `mcp-server-not-found`.
@@ -591,6 +613,7 @@ server label, a tool name, an org or a principal.
 - `gateway_mcp_upstream_refusals_total{reason}`: `address`, `redirect`, `cap`, `status`.
 - `gateway_mcp_tools_hidden_total{mode, reason}`: reason is `policy` or `invalid_name`.
 - `gateway_mcp_streams_open`.
+- `gateway_mcp_tool_exports_total{outcome}` (§ 5.1.4).
 
 Alerts: a rise in `gateway_mcp_upstream_refusals_total{reason="address"}` (a sign of SSRF probes),
 and a high rate of `mcp-upstream-unavailable`. The existing `gateway_tool_policy_*` metrics count
@@ -605,7 +628,7 @@ the timeouts and stream time, the two caps, the two stream caps, `extra_ca_file`
 ### 5.13 Documentation
 
 - `docs/tool-policies/tenant-guide.md`: a section on MCP servers. It covers registration, the
-  direct import (§ 5.1.4), the `{label}.{name}` names and the case rule, the shared namespace with
+  `mcp_user` role, the export and import steps (§ 5.1.4), the `{label}.{name}` names and the case rule, the shared namespace with
   Responses `server_label`, the narrowing examples and scope semantics (§ 5.6), `model == ""` and
   `turn == 0`, stateless servers, the limit on session rules across the two paths, and the URL
   change warning.
@@ -623,6 +646,9 @@ the timeouts and stream time, the two caps, the two stream caps, `extra_ca_file`
   server `ping`, a server request during a call, `list_changed`, each status of § 5.2.5, a slow
   server, a stream that ends before the response, a large result, a session id, `DELETE`, and a
   `GET` with `Last-Event-ID` (expected: 400).
+- **Export route:** several pages, the page and byte limits, a caller without `ManageToolCatalog`
+  (403), a caller with only `mcp_user` (403), the `DELETE` at the end, and an answer that
+  `ImportTools` accepts unchanged.
 - **Policy:** log-only against enforce, fail-open against fail-closed, a hidden tool that is called
   by a hardcoded name (G4), a floor `forbid` in tenant mode `off`, a key-level `forbid`, the
   differential result rule, and a `Search`/`search` collision.
@@ -645,9 +671,9 @@ Two PRs, in this order:
 
 1. **IAM and kernel:** the name grammar in the kernel (§ 5.1.3), the `mcp_server` table, the RPCs
    and their actions, the registry in the fetch response, the `iam.policy.mcp_servers.changed` event
-   and its subject in `ops/nats/subjects.env`, the `InvokeMcpTool` action and its role (Q8), the
+   and its subject in `ops/nats/subjects.env`, the `InvokeMcpTool` action and the `mcp_user` role, the
    starter policy revision, and the required `context.request.key` with its schema revision.
-2. **Gateway:** the shared address library, the `[mcp]` routes, the core module, the proxy, the
+2. **Gateway:** the shared address library, the `[mcp]` routes and the export route, the core module, the proxy, the
    decisions, the metrics and alerts, the error reasons, the Helm values and the documentation.
 
 PR 1 must not name SMA-756 in its title, body or commits, so that Linear does not close the issue
@@ -704,7 +730,7 @@ The spec challenger (Opus) returned "needs rework": 3 BLOCKER, 16 MAJOR, 15 MINO
   § 5.5.4). Description screening is a non-goal with a risk line (§ 9).
 - Stream end and no resumption (§ 5.4.5, § 5.4.6).
 - `InvokeMcpTool`: a write action, the starter policy revision, two registry actions, and the role
-  as Gate 1 question Q8 (§ 5.2.2).
+  as Gate 1 decision Q8-A, `mcp_user` (§ 5.2.2).
 - The scope example and its semantics (§ 5.6).
 - A required `context.request.key` (§ 5.6).
 - The case-folding claim (§ 5.1.3).
@@ -720,7 +746,7 @@ cap, the CA setting, no correlation ids, the `model == ""` note, the URL change 
 keys, the test gaps, alerts, and the simpler one-call text.
 
 **Questions:**
-- How a tenant imports a server's tools: Gate 1 question Q9.
+- How a tenant imports a server's tools: Gate 1 decision Q9-B, the export route (§ 5.1.4).
 - The shared namespace with Responses `server_label`: yes, stated in § 5.1.1.
 - The default SDK version: open item O2, with the version lowering of § 5.3.
 - `InvokeMcpTool` and the rate limit on `GET` and `DELETE`: yes, both (§ 5.2.2, § 5.10).
