@@ -610,6 +610,32 @@ async fn the_sealed_blob_holds_the_whole_binding_and_opens_only_with_its_aad() {
 }
 
 #[tokio::test]
+async fn an_oauth_client_credentials_secret_round_trips_through_the_seal() {
+    let f = fixture(FakeIam::none(), FakeVault::with_inbox(org(), &me()));
+    let mut d = draft();
+    d.kind = CredentialKind::OAuthClientCredentials {
+        token_url: "https://idp.example.com/token".to_owned(),
+        client_id: "client-1".to_owned(),
+        scopes: vec!["read".to_owned()],
+        audience: Some("https://api.example.com".to_owned()),
+        client_auth: Default::default(),
+    };
+    let want = d.kind.clone();
+    let record = f.admin.create(&oidc(&me()), org(), me(), d).await.unwrap();
+    assert_eq!(record.kind, "oauth_client_credentials");
+    let aad = CredentialAad {
+        id: record.id,
+        org: org(),
+        principal: me().uuid(),
+        generation: 1,
+    };
+    let opened = f.sealer.open(&aad, &f.vault.blob(record.id)).unwrap();
+    assert_eq!(opened.kind, want);
+    assert_eq!(&opened.secret.value[..], SECRET);
+    assert!(opened.secret.client_secret.is_none());
+}
+
+#[tokio::test]
 async fn replace_seals_with_the_next_generation() {
     let f = fixture(FakeIam::none(), FakeVault::with_inbox(org(), &me()));
     let caller = oidc(&me());
@@ -729,6 +755,19 @@ async fn state_transitions() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn an_update_with_neither_name_nor_state_writes_nothing() {
+    let f = fixture(FakeIam::new(&[MANAGE_CREDENTIALS_ACTION], true), FakeVault::default());
+    let id = f.vault.seed(org(), &them(), CredentialState::Active);
+    let result = f.admin.update(&oidc(&me()), id, None, None).await;
+    assert_eq!(result.unwrap_err(), AdminError::InvalidCredentialField("state"));
+    assert_eq!(f.vault.writes(), 0);
+    // A caller without access still gets the same answer as for any refused id.
+    let f = fixture(FakeIam::none(), FakeVault::default());
+    let id = f.vault.seed(org(), &them(), CredentialState::Active);
+    assert_ne!(f.admin.update(&oidc(&me()), id, None, None).await.unwrap_err(), AdminError::InvalidCredentialField("state"));
 }
 
 #[tokio::test]

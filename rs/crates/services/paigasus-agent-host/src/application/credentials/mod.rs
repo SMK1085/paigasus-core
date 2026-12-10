@@ -159,6 +159,9 @@ impl CredentialAdmin {
         let record = self.load(caller, id, MANAGE_CREDENTIALS_ACTION).await?;
         let op = if state == Some(CredentialState::Active) { Op::BoundWrite } else { Op::Write };
         let path = self.access(caller, record.org, &PrincipalId::from_uuid(record.principal), op, false).await?;
+        if name.is_none() && state.is_none() {
+            return Err(AdminError::InvalidCredentialField("state"));
+        }
         if let Some(name) = &name {
             validate_name(name).map_err(|e| AdminError::InvalidCredentialField(e.0))?;
         }
