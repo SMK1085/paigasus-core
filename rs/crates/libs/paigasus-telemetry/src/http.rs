@@ -103,12 +103,10 @@ async fn execute(request: reqwest::RequestBuilder) -> Result<http::Response<Byte
 #[async_trait::async_trait]
 impl HttpClient for TokioHttpClient {
     async fn send_bytes(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, HttpError> {
+        // The wire format is fixed: protobuf, with no compression. The SDK adds the headers of
+        // `OTEL_EXPORTER_OTLP_*_HEADERS` to `request`, so no header of `request` is sent.
         let mut headers = http::HeaderMap::new();
-        for name in [http::header::CONTENT_TYPE, http::header::CONTENT_ENCODING] {
-            if let Some(value) = request.headers().get(&name) {
-                headers.insert(name, value.clone());
-            }
-        }
+        headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("application/x-protobuf"));
         for (name, value) in self.headers.iter() {
             headers.append(name.clone(), value.clone());
         }
@@ -184,7 +182,8 @@ mod tests {
         http::Request::builder()
             .method("POST")
             .uri(uri)
-            .header("content-type", "application/x-protobuf")
+            // An `OTEL_EXPORTER_OTLP_TRACES_HEADERS` variable can set these two in the SDK.
+            .header("content-type", "text/plain")
             .header("content-encoding", "gzip")
             .header("x-sdk-extra", "1")
             .header("authorization", "Basic env")
@@ -203,6 +202,7 @@ mod tests {
         method: Arc<Mutex<Option<String>>>,
         names: Arc<Mutex<BTreeSet<String>>>,
         auth: Arc<Mutex<Option<String>>>,
+        content_type: Arc<Mutex<Option<String>>>,
     }
 
     async fn record_server() -> (String, Seen) {
@@ -215,6 +215,7 @@ mod tests {
                 *s.method.lock().unwrap() = Some(req.method().to_string());
                 *s.names.lock().unwrap() = req.headers().keys().map(|k| k.as_str().to_string()).collect();
                 *s.auth.lock().unwrap() = req.headers().get("authorization").map(|v| v.to_str().unwrap().to_string());
+                *s.content_type.lock().unwrap() = req.headers().get("content-type").map(|v| v.to_str().unwrap().to_string());
                 "ok"
             }
         });
@@ -245,7 +246,6 @@ mod tests {
             "content-length",
             "accept",
             "content-type",
-            "content-encoding",
             "authorization",
             "langfuse-project-id",
             "x-langfuse-ingestion-version",
@@ -255,6 +255,7 @@ mod tests {
         .collect();
         assert_eq!(*seen.names.lock().unwrap(), expected);
         assert_eq!(seen.auth.lock().unwrap().as_deref(), Some("Bearer sk-lf-1"));
+        assert_eq!(seen.content_type.lock().unwrap().as_deref(), Some("application/x-protobuf"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

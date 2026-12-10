@@ -623,6 +623,7 @@ x-langfuse-ingestion-version: 4
 - Nobody tested this set of headers against a Langfuse server yet. The code does not depend on it.
 - The host reads `headers_file` at boot only. A key rotation needs a restart.
 - Boot refuses a header with an empty value, for example `Authorization:` with nothing after it.
+- Boot refuses a file with more than 64 headers.
 - `capture_content = true` is necessary for the input and the output of a run. Without it, Langfuse
   gets no input and no output.
 

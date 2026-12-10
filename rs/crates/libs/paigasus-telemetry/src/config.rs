@@ -20,6 +20,10 @@ pub const MAX_EXPORTERS: usize = 32;
 /// Header names that `headers_file` must not set: the OTLP request sets them itself.
 const RESERVED_HEADERS: [&str; 4] = ["content-type", "content-encoding", "content-length", "host"];
 
+/// The most headers that a `headers_file` can hold. A `HeaderMap` panics above 32768 entries, and
+/// an OTLP backend needs only a few headers.
+pub const MAX_FILE_HEADERS: usize = 64;
+
 /// The `[telemetry.traces]` table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -338,6 +342,9 @@ pub fn read_headers_file(path: &Path) -> Result<SecretHeaders, HeadersFileError>
             return Err(fail("empty header value"));
         }
         let mut value = HeaderValue::from_str(value).map_err(|_| fail("invalid header value"))?;
+        if map.len() >= MAX_FILE_HEADERS {
+            return Err(fail("too many headers"));
+        }
         // A sensitive value prints as `Sensitive` in a `Debug` of the request, and HTTP/2 does
         // not index it.
         value.set_sensitive(true);
@@ -637,6 +644,22 @@ mod tests {
             let err = read_headers_file(&path).expect_err(name);
             assert!(matches!(err, HeadersFileError::Line { line: 1, .. }), "{name}: {err:?}");
         }
+    }
+
+    #[test]
+    fn a_headers_file_holds_at_most_the_header_limit() {
+        let lines = |n: usize| (1..=n).map(|i| format!("x-h{i}: v\n")).collect::<String>();
+        let (_dir, path) = write_headers(&lines(MAX_FILE_HEADERS));
+        assert_eq!(read_headers_file(&path).expect("the limit parses").iter().count(), MAX_FILE_HEADERS);
+        let (_dir, path) = write_headers(&lines(MAX_FILE_HEADERS + 1));
+        let err = read_headers_file(&path).expect_err("one header over the limit");
+        assert!(
+            matches!(err, HeadersFileError::Line { line, reason: "too many headers", .. } if line == MAX_FILE_HEADERS + 1),
+            "{err:?}"
+        );
+        // The repeated name also counts: `HeaderMap::len` counts every value.
+        let (_dir, path) = write_headers(&"x-same: v\n".repeat(MAX_FILE_HEADERS + 1));
+        assert!(read_headers_file(&path).is_err(), "a repeated name over the limit");
     }
 
     #[test]

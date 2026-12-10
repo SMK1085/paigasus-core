@@ -38,7 +38,9 @@ fn the_otel_variables_change_nothing() {
         ("OTEL_EXPORTER_OTLP_ENDPOINT", second_url.clone()),
         ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", format!("{second_url}/v1/traces")),
         ("OTEL_EXPORTER_OTLP_HEADERS", "x-env=1".into()),
-        ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-env=1".into()),
+        // The SDK reads this variable and adds its headers to the request. The two reserved
+        // headers must not reach the wire: the body is protobuf and is not compressed.
+        ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-env=1,content-encoding=gzip,content-type=text%2Fplain".into()),
         ("OTEL_EXPORTER_OTLP_TIMEOUT", "1".into()),
         ("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "1".into()),
         ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip".into()),

@@ -101,6 +101,8 @@ pub struct FilteringProcessor<P> {
     in_flight: Arc<AtomicUsize>,
     observer: Arc<dyn TraceExportObserver>,
     shutting_down: AtomicBool,
+    /// The `on_end` calls between the `shutting_down` check and the end of the enqueue.
+    admitting: AtomicUsize,
     inner: P,
 }
 
@@ -121,13 +123,22 @@ impl<P> FilteringProcessor<P> {
             in_flight,
             observer,
             shutting_down: AtomicBool::new(false),
+            admitting: AtomicUsize::new(0),
             inner,
         }
     }
 
-    /// From now on, `on_end` drops every span with the reason `shutdown`.
+    /// From now on, `on_end` drops every span with the reason `shutdown`. The call returns after
+    /// every `on_end` that passed the check has put its span in the queue. So a span either
+    /// reaches the queue before the queue closes, or it is counted as a `shutdown` drop.
     pub fn begin_shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Release);
+        // `SeqCst` on the flag and on `admitting`, here and in `on_end`: either `on_end` sees the
+        // flag, or this loop sees its increment.
+        self.shutting_down.store(true, Ordering::SeqCst);
+        // An admitted `on_end` does not block: the enqueue is a `try_send`.
+        while self.admitting.load(Ordering::SeqCst) != 0 {
+            std::thread::yield_now();
+        }
     }
 
     /// The exporter name.
@@ -139,6 +150,22 @@ impl<P> FilteringProcessor<P> {
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
         self.in_flight.load(Ordering::Acquire)
+    }
+}
+
+/// One `on_end` call in `admitting`. The drop lowers the count, also on a panic.
+struct Admitted<'a>(&'a AtomicUsize);
+
+impl<'a> Admitted<'a> {
+    fn enter(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Admitted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -164,7 +191,8 @@ impl<P: SpanProcessor> SpanProcessor for FilteringProcessor<P> {
         for link in &mut span.links.links {
             clean(&mut link.attributes, self.capture_content);
         }
-        if self.shutting_down.load(Ordering::Acquire) {
+        let _admitted = Admitted::enter(&self.admitting);
+        if self.shutting_down.load(Ordering::SeqCst) {
             self.observer.spans_dropped(&self.name, DropReason::Shutdown, 1);
             return;
         }
@@ -398,6 +426,76 @@ mod tests {
         r.filter.on_end(plain("1"));
         assert_eq!(r.seen.lock().unwrap().len(), 0);
         assert_eq!(*r.observer.0.lock().unwrap(), [("exp".to_string(), DropReason::Shutdown, 1)]);
+    }
+
+    /// An inner processor whose `on_end` waits until the test releases it.
+    struct Gate {
+        entered: std::sync::mpsc::SyncSender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        seen: Arc<Mutex<Vec<SpanData>>>,
+    }
+
+    impl fmt::Debug for Gate {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("Gate")
+        }
+    }
+
+    impl SpanProcessor for Gate {
+        fn on_start(&self, _span: &mut Span, _cx: &Context) {}
+        fn on_end(&self, span: SpanData) {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            self.seen.lock().unwrap().push(span);
+        }
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn begin_shutdown_waits_for_an_admitted_span() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let gate = Gate {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+            seen: seen.clone(),
+        };
+        let observer = Arc::new(Count::default());
+        let filter = Arc::new(FilteringProcessor::new(0, Arc::from("exp"), false, 10, Arc::new(AtomicUsize::new(0)), observer.clone(), gate));
+        // The span passes the check, then waits inside the enqueue.
+        let ender = std::thread::spawn({
+            let filter = filter.clone();
+            move || filter.on_end(plain("1"))
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the span reaches the inner processor");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let closer = std::thread::spawn({
+            let filter = filter.clone();
+            move || {
+                filter.begin_shutdown();
+                done_tx.send(()).unwrap();
+            }
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "begin_shutdown returned while an admitted span was not yet in the queue"
+        );
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(5)).expect("begin_shutdown returns after the enqueue");
+        ender.join().unwrap();
+        closer.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1, "the admitted span reached the queue");
+        assert!(observer.0.lock().unwrap().is_empty(), "no drop");
+        // A span after the shutdown is dropped and counted. It does not reach the queue.
+        filter.on_end(plain("1"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(*observer.0.lock().unwrap(), [("exp".to_string(), DropReason::Shutdown, 1)]);
     }
 
     #[test]

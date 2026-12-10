@@ -78,8 +78,8 @@ impl Telemetry {
         for processor in &self.processors {
             processor.begin_shutdown();
         }
-        // A span that passed the `shutting_down` check just before this point can reach a queue
-        // that is already closed. It is lost without a count.
+        // `begin_shutdown` waits for every admitted `on_end`, so each admitted span is in its
+        // queue before the shutdown below closes the queue.
         let mut joins = JoinSet::new();
         for processor in self.processors {
             joins.spawn_blocking(move || {
