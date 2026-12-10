@@ -45,6 +45,10 @@ The probe on 2026-12-08 measured the cost: `aws-lc-rs` builds with gcc only in
   `ring` to `aws_lc_rs` with a byte-identical format, in both directions (7.4).
 - G5. Tests prove that the production TLS paths negotiate `X25519MLKEM768` (7.6). A test also
   runs again when `rs/Cargo.lock` changes, so a rustls bump that changes the default list reds.
+- G7. `jsonwebtoken` in `paigasus-iam` moves from `rust_crypto` to `aws_lc_rs` (ADR-0029
+  Decision 5; added by Sven on 2026-12-10). `rsa` and `crypto-bigint` then leave the graph of
+  `paigasus-iam`, if no other crate pulls them. The existing JWT and JWKS tests must pass
+  unchanged.
 - G6. No TLS path becomes plaintext. Postgres TLS stays on, with the same trust store (7.2).
 
 ## 3. Non-goals
@@ -63,7 +67,6 @@ The probe on 2026-12-08 measured the cost: `aws-lc-rs` builds with gcc only in
   mitigation for R4.
 - The policy compiler (`rs/tools/paigasus-policy-compiler`). It has its own lock and contains
   no rustls and no `ring`.
-- `jsonwebtoken`. It uses the `rust_crypto` backend, which contains no `ring`.
 
 ## 4. Anti-goals
 
@@ -182,6 +185,7 @@ Workspace (`rs/Cargo.toml`):
 | `sea-orm` / `sea-orm-migration` 2.0.4 | `runtime-tokio-rustls` | `runtime-tokio`, plus a direct sqlx line (below). |
 | `redis` 1.8.3 | rustls, provider-neutral | No change. |
 | `async-nats` 0.53.0 | `[..., "ring", ...]` | `ring` → `aws-lc-rs`. |
+| `jsonwebtoken` 12 (iam) | `rust_crypto` | `aws_lc_rs` (G7) |
 | `paigasus-helikon-providers-anthropic` =0.5.0 | `rustls-no-provider` | `rustls-aws-lc` (builder confirms the name). |
 
 Crate manifests:
