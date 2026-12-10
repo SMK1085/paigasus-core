@@ -186,12 +186,26 @@ macro_rules! item_tables {
     };
 }
 
+/// The base time of a delivery: the redrive time, or else the message creation time. The age rule
+/// (`HEAD_SQL` and `DIGEST_ROWS_SQL`, the expired check of a claim), the oldest-pending age
+/// (`OLDEST_SQL`) and the delivery latency (`SENT_SQL`) share it. `EXPIRE_STALE_SQL` still holds
+/// its own copy of the expression, and `RETENTION_SQL` holds a `greatest(...)` variant of it. A
+/// pacing hold does not move it, so the latency and the age include the time that a delivery was
+/// `held`. It names the aliases `d` (`outbox_delivery`) and `m` (`outbox_message`).
+macro_rules! base_time {
+    () => {
+        "coalesce(d.redriven_at, m.created_at)"
+    };
+}
+
 /// `$1` = delivery, `$2` = channel, `$3` = max age in seconds. The head check again, under the
 /// channel lock. `expired` applies the age rule on the database clock.
 const HEAD_SQL: &str = concat!(
     "SELECT ",
     item_columns!(),
-    ", d.held, d.attempts, (now() - coalesce(d.redriven_at, m.created_at)) > make_interval(secs => $3) AS expired",
+    ", d.held, d.attempts, (now() - ",
+    base_time!(),
+    ") > make_interval(secs => $3) AS expired",
     item_tables!(),
     "WHERE d.id = $1 AND d.channel_id = $2 AND ",
     ready!(),
@@ -207,8 +221,9 @@ const HEAD_SQL: &str = concat!(
 const DIGEST_ROWS_SQL: &str = concat!(
     "SELECT ",
     item_columns!(),
-    ", d.held, d.state, d.attempts, d.not_before <= now() AS ready, \
-     (now() - coalesce(d.redriven_at, m.created_at)) > make_interval(secs => $5) AS expired",
+    ", d.held, d.state, d.attempts, d.not_before <= now() AS ready, (now() - ",
+    base_time!(),
+    ") > make_interval(secs => $5) AS expired",
     item_tables!(),
     "WHERE d.channel_id = $1 AND d.inbox_id = $2 AND NOT d.exempt AND d.seq >= $3 AND d.state IN ('pending', 'sending') \
      ORDER BY d.seq LIMIT $4 FOR UPDATE OF d"
@@ -247,8 +262,15 @@ macro_rules! guard {
     };
 }
 
-/// `$3` = provider id.
-const SENT_SQL: &str = concat!("UPDATE outbox_delivery SET state = 'sent', sent_at = now(), provider_id = $3, claim_expires_at = NULL", guard!());
+/// `$1` = head, `$2` = the claim token, `$3` = provider id. It returns the seconds from the base
+/// time to `sent_at`, and no row when the claim is stale.
+const SENT_SQL: &str = concat!(
+    "UPDATE outbox_delivery d SET state = 'sent', sent_at = now(), provider_id = $3, claim_expires_at = NULL \
+     FROM outbox_message m WHERE m.id = d.message_id AND d.id = $1 AND d.state = 'sending' AND d.claim_seq = $2 \
+     RETURNING EXTRACT(EPOCH FROM (d.sent_at - ",
+    base_time!(),
+    "))::float8 AS latency"
+);
 
 /// `$3` = back-off in seconds, `$4` = last error. The `digest_id` stays. The back-off starts after
 /// the channel lock is held (`clock_timestamp()`, not the transaction start).
@@ -325,9 +347,13 @@ const ORPHAN_SQL: &str = "DELETE FROM outbox_message WHERE id IN (SELECT m.id FR
      AND NOT EXISTS (SELECT 1 FROM outbox_delivery d WHERE d.message_id = m.id) ORDER BY m.seq LIMIT $2 FOR UPDATE)";
 
 /// The age of the oldest not-final delivery of each channel kind, from the same start as the age rule.
-const OLDEST_SQL: &str = "SELECT c.kind, EXTRACT(EPOCH FROM now() - min(coalesce(d.redriven_at, m.created_at)))::float8 AS secs \
+const OLDEST_SQL: &str = concat!(
+    "SELECT c.kind, EXTRACT(EPOCH FROM now() - min(",
+    base_time!(),
+    "))::float8 AS secs \
      FROM outbox_delivery d JOIN delivery_channel c ON c.id = d.channel_id JOIN outbox_message m ON m.id = d.message_id \
-     WHERE d.state IN ('pending', 'sending') GROUP BY c.kind";
+     WHERE d.state IN ('pending', 'sending') GROUP BY c.kind"
+);
 
 const DEAD_SQL: &str = "SELECT count(*) AS n FROM outbox_delivery WHERE state = 'dead'";
 
@@ -669,7 +695,20 @@ impl DeliveryQueue for PgDeliveryQueue {
             SendResult::Permanent(error) => (PERMANENT_SQL, with(vec![error.clone().into()])),
             SendResult::ChannelFault { .. } => (FAULT_SQL, guard()),
         };
-        if tx.execute_raw(stmt(sql, values)).await.map_err(store)?.rows_affected() == 0 {
+        // The `sent` statement returns the latency. A missing row is a stale claim, as for the others.
+        let mut latency = None;
+        let applied = if matches!(result, SendResult::Sent { .. }) {
+            match tx.query_one_raw(stmt(sql, values)).await.map_err(store)? {
+                Some(row) => {
+                    latency = Some(row.try_get::<f64>("", "latency").map_err(store)?);
+                    true
+                }
+                None => false,
+            }
+        } else {
+            tx.execute_raw(stmt(sql, values)).await.map_err(store)?.rows_affected() != 0
+        };
+        if !applied {
             tx.rollback().await.map_err(store)?;
             return Ok(Recorded::Superseded);
         }
@@ -695,6 +734,9 @@ impl DeliveryQueue for PgDeliveryQueue {
             SendResult::Transient(_) | SendResult::Permanent(_) => {}
         }
         tx.commit().await.map_err(store)?;
+        if let Some(latency) = latency {
+            metrics::histogram!(paigasus_observability::names::AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS, "kind" => claim.channel.kind.as_str()).record(latency);
+        }
         Ok(Recorded::Applied)
     }
 

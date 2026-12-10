@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod auth;
 pub mod delivery;
+pub mod inbox_sampler;
 pub mod ingest;
 pub mod lease_keeper;
 pub mod outbox_loop;

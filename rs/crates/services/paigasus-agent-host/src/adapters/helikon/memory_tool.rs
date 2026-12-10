@@ -129,7 +129,7 @@ impl<Ctx: Send + Sync + 'static> Tool<Ctx> for MemoryTool {
         let text = match result {
             Ok(text) => text,
             Err(e) => {
-                metrics::counter!("agent_host_memory_refusals_total", "kind" => e.kind().as_str()).increment(1);
+                metrics::counter!(paigasus_observability::names::AGENT_HOST_MEMORY_REFUSALS_TOTAL, "kind" => e.kind().as_str()).increment(1);
                 if let Some(cause) = e.cause() {
                     tracing::warn!(cause, "the memory store failed");
                 }

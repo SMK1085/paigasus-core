@@ -1,16 +1,21 @@
 # Observability stack (local)
 
-Local Prometheus + Grafana stack for scraping `/metrics` off the IAM and
-Gateway services during development. Not for production use.
+Local Prometheus + Grafana stack for scraping `/metrics` off the IAM,
+Gateway and agent host services during development. Not for production use.
 
 ## Quickstart
 
-1. Start the two services (each exposes `/metrics` on its HTTP listener):
+1. Start the services (each exposes `/metrics` on its HTTP listener):
 
    ```bash
    cargo run -p paigasus-iam       # http://0.0.0.0:8080/metrics
    cargo run -p paigasus-gateway   # http://0.0.0.0:8088/metrics
    ```
+
+   The agent host serves `/metrics` on `0.0.0.0:8086` (its `http_addr`). To serve it on
+   another listener, set `AGENT_HOST_METRICS__ADDR`. Then change the `agent-host` target
+   in `prometheus/prometheus.yml` to the same port. See
+   [`docs/ops/RUNBOOK-agent-host.md`](../../docs/ops/RUNBOOK-agent-host.md).
 
 2. Start the stack:
 
@@ -19,7 +24,7 @@ Gateway services during development. Not for production use.
    docker compose up
    ```
 
-3. Prometheus: <http://localhost:9090> (scrapes both services via
+3. Prometheus: <http://localhost:9090> (scrapes the services via
    `host.docker.internal`). Grafana: <http://localhost:3000> (anonymous
    admin login, provisioned dashboards under **Dashboards**).
 
@@ -29,8 +34,8 @@ Gateway services during development. Not for production use.
 ## Layout
 
 - `docker-compose.yml` — Prometheus + Grafana services.
-- `prometheus/prometheus.yml` — scrape config for the `iam` and `gateway`
-  jobs, plus alert-rule loading.
+- `prometheus/prometheus.yml` — scrape config for the `iam`, `gateway` and
+  `agent-host` jobs, plus alert-rule loading.
 - `prometheus/rules/` — alerting/recording rules (`*.rules.yml`), with
   `promtool`-driven unit tests under `prometheus/rules/tests/`. **One file per
   service** (`iam`, `gateway`); an alert that applies across services gets its own
@@ -39,7 +44,7 @@ Gateway services during development. Not for production use.
   picked up by a glob — `prometheus.yml`, the `repo:promtool` gate and the
   compose bind-mount all glob this directory — so adding one needs no config change.
 - `grafana/provisioning/` — Grafana datasource + dashboard-provider config.
-- `grafana/dashboards/` — provisioned dashboard JSON for both services.
+- `grafana/dashboards/` — provisioned dashboard JSON for each service.
 
 ## Runbook
 

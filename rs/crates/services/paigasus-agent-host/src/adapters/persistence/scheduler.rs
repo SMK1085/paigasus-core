@@ -160,6 +160,8 @@ struct Fired {
     origin: &'static str,
     /// `"inserted"`, `"duplicate"` or `"agent_archived"`.
     outcome: &'static str,
+    /// The seconds from `scheduled_at` to the database time of the fire, at least 0.0.
+    fire_lag_secs: f64,
 }
 
 /// Run `f`. A panic in it is a permanent failure of the row. The payload is not read: it can hold
@@ -214,6 +216,9 @@ impl PgScheduler {
                         "outcome" => fired.outcome
                     )
                     .increment(1);
+                    if fired.outcome == "inserted" {
+                        metrics::histogram!(paigasus_observability::names::AGENT_HOST_TIMER_FIRE_LAG_SECONDS, "kind" => fired.kind).record(fired.fire_lag_secs);
+                    }
                     return Ok(true);
                 }
                 Err(e) => Failure {
@@ -267,6 +272,8 @@ impl PgScheduler {
         })
         .map_err(fail)?;
 
+        // `scheduled_at`, not `next_fire_at`: a back-off moves `next_fire_at`.
+        let fire_lag_secs = (now.as_microsecond() - timer.scheduled_at().as_microsecond()).max(0) as f64 / 1_000_000.0;
         let outcome = insert_event_in(txn, &event).await.map_err(|e| fail(Fail::db(&e)))?;
         let label = match &outcome {
             InsertOutcome::Inserted { .. } => "inserted",
@@ -295,6 +302,7 @@ impl PgScheduler {
                 origin: timer.origin().as_str(),
                 ctx,
                 outcome: label,
+                fire_lag_secs,
             }));
         }
         update_fired(txn, &timer, &plan).await.map_err(|e| fail(Fail::db(&e)))?;
@@ -303,6 +311,7 @@ impl PgScheduler {
             origin: timer.origin().as_str(),
             ctx,
             outcome: label,
+            fire_lag_secs,
         }))
     }
 

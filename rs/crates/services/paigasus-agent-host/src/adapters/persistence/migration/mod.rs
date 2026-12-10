@@ -12,6 +12,7 @@ mod m0007_add_context_policy;
 mod m0008_add_compaction;
 mod m0009_create_outbox;
 mod m0010_add_outbox_sending_index;
+mod m0011_add_lease_release_flags;
 
 /// The migration bookkeeping table. It differs from the default so that the agent host does not
 /// share state with another service on the same server.
@@ -33,6 +34,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0008_add_compaction::Migration),
             Box::new(m0009_create_outbox::Migration),
             Box::new(m0010_add_outbox_sending_index::Migration),
+            Box::new(m0011_add_lease_release_flags::Migration),
         ]
     }
 

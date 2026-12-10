@@ -111,10 +111,24 @@ CLEARED_TAGS = tuple(
     for arg in ("--set", f"{key}=")
 )
 
+# Row 8c (SMA-911): the fallback render also enables the agent host with its tag cleared, so an
+# empty agentHost.image.tag is proven to resolve to <repository>:<appVersion>. Local to row 8c:
+# row 3b keeps CLEARED_TAGS.
+FALLBACK_8C_ARGS = (*CLEARED_TAGS,
+    "--set", "agentHost.enabled=true",
+    "--set", "agentHost.database.existingSecret=paigasus-agent-host-db",
+    "--set-json", 'agentHost.configToml="log_level = \\"info\\"\\n"',
+    "--set", "agentHost.image.tag=")
+
 # Row 8c (SMA-696 D2a). A chain key that has no release yet, mapped to the reason. Row 8c needs no
 # tag for a listed key, and FAILS when a listed key has a tag, so an entry goes away at the first
-# release. It ships EMPTY; the self-test asserts that.
-UNRELEASED_CHAINS: dict[str, str] = {}
+# release. It ships with one entry per chain that has no tag yet. The self-test asserts each key is
+# a chain key and each reason is non-empty. The PR that removes the last entry restores the
+# "must ship empty" assertion.
+UNRELEASED_CHAINS: dict[str, str] = {
+    "agent-host": "SMA-911 adds the chain; the tag paigasus-agent-host-v0.4.0 comes with its first"
+                  " release. Remove this entry in the PR right after that release.",
+}
 APP_VERSION_ROW = "8c chart-app-version"
 
 # Check 4's pod-level identity (spec § 5, check 4). A container may omit these keys, but may not
@@ -754,6 +768,9 @@ def chain_registry(path=CHAINS_TOML):
         if not isinstance(entry, dict) or not all(
                 isinstance(entry.get(f), str) and entry.get(f) for f in ("kind", "version_file", "ghcr")):
             raise InfraError(f"{path}: [chain.{key}] needs string kind, version_file and ghcr values")
+        vp = entry.get("values_path")
+        if "values_path" in entry and not (isinstance(vp, str) and all(vp.split("."))):
+            raise InfraError(f"{path}: [chain.{key}] values_path must be a non-empty string of non-empty dotted keys")
     return chains
 
 
@@ -806,19 +823,36 @@ def chain_zone_role(key):
     return key, "backend"
 
 
-def _image_at(values, zone, role):
-    """The image block at zones.<zone>.<role>.image in a values tree, or None if absent."""
-    node = values.get("zones")
-    for key in (zone, role, "image"):
+def chain_image_path(key, entry):
+    """(display path, key list) of a chain's image block. An entry with `values_path` (a dotted
+    path of map keys) names the block `<values_path>.image`; any other entry sits at
+    zones.<zone>.<role>.image."""
+    vp = entry.get("values_path")
+    if vp:
+        return f"$.{vp}.image", vp.split(".")
+    zone, role = chain_zone_role(key)
+    return f"$.zones.{zone}.{role}.image", ["zones", zone, role]
+
+
+def _image_at_path(values, keys):
+    """The image block at <keys>.image in a values tree, or None if absent."""
+    node = values
+    for key in (*keys, "image"):
         if not isinstance(node, dict) or key not in node:
             return None
         node = node[key]
     return node if isinstance(node, dict) else None
 
 
+def _image_at(values, zone, role):
+    """The image block at zones.<zone>.<role>.image in a values tree, or None if absent."""
+    return _image_at_path(values, ["zones", zone, role])
+
+
 def check8a(values, registry, versions):
     """Row 8a: each chain has exactly ONE image block, that block sits at the chain's own
-    zones.<zone>.<role>.image path (not merely somewhere in the tree), and its tag equals the
+    zones.<zone>.<role>.image path, or at <values_path>.image when the chain has `values_path` (not
+    merely somewhere in the tree), and its tag equals the
     chain's version."""
 
     def body():
@@ -829,14 +863,13 @@ def check8a(values, registry, versions):
             if repo not in known:
                 problems.append(f"{where}: repository {repo!r} is named by no chain in ci/images/chains.toml")
         for key, entry in registry.items():
-            zone, role = chain_zone_role(key)
-            path = f"$.zones.{zone}.{role}.image"
+            path, keys = chain_image_path(key, entry)
             # Whole-string equality. `repo/iam` is a prefix of `repo/iam-console`.
             mine = [b for b in blocks if b[1] == entry["ghcr"]]
             if len(mine) != 1:
                 problems.append(f"chain {key}: {len(mine)} image blocks name {entry['ghcr']}, expected exactly one")
                 continue
-            node = _image_at(values, zone, role)
+            node = _image_at_path(values, keys)
             if node is None:
                 problems.append(f"chain {key}: no image block at {path}")
                 continue
@@ -946,7 +979,8 @@ def release_tags(run=subprocess.run):
 def check8c(app_version, registry, tags, fallback_docs, unreleased=UNRELEASED_CHAINS):
     """Row 8c (SMA-696): the chart appVersion is a version that EVERY chain released, so an empty
     image.tag falls back to a real image. `fallback_docs` is the iam+gateway render with every
-    image.tag cleared; each of its Deployment images must carry exactly that tag."""
+    image.tag cleared and the agent host on (FALLBACK_8C_ARGS); each of its Deployment images must
+    carry exactly that tag, and each chain with a values_path must have an image in it."""
 
     def body():
         if not isinstance(app_version, str):
@@ -972,6 +1006,14 @@ def check8c(app_version, registry, tags, fallback_docs, unreleased=UNRELEASED_CH
                 tag = image.rsplit(":", 1)[1] if ":" in image else ""
                 if tag != app_version:
                     problems.append(f"{_name(dep)}/{container.get('name')}: the empty-tag render names {image!r}, not the tag {app_version!r}")
+        # SMA-911: a chain with values_path is off by default, so the fallback render must enable
+        # it. Otherwise the tag loop above never sees its image and proves nothing about it.
+        images = [str(c.get("image")) for dep in _of_kind(fallback_docs, "Deployment")
+                  for c in (_get(dep, "spec", "template", "spec").get("containers") or [])]
+        for key in sorted(registry):
+            entry = registry[key]
+            if "values_path" in entry and not any(i.startswith(f"{entry['ghcr']}:") for i in images):
+                problems.append(f"chain {key}: the empty-tag render holds no {entry['ghcr']} image. Enable it in FALLBACK_8C_ARGS")
         return problems
 
     return _row(APP_VERSION_ROW, body)
@@ -1043,7 +1085,7 @@ def run_checks(chart):
     registry = chain_registry()
     rows.append(check8a(values, registry, {key: chain_version(entry) for key, entry in registry.items()}))
     rows.append(check8b(values, both_docs))
-    fallback_docs = parse_docs(helm_template(chart, ("gateway", "iam"), CLEARED_TAGS, label="8c fallback"))
+    fallback_docs = parse_docs(helm_template(chart, ("gateway", "iam"), FALLBACK_8C_ARGS, label="8c fallback"))
     rows.append(check8c(app_version, registry, tags, fallback_docs))
     _check_row_inventory([r.row for r in rows])
     return rows
@@ -1389,6 +1431,33 @@ def self_test():
         "gateway": {"console": {"image": {"repository": "repo/gateway-console", "tag": "0.2.0"}}},
     }}
     expect("check8a position: iam backend and console repositories swapped", [check8a(swapped_vals, reg, vers)], fail=r8a)
+
+    def expect_detail(label, row, word):
+        # A failure row must fail for ITS reason: the detail must hold `word`.
+        if row.ok or word not in row.detail:
+            failures.append(f"{label}: expected a FAIL whose detail holds {word!r}, got {row}")
+
+    reg_vp = {**reg, "agent-host": {"kind": "cargo", "version_file": "rs/a/Cargo.toml",
+                                    "ghcr": "repo/agent-host", "values_path": "agentHost"}}
+    vers_vp = {**vers, "agent-host": "0.4.0"}
+
+    def vals_vp(tag="0.4.0", where="agentHost"):
+        v = vals()
+        node = {"image": {"repository": "repo/agent-host", "tag": tag}}
+        if where == "agentHost":
+            v["agentHost"] = node
+        else:  # the zones position that chain_zone_role would read
+            v["zones"]["agent-host"] = {"backend": node}
+        return v
+
+    expect("check8a values_path good", [check8a(vals_vp(), reg_vp, vers_vp)], passing=r8a)
+    expect_detail("check8a values_path a tag that differs from the version",
+                  check8a(vals_vp(tag="0.3.0"), reg_vp, vers_vp), "Update the tag in the same PR")
+    expect_detail("check8a values_path names no image block",
+                  check8a(vals_vp(), {**reg_vp, "agent-host": {**reg_vp["agent-host"], "values_path": "agentHostX"}}, vers_vp),
+                  "$.agentHostX.image")
+    expect("check8a values_path: the block sits at the zones position instead",
+           [check8a(vals_vp(where="zones"), reg_vp, vers_vp)], fail=r8a)
     rendered = synthetic(both, tags={"iam": "0.1.0", "gateway": "0.2.0"}, backend_tag="0.1.0")
     expect("check8b good", [check8b(vals(), rendered)], passing=r8b)
     expect("check8b a rendered image with the wrong tag",
@@ -1419,45 +1488,67 @@ def self_test():
         expect_infra("chain_version: a missing version file",
                      lambda: chain_version({"kind": "cargo", "version_file": "none.toml"}, root))
         expect_infra("chain_registry: no [chain] table", lambda: chain_registry(root / "chains.toml"))
+        (root / "vp.toml").write_text('[chain.a]\nkind = "cargo"\nversion_file = "x"\nghcr = "g"\nvalues_path = ""\n')
+        expect_infra("chain_registry: an empty values_path", lambda: chain_registry(root / "vp.toml"))
+        (root / "vp2.toml").write_text('[chain.a]\nkind = "cargo"\nversion_file = "x"\nghcr = "g"\nvalues_path = 1\n')
+        expect_infra("chain_registry: a values_path that is not a string", lambda: chain_registry(root / "vp2.toml"))
+        for n, bad in enumerate(("a..b", "a.", ".a")):
+            (root / f"vp3-{n}.toml").write_text(
+                f'[chain.a]\nkind = "cargo"\nversion_file = "x"\nghcr = "g"\nvalues_path = "{bad}"\n')
+            expect_infra(f"chain_registry: a values_path with an empty segment {bad!r}",
+                         lambda n=n: chain_registry(root / f"vp3-{n}.toml"))
 
     # ---- row 8c (SMA-696): the empty-tag fallback names an image every chain released
     r8c = (APP_VERSION_ROW,)
     tags8c = frozenset(f"paigasus-{k}-v0.1.0" for k in reg)
     fallback = synthetic(both, tags={"iam": "0.1.0", "gateway": "0.1.0"}, backend_tag="0.1.0")
+    # The live UNRELEASED_CHAINS names chains that the fixture registry `reg` does not have. Each
+    # row therefore runs with an empty map, unless the row passes its own `unreleased=`.
+    c8c = lambda *a, **k: check8c(*a, **{"unreleased": {}, **k})  # noqa: E731
 
-    def expect_detail(label, row, word):
-        # A failure row must fail for ITS reason: the detail must hold `word`.
-        if row.ok or word not in row.detail:
-            failures.append(f"{label}: expected a FAIL whose detail holds {word!r}, got {row}")
-
-    expect("check8c good", [check8c("0.1.0", reg, tags8c, fallback)], passing=r8c)
+    expect("check8c good", [c8c("0.1.0", reg, tags8c, fallback)], passing=r8c)
     expect_detail("check8c one chain has no release",
-                  check8c("0.1.0", reg, tags8c - {"paigasus-gateway-console-v0.1.0"}, fallback),
+                  c8c("0.1.0", reg, tags8c - {"paigasus-gateway-console-v0.1.0"}, fallback),
                   "paigasus-gateway-console-v0.1.0")
     fallback_020 = synthetic(both, tags={"iam": "0.2.0", "gateway": "0.2.0"}, backend_tag="0.2.0")
     expect_detail("check8c prefix trap: iam-console's tag does not release iam",
-                  check8c("0.2.0", reg, frozenset({"paigasus-iam-console-v0.2.0", "paigasus-gateway-console-v0.2.0"}), fallback_020),
+                  c8c("0.2.0", reg, frozenset({"paigasus-iam-console-v0.2.0", "paigasus-gateway-console-v0.2.0"}), fallback_020),
                   "paigasus-iam-v0.2.0")
     fallback_01 = synthetic(both, tags={"iam": "0.1", "gateway": "0.1"}, backend_tag="0.1")
-    expect_detail("check8c prefix trap: 0.1 is not 0.1.0", check8c("0.1", reg, tags8c, fallback_01), "paigasus-iam-v0.1")
+    expect_detail("check8c prefix trap: 0.1 is not 0.1.0", c8c("0.1", reg, tags8c, fallback_01), "paigasus-iam-v0.1")
     # synthetic() defaults every image to :0.0.0, so only the missing tags can red this row.
-    expect_detail("check8c the SMA-696 value 0.0.0", check8c("0.0.0", reg, tags8c, synthetic(both)), "paigasus-iam-v0.0.0")
-    expect_detail("check8c empty", check8c("", reg, tags8c, fallback), "no tag")
-    expect_detail("check8c not a string", check8c(1.0, reg, tags8c, fallback), "Quote")
-    expect_detail("check8c None", check8c(None, reg, tags8c, fallback), "Quote")
+    expect_detail("check8c the SMA-696 value 0.0.0", c8c("0.0.0", reg, tags8c, synthetic(both)), "paigasus-iam-v0.0.0")
+    expect_detail("check8c empty", c8c("", reg, tags8c, fallback), "no tag")
+    expect_detail("check8c not a string", c8c(1.0, reg, tags8c, fallback), "Quote")
+    expect_detail("check8c None", c8c(None, reg, tags8c, fallback), "Quote")
     v_render = copy.deepcopy(fallback)
     _containers(_find(v_render, "Deployment", "r-iam-console"))[0]["image"] = "repo/iam-console:v0.1.0"
-    expect_detail("check8c the rendered fallback differs", check8c("0.1.0", reg, tags8c, v_render), "r-iam-console")
+    expect_detail("check8c the rendered fallback differs", c8c("0.1.0", reg, tags8c, v_render), "r-iam-console")
     no_gc = tags8c - {"paigasus-gateway-console-v0.1.0"}
     expect("check8c unreleased key with no tags",
-           [check8c("0.1.0", reg, no_gc, fallback, unreleased={"gateway-console": "new chain"})], passing=r8c)
+           [c8c("0.1.0", reg, no_gc, fallback, unreleased={"gateway-console": "new chain"})], passing=r8c)
     expect_detail("check8c unreleased key that released",
-                  check8c("0.1.0", reg, tags8c, fallback, unreleased={"gateway-console": "new chain"}),
+                  c8c("0.1.0", reg, tags8c, fallback, unreleased={"gateway-console": "new chain"}),
                   "UNRELEASED_CHAINS")
     expect_detail("check8c unreleased key that is not a chain",
-                  check8c("0.1.0", reg, tags8c, fallback, unreleased={"billing": "x"}), "billing")
-    if UNRELEASED_CHAINS != {}:
-        failures.append(f"UNRELEASED_CHAINS must ship empty, got {UNRELEASED_CHAINS}")
+                  c8c("0.1.0", reg, tags8c, fallback, unreleased={"billing": "x"}), "billing")
+    # SMA-911: a chain with values_path must render its image in the empty-tag fallback. The
+    # needle names the rule's own text; "agent-host" alone also matches the unreleased message.
+    reg8c_vp = {**reg, "agent-host": {"kind": "cargo", "version_file": "a", "ghcr": "repo/agent-host",
+                                      "values_path": "agentHost"}}
+    tags_vp = tags8c | {"paigasus-agent-host-v0.1.0"}
+    fallback_vp = copy.deepcopy(fallback)
+    fallback_vp.append({"kind": "Deployment", "metadata": {"name": "r-agent-host"},
+                        "spec": {"template": {"spec": {"containers": [{"name": "agent-host", "image": "repo/agent-host:0.1.0"}]}}}})
+    expect("check8c a values_path chain renders in the fallback", [c8c("0.1.0", reg8c_vp, tags_vp, fallback_vp)], passing=r8c)
+    expect_detail("check8c a values_path chain renders no image in the fallback",
+                  c8c("0.1.0", reg8c_vp, tags_vp, fallback), "the empty-tag render holds no repo/agent-host image")
+    live_keys = set(chain_registry())
+    for key, reason in UNRELEASED_CHAINS.items():
+        if key not in live_keys:
+            failures.append(f"UNRELEASED_CHAINS lists {key!r}, which is no chain in ci/images/chains.toml")
+        if not isinstance(reason, str) or not reason.strip():
+            failures.append(f"UNRELEASED_CHAINS[{key!r}] needs a non-empty reason")
 
     class _GitProc:
         def __init__(self, rc, out=""):

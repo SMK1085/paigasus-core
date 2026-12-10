@@ -15,3 +15,4 @@ pub mod detectors;
 pub mod limits;
 pub mod tool_history;
 pub mod tool_policy;
+pub(crate) mod warn_limit;

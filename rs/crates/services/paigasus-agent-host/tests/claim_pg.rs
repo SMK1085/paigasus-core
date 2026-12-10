@@ -338,7 +338,7 @@ async fn exhausted_events_move_to_dead() {
     assert_eq!(store.claim_events(&mut handle, &cfg()).await, Ok(None));
     let sql = format!("SELECT count(*) AS n FROM inbox_event WHERE id = '{}' AND status = 'dead' AND last_error = '{DEAD_REASON}'", u(10));
     assert_eq!(count(&db, &sql).await, 1);
-    assert_eq!(counter(&recorder, names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, None), 1);
+    assert_eq!(counter(&recorder, names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, Some(("reason", "max_attempts"))), 1);
 }
 
 #[tokio::test]

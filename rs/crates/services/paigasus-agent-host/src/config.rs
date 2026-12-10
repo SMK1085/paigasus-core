@@ -22,6 +22,7 @@ use crate::adapters::nats::channels::filters_overlap;
 use crate::adapters::nats::{DURABLE_NAME, STREAM_NAME};
 use crate::adapters::persistence::delivery_queue::QueueSettings;
 use crate::adapters::persistence::scheduler::SchedulerSettings;
+use crate::application::inbox_sampler::SamplerSettings;
 use crate::application::lease_keeper::{KeeperTiming, KeeperTimingError};
 use crate::application::outbox_loop::{OutboxLoopSettings, RECORD_TIMEOUT};
 use crate::application::scheduler_loop::LoopSettings;
@@ -88,6 +89,8 @@ pub struct Config {
     /// The screen of inbox events (SMA-853).
     pub screen: ScreenConfig,
     pub timers: TimersConfig,
+    /// The inbox sampler (SMA-910). It runs with the worker pool.
+    pub inbox_sampler: InboxSamplerConfig,
     /// The outbox of `send_message` (SMA-792).
     pub outbox: OutboxConfig,
     /// The run limits of the worker (spec §6.12).
@@ -388,6 +391,30 @@ impl TimersConfig {
             max_fire_attempts: self.max_fire_attempts,
             backoff_base: self.poll_interval(),
             walk_bound: WALK_BOUND,
+        }
+    }
+}
+
+/// The inbox sampler (SMA-910 spec §5.3): the task that reads the inbox lag, the pending count and
+/// the archived-pending count. [`Config::validate`] checks the ranges and that `timeout_secs` is
+/// less than `interval_secs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxSamplerConfig {
+    /// The time between two reads. Range 1 to 60.
+    pub interval_secs: u64,
+    /// The statement timeout and the client deadline of one read. Range 1 to 60, and less than
+    /// `interval_secs`.
+    pub timeout_secs: u64,
+}
+
+impl InboxSamplerConfig {
+    /// The settings of the sampler loop.
+    #[must_use]
+    pub fn settings(&self) -> SamplerSettings {
+        SamplerSettings {
+            interval: Duration::from_secs(self.interval_secs),
+            timeout: Duration::from_secs(self.timeout_secs),
         }
     }
 }
@@ -1043,6 +1070,8 @@ pub enum ConfigError {
     TimerValueOutOfRange { key: &'static str, value: u64, min: u64, max: u64 },
     #[error("{key} must be between {min} and {max} (got {value})")]
     ValueOutOfRange { key: &'static str, value: u64, min: u64, max: u64 },
+    #[error("inbox_sampler.timeout_secs ({timeout}) must be less than inbox_sampler.interval_secs ({interval})")]
+    InboxSamplerTimeoutNotBelowInterval { timeout: u64, interval: u64 },
     #[error("retry.max_delay_secs ({max}) must be at least retry.base_delay_secs ({base})")]
     RetryMaxBelowBase { base: u64, max: u64 },
     #[error("outbox.retention_days * 24 ({retention_days} days) must be more than outbox.max_age_hours ({max_age_hours})")]
@@ -1125,6 +1154,7 @@ struct Defaults {
     memory: MemoryDefaults,
     screen: ScreenConfig,
     timers: TimersConfig,
+    inbox_sampler: InboxSamplerConfig,
     outbox: OutboxConfig,
     run: RunSettings,
     retry: RetrySettings,
@@ -1335,6 +1365,7 @@ impl Config {
                 min_follow_up_delay_secs: 60,
                 max_agent_timers_created_per_day: 100,
             },
+            inbox_sampler: InboxSamplerConfig { interval_secs: 15, timeout_secs: 5 },
             outbox: OutboxConfig {
                 enabled: true,
                 poll_interval_secs: 2,
@@ -1516,10 +1547,19 @@ impl Config {
             ("run.timeout_secs", r.timeout_secs, 1, 3600),
             ("retry.base_delay_secs", retry.base_delay_secs, 1, 3600),
             ("retry.max_delay_secs", retry.max_delay_secs, 1, 86_400),
+            ("inbox_sampler.interval_secs", self.inbox_sampler.interval_secs, 1, 60),
+            ("inbox_sampler.timeout_secs", self.inbox_sampler.timeout_secs, 1, 60),
         ] {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange { key, value, min, max });
             }
+        }
+        // A read that is not cut before the next tick would delay every later tick.
+        if self.inbox_sampler.timeout_secs >= self.inbox_sampler.interval_secs {
+            return Err(ConfigError::InboxSamplerTimeoutNotBelowInterval {
+                timeout: self.inbox_sampler.timeout_secs,
+                interval: self.inbox_sampler.interval_secs,
+            });
         }
         // The claim lease starts at the claim and is not renewed. The send, then the record, must
         // end before it expires, or a second dispatcher sends the delivery again.
@@ -2252,6 +2292,49 @@ mod tests {
                 };
                 assert_eq!(cfg.validate(), expected, "{value}");
             }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_sampler_defaults_are_15_and_5() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let cfg = with_url();
+            assert_eq!(cfg.inbox_sampler, InboxSamplerConfig { interval_secs: 15, timeout_secs: 5 });
+            assert_eq!(
+                cfg.inbox_sampler.settings(),
+                SamplerSettings {
+                    interval: Duration::from_secs(15),
+                    timeout: Duration::from_secs(5),
+                }
+            );
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_sampler_timeout_not_below_the_interval_is_refused() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let mut cfg = with_url();
+            cfg.inbox_sampler = InboxSamplerConfig { interval_secs: 5, timeout_secs: 5 };
+            assert_eq!(cfg.validate(), Err(ConfigError::InboxSamplerTimeoutNotBelowInterval { timeout: 5, interval: 5 }));
+            cfg.inbox_sampler = InboxSamplerConfig { interval_secs: 5, timeout_secs: 4 };
+            assert_eq!(cfg.validate(), Ok(()));
+            for (interval_secs, timeout_secs, key, value, max) in [
+                (0, 1, "inbox_sampler.interval_secs", 0, 60),
+                (61, 1, "inbox_sampler.interval_secs", 61, 60),
+                (15, 0, "inbox_sampler.timeout_secs", 0, 60),
+                (60, 61, "inbox_sampler.timeout_secs", 61, 60),
+            ] {
+                cfg.inbox_sampler = InboxSamplerConfig { interval_secs, timeout_secs };
+                assert_eq!(cfg.validate(), Err(ConfigError::ValueOutOfRange { key, value, min: 1, max }));
+            }
+            jail.set_env("AGENT_HOST_INBOX_SAMPLER__INTERVAL_SECS", "30");
+            jail.set_env("AGENT_HOST_INBOX_SAMPLER__TIMEOUT_SECS", "10");
+            assert_eq!(with_url().inbox_sampler, InboxSamplerConfig { interval_secs: 30, timeout_secs: 10 });
             Ok(())
         });
     }
@@ -3261,6 +3344,28 @@ mod tests {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             jail.create_file("agent-host.toml", text)?;
             assert_eq!(with_url().validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    /// SMA-911: the chart golden case "agent-host" renders this file into its ConfigMap. The env
+    /// values are the ones that the chart sets on the container.
+    #[test]
+    fn the_chart_golden_config_boots() {
+        let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../charts/paigasus/tests/agent-host/agent-host.toml"));
+        assert!(!text.contains("database_url") && !text.contains("http_addr"), "the chart refuses both keys (R3)");
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@db.example.test/agent_host");
+            jail.set_env("AGENT_HOST_HTTP_ADDR", "0.0.0.0:8086");
+            jail.set_env("AGENT_HOST_GATEWAY__API_KEY_FILE", "/etc/paigasus/agent-host-secrets/gateway/api-key");
+            jail.create_file("agent-host.toml", text)?;
+            let cfg = Config::load()?;
+            assert_eq!(cfg.validate(), Ok(()));
+            assert!(!cfg.worker.enabled);
+            assert_eq!(cfg.models.len(), 1);
+            assert_eq!(cfg.models[0].max_output_tokens, 4096);
+            assert_eq!(cfg.models[0].context_window_tokens, 200_000);
+            assert_eq!(cfg.outbox.send_timeout_secs, 30);
             Ok(())
         });
     }

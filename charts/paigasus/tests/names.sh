@@ -73,10 +73,13 @@ print("|".join(problems) if problems else f"OK {len(names)} objects, longest {lo
 # and the names must stay unique per kind at every release length.
 ROUTE=(--set httpRoute.enabled=true --set 'httpRoute.parentRefs[0].name=gw'
   --set 'httpRoute.parentRefs[0].sectionName=https')
-check "short release"   paigasus                                              --set zones.gateway.enabled=true "${ROUTE[@]}"
-check "40-char release" my-very-long-release-name-for-console-xy              --set zones.gateway.enabled=true "${ROUTE[@]}"
-check "52-char release" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  --set zones.gateway.enabled=true "${ROUTE[@]}"
-check "53-char release" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set zones.gateway.enabled=true "${ROUTE[@]}"
+# SMA-911. The agent host is on in every row, so its names are checked at every release length.
+# Each row's own `--set zones.gateway.enabled=true` wins over the values file: --set overrides -f.
+AH=(-f "$HERE/agent-host/values.yaml" --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml")
+check "short release"   paigasus                                              --set zones.gateway.enabled=true "${ROUTE[@]}" "${AH[@]}"
+check "40-char release" my-very-long-release-name-for-console-xy              --set zones.gateway.enabled=true "${ROUTE[@]}" "${AH[@]}"
+check "52-char release" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  --set zones.gateway.enabled=true "${ROUTE[@]}" "${AH[@]}"
+check "53-char release" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --set zones.gateway.enabled=true "${ROUTE[@]}" "${AH[@]}"
 
 if [ "$ec" -eq 0 ]; then echo "== chart names OK =="; fi
 exit "$ec"

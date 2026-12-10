@@ -11,6 +11,9 @@ For the underlying design decisions, see:
 - `docs/superpowers/specs/2026-07-13-sma-446-gateway-m0-iam-auth-design.md` (AI Gateway M0
   walking skeleton + IAM-backed auth).
 
+The agent host has its own runbook: [`RUNBOOK-agent-host.md`](./RUNBOOK-agent-host.md). It holds the
+metric catalog, the dashboard tour and the alert entries of the `agent_host_*` metrics.
+
 ---
 
 ## 1. Overview
@@ -139,7 +142,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_limit_refusals_total` | counter | `reason` | SMA-677. Chat requests refused by a limit before egress, one per request. `reason` ∈ `principal_rate` / `org_rate` / `org_budget` (the D8 precedence picks one). Primed at 0 when `[limits]` is set; absent without it. |
 | `gateway_tokens_charged_total` | counter | `source` | Tokens the charge guard sent to the limit store. `source` ∈ `reported` (the answer's `usage.total_tokens`) / `estimated` (no usage record) / `judge` (SMA-857: judge model tokens that the gateway charged to the tenant budget of the request, with `judge.billing = "tenant"`; operator-billed judge tokens are not counted here). All three values are primed at 0 when `[limits]` is set. Requests admitted under fail-open are not counted here (see "Gateway limits: fail-open and Redis requirements"). Requests with no budget (outcome `no_budget`) are not counted here either. So this counter is not the total token use. See the `chat completion metered` log line. |
 | `gateway_cache_tokens_total` | counter | `route`, `kind` | Cached input tokens that an upstream reported. `route` is `chat_completions`, `responses` or `messages`. `kind` is `read` or `write`. The OpenAI routes report only `read`. The charge guard records it, so it exists only with `[limits]`. A request that the gateway did not send upstream adds nothing. Every series starts at 0. |
-| `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. |
+| `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. The `warn` line `chat request scope names no organization` is rate-limited to one per endpoint per 10 s per replica and carries a `suppressed` count (which can include an earlier incident). It shows the principal and scope of the first request in each window only; use this counter, not the log, for the rate (SMA-729). |
 | `gateway_limit_store_unavailable_total` | counter | `op`, `kind` | Limit-store calls that failed or met an open breaker. `op` ∈ `check` (the request was admitted with NO limit) / `charge` (the tokens were NOT counted). `kind` ∈ `io` (Redis down or unreachable) / `server` (Redis answered with an error: OOM under `noeviction`, `READONLY`, a script error) / `decode` (a reply of the wrong shape). |
 | `gateway_limit_charges_dropped_total` | counter | `reason` | Charges that were not sent. `reason` ∈ `no_runtime` (a guard dropped outside the async runtime) / `shutdown` (still running after the 5 s shutdown drain) / `period_expired` (more than one day after its budget period ended). |
 | `gateway_redis_breaker_state` | gauge | `role` | The limits Redis circuit breaker (`role="limits"`): 0 closed, 1 half-open, 2 open. Only with `backend = "redis"`. Per replica: aggregate `max by (job, role)`, never `sum`. |
@@ -250,7 +253,8 @@ Two dashboards are provisioned automatically (`grafana/dashboards/{iam,gateway}.
 Alert rules live in `ops/observability/prometheus/rules/*.rules.yml` — one file per service plus
 `targets.rules.yml` for cross-service scrape-target health — and each is unit tested against
 synthetic series via `promtool test rules` using the paired `rules/tests/*.test.yml` as part of
-CI. Thresholds
+CI. The alerts of the agent host (`AgentHost*`) have their entries in
+[`RUNBOOK-agent-host.md`](./RUNBOOK-agent-host.md) section 4. Thresholds
 below are **starting points** — tune `for:` durations and numeric thresholds per environment
 (traffic volume, SLOs) once real data is available.
 

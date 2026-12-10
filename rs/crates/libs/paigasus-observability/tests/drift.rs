@@ -16,32 +16,10 @@
 //! that automatically excludes all of the above without needing a label/function blocklist.
 
 use paigasus_observability::names::ALL;
-
-/// Strip a trailing histogram/summary suffix so `foo_seconds_bucket` matches the registered
-/// family `foo_seconds` (Prometheus expands a histogram into `_bucket`/`_sum`/`_count` series).
-fn normalize(id: &str) -> &str {
-    for suffix in ["_bucket", "_sum", "_count"] {
-        if let Some(base) = id.strip_suffix(suffix) {
-            return base;
-        }
-    }
-    id
-}
+use paigasus_observability::promql::{metric_idents, strip_series_suffix};
 
 fn is_known(id: &str) -> bool {
-    let normalized = normalize(id);
-    ALL.contains(&normalized) || ALL.contains(&id)
-}
-
-/// Extract every `iam_`/`gateway_`/`agent_host_`-prefixed token from a PromQL expression. Tokenizing by
-/// splitting on any char outside `[a-z0-9_]` and filtering to the three real metric prefixes
-/// discards label keys, function names, and template vars (`$__rate_interval` splits into
-/// `__rate_interval`, which fails the prefix check) without needing to enumerate them.
-fn metric_idents(expr: &str) -> Vec<String> {
-    expr.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
-        .filter(|token| !token.is_empty() && (token.starts_with("iam_") || token.starts_with("gateway_") || token.starts_with("agent_host_")))
-        .map(str::to_owned)
-        .collect()
+    ALL.contains(&strip_series_suffix(id)) || ALL.contains(&id)
 }
 
 /// Every entry under `dir_rel` whose file name ends with `suffix`, as `(repo_relative, absolute)`
@@ -187,7 +165,100 @@ fn dashboards_and_rules_reference_only_known_metrics() {
     );
 }
 
+/// The GitHub anchor of a Markdown heading line: drop the leading `#` marks and spaces, lower-case
+/// the text, keep only `[a-z0-9 _-]`, and turn each space into `-`. The rule is ASCII only, which
+/// is all the runbooks use. GitHub also adds a `-1` suffix to a repeated heading. The check does
+/// not model it, so a repeated heading never makes a wrong anchor pass.
+fn heading_slug(line: &str) -> String {
+    line.trim_start_matches('#')
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, ' ' | '_' | '-'))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+/// The anchor of every heading of a Markdown text. A `#` line inside a code fence is a shell or
+/// YAML comment, not a heading, so the walk skips fenced lines.
+fn heading_slugs(markdown: &str) -> std::collections::BTreeSet<String> {
+    let mut in_fence = false;
+    let mut slugs = std::collections::BTreeSet::new();
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        } else if !in_fence && line.starts_with('#') {
+            slugs.insert(heading_slug(line));
+        }
+    }
+    slugs
+}
+
+/// Walk a Prometheus alert-rules YAML doc and collect every `annotations.runbook_url` string.
+fn collect_runbook_urls(doc: &serde_norway::Value) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Some(groups) = doc.get("groups").and_then(serde_norway::Value::as_sequence) {
+        for group in groups {
+            if let Some(rules) = group.get("rules").and_then(serde_norway::Value::as_sequence) {
+                for rule in rules {
+                    let url = rule.get("annotations").and_then(|a| a.get("runbook_url")).and_then(serde_norway::Value::as_str);
+                    if let Some(url) = url {
+                        urls.push(url.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    urls
+}
+
 #[test]
-fn metric_idents_sees_the_agent_host_prefix() {
-    assert_eq!(metric_idents("rate(agent_host_http_requests_total[5m])"), vec!["agent_host_http_requests_total".to_string()]);
+fn every_runbook_url_anchor_is_a_heading_of_its_file() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../..");
+    // Flat, as the metric-name test: Prometheus loads `rules/*.rules.yml` and nothing below it.
+    let rule_files = files_in(root, "ops/observability/prometheus/rules", ".rules.yml", false);
+    let mut missing: Vec<String> = Vec::new();
+    let mut agent_host_urls = 0;
+    for (path, full) in &rule_files {
+        let text = std::fs::read_to_string(full).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let doc: serde_norway::Value = serde_norway::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"));
+        for url in collect_runbook_urls(&doc) {
+            if path.ends_with("/agent-host.rules.yml") {
+                agent_host_urls += 1;
+            }
+            let (file, anchor) = url.split_once('#').unwrap_or((url.as_str(), ""));
+            let target = std::fs::read_to_string(format!("{root}/{file}")).unwrap_or_else(|e| panic!("{path}: runbook_url {url}: read {file}: {e}"));
+            if !anchor.is_empty() && !heading_slugs(&target).contains(anchor) {
+                missing.push(format!("{path}: {url}"));
+            }
+        }
+    }
+    assert!(agent_host_urls >= 5, "agent-host.rules.yml gave {agent_host_urls} runbook_url value(s), expected at least 5");
+    assert!(missing.is_empty(), "runbook_url anchors that are not a heading of their file:\n{}", missing.join("\n"));
+}
+
+#[test]
+fn chart_rules_copy_is_byte_equal_to_the_source() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../..");
+    let source = "ops/observability/prometheus/rules/agent-host.rules.yml";
+    let copy = "charts/paigasus/files/agent-host.rules.yml";
+    let a = std::fs::read(format!("{root}/{source}")).unwrap_or_else(|e| panic!("cannot read {source}: {e}"));
+    let b = std::fs::read(format!("{root}/{copy}")).unwrap_or_else(|e| panic!("cannot read {copy}: {e}"));
+    assert!(
+        a == b,
+        "{copy} differs from {source}. The chart PrometheusRule must carry the same rules. Fix: cp {source} {copy}, then re-baseline the agent-host golden (charts/paigasus/tests/render.sh --update)"
+    );
+}
+
+#[test]
+fn heading_slug_follows_the_github_rule() {
+    assert_eq!(heading_slug("### AgentHostSchedulerStale"), "agenthostschedulerstale");
+    assert_eq!(heading_slug("## 4. Alerts → runbook entries"), "4-alerts--runbook-entries");
+}
+
+#[test]
+fn heading_slugs_skip_code_fences() {
+    let slugs = heading_slugs("## Real\n```bash\n# not a heading\n```\n### Also Real\n");
+    assert!(slugs.contains("real") && slugs.contains("also-real"));
+    assert!(!slugs.contains("not-a-heading"));
 }

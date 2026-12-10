@@ -46,6 +46,9 @@ serde_json.workspace = true
 # workspace dep (no other crate needs YAML) — pinned here; MIT OR Apache-2.0, both already
 # allow-listed in rs/deny.toml.
 serde_norway = "0.9.42"
+# metrics-util `debugging`: the `DebuggingRecorder` of the unit tests of `names.rs`. The agent host
+# has the same dev-dependency.
+metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 
 [lints]
 workspace = true
