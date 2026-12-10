@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `UserDirectoryService`: the user search of the console member picker (SMA-928).
+//!
+//! `search` does its steps in this order:
+//!
+//! 1. Trim `scope_prn`. A non-empty value is parsed as a PRN and as a tenancy node (syntax only).
+//!    A value that is not a tenancy node is `InvalidPrn`, and no check is made.
+//! 2. Authorize. With no scope, the caller needs `SearchUsers` at the root. With a scope, the
+//!    caller needs `ListMemberships` on the STORED node (`TenancyNodes::resolve_and_authorize`:
+//!    load the node, then check the stored PRN). So a holder of `ListMemberships` on one org
+//!    cannot search the whole directory.
+//! 3. Decode the cursor.
+//! 4. Clamp the limit: 0 means 50, and a value above 200 means 200.
+//! 5. Ask the directory port with the trimmed query.
+//! 6. Set `next_cursor` from the last hit only when the page is full.
+//!
+//! **Authorization runs before the cursor and the query are read.** A denied caller learns
+//! nothing about them, and a bad cursor cannot tell a denied caller anything.
+//!
+//! A cursor holds a sort key only. It never holds a scope, so a cursor taken from one search
+//! cannot widen another search: the scope is always the one the caller passes and the service
+//! authorizes in the same call.
+//!
+//! An archived scope node is searchable. `resolve_and_authorize` adds no status gate (spec 5.1).
+
+use crate::application::authorize::Authorize;
+use crate::application::error::TenancyError;
+use crate::application::pagination::{DEFAULT_LIMIT, MAX_LIMIT};
+use crate::application::tenancy_nodes::TenancyNodes;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use paigasus_iam_core::authz::model::root_prn;
+use paigasus_iam_core::{Action, TenancyNodeRef, UserDirectory, UserSearchQuery, UserSortKey, UserSummary};
+use paigasus_kernel::Prn;
+use std::sync::Arc;
+
+/// The ports `UserDirectoryService` uses. Task 5 adds the write-side ports.
+pub struct UserDirectoryDeps {
+    pub authorize: Authorize,
+    pub nodes: TenancyNodes,
+    pub directory: Arc<dyn UserDirectory>,
+}
+
+#[derive(Clone)]
+pub struct UserDirectoryService {
+    authorize: Authorize,
+    nodes: TenancyNodes,
+    directory: Arc<dyn UserDirectory>,
+}
+
+/// One page of a user search. `next_cursor` is `None` on the last page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSearchPage {
+    pub users: Vec<UserSummary>,
+    pub next_cursor: Option<String>,
+}
+
+/// Encodes a sort key as base64url (no padding) of the JSON `{"n": name_key, "p": prn}`.
+pub(crate) fn encode_cursor(key: &UserSortKey) -> String {
+    let json = serde_json::json!({ "n": key.name_key, "p": key.prn });
+    URL_SAFE_NO_PAD.encode(json.to_string())
+}
+
+/// Decodes a cursor. An empty string is the first page (`Ok(None)`). Any decode or JSON error is
+/// `InvalidCursor("cursor")`.
+pub(crate) fn decode_cursor(raw: &str) -> Result<Option<UserSortKey>, TenancyError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let bad = || TenancyError::InvalidCursor("cursor");
+    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| bad())?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let name_key = value.get("n").and_then(|v| v.as_str()).ok_or_else(bad)?;
+    let prn = value.get("p").and_then(|v| v.as_str()).ok_or_else(bad)?;
+    Ok(Some(UserSortKey {
+        name_key: name_key.to_string(),
+        prn: prn.to_string(),
+    }))
+}
+
+impl UserDirectoryService {
+    pub fn new(deps: UserDirectoryDeps) -> Self {
+        UserDirectoryService {
+            authorize: deps.authorize,
+            nodes: deps.nodes,
+            directory: deps.directory,
+        }
+    }
+
+    /// Searches users by name or email. Module docs give the order of the steps.
+    pub async fn search(&self, actor: &Prn, query: &str, scope_prn: &str, cursor: &str, limit: u32) -> Result<UserSearchPage, TenancyError> {
+        let scope_prn = scope_prn.trim();
+        let claimed = if scope_prn.is_empty() {
+            None
+        } else {
+            let prn = Prn::parse(scope_prn).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
+            Some(TenancyNodeRef::from_prn(prn)?)
+        };
+        let scope = match &claimed {
+            None => {
+                self.authorize.check(actor, Action::SearchUsers, &root_prn()).await?;
+                None
+            }
+            Some(node) => Some(self.nodes.resolve_and_authorize(&self.authorize, actor, Action::ListMemberships, node, "SearchUsers").await?),
+        };
+        let after = decode_cursor(cursor)?;
+        let limit = match u64::from(limit) {
+            0 => DEFAULT_LIMIT,
+            n => n.min(MAX_LIMIT),
+        };
+        let hits = self
+            .directory
+            .search(&UserSearchQuery {
+                text: query.trim().to_string(),
+                scope,
+                after,
+                limit,
+            })
+            .await?;
+        let next_cursor = match hits.last() {
+            Some(last) if hits.len() as u64 == limit => Some(encode_cursor(&last.key)),
+            _ => None,
+        };
+        Ok(UserSearchPage {
+            users: hits.into_iter().map(|h| h.user).collect(),
+            next_cursor,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::fakes::{FakeAuthorizer, InMemoryUserDirectory, seed_org, seed_project, seed_team, tenancy_nodes, test_stamp};
+    use chrono::{TimeZone, Utc};
+    use paigasus_iam_core::{Email, Membership, OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, User};
+    use uuid::Uuid;
+
+    fn pid(n: u128) -> PrincipalId {
+        PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(n)).unwrap())
+    }
+
+    fn actor() -> Prn {
+        pid(1).prn().clone()
+    }
+
+    struct Tree {
+        o1: OrganizationId,
+        o2: OrganizationId,
+        t1: TeamId,
+        p1: ProjectId,
+        t2: TeamId,
+    }
+
+    struct Fixture {
+        svc: UserDirectoryService,
+        authz: FakeAuthorizer,
+        dir: InMemoryUserDirectory,
+        tree: Tree,
+    }
+
+    /// O1 has T1 (P1). O2 has T2. No user and no membership yet.
+    fn fixture() -> Fixture {
+        let dir = InMemoryUserDirectory::default();
+        let store = dir.store.clone();
+        let o1 = seed_org(&store, 100);
+        let t1 = seed_team(&store, &o1, 101);
+        let p1 = seed_project(&store, &t1, 102);
+        let o2 = seed_org(&store, 200);
+        let t2 = seed_team(&store, &o2, 201);
+        let authz = FakeAuthorizer::default();
+        let svc = UserDirectoryService::new(UserDirectoryDeps {
+            authorize: Authorize::new(Arc::new(authz.clone())),
+            nodes: tenancy_nodes(&store),
+            directory: Arc::new(dir.clone()),
+        });
+        Fixture {
+            svc,
+            authz,
+            dir,
+            tree: Tree { o1, o2, t1, p1, t2 },
+        }
+    }
+
+    impl Fixture {
+        fn user(&self, n: u128, email: &str, name: &str) {
+            let now = Utc.timestamp_opt(0, 0).unwrap();
+            self.dir
+                .seed_user(User::new(pid(n), Email::parse(email).unwrap(), name.to_string(), None, None, now, now), PrincipalStatus::Active);
+        }
+
+        fn member(&self, n: u128, node: TenancyNodeRef) {
+            let stamp = test_stamp(Utc.timestamp_opt(0, 0).unwrap(), 1);
+            let m = Membership::new(Uuid::from_u128(900 + n), pid(n), node, &stamp);
+            self.dir.store.memberships.lock().unwrap().insert(m.id, m);
+        }
+
+        fn allow_root(&self) {
+            self.authz.allow(Action::SearchUsers, &root_prn());
+        }
+    }
+
+    fn ids(page: &UserSearchPage) -> Vec<PrincipalId> {
+        page.users.iter().map(|u| u.principal_id.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn an_unscoped_search_needs_search_users_at_root() {
+        let f = fixture();
+        f.user(10, "a@x.io", "Amy");
+        let err = f.svc.search(&actor(), "", "", "", 10).await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert_eq!(f.authz.checks(), vec![(Action::SearchUsers, root_prn().canonical())]);
+        // The denial came from the check, not from an empty directory: with the grant it finds the user.
+        f.allow_root();
+        assert_eq!(f.svc.search(&actor(), "", "", "", 10).await.unwrap().users.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_denied_caller_with_a_bad_cursor_gets_forbidden_not_invalid_cursor() {
+        let f = fixture();
+        assert_eq!(f.svc.search(&actor(), "", "", "!!", 10).await.unwrap_err(), TenancyError::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn a_scoped_search_needs_list_memberships_on_the_stored_node() {
+        let f = fixture();
+        let o1 = TenancyNodeRef::Organization(f.tree.o1.clone());
+        f.user(10, "a@x.io", "Amy");
+        f.member(10, o1.clone());
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        let page = f.svc.search(&actor(), "", &o1.canonical(), "", 10).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(10)]);
+        assert_eq!(f.authz.checks(), vec![(Action::ListMemberships, o1.canonical())]);
+    }
+
+    #[tokio::test]
+    async fn holding_list_memberships_does_not_open_the_directory_search() {
+        let f = fixture();
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        assert_eq!(f.svc.search(&actor(), "", "", "", 10).await.unwrap_err(), TenancyError::Forbidden);
+    }
+
+    /// Spec 7 scope filter, with child nodes: O1 holds a member on O1, on its team T1 and on its
+    /// project P1. A member of O2 and of O2's team T2 must not appear.
+    #[tokio::test]
+    async fn a_scoped_search_returns_child_node_members_and_not_another_org() {
+        let f = fixture();
+        f.user(10, "a@x.io", "Amy");
+        f.user(11, "b@x.io", "Ben");
+        f.user(12, "c@x.io", "Cat");
+        f.user(13, "d@x.io", "Dan");
+        f.user(14, "e@x.io", "Eve");
+        f.member(10, TenancyNodeRef::Organization(f.tree.o1.clone()));
+        f.member(11, TenancyNodeRef::Team(f.tree.t1.clone()));
+        f.member(12, TenancyNodeRef::Project(f.tree.p1.clone()));
+        f.member(13, TenancyNodeRef::Organization(f.tree.o2.clone()));
+        f.member(14, TenancyNodeRef::Team(f.tree.t2.clone()));
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        let page = f.svc.search(&actor(), "", &f.tree.o1.prn().canonical(), "", 50).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(10), pid(11), pid(12)]);
+    }
+
+    #[tokio::test]
+    async fn a_scope_that_is_not_a_tenancy_node_is_invalid_argument() {
+        let f = fixture();
+        let err = f.svc.search(&actor(), "", &pid(10).prn().canonical(), "", 10).await.unwrap_err();
+        assert!(matches!(err, TenancyError::InvalidPrn(_)), "{err:?}");
+        assert!(f.authz.checks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_scope_node_is_not_found() {
+        let f = fixture();
+        let unknown = OrganizationId::from_uuid(Uuid::from_u128(999));
+        let err = f.svc.search(&actor(), "", &unknown.prn().canonical(), "", 10).await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_blank_query_lists_every_user_in_scope_and_the_query_is_trimmed() {
+        let f = fixture();
+        f.allow_root();
+        f.user(10, "a@x.io", "Amy");
+        f.user(11, "b@x.io", "Ben");
+        assert_eq!(f.svc.search(&actor(), "   ", "", "", 10).await.unwrap().users.len(), 2);
+        let page = f.svc.search(&actor(), "  amy  ", "  ", "", 10).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(10)]);
+    }
+
+    #[tokio::test]
+    async fn percent_and_underscore_in_the_query_are_literal() {
+        let f = fixture();
+        f.allow_root();
+        f.user(10, "a@x.io", "100% Amy");
+        f.user(11, "b@x.io", "Ben_x");
+        f.user(12, "c@x.io", "Benzx");
+        assert_eq!(ids(&f.svc.search(&actor(), "%", "", "", 10).await.unwrap()), vec![pid(10)]);
+        assert_eq!(ids(&f.svc.search(&actor(), "_", "", "", 10).await.unwrap()), vec![pid(11)]);
+    }
+
+    #[tokio::test]
+    async fn limit_zero_means_fifty_and_a_large_limit_is_clamped_to_two_hundred() {
+        let f = fixture();
+        f.allow_root();
+        for n in 0..210u128 {
+            f.user(1000 + n, &format!("u{n}@x.io"), &format!("User {n:03}"));
+        }
+        assert_eq!(f.svc.search(&actor(), "", "", "", 0).await.unwrap().users.len(), 50);
+        assert_eq!(f.svc.search(&actor(), "", "", "", 500).await.unwrap().users.len(), 200);
+    }
+
+    #[tokio::test]
+    async fn next_cursor_is_set_only_on_a_full_page_and_pages_in_order() {
+        let f = fixture();
+        f.allow_root();
+        for n in 1..=5u128 {
+            f.user(10 + n, &format!("u{n}@x.io"), &format!("User {n}"));
+        }
+        let p1 = f.svc.search(&actor(), "", "", "", 2).await.unwrap();
+        assert_eq!(ids(&p1), vec![pid(11), pid(12)]);
+        let c1 = p1.next_cursor.expect("a full page has a cursor");
+        let p2 = f.svc.search(&actor(), "", "", &c1, 2).await.unwrap();
+        assert_eq!(ids(&p2), vec![pid(13), pid(14)]);
+        let p3 = f.svc.search(&actor(), "", "", &p2.next_cursor.unwrap(), 2).await.unwrap();
+        assert_eq!(ids(&p3), vec![pid(15)]);
+        assert_eq!(p3.next_cursor, None, "a short page has no cursor");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_cursor_is_invalid_cursor() {
+        let f = fixture();
+        f.allow_root();
+        let empty_object = URL_SAFE_NO_PAD.encode("{}");
+        for bad in ["!!", empty_object.as_str()] {
+            assert_eq!(f.svc.search(&actor(), "", "", bad, 10).await.unwrap_err(), TenancyError::InvalidCursor("cursor"), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cursor_does_not_widen_the_scope() {
+        let f = fixture();
+        f.allow_root();
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        f.user(10, "a@x.io", "Amy");
+        f.user(11, "b@x.io", "Ben");
+        f.user(12, "c@x.io", "Cat");
+        f.member(10, TenancyNodeRef::Organization(f.tree.o1.clone()));
+        f.member(11, TenancyNodeRef::Organization(f.tree.o2.clone()));
+        f.member(12, TenancyNodeRef::Team(f.tree.t1.clone()));
+        let root_page = f.svc.search(&actor(), "", "", "", 1).await.unwrap();
+        let cursor = root_page.next_cursor.unwrap();
+        let page = f.svc.search(&actor(), "", &f.tree.o1.prn().canonical(), &cursor, 10).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(12)], "after Amy, only the O1 member Cat remains; Ben of O2 stays out");
+    }
+
+    #[test]
+    fn cursor_round_trip() {
+        let key = UserSortKey {
+            name_key: "zoë \"q\" ünï".to_string(),
+            prn: "prn:pgs:iam:::principal/x".to_string(),
+        };
+        assert_eq!(decode_cursor(&encode_cursor(&key)), Ok(Some(key)));
+        assert_eq!(decode_cursor(""), Ok(None));
+    }
+}
