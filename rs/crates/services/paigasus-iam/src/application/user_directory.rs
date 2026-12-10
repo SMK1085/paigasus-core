@@ -100,6 +100,10 @@ pub(crate) fn decode_cursor(raw: &str) -> Result<Option<UserSortKey>, TenancyErr
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
     let name_key = value.get("n").and_then(|v| v.as_str()).ok_or_else(bad)?;
     let prn = value.get("p").and_then(|v| v.as_str()).ok_or_else(bad)?;
+    // Postgres refuses a zero byte in text, so a NUL would become a server error.
+    if name_key.contains('\0') || prn.contains('\0') {
+        return Err(bad());
+    }
     Ok(Some(UserSortKey {
         name_key: name_key.to_string(),
         prn: prn.to_string(),
@@ -139,7 +143,8 @@ impl UserDirectoryService {
         // Bound the input after authorization, so a denied caller still gets `Forbidden`.
         // The query length drives the ILIKE cost. The cursor has no length limit: IAM issues a
         // cursor that holds a long display name, and it must accept that cursor again.
-        if query.trim().chars().count() > MAX_QUERY_CHARS {
+        // A NUL in the text is refused too: Postgres rejects a zero byte in text.
+        if query.trim().chars().count() > MAX_QUERY_CHARS || query.contains('\0') {
             return Err(TenancyError::InvalidPagination);
         }
         let after = decode_cursor(cursor)?;
@@ -486,6 +491,25 @@ mod tests {
         let cursor = root_page.next_cursor.unwrap();
         let page = f.svc.search(&actor(), "", &f.tree.o1.prn().canonical(), &cursor, 10).await.unwrap();
         assert_eq!(ids(&page), vec![pid(12)], "after Amy, only the O1 member Cat remains; Ben of O2 stays out");
+    }
+
+    #[tokio::test]
+    async fn a_nul_in_the_cursor_is_invalid_cursor() {
+        let f = fixture();
+        f.allow_root();
+        for json in [r#"{"n":"\u0000","p":"x"}"#, r#"{"n":"a","p":"x\u0000y"}"#] {
+            let cursor = URL_SAFE_NO_PAD.encode(json);
+            assert_eq!(f.svc.search(&actor(), "", "", &cursor, 10).await.unwrap_err(), TenancyError::InvalidCursor("cursor"), "{json}");
+        }
+        let ok = URL_SAFE_NO_PAD.encode(r#"{"n":"a","p":"x"}"#);
+        assert!(f.svc.search(&actor(), "", "", &ok, 10).await.is_ok(), "an ordinary cursor still decodes");
+    }
+
+    #[tokio::test]
+    async fn a_nul_in_the_query_is_refused_like_a_long_query() {
+        let f = fixture();
+        f.allow_root();
+        assert_eq!(f.svc.search(&actor(), "a\0b", "", "", 10).await.unwrap_err(), TenancyError::InvalidPagination);
     }
 
     #[test]
