@@ -720,9 +720,9 @@ when you do not need them.
 A maintainer sets a service version by hand. release-plz does not process these crates, because
 their Cargo manifests set `publish = false` (SMA-658, spec § 3.1).
 
-Before you release a service for the first time, create both registry repositories:
-`ghcr.io/smk1085/paigasus-<svc>` and `docker.io/smaschek/paigasus-<svc>`. Set the Docker Hub
-repository to public. The `decide` step logs in first, then reads Docker Hub. A missing or private
+Before you release a service for the first time, create the Docker Hub repository
+`docker.io/smaschek/paigasus-<svc>` and set it to public. You cannot create the GHCR package
+`ghcr.io/smk1085/paigasus-<svc>` in advance: the first push makes it (step 5). The `decide` step logs in first, then reads Docker Hub. A missing or private
 repository sends a 401 answer. The step treats a 401 answer as a fatal error, not as "no image
 yet".
 
@@ -732,10 +732,10 @@ yet".
    - add a `## [<version>] - <date>` section to that crate's `CHANGELOG.md`.
    `repo:actionlint` check 11 fails the pull request when the changelog section is missing.
 2. Merge it. The `plan` job selects the service, because its version has no tag.
-3. Approve the `approve-images-<svc>` job. Each chain has its own approval job. All five approval
+3. Approve the `approve-images-<svc>` job. Each chain has its own approval job. All six approval
    jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
-   `approve-images-iam-console`, `approve-images-gateway-console`) use the
-   same `release-approval` environment. GitHub approves a pending deployment by environment, not by
+   `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`) use
+   the same `release-approval` environment. GitHub approves a pending deployment by environment, not by
    job. So one approval releases every chain that waits for approval in the same run. This was
    measured on the first live release (run 35648073131): one approval released both image
    chains. To release
@@ -749,9 +749,35 @@ yet".
 5. After the first push of a new package, set the GHCR package to public and link it to the
    repository. GitHub makes every new package private.
 
+### First release of a new chain: the agent-host example (SMA-911)
+
+SMA-911 added the chain `agent-host` at version `0.4.0`. Release run 48573056447 published it on
+2026-12-10, in this sequence. Use the same sequence for the next new chain.
+
+The first version of a new chain must equal the chart `appVersion` (`charts/paigasus/Chart.yaml`).
+Row 8c needs the tag `paigasus-<svc>-v<appVersion>`. With another version, the removal pull
+request in step 5 fails. SMA-911 used `0.4.0` for this reason.
+
+The pull request that adds the chain also adds its `UNRELEASED_CHAINS` entry. The `helm_render.py`
+self-test fails on any entry, so the same pull request must change that assertion.
+
+1. Before the approval, create the Docker Hub repository `docker.io/smaschek/paigasus-<svc>` and
+   set it to public. Without it, the `decide` step gets a 401 answer and fails.
+2. Merge. The `plan` job selects the chain, and its image builds start at once.
+3. Approve the `release-approval` environment for `approve-images-<svc>`.
+4. After the first push, check the GHCR package `paigasus-<svc>`. The agent-host package was
+   already public after its first push (an anonymous pull of the manifest returned 200). If the
+   package is private, set it to public. Link it to the repository.
+5. Wait until the `tag-<svc>` job is complete. The image push comes before the tag, so a check
+   before the tag fails row 8c. Then at once merge the pull request that removes the chain's
+   `UNRELEASED_CHAINS` entry from `ci/helm-render/helm_render.py`, and that restores the "must
+   ship empty" assertion. Until it merges, `repo:helm-render` row 8c is red for every
+   pull request that touches a `repo:helm-render` input, because the entry names a chain that now
+   has a tag.
+
 ### Verify a published image
 
-Replace `<svc>` with `iam` or `gateway`, and `<digest>` with the digest from the release job log.
+Replace `<svc>` with `iam`, `gateway` or `agent-host`, and `<digest>` with the digest from the release job log.
 
 Verify the GHCR image:
 

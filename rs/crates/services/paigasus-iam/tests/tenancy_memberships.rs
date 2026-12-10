@@ -16,7 +16,7 @@ use paigasus_iam::adapters::clock::SystemClock;
 use paigasus_iam::adapters::id::KernelIdGenerator;
 use paigasus_iam::adapters::persistence::{PgMembershipRepository, PgOrganizationRepository, PgPrincipalRepository, PgProjectRepository, PgTeamRepository};
 use paigasus_iam_core::{
-    Clock, ConflictKind, Email, IdGenerator, Membership, MembershipAxis, MembershipKindQuery, MembershipRepository, NodeStatus, Organization, OrganizationRepository, PreconditionKind, Principal,
+    Clock, ConflictKind, Email, IdGenerator, Membership, MembershipAxis, MembershipListQuery, MembershipRepository, NodeStatus, Organization, OrganizationRepository, PreconditionKind, Principal,
     PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectRepository, RepositoryError, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, User,
 };
 use paigasus_kernel::{Prn, mint_uuid7};
@@ -252,17 +252,17 @@ async fn detach_org_cascades_but_leaves_other_principals_untouched() {
     let p2_org = membership_at(&ids, &principal2, TenancyNodeRef::Organization(org.id.clone()), clock.now());
     let p2_org_record = repo.attach(&p2_org, &stamp_of(&p2_org)).await.unwrap();
 
-    assert_eq!(repo.list_by_principal(principal1.uuid(), 10, 0).await.unwrap().len(), 3);
-    assert_eq!(repo.list_by_principal(principal2.uuid(), 10, 0).await.unwrap().len(), 1);
+    assert_eq!(repo.list_by_principal_uuid_trusted(principal1.uuid(), 10, 0).await.unwrap().len(), 3);
+    assert_eq!(repo.list_by_principal_uuid_trusted(principal2.uuid(), 10, 0).await.unwrap().len(), 1);
 
     // Detaching principal 1's org membership cascades: its team + project memberships in
     // that org go with it, but principal 2's org membership is untouched.
     repo.detach(p1_org_record.id).await.expect("detach should succeed");
     assert!(
-        repo.list_by_principal(principal1.uuid(), 10, 0).await.unwrap().is_empty(),
+        repo.list_by_principal_uuid_trusted(principal1.uuid(), 10, 0).await.unwrap().is_empty(),
         "principal 1's memberships should all be gone"
     );
-    let p2_remaining = repo.list_by_principal(principal2.uuid(), 10, 0).await.unwrap();
+    let p2_remaining = repo.list_by_principal_uuid_trusted(principal2.uuid(), 10, 0).await.unwrap();
     assert_eq!(p2_remaining.len(), 1, "principal 2's org membership must survive principal 1's cascade");
     assert_eq!(p2_remaining[0].id, p2_org_record.id);
 }
@@ -278,7 +278,7 @@ async fn detach_unknown_id_is_not_found() {
 }
 
 #[tokio::test]
-async fn list_by_principal_orders_by_created_at_and_paginates() {
+async fn list_by_principal_uuid_trusted_orders_by_created_at_and_paginates() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };
@@ -295,18 +295,18 @@ async fn list_by_principal_orders_by_created_at_and_paginates() {
     let project_membership = membership_at(&ids, &principal, TenancyNodeRef::Project(project.id.clone()), base + Duration::seconds(2));
     let project_record = repo.attach(&project_membership, &stamp_of(&project_membership)).await.unwrap();
 
-    let page1 = repo.list_by_principal(principal.uuid(), 2, 0).await.unwrap();
+    let page1 = repo.list_by_principal_uuid_trusted(principal.uuid(), 2, 0).await.unwrap();
     assert_eq!(page1.len(), 2);
     assert_eq!(page1[0].id, org_record.id, "page 1 item 0 should be the earliest (org)");
     assert_eq!(page1[1].id, team_record.id, "page 1 item 1 should be the team membership");
 
-    let page2 = repo.list_by_principal(principal.uuid(), 2, 2).await.unwrap();
+    let page2 = repo.list_by_principal_uuid_trusted(principal.uuid(), 2, 2).await.unwrap();
     assert_eq!(page2.len(), 1);
     assert_eq!(page2[0].id, project_record.id, "page 2 should hold the remaining (project) item");
 }
 
 #[tokio::test]
-async fn list_by_node_on_org_returns_its_members() {
+async fn list_on_org_node_returns_its_members() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };
@@ -322,7 +322,7 @@ async fn list_by_node_on_org_returns_its_members() {
     let m2 = membership_at(&ids, &principal2, TenancyNodeRef::Organization(org.id.clone()), clock.now());
     repo.attach(&m2, &stamp_of(&m2)).await.unwrap();
 
-    let members = repo.list_by_node(&TenancyNodeRef::Organization(org.id.clone()), 10, 0).await.unwrap();
+    let members = repo.list(&MembershipAxis::Node(TenancyNodeRef::Organization(org.id.clone())), None, 10, 0).await.unwrap();
     assert_eq!(members.len(), 2);
     let prns: Vec<&str> = members.iter().map(|m| m.principal_prn.as_str()).collect();
     assert!(prns.contains(&principal1.canonical().as_str()));
@@ -336,9 +336,10 @@ async fn list_by_node_on_org_returns_its_members() {
 /// later reads" defect this issue exists to remove.
 ///
 /// Covers all nine arms: attaches an org, a team AND a project membership for the same
-/// principal (so `list_by_principal` exercises every arm of `LIST_BY_PRINCIPAL_SQL` in one
-/// call), then for each of the three node kinds asserts `find` (one `FIND_SQL` arm),
-/// `list_by_principal` (one `LIST_BY_PRINCIPAL_SQL` arm) and `list_by_node` (which routes to
+/// principal (so `list_by_principal_uuid_trusted` exercises every arm of
+/// `LIST_BY_PRINCIPAL_SQL` in one call), then for each of the three node kinds asserts `find`
+/// (one `FIND_SQL` arm), `list_by_principal_uuid_trusted` (one `LIST_BY_PRINCIPAL_SQL` arm) and
+/// `MembershipListQuery::list` on the node axis (which routes to
 /// `LIST_BY_ORG_SQL`/`LIST_BY_TEAM_SQL`/`LIST_BY_PROJECT_SQL` respectively) all agree on the
 /// creator. Each membership is stamped by a DISTINCT actor: three memberships sharing one
 /// actor would still pass even if a `created_by` column were swapped with another `text`
@@ -376,9 +377,9 @@ async fn every_membership_read_path_agrees_on_the_creator() {
     let project_membership = Membership::new(ids.new_membership_id(), principal.clone(), TenancyNodeRef::Project(project.id.clone()), &project_stamp);
     let project_attached = repo.attach(&project_membership, &project_stamp).await.unwrap();
 
-    // One `list_by_principal` call exercises all three `LIST_BY_PRINCIPAL_SQL` UNION arms at
+    // One `list_by_principal_uuid_trusted` call exercises all three `LIST_BY_PRINCIPAL_SQL` UNION arms at
     // once, since all three memberships belong to this same principal.
-    let by_principal = repo.list_by_principal(principal.uuid(), 50, 0).await.unwrap();
+    let by_principal = repo.list_by_principal_uuid_trusted(principal.uuid(), 50, 0).await.unwrap();
 
     let cases: [(&paigasus_iam_core::MembershipRecord, TenancyNodeRef, &PrincipalId, &str); 3] = [
         (&org_attached, TenancyNodeRef::Organization(org.id.clone()), &org_actor, "LIST_BY_ORG_SQL"),
@@ -392,11 +393,11 @@ async fn every_membership_read_path_agrees_on_the_creator() {
         let found = repo.find(attached.id).await.unwrap().expect("membership exists");
         assert_eq!(found.created_by, expected, "FIND_SQL must select created_by ({node_list_label})");
 
-        let from_principal_list = by_principal.iter().find(|r| r.id == attached.id).expect("membership present in list_by_principal");
+        let from_principal_list = by_principal.iter().find(|r| r.id == attached.id).expect("membership present in list_by_principal_uuid_trusted");
         assert_eq!(from_principal_list.created_by, expected, "LIST_BY_PRINCIPAL_SQL must select created_by ({node_list_label})");
 
-        let by_node = repo.list_by_node(&node, 50, 0).await.unwrap();
-        let from_node_list = by_node.iter().find(|r| r.id == attached.id).expect("membership present in list_by_node");
+        let by_node = repo.list(&MembershipAxis::Node(node.clone()), None, 50, 0).await.unwrap();
+        let from_node_list = by_node.iter().find(|r| r.id == attached.id).expect("membership present in the node listing");
         assert_eq!(from_node_list.created_by, expected, "{node_list_label} must select created_by");
     }
 }
@@ -416,11 +417,11 @@ async fn seed_service_account_principal(db: &DatabaseConnection, uuid: Uuid) -> 
     PrincipalId::from_prn(Prn::build("iam", "", None, "principal", uuid).unwrap())
 }
 
-/// SMA-676 D8 against Postgres: `list_of_kind` keeps only members of that kind, on the node
+/// SMA-676 D8 against Postgres: `list` keeps only members of that kind, on the node
 /// axis and on the principal axis. The guards of both axes are pinned by
-/// `list_of_kind_confirms_the_node_prn` and `list_of_kind_confirms_the_principal_prn`.
+/// `list_confirms_the_node_prn` and `list_confirms_the_principal_prn`.
 #[tokio::test]
-async fn list_of_kind_keeps_only_members_of_that_kind_on_both_axes() {
+async fn list_keeps_only_members_of_that_kind_on_both_axes() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };
@@ -436,16 +437,12 @@ async fn list_of_kind_keeps_only_members_of_that_kind_on_both_axes() {
     }
     let at_org = MembershipAxis::Node(TenancyNodeRef::Organization(org.id.clone()));
 
-    let users = repo.list_of_kind(&at_org, Some(PrincipalKind::User), 200, 0).await.unwrap();
+    let users = repo.list(&at_org, Some(PrincipalKind::User), 200, 0).await.unwrap();
     assert_eq!(users.iter().map(|r| r.principal_prn.clone()).collect::<Vec<_>>(), vec![person.canonical()]);
-    let bots = repo.list_of_kind(&at_org, Some(PrincipalKind::ServiceAccount), 200, 0).await.unwrap();
+    let bots = repo.list(&at_org, Some(PrincipalKind::ServiceAccount), 200, 0).await.unwrap();
     assert_eq!(bots.iter().map(|r| r.principal_prn.clone()).collect::<Vec<_>>(), vec![bot.canonical()]);
-    assert!(repo.list_of_kind(&MembershipAxis::Principal(bot.clone()), Some(PrincipalKind::User), 200, 0).await.unwrap().is_empty());
-    assert_eq!(
-        repo.list_by_node(&TenancyNodeRef::Organization(org.id.clone()), 200, 0).await.unwrap().len(),
-        2,
-        "the unfiltered path is unchanged"
-    );
+    assert!(repo.list(&MembershipAxis::Principal(bot.clone()), Some(PrincipalKind::User), 200, 0).await.unwrap().is_empty());
+    assert_eq!(repo.list(&at_org, None, 200, 0).await.unwrap().len(), 2, "kind = None keeps every kind");
 }
 
 /// A principal id with `region` and `org` in the two slots and `principal`'s uuid. A stored
@@ -454,12 +451,12 @@ fn forged_principal(principal: &PrincipalId, region: &str, org: &str) -> Princip
     PrincipalId::from_prn(Prn::parse(&format!("prn:pgs:iam:{region}:{org}:principal/{}", principal.uuid())).unwrap())
 }
 
-/// SMA-649 T2: `list_of_kind` confirms a principal PRN against the stored `principal` row, for
+/// SMA-649 T2: `list` confirms a principal PRN against the stored `principal` row, for
 /// `kind = None` and `kind = Some(_)`. The unit tests prove only the fake; this proves the SQL
 /// helper `principal_list_uuid`. Also Review Focus 4 (a service account, filtered by its own
 /// kind) and Review Focus 5 (a known principal with no membership lists an empty OK list).
 #[tokio::test]
-async fn list_of_kind_confirms_the_principal_prn() {
+async fn list_confirms_the_principal_prn() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };
@@ -487,29 +484,29 @@ async fn list_of_kind_confirms_the_principal_prn() {
             ("real org uuid in the org slot", forged_principal(principal, "", &real_org)),
             ("random org uuid in the org slot", forged_principal(principal, "", &random_org)),
         ] {
-            let err = repo.list_of_kind(&MembershipAxis::Principal(forged), kind, 200, 0).await.unwrap_err();
+            let err = repo.list(&MembershipAxis::Principal(forged), kind, 200, 0).await.unwrap_err();
             assert!(matches!(err, RepositoryError::PrnMismatch), "{who} {shape}: got {err:?}");
         }
-        let rows = repo.list_of_kind(&MembershipAxis::Principal(principal.clone()), kind, 200, 0).await.unwrap();
+        let rows = repo.list(&MembershipAxis::Principal(principal.clone()), kind, 200, 0).await.unwrap();
         assert_eq!(rows.len(), 1, "{who}: the canonical prn must list the one seeded membership");
         assert_eq!(rows[0].node_prn, org.id.canonical(), "{who}");
     }
 
     let unknown = PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(0x0f4a)).unwrap());
     for kind in [None, Some(PrincipalKind::User)] {
-        let err = repo.list_of_kind(&MembershipAxis::Principal(unknown.clone()), kind, 200, 0).await.unwrap_err();
+        let err = repo.list(&MembershipAxis::Principal(unknown.clone()), kind, 200, 0).await.unwrap_err();
         assert!(matches!(err, RepositoryError::NotFound), "unknown principal, {kind:?}: got {err:?}");
-        let rows = repo.list_of_kind(&MembershipAxis::Principal(lonely.clone()), kind, 200, 0).await.unwrap();
+        let rows = repo.list(&MembershipAxis::Principal(lonely.clone()), kind, 200, 0).await.unwrap();
         assert!(rows.is_empty(), "a known principal with no membership lists an empty OK list, {kind:?}");
     }
 }
 
-/// SMA-649 T2 / AC10: the node guard of `list_of_kind`. No test pinned it before, and since
+/// SMA-649 T2 / AC10: the node guard of `list`. No test pinned it before, and since
 /// SMA-649 it carries every node-filtered `ListMemberships` (kind set or not). Under
 /// `enforce_tenancy = true` the handler authorizes against the REAL node, found by uuid, so
 /// this compare is the only defense against a forged node org slot.
 #[tokio::test]
-async fn list_of_kind_confirms_the_node_prn() {
+async fn list_confirms_the_node_prn() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };
@@ -529,13 +526,13 @@ async fn list_of_kind_confirms_the_node_prn() {
 
     for kind in [None, Some(PrincipalKind::User)] {
         for (shape, node) in [("team with a forged org slot", &forged_team), ("organization with a forged region", &forged_org)] {
-            let err = repo.list_of_kind(&MembershipAxis::Node(node.clone()), kind, 200, 0).await.unwrap_err();
+            let err = repo.list(&MembershipAxis::Node(node.clone()), kind, 200, 0).await.unwrap_err();
             assert!(matches!(err, RepositoryError::PrnMismatch), "{shape}, {kind:?}: got {err:?}");
         }
-        let err = repo.list_of_kind(&MembershipAxis::Node(unknown_team.clone()), kind, 200, 0).await.unwrap_err();
+        let err = repo.list(&MembershipAxis::Node(unknown_team.clone()), kind, 200, 0).await.unwrap_err();
         assert!(matches!(err, RepositoryError::NotFound), "unknown team, {kind:?}: got {err:?}");
         for node in [TenancyNodeRef::Organization(org.id.clone()), TenancyNodeRef::Team(team.id.clone())] {
-            let rows = repo.list_of_kind(&MembershipAxis::Node(node.clone()), kind, 200, 0).await.unwrap();
+            let rows = repo.list(&MembershipAxis::Node(node.clone()), kind, 200, 0).await.unwrap();
             assert_eq!(rows.len(), 1, "the canonical {node:?} must list the seeded membership, {kind:?}");
         }
     }

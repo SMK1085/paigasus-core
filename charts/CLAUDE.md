@@ -54,3 +54,13 @@ Operator detail is in `docs/ops/RUNBOOK-chart.md`; developer detail in `charts/p
   (SMA-688). A version bump updates the tag in the same PR. An empty tag falls back to
   `appVersion` (`0.4.0`). Row 8c requires a git tag `paigasus-<key>-v<appVersion>` for every chain
   (SMA-696). Move `appVersion` in a later PR, after every chain released that version.
+- **`files/agent-host.rules.yml` must stay byte-equal to
+  `ops/observability/prometheus/rules/agent-host.rules.yml`** (`repo:observability-drift`). A rule
+  change touches three files: the source, the copy and `tests/golden/agent-host.yaml`. The
+  PrometheusRule template does not use `tpl` on it.
+- **`agentHost` is not a zone.** Row 8a of `repo:helm-render` reads its image tag through
+  `values_path` in `ci/images/chains.toml`. Row 8c needs the tag `paigasus-agent-host-v<appVersion>`
+  (first release 0.4.0).
+- **The agent-host refusals live in `templates/_agent-host.tpl`.** Read `agentHost` only through
+  `paigasus.agentHostInto`. `configToml` is raw TOML text. Never run it through `toToml`: it writes
+  `4096` as `4096.0`, and the agent host then refuses the number.

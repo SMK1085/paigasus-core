@@ -1,0 +1,25 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- include "paigasus.validate" . -}}
+{{- if and (include "paigasus.agentHostEnabled" .) (include "paigasus.agentHostServiceMonitorEnabled" .) }}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $al := dict -}}{{- include "paigasus.agentHostWalk" (list $al $o.v (list "metrics" "serviceMonitor" "additionalLabels") dict) -}}
+{{- $iv := dict -}}{{- include "paigasus.agentHostWalk" (list $iv $o.v (list "metrics" "serviceMonitor" "interval") "") -}}
+{{- $labels := merge (dict) (fromYaml (include "paigasus.agentHostLabels" .)) $al.v }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "paigasus.agentHostName" . }}
+  # The agent-host labels plus additionalLabels (the release label of the Prometheus operator).
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "paigasus.agentHostLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      {{- if $iv.v }}
+      interval: {{ $iv.v | quote }}
+      {{- end }}
+{{- end }}

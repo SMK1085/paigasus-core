@@ -31,7 +31,7 @@ pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, Dead
 pub use domain_event::{DomainEvent, EventType};
 pub use ports::{
     ApiKeyRepository, AuditLog, Authenticator, Clock, ConflictKind, DpopProofChecker, EmailChange, EntityGenBumper, EventPublisher, ExternalIdentityRepository, FollowUpClaims, IdGenerator,
-    IdentityLinkStore, KeyEntropy, MembershipAxis, MembershipKindQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox, PolicyGenBumper,
+    IdentityLinkStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox, PolicyGenBumper,
     PreconditionKind, PrincipalRepository, ProjectRepository, ProofClaims, ProofKey, PublishError, RecordOutcome, RedeemOutcome, ReplayStore, RepositoryError, Savepoint, SecretHasher,
     ServiceAccountRepository, TeamRepository, Transaction, UnitOfWork, UserWithIdentities,
 };

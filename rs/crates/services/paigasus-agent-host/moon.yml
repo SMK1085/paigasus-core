@@ -73,6 +73,9 @@ tasks:
       - '/rs/crates/services/paigasus-gateway/tests/fixtures/anthropic/**/*'
       # SMA-910: `tests/alert_signals_pg.rs` reads the agent host alert rules.
       - '/ops/observability/prometheus/rules/agent-host.rules.yml'
+      # SMA-911: the_chart_golden_config_boots reads the chart's golden agent-host config with
+      # `include_str!`. repo:helm-render covers the same file through charts/**/*.
+      - '/charts/paigasus/tests/agent-host/agent-host.toml'
     # The Postgres tests start containers. They share a runner with the console e2e tasks.
     options:
       mutex: 'heavy-integration'

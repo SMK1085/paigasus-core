@@ -92,8 +92,8 @@ jobs:
     # only; `main` and a dispatch also run arm64 (spec M5), so a PR can get the arm64 evidence
     # with `gh workflow run images.yml --ref <branch>`.
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    # Two cold --release builds of a tree that has already overflowed the runner disk once.
-    # Both services build in ONE leg: the smoke suite needs both images on one daemon.
+    # Three cold --release builds of a tree that has already overflowed the runner disk once.
+    # All three services build in ONE leg: the smoke suite needs the images on one daemon.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -153,10 +153,13 @@ jobs:
       - name: Chisel dpkg status generator self-test
         run: ci/images/run.sh chisel-self-test
 
+      # This step builds three images (iam, gateway, agent-host). The step name stays as it is,
+      # because ci/images/console-selftest.sh W1 pins it.
       - name: Build both images as OCI archives
         run: |
           ci/images/run.sh build-oci iam out
           ci/images/run.sh build-oci gateway out
+          ci/images/run.sh build-oci agent-host out
 
       # Prints one `M3 …` line per image: this runner's image store and what the loaded image
       # reports as its ID (spec M3). The load goes through a throwaway local registry, not
@@ -165,7 +168,7 @@ jobs:
       # load_oci comment).
       - name: Load each archive and check its identity
         run: |
-          for crate in paigasus-iam paigasus-gateway; do
+          for crate in paigasus-iam paigasus-gateway paigasus-agent-host; do
             ci/images/run.sh load-oci "out/${crate}-${ARCH}.oci.tar" "${crate}:dev"
           done
 
@@ -173,10 +176,6 @@ jobs:
         run: |
           ci/images/run.sh smoke gateway
           ci/images/run.sh smoke iam
-
-      - name: Build and smoke the agent host (no release chain, SMA-786)
-        run: |
-          ci/images/run.sh build agent-host
           ci/images/run.sh smoke agent-host
 
       - name: Rehearse the publish steps against local registries
@@ -189,7 +188,7 @@ jobs:
       # in this job. So the floor takes --arch.
       - name: SBOM for each archive
         run: |
-          for key in iam gateway; do
+          for key in iam gateway agent-host; do
             crate="paigasus-${key}"
             syft "oci-archive:out/${crate}-${ARCH}.oci.tar" -o "spdx-json=sbom-${crate}-${ARCH}.spdx.json"
             summary="$(bash ci/python-env/run.sh script ci/images/release_decision.py sbom-summary "sbom-${crate}-${ARCH}.spdx.json")"

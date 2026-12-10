@@ -80,6 +80,11 @@ render_one "iam-dpop" --set zones.gateway.enabled=false \
 # SMA-753. A byte pin of the history-conditions projection: the env entry and its comment.
 render_one "iam-history-conditions" --set zones.gateway.enabled=false \
   --set zones.iam.backend.toolPolicies.historyConditions=true
+# SMA-911. A byte pin of the agent host. A values FILE, not --set only: a values file gives
+# float64 numbers and --set gives int64 (spec 5.6). configToml is the file that the crate test
+# the_chart_golden_config_boots parses.
+render_one "agent-host" -f "$HERE/agent-host/values.yaml" \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
 
 if [ "$ec" -eq 0 ]; then echo "== chart render OK =="; fi
 exit "$ec"

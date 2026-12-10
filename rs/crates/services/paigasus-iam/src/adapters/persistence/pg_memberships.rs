@@ -7,11 +7,13 @@
 //! never race past them. `detach` cascades an org membership's removal onto the same
 //! principal's team/project memberships in that org (rule 5), also in one transaction.
 //!
-//! **Listing guards (SMA-649).** `MembershipKindQuery::list_of_kind` is the wire listing. It
+//! **Listing guards (SMA-649).** `MembershipListQuery::list` is the wire listing. It
 //! confirms the supplied PRN against the stored row on both axes before any row is read:
 //! `node_list_sql` for a node, `principal_list_uuid` for a principal (`NotFound` if absent,
-//! `PrnMismatch` on a difference). `MembershipRepository::list_by_principal` filters on a bare
-//! uuid and is for server-resolved ids only (authn introspection).
+//! `PrnMismatch` on a difference). `MembershipRepository::list_by_principal_uuid_trusted`
+//! filters on a bare uuid and confirms no PRN. It is for trusted callers only: the caller holds
+//! a `PrincipalId` that the server resolved, or the caller confirmed the supplied PRN against
+//! the stored principal before the call.
 
 use super::entities::{membership, organization, principal, project, team};
 use super::map_err;
@@ -19,7 +21,7 @@ use super::uow::{SeaOrmTransaction, recover_txn};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::{
-    Membership, MembershipAxis, MembershipKindQuery, MembershipRecord, MembershipRepository, NodeStatus, PreconditionKind, PrincipalId, PrincipalKind, RepositoryError, Stamp, TenancyNodeRef,
+    Membership, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, NodeStatus, PreconditionKind, PrincipalId, PrincipalKind, RepositoryError, Stamp, TenancyNodeRef,
     Transaction,
 };
 use paigasus_kernel::Prn;
@@ -61,9 +63,10 @@ fn model_to_actor(raw: Option<String>) -> Option<PrincipalId> {
     raw.and_then(|s| Prn::parse(&s).ok()).map(PrincipalId::from_prn)
 }
 
-/// Row shape shared by every raw-SQL membership listing (`find`/`list_by_principal`/
-/// `list_by_node`): each variant of the union joins `membership` to its own target's table
-/// for that node's prn (D5: memberships carry no prn of their own, only the FK uuid).
+/// Row shape shared by every raw-SQL membership listing (`find`,
+/// `list_by_principal_uuid_trusted` and `MembershipListQuery::list`): each variant of the union
+/// joins `membership` to its own target's table for that node's prn (D5: memberships carry no
+/// prn of their own, only the FK uuid).
 #[derive(Debug, Clone, FromQueryResult)]
 struct MembershipRow {
     id: Uuid,
@@ -101,8 +104,9 @@ SELECT m.id, pr.prn, pj.prn, m.created_at, m.created_by FROM "membership" m
   JOIN "principal" pr ON pr.id = m.principal_id JOIN "project" pj ON pj.id = m.project_id
  WHERE m.id = $1"#;
 
-/// `list_by_principal`'s UNION-ALL shape (binding SQL), `ORDER BY created_at, id` (rule 9)
-/// with `LIMIT`/`OFFSET` bind params. `$4` is the SMA-676 kind filter; NULL = any kind.
+/// The UNION-ALL shape of the principal axis, shared by `list_by_principal_uuid_trusted` and
+/// the principal arm of `MembershipListQuery::list` (binding SQL), `ORDER BY created_at, id`
+/// (rule 9) with `LIMIT`/`OFFSET` bind params. `$4` is the SMA-676 kind filter; NULL = any kind.
 const LIST_BY_PRINCIPAL_SQL: &str = r#"
 SELECT m.id, pr.prn AS principal_prn, o.prn AS node_prn, m.created_at, m.created_by
   FROM "membership" m JOIN "principal" pr ON pr.id = m.principal_id
@@ -118,9 +122,9 @@ SELECT m.id, pr.prn, pj.prn, m.created_at, m.created_by FROM "membership" m
  WHERE m.principal_id = $1 AND ($4::text IS NULL OR pr.kind = $4)
 ORDER BY created_at, id LIMIT $2 OFFSET $3"#;
 
-/// `list_by_node`'s single-target-table shape (no UNION needed — the node kind is already
-/// known from the resolved ref), same ordering/pagination as `list_by_principal`. `$4` is the
-/// SMA-676 kind filter; NULL = any kind.
+/// `MembershipListQuery::list`'s node-axis single-target-table shape (no UNION needed — the
+/// node kind is already known from the resolved ref), same ordering/pagination as
+/// `list_by_principal_uuid_trusted`. `$4` is the SMA-676 kind filter; NULL = any kind.
 const LIST_BY_ORG_SQL: &str = r#"
 SELECT m.id, pr.prn AS principal_prn, o.prn AS node_prn, m.created_at, m.created_by
   FROM "membership" m JOIN "principal" pr ON pr.id = m.principal_id
@@ -374,13 +378,8 @@ impl MembershipRepository for PgMembershipRepository {
         Ok(deleted)
     }
 
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         self.list_rows(LIST_BY_PRINCIPAL_SQL, principal, None, limit, offset).await
-    }
-
-    async fn list_by_node(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-        let (sql, node_uuid) = self.node_list_sql(node).await?;
-        self.list_rows(sql, node_uuid, None, limit, offset).await
     }
 }
 
@@ -434,8 +433,8 @@ impl PgMembershipRepository {
 /// kind). Both arms run their guard first: `principal_list_uuid` for a principal,
 /// `node_list_sql` for a node.
 #[async_trait]
-impl MembershipKindQuery for PgMembershipRepository {
-    async fn list_of_kind(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+impl MembershipListQuery for PgMembershipRepository {
+    async fn list(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         match axis {
             MembershipAxis::Principal(principal) => {
                 let principal_uuid = self.principal_list_uuid(principal).await?;
