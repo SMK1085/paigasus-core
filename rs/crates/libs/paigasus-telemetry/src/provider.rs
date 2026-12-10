@@ -17,7 +17,7 @@ use opentelemetry_sdk::trace::{BatchConfigBuilder, BatchSpanProcessor, SdkTracer
 use tokio::task::JoinSet;
 use tracing::Level;
 use tracing_subscriber::Layer as _;
-use tracing_subscriber::filter::Targets;
+use tracing_subscriber::filter::{FilterExt as _, Targets, filter_fn};
 
 use crate::config::{ExporterConfig, OtlpExporterConfig, TracesConfig, read_headers_file};
 use crate::error::InitError;
@@ -216,7 +216,12 @@ where
         builder = builder.with_span_processor(Delegate(processor.clone()));
     }
     let provider = builder.build();
-    let filter = Targets::new().with_target("paigasus::core", Level::INFO).with_target("paigasus_agent_host", Level::INFO);
+    let targets = Targets::new().with_target("paigasus::core", Level::INFO).with_target("paigasus_agent_host", Level::INFO);
+    // tracing-opentelemetry 0.34.0 sets `Status::error("")` on the span for each ERROR event, and
+    // no layer flag stops it (`layer.rs:1444-1463`). Spec R7: an error event sets no status. So
+    // ERROR events never reach this layer; they stay in the JSON log. Spans of every level pass,
+    // and a span status recorded through `otel.status_code` or `otel.status_description` stays.
+    let filter = targets.and(filter_fn(|meta| !(meta.is_event() && *meta.level() == Level::ERROR)));
     let layer = tracing_opentelemetry::layer()
         .with_tracer(provider.tracer(service.name))
         .with_location(false)
@@ -237,7 +242,7 @@ where
 mod tests {
     use super::*;
     use crate::observer::DropReason;
-    use crate::testing::{Counts, capture, capture_blocking, collector, finished, resource_of, traces_config};
+    use crate::testing::{Counts, FinishedSpan, capture, capture_blocking, collector, finished, resource_of, traces_config};
     use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
     use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
     use prost::Message as _;
@@ -373,11 +378,18 @@ mod tests {
             tracing::error!(target: T, error = "boom", "failed");
             tracing::error!(target: T, error = "boom");
             tracing::error!(target: T, error = &io as &(dyn std::error::Error + 'static));
+            // WARN events pass. Their `error` fields would hit each of the four `with_error_*`
+            // flags if one were on.
+            tracing::warn!(target: T, "careful");
+            tracing::warn!(target: T, error = "boom");
+            tracing::warn!(target: T, error = &io as &(dyn std::error::Error + 'static));
         });
         let a = cap.spans("a");
         assert_eq!(a.len(), 1);
         let span = &a[0];
-        assert_eq!(span.events.len(), 3, "positive control: {span:?}");
+        assert_eq!(span.events.len(), 3, "only the three WARN events: {span:?}");
+        assert!(span.events.iter().all(|e| e.attributes.get("level").map(String::as_str) == Some("WARN")), "{span:?}");
+        assert!(span.events.iter().any(|e| e.name == "careful"), "positive control: {span:?}");
         assert!(!span.status_error, "the status is Unset: {span:?}");
         assert_eq!(span.status_description, "");
         assert!(span.events.iter().all(|e| e.name != "exception"), "{span:?}");
@@ -387,39 +399,56 @@ mod tests {
         }
     }
 
-    /// The form the host uses for the run status (spec 7.3): the span declares
-    /// `otel.status_description` empty and records the class into it. tracing-opentelemetry turns
-    /// that into `Status::error(<class>)` (`layer.rs:542-543`). It wins over the `Error("")` of an
-    /// earlier error event in both span states: in the builder state `layer.rs:230-232`
-    /// overwrites the status; in the started state the SDK `Span::set_status` keeps the greater
-    /// status (`span.rs:153-161`), and `Error("transient")` is greater than `Error("")`.
-    #[test]
-    fn a_recorded_status_after_an_error_event_wins() {
+    /// Record `field = value` on three spans: one while entered, one after the exit, and one
+    /// that is never entered (it stays in the builder state until it closes). Each span gets a
+    /// WARN event first. Returns the exported spans by state.
+    fn record_status_in_three_states(field: &str, value: &str) -> Vec<(&'static str, FinishedSpan)> {
         let cfg = traces_config(&[("a", &["agent_host.run"], false)]);
         let (cap, _guard) = capture(&cfg);
-        let inside = tracing::info_span!(target: T, "agent_host.run", which = "inside", otel.status_description = tracing::field::Empty);
+        let new_span = |which: &'static str| tracing::info_span!(target: T, "agent_host.run", which, otel.status_code = tracing::field::Empty, otel.status_description = tracing::field::Empty);
+        let inside = new_span("inside");
         inside.in_scope(|| {
-            tracing::error!(target: T, error = "boom");
-            inside.record("otel.status_description", "transient");
+            tracing::warn!(target: T, "w");
+            inside.record(field, value);
         });
         drop(inside);
-        let after = tracing::info_span!(target: T, "agent_host.run", which = "after", otel.status_description = tracing::field::Empty);
-        after.in_scope(|| tracing::error!(target: T, error = "boom"));
-        after.record("otel.status_description", "deterministic");
+        let after = new_span("after");
+        after.in_scope(|| tracing::warn!(target: T, "w"));
+        after.record(field, value);
         drop(after);
-        // Never entered, so the span stays in the builder state until it closes.
-        let idle = tracing::info_span!(target: T, "agent_host.run", which = "idle", otel.status_description = tracing::field::Empty);
-        tracing::error!(target: T, parent: &idle, error = "boom");
-        idle.record("otel.status_description", "host_fault");
+        let idle = new_span("idle");
+        tracing::warn!(target: T, parent: &idle, "w");
+        idle.record(field, value);
         drop(idle);
-        let a = cap.spans("a");
-        assert_eq!(a.len(), 3, "{a:?}");
-        for (which, class) in [("inside", "transient"), ("after", "deterministic"), ("idle", "host_fault")] {
-            let span = a.iter().find(|s| s.attributes.get("which").map(String::as_str) == Some(which)).expect("span");
-            assert_eq!(span.events.len(), 1, "positive control: the error event is in the span: {span:?}");
-            assert!(span.status_error, "{span:?}");
-            assert_eq!(span.status_description, class);
-            assert!(!span.attributes.keys().any(|k| k.starts_with("otel.")), "{span:?}");
+        let spans = cap.spans("a");
+        assert_eq!(spans.len(), 3, "{spans:?}");
+        ["inside", "after", "idle"]
+            .into_iter()
+            .map(|which| {
+                let span = spans.iter().find(|s| s.attributes.get("which").map(String::as_str) == Some(which)).expect("span").clone();
+                assert_eq!(span.events.len(), 1, "positive control: {span:?}");
+                assert!(!span.attributes.keys().any(|k| k.starts_with("otel.")), "{span:?}");
+                (which, span)
+            })
+            .collect()
+    }
+
+    /// Helikon core 0.9.0 records `otel.status_code = "ERROR"` with no description (for example
+    /// `agent.rs:714`). tracing-opentelemetry makes that `Error("")` (`layer.rs:199-205`).
+    #[test]
+    fn a_helikon_style_status_code_error_is_kept() {
+        for (which, span) in record_status_in_three_states("otel.status_code", "ERROR") {
+            assert!(span.status_error, "{which}: {span:?}");
+        }
+    }
+
+    /// The host form for the run status (spec 7.3): `otel.status_description = <class>`. It
+    /// becomes `Error(<class>)` (`layer.rs:542-543`). It names no OTel type (R11).
+    #[test]
+    fn a_recorded_status_description_is_kept() {
+        for (which, span) in record_status_in_three_states("otel.status_description", "transient") {
+            assert!(span.status_error, "{which}: {span:?}");
+            assert_eq!(span.status_description, "transient", "{which}");
         }
     }
 
