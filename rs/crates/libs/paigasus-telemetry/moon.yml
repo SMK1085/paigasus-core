@@ -23,3 +23,10 @@ fileGroups:
   upstreams:
     - '/rs/crates/libs/paigasus-logging/src/**/*'
     - '/rs/crates/libs/paigasus-logging/Cargo.toml'
+
+tasks:
+  build:
+    deps: ['^:build']
+  test:
+    deps: ['^:build']
+  # `lint` needs no declaration here: `.moon/tasks/rust.yml` already gives it `^:build`.
