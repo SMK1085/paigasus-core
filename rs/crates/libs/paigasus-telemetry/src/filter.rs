@@ -7,6 +7,7 @@
 
 use crate::observer::{DropReason, TraceExportObserver};
 use crate::sampler::mask_of;
+use opentelemetry::trace::Status;
 use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -123,6 +124,12 @@ impl<P> FilteringProcessor<P> {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// The spans that wait in the queue or in an export.
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
 }
 
 impl<P: SpanProcessor> SpanProcessor for FilteringProcessor<P> {
@@ -133,6 +140,12 @@ impl<P: SpanProcessor> SpanProcessor for FilteringProcessor<P> {
     fn on_end(&self, mut span: SpanData) {
         if mask_of(span.span_context.trace_state()) & 1u32.checked_shl(self.index).unwrap_or(0) == 0 {
             return;
+        }
+        // tracing-opentelemetry 0.34.0 sets `Status::error("")` for every ERROR-level event, and
+        // no layer flag turns that off (`layer.rs:1444-1463`). R7: an error event sets no status.
+        // The host sets the run status with a description, so an empty one is the event's.
+        if matches!(&span.status, Status::Error { description } if description.is_empty()) {
+            span.status = Status::Unset;
         }
         clean(&mut span.attributes, self.capture_content);
         for event in &mut span.events.events {
@@ -161,6 +174,8 @@ impl<P: SpanProcessor> SpanProcessor for FilteringProcessor<P> {
         self.inner.shutdown_with_timeout(timeout)
     }
 
+    // Production does not use this forward: the provider holds the filter through an `Arc`, so
+    // `build` sets the resource on the batch processor before it wraps it.
     fn set_resource(&mut self, resource: &Resource) {
         self.inner.set_resource(resource);
     }

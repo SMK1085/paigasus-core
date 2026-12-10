@@ -273,6 +273,7 @@ fn is_loopback(url: &Url) -> bool {
 }
 
 /// The headers of a `headers_file`. The values are secrets, so `Debug` prints the names only.
+#[derive(Default)]
 pub struct SecretHeaders(HeaderMap);
 
 impl SecretHeaders {

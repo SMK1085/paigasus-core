@@ -17,6 +17,9 @@ http.workspace = true
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace"] }
 opentelemetry-http = { version = "=0.33.1", default-features = false }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "trace"] }
+tracing-opentelemetry = { version = "=0.34.0", default-features = false }
+tracing-subscriber.workspace = true
 reqwest.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 bytes.workspace = true
@@ -30,6 +33,8 @@ figment.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
 futures = { workspace = true, features = ["executor"] }
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost.workspace = true
 # Temporary until SMA-912 merges: tests build a reqwest client, which needs a rustls provider.
 rustls.workspace = true
 
