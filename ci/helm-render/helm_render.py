@@ -122,13 +122,9 @@ FALLBACK_8C_ARGS = (*CLEARED_TAGS,
 
 # Row 8c (SMA-696 D2a). A chain key that has no release yet, mapped to the reason. Row 8c needs no
 # tag for a listed key, and FAILS when a listed key has a tag, so an entry goes away at the first
-# release. It ships with one entry per chain that has no tag yet. The self-test asserts each key is
-# a chain key and each reason is non-empty. The PR that removes the last entry restores the
-# "must ship empty" assertion.
-UNRELEASED_CHAINS: dict[str, str] = {
-    "agent-host": "SMA-911 adds the chain; the tag paigasus-agent-host-v0.4.0 comes with its first"
-                  " release. Remove this entry in the PR right after that release.",
-}
+# release. It ships empty: the self-test fails on any entry. A PR that adds a chain may add an
+# entry, and must then change that assertion until the PR right after the first release.
+UNRELEASED_CHAINS: dict[str, str] = {}
 APP_VERSION_ROW = "8c chart-app-version"
 
 # Check 4's pod-level identity (spec § 5, check 4). A container may omit these keys, but may not
@@ -1502,8 +1498,8 @@ def self_test():
     r8c = (APP_VERSION_ROW,)
     tags8c = frozenset(f"paigasus-{k}-v0.1.0" for k in reg)
     fallback = synthetic(both, tags={"iam": "0.1.0", "gateway": "0.1.0"}, backend_tag="0.1.0")
-    # The live UNRELEASED_CHAINS names chains that the fixture registry `reg` does not have. Each
-    # row therefore runs with an empty map, unless the row passes its own `unreleased=`.
+    # Each row runs with an empty map, unless the row passes its own `unreleased=`. So a later
+    # entry in the live UNRELEASED_CHAINS cannot change these rows.
     c8c = lambda *a, **k: check8c(*a, **{"unreleased": {}, **k})  # noqa: E731
 
     expect("check8c good", [c8c("0.1.0", reg, tags8c, fallback)], passing=r8c)
@@ -1543,12 +1539,8 @@ def self_test():
     expect("check8c a values_path chain renders in the fallback", [c8c("0.1.0", reg8c_vp, tags_vp, fallback_vp)], passing=r8c)
     expect_detail("check8c a values_path chain renders no image in the fallback",
                   c8c("0.1.0", reg8c_vp, tags_vp, fallback), "the empty-tag render holds no repo/agent-host image")
-    live_keys = set(chain_registry())
-    for key, reason in UNRELEASED_CHAINS.items():
-        if key not in live_keys:
-            failures.append(f"UNRELEASED_CHAINS lists {key!r}, which is no chain in ci/images/chains.toml")
-        if not isinstance(reason, str) or not reason.strip():
-            failures.append(f"UNRELEASED_CHAINS[{key!r}] needs a non-empty reason")
+    if UNRELEASED_CHAINS != {}:
+        failures.append(f"UNRELEASED_CHAINS must ship empty, got {UNRELEASED_CHAINS}")
 
     class _GitProc:
         def __init__(self, rc, out=""):

@@ -602,9 +602,9 @@ mod tests {
         }
     }
 
-    /// `list_by_principal` fake: a plain, insertion-ordered map keyed by principal uuid.
+    /// `list_by_principal_uuid_trusted` fake: a plain, insertion-ordered map keyed by principal uuid.
     /// The other `MembershipRepository` methods are unused by `AuthenticateToken` (it only
-    /// ever calls `list_by_principal`, D13) and panic if invoked so a wiring mistake fails
+    /// ever calls `list_by_principal_uuid_trusted`, D13) and panic if invoked so a wiring mistake fails
     /// loudly instead of silently returning nonsense.
     #[derive(Clone, Default)]
     struct InMemoryMemberships {
@@ -645,13 +645,10 @@ mod tests {
         async fn detach_in(&self, _tx: &dyn Transaction, _id: Uuid) -> Result<Vec<MembershipRecord>, RepositoryError> {
             unimplemented!("AuthenticateToken never calls detach_in")
         }
-        async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+        async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
             let rows = self.rows.lock().unwrap();
             let items = rows.get(&principal).cloned().unwrap_or_default();
             Ok(items.into_iter().skip(offset as usize).take(limit as usize).collect())
-        }
-        async fn list_by_node(&self, _node: &TenancyNodeRef, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-            unimplemented!("AuthenticateToken never calls list_by_node")
         }
     }
 

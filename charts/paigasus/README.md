@@ -426,8 +426,8 @@ Rules for the templates:
 - No secret goes into the ConfigMap. The database DSN comes from `agentHost.database.existingSecret`
   (key `database-url`). The gateway key and the `secretFiles` entries are mounted files.
 - Row 8a of `repo:helm-render` reads the image tag through `values_path` in
-  `ci/images/chains.toml`. The agent-host chain is `agent-host`. Row 8c lists it in
-  `UNRELEASED_CHAINS` until its first release. The next pull request after the release removes it.
+  `ci/images/chains.toml`. The agent-host chain is `agent-host`. Row 8c needs the tag
+  `paigasus-agent-host-v<appVersion>`. The first release was 0.4.0.
 
 The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh` checks each one.
 
