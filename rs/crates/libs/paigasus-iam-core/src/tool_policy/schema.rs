@@ -18,7 +18,9 @@ use super::model::{ToolEntry, ToolKind};
 /// Revision 2 (SMA-855 spec section 6.13.1) adds `context.max_severity` (`Long`) and
 /// `CallInfo.hosts` (`Set<String>`). Both are additions only, so the re-compile job keeps every
 /// live set current (`outputs_equivalent_for_recompile`).
-pub const TOOL_SCHEMA_REVISION: u32 = 2;
+///
+/// Revision 3 adds `context.request.key` (`String`, required). It is an addition only.
+pub const TOOL_SCHEMA_REVISION: u32 = 3;
 
 /// The Cedar entity type of every tool action.
 pub const ACTION_NAMESPACE: &str = "Pgs::Gateway::Action";
@@ -74,7 +76,8 @@ pub fn base_schema_json() -> Value {
                     "attributes": {
                         "scope": { "type": "String", "required": true },
                         "ingress": { "type": "String", "required": true },
-                        "model": { "type": "String", "required": true }
+                        "model": { "type": "String", "required": true },
+                        "key": { "type": "String", "required": true }
                     }
                 },
                 "SessionInfo": {
@@ -416,8 +419,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_request_record_declares_a_required_key() {
+        let s = base_schema_json();
+        assert_eq!(s["Pgs::Gateway"]["commonTypes"]["RequestInfo"]["attributes"]["key"], json!({"type": "String", "required": true}));
+    }
+
+    #[test]
+    fn a_policy_on_context_request_key_validates() {
+        let schema = tenant_schema_json(&[]);
+        assert_valid("forbid (principal, action, resource) when { context.request.key == \"k\" };", schema);
+    }
+
     /// The `blake3` hash of the schema output that `TOOL_SCHEMA_REVISION` pins.
-    const EXPECTED_TOOL_SCHEMA_HASH: &str = "8f608ec7998f01180b2a178dcea7f3d4f20dcd55a7d580ea6243a52e9540e77d";
+    const EXPECTED_TOOL_SCHEMA_HASH: &str = "162baab7ffc261f406506dbf5950d3c40489094de37be2517a091464351952e2";
 
     /// The pin test for `TOOL_SCHEMA_REVISION` (spec section 6.2), in the style of
     /// `starter_policy_content_is_pinned_to_the_declared_revision` in `authz/roles.rs`.

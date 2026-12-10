@@ -21,7 +21,7 @@ const DAY_MS: u64 = 86_400_000;
 const BIN: &str = env!("CARGO_BIN_EXE_paigasus-policy-compiler");
 
 /// The `blake3` hash of the golden results that `COMPILER_GENERATION` pins.
-const EXPECTED_GOLDEN_HASH: &str = "b163461c7d755ea5de7aa2704244f1446a3b026e9f4651a2d37a895344bef415";
+const EXPECTED_GOLDEN_HASH: &str = "49f3be6b52b8391fbebcae9884f4d6f6d8285535956219ad671f90885c83c282";
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

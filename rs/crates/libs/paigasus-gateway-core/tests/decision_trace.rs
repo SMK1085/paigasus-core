@@ -329,6 +329,8 @@ fn fixtures() -> Vec<(&'static str, String)> {
     writeln!(log, "{}", line(&rec(Duration::from_secs(9100), "read_file", "gpt (x) \"q\" \\ \n end"))).unwrap();
     // A record with a Cedar detail: a non-empty `findings` list and `declared: "yes"` go through the real parser.
     let mut with_cedar = rec(Duration::from_secs(20_000), "search", "gpt-4o");
+    // A non-empty key: the replay proves a non-empty `request.key` against the schema.
+    with_cedar.api_key_id = Some("k1".into());
     with_cedar.cedar = Some(CedarDetail::new(
         Effect::Allow,
         vec![],

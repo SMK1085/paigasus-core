@@ -9,6 +9,7 @@ namespace Pgs::Gateway {
 
   type RequestInfo = {
     ingress: __cedar::String,
+    key: __cedar::String,
     model: __cedar::String,
     scope: __cedar::String
   };

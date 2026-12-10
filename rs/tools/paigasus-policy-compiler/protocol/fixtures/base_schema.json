@@ -119,6 +119,10 @@
             "required": true,
             "type": "String"
           },
+          "key": {
+            "required": true,
+            "type": "String"
+          },
           "model": {
             "required": true,
             "type": "String"

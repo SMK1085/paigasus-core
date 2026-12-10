@@ -633,7 +633,7 @@ async fn two_concurrent_runs_write_one_held_row() {
 }
 
 /// The output of an echo compiler for `source`, at schema revision 1: the current schema without
-/// the two attributes that revision 2 added (SMA-855 spec section 6.13.1).
+/// the attributes that revisions 2 and 3 added (SMA-855 spec section 6.13.1).
 fn revision_1_output(key: ToolPolicySetKey, source: &str) -> paigasus_iam_core::tool_policy::CompiledOutput {
     use paigasus_iam_core::tool_policy::{CompiledOutput, base_schema_json, tenant_schema_json};
     let mut schema = match key {
@@ -645,6 +645,7 @@ fn revision_1_output(key: ToolPolicySetKey, source: &str) -> paigasus_iam_core::
         assert!(action["appliesTo"]["context"]["attributes"].as_object_mut().unwrap().remove("max_severity").is_some());
     }
     assert!(gateway["commonTypes"]["CallInfo"]["attributes"].as_object_mut().unwrap().remove("hosts").is_some());
+    assert!(gateway["commonTypes"]["RequestInfo"]["attributes"].as_object_mut().unwrap().remove("key").is_some());
     CompiledOutput {
         cedar_policies: source.to_owned(),
         cedar_schema_json: schema,
@@ -698,7 +699,7 @@ async fn an_additive_revision_and_generation_bump_keeps_every_live_set_current()
     use prost::Message;
 
     const FLOOR: &str = "@id(\"floor-deny\")\nforbid(principal, action in Pgs::Gateway::Action::\"Unregistered\", resource);\n";
-    assert_eq!(TOOL_SCHEMA_REVISION, 2, "this test is the revision-2 rollout");
+    assert_eq!(TOOL_SCHEMA_REVISION, 3, "this test is the revision-3 rollout");
 
     let Some(e) = env().await else { return };
     let mut orgs = [seed_org(&e.db).await, seed_org(&e.db).await];
@@ -746,7 +747,7 @@ async fn an_additive_revision_and_generation_bump_keeps_every_live_set_current()
     assert_eq!(
         scalar(
             &e.db,
-            "SELECT count(*) AS n FROM tool_policy_set_version WHERE status = 'live' AND version = 2 AND compiler_generation = 3 AND schema_revision = 2".into(),
+            "SELECT count(*) AS n FROM tool_policy_set_version WHERE status = 'live' AND version = 2 AND compiler_generation = 3 AND schema_revision = 3".into(),
             "n"
         )
         .await,
@@ -755,14 +756,15 @@ async fn an_additive_revision_and_generation_bump_keeps_every_live_set_current()
     assert!(e.repo.stale_live_versions(3, TOOL_SCHEMA_REVISION).await.unwrap().is_empty(), "every live set is current");
     for key in [ToolPolicySetKey::Floor, ToolPolicySetKey::Tenant(orgs[0]), ToolPolicySetKey::Tenant(orgs[1])] {
         let v = e.repo.live(&key).await.unwrap().expect("a live version");
-        assert_eq!((v.version, v.origin, v.compiler_generation, v.schema_revision), (2, VersionOrigin::Recompile, 3, 2), "{key:?}");
+        assert_eq!((v.version, v.origin, v.compiler_generation, v.schema_revision), (2, VersionOrigin::Recompile, 3, 3), "{key:?}");
         let set = pb::CompiledToolPolicySet::decode(v.compiled.as_slice()).expect("decode");
-        assert_eq!((set.compiler_generation, set.schema_revision), (3, 2), "{key:?}");
+        assert_eq!((set.compiler_generation, set.schema_revision), (3, 3), "{key:?}");
         let schema: serde_json::Value = serde_json::from_str(&set.cedar_schema).unwrap();
         assert!(
             schema["Pgs::Gateway"]["commonTypes"]["CallInfo"]["attributes"]["hosts"].is_object(),
-            "{key:?} stores the revision-2 schema"
+            "{key:?} stores the revision-3 schema"
         );
+        assert!(schema["Pgs::Gateway"]["commonTypes"]["RequestInfo"]["attributes"]["key"].is_object(), "{key:?} stores request.key");
     }
 
     // A catalog write now succeeds.

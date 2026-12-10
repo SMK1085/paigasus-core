@@ -30,6 +30,10 @@
                 "type": "EntityOrCommon",
                 "name": "__cedar::String"
               },
+              "key": {
+                "type": "EntityOrCommon",
+                "name": "__cedar::String"
+              },
               "model": {
                 "type": "EntityOrCommon",
                 "name": "__cedar::String"
