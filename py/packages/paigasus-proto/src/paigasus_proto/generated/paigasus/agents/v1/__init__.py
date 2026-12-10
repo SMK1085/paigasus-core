@@ -631,10 +631,19 @@ class Credential(betterproto2.Message):
     kind: "CredentialKind | None" = betterproto2.field(
         5, betterproto2.TYPE_MESSAGE, optional=True
     )
+    """
+    Display only. A response sets the kind and, for the OAuth kinds, `token_url` and `scopes`.
+    The other fields of the kind (header, format, username, client_id, audience, client_auth)
+    are always empty or UNSPECIFIED. They do not show the stored value.
+    """
 
     binding: "CredentialBinding | None" = betterproto2.field(
         6, betterproto2.TYPE_MESSAGE, optional=True
     )
+    """
+    Display only. A response always leaves `upstream_ca_pem` empty. It does not show the stored
+    value.
+    """
 
     state: "CredentialState" = betterproto2.field(
         7, betterproto2.TYPE_ENUM, default_factory=lambda: CredentialState(0)
@@ -723,9 +732,11 @@ default_message_pool.register_message(
 @dataclass(eq=False, repr=False)
 class CredentialSecret(betterproto2.Message):
     """
-    The secret of a credential. A request carries it. No response returns it. For
-    OAuthClientCredentials the client secret is in `value`. `client_secret` is not used by any
-    kind today. The host must convert this message at once into its redacting domain type, and
+    The secret of a credential. A request carries it. No response returns it. For OAuthRefresh,
+    `value` is the refresh token and `client_secret` is the optional client secret, at most 4096
+    bytes. For OAuthClientCredentials, `value` is the client secret. For every other kind,
+    `client_secret` must be empty, and the host refuses a request that sets it. `value` has 16 to
+    65536 bytes. The host must convert this message at once into its redacting domain type, and
     must never log it or print it with Debug.
     """
 

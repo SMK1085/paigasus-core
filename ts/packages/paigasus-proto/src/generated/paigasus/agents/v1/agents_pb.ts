@@ -1276,9 +1276,11 @@ export const RedriveDeliveryResponseSchema: GenMessage<RedriveDeliveryResponse> 
   messageDesc(file_paigasus_agents_v1_agents, 40);
 
 /**
- * The secret of a credential. A request carries it. No response returns it. For
- * OAuthClientCredentials the client secret is in `value`. `client_secret` is not used by any
- * kind today. The host must convert this message at once into its redacting domain type, and
+ * The secret of a credential. A request carries it. No response returns it. For OAuthRefresh,
+ * `value` is the refresh token and `client_secret` is the optional client secret, at most 4096
+ * bytes. For OAuthClientCredentials, `value` is the client secret. For every other kind,
+ * `client_secret` must be empty, and the host refuses a request that sets it. `value` has 16 to
+ * 65536 bytes. The host must convert this message at once into its redacting domain type, and
  * must never log it or print it with Debug.
  *
  * @generated from message paigasus.agents.v1.CredentialSecret
@@ -1537,11 +1539,18 @@ export type Credential = Message<"paigasus.agents.v1.Credential"> & {
   name: string;
 
   /**
+   * Display only. A response sets the kind and, for the OAuth kinds, `token_url` and `scopes`.
+   * The other fields of the kind (header, format, username, client_id, audience, client_auth)
+   * are always empty or UNSPECIFIED. They do not show the stored value.
+   *
    * @generated from field: paigasus.agents.v1.CredentialKind kind = 5;
    */
   kind?: CredentialKind | undefined;
 
   /**
+   * Display only. A response always leaves `upstream_ca_pem` empty. It does not show the stored
+   * value.
+   *
    * @generated from field: paigasus.agents.v1.CredentialBinding binding = 6;
    */
   binding?: CredentialBinding | undefined;
