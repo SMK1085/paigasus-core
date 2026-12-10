@@ -366,6 +366,9 @@ tasks:
       - 'rs/crates/libs/paigasus-observability/**/*'
       # The anchor check reads every runbook that a rule's runbook_url names (SMA-910).
       - 'docs/ops/RUNBOOK-*.md'
+      # SMA-911: the chart's PrometheusRule carries a byte copy of agent-host.rules.yml. The
+      # drift test compares the two, so a change to the copy alone must run this task.
+      - 'charts/paigasus/files/**/*'
       # Compiles and links from inside `rs/`, so cargo reads this file on its upward walk and it
       # influences this task's output (SMA-594). Same argument as parity-corpus-drift above.
       - 'rs/.cargo/config.toml'

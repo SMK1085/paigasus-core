@@ -238,6 +238,19 @@ fn every_runbook_url_anchor_is_a_heading_of_its_file() {
 }
 
 #[test]
+fn chart_rules_copy_is_byte_equal_to_the_source() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../..");
+    let source = "ops/observability/prometheus/rules/agent-host.rules.yml";
+    let copy = "charts/paigasus/files/agent-host.rules.yml";
+    let a = std::fs::read(format!("{root}/{source}")).unwrap_or_else(|e| panic!("cannot read {source}: {e}"));
+    let b = std::fs::read(format!("{root}/{copy}")).unwrap_or_else(|e| panic!("cannot read {copy}: {e}"));
+    assert!(
+        a == b,
+        "{copy} differs from {source}. The chart PrometheusRule must carry the same rules. Fix: cp {source} {copy}, then re-baseline the agent-host golden (charts/paigasus/tests/render.sh --update)"
+    );
+}
+
+#[test]
 fn heading_slug_follows_the_github_rule() {
     assert_eq!(heading_slug("### AgentHostSchedulerStale"), "agenthostschedulerstale");
     assert_eq!(heading_slug("## 4. Alerts → runbook entries"), "4-alerts--runbook-entries");
