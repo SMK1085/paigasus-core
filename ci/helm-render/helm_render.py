@@ -756,8 +756,9 @@ def chain_registry(path=CHAINS_TOML):
         if not isinstance(entry, dict) or not all(
                 isinstance(entry.get(f), str) and entry.get(f) for f in ("kind", "version_file", "ghcr")):
             raise InfraError(f"{path}: [chain.{key}] needs string kind, version_file and ghcr values")
-        if "values_path" in entry and not (isinstance(entry["values_path"], str) and entry["values_path"]):
-            raise InfraError(f"{path}: [chain.{key}] values_path must be a non-empty string")
+        vp = entry.get("values_path")
+        if "values_path" in entry and not (isinstance(vp, str) and all(vp.split("."))):
+            raise InfraError(f"{path}: [chain.{key}] values_path must be a non-empty string of non-empty dotted keys")
     return chains
 
 
@@ -1428,8 +1429,8 @@ def self_test():
         return v
 
     expect("check8a values_path good", [check8a(vals_vp(), reg_vp, vers_vp)], passing=r8a)
-    expect("check8a values_path a tag that differs from the version",
-           [check8a(vals_vp(tag="0.3.0"), reg_vp, vers_vp)], fail=r8a)
+    expect_detail("check8a values_path a tag that differs from the version",
+                  check8a(vals_vp(tag="0.3.0"), reg_vp, vers_vp), "Update the tag in the same PR")
     expect_detail("check8a values_path names no image block",
                   check8a(vals_vp(), {**reg_vp, "agent-host": {**reg_vp["agent-host"], "values_path": "agentHostX"}}, vers_vp),
                   "$.agentHostX.image")
@@ -1469,6 +1470,11 @@ def self_test():
         expect_infra("chain_registry: an empty values_path", lambda: chain_registry(root / "vp.toml"))
         (root / "vp2.toml").write_text('[chain.a]\nkind = "cargo"\nversion_file = "x"\nghcr = "g"\nvalues_path = 1\n')
         expect_infra("chain_registry: a values_path that is not a string", lambda: chain_registry(root / "vp2.toml"))
+        for n, bad in enumerate(("a..b", "a.", ".a")):
+            (root / f"vp3-{n}.toml").write_text(
+                f'[chain.a]\nkind = "cargo"\nversion_file = "x"\nghcr = "g"\nvalues_path = "{bad}"\n')
+            expect_infra(f"chain_registry: a values_path with an empty segment {bad!r}",
+                         lambda n=n: chain_registry(root / f"vp3-{n}.toml"))
 
     # ---- row 8c (SMA-696): the empty-tag fallback names an image every chain released
     r8c = (APP_VERSION_ROW,)
