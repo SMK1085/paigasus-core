@@ -647,7 +647,7 @@ Expected: FAIL, at least `a_lookup_hit_returns_the_summary_and_writes_one_record
 
 - [ ] **Step 3: Mutation M3, the grant-inheritance pin**
 
-In `roles.rs` `template_source`, change `resource in ?resource` to `resource == ?resource` for non-platform roles. Run: `cd rs && cargo nextest run --locked --no-fail-fast -p paigasus-iam-core authz::roles`
+In `roles.rs` `template_source`, change `resource in ?resource` to `resource == ?resource` for non-platform roles. Run: `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; cd rs && cargo nextest run --locked --no-fail-fast -p paigasus-iam-core authz::roles`
 Expected: the three `ListMemberships` child-node cases fail. Restore.
 
 - [ ] **Step 4: Mutation M4, the stale-answer guard**
