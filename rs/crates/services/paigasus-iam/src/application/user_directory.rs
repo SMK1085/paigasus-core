@@ -75,8 +75,6 @@ pub struct UserDirectoryService {
 
 /// The longest search text IAM accepts, in characters. The console uses the same value.
 const MAX_QUERY_CHARS: usize = 200;
-/// The longest cursor IAM accepts, in bytes. The console uses the same value.
-const MAX_CURSOR_BYTES: usize = 1024;
 
 /// One page of a user search. `next_cursor` is `None` on the last page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,12 +137,10 @@ impl UserDirectoryService {
             Some(node) => Some(self.nodes.resolve_and_authorize(&self.authorize, actor, Action::ListMemberships, node, "SearchUsers").await?),
         };
         // Bound the input after authorization, so a denied caller still gets `Forbidden`.
-        if query.trim().chars().count() > MAX_QUERY_CHARS || cursor.len() > MAX_CURSOR_BYTES {
-            return Err(if cursor.len() > MAX_CURSOR_BYTES {
-                TenancyError::InvalidCursor("cursor")
-            } else {
-                TenancyError::InvalidPagination
-            });
+        // The query length drives the ILIKE cost. The cursor has no length limit: IAM issues a
+        // cursor that holds a long display name, and it must accept that cursor again.
+        if query.trim().chars().count() > MAX_QUERY_CHARS {
+            return Err(TenancyError::InvalidPagination);
         }
         let after = decode_cursor(cursor)?;
         let limit = match u64::from(limit) {
@@ -449,21 +445,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cursor_over_1024_bytes_is_invalid_cursor() {
+    async fn a_cursor_for_a_very_long_display_name_is_accepted_on_the_next_page() {
         let f = fixture();
         f.allow_root();
-        // A well-formed cursor, so only the length check can refuse it.
-        let long = encode_cursor(&UserSortKey {
-            name_key: "a".repeat(1000),
-            prn: "p".to_string(),
-        });
-        assert!(long.len() > MAX_CURSOR_BYTES);
-        assert_eq!(f.svc.search(&actor(), "", "", &long, 10).await.unwrap_err(), TenancyError::InvalidCursor("cursor"));
-        let short = encode_cursor(&UserSortKey {
-            name_key: "a".repeat(10),
-            prn: "p".to_string(),
-        });
-        assert!(f.svc.search(&actor(), "", "", &short, 10).await.is_ok(), "a normal cursor passes");
+        // User 11 sorts first. Its name is 400 characters: "A" and 399 four-byte characters.
+        // Its cursor is far over 1024 bytes, and IAM issued it, so IAM must accept it.
+        f.user(11, "a@x.io", &format!("A{}", "\u{1F600}".repeat(399)));
+        f.user(12, "b@x.io", "Zed");
+        f.user(13, "c@x.io", "Zoe");
+        let p1 = f.svc.search(&actor(), "", "", "", 1).await.unwrap();
+        assert_eq!(ids(&p1), vec![pid(11)]);
+        let cursor = p1.next_cursor.expect("a full page has a cursor");
+        assert!(cursor.len() > 1024, "the cursor is {} bytes", cursor.len());
+        let p2 = f.svc.search(&actor(), "", "", &cursor, 2).await.unwrap();
+        assert_eq!(ids(&p2), vec![pid(12), pid(13)]);
     }
 
     #[tokio::test]
