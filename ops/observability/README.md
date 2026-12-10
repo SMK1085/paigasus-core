@@ -33,7 +33,8 @@ Gateway and agent host services during development. Not for production use.
 
 ## Layout
 
-- `docker-compose.yml` — Prometheus + Grafana services.
+- `docker-compose.yml` — Prometheus, Grafana and Tempo services. Tempo takes OTLP traces on port 4318.
+- `tempo/tempo.yaml` — single-binary Tempo config: OTLP HTTP receiver and local storage.
 - `prometheus/prometheus.yml` — scrape config for the `iam`, `gateway` and
   `agent-host` jobs, plus alert-rule loading.
 - `prometheus/rules/` — alerting/recording rules (`*.rules.yml`), with
