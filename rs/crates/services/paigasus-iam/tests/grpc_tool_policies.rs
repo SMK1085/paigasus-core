@@ -445,6 +445,34 @@ async fn get_tool_policy_set_with_no_set_returns_version_0() {
 }
 
 #[tokio::test]
+async fn import_tools_mcp_reports_skipped_invalid_names() {
+    let Some(env) = setup(true, true, &tenant_accepted()).await else { return };
+    let mut c = env.client();
+    let document = json!({"tools": [{"name": "ok.tool", "inputSchema": {"type": "object"}}, {"name": "bad name"}]});
+    let response = c
+        .import_tools(authed(
+            ImportToolsRequest {
+                org_prn: env.org_prn.clone(),
+                format: ToolImportFormat::McpToolsList as i32,
+                document_json: document.to_string(),
+                namespace: "github".into(),
+                replace: false,
+                expected_catalog_revision: 0,
+            },
+            &env.admin,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(import_tools_response::Result::Accepted(accepted)) = response.result else {
+        panic!("expected accepted, got {response:?}")
+    };
+    assert_eq!(accepted.tools.iter().map(|t| t.name_key.as_str()).collect::<Vec<_>>(), vec!["github.ok.tool"]);
+    assert_eq!(accepted.skipped.len(), 1);
+    assert_eq!((accepted.skipped[0].index, accepted.skipped[0].r#type.as_str()), (1, "invalid_name"));
+}
+
+#[tokio::test]
 async fn import_and_delete_report_the_stored_tools() {
     let Some(env) = setup(true, true, &tenant_accepted()).await else { return };
     let mut c = env.client();
