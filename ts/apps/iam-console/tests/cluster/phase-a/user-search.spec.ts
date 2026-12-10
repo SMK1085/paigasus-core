@@ -7,7 +7,7 @@
 // `http_users.rs`), because kind has no way to grant `org_admin` without new test infrastructure
 // (SMA-928 ruling R12).
 import { expect, test } from '@playwright/test';
-import { loginAt } from '../support/login';
+import { loginAt, waitForHydration } from '../support/login';
 
 const ROOT_USER = 'paigasus-kind-root';
 const ROOT_EMAIL = 'paigasus-kind-root@paigasus.test';
@@ -49,7 +49,8 @@ test.describe.serial('SMA-928 user search', () => {
     await page.getByRole('option', { name: `Find ${MISSING_EMAIL}` }).click();
     await expect(add.getByText('No user has this email.')).toBeVisible();
 
-    await loginAt(page, '/iam/audit', ROOT_USER);
+    await page.goto('/iam/audit');
+    await waitForHydration(page);
     const rows = page.getByRole('row').filter({ hasText: 'LookupUserForMembership' }).filter({ hasText: orgId });
     await expect(rows.first()).toBeVisible();
   });
