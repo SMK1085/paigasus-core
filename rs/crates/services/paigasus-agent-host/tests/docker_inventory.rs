@@ -31,6 +31,8 @@ const NON_DOCKER: &[&str] = &[
     "outbox_email_relay",
     // The retry helper test of the Docker support code starts no container.
     "support_retry",
+    // The log stack with the trace layer runs in process, with a capturing exporter.
+    "trace_log_stack",
     // This file.
     "docker_inventory",
 ];

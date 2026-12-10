@@ -3489,6 +3489,7 @@ dependencies = [
  "paigasus-observability",
  "paigasus-proto",
  "paigasus-service-info",
+ "paigasus-telemetry",
  "paigasus-test-docker",
  "proptest",
  "prost",
