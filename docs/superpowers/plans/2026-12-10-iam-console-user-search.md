@@ -633,14 +633,16 @@ git commit -m "test(ci): add the user search and exact-email journeys to the kin
 
 - [ ] **Step 1: Mutation M1, the scope filter**
 
-In `pg_user_directory.rs`, replace each scope predicate with `TRUE`. In `fakes.rs`, make `InMemoryUserDirectory` ignore `scope`. Run:
-`export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run --locked --no-fail-fast -p paigasus-iam --test user_directory_pg --test grpc_users --lib application::user_directory`
+In `pg_user_directory.rs`, replace each scope predicate with `TRUE`. In `fakes.rs`, make `InMemoryUserDirectory` ignore `scope`. Run the two commands below. They are separate because a test-name filter also filters the integration binaries, so a trailing `application::user_directory` would skip the Postgres tests. The first command runs the integration binaries, with no name filter:
+`export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run --locked --no-fail-fast -p paigasus-iam --test user_directory_pg --test grpc_users`
+The second command runs the filtered lib tests:
+`export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; cd rs && cargo nextest run --locked --no-fail-fast -p paigasus-iam --lib application::user_directory`
 Expected: FAIL, at least `an_org_scope_returns_members_of_the_org_its_teams_and_its_projects` and `a_scoped_search_does_not_return_a_user_of_another_org`. The mutation must compile; a compile error proves nothing.
 Restore: `git checkout -- rs/crates/services/paigasus-iam/src` (safe: every fix is committed). Confirm `git status --short` is empty.
 
 - [ ] **Step 2: Mutation M2, the audit write**
 
-In `lookup_for_membership`, delete the `audit.record` call (keep `begin` and `commit`). Run the Step 1 command plus `--test user_directory_pg`.
+In `lookup_for_membership`, delete the `audit.record` call (keep `begin` and `commit`). Run both Step 1 commands (the integration binaries and the filtered lib tests).
 Expected: FAIL, at least `a_lookup_hit_returns_the_summary_and_writes_one_record`, `a_lookup_miss_is_not_found_and_still_writes_one_record` and `a_lookup_writes_one_audit_row_for_a_hit_and_one_for_a_miss`. Restore as in Step 1.
 
 - [ ] **Step 3: Mutation M3, the grant-inheritance pin**
