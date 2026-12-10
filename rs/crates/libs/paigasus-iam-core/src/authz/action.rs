@@ -65,6 +65,13 @@ pub enum Action {
     /// Read the agent definitions and the agent inboxes of an organization (SMA-852). Held by
     /// `agent_admin` and `org_admin`.
     ReadAgents,
+    /// Call an MCP tool through the gateway (the MCP gateway). A non-restore write. Held by the
+    /// dedicated `mcp_user` role; `gateway_user` and `org_admin` never hold it.
+    InvokeMcpTool,
+    /// Create, update and delete the MCP servers of an organization. A non-restore write. Held by `org_admin`.
+    ManageMcpServers,
+    /// Read the MCP servers of an organization. Held by `org_admin`.
+    ReadMcpServers,
     /// Mint a user principal (SMA-584). Authorized at `Root` only: a user principal has no
     /// owner tenancy node (users attach to orgs/teams later, via memberships), so there is no
     /// narrower resource to scope against. Checked in `adapters::http::users` and
@@ -157,6 +164,9 @@ impl Action {
         Action::WriteInboxEvent,
         Action::ManageAgents,
         Action::ReadAgents,
+        Action::InvokeMcpTool,
+        Action::ManageMcpServers,
+        Action::ReadMcpServers,
         Action::CreateUser,
         Action::GetUser,
         Action::LinkExternalIdentity,
@@ -224,6 +234,9 @@ impl Action {
             Action::WriteInboxEvent => "WriteInboxEvent",
             Action::ManageAgents => "ManageAgents",
             Action::ReadAgents => "ReadAgents",
+            Action::InvokeMcpTool => "InvokeMcpTool",
+            Action::ManageMcpServers => "ManageMcpServers",
+            Action::ReadMcpServers => "ReadMcpServers",
             Action::CreateUser => "CreateUser",
             Action::GetUser => "GetUser",
             Action::LinkExternalIdentity => "LinkExternalIdentity",
@@ -289,6 +302,7 @@ impl Action {
             | Action::ReadToolPolicyFloor
             | Action::ReadCompiledToolPolicies
             | Action::ReadAgents
+            | Action::ReadMcpServers
             | Action::ExportToolDecisions
             | Action::ScreenToolCalls
             | Action::CheckAgentPrincipals => false,
@@ -320,6 +334,8 @@ impl Action {
             | Action::InvokeModel
             | Action::WriteInboxEvent
             | Action::ManageAgents
+            | Action::InvokeMcpTool
+            | Action::ManageMcpServers
             | Action::CreateUser
             | Action::LinkExternalIdentity
             | Action::UnlinkExternalIdentity
@@ -435,6 +451,9 @@ mod tests {
                 | Action::ManageToolPolicyRecompile
                 | Action::ManageAgents
                 | Action::ReadAgents
+                | Action::InvokeMcpTool
+                | Action::ManageMcpServers
+                | Action::ReadMcpServers
                 | Action::ExportToolDecisions
                 | Action::ScreenToolCalls
                 | Action::CheckAgentPrincipals => {}
@@ -445,8 +464,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            60,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions"
+            63,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
@@ -579,5 +598,18 @@ mod tests {
         }
         assert_eq!(Action::ManageToolPolicySettings.as_wire(), "ManageToolPolicySettings");
         assert_eq!(Action::ReadCompiledToolPolicies.as_wire(), "ReadCompiledToolPolicies");
+    }
+    /// The MCP gateway: the invoke and manage actions are non-restore writes, the read is a read, and all three round-trip.
+    #[test]
+    fn the_mcp_actions_are_classified() {
+        assert!(Action::InvokeMcpTool.is_write() && Action::ManageMcpServers.is_write() && !Action::ReadMcpServers.is_write());
+        for a in [Action::InvokeMcpTool, Action::ManageMcpServers, Action::ReadMcpServers] {
+            assert!(!a.is_restore(), "{} is not a restore", a.as_wire());
+            assert_eq!(Action::parse(a.as_wire()), Some(a), "{} must round-trip", a.as_wire());
+            assert!(Action::ALL.contains(&a), "{} must be in ALL", a.as_wire());
+        }
+        assert_eq!(Action::InvokeMcpTool.as_wire(), "InvokeMcpTool");
+        assert_eq!(Action::ManageMcpServers.as_wire(), "ManageMcpServers");
+        assert_eq!(Action::ReadMcpServers.as_wire(), "ReadMcpServers");
     }
 }
