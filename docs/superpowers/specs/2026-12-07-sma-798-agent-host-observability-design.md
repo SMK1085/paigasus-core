@@ -2,7 +2,8 @@
 
 - Linear: [SMA-798](https://linear.app/smaschek/issue/SMA-798/observability-run-inbox-timer-and-outbox-telemetry)
 - Date: 2026-12-07 (revision 2, after the builder check and the spec challenge)
-- Status: Revision 5 (2026-12-10): section 7 reworked after the phase 2 spec challenge. For approval.
+- Status: Revision 5 (2026-12-10): section 7 reworked after the phase 2 spec challenge. Approved on
+  2026-12-10, with ADR-0030 accepted.
   Revision 3 was approved on 2026-12-08 (phase 1 shipped as SMA-910, PR 599).
 - Depends on: SMA-790 (Done), SMA-322 (Done), SMA-792 / PR 597 (outbox; must be merged before
   phase 1 code starts)
@@ -926,6 +927,12 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 - The chart: a mount for `headers_file`, and a termination grace period that holds `drain_for`
   plus `shutdown_timeout_secs`, after SMA-911 merges (R15).
 - Content on the compaction root (`agent_host.compaction`) (R15).
+- Langfuse user id and session id on every span of a run. Langfuse filters and aggregates by
+  these ids only when each span has them, not only the root (Langfuse docs, 2026-12-10). Phase 2
+  sets them on `agent_host.run` and each `agent.turn`, so the `chat` and `execute_tool` spans and
+  the host spans under the root do not have them. One fix: copy the two ids from the parent
+  context onto each new span at span start in `paigasus-telemetry`, for every exporter. Sven asked
+  for this follow-up on 2026-12-10.
 
 ## 10. Open questions for Sven
 
