@@ -27,7 +27,7 @@ use paigasus_agent_host_core::context::{Compaction, PromptCache};
 use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::memory::MemoryCaps;
-use paigasus_agent_host_core::ports::LeaseRepository;
+use paigasus_agent_host_core::ports::{LeaseRepository, RunCommitter};
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -234,12 +234,18 @@ fn script(db: DatabaseConnection, fact_at_summary: Arc<Mutex<Vec<bool>>>) -> Scr
 
 /// A worker on the real adapters, with the gateway model registry of `register_on`. With
 /// `content_capture`, the runner sets the input and the output of each run on the run span.
-fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry>, content_capture: bool) -> RunWorker {
+fn worker(
+    db: &DatabaseConnection,
+    store: Arc<PgLeaseStore>,
+    models: Arc<paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry>,
+    content_capture: bool,
+    committer: Arc<dyn RunCommitter>,
+) -> RunWorker {
     let ports = WorkerPorts {
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,
-        committer: committer(db),
+        committer,
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), super::permissions::test_policy()).with_content_capture(content_capture)),
@@ -399,6 +405,15 @@ impl Rig {
 
     /// [`Rig::serve`], with the content capture of the runner on or off.
     pub async fn serve_with_content(&self, content_capture: bool) -> (LeaseEnd, Vec<CallRecord>) {
+        self.serve_with(content_capture, committer(&self.db)).await
+    }
+
+    /// [`Rig::serve`] with `committer` as the run committer of the worker.
+    pub async fn serve_with_committer(&self, committer: Arc<dyn RunCommitter>) -> (LeaseEnd, Vec<CallRecord>) {
+        self.serve_with(false, committer).await
+    }
+
+    async fn serve_with(&self, content_capture: bool, committer: Arc<dyn RunCommitter>) -> (LeaseEnd, Vec<CallRecord>) {
         let before = self.sim.calls().len();
         let handle = self
             .store
@@ -406,7 +421,7 @@ impl Rig {
             .await
             .expect("acquire")
             .expect("the lease is free");
-        let end = worker(&self.db, self.store.clone(), self.models.clone(), content_capture)
+        let end = worker(&self.db, self.store.clone(), self.models.clone(), content_capture, committer)
             .serve(handle, &CancellationToken::new())
             .await;
         (end, self.sim.calls()[before..].to_vec())

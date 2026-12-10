@@ -15,12 +15,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use futures::FutureExt;
+use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::scheduler::{PgScheduler, SchedulerSettings};
 use paigasus_agent_host::application::worker::run::LeaseEnd;
 use paigasus_agent_host_core::context::{Compaction, PromptCache};
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
-use paigasus_agent_host_core::ports::Scheduler;
+use paigasus_agent_host_core::lease::LeaseHandle;
+use paigasus_agent_host_core::ports::{RunCommitter, Scheduler};
+use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
 use paigasus_agent_host_core::timer::{BundledTzResolver, WALK_BOUND};
 use paigasus_telemetry::testing::{Capture, FinishedSpan, capture, traces_config};
 use paigasus_telemetry::{DEFAULT_ROOT_SPANS, INPUT_KEY, OUTPUT_KEY};
@@ -42,8 +46,8 @@ enum Model {
     SendThenAnswer,
     /// Every call is a 422. The gateway adapter gives `Rejected`, and the run ends `transient`.
     Fails,
-    /// The call expires the lease row, then answers `ok`. The run commit then finds the lease lost.
-    ExpiresLease,
+    /// Every run call answers `ok`.
+    AnswersOk,
 }
 
 fn answers_a_tool_call(record: &CallRecord) -> bool {
@@ -54,19 +58,8 @@ fn answers_a_tool_call(record: &CallRecord) -> bool {
         .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"))
 }
 
-fn script(model: Model, db: DatabaseConnection) -> Script {
+fn script(model: Model) -> Script {
     std::sync::Arc::new(move |record: &CallRecord| {
-        if matches!(model, Model::ExpiresLease) {
-            let db = db.clone();
-            return async move {
-                // One inbox per container, so every lease row is the lease of the rig.
-                db.execute_unprepared("UPDATE inbox_lease SET expires_at = now() - interval '1 second'")
-                    .await
-                    .expect("expire the lease");
-                SimReply::Text("ok".to_owned())
-            }
-            .boxed();
-        }
         let reply = match (model, record.kind) {
             (Model::Fails, _) => SimReply::Error {
                 status: 422,
@@ -78,7 +71,8 @@ fn script(model: Model, db: DatabaseConnection) -> Script {
                 name: "send_message".to_owned(),
                 input: json!({"body": "message 1"}),
             },
-            (Model::SendThenAnswer | Model::ExpiresLease, _) => SimReply::Text("nothing".to_owned()),
+            (Model::AnswersOk, CallKind::Run) => SimReply::Text("ok".to_owned()),
+            (Model::SendThenAnswer | Model::AnswersOk, _) => SimReply::Text("nothing".to_owned()),
         };
         async move { reply }.boxed()
     })
@@ -98,7 +92,7 @@ async fn rig(model: Model) -> Option<Rig> {
             compaction: Compaction::Off,
             verbatim_runs: 2,
         },
-        |db| script(model, db.clone()),
+        |_| script(model),
     )
     .await?;
     rig.db
@@ -306,12 +300,16 @@ async fn the_runner_sets_no_content_when_capture_is_off() {
 #[tokio::test]
 async fn a_lost_lease_at_the_commit_marks_the_attempt_and_the_run_as_errors() {
     let (cap, _guard) = exporters();
-    let Some(rig) = rig(Model::ExpiresLease).await else {
+    let Some(rig) = rig(Model::AnswersOk).await else {
         eprintln!("skipping trace_tree_pg: Docker unavailable");
         return;
     };
     insert_event(&rig, json!({"data": EVENT_TEXT}), 0).await;
-    let (end, _) = rig.serve().await;
+    let expiring = Arc::new(ExpiresTheLease {
+        inner: support::commit::committer(&rig.db),
+        db: rig.db.clone(),
+    });
+    let (end, _) = rig.serve_with_committer(expiring).await;
     assert_eq!(end, LeaseEnd::Dropped);
     let spans = cap.spans("a");
     let root = named(&spans, "agent_host.run");
@@ -322,6 +320,58 @@ async fn a_lost_lease_at_the_commit_marks_the_attempt_and_the_run_as_errors() {
     assert_eq!(root.attributes["paigasus.run.class"], "discarded");
     assert!(root.status_error, "{root:?}");
     assert_eq!(root.status_description, "discarded");
+}
+
+/// The real committer, but `commit` first expires the lease row. The keeper holds the mutex of the
+/// handle during a committer call, so no heartbeat can see the expired row first: the commit fence
+/// is the first reader.
+struct ExpiresTheLease {
+    inner: Arc<PgRunCommitter>,
+    db: DatabaseConnection,
+}
+
+#[async_trait]
+impl RunCommitter for ExpiresTheLease {
+    async fn commit(&self, h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError> {
+        // One inbox per container, so every lease row is the lease of the rig.
+        self.db
+            .execute_unprepared("UPDATE inbox_lease SET expires_at = now() - interval '1 second'")
+            .await
+            .expect("expire the lease");
+        self.inner.commit(h, r).await
+    }
+
+    async fn screen_out(&self, h: &mut LeaseHandle, s: ScreenOut) -> Result<ScreenResult, CommitError> {
+        self.inner.screen_out(h, s).await
+    }
+
+    async fn back_off(&self, h: &mut LeaseHandle, b: BackOff) -> Result<(), CommitError> {
+        self.inner.back_off(h, b).await
+    }
+
+    async fn host_fault(&self, h: &mut LeaseHandle, b: BackOff) -> Result<(), CommitError> {
+        self.inner.host_fault(h, b).await
+    }
+
+    async fn release_after_shutdown(&self, h: LeaseHandle) -> Result<(), CommitError> {
+        self.inner.release_after_shutdown(h).await
+    }
+
+    async fn commit_flush(&self, h: &mut LeaseHandle, r: FlushRecord) -> Result<(), CommitError> {
+        self.inner.commit_flush(h, r).await
+    }
+
+    async fn commit_compaction(&self, h: &mut LeaseHandle, r: CompactionRecord) -> Result<(), CommitError> {
+        self.inner.commit_compaction(h, r).await
+    }
+
+    async fn close_thread(&self, h: &mut LeaseHandle, r: CloseThread) -> Result<(), CommitError> {
+        self.inner.close_thread(h, r).await
+    }
+
+    async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
+        self.inner.update_compaction_guard(h, r).await
+    }
 }
 
 /// A rig whose agent compacts by `rotate`. A run says `ok`, a flush says `nothing to save`. With

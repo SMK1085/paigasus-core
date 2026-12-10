@@ -2220,10 +2220,9 @@ mod tests {
         let r = rig(parts);
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         let spans = cap.spans("a");
-        let runs: u64 = ["completed", "stopped", "deterministic", "screened", "transient", "host_fault", "discarded", "shutdown"]
-            .into_iter()
-            .map(|class| counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", class))))
-            .sum();
+        // One read with no label filter: every class, also an unknown one. A read per class would
+        // take a new snapshot each time, and a snapshot resets every counter.
+        let runs = counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, None);
         (the_run(&spans).clone(), runs)
     }
 
