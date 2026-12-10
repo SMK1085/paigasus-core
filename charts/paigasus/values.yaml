@@ -283,7 +283,7 @@ agentHost:
                            # AGENT_HOST_GATEWAY__API_KEY_FILE to its path.
   secretFiles: []          # Optional. [{name, secretName, key}]. Each is mounted read-only at
                            # /etc/paigasus/agent-host-secrets/<name>/<key>. The operator puts the
-                           # path in configToml (iam.api_key_file, outbox.secret_key_file, …).
+                           # path in configToml (permissions.iam_api_key_file, outbox.secret_key_file, …).
   secretsVersion: ""       # Bump after an in-place rotation of ANY agent-host Secret, so the pod
                            # rolls. The agent host reads every secret once at boot.
   configToml: ""           # agent-host.toml, verbatim. NO SECRET in it: it goes into a ConfigMap.

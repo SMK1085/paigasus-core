@@ -566,7 +566,7 @@ read-only at `/etc/paigasus/agent-host-secrets/gateway/api-key`. The chart sets
 
 Each `agentHost.secretFiles` entry mounts one key of one Secret, read-only, at
 `/etc/paigasus/agent-host-secrets/<name>/<key>`. You write this path into `configToml`. Use it for
-`iam.api_key_file`, `outbox.secret_key_file` and the other `*_file` keys. The `name` `gateway` is
+`permissions.iam_api_key_file`, `outbox.secret_key_file` and the other `*_file` keys. The `name` `gateway` is
 reserved.
 
 ### No secret in `configToml`
@@ -623,7 +623,9 @@ A migration does not roll back. An older binary does not start on a database tha
 it does not know. The Deployment uses `Recreate`, so `helm rollback` starts the old pod at once. That
 pod cannot start on a migrated database. Do the steps in this order.
 
-1. Scale the Deployment to 0, or stop every pod of the new version.
+1. Scale the Deployment to 0 (`kubectl scale deployment <name> --replicas=0`). Wait until all its
+   pods stop. Do not only delete the pods: the ReplicaSet then starts new ones, and a new pod runs
+   the migrations again. Keep the Deployment at 0 until step 2 is complete.
 2. Restore a backup from before the upgrade. Or follow the rollback steps of that migration in the
    crate README (`rs/crates/services/paigasus-agent-host/README.md`, "Rollback").
 3. Run `helm rollback <release> <revision>`.

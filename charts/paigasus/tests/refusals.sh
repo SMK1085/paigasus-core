@@ -442,6 +442,7 @@ expect_fail "R4 permissions.decisions.url user info" "agentHost.configToml: perm
 expect_fail "R4 iam.grpc_addr user info" "agentHost.configToml: iam.grpc_addr holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[iam]\ngrpc_addr = \"https://u@iam.example.test:9090\"\n"'
 expect_fail "R4 memory.s3.endpoint user info" "agentHost.configToml: memory.s3.endpoint holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[memory.s3]\nendpoint = \"https://k:s@s3.example.test\"\n"'
 expect_fail "R4 nats.url user info with no scheme" "agentHost.configToml: nats.url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = \"u:p@nats.example.test:4222\"\n"'
+expect_fail "R4 nats.url user info after leading whitespace" "agentHost.configToml: nats.url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = \" nats://alice:pw@nats.example.test:4222\"\n"'
 expect_render "R4 nats.url with no scheme and no user info" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = \"nats.example.test:4222\"\n"'
 expect_render "R4 an at sign in the path is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test/a@b\"\n[[models]]\nname = \"c\"\n"'
 expect_render "R4 an at sign in the query is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test?a=b@c\"\n"'
@@ -472,7 +473,8 @@ expect_fail "serviceMonitor.additionalLabels a string" "agentHost.metrics.servic
 expect_fail "prometheusRule.additionalLabels a string" "agentHost.metrics.prometheusRule.additionalLabels must be a map, got string" --set-string agentHost.metrics.prometheusRule.additionalLabels=x
 # A numeric secretFiles name passes R8 (it uses toString) and must render as the text 12.
 if out="$(render "${AH[@]}" --set 'agentHost.secretFiles[0].name=12' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k')" \
-    && grep -qF -- 'name: secret-12' <<<"$out" && ! grep -qF -- '%!s' <<<"$out"; then
+    && case "$out" in *'name: secret-12'*) true ;; *) false ;; esac \
+    && case "$out" in *'%!s'*) false ;; *) true ;; esac; then
   echo "  ok [R8 numeric secretFiles name renders secret-12]"
 else
   echo "FAIL [R8 numeric secretFiles name renders secret-12]"; printf '%s\n' "$out"; ec=1

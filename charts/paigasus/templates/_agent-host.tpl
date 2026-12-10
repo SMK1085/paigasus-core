@@ -154,7 +154,7 @@ is true.
 {{- /* R4. The scheme is optional: async-nats reads a value with no "://" as nats://<value>, so "u:p@host:4222" holds a password too. */ -}}
 {{- range $p := list (list "nats" "url") (list "permissions" "decisions" "url") (list "gateway" "base_url") (list "iam" "grpc_addr") (list "memory" "s3" "endpoint") -}}
 {{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg $p "") -}}
-{{- if regexMatch "^([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@" ($w.v | toString) -}}
+{{- if regexMatch "^\\s*([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@" ($w.v | toString) -}}
 {{- fail (printf "agentHost.configToml: %s holds a user name or a password. A ConfigMap is no place for a secret: use a *_file key and agentHost.secretFiles" (join "." $p)) -}}
 {{- end -}}
 {{- end -}}
