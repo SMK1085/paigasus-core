@@ -28,7 +28,8 @@ test.describe.serial('SMA-928 user search', () => {
 
     const row = page.getByRole('row').filter({ hasText: ROOT_EMAIL });
     await expect(row).toHaveCount(1);
-    await expect(row).toContainText('Root');
+    // The display name is the `name` claim or, without it, the email local part (lowercase).
+    await expect(row).toContainText(/root/i);
   });
 
   test('Root looks up an email that has no user', async ({ page }) => {
