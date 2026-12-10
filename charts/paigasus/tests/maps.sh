@@ -60,8 +60,115 @@ for d in yaml.safe_load_all(sys.stdin.read()):
   done
 }
 
+# SMA-911. The agent host's own projections must agree: the Service selects the Deployment's pods
+# and no other pods; the port, the env bind address and the probes name one port; the ConfigMap
+# holds configToml byte for byte; the mounts and the env file path agree; the pod spec holds the
+# values that the golden file pins. A second render with agentHost null holds no agent-host object.
+agent_host_projection() {  # agent_host_projection <label> <args...>
+  local label="$1"; shift
+  local out verdict
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" "$@" 2>&1)"; then
+    echo "FAIL [$label]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  verdict="$(printf '%s' "$out" | python3 -c '
+import sys, yaml
+toml_path = sys.argv[1]
+docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
+problems = []
+def of(kind, suffix):
+    return [d for d in docs if d.get("kind") == kind and d["metadata"]["name"].endswith(suffix)]
+deps, svcs, cms = of("Deployment", "-agent-host"), of("Service", "-agent-host"), of("ConfigMap", "-agent-host-config")
+# 1. Exactly one of each.
+for kind, found in (("Deployment", deps), ("Service", svcs), ("ConfigMap", cms)):
+    if len(found) != 1:
+        problems.append(f"{len(found)} agent-host {kind} objects, want 1")
+if not problems:
+    dep, svc, cm = deps[0], svcs[0], cms[0]
+    pod = dep["spec"]["template"]["spec"]
+    pod_labels = dep["spec"]["template"]["metadata"]["labels"]
+    want = {"app.kubernetes.io/name": "agent-host", "app.kubernetes.io/instance": "t"}
+    # 2. The Service selects the agent-host pods, and only them.
+    sel = svc["spec"]["selector"]
+    if sel != want or pod_labels != want:
+        problems.append(f"Service selector {sel} and pod labels {pod_labels}, want both {want}")
+    if dep["spec"]["selector"]["matchLabels"] != want:
+        problems.append("Deployment matchLabels %s, want %s" % (dep["spec"]["selector"]["matchLabels"], want))
+    for other in docs:
+        if other.get("kind") == "Deployment" and other is not dep:
+            labels = other["spec"]["template"]["metadata"].get("labels") or {}
+            if all(labels.get(k) == v for k, v in sel.items()):
+                problems.append("Deployment %s pods match the agent-host selector" % other["metadata"]["name"])
+    # 3. One port, named http, 8086, and everything names it.
+    (c,) = pod["containers"]
+    ports = {p["name"]: p["containerPort"] for p in c.get("ports", [])}
+    if ports != {"http": 8086}:
+        problems.append(f"container ports {ports}, want only http 8086")
+    sports = [(p["name"], p.get("targetPort")) for p in svc["spec"]["ports"]]
+    if sports != [("http", "http")] or svc["spec"]["ports"][0].get("port") != 8086:
+        problems.append("Service ports %s, want http 8086 -> http" % svc["spec"]["ports"])
+    env = {e["name"]: e for e in c.get("env", [])}
+    if env.get("AGENT_HOST_HTTP_ADDR", {}).get("value") != "0.0.0.0:8086":
+        problems.append("AGENT_HOST_HTTP_ADDR is %s, want 0.0.0.0:8086" % env.get("AGENT_HOST_HTTP_ADDR"))
+    for probe in ("startupProbe", "livenessProbe", "readinessProbe"):
+        port = ((c.get(probe) or {}).get("httpGet") or {}).get("port")
+        if port != "http":
+            problems.append(f"{probe} port is {port!r}, want http")
+    # 4. The ConfigMap holds configToml byte for byte.
+    with open(toml_path, encoding="utf-8") as f:
+        want_toml = f.read()
+    if cm["data"].get("agent-host.toml") != want_toml:
+        problems.append("ConfigMap data[agent-host.toml] differs from the agent-host.toml fixture")
+    # 5. workingDir is the ConfigMap mount; no secret mount sits inside it; the env key file is
+    # the gateway secret mount plus /api-key.
+    vols = {v["name"]: v for v in pod.get("volumes", [])}
+    mounts = {m["name"]: m["mountPath"] for m in c.get("volumeMounts", [])}
+    config_vol = [n for n, v in vols.items() if (v.get("configMap") or {}).get("name") == cm["metadata"]["name"]]
+    if len(config_vol) != 1 or c.get("workingDir") != mounts.get(config_vol[0]):
+        problems.append("workingDir %r is not the ConfigMap mount path %s" % (c.get("workingDir"), [mounts.get(n) for n in config_vol]))
+    wd = (c.get("workingDir") or "").rstrip("/")
+    for n, v in vols.items():
+        if "secret" in v and (mounts.get(n) == wd or (mounts.get(n) or "").startswith(wd + "/")):
+            problems.append(f"secret mount {n} at {mounts.get(n)} is inside the workingDir {wd}")
+    gw = mounts.get("secret-gateway")
+    key_file = env.get("AGENT_HOST_GATEWAY__API_KEY_FILE", {}).get("value")
+    if gw is None or key_file != gw + "/api-key":
+        problems.append(f"AGENT_HOST_GATEWAY__API_KEY_FILE is {key_file!r}, want the secret-gateway mount {gw!r} plus /api-key")
+    # 6. The pod spec values.
+    if dep["spec"].get("strategy", {}).get("type") != "Recreate":
+        problems.append("strategy %s, want type Recreate" % dep["spec"].get("strategy"))
+    grace = pod.get("terminationGracePeriodSeconds")
+    if type(grace) is not int or grace != 60:
+        problems.append(f"terminationGracePeriodSeconds is {grace!r}, want the int 60")
+    sc = pod.get("securityContext") or {}
+    for k, v in (("runAsUser", 65532), ("runAsGroup", 65532), ("runAsNonRoot", True)):
+        if sc.get(k) != v or type(sc.get(k)) is not type(v):
+            problems.append(f"pod securityContext {k} is {sc.get(k)!r}, want {v!r}")
+print("|".join(problems) if problems else "OK")' "$HERE/agent-host/agent-host.toml" 2>&1)" || true
+  if [ "$verdict" = "OK" ]; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: $verdict"; ec=1
+  fi
+  # 7. The null render (K2): no --set-file and no configToml, so R1 to R8 must not run.
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" -f "$HERE/agent-host/values.yaml" --set agentHost=null 2>&1)"; then
+    echo "FAIL [$label/null]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  verdict="$(printf '%s' "$out" | python3 -c '
+import sys, yaml
+names = [d["kind"] + "/" + d["metadata"]["name"] for d in yaml.safe_load_all(sys.stdin.read()) if d]
+bad = [n for n in names if "agent-host" in n.split("/", 1)[1]]
+print("OK" if not bad else "agent-host objects with agentHost null: " + " ".join(bad))' 2>&1)" || true
+  if [ "$verdict" = "OK" ]; then
+    echo "  ok [$label/null]"
+  else
+    echo "FAIL [$label/null]: $verdict"; ec=1
+  fi
+}
+
 check "iam only"        "iam"         --set zones.gateway.enabled=false
 check "iam and gateway" "gateway iam" --set zones.gateway.enabled=true
+agent_host_projection "agent host" -f "$HERE/agent-host/values.yaml" \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
 
 if [ "$ec" -eq 0 ]; then echo "== chart maps OK =="; fi
 exit "$ec"

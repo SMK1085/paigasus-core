@@ -1,0 +1,130 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- include "paigasus.validate" . -}}
+{{- if include "paigasus.agentHostEnabled" . }}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $a := $o.v -}}
+{{- $c := dict -}}{{- include "paigasus.agentHostConfig" (list . $c) -}}
+{{- $configDir := include "paigasus.agentHostConfigMountPath" . -}}
+{{- $secretsDir := include "paigasus.agentHostSecretsMountPath" . -}}
+{{- $apiKeySecret := dig "gateway" "apiKeySecret" "" $a -}}
+{{- $files := dig "secretFiles" list $a }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "paigasus.agentHostName" . }}
+spec:
+  replicas: {{ int (dig "replicas" 1 $a) }}
+  # Recreate, not RollingUpdate (SMA-911). The agent-host README requires it across migrations:
+  # an old pod must not run after a new pod migrated the database.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "paigasus.agentHostLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "paigasus.agentHostLabels" . | nindent 8 }}
+      annotations:
+        # The agent host reads its config and every secret once at boot. A configToml change rolls
+        # the pod through the first checksum. The chart cannot see the Secrets, so the operator
+        # bumps agentHost.secretsVersion after an in-place rotation, and the second checksum rolls
+        # the pod.
+        checksum/agent-host-config: {{ $c.raw | sha256sum }}
+        checksum/agent-host-secrets: {{ toString (dig "secretsVersion" "" $a) | sha256sum }}
+    spec:
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        # NO readOnlyRootFilesystem. RUNBOOK-containers.md § 7: that posture is untested for
+        # every image in this repo.
+      # paigasus.validateAgentHost (R7) requires more than outbox.send_timeout_secs + 12, so a pod
+      # stop does not cut off the outbox drain. int: a values file gives a float64.
+      terminationGracePeriodSeconds: {{ int (dig "terminationGracePeriodSeconds" 60 $a) }}
+      containers:
+        - name: agent-host
+          image: "{{ dig "image" "repository" "ghcr.io/smk1085/paigasus-agent-host" $a }}:{{ dig "image" "tag" "" $a | default .Chart.AppVersion }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+          # The agent host reads agent-host.toml from its working directory: the ConfigMap mount.
+          workingDir: {{ $configDir }}
+          ports:
+            - name: http
+              containerPort: 8086
+          env:
+            # One opaque DSN from the operator's Secret, never composed by the chart. It is the
+            # agent host's OWN database, not postgres.existingSecret.
+            - name: AGENT_HOST_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ dig "database" "existingSecret" "" $a | quote }}
+                  key: database-url
+            # The chart owns the port, so the probes, the Service and the ServiceMonitor agree.
+            - name: AGENT_HOST_HTTP_ADDR
+              value: "0.0.0.0:8086"
+{{- if $apiKeySecret }}
+            # agentHost.gateway.apiKeySecret: the gateway API key, as a file in the secret-gateway
+            # mount.
+            - name: AGENT_HOST_GATEWAY__API_KEY_FILE
+              value: {{ printf "%s/gateway/api-key" $secretsDir | quote }}
+{{- end }}
+          # The startup window is 5 s x 30 = 150 s. It covers the default migration.lock_wait_secs
+          # of 120 s.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+{{- with dig "resources" dict $a }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+{{- end }}
+          # The secrets sit at a sibling path, never inside the ConfigMap mount.
+          volumeMounts:
+            - name: config
+              mountPath: {{ $configDir }}
+              readOnly: true
+{{- if $apiKeySecret }}
+            - name: secret-gateway
+              mountPath: {{ printf "%s/gateway" $secretsDir }}
+              readOnly: true
+{{- end }}
+{{- range $f := $files }}
+            - name: {{ printf "secret-%s" $f.name }}
+              mountPath: {{ printf "%s/%s" $secretsDir $f.name }}
+              readOnly: true
+{{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "paigasus.name" (list . "agent-host-config") }}
+{{- if $apiKeySecret }}
+        - name: secret-gateway
+          secret:
+            secretName: {{ $apiKeySecret | quote }}
+            items:
+              - key: api-key
+                path: api-key
+{{- end }}
+{{- range $f := $files }}
+        - name: {{ printf "secret-%s" $f.name }}
+          secret:
+            secretName: {{ $f.secretName | quote }}
+            items:
+              - key: {{ $f.key | quote }}
+                path: {{ $f.key | quote }}
+{{- end }}
+{{- end }}
