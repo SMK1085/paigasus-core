@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "365ee0fedcb0",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 9,
+  "files_touched": [
+    "docs/ops/RUNBOOK-nats.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/36/5ee0fedcb0/0/metadata.json",
+      "transcript": "/36/5ee0fedcb0/0/full.jsonl",
+      "compact_transcript": "/36/5ee0fedcb0/0/transcript.jsonl",
+      "content_hash": "/36/5ee0fedcb0/0/content_hash.txt",
+      "prompt": "/36/5ee0fedcb0/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 1820,
+    "cache_creation_tokens": 3215074,
+    "cache_read_tokens": 160628711,
+    "output_tokens": 430471,
+    "api_call_count": 710,
+    "subagent_tokens": {
+      "input_tokens": 7916,
+      "cache_creation_tokens": 18933683,
+      "cache_read_tokens": 622872784,
+      "output_tokens": 2626039,
+      "api_call_count": 3807
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 1115,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 1,
+      "credentialed_uri": 5,
+      "entropy": 1107,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

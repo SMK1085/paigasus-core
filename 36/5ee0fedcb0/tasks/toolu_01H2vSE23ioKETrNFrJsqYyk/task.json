@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01H2vSE23ioKETrNFrJsqYyk",
+  "agent_id": "a3579085fe7ed057d",
+  "subagent_type": "Explore",
+  "task_description": "Map code for SMA-793",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 47113,
+    "cache_read_tokens": 215707,
+    "output_tokens": 2341,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-05T13:06:29.105477+01:00",
+  "completed_at": "2026-12-05T13:06:50.43751+01:00"
+}
