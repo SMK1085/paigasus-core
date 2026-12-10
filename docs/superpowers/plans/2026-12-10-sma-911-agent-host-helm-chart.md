@@ -762,7 +762,7 @@ git commit -m "feat(repo): add the agent-host ServiceMonitor and PrometheusRule 
 - [ ] **Step 2: `charts/CLAUDE.md`** gets: (1) `files/agent-host.rules.yml` must stay byte-equal to `ops/observability/prometheus/rules/agent-host.rules.yml` (`repo:observability-drift`); a rule change touches three files: the source, the copy and `tests/golden/agent-host.yaml`. (2) `agentHost` is not a zone; row 8a reads its image through `values_path` in `ci/images/chains.toml`. (3) The agent-host refusals live in `templates/_agent-host.tpl`; read `agentHost` only through `paigasus.agentHostInto`; `configToml` is raw TOML, never `toToml` (it writes `4096` as `4096.0`).
 - [ ] **Step 3: Parent spec section 9** gets two follow-ups: the agent host in the kind e2e (keep the existing line), and a TLS gRPC listener for the chart's IAM backend (SMA-911 spec 5.8).
 - [ ] **Step 4: Check the docs gates.**
-  `cd rs && cargo nextest run --locked --no-tests=pass -p paigasus-observability --test drift` → passes (the anchor test reads every `RUNBOOK-*.md`; `## 6. Deploy with the Helm chart` adds a heading and moves none). No new file names `ciReport.json`, so `repo:actionlint` check 12 needs no marker.
+  `cd rs && cargo nextest run --locked --no-tests=pass -p paigasus-observability --test drift` → passes (the anchor test reads every `RUNBOOK-*.md`; `## 6. Deploy with the Helm chart` adds a heading and moves none). No new file names the moon CI report file, so `repo:actionlint` check 12 needs no marker.
 - [ ] **Step 5: Commit.**
 
 ```bash
