@@ -3968,7 +3968,6 @@ dependencies = [
  "paigasus-logging",
  "prost",
  "reqwest",
- "rustls",
  "serde",
  "tempfile",
  "thiserror",

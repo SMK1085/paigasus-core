@@ -119,13 +119,6 @@ impl HttpClient for TokioHttpClient {
 }
 
 #[cfg(test)]
-pub(crate) fn install_test_tls_provider() {
-    // Temporary until SMA-912 merges: ADR-0029 removes every provider install.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::read_headers_file;
@@ -143,7 +136,6 @@ mod tests {
     }
 
     fn client(endpoint: &str, headers: SecretHeaders, timeout: Duration) -> Arc<TokioHttpClient> {
-        install_test_tls_provider();
         Arc::new(TokioHttpClient::new(endpoint.parse().expect("url"), headers, Vec::new(), timeout, tokio::runtime::Handle::current(), "t").expect("client"))
     }
 
@@ -313,7 +305,6 @@ mod tests {
 
     #[test]
     fn a_spawn_after_the_runtime_stopped_is_an_error() {
-        install_test_tls_provider();
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         let handle = rt.handle().clone();
         let c = TokioHttpClient::new("http://127.0.0.1:9/t".parse().expect("url"), headers_of_sync(), Vec::new(), Duration::from_secs(1), handle, "t").expect("client");

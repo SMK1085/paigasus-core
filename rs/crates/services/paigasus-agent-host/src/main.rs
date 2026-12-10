@@ -154,15 +154,6 @@ const SERVICE: paigasus_telemetry::ServiceInfo = paigasus_telemetry::ServiceInfo
     version: env!("CARGO_PKG_VERSION"),
 };
 
-/// Install the `ring` rustls provider. The trace exporters build a `reqwest` client in
-/// `paigasus_telemetry::init`, and the workspace `reqwest` uses `rustls-no-provider`: a client
-/// build with no installed provider panics.
-fn install_tls_provider_until_sma_912() {
-    // Temporary until SMA-912 merges: ADR-0029 removes every provider install.
-    #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider (no post-quantum groups); deny.toml bans aws-lc, so ring stays")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-}
-
 /// Load and check the config, build the trace export and start logging. Then run the service
 /// and shut the trace export down on every result of [`run`] (spec 7.2, R5).
 #[tokio::main]
@@ -170,7 +161,6 @@ async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
     config.validate()?;
     let deadline = Duration::from_secs(config.telemetry.traces.shutdown_timeout_secs);
-    install_tls_provider_until_sma_912();
     let installed = paigasus_telemetry::init(&config.telemetry.traces, SERVICE, tokio::runtime::Handle::current(), Arc::new(MetricsTraceObserver))?;
     let (telemetry, layer) = match installed {
         Some(paigasus_telemetry::Installed { telemetry, layer }) => (Some(telemetry), Some(layer)),
@@ -1169,11 +1159,9 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    /// The temporary install of SMA-912: `init` with one exporter builds its `reqwest` client,
-    /// which panics when no rustls provider is installed.
+    /// `init` with one exporter builds its `reqwest` client with no provider install (ADR-0029).
     #[tokio::test]
     async fn init_with_one_exporter_does_not_panic() {
-        install_tls_provider_until_sma_912();
         let cfg = paigasus_telemetry::testing::traces_config(&[("tempo", &["agent_host.run"], false)]);
         let installed = paigasus_telemetry::init(&cfg, SERVICE, tokio::runtime::Handle::current(), Arc::new(MetricsTraceObserver))
             .expect("init")

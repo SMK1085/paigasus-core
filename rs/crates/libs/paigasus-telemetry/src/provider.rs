@@ -278,7 +278,6 @@ mod tests {
 
     #[test]
     fn init_refuses_an_invalid_config() {
-        crate::http::install_test_tls_provider();
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
         let mut cfg = traces_config(&[("a", &["agent_host.run"], false)]);
         cfg.sample_ratio = 2.0;
@@ -501,7 +500,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_backend_that_is_down_does_not_fail_init() {
-        crate::http::install_test_tls_provider();
         let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
         let mut cfg = traces_config(&[("a", &["agent_host.run"], false)]);
         set_otlp(&mut cfg, |o| o.endpoint = format!("http://127.0.0.1:{port}/v1/traces"));
@@ -512,7 +510,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_otlp_request_decodes_and_carries_the_resource() {
-        crate::http::install_test_tls_provider();
         let (addr, seen) = collector(Duration::ZERO).await;
         let mut cfg = traces_config(&[("a", &["agent_host.run"], false)]);
         set_otlp(&mut cfg, |o| o.endpoint = format!("http://{addr}/v1/traces"));

@@ -65,7 +65,6 @@ fn the_otel_variables_change_nothing() {
         unsafe { std::env::set_var(name, value) };
     }
 
-    crate::http::install_test_tls_provider();
     let mut cfg = traces_config(&[("a", &["agent_host.run"], false)]);
     for e in &mut cfg.exporters {
         let ExporterConfig::Otlp(o) = e;
