@@ -7,6 +7,10 @@ use crate::host::{HostPattern, HostRules, overlaps, parse_host_pattern};
 
 pub const MAX_HOSTS_PER_CREDENTIAL: usize = 16;
 pub const MIN_SECRET_LEN: usize = 16;
+/// The largest `value`. It stays far below the 1 MiB control frame.
+pub const MAX_SECRET_LEN: usize = 64 * 1024;
+/// The largest `client_secret` of an `OAuthRefresh` credential.
+pub const MAX_CLIENT_SECRET_LEN: usize = 4096;
 /// The value that the sandbox sees in the placeholder environment variable.
 pub const PLACEHOLDER_VALUE: &str = "paigasus-egress-placeholder";
 pub const DEFAULT_TOKEN_LIFETIME_SECS: u64 = 300;
@@ -31,13 +35,15 @@ pub fn validate_draft(draft: &CredentialDraft, limits: &OperatorLimits) -> Resul
     if let Some(env) = &draft.binding.placeholder_env {
         validate_placeholder_env(env)?;
     }
+    validate_client_secret(draft)?;
     match &draft.kind {
         CredentialKind::StaticHeader { header, format } => {
             validate_header(header)?;
-            let value = &draft.secret.value;
-            if value.len() < MIN_SECRET_LEN {
-                return Err(FieldError("secret"));
+            if *format == HeaderFormat::Bearer && !header.eq_ignore_ascii_case("authorization") {
+                return Err(FieldError("header"));
             }
+            check_secret_len(draft)?;
+            let value = &draft.secret.value;
             let injected: Vec<u8> = match format {
                 HeaderFormat::Bearer => [b"Bearer ".as_slice(), value.as_slice()].concat(),
                 HeaderFormat::Raw => value.to_vec(),
@@ -78,10 +84,19 @@ pub fn validate_draft(draft: &CredentialDraft, limits: &OperatorLimits) -> Resul
 }
 
 fn check_secret_len(draft: &CredentialDraft) -> Result<(), FieldError> {
-    if draft.secret.value.len() < MIN_SECRET_LEN {
+    if !(MIN_SECRET_LEN..=MAX_SECRET_LEN).contains(&draft.secret.value.len()) {
         return Err(FieldError("secret"));
     }
     Ok(())
+}
+
+/// Only an `OAuthRefresh` credential may carry a `client_secret`.
+fn validate_client_secret(draft: &CredentialDraft) -> Result<(), FieldError> {
+    match (&draft.kind, &draft.secret.client_secret) {
+        (_, None) => Ok(()),
+        (CredentialKind::OAuthRefresh { .. }, Some(cs)) if (1..=MAX_CLIENT_SECRET_LEN).contains(&cs.len()) => Ok(()),
+        _ => Err(FieldError("client_secret")),
+    }
 }
 
 fn has_control(s: &str) -> bool {
@@ -344,6 +359,76 @@ mod tests {
         d.kind = CredentialKind::Basic { username: "bot".into() };
         d.secret = secret(&[b'a'; 15]);
         assert_eq!(field(&d, &limits()), "secret");
+    }
+
+    #[test]
+    fn a_bearer_credential_must_use_the_authorization_header() {
+        let mut d = draft();
+        for h in ["Authorization", "AUTHORIZATION", "authorization"] {
+            d.kind = CredentialKind::StaticHeader {
+                header: h.into(),
+                format: HeaderFormat::Bearer,
+            };
+            assert_eq!(validate_draft(&d, &limits()), Ok(()), "{h}");
+        }
+        d.kind = CredentialKind::StaticHeader {
+            header: "x-api-key".into(),
+            format: HeaderFormat::Bearer,
+        };
+        assert_eq!(field(&d, &limits()), "header");
+    }
+
+    #[test]
+    fn a_secret_has_an_upper_length() {
+        let mut d = draft();
+        d.secret = secret(&vec![b'a'; MAX_SECRET_LEN]);
+        assert_eq!(validate_draft(&d, &limits()), Ok(()));
+        d.secret = secret(&vec![b'a'; MAX_SECRET_LEN + 1]);
+        assert_eq!(field(&d, &limits()), "secret");
+        d.kind = CredentialKind::Basic { username: "bot".into() };
+        assert_eq!(field(&d, &limits()), "secret");
+        d.kind = refresh("https://idp.example.com/token");
+        assert_eq!(field(&d, &limits()), "secret");
+    }
+
+    #[test]
+    fn client_secret_is_accepted_for_oauth_refresh_only() {
+        let cs = |n: usize| Some(Zeroizing::new(vec![b'c'; n]));
+        let mut d = draft();
+        d.kind = refresh("https://idp.example.com/token");
+        d.secret.client_secret = cs(1);
+        assert_eq!(validate_draft(&d, &limits()), Ok(()));
+        d.secret.client_secret = cs(MAX_CLIENT_SECRET_LEN);
+        assert_eq!(validate_draft(&d, &limits()), Ok(()));
+        d.secret.client_secret = cs(MAX_CLIENT_SECRET_LEN + 1);
+        assert_eq!(field(&d, &limits()), "client_secret");
+        d.secret.client_secret = cs(0);
+        assert_eq!(field(&d, &limits()), "client_secret");
+        let kinds = [
+            CredentialKind::StaticHeader {
+                header: "authorization".into(),
+                format: HeaderFormat::Bearer,
+            },
+            CredentialKind::StaticHeader {
+                header: "x-api-key".into(),
+                format: HeaderFormat::Raw,
+            },
+            CredentialKind::Basic { username: "bot".into() },
+            CredentialKind::OAuthClientCredentials {
+                token_url: "https://idp.example.com/token".into(),
+                client_id: "id".into(),
+                scopes: vec![],
+                audience: None,
+                client_auth: ClientAuth::default(),
+            },
+        ];
+        for k in kinds {
+            d.kind = k;
+            d.secret.client_secret = cs(16);
+            assert_eq!(field(&d, &limits()), "client_secret", "{}", d.kind.as_str());
+            d.secret.client_secret = None;
+            assert_eq!(validate_draft(&d, &limits()), Ok(()), "{}", d.kind.as_str());
+        }
     }
 
     #[test]
