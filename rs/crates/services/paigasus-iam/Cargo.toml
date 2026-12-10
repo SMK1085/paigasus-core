@@ -138,6 +138,8 @@ paigasus-nats-creds = { workspace = true }
 # `service_info` — the shared ServiceInfo builder + HTTP DTO (SMA-505). This crate supplies
 # only the wire invariants; the config -> capability projection lives in `src/service_info.rs`.
 paigasus-service-info = { workspace = true }
+# `main.rs` logs `describe()` at boot (SMA-912).
+paigasus-tls = { workspace = true }
 # `adapters::policy_compiler::process` — `setrlimit` in `pre_exec` sets `RLIMIT_CPU` and, on Linux,
 # `RLIMIT_AS` on the compiler child (SMA-774, spec section 5.2). Already in `rs/Cargo.lock`.
 libc = "0.2"

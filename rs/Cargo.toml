@@ -35,6 +35,7 @@ members = [
   "crates/libs/paigasus-redis",
   "crates/libs/paigasus-service-info",
   "crates/libs/paigasus-test-docker",
+  "crates/libs/paigasus-tls",
   "crates/services/paigasus-agent-host",
   "crates/services/paigasus-gateway",
   "crates/services/paigasus-iam",
@@ -243,6 +244,8 @@ paigasus-service-info = { path = "crates/libs/paigasus-service-info", version = 
 # (SMA-538, moved out of paigasus-iam by SMA-726 D22). Consumers list it under
 # [dev-dependencies] only.
 paigasus-test-docker = { path = "crates/libs/paigasus-test-docker", version = "0.0.0" }
+# In-tree path dep: the one rustls crypto provider, aws-lc-rs with the post-quantum key exchange first (SMA-912, ADR-0029). `version` is required by `wildcards = "deny"`.
+paigasus-tls = { path = "crates/libs/paigasus-tls", version = "0.0.0" }
 # lettre — the SMTP email channel of the agent host (SMA-792). `default-features = false` is a rule:
 # the defaults pull `native-tls` (OpenSSL), which `deny.toml` bans. TLS is rustls with the `aws-lc-rs`
 # provider (SMA-912, ADR-0029). Never `tokio1-rustls-tls`: it pulls `ring`. `webpki-roots` is the

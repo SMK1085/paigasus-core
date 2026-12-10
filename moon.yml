@@ -427,6 +427,9 @@ tasks:
       - 'rs/crates/services/paigasus-iam/tests/support/docker.rs'
       - 'rs/crates/libs/paigasus-test-docker/src/**/*'
       - 'rs/crates/libs/paigasus-test-docker/Cargo.toml'
+      # `cargo nextest -p paigasus-iam` builds the iam binary, which links `paigasus-tls` (SMA-912).
+      - 'rs/crates/libs/paigasus-tls/src/**/*'
+      - 'rs/crates/libs/paigasus-tls/Cargo.toml'
       - 'rs/crates/services/paigasus-iam/src/adapters/events/**/*'
       # The permission tests authenticate through this crate (SMA-752 moved the creds code here).
       - 'rs/crates/libs/paigasus-nats-creds/src/**/*'

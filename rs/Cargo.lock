@@ -3491,6 +3491,7 @@ dependencies = [
  "paigasus-proto",
  "paigasus-service-info",
  "paigasus-test-docker",
+ "paigasus-tls",
  "proptest",
  "prost",
  "prost-types",
@@ -3574,6 +3575,7 @@ dependencies = [
  "paigasus-redis",
  "paigasus-service-info",
  "paigasus-test-docker",
+ "paigasus-tls",
  "percent-encoding",
  "prost",
  "prost-types",
@@ -3737,6 +3739,7 @@ dependencies = [
  "paigasus-redis",
  "paigasus-service-info",
  "paigasus-test-docker",
+ "paigasus-tls",
  "prost",
  "prost-types",
  "rand 0.10.4",
@@ -3915,6 +3918,14 @@ dependencies = [
  "testcontainers",
  "testcontainers-modules",
  "tokio",
+]
+
+[[package]]
+name = "paigasus-tls"
+version = "0.0.0"
+dependencies = [
+ "rcgen",
+ "rustls",
 ]
 
 [[package]]

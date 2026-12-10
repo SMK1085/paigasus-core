@@ -80,6 +80,8 @@ bytes = { workspace = true }
 futures = { workspace = true }
 # `service_info` — the shared ServiceInfo builder + HTTP DTO (SMA-505).
 paigasus-service-info = { workspace = true }
+# `main.rs` logs `describe()` at boot (SMA-912).
+paigasus-tls = { workspace = true }
 # `domain::resolve_org` (SMA-635) parses and builds org PRNs with the kernel `Prn` API. The
 # `tool-policy` feature (SMA-752) brings Cedar into the gateway ON PURPOSE (ADR-0027 (e)): the tool
 # policy evaluates Cedar here, also through gateway-core. paigasus-iam-core stays out: the gateway

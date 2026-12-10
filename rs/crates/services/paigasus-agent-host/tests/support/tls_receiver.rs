@@ -68,7 +68,7 @@ impl TlsReceiver {
         let leaf_key = KeyPair::generate().expect("leaf key");
         let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("leaf certificate");
 
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        let config = rustls::ServerConfig::builder_with_provider(paigasus_tls::provider())
             .with_safe_default_protocol_versions()
             .expect("protocol versions")
             .with_no_client_auth()
