@@ -554,7 +554,6 @@ spec:
             summary: "Agent host scheduler on {{ $labels.instance }} has had no good pass for more than 5m"
             description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
             runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"
-  
 
 ---
 # Source: paigasus/templates/agent-host-servicemonitor.yaml

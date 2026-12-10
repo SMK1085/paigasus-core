@@ -13,5 +13,5 @@ metadata:
   labels:
     {{- toYaml $labels | nindent 4 }}
 spec:
-{{- .Files.Get "files/agent-host.rules.yml" | nindent 2 }}
+{{- .Files.Get "files/agent-host.rules.yml" | trimSuffix "\n" | nindent 2 }}
 {{- end }}

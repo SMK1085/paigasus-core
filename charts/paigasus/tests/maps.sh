@@ -178,7 +178,7 @@ if not problems:
                 problems.append("no summary keeps the literal {{ $labels.instance }}")
         if pr["metadata"].get("labels", {}).get("release") != "prom":
             problems.append("PrometheusRule label release is not prom")
-print("|".join(problems) if problems else "OK")' "$HERE/agent-host/agent-host.toml" "$HERE/../../../ops/observability/prometheus/rules/agent-host.rules.yml" 2>&1)" || true
+print("|".join(problems) if problems else "OK")' "$HERE/agent-host/agent-host.toml" "$HERE/../files/agent-host.rules.yml" 2>&1)" || true
   if [ "$verdict" = "OK" ]; then
     echo "  ok [$label]"
   else
