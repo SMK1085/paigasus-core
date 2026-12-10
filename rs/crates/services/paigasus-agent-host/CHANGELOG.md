@@ -10,6 +10,16 @@ manifest sets `publish = false`.
 
 ## [Unreleased]
 
+### Added
+
+- The credential vault (SMA-919). The gRPC service `CredentialService` makes, reads, lists,
+  updates, re-seals and deletes credentials. It needs `[iam]` and the new `[egress]` section. The
+  migration `m0012_create_credential` adds the tables `credential` and `credential_token` and the
+  column `agent.egress_domains`. An older binary does not start on a database that has m0012. See
+  "Credentials" and "Rollback" in the README.
+- The agent API field `egress_domains`, on REST and gRPC.
+- The IAM actions `ManageCredentials` and `ReadCredentials`. The starter policy revision is 12.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

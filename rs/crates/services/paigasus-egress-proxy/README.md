@@ -1,0 +1,66 @@
+# paigasus-egress-proxy
+
+The egress-proxy sidecar. It runs next to the agent host in the same pod. It holds the keys of the
+credential vault. The agent host never holds a key.
+
+## PR 1 scope
+
+PR 1 of this feature gives the vault. The sidecar does these tasks:
+
+- It reads the key files and checks the key id.
+- It waits until the migration `m0012_create_credential` is applied.
+- It serves the control socket. The agent host sends a secret there and gets a sealed blob back.
+- It serves `/healthz`, `/readyz` and `/metrics` on `http_addr`.
+
+The sidecar does not proxy a request yet. PR 2 adds the proxy and its egress keys
+(`allow_domains`, `allowed_ports`, `allow_private_cidrs`, `deny_cidrs`, `strip_headers`,
+`max_runs`, `max_connections_per_run`). Until then, an unknown key stops the start.
+
+The sidecar uses `ring` for its crypto until SMA-912 merges.
+
+## Configuration
+
+See `egress-proxy.toml.example`. Figment reads the defaults, then the file, then the environment.
+The environment prefix is `EGRESS_PROXY_`. Use `__` between nested keys, for example
+`EGRESS_PROXY_VAULT__PRIMARY_KEY_ID`.
+
+| Key | Meaning |
+|---|---|
+| `database_url` | Required. The agent-host database. Prefer the environment for a URL with a password. |
+| `http_addr` | The address of the health and metrics server. |
+| `log_level` | The log level. |
+| `worker_uid` | The uid of the agent-host worker. Default 65532. |
+| `control_socket` | Required, absolute. The control socket, mode 0660. |
+| `runs_dir` | Required, absolute. `control_socket` must not be inside it. |
+| `vault.key_files` | Required, at least one key file. |
+| `vault.primary_key_id` | Required. The key id that new seals use. |
+
+## The uid rules
+
+- The sidecar refuses to start as uid 0.
+- The sidecar refuses to start as `worker_uid`.
+- The sidecar refuses to start when `HOSTNAME` is empty or not set.
+- Only `worker_uid` may connect to the control socket.
+- On Linux, the sidecar sets `PR_SET_DUMPABLE` to 0 and `RLIMIT_CORE` to 0. No other process can read
+  its memory, and it writes no core file.
+
+## The keys
+
+A key file holds exactly 32 raw bytes. Make a key:
+
+```sh
+head -c 32 /dev/urandom > kek.bin
+```
+
+The key id is the first 8 bytes of the SHA-256 of the key, in hex (16 characters). Get it:
+
+```sh
+sha256sum kek.bin | cut -c1-16
+```
+
+Put the id in `vault.primary_key_id`. To rotate, add a new key file, set it as the primary, and keep
+the old file until no seal uses it.
+
+## Control frames
+
+A control frame is a 4-byte big-endian length, then JSON. The maximum is 1 MiB (1 048 576 bytes).

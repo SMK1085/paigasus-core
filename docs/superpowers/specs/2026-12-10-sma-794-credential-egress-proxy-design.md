@@ -754,7 +754,8 @@ Required behaviour:
 `database_url`, `vault.key_files`, `vault.primary_key_id`, `control_socket`, `runs_dir`,
 `worker_uid`, `allow_domains`, `allowed_ports`, `allow_private_cidrs`, `deny_cidrs`,
 `strip_headers`, `max_runs`, `max_connections_per_run`, `http_addr` (health and metrics). Figment: defaults, the file, then
-`EGRESS_PROXY__…` env, as the agent host does.
+`EGRESS_PROXY_…` env (`__` is the nesting separator, for example
+`EGRESS_PROXY_VAULT__PRIMARY_KEY_ID`), as the agent host does.
 
 ### 9.6 Startup probe
 
