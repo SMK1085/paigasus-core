@@ -83,5 +83,6 @@ pub(crate) fn is_public_suffix(name: &str) -> bool {
 
 /// True when any rule of the PSL, without `*.` or `!`, lies below `base`.
 pub(crate) fn has_rule_below(base: &str) -> bool {
-    RULES.below.contains(base)
+    // A `*.base` rule matches every name one label below `base`, so it is a rule below `base`.
+    RULES.below.contains(base) || RULES.wildcard_parents.contains(base)
 }

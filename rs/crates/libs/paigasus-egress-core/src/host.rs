@@ -303,6 +303,15 @@ mod tests {
     }
 
     #[test]
+    fn a_base_with_a_wildcard_rule_of_its_own_is_refused() {
+        // `*.sch.uk` (ICANN) and `*.0emm.com` (PRIVATE) are PSL rules: a rule lies below the base.
+        for h in ["*.sch.uk", "*.0emm.com"] {
+            let err = parse_host_pattern(h, 443, &WILD).unwrap_err();
+            assert!(matches!(err, HostError::RuleBelowBase | HostError::PublicSuffixBase), "{h}: {err:?}");
+        }
+    }
+
+    #[test]
     fn an_ordinary_wildcard_is_accepted() {
         let x = parse_host_pattern("*.api.example.com", 443, &WILD).unwrap();
         assert!(x.is_wildcard());
