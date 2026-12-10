@@ -133,6 +133,8 @@ __all__ = (
     "ListToolsRequest",
     "ListToolsResponse",
     "LiteralValue",
+    "LookupUserForMembershipRequest",
+    "LookupUserForMembershipResponse",
     "Membership",
     "NameDiff",
     "NodeStatus",
@@ -184,6 +186,8 @@ __all__ = (
     "RoleGrantRef",
     "RunToolPolicyRecompileRequest",
     "RunToolPolicyRecompileResponse",
+    "SearchUsersRequest",
+    "SearchUsersResponse",
     "ServiceAccount",
     "ServiceAccountServiceStub",
     "ServiceInfo",
@@ -211,6 +215,7 @@ __all__ = (
     "UnlinkExternalIdentityResponse",
     "User",
     "UserServiceStub",
+    "UserSummary",
     "WebhookOptIn",
     "WhoAmIRequest",
     "WhoAmIResponse",
@@ -3014,6 +3019,32 @@ default_message_pool.register_message("paigasus.iam.v1", "LiteralValue", Literal
 
 
 @dataclass(eq=False, repr=False)
+class LookupUserForMembershipRequest(betterproto2.Message):
+    node_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    email: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "LookupUserForMembershipRequest", LookupUserForMembershipRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class LookupUserForMembershipResponse(betterproto2.Message):
+    user: "UserSummary | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1",
+    "LookupUserForMembershipResponse",
+    LookupUserForMembershipResponse,
+)
+
+
+@dataclass(eq=False, repr=False)
 class Membership(betterproto2.Message):
     id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -3783,6 +3814,36 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class SearchUsersRequest(betterproto2.Message):
+    query: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    scope_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    cursor: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    limit: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "SearchUsersRequest", SearchUsersRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class SearchUsersResponse(betterproto2.Message):
+    users: "list[UserSummary]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_cursor: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "SearchUsersResponse", SearchUsersResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ServiceAccount(betterproto2.Message):
     """
     ServiceAccount is a machine identity: a principal PRN owned by exactly one
@@ -4182,6 +4243,29 @@ class User(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.iam.v1", "User", User)
+
+
+@dataclass(eq=False, repr=False)
+class UserSummary(betterproto2.Message):
+    """
+    User search (SMA-928). SearchUsers needs SearchUsers at Root when
+    scope_prn is empty, else ListMemberships on the scope node.
+    LookupUserForMembership needs AttachMembership on node_prn and writes one
+    audit record. An empty scope_prn means unset (the sentinel rule of this
+    file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
+    is set only when the page came back full.
+    """
+
+    prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    email: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    display_name: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    status: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message("paigasus.iam.v1", "UserSummary", UserSummary)
 
 
 @dataclass(eq=False, repr=False)
@@ -5601,6 +5685,42 @@ class UserServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.UserService/ChangeUserEmail",
             message,
             ChangeUserEmailResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def search_users(
+        self,
+        message: "SearchUsersRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "SearchUsersResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.UserService/SearchUsers",
+            message,
+            SearchUsersResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def lookup_user_for_membership(
+        self,
+        message: "LookupUserForMembershipRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "LookupUserForMembershipResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.UserService/LookupUserForMembership",
+            message,
+            LookupUserForMembershipResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

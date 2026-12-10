@@ -699,12 +699,46 @@ message ChangeUserEmailResponse {
   User user = 1;
 }
 
+// User search (SMA-928). SearchUsers needs SearchUsers at Root when
+// scope_prn is empty, else ListMemberships on the scope node.
+// LookupUserForMembership needs AttachMembership on node_prn and writes one
+// audit record. An empty scope_prn means unset (the sentinel rule of this
+// file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
+// is set only when the page came back full.
+message UserSummary {
+  string prn = 1;
+  string email = 2;
+  string display_name = 3;
+  string status = 4;
+}
+
+message SearchUsersRequest {
+  string query = 1;
+  string scope_prn = 2;
+  string cursor = 3;
+  uint32 limit = 4;
+}
+message SearchUsersResponse {
+  repeated UserSummary users = 1;
+  string next_cursor = 2;
+}
+
+message LookupUserForMembershipRequest {
+  string node_prn = 1;
+  string email = 2;
+}
+message LookupUserForMembershipResponse {
+  UserSummary user = 1;
+}
+
 service UserService {
   rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
   rpc FindUserByEmail(FindUserByEmailRequest) returns (FindUserByEmailResponse);
   rpc LinkExternalIdentity(LinkExternalIdentityRequest) returns (LinkExternalIdentityResponse);
   rpc UnlinkExternalIdentity(UnlinkExternalIdentityRequest) returns (UnlinkExternalIdentityResponse);
   rpc ChangeUserEmail(ChangeUserEmailRequest) returns (ChangeUserEmailResponse);
+  rpc SearchUsers(SearchUsersRequest) returns (SearchUsersResponse);
+  rpc LookupUserForMembership(LookupUserForMembershipRequest) returns (LookupUserForMembershipResponse);
 }
 
 // ─────────────────────────────────────────────────────────────────────────
