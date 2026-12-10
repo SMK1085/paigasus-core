@@ -96,7 +96,23 @@ async fn a_label_outside_the_grammar_violates_the_check() {
         ))
         .await
         .expect_err("the check must refuse the label");
-    assert!(err.to_string().contains("check"), "{err}");
+    assert!(err.to_string().contains("mcp_server_label_check"), "{err}");
+}
+
+#[tokio::test]
+async fn a_label_key_that_differs_from_the_lower_cased_label_violates_the_check() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = support::seed_org_ref(&db).await.resource_uuid();
+    let err = db
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("INSERT INTO mcp_server (org_id, label_key, label, url, enabled, created_at, updated_at) VALUES ('{org}', 'other', 'Alpha', 'https://x', true, now(), now())"),
+        ))
+        .await
+        .expect_err("the check must refuse the key");
+    assert!(err.to_string().contains("mcp_server_label_key_check"), "{err}");
 }
 
 #[tokio::test]
@@ -152,7 +168,25 @@ async fn two_concurrent_inserts_serialise_on_the_org_lock() {
     });
 
     // The second `list_in` waits on the advisory lock while the first transaction is open.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut waiting = false;
+    for _ in 0..50 {
+        let n = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted".to_string(),
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<i64>("", "n")
+            .unwrap();
+        if n > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(waiting, "no ungranted advisory lock appeared within 5 s");
     assert!(!second.is_finished(), "the second list_in must wait for the first transaction");
 
     repo.upsert_in(&*tx1, org, &server("one", "https://one.example")).await.unwrap();
