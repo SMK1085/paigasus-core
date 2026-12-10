@@ -761,8 +761,16 @@ capture_content = true
   after creation (R13). `count_run` (`run.rs:592`) records `paigasus.run.class` on the current
   span, so each run end records its class once.
 - Status (R7): the host sets the status from the run class. `transient`, `deterministic`,
-  `host_fault` and `discarded` set `ERROR`. `completed`, `screened`, `stopped` and `shutdown` leave it unset
-  (my call).
+  `host_fault` and `discarded` set `ERROR`. `completed`, `screened`, `stopped` and `shutdown`
+  leave it unset (my call).
+- Five run ends write no run record that the worker counts. The worker drops the lease, and
+  `agent_host_runs_total` does not count the run. These ends also set `ERROR`, with this
+  description:
+  - a back-off that failed: `transient` or `host_fault`;
+  - a lost lease at the screen-out write: `discarded`;
+  - a commit or a screen-out write with an unknown outcome: `outcome_unknown`. This value is not
+    a class of `agent_host_runs_total`. The commit case also adds 1 to
+    `agent_host_commit_outcome_unknown_total`.
 - An empty claim can move events to `dead` (`reason="max_attempts"`). It exports no trace. The
   metric `agent_host_inbox_events_dead_total` and `AgentHostDeadLetterGrowth` (5.6) cover it.
 - **Links:** for each event whose envelope has a valid CloudEvents distributed-tracing

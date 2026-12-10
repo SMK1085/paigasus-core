@@ -723,8 +723,7 @@ them yet.
    - an event reaches the inbox: `POST /v1/inboxes/{inbox}/events` with a CloudEvent in the
      body (see "Event ingress" in `rs/crates/services/paigasus-agent-host/README.md`).
 
-   In this branch, the check ran only at the telemetry level (one `agent_host.run` span sent
-   with `paigasus_telemetry::init`). Nobody ran it through a full host run.
+   No real host run to Tempo is recorded yet. The real-host check is open.
 4. Search Tempo with TraceQL. The trace can take up to 30 seconds to be searchable:
 
    ```bash
