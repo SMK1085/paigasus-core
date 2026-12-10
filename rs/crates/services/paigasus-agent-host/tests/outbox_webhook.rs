@@ -86,8 +86,9 @@ fn claim(target: &str) -> ClaimedSend {
 }
 
 fn hmac_b64(secret: &WebhookSecret, signed: &[u8]) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
-    STANDARD.encode(ring::hmac::sign(&key, signed).as_ref())
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("an HMAC key of any length");
+    hmac::Mac::update(&mut mac, signed);
+    STANDARD.encode(hmac::Mac::finalize(mac).into_bytes())
 }
 
 #[tokio::test]

@@ -43,7 +43,7 @@ paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 metrics = { workspace = true }
 anyhow = { workspace = true }
 # `adapters::outbox::secret_box` — AES-256-GCM and SHA-256 for webhook secrets at rest.
-ring = { workspace = true }
+aws-lc-rs = { workspace = true }
 # `adapters::outbox::secret_box` — the `whsec_` display form of a secret.
 base64 = { workspace = true }
 # `adapters::helikon` — the agent runtime.
@@ -111,6 +111,10 @@ prost-types = { workspace = true }
 
 # figment's `Jail` test helper is feature-gated. It is a dev-dependency only.
 [dev-dependencies]
+# The independent HMAC-SHA256 oracle of `tests/outbox_webhook.rs` and `tests/outbox_e2e_pg.rs`.
+# It is RustCrypto, so it shares no code with the aws-lc-rs of `sign`.
+hmac = "0.13"
+sha2 = "0.11"
 # `tests/support/cache_sim.rs` reads the blocks of a request body as they came in (`RawValue`).
 serde_json = { workspace = true, features = ["raw_value"] }
 figment = { workspace = true, features = ["test"] }

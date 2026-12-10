@@ -66,8 +66,8 @@ pub fn sign(secrets: &[WebhookSecret], id: &str, timestamp: i64, body: &[u8]) ->
     secrets
         .iter()
         .map(|s| {
-            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, s.as_bytes());
-            format!("v1,{}", STANDARD.encode(ring::hmac::sign(&key, &signed).as_ref()))
+            let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, s.as_bytes());
+            format!("v1,{}", STANDARD.encode(aws_lc_rs::hmac::sign(&key, &signed).as_ref()))
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -257,16 +257,15 @@ mod tests {
         assert_eq!(sign(&[s(1)], "id", 1, b"x"), parts[0]);
     }
 
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     #[test]
-    fn the_signature_is_hmac_sha256_over_id_timestamp_body() {
-        // RFC 4231 test case 2: key "Jefe", data "what do ya want for nothing?".
-        let secret = WebhookSecret::new(b"Jefe".to_vec());
-        let header = sign(&[secret], "what do ya want ", 0, b"for nothing?");
-        // The signed text is "what do ya want .0.for nothing?", not the RFC text, so compare to
-        // ring directly and check the form.
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"Jefe");
-        let want = STANDARD.encode(ring::hmac::sign(&key, b"what do ya want .0.for nothing?").as_ref());
-        assert_eq!(header, format!("v1,{want}"));
+    fn hmac_sha256_matches_rfc_4231_test_case_2() {
+        let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, b"Jefe");
+        let tag = aws_lc_rs::hmac::sign(&key, b"what do ya want for nothing?");
+        assert_eq!(hex(tag.as_ref()), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
     }
 
     #[test]

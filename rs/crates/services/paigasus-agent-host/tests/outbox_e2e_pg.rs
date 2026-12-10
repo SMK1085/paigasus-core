@@ -204,8 +204,10 @@ fn assert_signed(request: &Request, secret: &str) {
     let signature = request.header("webhook-signature").expect("a webhook-signature header");
     let mut signed = format!("{id}.{timestamp}.").into_bytes();
     signed.extend_from_slice(&request.body);
-    let tag = ring::hmac::sign(&ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key), &signed);
-    let want = format!("v1,{}", base64::engine::general_purpose::STANDARD.encode(tag.as_ref()));
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(&key).expect("an HMAC key of any length");
+    hmac::Mac::update(&mut mac, &signed);
+    let tag = hmac::Mac::finalize(mac).into_bytes();
+    let want = format!("v1,{}", base64::engine::general_purpose::STANDARD.encode(tag));
     assert_eq!(signature, want, "the signature verifies with the secret of the API");
 }
 

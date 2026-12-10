@@ -9,11 +9,11 @@ use std::fmt;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+use aws_lc_rs::digest;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::Engine as _;
 use paigasus_agent_host_core::outbox::{SealedSecret, SecretError, WebhookSecret, WebhookSecrets};
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
-use ring::digest;
-use ring::rand::{SecureRandom, SystemRandom};
 use uuid::Uuid;
 
 const KEY_LEN: usize = 32;
@@ -52,7 +52,7 @@ impl SecretBox {
         let mut buf = secret.as_bytes().to_vec();
         self.key
             .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(channel.as_bytes()), &mut buf)
-            // ring fails here only for an input over its length limit. The interface has no
+            // aws-lc-rs fails here only for an input over its length limit. The interface has no
             // better variant, and a 32-byte secret never reaches the limit.
             .map_err(|_| SecretError::Random)?;
         let mut ciphertext = Vec::with_capacity(NONCE_LEN + buf.len());
