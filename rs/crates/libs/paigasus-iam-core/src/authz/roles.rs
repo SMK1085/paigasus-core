@@ -85,7 +85,9 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 ///
 /// `12`: the MCP gateway added `InvokeMcpTool` and `ManageMcpServers` (non-restore writes, so they join
 /// the generated forbid list), `ReadMcpServers`, and the `mcp_user` role. `org_admin` holds the
-/// registry actions.
+/// registry actions. `tool_policy_reader` also holds `ReadMcpServers`, so the gateway gets the
+/// MCP servers with the compiled policies. This is still revision 12: the revision is not
+/// released yet.
 pub const STARTER_POLICY_REVISION: u32 = 12;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
@@ -119,7 +121,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "77e6aff5ace74da8317dee1498e181c747a697096e9c14334d85c5534b5f40d5";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "7bce54af99d4b51d3bc95b3d9164e76d28910b42954a77c1545503a0a9ff9f9f";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -255,9 +257,12 @@ const GATEWAY_USER_ACTIONS: &[Action] = &[Action::InvokeModel];
 /// `gateway_user` never gains the right to call MCP tools).
 const MCP_USER_ACTIONS: &[Action] = &[Action::InvokeMcpTool];
 
-/// `tool_policy_reader`: only [ReadCompiledToolPolicies], at Root, for the gateway's service
-/// identity (SMA-775). Of the scoped roles, only this one holds it; `platform_admin` also holds it.
-const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies];
+/// `tool_policy_reader`: [ReadCompiledToolPolicies] and [ReadMcpServers], at Root, for the
+/// gateway's service identity (SMA-775). Of the Root roles, only this one and `platform_admin`
+/// hold [ReadCompiledToolPolicies]. [ReadMcpServers] lets `GetCompiledToolPolicies` fill the MCP
+/// server list for the gateway (the MCP gateway). `agent_host` reads compiled policies too, but
+/// does not hold [ReadMcpServers], because a URL path can name a private system.
+const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers];
 
 /// `agent_event_writer`: only [WriteInboxEvent], at an Organization (SMA-787 §6.1 — a dedicated
 /// role so `org_admin` and `gateway_user` never gain the right to write agent inbox events).
@@ -336,7 +341,7 @@ pub fn system_roles() -> Vec<Role> {
             key: "tool_policy_reader".to_string(),
             template_id: "tool_policy_reader".to_string(),
             scope_kinds: vec![NodeKind::Root],
-            description: "Read the compiled tool policies of every organization and the floor (the gateway's service identity).".to_string(),
+            description: "Read the compiled tool policies of every organization and the floor, and the MCP server registry of every organization (the gateway's service identity).".to_string(),
             system: true,
         },
         Role {
@@ -1418,6 +1423,18 @@ mod tests {
     #[test]
     fn tool_policy_reader_is_root_only() {
         assert_eq!(role("tool_policy_reader").unwrap().scope_kinds, vec![NodeKind::Root]);
+    }
+
+    /// The MCP gateway: the gateway service role reads the MCP server registry with the compiled
+    /// policies, so `GetCompiledToolPolicies` fills `mcp_servers` for it. `agent_host` also reads
+    /// compiled policies, but a URL path can name a private system, so it does not get the
+    /// registry.
+    #[test]
+    fn tool_policy_reader_holds_read_mcp_servers_and_agent_host_does_not() {
+        assert_eq!(TOOL_POLICY_READER_ACTIONS, &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers]);
+        assert!(template_source("tool_policy_reader").contains(r#"Pgs::Iam::Action::"ReadMcpServers""#));
+        assert!(!AGENT_HOST_ACTIONS.contains(&Action::ReadMcpServers));
+        assert!(!template_source("agent_host").contains("ReadMcpServers"));
     }
 
     /// SMA-787: `agent_event_writer` is an Organization-only role. A team grant must not exist.

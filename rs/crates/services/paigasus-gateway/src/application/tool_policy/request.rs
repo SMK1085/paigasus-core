@@ -1447,6 +1447,7 @@ mod tests {
                 ..Default::default()
             }),
             floor_version: 1,
+            mcp_servers: Vec::new(),
         };
         let mut s = settings_from_source(TenantMode::Enforce);
         s.on_policy_unavailable = global;

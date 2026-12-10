@@ -1175,6 +1175,65 @@ message ImportToolsResponse {
   }
 }
 
+// One MCP server of the registry of an organization (the MCP gateway). The label is unique in
+// the organization, case ignored. The url is the stored form: IAM parses the URL that the caller
+// wrote and stores the parsed form. The parse lower-cases the scheme and the host, drops a
+// default port, makes an empty path `/`, changes an IDN host to punycode, and removes dot
+// segments. So the url that IAM returns can differ from the url that the caller wrote.
+message McpServer {
+  string label = 1;
+  string url = 2;
+  bool enabled = 3;
+  google.protobuf.Timestamp created_at = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+
+// Adds a server, or changes the url and the enabled flag of the server with the same label.
+// Authorized as ManageMcpServers at the organization. The label grammar is
+// [A-Za-z0-9_-]{1,64}. The url has the scheme https or http, a host, no user info, no query, no
+// fragment, and at most 2048 bytes. IAM stores the parsed form of the url (see McpServer): the
+// response and every later read return that form. The same label in another case is
+// mcp-server-duplicate-label. A new label when the organization holds the limit of servers is
+// mcp-server-limit-exceeded.
+message PutMcpServerRequest {
+  string org_prn = 1;
+  string label = 2;
+  string url = 3;
+  bool enabled = 4;
+}
+
+// created is true when the label was new. url_changed is true when an existing label got
+// another url; IAM compares the stored (parsed) forms.
+message PutMcpServerResponse {
+  McpServer server = 1;
+  bool created = 2;
+  bool url_changed = 3;
+}
+
+// Removes the server with the label, case ignored. Authorized as ManageMcpServers at the
+// organization.
+message DeleteMcpServerRequest {
+  string org_prn = 1;
+  string label = 2;
+}
+
+// deleted is false when no server had the label. Then IAM wrote nothing.
+message DeleteMcpServerResponse {
+  bool deleted = 1;
+}
+
+// Authorized as ReadMcpServers at the organization.
+message ListMcpServersRequest {
+  string org_prn = 1;
+}
+
+// Every server of the organization, disabled ones included, sorted by the label in lower case.
+// Each url is the stored (parsed) form, which can differ from the url that the caller wrote
+// (see McpServer).
+message ListMcpServersResponse {
+  repeated McpServer servers = 1;
+}
+
 message ToolPolicySetVersion {
   ToolPolicySetKind kind = 1;
   string org_id = 2;
@@ -1306,6 +1365,11 @@ message GetCompiledToolPoliciesResponse {
   CompiledToolPolicySet set = 1;
   ToolPolicySettings settings = 2;
   uint64 floor_version = 3;
+  // The enabled MCP servers of the organization, sorted by the label in lower case. A disabled
+  // server is not in the list. The list is filled only when the caller also holds
+  // ReadMcpServers at the organization, because a url path can name a private system. For
+  // another caller the list is empty; that is not an error.
+  repeated McpServer mcp_servers = 4;
 }
 
 message GetCompiledFloorPoliciesRequest {
@@ -1433,6 +1497,10 @@ service ToolPolicyService {
   rpc DeleteTool(DeleteToolRequest) returns (DeleteToolResponse);
   rpc ListTools(ListToolsRequest) returns (ListToolsResponse);
   rpc ImportTools(ImportToolsRequest) returns (ImportToolsResponse);
+  // The MCP server registry of an organization (the MCP gateway).
+  rpc PutMcpServer(PutMcpServerRequest) returns (PutMcpServerResponse);
+  rpc DeleteMcpServer(DeleteMcpServerRequest) returns (DeleteMcpServerResponse);
+  rpc ListMcpServers(ListMcpServersRequest) returns (ListMcpServersResponse);
   rpc PutToolPolicySet(PutToolPolicySetRequest) returns (PutToolPolicySetResponse);
   rpc GetToolPolicySet(GetToolPolicySetRequest) returns (GetToolPolicySetResponse);
   rpc PutFloorPolicySet(PutFloorPolicySetRequest) returns (PutFloorPolicySetResponse);
