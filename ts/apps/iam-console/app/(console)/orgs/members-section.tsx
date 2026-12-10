@@ -6,7 +6,8 @@
 import type { ReactElement } from 'react';
 import { EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { AttachMembershipForm, DetachMembershipButton } from '../../_components/membership-form';
-import { Pager } from '../../_components/pager';
+import { Pager } from '@paigasus/ui';
+import { offsetPagerHrefs } from '../../../lib/paging';
 import { SectionError } from '../../_components/section-error';
 import { attachMembershipAction, detachMembershipAction } from './actions';
 import type { MembersData } from './members';
@@ -51,7 +52,7 @@ export function MembersSection({ nodePrn, path, data, keep = {} }: MembersSectio
                 ))}
               </TableBody>
             </Table>
-            <Pager label="Member pages" path={path} param="moffset" offset={data.list.value.offset} nextOffset={data.list.value.nextOffset} keep={keep} />
+            <Pager label="Member pages" {...offsetPagerHrefs(path, 'moffset', data.list.value.offset, data.list.value.nextOffset, keep)} />
           </>
         )
       ) : (

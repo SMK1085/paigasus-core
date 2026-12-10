@@ -13,6 +13,8 @@ export interface LinkProps {
   href: string;
   className?: string;
   children?: ReactNode;
+  /** A hint for a router link: false turns prefetching off. A plain anchor ignores it. */
+  prefetch?: boolean;
 }
 
 export type LinkComponent = ComponentType<LinkProps>;

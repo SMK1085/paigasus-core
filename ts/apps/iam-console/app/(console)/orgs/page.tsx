@@ -7,7 +7,8 @@ import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
 import { EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { CreateForm } from '../../_components/create-form';
 import { PageError } from '../../_components/page-error';
-import { Pager } from '../../_components/pager';
+import { Pager } from '@paigasus/ui';
+import { offsetPagerHrefs } from '../../../lib/paging';
 import { SectionError } from '../../_components/section-error';
 import type { ScopeEntry } from '@paigasus/console-core';
 import { iamClients, mayI, myScopes } from '../../../lib/console';
@@ -76,7 +77,7 @@ function OrganizationTable({ list }: { readonly list: OrganizationList }): React
           ))}
         </TableBody>
       </Table>
-      <Pager label="Organization pages" path="/iam/orgs" param="offset" offset={list.offset} nextOffset={list.nextOffset} />
+      <Pager label="Organization pages" {...offsetPagerHrefs('/iam/orgs', 'offset', list.offset, list.nextOffset)} />
     </>
   );
 }

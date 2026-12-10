@@ -47,6 +47,24 @@ export function pageHref(path: string, param: string, offset: number, keep: Read
   return `${path}?${query.toString()}`;
 }
 
+/**
+ * The two hrefs of an offset pager, for the shared `Pager` of `@paigasus/ui`. There is no previous
+ * link on the first page and no next link when `nextOffset` is null. The previous offset never goes
+ * below 0. The links come from `pageHref`, so `keep` works as it does there.
+ */
+export function offsetPagerHrefs(
+  path: string,
+  param: string,
+  offset: number,
+  nextOffset: number | null,
+  keep: Readonly<Record<string, number>> = {},
+): { previousHref: string | null; nextHref: string | null } {
+  return {
+    previousHref: offset > 0 ? pageHref(path, param, Math.max(0, offset - PAGE_SIZE), keep) : null,
+    nextHref: nextOffset === null ? null : pageHref(path, param, nextOffset, keep),
+  };
+}
+
 /** What `parseCursor` answers: the cursor to send to IAM, or the error the page renders instead. */
 export type ParsedCursor = { readonly ok: true; readonly cursor: string } | { readonly ok: false; readonly error: PaigasusError };
 

@@ -9,7 +9,8 @@ import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
 import { EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { CreateForm } from '../../../_components/create-form';
 import { PageError } from '../../../_components/page-error';
-import { Pager } from '../../../_components/pager';
+import { Pager } from '@paigasus/ui';
+import { offsetPagerHrefs } from '../../../../lib/paging';
 import { SectionError } from '../../../_components/section-error';
 import { isUuid } from '@paigasus/console-core';
 import { iamClients, mayI } from '../../../../lib/console';
@@ -56,7 +57,7 @@ function TeamTable({ orgId, list, membersOffset }: { readonly orgId: string; rea
           ))}
         </TableBody>
       </Table>
-      <Pager label="Team pages" path={`/iam/orgs/${orgId}`} param="offset" offset={list.offset} nextOffset={list.nextOffset} keep={{ moffset: membersOffset }} />
+      <Pager label="Team pages" {...offsetPagerHrefs(`/iam/orgs/${orgId}`, 'offset', list.offset, list.nextOffset, { moffset: membersOffset })} />
     </>
   );
 }

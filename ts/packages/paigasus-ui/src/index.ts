@@ -11,6 +11,7 @@ export { Dialog, DialogTrigger, DialogClose, DialogContent, DialogHeader, Dialog
 export { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuLabel } from './components/dropdown-menu';
 export { Combobox, type ComboboxItem, type ComboboxProps } from './components/combobox';
 export { Label, Input, Field, type FieldProps } from './components/form';
+export { Pager, type PagerProps } from './components/pager';
 export { EmptyState, type EmptyStateProps } from './components/empty-state';
 export { ErrorState, type ErrorStateProps } from './components/error-state';
 export { cn } from './lib/cn';

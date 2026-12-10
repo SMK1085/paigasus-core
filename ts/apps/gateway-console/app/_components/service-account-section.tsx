@@ -14,7 +14,8 @@ import { EmptyState, Field, Input, PRIMARY_BUTTON_CLASS, Table, TableBody, Table
 import { linkHref } from '../../lib/paging';
 import { PARENT_ARCHIVED_NOTE } from '../(console)/node-status';
 import type { OwnerKind, ReadOnlyView, SectionOk, ServiceAccountActions, ServiceAccountRowView } from '../(console)/service-accounts/view';
-import { Pager } from './pager';
+import { Pager } from '@paigasus/ui';
+import { offsetPagerHrefs } from '../../lib/paging';
 import { useSectionRunner } from './service-account-frame';
 import { ServiceAccountPanel } from './service-account-panel';
 import { useHydrated } from './use-hydrated';
@@ -140,7 +141,7 @@ export function ServiceAccountSection({ ownerKind, path, view, actions }: Servic
         />
       ) : null}
       <ServiceAccountList view={view} path={path} />
-      <Pager label="Service account pages" path={path} param="saOffset" offset={view.page.offset} nextOffset={view.page.nextOffset} keep={{ sa: view.sa }} />
+      <Pager label="Service account pages" prefetch={false} {...offsetPagerHrefs(path, 'saOffset', view.page.offset, view.page.nextOffset, { sa: view.sa })} />
       <ServiceAccountPanel
         selected={view.selected}
         path={path}
