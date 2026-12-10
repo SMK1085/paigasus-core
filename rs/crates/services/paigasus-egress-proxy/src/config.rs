@@ -68,6 +68,8 @@ pub enum ConfigError {
     NotAbsolute(&'static str),
     #[error("control_socket must not be inside runs_dir")]
     SocketInRunsDir,
+    #[error("{0} must not hold a `..` component")]
+    ParentComponent(&'static str),
 }
 
 /// The defaults. The database URL, the vault and the two paths have none: they are required.
@@ -107,6 +109,13 @@ impl Config {
         }
         if !self.runs_dir.is_absolute() {
             return Err(ConfigError::NotAbsolute("runs_dir"));
+        }
+        // `starts_with` is lexical. A `..` component could hide the control socket inside
+        // `runs_dir`, so both paths must be free of it.
+        for (name, path) in [("control_socket", &self.control_socket), ("runs_dir", &self.runs_dir)] {
+            if path.components().any(|c| c == std::path::Component::ParentDir) {
+                return Err(ConfigError::ParentComponent(name));
+            }
         }
         // `starts_with` compares whole path components. `clear_runs_dir` deletes every `*.sock`
         // in `runs_dir`, so the control socket must not live there.
@@ -198,6 +207,16 @@ mod tests {
             set_required(jail);
             jail.set_env("EGRESS_PROXY_RUNS_DIR", "runs");
             assert_eq!(Config::load()?.validate(), Err(ConfigError::NotAbsolute("runs_dir")));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_parent_component_in_a_path_is_refused() {
+        figment::Jail::expect_with(|jail| {
+            set_required(jail);
+            jail.set_env("EGRESS_PROXY_RUNS_DIR", "/run/egress/runs/..");
+            assert_eq!(Config::load()?.validate(), Err(ConfigError::ParentComponent("runs_dir")));
             Ok(())
         });
     }

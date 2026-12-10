@@ -164,7 +164,7 @@ fn validate_client_id(id: &str) -> Result<(), FieldError> {
 }
 
 fn validate_scopes(scopes: &[String]) -> Result<(), FieldError> {
-    let bad = |s: &String| s.is_empty() || s.len() > MAX_FIELD_LEN || s.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\');
+    let bad = |s: &String| s.is_empty() || s.len() > MAX_FIELD_LEN || s.chars().any(|c| !matches!(c, '\x21' | '\x23'..='\x5B' | '\x5D'..='\x7E'));
     if scopes.len() > MAX_SCOPES || scopes.iter().any(bad) {
         return Err(FieldError("scopes"));
     }
@@ -535,6 +535,14 @@ mod tests {
             token_url: "https://auth.x.com/t".into(),
             client_id: "id".into(),
             scopes: vec!["a b".into()],
+            audience: None,
+            client_auth: ClientAuth::default(),
+        };
+        assert_eq!(field(&d, &limits()), "scopes");
+        d.kind = CredentialKind::OAuthClientCredentials {
+            token_url: "https://auth.x.com/t".into(),
+            client_id: "id".into(),
+            scopes: vec!["r\u{e9}ad".into()],
             audience: None,
             client_auth: ClientAuth::default(),
         };

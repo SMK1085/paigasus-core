@@ -1075,7 +1075,9 @@ policy revision is 12. Only the admin path may set `allow_private_cidrs`.
 - Each port must be in `allowed_ports`. `allow_domains` does not limit credential hosts: it limits only the
   `egress_domains` of an agent. The hosts of a credential are limited by the public suffix rules and by
   the overlap rule, and the admin or the owner binds each credential to its hosts.
-- A secret has at least 16 bytes.
+- A secret has at least 16 bytes and at most 64 KiB.
+- A `client_secret` is valid only for an `OAuthRefresh` credential. It has 1 to 4096 bytes.
+- A `Bearer` credential must use the header `authorization`. The check ignores case.
 - A principal has at most `max_credentials_per_principal` credentials.
 
 A validation error names the field only. It never holds a value.
