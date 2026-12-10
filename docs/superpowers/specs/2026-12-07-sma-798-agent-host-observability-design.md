@@ -925,6 +925,7 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 - `traceparent` injection in event producers (N6).
 - ~~The outbox latency base time when SMA-792 PR 2 adds pacing (5.7).~~ Done on 2026-12-08: see 5.7.
 - The agent host in the kind e2e (6A.4).
+<<<<<<< HEAD
 - `trace_id` and `span_id` in JSON log lines when the OTel layer is on (R14).
 - An alert on `agent_host_trace_export_failures_total` and `agent_host_trace_spans_dropped_total`
   (R10).
@@ -937,6 +938,10 @@ Each new test must be proven to bite: delete the hook and see the test fail.
   the host spans under the root do not have them. One fix: copy the two ids from the parent
   context onto each new span at span start in `paigasus-telemetry`, for every exporter. Sven asked
   for this follow-up on 2026-12-10.
+=======
+- A TLS gRPC listener for the chart's IAM backend (SMA-911 spec 5.8). The agent host accepts plain
+  text only for a loopback host, so its worker cannot use the chart's own IAM backend today.
+>>>>>>> origin/main
 
 ## 10. Open questions for Sven
 

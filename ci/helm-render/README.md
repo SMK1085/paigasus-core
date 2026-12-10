@@ -40,8 +40,15 @@ exception: it renders against the kind job's own values files, not `STUB_VALUES`
 | `7 kind-values` | The kind job's values render (SMA-513 PR 3) | `helm template` with `ci/kind/values/a.yaml`, or with `a.yaml` plus `b.yaml`, exits non-zero. A missing values file is rc 2. A render that runs longer than `HELM_TIMEOUT_S` is rc 2, not a failed row (SMA-679) |
 | `8a default-image-tags` | The default tags track the image versions (SMA-688) | For a chain of `ci/images/chains.toml`, `values.yaml` does not hold exactly one `image` block with its `ghcr` repository, or that block's `tag` is empty or differs from the version in the chain's version file, or that version is `0.0.0`; or an `image` block names a repository that no chain names |
 | `8b default-image-render` | The rendered images use those tags (SMA-688) | `STUB_VALUES` sets an `image` key, or the `iam+gateway` render does not hold exactly three images, each equal to `<repository>:<tag>` of its `values.yaml` block |
-| `8c chart-app-version` | The empty-tag fallback names a released image (SMA-696) | `Chart.yaml` `appVersion` is not a non-empty string; or a chain of `ci/images/chains.toml` that is not in `UNRELEASED_CHAINS` has no git tag `paigasus-<key>-v<appVersion>`; or an `UNRELEASED_CHAINS` key has a release tag or is no chain; or a Deployment image in the render with every `image.tag` cleared does not carry the tag `appVersion` |
+| `8c chart-app-version` | The empty-tag fallback names a released image (SMA-696) | `Chart.yaml` `appVersion` is not a non-empty string; or a chain of `ci/images/chains.toml` that is not in `UNRELEASED_CHAINS` has no git tag `paigasus-<key>-v<appVersion>`; or an `UNRELEASED_CHAINS` key has a release tag or is no chain; or a Deployment image in the render with every `image.tag` cleared does not carry the tag `appVersion`; or a chain with `values_path` has no image in that render (SMA-911: `FALLBACK_8C_ARGS` enables the agent host for it) |
 | `6 <script>` | Every chart script | A `charts/paigasus/tests/*.sh` exits non-zero. `render.sh` is check 5 (lint and golden files) |
+
+**Row 8a and `values_path`.** A chain entry in `ci/images/chains.toml` may carry `values_path`, a
+dotted path of map keys (a non-empty string). Row 8a then reads that chain's image block at
+`<values_path>.image`, for example `agentHost.image`. Without `values_path` the block sits at
+`zones.<zone>.<role>.image`, as before. Every other rule of the row stays the same: exactly one block
+with the chain's `ghcr` repository, the block at its own position, and a tag equal to the version.
+An empty or non-string `values_path` is rc 2.
 
 **Why equality for the slug mirror (spec A2).** The safety property is "chart ⊆ proto".
 Equality is stronger on purpose: the contracts PR that registers the first capability of a new

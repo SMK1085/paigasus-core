@@ -1,0 +1,218 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+
+{{/*
+The agent host (SMA-911, spec 5.3 to 5.5). Every read of .Values.agentHost goes through
+paigasus.agentHostInto. The one exception is the map check of R0 in paigasus.validateAgentHost:
+it must see a non-map value, and the reader turns a non-map value into an empty dict. Under
+`helm upgrade --reuse-values` a release made before this block existed has no agentHost map, and
+`agentHost: null` gives the same: both read the same defaults as a fresh release. The defaults in
+this file equal the values.yaml defaults. This file has no negative-control fixture copy; a fixture
+chart gets it from the live chart.
+*/}}
+
+{{/*
+paigasus.agentHostInto takes (list $root $out) and sets $out.v to the agentHost values block when
+it is a map, else to an empty dict. The one reader of .Values.agentHost.
+*/}}
+{{- define "paigasus.agentHostInto" -}}
+{{- $root := index . 0 -}}
+{{- $out := index . 1 -}}
+{{- $a := $root.Values.agentHost | default dict -}}
+{{- $_ := set $out "v" (ternary $a dict (kindIs "map" $a)) -}}
+{{- end -}}
+
+{{/*
+paigasus.agentHostWalk takes (list $out $map $keys $default) and sets $out.v to the value at the
+key path $keys, or to $default. Unlike `dig`, it does not fail when a step is not a map (the
+operator writes configToml, so [metrics] can be a string), and a nil value counts as not set.
+*/}}
+{{- define "paigasus.agentHostWalk" -}}
+{{- $out := index . 0 -}}
+{{- $cur := index . 1 -}}
+{{- $found := true -}}
+{{- range $k := index . 2 -}}
+{{- if and $found (kindIs "map" $cur) (hasKey $cur $k) (not (kindIs "invalid" (index $cur $k))) -}}
+{{- $cur = index $cur $k -}}
+{{- else -}}
+{{- $found = false -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $out "v" (ternary $cur (index . 3) $found) -}}
+{{- end -}}
+
+{{/*
+paigasus.agentHostEnabled yields "true" or "". Nil counts as not set, which is false here.
+paigasus.validateAgentHost refuses a non-boolean value, so a quoted "false" never reaches an `if`.
+*/}}
+{{- define "paigasus.agentHostEnabled" -}}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $o.v (list "enabled") false) -}}
+{{- if $w.v -}}true{{- end -}}
+{{- end -}}
+
+{{- define "paigasus.agentHostServiceMonitorEnabled" -}}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $o.v (list "metrics" "serviceMonitor" "enabled") false) -}}
+{{- if $w.v -}}true{{- end -}}
+{{- end -}}
+
+{{- define "paigasus.agentHostPrometheusRuleEnabled" -}}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $o.v (list "metrics" "prometheusRule" "enabled") false) -}}
+{{- if $w.v -}}true{{- end -}}
+{{- end -}}
+
+{{/* paigasus.agentHostName: the name of every agent-host object. */}}
+{{- define "paigasus.agentHostName" -}}
+{{- include "paigasus.name" (list . "agent-host") -}}
+{{- end -}}
+
+{{/*
+paigasus.agentHostLabels: the selector labels of the agent host. The name label is "agent-host",
+so no other Service of the chart matches the ServiceMonitor selector.
+*/}}
+{{- define "paigasus.agentHostLabels" -}}
+app.kubernetes.io/name: agent-host
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+{{- end -}}
+
+{{/*
+paigasus.agentHostConfig takes (list $root $out). It sets $out.raw to the configToml value as
+written (a string, or another kind that R2 refuses) and $out.cfg to its parsed TOML. $out.cfg is
+an empty dict when configToml is not a string, and holds the key "Error" when it is not valid TOML.
+*/}}
+{{- define "paigasus.agentHostConfig" -}}
+{{- $root := index . 0 -}}
+{{- $out := index . 1 -}}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list $root $o) -}}
+{{- $raw := dig "configToml" "" $o.v -}}
+{{- $_ := set $out "raw" $raw -}}
+{{- if kindIs "string" $raw -}}
+{{- $_ := set $out "cfg" (fromToml $raw) -}}
+{{- else -}}
+{{- $_ := set $out "cfg" dict -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "paigasus.agentHostConfigMountPath" -}}
+/etc/paigasus/agent-host
+{{- end -}}
+
+{{- define "paigasus.agentHostSecretsMountPath" -}}
+/etc/paigasus/agent-host-secrets
+{{- end -}}
+
+{{/*
+paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R8 run only when agentHost.enabled
+is true.
+*/}}
+{{- define "paigasus.validateAgentHost" -}}
+{{- /* R0. The one raw read of .Values.agentHost: the reader would hide a non-map value. */ -}}
+{{- $rawBlock := .Values.agentHost -}}
+{{- if not (or (kindIs "invalid" $rawBlock) (kindIs "map" $rawBlock)) -}}
+{{- fail (printf "agentHost must be a map, got %s" (kindOf $rawBlock)) -}}
+{{- end -}}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $a := $o.v -}}
+{{- /* R0, maps. A typo such as metrics.prometheusRule=true would render nothing, and a string additionalLabels stops merge. */ -}}
+{{- range $p := list (list "metrics") (list "metrics" "serviceMonitor") (list "metrics" "prometheusRule") (list "metrics" "serviceMonitor" "additionalLabels") (list "metrics" "prometheusRule" "additionalLabels") -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $a $p dict) -}}
+{{- if not (kindIs "map" $w.v) -}}
+{{- fail (printf "agentHost.%s must be a map, got %s %q; %s" (join "." $p) (kindOf $w.v) (toString $w.v) (ternary "set the labels as key: value pairs" (printf "to switch it on, set agentHost.%s.enabled" (join "." $p)) (eq (last $p) "additionalLabels"))) -}}
+{{- end -}}
+{{- end -}}
+{{- range $p := list (list "enabled") (list "metrics" "serviceMonitor" "enabled") (list "metrics" "prometheusRule" "enabled") -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $a $p false) -}}
+{{- if not (kindIs "bool" $w.v) -}}
+{{- fail (printf "agentHost.%s must be true or false (a boolean), got %s %q; a quoted \"false\" is a string and is true" (join "." $p) (kindOf $w.v) (toString $w.v)) -}}
+{{- end -}}
+{{- end -}}
+{{- if include "paigasus.agentHostEnabled" . -}}
+{{- /* R1. */ -}}
+{{- if not (dig "database" "existingSecret" "" $a) -}}
+{{- fail "agentHost.database.existingSecret is required when agentHost.enabled is true; it must hold key \"database-url\", the DSN of the agent host's OWN database (not postgres.existingSecret)" -}}
+{{- end -}}
+{{- /* R2. */ -}}
+{{- $c := dict -}}{{- include "paigasus.agentHostConfig" (list . $c) -}}
+{{- if not (kindIs "string" $c.raw) -}}
+{{- fail (printf "agentHost.configToml must be a string (the text of agent-host.toml), got %s" (kindOf $c.raw)) -}}
+{{- end -}}
+{{- if not (trim $c.raw) -}}
+{{- fail "agentHost.configToml is required when agentHost.enabled is true: the text of agent-host.toml" -}}
+{{- end -}}
+{{- $cfg := $c.cfg -}}
+{{- if hasKey $cfg "Error" -}}
+{{- fail (printf "agentHost.configToml is not valid TOML: %v" (index $cfg "Error")) -}}
+{{- end -}}
+{{- /* R3. */ -}}
+{{- if hasKey $cfg "http_addr" -}}
+{{- fail "agentHost.configToml sets http_addr; the chart sets AGENT_HOST_HTTP_ADDR, which overrides it in silence. Remove the key" -}}
+{{- end -}}
+{{- if hasKey $cfg "database_url" -}}
+{{- fail "agentHost.configToml sets database_url; the chart sets AGENT_HOST_DATABASE_URL, which overrides it in silence, and a DSN in a ConfigMap leaks its password. Use agentHost.database.existingSecret" -}}
+{{- end -}}
+{{- /* R4. The scheme is optional: async-nats reads a value with no "://" as nats://<value>, so "u:p@host:4222" holds a password too. The url crate accepts any run of / and \ after the colon of a special scheme, so "https:/u:p@h" holds one as well. */ -}}
+{{- range $p := list (list "nats" "url") (list "permissions" "decisions" "url") (list "gateway" "base_url") (list "iam" "grpc_addr") (list "memory" "s3" "endpoint") -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg $p "") -}}
+{{- if regexMatch `^\s*([A-Za-z][A-Za-z0-9+.-]*:[/\\]*)?[^/?#]*@` ($w.v | toString) -}}
+{{- fail (printf "agentHost.configToml: %s holds a user name or a password. A ConfigMap is no place for a secret: use a *_file key and agentHost.secretFiles" (join "." $p)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* R5. */ -}}
+{{- if include "paigasus.agentHostServiceMonitorEnabled" . -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "metrics" "addr") "") -}}
+{{- if $w.v -}}
+{{- fail "agentHost.metrics.serviceMonitor.enabled is true, and agentHost.configToml sets metrics.addr; /metrics then leaves port 8086, so the ServiceMonitor scrapes nothing. Remove metrics.addr" -}}
+{{- end -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "metrics" "enabled") true) -}}
+{{- if and (kindIs "bool" $w.v) (not $w.v) -}}
+{{- fail "agentHost.metrics.serviceMonitor.enabled is true, and agentHost.configToml sets metrics.enabled = false; the agent host then serves no /metrics, so the ServiceMonitor scrapes nothing" -}}
+{{- end -}}
+{{- end -}}
+{{- /* R6. */ -}}
+{{- if dig "gateway" "apiKeySecret" "" $a -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "gateway" "api_key_file") "") -}}
+{{- if $w.v -}}
+{{- fail "agentHost.gateway.apiKeySecret is set, and agentHost.configToml also sets gateway.api_key_file; the chart's AGENT_HOST_GATEWAY__API_KEY_FILE overrides it in silence. Remove one of the two" -}}
+{{- end -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "gateway" "base_url") "") -}}
+{{- if not $w.v -}}
+{{- fail "agentHost.gateway.apiKeySecret is set, and agentHost.configToml has no gateway.base_url; the agent host refuses a key with no gateway" -}}
+{{- end -}}
+{{- $models := index $cfg "models" -}}
+{{- if not (and (kindIs "slice" $models) $models) -}}
+{{- fail "agentHost.gateway.apiKeySecret is set, and agentHost.configToml has no [[models]] entry; the agent host refuses [gateway] with no model" -}}
+{{- end -}}
+{{- end -}}
+{{- /* R7. A values file gives float64, --set and fromToml give int64; int normalizes all three. */ -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "outbox" "send_timeout_secs") 30) -}}
+{{- $send := int $w.v -}}
+{{- $grace := int (dig "terminationGracePeriodSeconds" 60 $a) -}}
+{{- $floor := add $send 12 -}}
+{{- if le $grace $floor -}}
+{{- fail (printf "agentHost.terminationGracePeriodSeconds is %d: it must be more than outbox.send_timeout_secs + 12 (%d s), or a pod stop cuts off the outbox drain" $grace $floor) -}}
+{{- end -}}
+{{- /* R8. */ -}}
+{{- $files := dig "secretFiles" list $a -}}
+{{- if not (kindIs "slice" $files) -}}
+{{- fail (printf "agentHost.secretFiles must be a list of {name, secretName, key}, got %s" (kindOf $files)) -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range $i, $f := $files -}}
+{{- if not (and (kindIs "map" $f) (dig "name" "" $f) (dig "secretName" "" $f) (dig "key" "" $f)) -}}
+{{- fail (printf "agentHost.secretFiles[%d] needs name, secretName and key" $i) -}}
+{{- end -}}
+{{- $name := $f.name | toString -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name)) (gt (len $name) 56) -}}
+{{- fail (printf "agentHost.secretFiles[%d].name %q is not a DNS-1123 label of at most 56 characters (the volume name secret-<name> must fit 63)" $i $name) -}}
+{{- end -}}
+{{- if eq $name "gateway" -}}
+{{- fail (printf "agentHost.secretFiles[%d].name %q is reserved for agentHost.gateway.apiKeySecret" $i $name) -}}
+{{- end -}}
+{{- if hasKey $seen $name -}}
+{{- fail (printf "agentHost.secretFiles[%d].name %q is already used by agentHost.secretFiles[%d]" $i $name (index $seen $name)) -}}
+{{- end -}}
+{{- $_ := set $seen $name $i -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

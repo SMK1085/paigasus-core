@@ -278,13 +278,14 @@ pub trait MembershipRepository: Send + Sync {
     /// columns, so these records are the only place the cascaded PRNs exist; each becomes one
     /// audit entry and one event, all sharing the call's single correlation id.
     async fn detach_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Vec<MembershipRecord>, RepositoryError>;
-    /// Filters on a bare uuid and does NOT confirm a PRN. For callers that hold a
-    /// server-resolved `PrincipalId` only (authn introspection,
-    /// `principal_context::load_all_memberships`). A PRN from the wire goes through
-    /// [`MembershipKindQuery::list_of_kind`], which confirms it against storage (SMA-649).
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
-    /// Resolves node by uuid; PrnMismatch if the supplied ref's canonical != stored prn; NotFound if absent.
-    async fn list_by_node(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
+    /// Filters on a bare uuid and confirms no PRN. Trusted callers only: the caller holds a
+    /// `PrincipalId` that the server resolved, or the caller confirmed the supplied PRN against
+    /// the stored principal before the call. Any other PRN from the wire goes through
+    /// [`MembershipListQuery::list`], which confirms it against storage (SMA-649). Callers today:
+    /// `principal_context::load_all_memberships` (server-resolved) and
+    /// `agent_principals::user_in_org`. `standing` confirms the PRN against the stored-PRN rule
+    /// (empty region and org slots), not against the stored row; see the call site.
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
 }
 
 /// Which axis a membership listing reads: one principal's memberships, or one node's. The
@@ -296,18 +297,18 @@ pub enum MembershipAxis {
     Node(TenancyNodeRef),
 }
 
-/// Read port: the wire membership listing (SMA-676 D8, SMA-649). A separate port, not a new
+/// Read port: the guarded wire membership listing (SMA-676 D8, SMA-649). A separate port, not a new
 /// [`MembershipRepository`] method: that trait has six implementations, five of them test
 /// fakes (the rule `authz::ports::SystemPolicyReconciler` records).
 #[async_trait]
-pub trait MembershipKindQuery: Send + Sync {
+pub trait MembershipListQuery: Send + Sync {
     /// The listing that both transports use for every `ListMemberships` request. Order
     /// `created_at, id`, with `limit`/`offset` paging. Both axes confirm the supplied PRN
     /// against storage before any row is read: an absent principal or node answers
     /// `NotFound`, and a stored PRN that differs from the canonical form of the supplied PRN
     /// answers `PrnMismatch`. `kind = None` keeps every kind; `Some(kind)` keeps only
     /// memberships whose principal is of that kind.
-    async fn list_of_kind(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
+    async fn list(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError>;
 }
 
 /// Mints new identities (UUIDv7 + PRN). Impure (clock + entropy) — hence a port.

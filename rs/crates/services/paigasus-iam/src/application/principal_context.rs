@@ -12,7 +12,7 @@
 
 use paigasus_iam_core::{AuthnError, MembershipRecord, MembershipRepository, PrincipalId, RepositoryError};
 
-/// `list_by_principal` page size for introspection's membership assembly (§6.1).
+/// `list_by_principal_uuid_trusted` page size for introspection's membership assembly (§6.1).
 const MEMBERSHIP_PAGE_SIZE: u64 = 200;
 
 /// Wraps any `RepositoryError` as `AuthnError::Backend` — the catch-all for repository
@@ -33,7 +33,7 @@ where
     let mut all = Vec::new();
     let mut offset = 0u64;
     loop {
-        let page = memberships.list_by_principal(principal.uuid(), MEMBERSHIP_PAGE_SIZE, offset).await.map_err(backend)?;
+        let page = memberships.list_by_principal_uuid_trusted(principal.uuid(), MEMBERSHIP_PAGE_SIZE, offset).await.map_err(backend)?;
         let page_len = page.len() as u64;
         all.extend(page);
         if page_len < MEMBERSHIP_PAGE_SIZE {

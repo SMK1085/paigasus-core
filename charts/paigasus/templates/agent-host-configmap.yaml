@@ -1,0 +1,18 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- include "paigasus.validate" . -}}
+{{- if include "paigasus.agentHostEnabled" . }}
+{{- $c := dict -}}{{- include "paigasus.agentHostConfig" (list . $c) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "paigasus.name" (list . "agent-host-config") }}
+data:
+  # agentHost.configToml, verbatim (SMA-911). The agent host reads it as agent-host.toml from its
+  # working directory. The chart never re-serializes it (no toToml, no tpl), so the numbers and
+  # any template text stay as the operator wrote them. NO SECRET here: paigasus.validateAgentHost
+  # refuses a DSN and a URL with user info. The indicator 2 (content indent relative to this key)
+  # keeps a leading indent of the first line as data: without it, an indented first line fails
+  # to parse, and a common indent of all lines is lost in silence.
+  agent-host.toml: |2
+    {{- $c.raw | nindent 4 }}
+{{- end }}

@@ -440,15 +440,18 @@ jobs:
       # SMA-658. One skip flag and one version for each image chain. The version is what
       # publish-images-<key> compares against the image's own label, so a chain can never publish
       # an archive built for a different version. SMA-688: the two console chains too.
+      # SMA-911: the agent-host chain too.
       # release_guard.py V16 asserts one pair for every key of ci/images/chains.toml.
       skip_iam: ${{ steps.decide.outputs.skip_iam }}
       skip_gateway: ${{ steps.decide.outputs.skip_gateway }}
       skip_iam-console: ${{ steps.decide.outputs.skip_iam-console }}
       skip_gateway-console: ${{ steps.decide.outputs.skip_gateway-console }}
+      skip_agent-host: ${{ steps.decide.outputs.skip_agent-host }}
       version_iam: ${{ steps.decide.outputs.version_iam }}
       version_gateway: ${{ steps.decide.outputs.version_gateway }}
       version_iam-console: ${{ steps.decide.outputs.version_iam-console }}
       version_gateway-console: ${{ steps.decide.outputs.version_gateway-console }}
+      version_agent-host: ${{ steps.decide.outputs.version_agent-host }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1230,10 +1233,10 @@ jobs:
           set -euo pipefail
           npm publish --provenance --access public
 
-  # SMA-658. THE IMAGE CHAINS. Each image chain (two services, SMA-658; two consoles, SMA-688) has
-  # its own four jobs and its own approval job, so a kernel release and an image release never
-  # block each other in the job graph. release_guard.py V8 asserts the per-chain boundary and V14
-  # the capabilities. All approval jobs share the `release-approval` environment, so one human
+  # SMA-658. THE IMAGE CHAINS. Each image chain (two services, SMA-658; two consoles, SMA-688;
+  # the agent host, SMA-911) has its own four jobs and its own approval job, so a kernel release
+  # and an image release never block each other in the job graph. release_guard.py V8 asserts the
+  # per-chain boundary and V14 the capabilities. All approval jobs share the `release-approval` environment, so one human
   # approval releases every chain pending in the run (GitHub approves by environment, not by job;
   # measured on the first live release, run 35648073131).
   images-build-iam:
@@ -2077,4 +2080,87 @@ jobs:
       SERVICE: gateway-console
       VERSION: ${{ needs.plan.outputs.version_gateway-console }}
       REVISION: ${{ needs.publish-images-gateway-console.outputs.revision }}
+    steps: *image-tag-steps
+
+  # SMA-911. The agent-host chain. Same shape as the gateway chain; every step list is aliased.
+  images-build-agent-host:
+    name: build the agent host image (${{ matrix.arch }})
+    needs: [plan]
+    # FAIL-SAFE POLARITY, exactly like the kernel gate above: anything but the literal 'true'
+    # runs. An already released version is a no-op in publish-images-agent-host, not a red.
+    if: needs.plan.outputs.skip_agent-host != 'true'
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - amd64
+          - arm64
+    # NO job outputs. A matrix job writes ONE set of outputs, so both legs would write the same
+    # name and the last leg would win -- the amd64 digest could arrive under `digest_arm64`.
+    # `publish-images-<svc>` reads each per-platform digest from its own archive instead, which is
+    # the only source that cannot be crossed (spec Section 4.2's "job output" wording is corrected
+    # here; see the self-review record).
+    env:
+      SERVICE: agent-host
+      ARCH: ${{ matrix.arch }}
+      PROTO_REPORTER: text
+    steps: *image-build-steps
+
+  approve-images-agent-host:
+    name: approve the agent host image release
+    needs: [images-build-agent-host]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-approval
+    steps:
+      - run: echo "Approved. Everything below this point is irreversible."
+
+  publish-images-agent-host:
+    name: publish the agent host image
+    needs: [plan, images-build-agent-host, approve-images-agent-host]
+    if: needs.plan.outputs.skip_agent-host != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release-images
+    concurrency:
+      group: release-images-agent-host
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.publish.outputs.index }}
+      revision: ${{ steps.publish.outputs.revision }}
+    env:
+      SERVICE: agent-host
+      VERSION: ${{ needs.plan.outputs.version_agent-host }}
+      GHCR_IMAGE: ghcr.io/smk1085/paigasus-agent-host
+      HUB_IMAGE: docker.io/smaschek/paigasus-agent-host
+      PROTO_REPORTER: text
+    steps: *image-publish-steps
+
+  tag-agent-host:
+    name: tag the agent host release
+    needs: [plan, publish-images-agent-host]
+    if: needs.plan.outputs.skip_agent-host != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-publish
+    # minor 11 (SMA-658 fix round 1): without this, two concurrent runs could race the same
+    # `gh api POST git/refs` for the same tag.
+    concurrency:
+      group: release-tag-agent-host
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      SERVICE: agent-host
+      VERSION: ${{ needs.plan.outputs.version_agent-host }}
+      REVISION: ${{ needs.publish-images-agent-host.outputs.revision }}
     steps: *image-tag-steps
