@@ -17,7 +17,7 @@ use paigasus_iam_core::tool_policy::{
 };
 use paigasus_iam_core::{
     AccessRequest, Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, BulkReplayRequest, Clock, ConflictKind, DeadLetterEntry,
-    DeadLetterFilter, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipKindQuery, MembershipRecord, MembershipRepository,
+    DeadLetterFilter, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository,
     Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper, PolicyStore, PreconditionKind, Principal, PrincipalId, PrincipalKind,
     PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher,
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
@@ -54,7 +54,7 @@ pub struct TenancyStore {
     /// real schema's `role_grant` table being wholly separate from `membership`.
     pub role_grants: Arc<Mutex<HashMap<Uuid, RoleGrant>>>,
     /// SMA-676: the `principal.kind` column, shared by every kind-filtered in-memory fake
-    /// (`InMemoryRoleGrantQuery` here, `MembershipKindQuery for InMemoryMemberships` in Task
+    /// (`InMemoryRoleGrantQuery` here, `MembershipListQuery for InMemoryMemberships` in Task
     /// 6). A principal with no entry has no known kind and drops out of every kind-filtered
     /// listing — mirroring the real inner join on `principal` dropping the same row.
     pub principal_kinds: Arc<Mutex<HashMap<Uuid, PrincipalKind>>>,
@@ -693,20 +693,25 @@ impl MembershipRepository for InMemoryMemberships {
             });
         }
         // `memberships` is a `HashMap`, so `retain`'s iteration order is unspecified — sort to
-        // match `DETACH_PROJECT_SQL`'s `ORDER BY created_at, id` (same key `list_by_principal`
+        // match `DETACH_PROJECT_SQL`'s `ORDER BY created_at, id` (same key `list_by_principal_uuid_trusted`
         // already sorts on below), so the fake agrees with Postgres and with itself run to run.
         deleted.sort_by_key(|r| (r.created_at, r.id));
         Ok(deleted)
     }
 
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         let memberships = self.0.memberships.lock().unwrap();
         let mut items: Vec<&Membership> = memberships.values().filter(|m| m.principal_id.uuid() == principal).collect();
         items.sort_by_key(|m| (m.created_at, m.id));
         Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(to_record).collect())
     }
+}
 
-    async fn list_by_node(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+impl InMemoryMemberships {
+    /// Resolves the node by uuid: `PrnMismatch` if the supplied ref's canonical PRN differs from
+    /// the stored one, `NotFound` if the node is absent. Backs the node arm of
+    /// `MembershipListQuery::list`.
+    async fn node_rows(&self, node: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         let (node_canonical, _own_status, _ancestors) = node_lookup(&self.0, node).ok_or(RepositoryError::NotFound)?;
         if node_canonical != node.canonical() {
             return Err(RepositoryError::PrnMismatch);
@@ -721,20 +726,20 @@ impl MembershipRepository for InMemoryMemberships {
 
 /// SMA-649: faithful to the port doc. The principal arm runs the same guard `attach_in`
 /// applies in this fake (`store.principals`: absent -> `NotFound`, stored PRN differs from the
-/// supplied canonical PRN -> `PrnMismatch`); the node arm reuses `list_by_node`'s guard.
+/// supplied canonical PRN -> `PrnMismatch`); the node arm reuses `node_rows`'s guard.
 /// `kind = None` keeps every row, also for a principal that has no `principal_kinds` entry.
 #[async_trait]
-impl MembershipKindQuery for InMemoryMemberships {
-    async fn list_of_kind(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+impl MembershipListQuery for InMemoryMemberships {
+    async fn list(&self, axis: &MembershipAxis, kind: Option<PrincipalKind>, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         let all = match axis {
             MembershipAxis::Principal(principal) => {
                 let stored = { self.0.principals.lock().unwrap().get(&principal.uuid()).cloned() }.ok_or(RepositoryError::NotFound)?;
                 if stored != principal.canonical() {
                     return Err(RepositoryError::PrnMismatch);
                 }
-                self.list_by_principal(principal.uuid(), u64::MAX, 0).await?
+                self.list_by_principal_uuid_trusted(principal.uuid(), u64::MAX, 0).await?
             }
-            MembershipAxis::Node(node) => self.list_by_node(node, u64::MAX, 0).await?,
+            MembershipAxis::Node(node) => self.node_rows(node, u64::MAX, 0).await?,
         };
         let Some(kind) = kind else {
             return Ok(all.into_iter().skip(offset as usize).take(limit as usize).collect());
@@ -781,7 +786,7 @@ impl PrincipalRepository for InMemoryTenancyPrincipals {
 
 /// In-memory `MembershipRepository` fake built for `principal_context`'s own paging tests
 /// (SMA-632 Task 2): `seed_for` seeds a fixed row count for one principal, and
-/// `list_call_count` reports how many times `list_by_principal` ran, so a test can assert both
+/// `list_call_count` reports how many times `list_by_principal_uuid_trusted` ran, so a test can assert both
 /// the returned row count and the number of pages the loop fetched. Every other
 /// `MembershipRepository` method panics — this fake exercises paging only, mirroring
 /// `authenticate_token.rs`/`authenticate_api_key.rs`'s own private `InMemoryMemberships` test
@@ -809,7 +814,7 @@ impl InMemoryMembershipRepository {
         }
     }
 
-    /// How many times `list_by_principal` has been called.
+    /// How many times `list_by_principal_uuid_trusted` has been called.
     pub fn list_call_count(&self) -> usize {
         self.list_calls.load(Ordering::SeqCst)
     }
@@ -818,28 +823,25 @@ impl InMemoryMembershipRepository {
 #[async_trait]
 impl MembershipRepository for InMemoryMembershipRepository {
     async fn attach(&self, _membership: &Membership, _stamp: &Stamp) -> Result<MembershipRecord, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn attach_in(&self, _tx: &dyn Transaction, _membership: &Membership, _stamp: &Stamp) -> Result<MembershipRecord, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn find(&self, _id: Uuid) -> Result<Option<MembershipRecord>, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn detach(&self, _id: Uuid) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
     async fn detach_in(&self, _tx: &dyn Transaction, _id: Uuid) -> Result<Vec<MembershipRecord>, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
+        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal_uuid_trusted")
     }
-    async fn list_by_principal(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
+    async fn list_by_principal_uuid_trusted(&self, principal: Uuid, limit: u64, offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
         self.list_calls.fetch_add(1, Ordering::SeqCst);
         let rows = self.rows.lock().unwrap();
         let items = rows.get(&principal).cloned().unwrap_or_default();
         Ok(items.into_iter().skip(offset as usize).take(limit as usize).collect())
-    }
-    async fn list_by_node(&self, _node: &TenancyNodeRef, _limit: u64, _offset: u64) -> Result<Vec<MembershipRecord>, RepositoryError> {
-        unimplemented!("InMemoryMembershipRepository only exercises list_by_principal")
     }
 }
 
@@ -1004,7 +1006,7 @@ impl RoleGrantStore for InMemoryRoleGrants {
 /// the query — and the SAME `principal_kinds` map as the `TenancyStore` it was built over, so
 /// `set_kind` here and a kind set directly on that shared store agree: a principal with no
 /// entry has no row, and `PgRoleGrantStore::find`'s inner join drops its grants from a
-/// kind-filtered answer, so this fake drops them too. Task 6's `MembershipKindQuery for
+/// kind-filtered answer, so this fake drops them too. Task 6's `MembershipListQuery for
 /// InMemoryMemberships` reads the same `principal_kinds` map, over the same `TenancyStore`.
 #[derive(Clone, Default)]
 pub struct InMemoryRoleGrantQuery {
