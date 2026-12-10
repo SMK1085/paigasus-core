@@ -46,6 +46,23 @@ impl SecretBox {
             rng: SystemRandom::new(),
         })
     }
+
+    /// Seal with a given nonce. `seal` draws a random nonce and calls this. Only the tests pass a fixed one.
+    fn seal_with_nonce(&self, channel: Uuid, secret: &WebhookSecret, nonce_bytes: [u8; NONCE_LEN]) -> Result<SealedSecret, SecretError> {
+        let mut buf = secret.as_bytes().to_vec();
+        self.key
+            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(channel.as_bytes()), &mut buf)
+            // ring fails here only for an input over its length limit. The interface has no
+            // better variant, and a 32-byte secret never reaches the limit.
+            .map_err(|_| SecretError::Random)?;
+        let mut ciphertext = Vec::with_capacity(NONCE_LEN + buf.len());
+        ciphertext.extend_from_slice(&nonce_bytes);
+        ciphertext.extend_from_slice(&buf);
+        Ok(SealedSecret {
+            ciphertext,
+            key_id: self.key_id.clone(),
+        })
+    }
 }
 
 impl fmt::Debug for SecretBox {
@@ -64,19 +81,7 @@ impl WebhookSecrets for SecretBox {
     fn seal(&self, channel: Uuid, secret: &WebhookSecret) -> Result<SealedSecret, SecretError> {
         let mut nonce_bytes = [0u8; NONCE_LEN];
         self.rng.fill(&mut nonce_bytes).map_err(|_| SecretError::Random)?;
-        let mut buf = secret.as_bytes().to_vec();
-        self.key
-            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(channel.as_bytes()), &mut buf)
-            // ring fails here only for an input over its length limit. The interface has no
-            // better variant, and a 32-byte secret never reaches the limit.
-            .map_err(|_| SecretError::Random)?;
-        let mut ciphertext = Vec::with_capacity(NONCE_LEN + buf.len());
-        ciphertext.extend_from_slice(&nonce_bytes);
-        ciphertext.extend_from_slice(&buf);
-        Ok(SealedSecret {
-            ciphertext,
-            key_id: self.key_id.clone(),
-        })
+        self.seal_with_nonce(channel, secret, nonce_bytes)
     }
 
     fn open(&self, channel: Uuid, sealed: &[u8]) -> Result<WebhookSecret, SecretError> {
@@ -101,6 +106,41 @@ mod tests {
     use super::*;
 
     const KEY: [u8; 32] = [7; 32];
+
+    const FIXTURE_KEY: [u8; 32] = [0x11; 32];
+    const FIXTURE_CHANNEL: Uuid = Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0001);
+    const FIXTURE_NONCE: [u8; 12] = [0x24; 12];
+    const FIXTURE_SECRET: [u8; 32] = [0x5a; 32];
+    const FIXTURE_SEALED_HEX: &str = "24242424242424242424242454648dd450c610fa2d4ee44eeb39845dcd5e51bae2d511274c9a4923a9175947e9cb8948ccf7ff3cacbbfab20cc420d0";
+    const FIXTURE_KEY_ID: &str = "02d449a3";
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn the_fixture_opens_to_the_fixture_secret() {
+        let b = SecretBox::from_bytes(&FIXTURE_KEY).unwrap();
+        let plain = b.open(FIXTURE_CHANNEL, &unhex(FIXTURE_SEALED_HEX)).unwrap();
+        assert_eq!(plain.as_bytes(), &FIXTURE_SECRET);
+    }
+
+    #[test]
+    fn a_fixed_nonce_seals_to_the_fixture_bytes() {
+        let b = SecretBox::from_bytes(&FIXTURE_KEY).unwrap();
+        let sealed = b.seal_with_nonce(FIXTURE_CHANNEL, &WebhookSecret::new(FIXTURE_SECRET.to_vec()), FIXTURE_NONCE).unwrap();
+        assert_eq!(hex(&sealed.ciphertext), FIXTURE_SEALED_HEX);
+        assert_eq!(sealed.key_id, FIXTURE_KEY_ID);
+    }
+
+    #[test]
+    fn the_fixture_key_has_the_fixture_key_id() {
+        assert_eq!(SecretBox::from_bytes(&FIXTURE_KEY).unwrap().key_id, FIXTURE_KEY_ID);
+    }
 
     fn boxed() -> SecretBox {
         SecretBox::from_bytes(&KEY).unwrap()

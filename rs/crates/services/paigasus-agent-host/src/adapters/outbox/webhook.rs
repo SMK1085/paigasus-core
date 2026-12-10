@@ -239,6 +239,14 @@ mod tests {
         WebhookSecret::new(vec![byte; 32])
     }
 
+    const FIXTURE_HEADER: &str = "v1,cCQ0Ob4oiGZ42RUCaM7KO8+6dKZ1K417GzgVXcFaen0= v1,ajYXYpc/y1f3d2Gu4nitNoNZFxHpGYk0yRBnZsSQsCs=";
+
+    #[test]
+    fn the_fixture_header_is_unchanged() {
+        let secrets = [WebhookSecret::new(vec![0x5a; 32]), WebhookSecret::new(b"Jefe".to_vec())];
+        assert_eq!(sign(&secrets, "msg_fixture", 1_800_000_000, br#"{"fixture":true}"#), FIXTURE_HEADER);
+    }
+
     #[test]
     fn two_secrets_give_two_signatures() {
         let header = sign(&[s(1), s(2)], "id", 1, b"x");
