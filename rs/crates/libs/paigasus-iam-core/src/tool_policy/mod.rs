@@ -9,6 +9,7 @@ pub mod check;
 pub mod compare;
 pub mod import;
 pub mod json_schema;
+pub mod mcp;
 pub mod model;
 pub mod name;
 pub mod ports;
@@ -22,6 +23,7 @@ pub use check::{MAX_PREDICATE_DEPTH, REASON_FLOOR_PERMIT, REASON_INVALID, check_
 pub use compare::{outputs_equivalent_for_recompile, outputs_identical};
 pub use import::{CatalogProblem, ImportFormat, ImportedTools, build_manual, parse_import};
 pub use json_schema::{MappingError, map_input_schema};
+pub use mcp::{McpServer, McpServerRepository};
 pub use model::{
     CatalogLimits, DroppedField, FailMode, HeldStatus, HeldVersion, StoredOptIn, StoredTool, ToolEntry, ToolKind, ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState,
     ToolPolicyVersion, ToolSource, VersionOrigin, VersionStatus,

@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Migration m0020 and `PgMcpServerRepository` against real Postgres. Each test starts its own
+//! container. The Docker gating goes through the shared policy
+//! (`support::start_migrated_postgres`).
+
+mod support;
+
+use chrono::Utc;
+use paigasus_iam::adapters::persistence::{Migrator, PgMcpServerRepository, SeaOrmUnitOfWork};
+use paigasus_iam_core::UnitOfWork;
+use paigasus_iam_core::tool_policy::{McpServer, McpServerRepository};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use sea_orm_migration::MigratorTrait;
+use std::time::Duration;
+use uuid::Uuid;
+
+fn server(label: &str, url: &str) -> McpServer {
+    let now = Utc::now();
+    McpServer {
+        label: label.to_string(),
+        label_key: label.to_ascii_lowercase(),
+        url: url.to_string(),
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+async fn put(db: &DatabaseConnection, repo: &PgMcpServerRepository, org: Uuid, s: &McpServer) {
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.upsert_in(&*tx, org, s).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn table_exists(db: &DatabaseConnection) -> bool {
+    db.query_one_raw(Statement::from_string(DbBackend::Postgres, "SELECT to_regclass('mcp_server') IS NOT NULL AS present".to_string()))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<bool>("", "present")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_migration_creates_and_drops_the_table() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    assert!(table_exists(&db).await);
+    Migrator::down(&db, Some(support::steps_down_to("m0019_agent_policy_set"))).await.expect("m0020 down");
+    assert!(!table_exists(&db).await);
+    Migrator::up(&db, None).await.expect("m0020 up again");
+    assert!(table_exists(&db).await);
+}
+
+#[tokio::test]
+async fn upsert_then_list_round_trips_and_orders_by_label_key() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = support::seed_org_ref(&db).await.resource_uuid();
+    let repo = PgMcpServerRepository::new(db.clone());
+    put(&db, &repo, org, &server("Zeta", "https://z.example/mcp")).await;
+    put(&db, &repo, org, &server("alpha", "https://a.example/mcp")).await;
+    let got = repo.list(org).await.unwrap();
+    assert_eq!(got.iter().map(|s| s.label_key.as_str()).collect::<Vec<_>>(), ["alpha", "zeta"]);
+    assert_eq!(got[1].label, "Zeta");
+    assert_eq!(got[1].url, "https://z.example/mcp");
+    assert!(got[1].enabled);
+
+    // An upsert on the same key changes the row and keeps `created_at`.
+    let first_created = got[0].created_at;
+    let mut changed = server("alpha", "https://a2.example/mcp");
+    changed.enabled = false;
+    changed.created_at = Utc::now() + chrono::Duration::hours(1);
+    put(&db, &repo, org, &changed).await;
+    let got = repo.list(org).await.unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].url, "https://a2.example/mcp");
+    assert!(!got[0].enabled);
+    assert_eq!(got[0].created_at, first_created);
+}
+
+#[tokio::test]
+async fn a_label_outside_the_grammar_violates_the_check() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = support::seed_org_ref(&db).await.resource_uuid();
+    let err = db
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("INSERT INTO mcp_server (org_id, label_key, label, url, enabled, created_at, updated_at) VALUES ('{org}', 'a b', 'a b', 'https://x', true, now(), now())"),
+        ))
+        .await
+        .expect_err("the check must refuse the label");
+    assert!(err.to_string().contains("check"), "{err}");
+}
+
+#[tokio::test]
+async fn deleting_an_org_cascades() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = support::seed_org_ref(&db).await.resource_uuid();
+    let repo = PgMcpServerRepository::new(db.clone());
+    put(&db, &repo, org, &server("one", "https://one.example")).await;
+    assert_eq!(repo.list(org).await.unwrap().len(), 1);
+    db.execute_raw(Statement::from_string(DbBackend::Postgres, format!(r#"DELETE FROM "organization" WHERE id = '{org}'"#)))
+        .await
+        .unwrap();
+    assert!(repo.list(org).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn delete_returns_false_for_an_absent_label() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = support::seed_org_ref(&db).await.resource_uuid();
+    let repo = PgMcpServerRepository::new(db.clone());
+    put(&db, &repo, org, &server("one", "https://one.example")).await;
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    assert!(!repo.delete_in(&*tx, org, "absent").await.unwrap());
+    assert!(repo.delete_in(&*tx, org, "one").await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(repo.list(org).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn two_concurrent_inserts_serialise_on_the_org_lock() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = support::seed_org_ref(&db).await.resource_uuid();
+    let repo = PgMcpServerRepository::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+
+    let tx1 = uow.begin().await.unwrap();
+    assert!(repo.list_in(&*tx1, org).await.unwrap().is_empty());
+
+    let (db2, repo2) = (db.clone(), repo.clone());
+    let second = tokio::spawn(async move {
+        let uow2 = SeaOrmUnitOfWork::new(db2);
+        let tx2 = uow2.begin().await.unwrap();
+        let seen = repo2.list_in(&*tx2, org).await.unwrap().len();
+        tx2.commit().await.unwrap();
+        seen
+    });
+
+    // The second `list_in` waits on the advisory lock while the first transaction is open.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!second.is_finished(), "the second list_in must wait for the first transaction");
+
+    repo.upsert_in(&*tx1, org, &server("one", "https://one.example")).await.unwrap();
+    tx1.commit().await.unwrap();
+
+    // After the commit the second transaction sees the row of the first.
+    assert_eq!(second.await.unwrap(), 1);
+}
