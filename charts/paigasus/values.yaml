@@ -267,3 +267,32 @@ postgres:
                          # it from a host plus a password, precisely so no password ever has to
                          # be percent-encoded by a template: a password containing @, /, :, ? or #
                          # would break a composed URI or silently redirect it to another host.
+
+agentHost:
+  enabled: false
+  replicas: 1
+  image:
+    repository: ghcr.io/smk1085/paigasus-agent-host
+    tag: "0.4.0"           # Empty: falls back to the chart appVersion.
+  terminationGracePeriodSeconds: 60
+  database:
+    existingSecret: ""     # REQUIRED when enabled. Key "database-url": the DSN of the agent
+                           # host's OWN database. Not postgres.existingSecret.
+  gateway:
+    apiKeySecret: ""       # Optional. Key "api-key". Mounted read-only; the chart sets
+                           # AGENT_HOST_GATEWAY__API_KEY_FILE to its path.
+  secretFiles: []          # Optional. [{name, secretName, key}]. Each is mounted read-only at
+                           # /etc/paigasus/agent-host-secrets/<name>/<key>. The operator puts the
+                           # path in configToml (iam.api_key_file, outbox.secret_key_file, …).
+  secretsVersion: ""       # Bump after an in-place rotation of ANY agent-host Secret, so the pod
+                           # rolls. The agent host reads every secret once at boot.
+  configToml: ""           # agent-host.toml, verbatim. NO SECRET in it: it goes into a ConfigMap.
+  resources: {}
+  metrics:
+    serviceMonitor:
+      enabled: false
+      interval: ""         # Empty: the Prometheus default.
+      additionalLabels: {}
+    prometheusRule:
+      enabled: false
+      additionalLabels: {}

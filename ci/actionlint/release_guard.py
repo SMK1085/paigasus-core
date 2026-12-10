@@ -87,6 +87,8 @@ CHAIN_APPROVALS: dict[str, str] = {
     # key selects its own jobs only. V16 asserts that these keys equal ci/images/chains.toml's.
     "iam-console": "approve-images-iam-console",
     "gateway-console": "approve-images-gateway-console",
+    # SMA-911. The agent host. No other key is a prefix of it.
+    "agent-host": "approve-images-agent-host",
 }
 # The jobs each service chain owns, by suffix. `publish-images-iam` and `tag-iam` must both sit
 # behind `approve-images-iam`, never behind the kernel gate.
@@ -1516,8 +1518,8 @@ def chain_service_violations(jobs: dict, name: str) -> list[str]:
 # decision step. Nothing checked what the CONSUMER reads.
 #
 # A copy-pasted `version_iam` in `tag-iam-console`'s env: would tag every console release with
-# the kernel's version, forever and silently. All four chain versions are 0.1.0 today, so the
-# wrong key still prints the right number. This rule pins the literal, the same way
+# the kernel's version, forever and silently. All four chain versions were 0.1.0 at SMA-688, so
+# the wrong key still printed the right number. This rule pins the literal, the same way
 # SERVICE_PLAN_GATE_EXPRS does above. It accepts one whitespace variant, an extra space around
 # `${{ }}`. It accepts nothing else.
 VERSION_ENV_EXPRS: dict[str, frozenset[str]] = {
@@ -2774,10 +2776,11 @@ _OK_IMAGES_MAIN = _OK_MAIN.replace(
 """
 
 # SMA-688. A SEPARATE console template, so the `.replace` edits of the existing _OK_IMAGES_MAIN
-# rows keep their meaning (spec § 6.2). It is _OK_IMAGES_MAIN plus the four console plan outputs
-# and the eight console jobs. The console jobs carry env.SERVICE and an exact-name download, the
-# shape V16 and V17 require; the two service chains inherited from _OK_IMAGES_MAIN carry neither,
-# which V16 accepts for a document that is not release.yml.
+# rows keep their meaning (spec § 6.2). It is _OK_IMAGES_MAIN plus the plan outputs and the jobs of
+# the two console chains and (SMA-911) of the agent-host chain: six plan outputs and twelve jobs.
+# These jobs carry env.SERVICE and an exact-name download, the shape V16 and V17 require; the
+# iam and gateway chains inherited from _OK_IMAGES_MAIN carry neither, which V16 accepts for a
+# document that is not release.yml.
 _OK_CONSOLE_MAIN = _OK_IMAGES_MAIN.replace(
     "      version_gateway: ${{ steps.decide.outputs.version_gateway }}\n",
     "      version_gateway: ${{ steps.decide.outputs.version_gateway }}\n"
@@ -2785,6 +2788,8 @@ _OK_CONSOLE_MAIN = _OK_IMAGES_MAIN.replace(
     "      version_iam-console: ${{ steps.decide.outputs.version_iam-console }}\n"
     "      skip_gateway-console: ${{ steps.decide.outputs.skip_gateway-console }}\n"
     "      version_gateway-console: ${{ steps.decide.outputs.version_gateway-console }}\n"
+    "      skip_agent-host: ${{ steps.decide.outputs.skip_agent-host }}\n"
+    "      version_agent-host: ${{ steps.decide.outputs.version_agent-host }}\n"
 ) + """
   images-build-iam-console:
     needs: [plan]
@@ -2847,6 +2852,37 @@ _OK_CONSOLE_MAIN = _OK_IMAGES_MAIN.replace(
     environment: release-publish
     runs-on: ubuntu-latest
     env: {SERVICE: gateway-console}
+    steps: [{run: gh api repos/o/r/git/refs}]
+  images-build-agent-host:
+    needs: [plan]
+    if: needs.plan.outputs.skip_agent-host != 'true'
+    runs-on: ubuntu-latest
+    env: {SERVICE: agent-host}
+    steps: [{run: ci/images/run.sh build-oci agent-host out}]
+  approve-images-agent-host:
+    needs: [images-build-agent-host]
+    environment: release-approval
+    runs-on: ubuntu-latest
+    steps: [{run: echo approved}]
+  publish-images-agent-host:
+    needs: [plan, images-build-agent-host, approve-images-agent-host]
+    if: needs.plan.outputs.skip_agent-host != 'true'
+    environment: release-images
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    env: {SERVICE: agent-host}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: {name: image-agent-host-amd64, path: in}
+      - run: crane push layout ghcr.io/smk1085/paigasus-agent-host:x
+  tag-agent-host:
+    needs: [publish-images-agent-host]
+    environment: release-publish
+    runs-on: ubuntu-latest
+    env: {SERVICE: agent-host}
     steps: [{run: gh api repos/o/r/git/refs}]
 """
 

@@ -116,7 +116,10 @@ CLEARED_TAGS = tuple(
 # release. It ships with one entry per chain that has no tag yet. The self-test asserts each key is
 # a chain key and each reason is non-empty. The PR that removes the last entry restores the
 # "must ship empty" assertion.
-UNRELEASED_CHAINS: dict[str, str] = {}
+UNRELEASED_CHAINS: dict[str, str] = {
+    "agent-host": "SMA-911 adds the chain; the tag paigasus-agent-host-v0.4.0 comes with its first"
+                  " release. Remove this entry in the PR right after that release.",
+}
 APP_VERSION_ROW = "8c chart-app-version"
 
 # Check 4's pod-level identity (spec § 5, check 4). A container may omit these keys, but may not
@@ -1480,33 +1483,36 @@ def self_test():
     r8c = (APP_VERSION_ROW,)
     tags8c = frozenset(f"paigasus-{k}-v0.1.0" for k in reg)
     fallback = synthetic(both, tags={"iam": "0.1.0", "gateway": "0.1.0"}, backend_tag="0.1.0")
+    # The live UNRELEASED_CHAINS names chains that the fixture registry `reg` does not have. Each
+    # row therefore runs with an empty map, unless the row passes its own `unreleased=`.
+    c8c = lambda *a, **k: check8c(*a, **{"unreleased": {}, **k})  # noqa: E731
 
-    expect("check8c good", [check8c("0.1.0", reg, tags8c, fallback)], passing=r8c)
+    expect("check8c good", [c8c("0.1.0", reg, tags8c, fallback)], passing=r8c)
     expect_detail("check8c one chain has no release",
-                  check8c("0.1.0", reg, tags8c - {"paigasus-gateway-console-v0.1.0"}, fallback),
+                  c8c("0.1.0", reg, tags8c - {"paigasus-gateway-console-v0.1.0"}, fallback),
                   "paigasus-gateway-console-v0.1.0")
     fallback_020 = synthetic(both, tags={"iam": "0.2.0", "gateway": "0.2.0"}, backend_tag="0.2.0")
     expect_detail("check8c prefix trap: iam-console's tag does not release iam",
-                  check8c("0.2.0", reg, frozenset({"paigasus-iam-console-v0.2.0", "paigasus-gateway-console-v0.2.0"}), fallback_020),
+                  c8c("0.2.0", reg, frozenset({"paigasus-iam-console-v0.2.0", "paigasus-gateway-console-v0.2.0"}), fallback_020),
                   "paigasus-iam-v0.2.0")
     fallback_01 = synthetic(both, tags={"iam": "0.1", "gateway": "0.1"}, backend_tag="0.1")
-    expect_detail("check8c prefix trap: 0.1 is not 0.1.0", check8c("0.1", reg, tags8c, fallback_01), "paigasus-iam-v0.1")
+    expect_detail("check8c prefix trap: 0.1 is not 0.1.0", c8c("0.1", reg, tags8c, fallback_01), "paigasus-iam-v0.1")
     # synthetic() defaults every image to :0.0.0, so only the missing tags can red this row.
-    expect_detail("check8c the SMA-696 value 0.0.0", check8c("0.0.0", reg, tags8c, synthetic(both)), "paigasus-iam-v0.0.0")
-    expect_detail("check8c empty", check8c("", reg, tags8c, fallback), "no tag")
-    expect_detail("check8c not a string", check8c(1.0, reg, tags8c, fallback), "Quote")
-    expect_detail("check8c None", check8c(None, reg, tags8c, fallback), "Quote")
+    expect_detail("check8c the SMA-696 value 0.0.0", c8c("0.0.0", reg, tags8c, synthetic(both)), "paigasus-iam-v0.0.0")
+    expect_detail("check8c empty", c8c("", reg, tags8c, fallback), "no tag")
+    expect_detail("check8c not a string", c8c(1.0, reg, tags8c, fallback), "Quote")
+    expect_detail("check8c None", c8c(None, reg, tags8c, fallback), "Quote")
     v_render = copy.deepcopy(fallback)
     _containers(_find(v_render, "Deployment", "r-iam-console"))[0]["image"] = "repo/iam-console:v0.1.0"
-    expect_detail("check8c the rendered fallback differs", check8c("0.1.0", reg, tags8c, v_render), "r-iam-console")
+    expect_detail("check8c the rendered fallback differs", c8c("0.1.0", reg, tags8c, v_render), "r-iam-console")
     no_gc = tags8c - {"paigasus-gateway-console-v0.1.0"}
     expect("check8c unreleased key with no tags",
-           [check8c("0.1.0", reg, no_gc, fallback, unreleased={"gateway-console": "new chain"})], passing=r8c)
+           [c8c("0.1.0", reg, no_gc, fallback, unreleased={"gateway-console": "new chain"})], passing=r8c)
     expect_detail("check8c unreleased key that released",
-                  check8c("0.1.0", reg, tags8c, fallback, unreleased={"gateway-console": "new chain"}),
+                  c8c("0.1.0", reg, tags8c, fallback, unreleased={"gateway-console": "new chain"}),
                   "UNRELEASED_CHAINS")
     expect_detail("check8c unreleased key that is not a chain",
-                  check8c("0.1.0", reg, tags8c, fallback, unreleased={"billing": "x"}), "billing")
+                  c8c("0.1.0", reg, tags8c, fallback, unreleased={"billing": "x"}), "billing")
     live_keys = set(chain_registry())
     for key, reason in UNRELEASED_CHAINS.items():
         if key not in live_keys:

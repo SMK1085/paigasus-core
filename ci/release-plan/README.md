@@ -136,7 +136,7 @@ refuses to guess and builds instead.
   `nothing_to_release=true` there would fail every time. Row 5 then closes the coverage gap
   rows 3/4 leave: it runs the real `--github-output` mode against the real repository, with
   `$GITHUB_OUTPUT` pointed at a scratch file, and asserts the wrapper exits `0` and writes
-  exactly one line for the verdict and for each of the eight chain outputs (`^<key>=`, with the
+  exactly one line for the verdict and for each of the ten chain outputs (`^<key>=`, with the
   `=`: `skip_iam` is a string prefix of `skip_iam-console`) — proving the wrapper's
   non-zero/malformed-output catch, its `::warning::` annotation, and its `$GITHUB_OUTPUT` append
   all still work. Row 5 asserts nothing about *which* verdict comes back, for the same reason
@@ -145,7 +145,7 @@ refuses to guess and builds instead.
   to depend on. **Row 6** is the C1 regression row: it runs `--github-output` under a
   hermetic `PATH` holding symlinks to `bash`, `dirname`, `grep`, `sed` and `tail` and nothing
   else, asserts `uv` is genuinely unreachable under it, and then asserts the wrapper still exits
-  `0` and writes all nine outputs fail-safe: without `uv` it cannot run `--keys`, so it reads
+  `0` and writes all eleven outputs fail-safe: without `uv` it cannot run `--keys`, so it reads
   the keys from `ci/images/chains.toml` with `sed` (SMA-688). **Row 7** mutates a COPY of
   `release_plan.py`, inverting the first fixture's expected verdict, and asserts the mutant's `--self-test`
   exits 3 — which is what proves `self_test()`'s FIXTURES loop still evaluates its rows
@@ -161,12 +161,12 @@ refuses to guess and builds instead.
   because rc 3 alone is not sufficient: `self_test()`'s own arity floor also returns 3 when
   `COLLECTION_ROWS` falls below its floor, so an rc-only check would go green whether the
   shape check fired or the floor did — the two controls covering for each other's absence.
-  **Row 9** replaces the checker in a copy of this directory with a stub that names four keys and
-  prints one of them, and asserts the fail-safe branch writes all nine outputs. **Rows 10 to 13**
+  **Row 9** replaces the checker in a copy of this directory with a stub that names five keys and
+  prints one of them, and asserts the fail-safe branch writes all eleven outputs. **Rows 10 to 13**
   use a stub whose `--keys` answer the wrapper must not trust. Its decision run prints a complete
   decision with every `skip_` set to `true`, so a wrapper that trusts it fails the row. In row 10
   the answer is empty, and in row 11 it holds `IAM_X`. Both rows copy the real `chains.toml`, and
-  assert the sed read: exit `0` and the nine fail-safe lines. In rows 12 and 13 `--keys` fails,
+  assert the sed read: exit `0` and the eleven fail-safe lines. In rows 12 and 13 `--keys` fails,
   and `chains.toml` is missing (row 12) or empty (row 13). They assert exit `2` with
   `nothing_to_release=false` as the only line.
 - `--assert` — runs `release_plan.py --assert` against the real repository: the derived
