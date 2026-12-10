@@ -754,6 +754,13 @@ yet".
 SMA-911 added the chain `agent-host` at version `0.4.0`. Release run 48573056447 published it on
 2026-12-10, in this sequence. Use the same sequence for the next new chain.
 
+The first version of a new chain must equal the chart `appVersion` (`charts/paigasus/Chart.yaml`).
+Row 8c needs the tag `paigasus-<svc>-v<appVersion>`. With another version, the removal pull
+request in step 5 fails. SMA-911 used `0.4.0` for this reason.
+
+The pull request that adds the chain also adds its `UNRELEASED_CHAINS` entry. The `helm_render.py`
+self-test fails on any entry, so the same pull request must change that assertion.
+
 1. Before the approval, create the Docker Hub repository `docker.io/smaschek/paigasus-<svc>` and
    set it to public. Without it, the `decide` step gets a 401 answer and fails.
 2. Merge. The `plan` job selects the chain, and its image builds start at once.
@@ -761,8 +768,10 @@ SMA-911 added the chain `agent-host` at version `0.4.0`. Release run 48573056447
 4. After the first push, check the GHCR package `paigasus-<svc>`. The agent-host package was
    already public after its first push (an anonymous pull of the manifest returned 200). If the
    package is private, set it to public. Link it to the repository.
-5. At once, merge the pull request that removes the chain's `UNRELEASED_CHAINS` entry from
-   `ci/helm-render/helm_render.py`. Until it merges, `repo:helm-render` row 8c is red for every
+5. Wait until the `tag-<svc>` job is complete. The image push comes before the tag, so a check
+   before the tag fails row 8c. Then at once merge the pull request that removes the chain's
+   `UNRELEASED_CHAINS` entry from `ci/helm-render/helm_render.py`, and that restores the "must
+   ship empty" assertion. Until it merges, `repo:helm-render` row 8c is red for every
    pull request that touches a `repo:helm-render` input, because the entry names a chain that now
    has a tag.
 
