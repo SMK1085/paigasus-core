@@ -730,7 +730,7 @@ capture_content = true
   `with_tracked_inactivity(false)`, `with_error_events_to_status(false)`,
   `with_error_events_to_exceptions(false)`, `with_error_fields_to_exceptions(false)` and
   `with_error_records_to_exceptions(false)` (R7). So spans carry no `code.*`, `thread.*` or
-  busy/idle attributes, and an error event sets no status and adds no exception.
+  busy/idle attributes, and an error event sets no status and adds no exception. ERROR-level events never reach the layer at all (ruling C): they go to the JSON log only, and the status comes from the run class (7.3).
 - A `tracing` event inside an exported span becomes an OTel span event. The fixed filter decides
   which events pass.
 

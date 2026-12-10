@@ -33,7 +33,7 @@ Gateway and agent host services during development. Not for production use.
 
 ## Layout
 
-- `docker-compose.yml` — Prometheus, Grafana and Tempo services. Tempo takes OTLP traces on port 4318.
+- `docker-compose.yml` — Prometheus, Grafana and Tempo services. Tempo takes OTLP traces on port 4318 and serves its API on port 3200. The agent host exporter `endpoint` is `http://localhost:4318/v1/traces`. Tempo has no volume, so the traces are lost when you remove the container (development only).
 - `tempo/tempo.yaml` — single-binary Tempo config: OTLP HTTP receiver and local storage.
 - `prometheus/prometheus.yml` — scrape config for the `iam`, `gateway` and
   `agent-host` jobs, plus alert-rule loading.
