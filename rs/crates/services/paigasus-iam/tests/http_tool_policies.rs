@@ -800,4 +800,48 @@ async fn the_mcp_server_routes_round_trip_over_http() {
     assert_eq!((status, body["deleted"].as_bool()), (StatusCode::OK, Some(false)), "{body}");
     let (_, body) = send(&env.app, "GET", &base, None, Some(&env.admin)).await;
     assert_eq!(body["servers"], json!([]), "{body}");
+
+    // The compiled fetch carries the enabled servers to the gateway key, with the proto names.
+    put("atlas", "https://atlas.example.com/mcp", true).await;
+    put("off", "https://off.example.com/", false).await;
+    let admin_prn = Prn::parse(&support::provision(&env.state, &env.admin).await).unwrap();
+    let (_, key) = support::gateway_reader_key(&env.state, &admin_prn).await;
+    let (status, body) = send(&env.app, "GET", &env.compiled(), None, Some(&key)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let servers = body["mcp_servers"].as_array().expect("mcp_servers");
+    assert_eq!(servers.len(), 1, "the enabled servers only: {body}");
+    assert_eq!(
+        (servers[0]["label"].as_str(), servers[0]["url"].as_str(), servers[0]["enabled"].as_bool()),
+        (Some("atlas"), Some("https://atlas.example.com/mcp"), Some(true))
+    );
+    assert!(servers[0]["created_at"].is_string() && servers[0]["updated_at"].is_string(), "{body}");
+}
+
+/// An org admin of another organization is refused on each MCP server route of this one.
+#[tokio::test]
+async fn an_org_admin_of_another_org_is_denied_the_mcp_server_routes() {
+    let Some(env) = setup(true, &tenant_accepted()).await else { return };
+    let base = format!("/v1/organizations/{}/mcp-servers", env.org);
+    let admin_prn = Prn::parse(&support::provision(&env.state, &env.admin).await).unwrap();
+    let other = env
+        .state
+        .orgs
+        .create(&PrincipalId::from_prn(admin_prn), "globex", "Globex")
+        .await
+        .expect("the second organization")
+        .organization
+        .id
+        .canonical();
+    let token = env.idp.bearer("mcp-foreign-admin", Some("mcp-foreign-admin@example.com"), "paigasus", 3600);
+    let prn = support::provision(&env.state, &token).await;
+    support::seed_org_role(&env.state, &prn, &other, "org_admin").await;
+    let calls: Vec<(&str, String, Option<Value>)> = vec![
+        ("GET", base.clone(), None),
+        ("PUT", format!("{base}/evil"), Some(json!({"url": "https://evil.example.com/", "enabled": true}))),
+        ("DELETE", format!("{base}/evil"), None),
+    ];
+    for (method, uri, body) in calls {
+        let (status, answer) = send(&env.app, method, &uri, body, Some(&token)).await;
+        assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{method} {uri}: {answer}");
+    }
 }

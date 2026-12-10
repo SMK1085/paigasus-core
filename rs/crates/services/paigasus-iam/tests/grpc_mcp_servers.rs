@@ -8,10 +8,12 @@
 mod support;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::AppState;
+use paigasus_iam::config::ToolPoliciesConfig;
 use paigasus_iam_core::PrincipalId;
 use paigasus_iam_core::tool_policy::{STARTER_TOOL_POLICY_SOURCE, tenant_schema_json};
 use paigasus_kernel::Prn;
@@ -82,10 +84,33 @@ impl Drop for Env {
 }
 
 async fn setup(enabled: bool) -> Option<Env> {
+    setup_with(enabled, None).await
+}
+
+/// `max_mcp_servers`: `None` keeps the default limit. Otherwise the wiring of
+/// `support::state_with_tool_policies` with that limit.
+async fn setup_with(enabled: bool, max_mcp_servers: Option<usize>) -> Option<Env> {
     let (node, db) = support::start_migrated_postgres().await?;
     let dir = TempDir::new().expect("tempdir");
     let path = fake_compiler_script(dir.path(), &accepted_result(STARTER_TOOL_POLICY_SOURCE, &tenant_schema_json(&[])));
-    let (state, idp) = support::state_with_tool_policies(db, enabled, &path).await;
+    let (state, idp) = match max_mcp_servers {
+        None => support::state_with_tool_policies(db, enabled, &path).await,
+        Some(max) => {
+            let idp = support::start_mock_idp().await;
+            let mut cfg = support::test_config(&idp);
+            cfg.tool_policies = ToolPoliciesConfig {
+                enabled,
+                compiler_path: path.clone(),
+                max_mcp_servers: max,
+                ..ToolPoliciesConfig::default()
+            };
+            let state = AppState::new(db, &cfg).await.expect("AppState::new");
+            let compiler = paigasus_iam::adapters::policy_compiler::probe(&cfg.tool_policies)
+                .await
+                .map(|c| Arc::new(c) as Arc<dyn paigasus_iam_core::tool_policy::PolicyCompiler>);
+            (state.with_tool_policies(compiler, &cfg.tool_policies), idp)
+        }
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
     let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
@@ -313,4 +338,78 @@ async fn invoke_mcp_tool_is_denied_on_an_archived_project() {
 
     assert!(env.allowed_self(&token, &prn, "InvokeMcpTool", &live.node.id.canonical()).await, "the control: a live project");
     assert!(!env.allowed_self(&token, &prn, "InvokeMcpTool", &gone.node.id.canonical()).await, "an archived project");
+}
+
+/// The registry filter of `GetCompiledToolPolicies` must not touch the decision cache. A
+/// `ListMcpServers` by the same principal after a fetch must still compute its decision and so
+/// write its own audit event (the `TracingAuditSink` line "authz decision"). A cached Allow is
+/// never audited again, so a filter that wrote the cache would hide that event.
+#[tokio::test]
+async fn the_fetch_filter_does_not_hide_the_audit_of_a_later_list() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    c.put_mcp_server(authed(put(&org, "alpha", "https://alpha.example.com/", true), &env.admin)).await.unwrap();
+    let (_, key) = support::gateway_reader_key(&env.state, &Prn::parse(&env.admin_prn).unwrap()).await;
+
+    // The test runtime has one thread, so the spawned server logs to this subscriber.
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let fetched = c.get_compiled_tool_policies(authed(get_compiled(&org), &key)).await.expect("the fetch").into_inner();
+    assert_eq!(fetched.mcp_servers.len(), 1, "the control: the key holds ReadMcpServers");
+    let audited = |text: &str| {
+        text.lines()
+            .filter(|l| l.contains("authz decision") && l.contains("action=ReadMcpServers") && l.contains("effect=Allow"))
+            .count()
+    };
+    assert_eq!(audited(&logs.text()), 0, "the filter writes no audit event: {}", logs.text());
+
+    let listed = c.list_mcp_servers(authed(list(&org), &key)).await.expect("the key lists").into_inner();
+    assert_eq!(listed.servers.len(), 1);
+    assert_eq!(audited(&logs.text()), 1, "the list computes and audits its own decision: {}", logs.text());
+}
+
+/// A new label when the organization holds `max_mcp_servers` servers is refused. An update of an
+/// existing label at the limit is allowed.
+#[tokio::test]
+async fn a_new_label_over_the_limit_is_mcp_server_limit_exceeded() {
+    let Some(env) = setup_with(true, Some(1)).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    c.put_mcp_server(authed(put(&org, "one", "https://one.example.com/", true), &env.admin))
+        .await
+        .expect("the first server");
+    let status = c.put_mcp_server(authed(put(&org, "two", "https://two.example.com/", true), &env.admin)).await.unwrap_err();
+    assert_status(&status, Code::FailedPrecondition, &support::wire(ErrorReason::McpServerLimitExceeded));
+    c.put_mcp_server(authed(put(&org, "one", "https://one.example.com/v2", false), &env.admin))
+        .await
+        .expect("an update at the limit");
+}
+
+/// An org admin of another organization is refused on each registry RPC of this organization.
+#[tokio::test]
+async fn an_org_admin_of_another_org_is_denied_the_registry_rpcs() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    c.put_mcp_server(authed(put(&org, "alpha", "https://alpha.example.com/", true), &env.admin)).await.unwrap();
+    let other = env
+        .state
+        .orgs
+        .create(&env.admin_id(), "globex", "Globex")
+        .await
+        .expect("the second organization")
+        .organization
+        .id
+        .canonical();
+    let (foreign, _) = env.principal_with("mcp-foreign-admin", "org_admin", &other).await;
+    let answers = [
+        c.put_mcp_server(authed(put(&org, "evil", "https://evil.example.com/", true), &foreign)).await.unwrap_err(),
+        c.delete_mcp_server(authed(delete(&org, "alpha"), &foreign)).await.unwrap_err(),
+        c.list_mcp_servers(authed(list(&org), &foreign)).await.unwrap_err(),
+    ];
+    for status in &answers {
+        assert_status(status, Code::PermissionDenied, "forbidden");
+    }
+    let listed = c.list_mcp_servers(authed(list(&org), &env.admin)).await.unwrap().into_inner();
+    assert_eq!(summary(&listed.servers), vec![("alpha", "https://alpha.example.com/", true)], "nothing changed");
 }

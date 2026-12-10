@@ -46,8 +46,10 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     /// system. So the list is filled only when the caller also holds `ReadMcpServers` at the
     /// organization (`tool_policy_reader`, the gateway service role). For another caller, for
     /// example `agent_host`, the list is empty, and that is not an error. This check is a filter,
-    /// not an enforcement point: it writes no denial audit entry, so each fetch of an agent host
-    /// does not add a denial row.
+    /// not an enforcement point: it writes no audit entry, so each fetch of an agent host does
+    /// not add a denial row. It also neither reads nor writes the decision cache: a cached Allow
+    /// is never audited again, so a cached filter decision would hide the audit event of a later
+    /// `ListMcpServers` by the same principal.
     pub async fn get_compiled(&self, actor: &Prn, org: Uuid, version: Option<u64>) -> Result<CompiledTenant, TenancyError> {
         let org_prn = self.authorize_org(actor, org, Action::ReadCompiledToolPolicies).await?;
         let settings = self.repo.settings(org).await?.unwrap_or_else(ToolPolicySettings::default_for_absent_row);
@@ -66,7 +68,8 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         })
     }
 
-    /// Whether `actor` holds `ReadMcpServers` at `org_prn`. The decision writes no audit entry.
+    /// Whether `actor` holds `ReadMcpServers` at `org_prn`. The decision writes no audit entry
+    /// and does not use the decision cache.
     async fn may_read_mcp_servers(&self, actor: &Prn, org_prn: &Prn) -> Result<bool, TenancyError> {
         let req = AccessRequest {
             principal: actor.clone(),
@@ -74,7 +77,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
             resource: org_prn.clone(),
             context: RequestContext::empty(),
         };
-        Ok(self.authorize.decide_unaudited(&req).await?.effect == Effect::Allow)
+        Ok(self.authorize.decide_uncached_unaudited(&req).await?.effect == Effect::Allow)
     }
 
     /// The compiled floor (`version = None` is the live version). Authorized as

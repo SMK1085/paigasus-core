@@ -26,6 +26,16 @@ pub trait Authorizer: Send + Sync {
     async fn decide_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
         self.is_authorized(req).await
     }
+
+    /// Decides like [`Authorizer::decide_unaudited`], and also bypasses the decision cache: it
+    /// neither reads nor writes a cached decision, and it writes nothing to the audit sink. For
+    /// a filter that only shapes an answer and is not an enforcement point (the MCP server list
+    /// of `GetCompiledToolPolicies`). A cached Allow is never audited again, so a filter that
+    /// wrote the cache would hide the audit event of a later enforced call by the same principal.
+    /// The default body calls `decide_unaudited`, so a fake with no cache needs no override.
+    async fn decide_uncached_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.decide_unaudited(req).await
+    }
 }
 
 /// Persistence port for authored Cedar policies/templates ([`PolicyDocument`]).
