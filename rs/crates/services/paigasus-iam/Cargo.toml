@@ -63,11 +63,10 @@ sea-orm = { workspace = true }
 reqwest = { workspace = true }
 # `adapters::oidc::jwks` — `jsonwebtoken::jwk::{Jwk, JwkSet}` is the JWKS cache/rotation
 # payload type; the validator (Task 7) additionally uses `DecodingKey`/`decode`/`Validation`,
-# which need an actual `CryptoProvider`. `rust_crypto` (RustCrypto's pure-Rust rsa/p256/p384
-# crates) is picked over `aws_lc_rs` to avoid a native/cmake build dependency, matching the
-# workspace's existing rustls-over-openssl posture (see `reqwest` above) — first consumer
-# to need either.
-jsonwebtoken = { workspace = true, features = ["rust_crypto"] }
+# which need an actual `CryptoProvider`. `aws_lc_rs` is the same backend as rustls
+# (ADR-0029 Decision 5, SMA-912 G7). With it, RS256 keys need 2048 to 8192 bits.
+# jsonwebtoken 12 needs exactly one backend feature, or it panics at the first verify.
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 # `adapters::oidc::validator` — base64url-decodes a token's payload segment for the
 # UNVERIFIED `iss` read that selects which issuer's JWKS to check against (Task 7).
 base64 = { workspace = true }
