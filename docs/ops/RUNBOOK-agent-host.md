@@ -619,8 +619,11 @@ Secret.
 
 ### Roll back
 
-Use `helm rollback <release> <revision>`. A migration does not roll back. An older binary does not
-start on a database that holds a migration it does not know. See "Rollback" in the crate README
-(`rs/crates/services/paigasus-agent-host/README.md`). Stop every pod of the new version. Then
-restore a backup from before the upgrade, or follow the rollback steps of that migration in the
-crate README.
+A migration does not roll back. An older binary does not start on a database that holds a migration
+it does not know. The Deployment uses `Recreate`, so `helm rollback` starts the old pod at once. That
+pod cannot start on a migrated database. Do the steps in this order.
+
+1. Scale the Deployment to 0, or stop every pod of the new version.
+2. Restore a backup from before the upgrade. Or follow the rollback steps of that migration in the
+   crate README (`rs/crates/services/paigasus-agent-host/README.md`, "Rollback").
+3. Run `helm rollback <release> <revision>`.

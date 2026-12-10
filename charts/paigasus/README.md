@@ -400,8 +400,9 @@ them.
 is not in `PAIGASUS_ZONES`. It is off by default (`agentHost.enabled: false`). The operator view is
 in `docs/ops/RUNBOOK-agent-host.md` section 6.
 
-When it is on, the chart renders these objects. Each name is `<release>-agent-host`, except the
-ConfigMap. Its name is `<release>-agent-host-config`.
+When it is on, the chart renders these objects. Each name is the chart fullname plus
+`-agent-host`, except the ConfigMap. Its name ends in `-agent-host-config`. The release `paigasus`
+of the chart `paigasus` gives `paigasus-paigasus-agent-host` and `paigasus-paigasus-agent-host-config`.
 
 - A ConfigMap with the key `agent-host.toml`. The value is `agentHost.configToml`, as written.
   The chart does not parse it into new text. `toToml` would write `4096` as `4096.0`.
