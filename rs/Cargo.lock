@@ -3338,6 +3338,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "opentelemetry-http"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "302249bd8ee804789faaa7b5b2cbf79bc61cb864714079c644e3828af5b7e811"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "opentelemetry",
+]
+
+[[package]]
 name = "opentelemetry_sdk"
 version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3871,13 +3883,21 @@ dependencies = [
 name = "paigasus-telemetry"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
  "figment",
+ "futures",
  "http",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry_sdk",
+ "reqwest",
+ "rustls",
  "serde",
  "tempfile",
  "thiserror",
+ "tokio",
  "url",
 ]
 

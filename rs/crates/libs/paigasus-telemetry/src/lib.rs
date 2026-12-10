@@ -6,7 +6,9 @@
 //! OpenTelemetry types.
 
 mod config;
+mod error;
 mod filter;
+mod http;
 mod observer;
 mod sampler;
 mod traceparent;
@@ -15,10 +17,13 @@ pub use config::{ConfigCheckError, DEFAULT_ROOT_SPANS, ExporterConfig, HeadersFi
 
 pub use observer::{DropReason, TraceExportObserver};
 
+pub use error::InitError;
+
 /// Temporary re-exports so that no item is dead code before the pipeline wires them.
 #[doc(hidden)]
 pub mod pipeline {
     pub use crate::filter::{CONTENT_KEY_PREFIXES, FilteringProcessor, MAX_ATTRIBUTE_VALUE_BYTES, is_content_key, truncate_utf8};
+    pub use crate::http::{TokioHttpClient, read_extra_roots};
     pub use crate::sampler::{MASK_KEY, RootSampler, mask_of};
     pub use crate::traceparent::{format_traceparent, parse_traceparent};
 }
