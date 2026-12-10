@@ -19,6 +19,8 @@ pub const OUTPUT_KEY: &str = "langfuse.observation.output";
 /// The span attribute that is `"true"` when `set_content` cut a value.
 pub const CONTENT_TRUNCATED_KEY: &str = "paigasus.content.truncated";
 
+const STATUS_FIELD: &str = "otel.status_description";
+
 fn key_values(attributes: &[(&'static str, String)]) -> Vec<KeyValue> {
     attributes.iter().map(|(k, v)| KeyValue::new(*k, v.clone())).collect()
 }
@@ -70,10 +72,20 @@ pub fn add_event(span: &tracing::Span, name: &'static str, attributes: &[(&'stat
 
 /// Set the status of `span` to `Error`, with `class` as the description.
 ///
-/// The span must declare `otel.status_description = tracing::field::Empty`. An `Error` status with
-/// an empty description is never set: the layer turns no event into a status (R7).
+/// The span must declare `otel.status_description = tracing::field::Empty`. The status comes only
+/// from this field. ERROR events never reach the trace layer (ruling C).
+///
+/// When the span does not declare the field, the record does nothing. The helper then logs one
+/// warning with the span name. A debug build also panics.
 pub fn set_error_status(span: &tracing::Span, class: &str) {
-    span.record("otel.status_description", class);
+    if let Some(meta) = span.metadata()
+        && meta.fields().field(STATUS_FIELD).is_none()
+    {
+        tracing::warn!(span = meta.name(), "set_error_status: the span does not declare {STATUS_FIELD}, so the status stays unset");
+        debug_assert!(false, "set_error_status: span `{}` does not declare {STATUS_FIELD}", meta.name());
+        return;
+    }
+    span.record(STATUS_FIELD, class);
 }
 
 #[cfg(test)]
@@ -234,6 +246,19 @@ mod tests {
         for marker in ["MARK-CONTENT", "MARK-META", "MARK-EVENT", "MARK-ATTR"] {
             assert!(!text.contains(marker), "{marker} reached the log: {text}");
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "does not declare otel.status_description")]
+    fn set_error_status_on_a_span_without_the_field_is_visible() {
+        let (_cap, _guard) = capture(&root_cfg());
+        let span = tracing::info_span!(target: T, "r");
+        set_error_status(&span, "transient");
+    }
+
+    #[test]
+    fn set_error_status_on_a_disabled_span_does_not_panic() {
+        set_error_status(&tracing::Span::none(), "transient");
     }
 
     #[test]
