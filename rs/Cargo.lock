@@ -3813,6 +3813,7 @@ dependencies = [
 name = "paigasus-logging"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]
