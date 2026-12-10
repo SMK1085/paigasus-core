@@ -768,7 +768,7 @@ for the approval. Do these steps in this sequence:
 
 ### Verify a published image
 
-Replace `<svc>` with `iam` or `gateway`, and `<digest>` with the digest from the release job log.
+Replace `<svc>` with `iam`, `gateway` or `agent-host`, and `<digest>` with the digest from the release job log.
 
 Verify the GHCR image:
 

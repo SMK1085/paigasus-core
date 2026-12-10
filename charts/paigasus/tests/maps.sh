@@ -72,7 +72,7 @@ agent_host_projection() {  # agent_host_projection <label> <args...>
   fi
   verdict="$(printf '%s' "$out" | python3 -c '
 import sys, yaml
-toml_path, ops_rules_path = sys.argv[1], sys.argv[2]
+toml_path, rules_path = sys.argv[1], sys.argv[2]
 docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
 problems = []
 def of(kind, suffix):
@@ -169,7 +169,7 @@ if not problems:
         if not groups or groups[0].get("name") != "agent-host" or len(groups[0].get("rules", [])) != 5:
             problems.append("PrometheusRule group is not agent-host with five rules")
         else:
-            with open(ops_rules_path, encoding="utf-8") as f:
+            with open(rules_path, encoding="utf-8") as f:
                 want_names = [r["alert"] for r in yaml.safe_load(f)["groups"][0]["rules"]]
             got_names = [r["alert"] for r in groups[0]["rules"]]
             if got_names != want_names:
