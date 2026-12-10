@@ -183,7 +183,12 @@ impl UserDirectoryService {
             detail,
             correlation_id: Some(self.ids.new_correlation_id()),
         };
-        self.write_audit(&entry).await.map_err(|_| TenancyError::AuditStoreUnavailable)?;
+        self.write_audit(&entry).await.map_err(|e| {
+            // The cause is logged because the 503 hides it. The entry (which holds the email) is
+            // never logged, only the store error and the action name.
+            tracing::error!(error = %e, action = LOOKUP_AUDIT_ACTION, "the lookup audit write failed; no user is returned");
+            TenancyError::AuditStoreUnavailable
+        })?;
         let view = found.ok_or(TenancyError::NotFound)?;
         Ok(UserSummary {
             principal_id: view.user.principal_id,
@@ -555,5 +560,19 @@ mod tests {
         let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
         assert_eq!(err, TenancyError::AuditStoreUnavailable);
         assert_eq!(f.uow.commits(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_audit_write_is_logged_at_error_without_the_email() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let f = fixture_with(Some(Arc::new(FailingRecord)));
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
+        let text = logs.text();
+        let errors: Vec<&str> = text.lines().filter(|l| l.contains("ERROR") && l.contains(LOOKUP_AUDIT_ACTION)).collect();
+        assert_eq!(errors.len(), 1, "{text}");
+        assert!(errors[0].contains("backend error"), "{text}");
+        assert!(!text.contains("anna@x.io"), "no log line holds the email: {text}");
     }
 }
