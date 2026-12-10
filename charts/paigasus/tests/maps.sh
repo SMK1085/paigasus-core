@@ -165,10 +165,40 @@ print("OK" if not bad else "agent-host objects with agentHost null: " + " ".join
   fi
 }
 
+# SMA-911. A configToml whose first line is indented must render, and the ConfigMap value must
+# equal the input byte for byte. The block scalar needs its indentation indicator for this: without
+# it, YAML takes the first line's indent as the block indent. apiKeySecret is cleared, so R6 does
+# not ask for [gateway] and [[models]] in this short text.
+agent_host_config_verbatim() {  # agent_host_config_verbatim <label>
+  local label="$1" toml out verdict
+  toml='  log_level = "info"
+[worker]
+enabled = false
+'
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" -f "$HERE/agent-host/values.yaml" \
+      --set agentHost.gateway.apiKeySecret= \
+      --set-json "agentHost.configToml=$(printf '%s' "$toml" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')" 2>&1)"; then
+    echo "FAIL [$label]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  verdict="$(printf '%s' "$out" | python3 -c '
+import sys, yaml
+want = sys.argv[1]
+cms = [d for d in yaml.safe_load_all(sys.stdin.read())
+       if d and d.get("kind") == "ConfigMap" and d["metadata"]["name"].endswith("-agent-host-config")]
+got = cms[0]["data"].get("agent-host.toml") if len(cms) == 1 else None
+print("OK" if got == want else "ConfigMap data[agent-host.toml] is %r, want %r" % (got, want))' "$toml" 2>&1)" || true
+  if [ "$verdict" = "OK" ]; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: $verdict"; ec=1
+  fi
+}
+
 check "iam only"        "iam"         --set zones.gateway.enabled=false
 check "iam and gateway" "gateway iam" --set zones.gateway.enabled=true
 agent_host_projection "agent host" -f "$HERE/agent-host/values.yaml" \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
+agent_host_config_verbatim "agent host config indented first line"
 
 if [ "$ec" -eq 0 ]; then echo "== chart maps OK =="; fi
 exit "$ec"

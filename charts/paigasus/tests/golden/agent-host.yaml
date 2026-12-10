@@ -8,8 +8,10 @@ data:
   # agentHost.configToml, verbatim (SMA-911). The agent host reads it as agent-host.toml from its
   # working directory. The chart never re-serializes it (no toToml, no tpl), so the numbers and
   # any template text stay as the operator wrote them. NO SECRET here: paigasus.validateAgentHost
-  # refuses a DSN and a URL with user info.
-  agent-host.toml: |
+  # refuses a DSN and a URL with user info. The indicator 2 (content indent relative to this key)
+  # keeps a leading indent of the first line as data: without it, an indented first line fails
+  # to parse, and a common indent of all lines is lost in silence.
+  agent-host.toml: |2
     # SPDX-License-Identifier: Apache-2.0
     #
     # SMA-911. The agent-host.toml of the chart golden case "agent-host" (charts/paigasus/tests/render.sh
@@ -187,8 +189,9 @@ spec:
             # mount.
             - name: AGENT_HOST_GATEWAY__API_KEY_FILE
               value: "/etc/paigasus/agent-host-secrets/gateway/api-key"
-          # The startup window is 5 s x 30 = 150 s. It covers the default migration.lock_wait_secs
-          # of 120 s.
+          # The startup window (5 s x 30 = 150 s) is sized for config load + Database::connect ONLY.
+          # The agent host binds before it migrates, and /healthz answers from the bind, so the
+          # migration lock wait falls in the readiness window: /readyz stays 503 during the migration.
           startupProbe:
             httpGet:
               path: /healthz

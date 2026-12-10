@@ -69,8 +69,9 @@ spec:
             - name: AGENT_HOST_GATEWAY__API_KEY_FILE
               value: {{ printf "%s/gateway/api-key" $secretsDir | quote }}
 {{- end }}
-          # The startup window is 5 s x 30 = 150 s. It covers the default migration.lock_wait_secs
-          # of 120 s.
+          # The startup window (5 s x 30 = 150 s) is sized for config load + Database::connect ONLY.
+          # The agent host binds before it migrates, and /healthz answers from the bind, so the
+          # migration lock wait falls in the readiness window: /readyz stays 503 during the migration.
           startupProbe:
             httpGet:
               path: /healthz
