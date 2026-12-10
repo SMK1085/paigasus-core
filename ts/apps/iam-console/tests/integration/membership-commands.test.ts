@@ -7,7 +7,7 @@ import { Code } from '@connectrpc/connect';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTeam, createTeamForm } from '../../app/(console)/orgs/[org]/commands';
-import { attachMembership, attachMembershipForm, detachMembership, detachMembershipForm } from '../../app/(console)/orgs/commands';
+import { attachMembership, attachMembershipForm, detachMembership, detachMembershipForm, lookupUserForNode, searchUsersForNode } from '../../app/(console)/orgs/commands';
 import { organizationPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam } from '@paigasus/console-core/testing';
 import { IDS, callsSince, clientsFor } from './support';
@@ -114,5 +114,48 @@ describe('detachMembership', () => {
 
   it('refuses an empty id', () => {
     expect(detachMembershipForm.safeParse({ id: '' }).success).toBe(false);
+  });
+});
+
+describe('searchUsersForNode and lookupUserForNode', () => {
+  const USER = { prn: IDS.principalPrn, email: 'ann@example.com', displayName: 'Ann Lee', status: 'active' };
+
+  it('searchUsersForNode sends the org PRN of a team node as scope', async () => {
+    iam.setHandlers({ 'users.searchUsers': () => ({ users: [USER], nextCursor: '' }) });
+    const calls = callsSince(iam);
+
+    const result = await searchUsersForNode({ users: clientsFor(iam).users }, { nodePrn: TEAM_A1, text: 'ann', all: false });
+
+    expect(result).toEqual({ ok: true, value: [USER] });
+    expect(calls('users.searchUsers').map((call) => call.request)).toEqual([expect.objectContaining({ query: 'ann', scopePrn: ORG_A, limit: 20 })]);
+  });
+
+  it('searchUsersForNode sends no scope when all is true', async () => {
+    iam.setHandlers({ 'users.searchUsers': () => ({ users: [], nextCursor: '' }) });
+    const calls = callsSince(iam);
+
+    await searchUsersForNode({ users: clientsFor(iam).users }, { nodePrn: TEAM_A1, text: 'ann', all: true });
+
+    expect(calls('users.searchUsers').map((call) => call.request)).toEqual([expect.objectContaining({ query: 'ann', scopePrn: '', limit: 20 })]);
+  });
+
+  it('searchUsersForNode answers invalid-input and calls IAM not at all for a node PRN that does not parse', async () => {
+    const calls = callsSince(iam);
+
+    const result = await searchUsersForNode({ users: clientsFor(iam).users }, { nodePrn: 'not-a-prn', text: 'ann', all: false });
+
+    if (result.ok) throw new Error('expected invalid input');
+    expect(result.error.presentation).toBe('invalid-input');
+    expect(calls('users.searchUsers')).toEqual([]);
+  });
+
+  it('lookupUserForNode sends the node and the email', async () => {
+    iam.setHandlers({ 'users.lookupUserForMembership': () => ({ user: USER }) });
+    const calls = callsSince(iam);
+
+    const result = await lookupUserForNode({ users: clientsFor(iam).users }, { nodePrn: TEAM_A1, email: 'ann@example.com' });
+
+    expect(result).toEqual({ ok: true, value: USER });
+    expect(calls('users.lookupUserForMembership').map((call) => call.request)).toEqual([expect.objectContaining({ nodePrn: TEAM_A1, email: 'ann@example.com' })]);
   });
 });

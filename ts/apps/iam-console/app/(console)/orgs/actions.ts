@@ -7,10 +7,20 @@
 // and that no export calls the redirecting iamClients(). No action consults mayI(): a hidden button
 // is cosmetic, and IAM decides (spec § 6.3). The same test checks that no code in this file names it.
 import { revalidatePath } from 'next/cache';
-import { formFields, invalidFormInput, type ActionState } from '@paigasus/console-core';
+import { formFields, invalidFormInput, type ActionState, type IamResult } from '@paigasus/console-core';
 import { iamClientsForAction } from '../../../lib/console';
 import { TENANCY_PATH } from '../../../lib/tenancy-path';
-import { attachMembership, attachMembershipForm, createOrganization, createOrganizationForm, detachMembership, detachMembershipForm } from './commands';
+import {
+  attachMembership,
+  attachMembershipForm,
+  createOrganization,
+  createOrganizationForm,
+  detachMembership,
+  detachMembershipForm,
+  lookupUserForNode,
+  searchUsersForNode,
+  type PickerUser,
+} from './commands';
 
 export async function createOrganizationAction(_previous: ActionState, form: FormData): Promise<ActionState> {
   const clients = await iamClientsForAction();
@@ -40,4 +50,17 @@ export async function detachMembershipAction(_previous: ActionState, form: FormD
   const result = await detachMembership({ tenancy: clients.value.tenancy }, parsed.data);
   if (result.ok) revalidatePath(TENANCY_PATH, 'layout');
   return result;
+}
+
+// The user picker's two calls (SMA-928 spec § 6.2). The browser never calls IAM: the picker calls these.
+export async function searchUsersAction(nodePrn: string, text: string, all: boolean): Promise<IamResult<readonly PickerUser[]>> {
+  const clients = await iamClientsForAction();
+  if (!clients.ok) return clients;
+  return searchUsersForNode({ users: clients.value.users }, { nodePrn, text, all });
+}
+
+export async function lookupUserAction(nodePrn: string, email: string): Promise<IamResult<PickerUser>> {
+  const clients = await iamClientsForAction();
+  if (!clients.ok) return clients;
+  return lookupUserForNode({ users: clients.value.users }, { nodePrn, email });
 }

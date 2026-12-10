@@ -9,7 +9,7 @@ import { AttachMembershipForm, DetachMembershipButton } from '../../_components/
 import { Pager } from '@paigasus/ui';
 import { offsetPagerHrefs } from '../../../lib/paging';
 import { SectionError } from '../../_components/section-error';
-import { attachMembershipAction, detachMembershipAction } from './actions';
+import { attachMembershipAction, detachMembershipAction, lookupUserAction, searchUsersAction } from './actions';
 import type { MembersData } from './members';
 
 export type MembersSectionProps = {
@@ -58,7 +58,7 @@ export function MembersSection({ nodePrn, path, data, keep = {} }: MembersSectio
       ) : (
         <SectionError error={data.list.error} />
       )}
-      {data.canAttach ? <AttachMembershipForm nodePrn={nodePrn} action={attachMembershipAction} /> : null}
+      {data.canAttach ? <AttachMembershipForm nodePrn={nodePrn} action={attachMembershipAction} canSearchAll={data.canSearchAll} search={searchUsersAction} lookup={lookupUserAction} /> : null}
     </section>
   );
 }

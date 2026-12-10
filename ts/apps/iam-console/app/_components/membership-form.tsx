@@ -2,24 +2,38 @@
 'use client';
 
 import { useActionState, useId, type ReactElement } from 'react';
-import { Field, Input, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { FormError } from './form-error';
+import { UserPicker, type UserPickerProps } from './user-picker';
 
 export type MembershipAction = (previous: ActionState, form: FormData) => Promise<ActionState>;
 
 /**
- * Attach by raw principal PRN: IAM has no user lookup RPC (spec § 5.2, a recorded limit, § 12).
- * The page renders this only when mayI('AttachMembership', node) said yes. The action still asks IAM.
+ * Attach a principal chosen in the user picker (SMA-928), or typed as a PRN for a service account.
+ * The form posts `principalPrn` either way. The page renders this only when
+ * mayI('AttachMembership', node) said yes. The action still asks IAM.
  */
-export function AttachMembershipForm({ nodePrn, action }: { readonly nodePrn: string; readonly action: MembershipAction }): ReactElement {
+export function AttachMembershipForm({
+  nodePrn,
+  action,
+  canSearchAll,
+  search,
+  lookup,
+}: {
+  readonly nodePrn: string;
+  readonly action: MembershipAction;
+  readonly canSearchAll: boolean;
+  readonly search: UserPickerProps['search'];
+  readonly lookup: UserPickerProps['lookup'];
+}): ReactElement {
   const [state, formAction, pending] = useActionState(action, null);
   const id = useId();
   return (
     <form action={formAction} aria-label="Add member" data-testid="attach-membership" className="flex max-w-md flex-col gap-3">
       <input type="hidden" name="nodePrn" value={nodePrn} />
-      <Field label="Principal PRN" htmlFor={`${id}-principal`} description="IAM has no user search yet. Enter the PRN of the principal.">
-        <Input name="principalPrn" required autoComplete="off" />
+      <Field label="User" htmlFor={`${id}-principal`} description="Search by name or email, or enter a PRN for a service account.">
+        <UserPicker nodePrn={nodePrn} canSearchAll={canSearchAll} search={search} lookup={lookup} inputId={`${id}-principal`} />
       </Field>
       <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
         Add member

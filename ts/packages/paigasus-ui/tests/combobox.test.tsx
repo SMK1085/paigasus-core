@@ -156,4 +156,27 @@ describe('Combobox', () => {
     expect(onValueChange).toHaveBeenLastCalledWith('gateway ');
     expect(screen.getByRole('combobox')).toHaveValue('Gateway');
   });
+
+  it('calls onSearchChange with each draft', async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn();
+    render(<Combobox items={ITEMS} onSearchChange={onSearchChange} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox'), 'ga');
+    expect(onSearchChange.mock.calls.map((call: unknown[]) => call[0])).toEqual(['g', 'ga']);
+  });
+
+  it('does not filter the items when filter is false', async () => {
+    const user = userEvent.setup();
+    render(<Combobox items={ITEMS} filter={false} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox'), 'zzz');
+    expect(screen.getByRole('option', { name: 'IAM' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Gateway' })).toBeInTheDocument();
+  });
+
+  it('names the input with label', () => {
+    render(<Combobox items={ITEMS} label="Service" />);
+    expect(screen.getByRole('combobox', { name: 'Service' })).toBeInTheDocument();
+  });
 });

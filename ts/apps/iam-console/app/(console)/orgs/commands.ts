@@ -5,8 +5,9 @@
 // It takes NO mayI: a command cannot refuse an action on the UI's guess. IAM decides (spec § 6.3).
 import 'server-only';
 import { z } from 'zod';
-import { callIam, nameField, prnField, toActionResult, type ActionResult, type IamClients } from '@paigasus/console-core';
+import { callIam, invalidFormInput, nameField, organizationPrn, parseTenancyPrn, prnField, toActionResult, type ActionResult, type IamClients, type IamResult } from '@paigasus/console-core';
 import { slugField } from '../../../lib/form';
+import { toUserRow, type UserRow } from '../../../lib/users';
 
 /** The shape of the form, not IAM's rules. IAM validates the slug grammar and answers with a reason. */
 export const createOrganizationForm = z.object({ slug: slugField, name: nameField });
@@ -30,4 +31,41 @@ export type DetachMembershipInput = z.infer<typeof detachMembershipForm>;
 /** IAM finds the membership's node itself and checks DetachMembership against it. */
 export async function detachMembership(deps: { readonly tenancy: Pick<IamClients['tenancy'], 'detachMembership'> }, input: DetachMembershipInput): Promise<ActionResult> {
   return toActionResult(await callIam(() => deps.tenancy.detachMembership({ id: input.id })));
+}
+
+/** The user picker's row. It is the console's one user shape (lib/users.ts). */
+export type PickerUser = UserRow;
+
+const PICKER_LIMIT = 20;
+
+/**
+ * The picker's search (SMA-928 spec § 6.2). A Root caller searches every user (`all`). Any other
+ * caller searches the organization of the node, so the scope is derived here from the node PRN.
+ * A node PRN that does not parse reaches IAM not at all. IAM decides who may search.
+ */
+export async function searchUsersForNode(
+  deps: { readonly users: Pick<IamClients['users'], 'searchUsers'> },
+  input: { readonly nodePrn: string; readonly text: string; readonly all: boolean },
+): Promise<IamResult<readonly PickerUser[]>> {
+  let scopePrn: string | undefined;
+  if (!input.all) {
+    const node = parseTenancyPrn(input.nodePrn);
+    if (node === null) return { ok: false, error: invalidFormInput() };
+    scopePrn = organizationPrn(node.orgId);
+  }
+  const result = await callIam(() => deps.users.searchUsers(scopePrn === undefined ? { query: input.text, limit: PICKER_LIMIT } : { query: input.text, scopePrn, limit: PICKER_LIMIT }));
+  if (!result.ok) return result;
+  return { ok: true, value: result.value.users.map(toUserRow) };
+}
+
+/** The exact-email lookup. IAM checks AttachMembership on the node and answers NOT_FOUND for no match. */
+export async function lookupUserForNode(
+  deps: { readonly users: Pick<IamClients['users'], 'lookupUserForMembership'> },
+  input: { readonly nodePrn: string; readonly email: string },
+): Promise<IamResult<PickerUser>> {
+  const result = await callIam(() => deps.users.lookupUserForMembership({ nodePrn: input.nodePrn, email: input.email }));
+  if (!result.ok) return result;
+  const user = result.value.user;
+  if (user === undefined) return { ok: false, error: invalidFormInput() };
+  return { ok: true, value: toUserRow(user) };
 }

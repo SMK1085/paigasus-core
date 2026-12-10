@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+'use client';
+
+// The user picker of "Add member" (SMA-928 spec § 6.2). The browser never calls IAM: `search` and
+// `lookup` are the two Server Actions. The form still posts `principalPrn`, from a hidden input
+// here, so the attach action and IAM's AttachMembership do not change.
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { Combobox, Input } from '@paigasus/ui';
+import { ErrorReason } from '@paigasus/sdk/errors/types';
+import type { lookupUserAction, searchUsersAction } from '../(console)/orgs/actions';
+import type { PickerUser } from '../(console)/orgs/commands';
+import { formMessage } from './error-copy';
+
+export type UserPickerProps = {
+  readonly nodePrn: string;
+  readonly canSearchAll: boolean;
+  readonly search: typeof searchUsersAction;
+  readonly lookup: typeof lookupUserAction;
+  /** The id of the PRN text field. The search field is named by its own label (see Combobox). */
+  /** The id of the PRN text field. The search field is named by its own label (see Combobox). */
+  readonly inputId: string;
+};
+
+const EMAIL = /^[^\s@]+@[^\s@]+$/;
+const MIN_CHARS = 2;
+const DEBOUNCE_MS = 250;
+const FIND_PREFIX = 'find:';
+
+/** The answer to one search. `users` is empty for a refused search: no results, and the email path stays. */
+type Answer = { readonly text: string; readonly users: readonly PickerUser[] };
+
+const labelOf = (user: PickerUser): string => `${user.displayName} <${user.email}>`;
+
+export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: UserPickerProps): ReactElement {
+  const [mode, setMode] = useState<'search' | 'prn'>('search');
+  const [chosen, setChosen] = useState<PickerUser | null>(null);
+  const [text, setText] = useState('');
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  // Each typed draft takes the next number. An answer whose number is not the latest is dropped.
+  const sequenceRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  function onSearchChange(next: string): void {
+    const trimmed = next.trim();
+    setText(trimmed);
+    setMessage(null);
+    sequenceRef.current += 1;
+    const mine = sequenceRef.current;
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    if (trimmed.length < MIN_CHARS) {
+      setAnswer(null);
+      return;
+    }
+    timerRef.current = setTimeout(() => {
+      void search(nodePrn, trimmed, canSearchAll).then((result) => {
+        if (sequenceRef.current !== mine) return;
+        if (result.ok) {
+          setAnswer({ text: trimmed, users: result.value });
+          return;
+        }
+        setAnswer({ text: trimmed, users: [] });
+        // A refused search is not an error for the user: the picker offers the exact-email entry.
+        if (result.error.presentation !== 'forbidden') setMessage(formMessage(result.error));
+      });
+    }, DEBOUNCE_MS);
+  }
+
+  function onValueChange(value: string): void {
+    if (value.startsWith(FIND_PREFIX)) {
+      setMessage(null);
+      void lookup(nodePrn, value.slice(FIND_PREFIX.length)).then((result) => {
+        if (result.ok) {
+          setChosen(result.value);
+          setAnswer(null);
+        } else if (result.error.reason === ErrorReason.NOT_FOUND || result.error.presentation === 'not-found') {
+          setMessage('No user has this email.');
+        } else {
+          setMessage(formMessage(result.error));
+        }
+      });
+      return;
+    }
+    const picked = answer?.users.find((user) => user.prn === value);
+    if (picked !== undefined) setChosen(picked);
+  }
+
+  if (mode === 'prn') {
+    return (
+      <div className="flex flex-col gap-1">
+        <Input id={inputId} name="principalPrn" required autoComplete="off" />
+        <button type="button" className="self-start text-sm underline" onClick={() => setMode('search')}>
+          Search for a user
+        </button>
+      </div>
+    );
+  }
+
+  const users = answer?.users ?? [];
+  const items = users.map((user) => ({ value: user.prn, label: labelOf(user) }));
+  if (chosen !== null && !items.some((item) => item.value === chosen.prn)) items.push({ value: chosen.prn, label: labelOf(chosen) });
+  if (answer !== null && answer.text === text && users.length === 0 && EMAIL.test(text)) items.push({ value: `${FIND_PREFIX}${text}`, label: `Find ${text}` });
+
+  return (
+    <div className="flex flex-col gap-1">
+      <input type="hidden" name="principalPrn" value={chosen?.prn ?? ''} />
+      <Combobox
+        items={items}
+        value={chosen?.prn ?? ''}
+        onValueChange={onValueChange}
+        onSearchChange={onSearchChange}
+        filter={false}
+        label="User"
+        placeholder="Search by name or email"
+        emptyMessage={text.length < MIN_CHARS ? 'Type at least 2 characters.' : 'No results found.'}
+      />
+      {message === null ? null : (
+        <p role="alert" className="text-destructive text-sm">
+          {message}
+        </p>
+      )}
+      <button type="button" className="self-start text-sm underline" onClick={() => setMode('prn')}>
+        Enter a PRN
+      </button>
+    </div>
+  );
+}

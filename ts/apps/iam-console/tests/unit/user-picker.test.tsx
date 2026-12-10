@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
+//
+// The user picker of "Add member" (SMA-928 spec § 6.2). `search` and `lookup` are fakes, and the
+// 250 ms debounce runs on fake timers. The label test renders the real form, so it proves the
+// label is wired to the field in both modes.
+import type { ReactNode } from 'react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZoneProvider } from '@paigasus/app-shell';
+import type { IamResult } from '@paigasus/console-core';
+import { ErrorDomain, ErrorReason, type PaigasusError } from '@paigasus/sdk/errors/types';
+import { AttachMembershipForm } from '../../app/_components/membership-form';
+import type { PickerUser } from '../../app/(console)/orgs/commands';
+
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+}));
+
+// cmdk's list measures itself with ResizeObserver in a mount effect, and jsdom has none
+// (the same stub as ts/packages/paigasus-ui/tests/setup.ts).
+class ResizeObserverStub {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;
+
+const TEAM_PRN = 'prn:pgs:iam::0190a100-0000-7000-8000-0000000000e1:team/0190a1b2-0000-7000-8000-0000000000e2';
+const ANN: PickerUser = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a1', email: 'ann@example.com', displayName: 'Ann Lee', status: 'active' };
+const ANNA: PickerUser = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a2', email: 'anna@example.com', displayName: 'Anna Ray', status: 'active' };
+
+function failure(presentation: PaigasusError['presentation'], reason: ErrorReason | null): { ok: false; error: PaigasusError } {
+  return {
+    ok: false,
+    error: {
+      presentation,
+      domain: ErrorDomain.IAM,
+      reason,
+      rawReason: 'raw',
+      rawDomain: 'iam.paigasus.io',
+      message: 'IAM text that must never show',
+      correlationId: 'corr-picker',
+      requestId: null,
+      retryable: false,
+      metadata: {},
+      transport: { kind: 'grpc', code: 7 },
+    } as PaigasusError,
+  };
+}
+
+type Search = (nodePrn: string, text: string, all: boolean) => Promise<IamResult<readonly PickerUser[]>>;
+type Lookup = (nodePrn: string, email: string) => Promise<IamResult<PickerUser>>;
+
+function mount(search: Search, lookup: Lookup, canSearchAll = false) {
+  return render(
+    <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+      <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} />
+    </ZoneProvider>,
+  );
+}
+
+const ok = <T,>(value: T): Promise<IamResult<T>> => Promise.resolve({ ok: true, value });
+const hidden = (): string => (document.querySelector('input[type="hidden"][name="principalPrn"]') as HTMLInputElement).value;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+function typer() {
+  return userEvent.setup({ delay: null });
+}
+
+/** Opens the list first, as a person does, then types. Typing into a closed list loses keys. */
+async function enter(user: ReturnType<typeof typer>, text: string): Promise<void> {
+  const input = screen.getByLabelText('User');
+  await user.click(input);
+  await user.type(input, text);
+}
+
+async function settle(ms = 300): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe('UserPicker', () => {
+  it('does not search for one character', async () => {
+    const user = typer();
+    const search = vi.fn<Search>(() => ok([]));
+    mount(search, vi.fn<Lookup>());
+    await enter(user, 'a');
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('searches with all=true for a Root caller and all=false otherwise', async () => {
+    const user = typer();
+    const root = vi.fn<Search>(() => ok([]));
+    const view = mount(root, vi.fn<Lookup>(), true);
+    await enter(user, 'an');
+    await settle();
+    expect(root).toHaveBeenCalledWith(TEAM_PRN, 'an', true);
+    view.unmount();
+
+    const other = vi.fn<Search>(() => ok([]));
+    mount(other, vi.fn<Lookup>(), false);
+    await enter(user, 'an');
+    await settle();
+    expect(other).toHaveBeenCalledWith(TEAM_PRN, 'an', false);
+  });
+
+  it('a_late_answer_for_an_old_query_is_ignored', async () => {
+    const user = typer();
+    const resolvers = new Map<string, (value: IamResult<readonly PickerUser[]>) => void>();
+    const search = vi.fn<Search>((_node, text) => new Promise((resolve) => resolvers.set(text, resolve)));
+    mount(search, vi.fn<Lookup>());
+
+    await enter(user, 'an');
+    await settle();
+    await enter(user, 'n');
+    await settle();
+    expect(search.mock.calls.map((call) => call[1])).toEqual(['an', 'ann']);
+
+    await act(async () => {
+      resolvers.get('ann')?.({ ok: true, value: [ANN] });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolvers.get('an')?.({ ok: true, value: [ANNA] });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Anna Ray <anna@example.com>' })).toBeNull();
+  });
+
+  it('offers Find <email> when an email has no search match, and selects the user on a lookup hit', async () => {
+    const user = typer();
+    const search = vi.fn<Search>(() => ok([]));
+    const lookup = vi.fn<Lookup>(() => ok(ANN));
+    mount(search, lookup);
+
+    await enter(user, 'ann@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find ann@example.com' }));
+    await settle(10);
+
+    expect(lookup).toHaveBeenCalledWith(TEAM_PRN, 'ann@example.com');
+    expect(hidden()).toBe(ANN.prn);
+    expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe('Ann Lee <ann@example.com>');
+  });
+
+  it('shows No user has this email. on a lookup miss', async () => {
+    const user = typer();
+    const search = vi.fn<Search>(() => ok([]));
+    const lookup = vi.fn<Lookup>(() => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND)));
+    mount(search, lookup);
+
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+
+    expect(await screen.findByText('No user has this email.')).toBeTruthy();
+    expect(hidden()).toBe('');
+  });
+
+  it('a denied scoped search shows no results and still offers the email lookup', async () => {
+    const user = typer();
+    const search = vi.fn<Search>(() => Promise.resolve(failure('forbidden', ErrorReason.FORBIDDEN)));
+    mount(search, vi.fn<Lookup>());
+
+    await enter(user, 'ann@example.com');
+    await settle();
+
+    expect(await screen.findByRole('option', { name: 'Find ann@example.com' })).toBeTruthy();
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('the PRN toggle restores the text field with the label wired to it', async () => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Enter a PRN' }));
+
+    const field = screen.getByLabelText<HTMLInputElement>('User');
+    expect(field.getAttribute('name')).toBe('principalPrn');
+    expect(field.required).toBe(true);
+    await user.type(field, 'prn:pgs:iam:::principal/x');
+    expect(field.value).toBe('prn:pgs:iam:::principal/x');
+  });
+});

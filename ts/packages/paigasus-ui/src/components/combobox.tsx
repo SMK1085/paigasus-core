@@ -38,6 +38,17 @@ export interface ComboboxProps {
    * against its own base classes, exactly like every other component in this package.
    */
   className?: string;
+  /** Called with every typed draft. A server-side search listens here. */
+  onSearchChange?: (search: string) => void;
+  /** Default true. `false` shows `items` as given, for a list that a server already filtered. */
+  filter?: boolean;
+  /**
+   * The accessible name of the input. There is no `inputId` prop: cmdk owns the input's id and
+   * re-focuses the input by it, so a changed id moves focus to the list after the first key
+   * (MEASURED on cmdk 1.1.1). cmdk points `aria-labelledby` at its own label element, and
+   * that overrides a `<label htmlFor>`, so a caller that has a visible label passes its text here too.
+   */
+  label?: string;
 }
 
 /**
@@ -62,7 +73,7 @@ export interface ComboboxProps {
  * Uncontrolled use is unchanged: `internalValue` holds the selection, so selecting an item still
  * paints its label and the component remains usable with no `value`/`onValueChange` at all.
  */
-export function Combobox({ items, value, onValueChange, placeholder, emptyMessage = 'No results found.', className }: ComboboxProps): ReactElement {
+export function Combobox({ items, value, onValueChange, placeholder, emptyMessage = 'No results found.', className, onSearchChange, filter = true, label }: ComboboxProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [internalValue, setInternalValue] = useState(value);
   const currentValue = value === undefined ? internalValue : value;
@@ -100,7 +111,7 @@ export function Combobox({ items, value, onValueChange, placeholder, emptyMessag
        * list to the one item already chosen — the user could not change their mind without
        * clearing the box first. `draft !== null` is exactly "the user is typing".
        */}
-      <Command shouldFilter={draft !== null} className={className}>
+      <Command shouldFilter={filter && draft !== null} className={className} {...(label === undefined ? {} : { label })}>
         <PopoverAnchor asChild>
           <CommandInput
             value={search}
@@ -108,6 +119,7 @@ export function Combobox({ items, value, onValueChange, placeholder, emptyMessag
             onValueChange={(next) => {
               setDraft(next);
               setOpen(true);
+              onSearchChange?.(next);
             }}
             onFocus={() => {
               setOpen(true);
