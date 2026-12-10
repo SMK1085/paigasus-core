@@ -72,7 +72,7 @@ agent_host_projection() {  # agent_host_projection <label> <args...>
   fi
   verdict="$(printf '%s' "$out" | python3 -c '
 import sys, yaml
-toml_path = sys.argv[1]
+toml_path, ops_rules_path = sys.argv[1], sys.argv[2]
 docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
 problems = []
 def of(kind, suffix):
@@ -143,7 +143,42 @@ if not problems:
     for k, v in (("runAsUser", 65532), ("runAsGroup", 65532), ("runAsNonRoot", True)):
         if sc.get(k) != v or type(sc.get(k)) is not type(v):
             problems.append(f"pod securityContext {k} is {sc.get(k)!r}, want {v!r}")
-print("|".join(problems) if problems else "OK")' "$HERE/agent-host/agent-host.toml" 2>&1)" || true
+    # 8. The ServiceMonitor selects exactly one Service, the agent-host one, and scrapes port http.
+    sms = [d for d in docs if d.get("kind") == "ServiceMonitor"]
+    if len(sms) != 1:
+        problems.append(f"{len(sms)} ServiceMonitor objects, want 1")
+    else:
+        sm = sms[0]
+        msel = sm["spec"]["selector"]["matchLabels"]
+        hit = [d for d in docs if d.get("kind") == "Service"
+               and all((d["metadata"].get("labels") or {}).get(k) == v for k, v in msel.items())]
+        if len(hit) != 1 or not hit[0]["metadata"]["name"].endswith("-agent-host"):
+            problems.append("ServiceMonitor selector %s matches %d Services %s, want exactly the agent-host Service" % (msel, len(hit), [h["metadata"]["name"] for h in hit]))
+        if sm["spec"]["endpoints"] != [{"port": "http", "path": "/metrics", "interval": "30s"}]:
+            problems.append("ServiceMonitor endpoints %s" % sm["spec"]["endpoints"])
+        if sm["metadata"].get("labels", {}).get("release") != "prom":
+            problems.append("ServiceMonitor label release is not prom")
+    # 9. The PrometheusRule holds the five alerts of the ops file, and its annotations keep the
+    # Prometheus templates as text (spec A3: no tpl on the rules file).
+    prs = [d for d in docs if d.get("kind") == "PrometheusRule"]
+    if len(prs) != 1:
+        problems.append(f"{len(prs)} PrometheusRule objects, want 1")
+    else:
+        pr = prs[0]
+        groups = pr["spec"].get("groups") or []
+        if not groups or groups[0].get("name") != "agent-host" or len(groups[0].get("rules", [])) != 5:
+            problems.append("PrometheusRule group is not agent-host with five rules")
+        else:
+            with open(ops_rules_path, encoding="utf-8") as f:
+                want_names = [r["alert"] for r in yaml.safe_load(f)["groups"][0]["rules"]]
+            got_names = [r["alert"] for r in groups[0]["rules"]]
+            if got_names != want_names:
+                problems.append(f"PrometheusRule alerts {got_names}, want {want_names}")
+            if not any("{{ $labels.instance }}" in r["annotations"]["summary"] for r in groups[0]["rules"]):
+                problems.append("no summary keeps the literal {{ $labels.instance }}")
+        if pr["metadata"].get("labels", {}).get("release") != "prom":
+            problems.append("PrometheusRule label release is not prom")
+print("|".join(problems) if problems else "OK")' "$HERE/agent-host/agent-host.toml" "$HERE/../../../ops/observability/prometheus/rules/agent-host.rules.yml" 2>&1)" || true
   if [ "$verdict" = "OK" ]; then
     echo "  ok [$label]"
   else

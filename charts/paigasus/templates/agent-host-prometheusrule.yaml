@@ -1,0 +1,17 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- include "paigasus.validate" . -}}
+{{- if and (include "paigasus.agentHostEnabled" .) (include "paigasus.agentHostPrometheusRuleEnabled" .) }}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $al := dict -}}{{- include "paigasus.agentHostWalk" (list $al $o.v (list "metrics" "prometheusRule" "additionalLabels") dict) -}}
+{{- $labels := merge (dict) (fromYaml (include "paigasus.agentHostLabels" .)) $al.v }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "paigasus.agentHostName" . }}
+  # The agent-host labels plus additionalLabels. The rules are the bytes of the file, with no
+  # template pass: the annotations hold Prometheus templates that must stay as text.
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+{{- .Files.Get "files/agent-host.rules.yml" | nindent 2 }}
+{{- end }}

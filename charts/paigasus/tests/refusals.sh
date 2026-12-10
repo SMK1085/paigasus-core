@@ -462,6 +462,8 @@ expect_fail "R8 name not a DNS label" "agentHost.secretFiles[0].name \"Bad_Name\
 expect_fail "R8 duplicate name" "agentHost.secretFiles[1].name \"a\" is already used by agentHost.secretFiles[0]" "${AH[@]}" --set 'agentHost.secretFiles[0].name=a' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k' --set 'agentHost.secretFiles[1].name=a' --set 'agentHost.secretFiles[1].secretName=t' --set 'agentHost.secretFiles[1].key=k'
 expect_fail "R8 reserved name gateway" "agentHost.secretFiles[0].name \"gateway\" is reserved" "${AH[@]}" --set 'agentHost.secretFiles[0].name=gateway' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k'
 expect_render "R1 to R8 do not run when disabled" --set agentHost.enabled=false --set-json 'agentHost.configToml="http_addr = \"x\"\n"'
+expect_render "ServiceMonitor and PrometheusRule on" "${AH[@]}" --set agentHost.metrics.serviceMonitor.enabled=true --set agentHost.metrics.prometheusRule.enabled=true
+expect_render "PrometheusRule on, agent host off" --set agentHost.metrics.prometheusRule.enabled=true
 
 expect_render "iam only" --set zones.gateway.enabled=false
 expect_render "iam and gateway" --set zones.gateway.enabled=true \
