@@ -416,6 +416,49 @@ expect_fail "historyConditions not a bool" "zones.iam.backend.toolPolicies.histo
 expect_render "history conditions on" --set "$TP.historyConditions=true"
 expect_render "history conditions reuse-values-no-key" --set "$TP=null"
 
+# SMA-911. agentHost (spec 5.5). AH holds a minimal valid enabled block. The golden config goes in
+# with --set-json, NOT --set-file: MEASURED, a --set-file value wins over every later --set or
+# --set-json, so each row that overrides configToml would render the golden file and test nothing.
+# Two --set-json flags keep their order, so a row's own --set-json after "${AH[@]}" wins.
+AHT="$HERE/agent-host/agent-host.toml"
+AH=(--set agentHost.enabled=true --set agentHost.database.existingSecret=ah-db
+  --set-json "agentHost.configToml=$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()))' "$AHT")")
+expect_render "agentHost off by default"
+expect_render "agentHost null renders" --set agentHost=null
+expect_render "agentHost minimal enabled" "${AH[@]}"
+expect_fail "agentHost a string" "agentHost must be a map" --set-string agentHost=x
+expect_fail "agentHost.enabled a string" "agentHost.enabled must be true or false" --set-string agentHost.enabled=false
+expect_fail "serviceMonitor.enabled a string" "agentHost.metrics.serviceMonitor.enabled must be true or false" --set-string agentHost.metrics.serviceMonitor.enabled=false
+expect_fail "prometheusRule.enabled a string" "agentHost.metrics.prometheusRule.enabled must be true or false" --set-string agentHost.metrics.prometheusRule.enabled=false
+expect_fail "R1 no database secret" "agentHost.database.existingSecret is required" "${AH[@]}" --set agentHost.database.existingSecret=
+expect_fail "R2 configToml empty" "agentHost.configToml is required" "${AH[@]}" --set agentHost.configToml=
+expect_fail "R2 configToml not a string" "agentHost.configToml must be a string" "${AH[@]}" --set agentHost.configToml=1
+expect_fail "R2 configToml not TOML" "agentHost.configToml is not valid TOML" "${AH[@]}" --set-json 'agentHost.configToml="a = = 1"'
+expect_fail "R3 http_addr" "agentHost.configToml sets http_addr" "${AH[@]}" --set-json 'agentHost.configToml="http_addr = \"0.0.0.0:9000\"\n"'
+expect_fail "R3 database_url" "agentHost.configToml sets database_url" "${AH[@]}" --set-json 'agentHost.configToml="database_url = \"postgres://u:p@h/d\"\n"'
+expect_fail "R4 gateway.base_url user info" "agentHost.configToml: gateway.base_url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://u:p@gw.example.test\"\n"'
+expect_fail "R4 nats.url user info" "agentHost.configToml: nats.url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = \"nats://u:p@nats.example.test:4222\"\n"'
+expect_fail "R4 permissions.decisions.url user info" "agentHost.configToml: permissions.decisions.url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[permissions.decisions]\nurl = \"nats://tok@nats.example.test\"\n"'
+expect_fail "R4 iam.grpc_addr user info" "agentHost.configToml: iam.grpc_addr holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[iam]\ngrpc_addr = \"https://u@iam.example.test:9090\"\n"'
+expect_fail "R4 memory.s3.endpoint user info" "agentHost.configToml: memory.s3.endpoint holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[memory.s3]\nendpoint = \"https://k:s@s3.example.test\"\n"'
+expect_render "R4 an at sign in the path is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test/a@b\"\n[[models]]\nname = \"c\"\n"'
+expect_fail "R5 metrics.addr with ServiceMonitor" "agentHost.metrics.serviceMonitor.enabled is true, and agentHost.configToml sets metrics.addr" "${AH[@]}" --set agentHost.metrics.serviceMonitor.enabled=true --set-json 'agentHost.configToml="[metrics]\naddr = \"0.0.0.0:9100\"\n"'
+expect_fail "R5 metrics off with ServiceMonitor" "agentHost.metrics.serviceMonitor.enabled is true, and agentHost.configToml sets metrics.enabled = false" "${AH[@]}" --set agentHost.metrics.serviceMonitor.enabled=true --set-json 'agentHost.configToml="[metrics]\nenabled = false\n"'
+expect_render "R5 metrics.addr without ServiceMonitor" "${AH[@]}" --set-json 'agentHost.configToml="[metrics]\naddr = \"0.0.0.0:9100\"\n"'
+expect_fail "R6 api_key_file with apiKeySecret" "also sets gateway.api_key_file" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test\"\napi_key_file = \"/k\"\n[[models]]\nname = \"c\"\n"'
+expect_fail "R6 apiKeySecret without base_url" "has no gateway.base_url" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k --set-json 'agentHost.configToml="log_level = \"info\"\n"'
+expect_fail "R6 apiKeySecret without models" "has no [[models]] entry" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test\"\n"'
+expect_render "R6 apiKeySecret with the golden config" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k
+expect_fail "R7 grace equal to the floor" "agentHost.terminationGracePeriodSeconds is 42: it must be more than outbox.send_timeout_secs + 12 (42 s)" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=42
+expect_render "R7 grace one over the floor" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=43
+expect_fail "R7 a longer send timeout" "it must be more than outbox.send_timeout_secs + 12 (102 s)" "${AH[@]}" --set-json 'agentHost.configToml="[outbox]\nsend_timeout_secs = 90\n"'
+expect_fail "R8 secretFiles not a list" "agentHost.secretFiles must be a list" "${AH[@]}" --set-string agentHost.secretFiles=x
+expect_fail "R8 entry without key" "agentHost.secretFiles[0] needs name, secretName and key" "${AH[@]}" --set 'agentHost.secretFiles[0].name=a' --set 'agentHost.secretFiles[0].secretName=s'
+expect_fail "R8 name not a DNS label" "agentHost.secretFiles[0].name \"Bad_Name\" is not a DNS-1123 label" "${AH[@]}" --set 'agentHost.secretFiles[0].name=Bad_Name' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k'
+expect_fail "R8 duplicate name" "agentHost.secretFiles[1].name \"a\" is already used by agentHost.secretFiles[0]" "${AH[@]}" --set 'agentHost.secretFiles[0].name=a' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k' --set 'agentHost.secretFiles[1].name=a' --set 'agentHost.secretFiles[1].secretName=t' --set 'agentHost.secretFiles[1].key=k'
+expect_fail "R8 reserved name gateway" "agentHost.secretFiles[0].name \"gateway\" is reserved" "${AH[@]}" --set 'agentHost.secretFiles[0].name=gateway' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k'
+expect_render "R1 to R8 do not run when disabled" --set agentHost.enabled=false --set-json 'agentHost.configToml="http_addr = \"x\"\n"'
+
 expect_render "iam only" --set zones.gateway.enabled=false
 expect_render "iam and gateway" --set zones.gateway.enabled=true \
   --set zones.gateway.backend.url=http://gw.example.test:8088
