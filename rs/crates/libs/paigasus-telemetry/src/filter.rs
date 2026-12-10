@@ -15,7 +15,7 @@ use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Attribute keys with these prefixes hold prompt or completion content. A key is content when it
 /// equals a prefix or starts with it.
@@ -129,14 +129,29 @@ impl<P> FilteringProcessor<P> {
     }
 
     /// From now on, `on_end` drops every span with the reason `shutdown`. The call returns after
-    /// every `on_end` that passed the check has put its span in the queue. So a span either
-    /// reaches the queue before the queue closes, or it is counted as a `shutdown` drop.
-    pub fn begin_shutdown(&self) {
+    /// every `on_end` that passed the check has put its span in the queue, or at `until`. So a
+    /// span either reaches the queue before the queue closes, or it is counted as a `shutdown`
+    /// drop.
+    ///
+    /// The wait stops at `until`, because an admitted `on_end` runs the code of the observer and
+    /// of the inner processor, and this filter does not control that code. At `until`, each call
+    /// that is still admitted is counted as one `shutdown` drop. A late call that then reaches the
+    /// queue before the queue closes is counted, but also exported. A span can be counted in
+    /// error, but no span is lost without a count.
+    pub fn begin_shutdown(&self, until: Instant) {
         // `SeqCst` on the flag and on `admitting`, here and in `on_end`: either `on_end` sees the
         // flag, or this loop sees its increment.
         self.shutting_down.store(true, Ordering::SeqCst);
-        // An admitted `on_end` does not block: the enqueue is a `try_send`.
-        while self.admitting.load(Ordering::SeqCst) != 0 {
+        loop {
+            let admitted = self.admitting.load(Ordering::SeqCst);
+            if admitted == 0 {
+                return;
+            }
+            if Instant::now() >= until {
+                tracing::warn!(exporter = %self.name, admitted, "trace shutdown stopped the wait for admitted spans at the deadline");
+                self.observer.spans_dropped(&self.name, DropReason::Shutdown, admitted as u64);
+                return;
+            }
             std::thread::yield_now();
         }
     }
@@ -422,7 +437,7 @@ mod tests {
     #[test]
     fn a_span_after_begin_shutdown_is_dropped_as_shutdown() {
         let r = rig(0, false, 10);
-        r.filter.begin_shutdown();
+        r.filter.begin_shutdown(Instant::now() + Duration::from_secs(5));
         r.filter.on_end(plain("1"));
         assert_eq!(r.seen.lock().unwrap().len(), 0);
         assert_eq!(*r.observer.0.lock().unwrap(), [("exp".to_string(), DropReason::Shutdown, 1)]);
@@ -478,7 +493,7 @@ mod tests {
         let closer = std::thread::spawn({
             let filter = filter.clone();
             move || {
-                filter.begin_shutdown();
+                filter.begin_shutdown(Instant::now() + Duration::from_secs(60));
                 done_tx.send(()).unwrap();
             }
         });
@@ -496,6 +511,45 @@ mod tests {
         filter.on_end(plain("1"));
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert_eq!(*observer.0.lock().unwrap(), [("exp".to_string(), DropReason::Shutdown, 1)]);
+    }
+
+    #[test]
+    fn begin_shutdown_stops_at_the_deadline_and_counts_the_admitted_span() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let gate = Gate {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+            seen: seen.clone(),
+        };
+        let observer = Arc::new(Count::default());
+        let filter = Arc::new(FilteringProcessor::new(0, Arc::from("exp"), false, 10, Arc::new(AtomicUsize::new(0)), observer.clone(), gate));
+        // The span passes the check, then pauses inside the enqueue past the deadline.
+        let ender = std::thread::spawn({
+            let filter = filter.clone();
+            move || filter.on_end(plain("1"))
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the span reaches the inner processor");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let closer = std::thread::spawn({
+            let filter = filter.clone();
+            move || {
+                filter.begin_shutdown(Instant::now() + Duration::from_millis(100));
+                done_tx.send(()).unwrap();
+            }
+        });
+        let returned = done_rx.recv_timeout(Duration::from_secs(5));
+        // Release the paused span before an assert can fail, so that no thread stays blocked.
+        release_tx.send(()).unwrap();
+        ender.join().unwrap();
+        assert!(returned.is_ok(), "begin_shutdown waited past its deadline for a paused span");
+        closer.join().unwrap();
+        assert_eq!(
+            *observer.0.lock().unwrap(),
+            [("exp".to_string(), DropReason::Shutdown, 1)],
+            "the span that was admitted at the deadline is counted as a shutdown drop"
+        );
     }
 
     #[test]

@@ -87,8 +87,9 @@ fn code_only(text: &str) -> String {
                 i += 1;
             }
         } else if c[i] == '\'' && next == Some('\\') {
-            // An escaped char literal: '\n', '\'', '\u{1F600}'.
-            let mut k = i + 2;
+            // An escaped char literal: '\n', '\'', '\u{1F600}'. The search for the closing quote
+            // starts after the escaped char, so the quote in '\'' does not end the literal.
+            let mut k = i + 3;
             while k < c.len() && c[k] != '\'' {
                 k += 1;
             }
@@ -193,6 +194,9 @@ fn the_scan_resumes_after_a_comment_or_a_literal() {
     // The code after each literal or comment is still read.
     assert_eq!(banned_in("let q = '\"'; let _g = span.enter();"), [(1, ".enter()")]);
     assert_eq!(banned_in("let q = '\\''; let _g = span.enter();"), [(1, ".enter()")]);
+    // An escaped apostrophe does not end the literal. Then the '"' after it is a char literal, not
+    // the start of a string that hides the guard call.
+    assert_eq!(banned_in("let a = ['\\'','\"']; let _g = span.enter();"), [(1, ".enter()")]);
     assert_eq!(banned_in("fn f<'a>(s: &'a Span) { let _g = s.enter(); }"), [(1, ".enter()")]);
     assert_eq!(banned_in("let s = \"x\"; // .enter()\nlet _g = span.entered();"), [(2, ".entered()")]);
     assert_eq!(banned_in("let s = r\"x\"; /* .enter() */ let _g = span.enter();"), [(1, ".enter()")]);

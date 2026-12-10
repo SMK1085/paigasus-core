@@ -6,7 +6,7 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry::{Context, KeyValue};
@@ -72,14 +72,20 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
-    /// Stop every processor, in parallel. Each processor gets `deadline`. The runtime must still
-    /// run, because the HTTP client sends on it.
+    /// Stop every processor, in parallel. The wait for admitted spans and the processor shutdowns
+    /// share `deadline`. The runtime must still run, because the HTTP client sends on it.
     pub async fn shutdown(self, deadline: Duration) {
+        // The admission wait uses the same budget: `deadline` bounds the whole shutdown.
+        let start = Instant::now();
+        // The cap keeps the addition in range. A deadline of a year is not a real budget.
+        let until = start + deadline.min(Duration::from_secs(365 * 24 * 3600));
         for processor in &self.processors {
-            processor.begin_shutdown();
+            processor.begin_shutdown(until);
         }
         // `begin_shutdown` waits for every admitted `on_end`, so each admitted span is in its
-        // queue before the shutdown below closes the queue.
+        // queue before the shutdown below closes the queue. At the deadline it counts each span
+        // that is still admitted as a `shutdown` drop instead.
+        let deadline = deadline.saturating_sub(start.elapsed());
         let mut joins = JoinSet::new();
         for processor in self.processors {
             joins.spawn_blocking(move || {
