@@ -285,8 +285,8 @@ Only when `agentHost.enabled` is true:
 - R3. `configToml` sets `http_addr` or `database_url`. Env overrides both in silence, and a DSN
   in the ConfigMap leaks its password (A5).
 - R4. A URL key in `configToml` holds user info (`://…@`): `nats.url`,
-  `permissions.decisions.url`, `gateway.base_url`, `iam.endpoint`. The builder takes the list of
-  URL keys from `config.rs`.
+  `permissions.decisions.url`, `gateway.base_url`, `iam.grpc_addr`, `memory.s3.endpoint`. This
+  list comes from `config.rs` (revision 3: `iam.endpoint` does not exist).
 - R5. The ServiceMonitor is on, and `configToml` sets `metrics.addr` or `metrics.enabled = false`.
   `/metrics` would then not be on the scraped port.
 - R6. `gateway.apiKeySecret` is set, and `configToml` also sets `gateway.api_key_file` (a silent
