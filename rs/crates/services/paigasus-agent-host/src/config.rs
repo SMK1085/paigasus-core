@@ -627,7 +627,8 @@ fn default_egress_seal_timeout_secs() -> u64 {
 pub struct EgressConfig {
     /// The control socket of the sidecar. An absolute path.
     pub control_socket: PathBuf,
-    /// The host patterns that a credential or an agent may name. Exact hosts and `*.base`.
+    /// The host patterns that an agent may name in `egress_domains`. Exact hosts and `*.base`.
+    /// This does not limit the hosts of a credential.
     #[serde(default)]
     pub allow_domains: Vec<String>,
     /// The ports that a credential host may use.

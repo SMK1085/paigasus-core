@@ -1032,7 +1032,7 @@ through the sidecar yet.
 | `GetCredential` | Read one credential. |
 | `ListCredentials` | List the credentials of a principal. The admin path also lists a whole organization. |
 | `UpdateCredential` | Rename a credential, or move it between `active` and `disabled`. |
-| `ReplaceCredentialSecret` | Seal a new secret. This also makes a credential `active` again. |
+| `ReplaceCredentialSecret` | Seal a new secret. A `needs_reauthorization` or `unreadable` credential becomes `active`. A `disabled` credential stays `disabled`. |
 | `DeleteCredential` | Delete the credential and its sealed token. |
 
 An answer shows the display columns only: the name, the kind, the hosts, the state and the
@@ -1072,7 +1072,9 @@ policy revision is 12. Only the admin path may set `allow_private_cidrs`.
 - **Every name under a wildcard base must belong to the credential issuer.** The API cannot check
   this. If a third party can register a name under the base, the third party can receive the
   credential. Use a wildcard only for a base that the issuer controls.
-- Each host must be covered by `allow_domains`, and each port must be in `allowed_ports`.
+- Each port must be in `allowed_ports`. `allow_domains` does not limit credential hosts: it limits only the
+  `egress_domains` of an agent. The hosts of a credential are limited by the public suffix rules and by
+  the overlap rule, and the admin or the owner binds each credential to its hosts.
 - A secret has at least 16 bytes.
 - A principal has at most `max_credentials_per_principal` credentials.
 
@@ -1086,7 +1088,7 @@ fails the boot.
 | Key | Default | Meaning |
 |---|---|---|
 | `control_socket` | none, required | The absolute path of the sidecar control socket. |
-| `allow_domains` | `[]` | The host patterns that a credential or an agent may name: exact hosts and `*.base`. |
+| `allow_domains` | `[]` | The host patterns that an agent may name in `egress_domains`: exact hosts and `*.base`. It does not limit credential hosts. |
 | `allowed_ports` | `[443]` | The ports that a credential host may use. |
 | `allow_private_cidrs` | `[]` | The private ranges that a credential may allow. |
 | `max_credentials_per_principal` | 32 | The most credentials of one principal (1 to 1024). |

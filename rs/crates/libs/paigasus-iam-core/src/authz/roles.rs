@@ -255,8 +255,9 @@ const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies
 /// role so `org_admin` and `gateway_user` never gain the right to write agent inbox events).
 const AGENT_EVENT_WRITER_ACTIONS: &[Action] = &[Action::WriteInboxEvent];
 
-/// `agent_admin`: [ManageAgents] and [ReadAgents], at an Organization (SMA-852). A dedicated role,
-/// so `org_admin` reads agents but never manages them.
+/// `agent_admin`: [ManageAgents], [ReadAgents], [ManageCredentials] and [ReadCredentials], at an
+/// Organization (SMA-852, SMA-794). A dedicated role, so `org_admin` reads agents but never
+/// manages them.
 const AGENT_ADMIN_ACTIONS: &[Action] = &[Action::ManageAgents, Action::ReadAgents, Action::ManageCredentials, Action::ReadCredentials];
 
 /// `agent_host`: the three actions of the agent host decision path, at an Organization (SMA-793).

@@ -192,8 +192,8 @@
 # holds a key. [egress] needs [iam]: a configuration with [egress] and no [iam] fails the boot.
 # Keep allow_domains, allowed_ports and allow_private_cidrs the same as the sidecar values.
 # [egress]
-# control_socket = "/run/egress/control.sock"   # required. An absolute path. The socket of the sidecar
-# allow_domains = []                      # the host patterns that a credential or an agent may name: exact hosts and "*.base". Not a public suffix
+# control_socket = "/run/paigasus-egress/control/control.sock"   # required. An absolute path. The socket of the sidecar
+# allow_domains = []                      # the host patterns that an agent may name in egress_domains: exact hosts and "*.base". Not a public suffix. It does not limit credential hosts
 # allowed_ports = [443]                   # the ports that a credential host may use. At least one, each 1 to 65535
 # allow_private_cidrs = []                # the private ranges that a credential may allow, for example "10.0.0.0/8"
 # max_credentials_per_principal = 32      # the most credentials of one principal. Range 1 to 1024

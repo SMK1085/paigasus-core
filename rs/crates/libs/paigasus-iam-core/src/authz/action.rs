@@ -109,8 +109,8 @@ pub enum Action {
     /// Check that the principals of an agent run are valid for an organization, SMA-793. A read.
     /// Held by the `agent_host` role.
     CheckAgentPrincipals,
-    /// Create, update, rotate, enable, disable and delete the credentials of an agent principal
-    /// in the credential vault, SMA-794. A write. Held by the `agent_admin` role.
+    /// Create, update, rotate, enable, disable and delete the credentials of a principal
+    /// that has an inbox (an agent or a user) in the credential vault, SMA-794. A write. Held by the `agent_admin` role.
     ManageCredentials,
     /// List and read the metadata of credentials in the credential vault, SMA-794. A read. It
     /// never returns a secret. Held by the `agent_admin` and `org_admin` roles.

@@ -24,6 +24,11 @@ See `egress-proxy.toml.example`. Figment reads the defaults, then the file, then
 The environment prefix is `EGRESS_PROXY_`. Use `__` between nested keys, for example
 `EGRESS_PROXY_VAULT__PRIMARY_KEY_ID`.
 
+**Kubernetes service links.** The sidecar refuses a key that it does not know. Kubernetes injects
+the variables `EGRESS_PROXY_SERVICE_HOST`, `EGRESS_PROXY_PORT` and others into a pod when a Service
+named `egress-proxy` exists in the same namespace. The sidecar then does not start. Give that Service
+another name, or set `enableServiceLinks: false` in the pod spec.
+
 | Key | Meaning |
 |---|---|
 | `database_url` | Required. The agent-host database. Prefer the environment for a URL with a password. |
@@ -41,7 +46,7 @@ The environment prefix is `EGRESS_PROXY_`. Use `__` between nested keys, for exa
 - The sidecar refuses to start as `worker_uid`.
 - The sidecar refuses to start when `HOSTNAME` is empty or not set.
 - Only `worker_uid` may connect to the control socket.
-- On Linux, the sidecar sets `PR_SET_DUMPABLE` to 0 and `RLIMIT_CORE` to 0. No other process can read
+- On Linux, the sidecar sets `PR_SET_DUMPABLE` to 0 and `RLIMIT_CORE` to 0. No other process of the same uid can read
   its memory, and it writes no core file.
 
 ## The keys
