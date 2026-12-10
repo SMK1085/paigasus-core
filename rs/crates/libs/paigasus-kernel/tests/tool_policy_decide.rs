@@ -188,6 +188,15 @@ fn a_context_slot_the_gateway_does_not_fill_fails_closed() {
 }
 
 #[test]
+fn a_dotted_mcp_action_compiles_and_decides() {
+    let tenant = r#"@id("p") permit(principal, action == Pgs::Gateway::Action::"github.repos.list", resource);"#;
+    let p = policies("", tenant, &["github.repos.list"]);
+    assert_eq!(decide(&call("github.repos.list", "{}"), &facts(), &Findings::new(), &p).decision, Effect::Allow);
+    assert_eq!(decide(&call("github.repos.lisT", "{}"), &facts(), &Findings::new(), &p).decision, Effect::Allow);
+    assert_eq!(decide(&call("github.repos.delete", "{}"), &facts(), &Findings::new(), &p).decision, Effect::Deny);
+}
+
+#[test]
 fn the_name_is_normalised_before_the_action_lookup() {
     let tenant = r#"@id("r") permit(principal, action == Pgs::Gateway::Action::"read_file", resource);"#;
     let p = policies("", tenant, &["Read_File"]);

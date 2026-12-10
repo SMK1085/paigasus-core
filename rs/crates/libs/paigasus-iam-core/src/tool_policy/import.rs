@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::json_schema::{MappingError, map_input_schema};
 use super::model::{CatalogLimits, ToolEntry, ToolKind, ToolSource};
-use super::name::parse_tool_name;
+use super::name::{NameGrammar, grammar_of, parse_tool_name};
 
 /// The three accepted import forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,7 @@ fn invalid(name: Option<&str>, message: impl Into<String>) -> CatalogProblem {
 }
 
 fn build_entry(namespace: Option<&str>, name: &str, kind: ToolKind, input_schema: Option<Value>, source: ToolSource, limits: &CatalogLimits) -> Result<ToolEntry, CatalogProblem> {
-    let tool_name = parse_tool_name(namespace, name).map_err(|e| invalid(Some(name), e.to_string()))?;
+    let tool_name = parse_tool_name(namespace, name, grammar_of(source)).map_err(|e| invalid(Some(name), e.to_string()))?;
     let shown = tool_name.display.clone();
     // A custom tool takes free text, so it keeps no schema and has an empty record.
     let input_schema = if kind == ToolKind::Custom { None } else { input_schema };
@@ -75,7 +75,7 @@ fn build_entry(namespace: Option<&str>, name: &str, kind: ToolKind, input_schema
 
 /// Build one catalog entry from a manual request. `qualified` has at most one dot.
 pub fn build_manual(qualified: &str, kind: ToolKind, input_schema: Option<Value>, limits: &CatalogLimits) -> Result<ToolEntry, Vec<CatalogProblem>> {
-    let parsed = super::name::parse_qualified(qualified).map_err(|e| vec![invalid(Some(qualified), e.to_string())])?;
+    let parsed = super::name::parse_qualified(qualified, NameGrammar::Catalog).map_err(|e| vec![invalid(Some(qualified), e.to_string())])?;
     let (ns, name) = match parsed.display.split_once('.') {
         Some((ns, name)) => (Some(ns), name),
         None => (None, parsed.display.as_str()),

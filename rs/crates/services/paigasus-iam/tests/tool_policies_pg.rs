@@ -11,7 +11,7 @@ mod support;
 use chrono::{DateTime, Utc};
 use paigasus_iam::adapters::persistence::uow::recover_txn;
 use paigasus_iam::adapters::persistence::{PgRecompileLock, PgToolPolicies, SeaOrmUnitOfWork};
-use paigasus_iam_core::tool_policy::{ToolEntry, ToolKind, ToolPolicyRepository, ToolPolicySetKey, ToolPolicyVersion, ToolSource, VersionOrigin, VersionStatus, parse_tool_name};
+use paigasus_iam_core::tool_policy::{NameGrammar, ToolEntry, ToolKind, ToolPolicyRepository, ToolPolicySetKey, ToolPolicyVersion, ToolSource, VersionOrigin, VersionStatus, parse_tool_name};
 use paigasus_iam_core::{ConflictKind, RepositoryError, UnitOfWork};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, SqlErr, Statement};
 use serde_json::json;
@@ -23,7 +23,7 @@ async fn seed_org(db: &DatabaseConnection) -> Uuid {
 
 fn tool(name: &str, kind: ToolKind, schema: Option<serde_json::Value>, cedar: serde_json::Value) -> ToolEntry {
     ToolEntry {
-        name: parse_tool_name(None, name).unwrap(),
+        name: parse_tool_name(None, name, NameGrammar::Catalog).unwrap(),
         kind,
         input_schema: schema,
         cedar_input_type: cedar,

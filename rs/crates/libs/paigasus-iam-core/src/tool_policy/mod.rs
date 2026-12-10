@@ -26,7 +26,7 @@ pub use model::{
     CatalogLimits, DroppedField, FailMode, HeldStatus, HeldVersion, StoredOptIn, StoredTool, ToolEntry, ToolKind, ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState,
     ToolPolicyVersion, ToolSource, VersionOrigin, VersionStatus,
 };
-pub use name::{NameError, RESERVED_NAME_KEYS, ToolName, name_key, parse_qualified, parse_tool_name};
+pub use name::{NameError, NameGrammar, RESERVED_NAME_KEYS, ToolName, grammar_of, name_key, parse_qualified, parse_tool_name};
 pub use ports::{CompileOutcome, CompilerFailure, PolicyCompiler, RecompileLock, RecompileLockGuard, ToolPolicyRepository};
 pub use proto::{ProtoError, condition_from_pb, condition_to_pb};
 pub use protocol::{CompileRequest, CompileResult, CompiledOutput, PROTOCOL_VERSION, Rejection, RevisionOutput, SetKind};
