@@ -255,7 +255,7 @@ rules file `ops/observability/prometheus/rules/agent-host.rules.yml` loads with 
 
 ### Dashboard tour
 
-The dashboard "Paigasus Agent Host" (`agent-host.json`) has five rows. This is how one event moves
+The dashboard "Paigasus Agent Host" (`agent-host.json`) has six rows. This is how one event moves
 through them:
 
 1. **Inbox.** The event arrives. The insert rate rises. `agent_host_inbox_pending_events` goes
@@ -268,6 +268,7 @@ through them:
 4. **Outbox.** If the run sent a message, the delivery result `sent` rises, and the latency
    histogram shows the time to the send.
 5. **Tokens.** The token histograms show the input and the output of the run.
+6. **Traces.** When trace export to Tempo is on (section 5), this row shows the traces of the run.
 
 ---
 
@@ -680,7 +681,7 @@ them yet.
   3. `timeout_secs`: a slow backend can exceed it. A failed call can also come from a timeout.
   4. `max_queue_size` and `max_export_batch_size`: a batch that is too large can exceed the limit
      of the backend.
-  5. The log line `trace export failed`. The host rate-limits this warning. The line names the
+  5. The log line `trace export failed`. The host allows at most one of these warnings in 60 s for each exporter. The warning has a count of the failures. The line names the
      exporter and the HTTP status or the error class. It never holds a header value.
 
 ### 5.7 See a trace locally
@@ -701,7 +702,17 @@ them yet.
    endpoint = "http://localhost:4318/v1/traces"
    ```
 
-3. Make one run happen, for example with the `test-model` build of section 3.
+3. Make one run happen. A real run needs the full set of section 3:
+   - IAM, the gateway and NATS are running, and the `[iam]`, `[gateway]`, `[nats]` and
+     `[permissions]` sections are set;
+   - the host runs with `AGENT_HOST_WORKER__ENABLED=true` (for a run with no model provider, use
+     the `test-model` build of section 3);
+   - you have an IAM bearer token;
+   - an event reaches the inbox: `POST /v1/inboxes/{inbox}/events` with a CloudEvent in the
+     body (see "Event ingress" in `rs/crates/services/paigasus-agent-host/README.md`).
+
+   In this branch, the check ran only at the telemetry level (one `agent_host.run` span sent
+   with `paigasus_telemetry::init`). Nobody ran it through a full host run.
 4. Search Tempo with TraceQL. The trace can take up to 30 seconds to be searchable:
 
    ```bash
