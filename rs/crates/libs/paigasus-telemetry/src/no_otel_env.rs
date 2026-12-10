@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The pipeline reads no `OTEL_*` variable (spec 7.2). The one test sets every known variable.
-//! nextest runs each test in its own process, so the variables do not reach another test.
+//! The test runs only under nextest, which runs each test in its own process, so the variables
+//! do not reach another test. Under `cargo test` it fails at its first line.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,6 +26,10 @@ const SERVICE: ServiceInfo = ServiceInfo {
 
 #[test]
 fn the_otel_variables_change_nothing() {
+    // The `set_var` calls below are sound only when no other test shares this process. nextest
+    // (0.9.152 here) sets `NEXTEST_EXECUTION_MODE=process-per-test` in each test process;
+    // `cargo test` runs every test as a thread of one process and sets no such variable.
+    assert_eq!(std::env::var("NEXTEST_EXECUTION_MODE").as_deref(), Ok("process-per-test"), "run this test under nextest");
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
     let (configured, configured_seen) = runtime.block_on(collector(Duration::from_millis(200)));
     let (second, second_seen) = runtime.block_on(collector(Duration::ZERO));
@@ -54,8 +59,9 @@ fn the_otel_variables_change_nothing() {
         ("OTEL_SDK_DISABLED", "true".into()),
     ];
     for (name, value) in &vars {
-        // SAFETY: nextest runs this test alone in its process. The runtime threads are idle and
-        // read no environment variable while this loop runs.
+        // SAFETY: the assertion at the top proves that nextest runs this test alone in its
+        // process, so no other test reads or writes the environment. The runtime threads of this
+        // test are idle and read no environment variable while this loop runs.
         unsafe { std::env::set_var(name, value) };
     }
 
