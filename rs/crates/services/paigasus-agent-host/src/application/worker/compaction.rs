@@ -205,12 +205,15 @@ fn guard_update(job: &CompactionJob, write: GuardWrite) -> GuardUpdate {
 
 impl RunWorker {
     /// The compaction of the thread of `job` (spec §13.2 to §13.6). The run commit already
-    /// finished the claim, so every write is fenced by the lease only.
-    pub(crate) async fn compact(&self, keeper: &LeaseKeeper, job: CompactionJob, shutdown: &CancellationToken) -> CompactionStep {
-        match self.try_compact(keeper, &job, shutdown).await {
+    /// finished the claim, so every write is fenced by the lease only. `run_span` is the root span
+    /// of the run before the compaction. It stays open until the compaction ends.
+    pub(crate) async fn compact(&self, keeper: &LeaseKeeper, job: CompactionJob, shutdown: &CancellationToken, run_span: tracing::Span) -> CompactionStep {
+        let step = match self.try_compact(keeper, &job, shutdown).await {
             Ok(()) => CompactionStep::Next,
             Err(step) => step,
-        }
+        };
+        drop(run_span);
+        step
     }
 
     /// Steps 1 to 3: the policy, the guard and the trigger.

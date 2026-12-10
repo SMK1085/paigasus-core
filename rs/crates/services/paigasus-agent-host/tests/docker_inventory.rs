@@ -33,6 +33,8 @@ const NON_DOCKER: &[&str] = &[
     "support_retry",
     // The log stack with the trace layer runs in process, with a capturing exporter.
     "trace_log_stack",
+    // The `.enter()` ban reads the source files of `src/`.
+    "no_span_enter",
     // This file.
     "docker_inventory",
 ];

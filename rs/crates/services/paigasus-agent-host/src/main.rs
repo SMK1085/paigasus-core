@@ -554,7 +554,7 @@ fn worker_pool_task(
         committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
         resolver: Arc::new(resolver),
         screen,
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy)),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
         memory: memory.store(),
         faults,
         nonce: run_nonce,
