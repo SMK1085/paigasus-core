@@ -143,6 +143,10 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.TOOL_POLICY_HELD_NOT_ACCEPTABLE]: 'from-transport',
   [ErrorReason.INVALID_WEBHOOK_OPT_IN]: 'from-transport',
   [ErrorReason.INVALID_AUDIT_DETAIL]: 'from-transport',
+  [ErrorReason.MCP_SERVER_LABEL_INVALID]: 'from-transport',
+  [ErrorReason.MCP_SERVER_URL_INVALID]: 'from-transport',
+  [ErrorReason.MCP_SERVER_LIMIT_EXCEEDED]: 'from-transport',
+  [ErrorReason.MCP_SERVER_DUPLICATE_LABEL]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',

@@ -279,6 +279,18 @@ enum ErrorReason {
   ERROR_REASON_INVALID_WEBHOOK_OPT_IN = 64;
   // "invalid-audit-detail" — the `detail` map of an AuthorizeAudited call breaks the audit detail rules (SMA-802). gRPC INVALID_ARGUMENT.
   ERROR_REASON_INVALID_AUDIT_DETAIL = 65;
+  // "mcp-server-label-invalid" — the label of an MCP server breaks the label rules. gRPC
+  // INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MCP_SERVER_LABEL_INVALID = 66;
+  // "mcp-server-url-invalid" — the URL of an MCP server breaks the URL rules. gRPC
+  // INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MCP_SERVER_URL_INVALID = 67;
+  // "mcp-server-limit-exceeded" — the organization already holds the maximum number of MCP
+  // servers. gRPC RESOURCE_EXHAUSTED, HTTP 429.
+  ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED = 68;
+  // "mcp-server-duplicate-label" — an MCP server with this label exists in the organization. gRPC
+  // ALREADY_EXISTS, HTTP 409.
+  ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL = 69;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and
