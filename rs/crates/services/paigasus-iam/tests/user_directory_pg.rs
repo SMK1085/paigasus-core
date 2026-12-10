@@ -346,3 +346,48 @@ async fn every_status_is_returned() {
     assert_eq!(hits[0].user.status, PrincipalStatus::Active);
     assert_eq!(hits[1].user.status, PrincipalStatus::Disabled);
 }
+
+/// SMA-928 end to end over the real `PgAuditLog`: a lookup that finds a user writes one audit row,
+/// and a lookup that misses writes one more. Each row names the actor, the stored node and the
+/// email, and records whether a user was found.
+#[tokio::test]
+async fn a_lookup_writes_one_audit_row_for_a_hit_and_one_for_a_miss() {
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::error::TenancyError;
+    use paigasus_iam_core::{AuditFilter, AuditLog};
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("lookup-audit-admin", Some("lookup-audit-admin@example.com"), "paigasus", 3600);
+    let actor_prn = support::provision_platform_admin(&state, &token).await;
+    let actor = Prn::parse(&actor_prn).unwrap();
+    let org = support::seed_org_ref(&db).await;
+    seed_user(&db, 7, "audit-target@x.io", "Target", "active").await;
+
+    let hit = state.user_directory.lookup_for_membership(&actor, &org.canonical(), "audit-target@x.io").await.unwrap();
+    assert_eq!(hit.email, "audit-target@x.io");
+    let miss = state.user_directory.lookup_for_membership(&actor, &org.canonical(), "nobody@x.io").await.unwrap_err();
+    assert_eq!(miss, TenancyError::NotFound);
+
+    let rows = paigasus_iam::adapters::persistence::PgAuditLog::new(db.clone())
+        .query(&AuditFilter {
+            actor_prn: None,
+            resource_prn: Some(org.canonical()),
+            action: Some("LookupUserForMembership".to_string()),
+            outcome: None,
+            from: None,
+            to: None,
+            cursor: None,
+            limit: 50,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2, "one row for the hit and one for the miss: {rows:?}");
+    let mut found: Vec<(String, bool)> = rows.iter().map(|r| (r.detail["email"].as_str().unwrap().to_string(), r.detail["found"].as_bool().unwrap())).collect();
+    found.sort();
+    assert_eq!(found, vec![("audit-target@x.io".to_string(), true), ("nobody@x.io".to_string(), false)]);
+    assert!(rows.iter().all(|r| r.actor_prn.as_deref() == Some(actor_prn.as_str())));
+}

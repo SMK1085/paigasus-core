@@ -990,6 +990,29 @@ pub async fn seed_team_ref(db: &DatabaseConnection, org: &TenancyNodeRef) -> Ten
     TenancyNodeRef::Team(id)
 }
 
+/// SMA-928: makes the user named by `principal_prn` a member of `node` through a raw
+/// `membership` row. `TenancyService` would also do this, but it needs an authorized caller.
+#[allow(dead_code)]
+pub async fn seed_member(db: &DatabaseConnection, principal_prn: &str, node: &TenancyNodeRef) {
+    let column = match node {
+        TenancyNodeRef::Organization(_) => "org_id",
+        TenancyNodeRef::Team(_) => "team_id",
+        TenancyNodeRef::Project(_) => "project_id",
+    };
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        format!(
+            r#"INSERT INTO "membership" (id, principal_id, {column}, created_at) VALUES ('{}', '{}', '{}', now())"#,
+            next_grant_id(),
+            principal_uuid(principal_prn),
+            node.resource_uuid()
+        ),
+        [],
+    ))
+    .await
+    .unwrap();
+}
+
 /// SMA-646: splits a canonical PRN into `prn`, `pgs`, service, region, org, `type/uuid`.
 #[allow(dead_code)]
 fn prn_six_fields(prn: &str) -> Vec<&str> {
