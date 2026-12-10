@@ -26,6 +26,7 @@ namespace Pgs::Iam {
          ReplayOutboxDeadLetter, DiscardOutboxDeadLetter, RetireSystemPolicy, InvokeModel,
          WriteInboxEvent, ManageAgents, ReadAgents,
          CreateUser, GetUser, LinkExternalIdentity, UnlinkExternalIdentity, ChangeUserEmail,
+         SearchUsers,
          ManageToolCatalog, ReadToolCatalog, ManageToolPolicies, ReadToolPolicies,
          ManageToolPolicyFloor, ReadToolPolicyFloor, ManageToolPolicySettings,
          ReadCompiledToolPolicies, ManageToolPolicyRecompile, ExportToolDecisions,
@@ -78,6 +79,10 @@ mod tests {
     #[test]
     fn the_create_user_action_validates_against_the_embedded_schema() {
         assert!(validate_policy(r#"permit(principal, action == Pgs::Iam::Action::"CreateUser", resource);"#).is_ok());
+    }
+    #[test]
+    fn the_search_users_action_validates_against_the_embedded_schema() {
+        assert!(validate_policy(r#"permit(principal, action == Pgs::Iam::Action::"SearchUsers", resource);"#).is_ok());
     }
     /// SMA-712: the twin of the two tests above for the four identity actions. A name present
     /// in `Action::ALL` but missing from `SCHEMA_SRC` makes the generated forbid source fail

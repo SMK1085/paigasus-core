@@ -1190,6 +1190,45 @@ mod tests {
                 resource: uni.org_o.prn().clone(),
                 expect: Effect::Deny,
             },
+            // The scoped `SearchUsers` returns members of child nodes ONLY because the three
+            // `ListMemberships` rows below allow. If a change makes one of them `Deny`, change
+            // the scope filter in `pg_user_directory.rs` and `InMemoryUserDirectory` in the same
+            // commit (spec 5.1).
+            Case {
+                name: "platform_admin at Root allows SearchUsers at Root",
+                grants: vec![grant(177, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::SearchUsers,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin at an org denies SearchUsers at Root",
+                grants: vec![grant(178, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::SearchUsers,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin at an org allows ListMemberships at a team of that org (scoped SearchUsers covers child nodes on this ground)",
+                grants: vec![grant(179, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ListMemberships,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin at an org allows ListMemberships at a project of that org (same ground)",
+                grants: vec![grant(180, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ListMemberships,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "team_admin at a team allows ListMemberships at a project of that team (same ground)",
+                grants: vec![grant(181, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ListMemberships,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
         ];
 
         for case in cases {
