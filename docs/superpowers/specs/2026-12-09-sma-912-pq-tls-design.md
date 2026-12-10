@@ -396,3 +396,29 @@ Verdict: NEEDS REWORK. All findings are folded in except where noted.
 | nats-permissions "if" | MINOR | Folded: 7.7. |
 | Boot log line for provider and groups | MINOR | Folded: 7.1. |
 | Questions: R4 mitigation, phantom lock entry, commit type, Docker TLS, install site | QUESTION | Answered in 3, G3, 10, 7.2, 6.1. |
+
+## Appendix C: plan-time corrections (2026-12-10)
+
+The plan writer found these gaps. The plan
+(`docs/superpowers/plans/2026-12-10-sma-912-pq-tls.md`) implements each one.
+
+- 7.2: `paigasus-test-docker` also uses `testcontainers` and `testcontainers-modules` with
+  default features (`ring`). Every such line gets `default-features = false`, or feature
+  unification keeps `ring`.
+- 7.2 and 7.6.2: iam's direct `rustls` leaves `[dependencies]` and moves to
+  `[dev-dependencies]`, because the mock IdP and the JWKS assertion need it.
+- 7.6.3: reqwest uses `aws_lc_rs::default_provider()` by itself, so a mutation of `provider()`
+  reaches only the test servers. The mock IdP therefore builds its config from
+  `paigasus_tls::provider()`, not from axum-server's process default.
+- 7.2 guard: sqlx 0.9.1 does not re-export `net::tls`, so the guard tests use a `sqlx-core`
+  dev-dependency. The guard also reads the no-dev feature tree, because dev-dependencies can
+  turn on sqlx TLS in the test build only.
+- 7.4: the fixed-nonce seam is a private `seal_with_nonce` that production `seal` calls. Only
+  `mod tests` passes a fixed nonce. No test-only API exists in the production build.
+- 7.7: the boot log line is in the iam binary, not the library. The `repo:nats-permissions`
+  inputs are still needed, because the nextest run builds the binary.
+- 7.7: the comment at `ci/affected-graph/run.sh:405-408` counts the non-lint tasks that key on
+  `rs/Cargo.lock`. `paigasus-tls-rs:test` is a new one, so the comment changes.
+- G7: the aws-lc RS256 path accepts only 2048 to 8192 bit RSA keys. If `rust_crypto` accepts
+  shorter keys, an IdP with a short key fails after the switch. Task 7 measures this and
+  records the result. The iam dev-dependency `p256` can keep `crypto-bigint` in the graph.
