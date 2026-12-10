@@ -1201,6 +1201,8 @@ pub enum ConfigError {
     IamCallTimeoutNotBelowDecisionTimeout { iam: u64, decision: u64 },
     #[error("`[[agents]]` is removed; use the agent API (SMA-852)")]
     AgentsRemoved,
+    #[error("[egress] needs an [iam] section")]
+    EgressNeedsIam,
     #[error("grpc_addr needs an [iam] section")]
     GrpcNeedsIam,
     #[error("grpc_addr must use a different port than http_addr and metrics.addr")]
@@ -1710,6 +1712,10 @@ impl Config {
         }
         if let Some(egress) = &self.egress {
             egress.validate()?;
+            // The credential API authenticates through the IAM link.
+            if self.iam.is_none() {
+                return Err(ConfigError::EgressNeedsIam);
+            }
         }
         self.validate_permissions()
     }
@@ -3944,9 +3950,17 @@ mod tests {
     }
 
     fn egress_cfg(section: &str) -> Config {
+        egress_cfg_with(section, true)
+    }
+
+    fn egress_cfg_with(section: &str, with_iam: bool) -> Config {
         let mut cfg = None;
         figment::Jail::expect_with(|jail| {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            if with_iam {
+                jail.set_env("AGENT_HOST_IAM__GRPC_ADDR", "http://127.0.0.1:50051");
+                jail.set_env("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure");
+            }
             jail.create_file("agent-host.toml", section)?;
             cfg = Some(with_url());
             Ok(())
@@ -3969,6 +3983,13 @@ mod tests {
         let domains: Vec<String> = egress.domain_limit().iter().map(|d| d.host().to_owned()).collect();
         assert_eq!(domains, ["api.example.com", "*.example.org"]);
         assert!(egress_cfg("").egress.is_none());
+    }
+
+    #[test]
+    fn egress_without_iam_is_refused() {
+        let cfg = egress_cfg_with("[egress]\ncontrol_socket = \"/run/c.sock\"\n", false);
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressNeedsIam));
+        assert!(ConfigError::EgressNeedsIam.to_string().contains("[egress]"));
     }
 
     #[test]

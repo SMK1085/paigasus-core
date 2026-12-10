@@ -20,7 +20,7 @@ use paigasus_agent_host_core::registry::PageRequest;
 use paigasus_egress_core::{Binding, ClientAuth, CredentialDraft, CredentialKind, CredentialRecord, CredentialSecret, CredentialState, HeaderFormat, HostRules, parse_host_pattern};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::credential_kind::Kind as PbKind;
-use paigasus_proto::paigasus::agents::v1::credential_service_server::CredentialService;
+use paigasus_proto::paigasus::agents::v1::credential_service_server::{CredentialService, CredentialServiceServer};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -30,6 +30,7 @@ use crate::adapters::http::agents::dto::{org_prn, parse_org_prn};
 use crate::adapters::iam::Iam;
 use crate::application::agents::{AdminError, page_size_of, page_token};
 use crate::application::credentials::{CredentialAdmin, ReplaceDraft};
+use crate::config::EgressConfig;
 
 impl GrpcAdmin for CredentialAdmin {
     const SERVICE: &'static str = "CredentialService";
@@ -41,6 +42,14 @@ impl GrpcAdmin for CredentialAdmin {
 
 /// The slot of the `CredentialService`.
 pub type CredentialGrpcSlot = GrpcSlot<CredentialAdmin>;
+
+/// The `CredentialService` to mount, or `None`. The service exists only with an `[egress]`
+/// section: no section, no service, and a call gets `UNIMPLEMENTED`. `main` and the tests share
+/// this one decision.
+#[must_use]
+pub fn mount_credential_service(egress: Option<&EgressConfig>, slot: &CredentialGrpcSlot) -> Option<CredentialServiceServer<CredentialGrpcSlot>> {
+    egress.is_some().then(|| CredentialServiceServer::new(slot.clone()))
+}
 
 fn invalid(field: &'static str) -> AdminError {
     AdminError::InvalidCredentialField(field)

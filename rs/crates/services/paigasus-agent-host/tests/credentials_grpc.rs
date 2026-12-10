@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use base64::Engine;
 use paigasus_agent_host::adapters::grpc::CredentialGrpcSlot;
+use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
 use paigasus_agent_host::adapters::persistence::credential_store::PgCredentialStore;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
+use paigasus_agent_host::config::EgressConfig;
 use paigasus_egress_core::OperatorLimits;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::credential_kind::Kind;
@@ -280,20 +282,44 @@ async fn a_bad_header_name_is_invalid_argument_with_field_header() {
     assert_eq!(field(&status).as_deref(), Some("header"));
 }
 
-#[tokio::test]
-async fn the_service_is_unimplemented_without_an_egress_section() {
-    // The host adds the service only with `[egress]`. Without it the server has no such service.
+/// The mount decision of `main`: one function, called by the host and by this test.
+async fn mounted_client(egress: Option<&EgressConfig>) -> CredentialServiceClient<Channel> {
+    let slot = CredentialGrpcSlot::default();
+    let service = mount_credential_service(egress, &slot);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let none: Option<CredentialServiceServer<CredentialGrpcSlot>> = None;
     tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_optional_service(none)
+            .add_optional_service(service)
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
             .await
             .unwrap();
     });
-    let mut client = CredentialServiceClient::connect(format!("http://{addr}")).await.unwrap();
+    CredentialServiceClient::connect(format!("http://{addr}")).await.unwrap()
+}
+
+fn egress_config() -> EgressConfig {
+    EgressConfig {
+        control_socket: "/run/egress/control.sock".into(),
+        allow_domains: vec![],
+        allowed_ports: vec![443],
+        allow_private_cidrs: vec![],
+        max_credentials_per_principal: 32,
+        seal_timeout_secs: 10,
+    }
+}
+
+#[tokio::test]
+async fn the_service_is_unimplemented_without_an_egress_section() {
+    let mut client = mounted_client(None).await;
     let status = client.get_credential(req(pb::GetCredentialRequest { credential_id: u(1).to_string() })).await.unwrap_err();
     assert_eq!(status.code(), Code::Unimplemented);
+}
+
+#[tokio::test]
+async fn the_service_is_mounted_with_an_egress_section() {
+    // The slot is empty, so the mounted service answers UNAVAILABLE, not UNIMPLEMENTED.
+    let mut client = mounted_client(Some(&egress_config())).await;
+    let status = client.get_credential(req(pb::GetCredentialRequest { credential_id: u(1).to_string() })).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
 }

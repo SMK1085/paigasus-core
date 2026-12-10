@@ -23,6 +23,7 @@ use std::time::Duration;
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
 use paigasus_agent_host::adapters::egress::SidecarSealer;
+use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
 use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
@@ -81,7 +82,6 @@ use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
-use paigasus_proto::paigasus::agents::v1::credential_service_server::CredentialServiceServer;
 use paigasus_proto::paigasus::agents::v1::delivery_settings_service_server::DeliverySettingsServiceServer;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use tokio::task::JoinSet;
@@ -234,9 +234,7 @@ async fn serve() -> anyhow::Result<()> {
         let mut rx = rx.clone();
         let service = AgentServiceServer::new(grpc_slot.clone());
         let delivery_service = DeliverySettingsServiceServer::new(delivery_slot.clone());
-        // The credential API exists only with an `[egress]` section: no section, no service, and
-        // a call gets `UNIMPLEMENTED`.
-        let credential_service = config.egress.is_some().then(|| CredentialServiceServer::new(credential_slot.clone()));
+        let credential_service = mount_credential_service(config.egress.as_ref(), &credential_slot);
         servers.spawn(async move {
             tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
             tonic::transport::Server::builder()
