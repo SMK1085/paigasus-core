@@ -72,6 +72,9 @@ refresh timer and the age limit of a loaded set. The NATS subscription (`[tool_p
 the gateway fetch a changed set at once. The event only tells the gateway to fetch again. The
 gateway never takes mode values from the event.
 
+The IAM setting `[tool_policies] max_mcp_servers` (default 50) limits the MCP servers of an
+organization. See "The MCP server registry" in section 9.
+
 ## 3. Rotation
 
 1. Issue a new key for the same account (step 3 above).
@@ -450,6 +453,63 @@ in one release. The new schema adds two attributes: `context.max_severity` and
   `older_replica` and writes nothing, and every catalog write is refused with
   `tool-policy-recompile-pending` until an admin saves the set (see "Rollback of a compiler
   change"). Roll back IAM first, then the gateway.
+
+### The MCP release: generation 4 and schema revision 3 (SMA-926)
+
+This release changes the compiler generation from 3 to 4 and the tool schema revision from 2 to 3.
+The new schema adds one attribute: `context.request.key`. It is a `String` and it is required. It
+holds the ID of the API key, or the empty string for an OIDC caller. The change removes or changes
+no attribute, so the re-compile job treats it as additive. The starter policy revision is now 12.
+
+- Deploy the gateway of this release first, then IAM. A new gateway with an old IAM sends a key
+  that no policy reads. A new IAM with an old gateway accepts tenant policies that read
+  `context.request.key`. The old gateway does not send the key. Such a policy then errors. An
+  errored `forbid` denies the call, and an errored `permit` does not match. The decision engine
+  does not check the context against the schema, so only the tenants with such a policy are
+  affected.
+- On boot, IAM compiles the stale sets again. Read "When the job runs" and "The results" for the
+  steps. After the rollout, start the job one more time with `POST /v1/tool-policy-recompile`.
+- A set that holds a history rule does not compile. Do the steps of section 5 for it.
+- Before you roll back the gateway, find the live sets that read the new attribute:
+
+  ```sql
+  SELECT kind, org_id, version
+  FROM tool_policy_set_version
+  WHERE status = 'live'
+    AND source LIKE '%request.key%';
+  ```
+
+  Each row is a set that fails on a gateway that does not send the key. An IAM at revision 2
+  refuses to compile it. Roll back IAM first, then the gateway. The rule in the detector release
+  about an older IAM is also true here.
+
+#### The MCP server registry
+
+This release adds a registry of MCP servers for each organization. IAM stores it in the table
+`mcp_server` (migration `m0020_mcp_server`). The rows go when the organization goes.
+
+- The limit of servers for each organization is `max_mcp_servers` in the `[tool_policies]` table
+  of the IAM configuration. The default is 50. The valid range is 1 to 1000. IAM refuses to start
+  with a value outside the range. A write over the limit gets `mcp-server-limit-exceeded`
+  (HTTP 409, gRPC `FAILED_PRECONDITION`).
+- A write changes the registry with `PUT` or `DELETE` on
+  `/v1/organizations/{id}/mcp-servers/{label}`. A read uses
+  `GET /v1/organizations/{id}/mcp-servers`. The gRPC calls are `PutMcpServer`, `DeleteMcpServer`
+  and `ListMcpServers`. A `PUT` makes or replaces the entry. A label that differs from an existing
+  label only in case gets `mcp-server-duplicate-label` (HTTP 409). A `DELETE` of an absent label
+  returns `deleted = false` and writes nothing. An invalid label or URL gets HTTP 400.
+- A URL uses `https` or `http`. It has no user information, no query and no fragment. It has at
+  most 2048 bytes. IAM stores the parsed and normalised form. The audit log and the event hold
+  only `scheme://host[:port]`.
+- The role `org_admin` can write and read the registry. The new system role `mcp_user` holds the
+  action `InvokeMcpTool` (scopes organization, team and project). The role `gateway_user` does not
+  hold it, so no existing key gets MCP access by this deploy. The gateway role `tool_policy_reader`
+  can read the registry. `GetCompiledToolPolicies` then returns the enabled servers, sorted by
+  label, to the gateway. A caller without this right, for example `agent_host`, gets an empty list.
+- A change of the registry publishes the event `iam.policy.mcp_servers.changed`. The gateway
+  clears its cache on each `iam.policy.>` event. The NATS subjects do not change.
+- MCP tool names use a wider grammar than catalog names: `[A-Za-z0-9_.-]{1,128}`. `ImportTools` in
+  the MCP format skips a name outside the grammar with the skip type `invalid_name`.
 
 ## 10. Tool history (SMA-753)
 
