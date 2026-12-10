@@ -581,6 +581,13 @@ Each exporter can also set `headers_file` and `extra_ca_bundle_path`.
   of a run span comes from the class of the run. The classes `transient`, `deterministic`,
   `host_fault` and `discarded` set the status to error, with the class as the description. The
   classes `completed`, `screened`, `stopped` and `shutdown` leave the status unset.
+- Some run ends write no run record that the worker knows of. The worker drops the lease, and the
+  runs counter does not count the run. These ends also set the status to error:
+  - a back-off that failed: the description is `transient` or `host_fault`;
+  - a lost lease at the screen-out write: the description is `discarded`;
+  - a commit or a screen-out write with an unknown outcome: the description is `outcome_unknown`.
+    This value is not a class of `agent_host_runs_total`. The commit case also adds 1 to
+    `agent_host_commit_outcome_unknown_total`.
 
 ### 5.2 What the host ignores
 

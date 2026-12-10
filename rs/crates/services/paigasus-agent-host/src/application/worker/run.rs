@@ -251,7 +251,14 @@ impl RunWorker {
                     return Step::NEXT;
                 }
                 Ok(ScreenResult::Continue) => {}
-                Err(CommitError::LeaseLost | CommitError::OutcomeUnknown) => return Step::Drop,
+                Err(CommitError::LeaseLost) => {
+                    mark_run_failed("discarded");
+                    return Step::Drop;
+                }
+                Err(CommitError::OutcomeUnknown) => {
+                    mark_run_failed(OUTCOME_UNKNOWN);
+                    return Step::Drop;
+                }
                 Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None, None).await,
             }
         }
@@ -498,6 +505,7 @@ impl RunWorker {
             }
             Err(CommitError::OutcomeUnknown) => {
                 metrics::counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL).increment(1);
+                mark_run_failed(OUTCOME_UNKNOWN);
                 Committed::Yes(Step::Drop)
             }
             // `MemoryRejected` keeps only its `Display` text, never the path (spec §6.8).
@@ -522,6 +530,7 @@ impl RunWorker {
             }
             Err(e) => {
                 tracing::warn!(run = %claim.run.uuid(), error = %e, "a back-off failed; the worker drops the lease");
+                mark_run_failed("transient");
                 Step::Drop
             }
         }
@@ -547,6 +556,7 @@ impl RunWorker {
             }
             Err(e) => {
                 tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
+                mark_run_failed("host_fault");
                 Step::Drop
             }
         }
@@ -639,6 +649,17 @@ fn count_run(class: &'static str) {
     if matches!(class, "transient" | "deterministic" | "host_fault" | "discarded") {
         set_error_status(&span, class);
     }
+}
+
+/// The status description of a run whose commit outcome is not known. It is not a metric class.
+const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
+/// Set the error status on the current span, the run span, for a run end that the worker does not
+/// count: the keeper is dropped and no run record is known to be written. It adds no metric. The
+/// description is the class that the run would have had, `discarded` for a lost lease, or
+/// `outcome_unknown`.
+fn mark_run_failed(class: &str) {
+    set_error_status(&tracing::Span::current(), class);
 }
 
 /// The root span of one claim with events (spec §7.3). It declares every field. It records the
@@ -2189,6 +2210,88 @@ mod tests {
             assert_eq!(s.status_error, failed, "{class}: {s:?}");
             assert_eq!(s.status_description, if failed { class } else { "" }, "{class}");
         }
+    }
+
+    /// The run span of a run end that the worker does not count, and the runs counter.
+    async fn uncounted_end(parts: Parts) -> (paigasus_telemetry::testing::FinishedSpan, u64) {
+        let recorder = DebuggingRecorder::new();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let r = rig(parts);
+        assert_eq!(r.serve().await, LeaseEnd::Dropped);
+        let spans = cap.spans("a");
+        let runs: u64 = ["completed", "stopped", "deterministic", "screened", "transient", "host_fault", "discarded", "shutdown"]
+            .into_iter()
+            .map(|class| counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", class))))
+            .sum();
+        (the_run(&spans).clone(), runs)
+    }
+
+    fn assert_failed_without_a_count((run, runs): (paigasus_telemetry::testing::FinishedSpan, u64), class: &str) {
+        assert!(run.status_error, "{run:?}");
+        assert_eq!(run.status_description, class, "{run:?}");
+        assert_eq!(runs, 0, "the end adds no runs metric");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_commit_outcome_sets_the_run_status() {
+        let parts = Parts {
+            committer: FakeCommitter::with_commit_results(vec![Err(CommitError::OutcomeUnknown)]),
+            ..Parts::default()
+        };
+        assert_failed_without_a_count(uncounted_end(parts).await, "outcome_unknown");
+    }
+
+    fn flag_one(result: CommitError) -> Parts {
+        let mut committer = FakeCommitter::default();
+        committer.screen_out_result = Some(Err(result));
+        let screen = FakeScreen {
+            flag: HashSet::from([event(1).id]),
+            fail: false,
+            ..FakeScreen::default()
+        };
+        Parts {
+            screen,
+            committer,
+            ..Parts::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_lease_at_the_screen_out_sets_the_run_status() {
+        assert_failed_without_a_count(uncounted_end(flag_one(CommitError::LeaseLost)).await, "discarded");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_screen_out_outcome_sets_the_run_status() {
+        assert_failed_without_a_count(uncounted_end(flag_one(CommitError::OutcomeUnknown)).await, "outcome_unknown");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_transient_back_off_sets_the_run_status() {
+        let mut committer = FakeCommitter::default();
+        committer.back_off_result = Some(Err(CommitError::Store("x".into())));
+        let parts = Parts {
+            runner: FakeRunner::ending(RunEnd::Transient {
+                error: "rate limited".into(),
+                retry_after: None,
+            }),
+            committer,
+            ..Parts::default()
+        };
+        assert_failed_without_a_count(uncounted_end(parts).await, "transient");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_host_fault_back_off_sets_the_run_status() {
+        let mut committer = FakeCommitter::default();
+        committer.host_fault_result = Some(Err(CommitError::Store("x".into())));
+        let parts = Parts {
+            runner: FakeRunner::ending(RunEnd::HostFault { error: "x".into(), retry_after: None }),
+            committer,
+            ..Parts::default()
+        };
+        assert_failed_without_a_count(uncounted_end(parts).await, "host_fault");
     }
 
     #[tokio::test(start_paused = true)]
