@@ -586,6 +586,8 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 - `traceparent` injection in event producers (N6).
 - ~~The outbox latency base time when SMA-792 PR 2 adds pacing (5.7).~~ Done on 2026-12-08: see 5.7.
 - The agent host in the kind e2e (6A.4).
+- A TLS gRPC listener for the chart's IAM backend (SMA-911 spec 5.8). The agent host accepts plain
+  text only for a loopback host, so its worker cannot use the chart's own IAM backend today.
 
 ## 10. Open questions for Sven
 

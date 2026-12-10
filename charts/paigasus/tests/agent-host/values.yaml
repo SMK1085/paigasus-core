@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SMA-911. The values FILE of the chart golden case "agent-host" (render.sh), and of the agent-host
+# rows of names.sh and maps.sh. A values file gives float64 numbers and --set gives int64 (spec
+# 5.6), so the numbers below test the int casts of the templates. configToml comes from
+# agent-host.toml in this directory (--set-file), so the crate test parses the same text.
+zones:
+  gateway:
+    enabled: false
+agentHost:
+  enabled: true
+  replicas: 1
+  terminationGracePeriodSeconds: 60
+  database:
+    existingSecret: paigasus-agent-host-db
+  gateway:
+    apiKeySecret: paigasus-agent-host-gateway-key
+  secretFiles:
+    - name: outbox-key
+      secretName: paigasus-agent-host-outbox
+      key: secret-key
+  secretsVersion: "1"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  metrics:
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+      additionalLabels:
+        release: prom
+    prometheusRule:
+      enabled: true
+      additionalLabels:
+        release: prom

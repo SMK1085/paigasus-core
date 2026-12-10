@@ -10,8 +10,11 @@ manifest sets `publish = false`.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
 ### Added
 
+- The first release of the image paigasus-agent-host (SMA-911).
 - The metric `agent_host_lease_lost_total` now starts at zero for every value of its `operation`
   label (12 values). The first lost lease of each kind is now visible to `increase()`.
 - The event screen `injection_markers`. It is on by default. It flags an inbox event that holds an

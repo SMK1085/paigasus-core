@@ -3348,6 +3348,28 @@ mod tests {
         });
     }
 
+    /// SMA-911: the chart golden case "agent-host" renders this file into its ConfigMap. The env
+    /// values are the ones that the chart sets on the container.
+    #[test]
+    fn the_chart_golden_config_boots() {
+        let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../charts/paigasus/tests/agent-host/agent-host.toml"));
+        assert!(!text.contains("database_url") && !text.contains("http_addr"), "the chart refuses both keys (R3)");
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@db.example.test/agent_host");
+            jail.set_env("AGENT_HOST_HTTP_ADDR", "0.0.0.0:8086");
+            jail.set_env("AGENT_HOST_GATEWAY__API_KEY_FILE", "/etc/paigasus/agent-host-secrets/gateway/api-key");
+            jail.create_file("agent-host.toml", text)?;
+            let cfg = Config::load()?;
+            assert_eq!(cfg.validate(), Ok(()));
+            assert!(!cfg.worker.enabled);
+            assert_eq!(cfg.models.len(), 1);
+            assert_eq!(cfg.models[0].max_output_tokens, 4096);
+            assert_eq!(cfg.models[0].context_window_tokens, 200_000);
+            assert_eq!(cfg.outbox.send_timeout_secs, 30);
+            Ok(())
+        });
+    }
+
     const GATEWAY: &str = "[gateway]\nbase_url = \"https://gw.example/prefix\"\napi_key_file = \"/run/secrets/k\"\n";
     const MODEL: &str = "[[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n";
 

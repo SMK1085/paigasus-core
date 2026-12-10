@@ -411,7 +411,7 @@ SELF_TASK_EXPECTED_GLOBS = {
     # `/` < `t`). The two helm files are the byte pin the golden files depend on: drop them and a
     # helm bump serves a cached PASS. The proto and the two TypeScript files are what check 1a
     # reads; drop one and a new capability slug or a changed derivation line no longer re-keys it.
-    # SMA-688: the chain registry and the four version files are what row 8a reads.
+    # SMA-688: the chain registry and the version files are what row 8a reads (SMA-911: five).
     "helm-render": (
         "charts/**/*",
         "ci/helm-render/**/*",
@@ -422,6 +422,7 @@ SELF_TASK_EXPECTED_GLOBS = {
         "ci/images/chains.toml",
         "ci/python-env/run.sh",
         "contracts/proto/paigasus/common/v1/service_info.proto",
+        "rs/crates/services/paigasus-agent-host/Cargo.toml",
         "rs/crates/services/paigasus-gateway/Cargo.toml",
         "rs/crates/services/paigasus-iam/Cargo.toml",
         "ts/apps/gateway-console/package.json",
@@ -1340,7 +1341,7 @@ RELEASE_PLAN_SH_CALL_SITES = (
     "printf 'nothing_to_release=false\\n' >> \"${GITHUB_OUTPUT:-/dev/stdout}\"",
     "printf 'skip_%s=false\\nversion_%s=\\n' \"$key\" \"$key\" >> \"${GITHUB_OUTPUT:-/dev/stdout}\"",
     "printf '%s\\n' \"$out\" | grep -E \"^skip_${key}=(true|false)\\$\" | tail -n 1 \\",
-    'if [ "$n" != "9" ]; then',
+    'if [ "$n" != "11" ]; then',
     'if [ "$rc6" -ne 0 ]; then',
     "if ! grep -qx 'nothing_to_release=false' \"$nouv_out\"; then",
     '_expect_failsafe_outputs "row 6 (package manager unreachable)" "$nouv_out"',

@@ -522,3 +522,110 @@ lag read fails. If both are old, the loop does not run.
 ## 5. Traces
 
 Phase 2. Not yet available.
+
+---
+
+## 6. Deploy with the Helm chart
+
+The chart `charts/paigasus` can deploy the agent host (SMA-911). The block is `agentHost`. It is off
+by default. Read `charts/paigasus/README.md` (section "The agent host") for the developer view.
+
+### Values
+
+| Key | Meaning |
+|---|---|
+| `agentHost.enabled` | Default `false`. It must be a boolean. |
+| `agentHost.replicas` | Default `1`. |
+| `agentHost.image.{repository,tag}` | The tag is pinned to the agent-host version. An empty tag uses the chart `appVersion`. |
+| `agentHost.terminationGracePeriodSeconds` | Default `60`. It must be larger than `outbox.send_timeout_secs` + 12. The default send timeout is 30 s. |
+| `agentHost.database.existingSecret` | Required. A Secret with the key `database-url`. |
+| `agentHost.gateway.apiKeySecret` | Optional. A Secret with the key `api-key`. |
+| `agentHost.secretFiles` | Optional. A list of `{name, secretName, key}`. |
+| `agentHost.secretsVersion` | Optional. Change it to restart the pod. |
+| `agentHost.configToml` | Required. The text of `agent-host.toml`. The chart writes it as given. The file always ends with one newline. This does not change the TOML. |
+| `agentHost.resources` | Optional. Kubernetes resource requests and limits. |
+| `agentHost.metrics.serviceMonitor.{enabled,interval,additionalLabels}` | Optional. A Prometheus Operator ServiceMonitor. |
+| `agentHost.metrics.prometheusRule.{enabled,additionalLabels}` | Optional. A Prometheus Operator PrometheusRule with the alert rules. |
+
+The chart makes one Deployment, one Service, one ConfigMap, and optionally the two Prometheus
+objects. The Deployment uses the `Recreate` strategy. The agent host serves HTTP on port 8086.
+The probes use `/healthz` and `/readyz`. The chart sets `AGENT_HOST_HTTP_ADDR`.
+
+### The database Secret
+
+The agent host has its own Postgres database. It does not use the IAM database. Make a Secret with
+the key `database-url`. The value is the complete DSN. Set `agentHost.database.existingSecret` to the
+name of the Secret. The chart sets `AGENT_HOST_DATABASE_URL` from it. The agent host runs its
+migrations at boot.
+
+### Secret files
+
+`agentHost.gateway.apiKeySecret` names a Secret with the key `api-key`. The chart mounts it
+read-only at `/etc/paigasus/agent-host-secrets/gateway/api-key`. The chart sets
+`AGENT_HOST_GATEWAY__API_KEY_FILE` to this path.
+
+Each `agentHost.secretFiles` entry mounts one key of one Secret, read-only, at
+`/etc/paigasus/agent-host-secrets/<name>/<key>`. You write this path into `configToml`. Use it for
+`permissions.iam_api_key_file`, `outbox.secret_key_file` and the other `*_file` keys. The `name` `gateway` is
+reserved.
+
+### No secret in `configToml`
+
+The chart puts `configToml` into a ConfigMap. A ConfigMap is not a secret store. So the chart
+refuses a `configToml` that sets:
+
+- `http_addr` or `database_url` (refusal R3). The environment overrides both without a message.
+  A DSN in a ConfigMap leaks its password.
+- a user name or a password in a URL key (refusal R4). The keys are `nats.url`,
+  `permissions.decisions.url`, `gateway.base_url`, `iam.grpc_addr` and `memory.s3.endpoint`.
+  A value such as `nats://user:pass@host` and a value such as `user:pass@host` are both refused.
+
+Put each secret in a Secret, and use the `*_file` keys with `secretFiles`. The full list of
+refusals is in `charts/paigasus/README.md`.
+
+### What the worker needs
+
+The worker is the part of the agent host that runs the agents (`[worker] enabled = true`).
+
+- With the worker off, you get the HTTP API, the migration, the database metrics and three of the
+  five alerts. The two sampler alerts cannot fire.
+- With the worker on, you need four things outside the chart.
+  - The agent host's own Postgres database.
+  - NATS with the agent-host identities.
+  - An IAM gRPC endpoint over TLS.
+  - A gateway over `https`.
+
+The chart's own IAM backend has a plain-text gRPC listener. The agent host accepts plain text only
+for a loopback host. So the worker cannot use the IAM backend of the same chart today. A TLS gRPC
+listener for that backend is a follow-up (the parent spec, section 9).
+
+### The Prometheus objects
+
+The ServiceMonitor and the PrometheusRule need the Prometheus Operator CRDs. An install without them
+fails with the message of the API server. Install the CRDs first, or keep both switches off.
+
+The rules aggregate `by (job)` and have no namespace label. So install the PrometheusRule from only
+one release in a cluster. Two releases give duplicate alerts.
+
+The `runbook_url` annotation of each alert is a path relative to the repository root. For example,
+`docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale`. It is not a full URL.
+
+### Rotate a Secret
+
+The agent host reads every secret once at boot. Kubernetes updates a mounted file after a Secret
+changes, but the process does not read it again. After you change a Secret in place, change
+`agentHost.secretsVersion`. The pod then restarts. The chart cannot see the content of an external
+Secret.
+
+### Roll back
+
+A migration does not roll back. An older binary does not start on a database that holds a migration
+it does not know. The Deployment uses `Recreate`, so `helm rollback` starts the old pod at once. That
+pod cannot start on a migrated database. Do the steps in this order.
+
+1. Scale the Deployment to 0 (`kubectl scale deployment <name> --replicas=0`). Wait until all its
+   pods stop. Do not only delete the pods: the ReplicaSet then starts new ones, and a new pod runs
+   the migrations again. Keep the Deployment at 0 until step 2 is complete.
+2. Restore a backup from before the upgrade. Or follow the rollback steps of that migration in the
+   crate README (`rs/crates/services/paigasus-agent-host/README.md`, "Rollback").
+3. Run `helm rollback <release> <revision>`.
