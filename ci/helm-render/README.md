@@ -43,6 +43,13 @@ exception: it renders against the kind job's own values files, not `STUB_VALUES`
 | `8c chart-app-version` | The empty-tag fallback names a released image (SMA-696) | `Chart.yaml` `appVersion` is not a non-empty string; or a chain of `ci/images/chains.toml` that is not in `UNRELEASED_CHAINS` has no git tag `paigasus-<key>-v<appVersion>`; or an `UNRELEASED_CHAINS` key has a release tag or is no chain; or a Deployment image in the render with every `image.tag` cleared does not carry the tag `appVersion` |
 | `6 <script>` | Every chart script | A `charts/paigasus/tests/*.sh` exits non-zero. `render.sh` is check 5 (lint and golden files) |
 
+**Row 8a and `values_path`.** A chain entry in `ci/images/chains.toml` may carry `values_path`, a
+dotted path of map keys (a non-empty string). Row 8a then reads that chain's image block at
+`<values_path>.image`, for example `agentHost.image`. Without `values_path` the block sits at
+`zones.<zone>.<role>.image`, as before. Every other rule of the row stays the same: exactly one block
+with the chain's `ghcr` repository, the block at its own position, and a tag equal to the version.
+An empty or non-string `values_path` is rc 2.
+
 **Why equality for the slug mirror (spec A2).** The safety property is "chart ⊆ proto".
 Equality is stronger on purpose: the contracts PR that registers the first capability of a new
 service must also edit `charts/`. That is the only moment anyone thinks about a new zone.
