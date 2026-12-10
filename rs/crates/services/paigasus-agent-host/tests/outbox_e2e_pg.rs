@@ -127,8 +127,6 @@ impl Rig {
     /// Writes the webhook channel of the inbox principal through the REST route, as the principal
     /// (self access). The target is the IP literal of the receiver. It returns the secret.
     async fn put_webhook(&self) -> String {
-        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let path = format!("/v1/orgs/{HOST_ORG}/principals/{}/delivery/channels/webhook", self.principal);
         let target = format!("https://127.0.0.1:{}/hook", self.receiver.port());
         let response = reqwest::Client::new()
@@ -204,8 +202,10 @@ fn assert_signed(request: &Request, secret: &str) {
     let signature = request.header("webhook-signature").expect("a webhook-signature header");
     let mut signed = format!("{id}.{timestamp}.").into_bytes();
     signed.extend_from_slice(&request.body);
-    let tag = ring::hmac::sign(&ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key), &signed);
-    let want = format!("v1,{}", base64::engine::general_purpose::STANDARD.encode(tag.as_ref()));
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(&key).expect("an HMAC key of any length");
+    hmac::Mac::update(&mut mac, &signed);
+    let tag = hmac::Mac::finalize(mac).into_bytes();
+    let want = format!("v1,{}", base64::engine::general_purpose::STANDARD.encode(tag));
     assert_eq!(signature, want, "the signature verifies with the secret of the API");
 }
 

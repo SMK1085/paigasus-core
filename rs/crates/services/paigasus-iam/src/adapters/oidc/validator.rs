@@ -925,6 +925,39 @@ mod tests {
         assert!(matches!(err, AuthnError::InvalidToken(TokenDefect::UnsupportedAlg)));
     }
 
+    /// RS256 token signed ONCE, offline, with a 1024-bit RSA key (`openssl genrsa 1024`), plus the
+    /// key's public `n` and `e`. They are literals because the aws-lc-rs signer refuses keys under
+    /// 2048 bits, so the test cannot sign at run time. Claims: iss `https://idp.example.com`, aud
+    /// `aud`, exp 4102444800 (year 2100). kid `test-rsa1024-key`.
+    const RSA_1024_TOKEN: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InRlc3QtcnNhMTAyNC1rZXkifQ.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsInN1YiI6InN1Yi0xIiwiYXVkIjoiYXVkIiwiZXhwIjo0MTAyNDQ0ODAwfQ.KNrAYUNO3sr0m8Mv-__w9HPai1w2JuKDWsZ9Ksnqs9I5W8x_ZtI5X6KMsyvOd38VXVO6xT0tiehKvvZlUgheuzubj3HvQNxrwP63ijXSFbEsiFDbyqBxMchevFL_pmkOJyzYs64GkOPzufoVcJbYZDmuuTDuwXOdy4Aamj0AUtM";
+    const RSA_1024_N: &str =
+        "v_vHstgyd6ldh1FvlER2DeDMA2wkNsistxZd1FXwQae9FB-ZOFDrptmQRoPHhBSaFovI3gnM3whQBTz5x3dySq9Bl3b4iUj49xUh7PgUajiriEEB3GCQ2tnPp-J1gmamJmsvStqxchuldpcBOQXwFoFadGKnAsdfBEWMsNY4NH8";
+
+    #[tokio::test]
+    async fn an_rs256_token_with_a_1024_bit_key_is_rejected_without_a_panic() {
+        // SMA-912 G7: the `aws_lc_rs` backend verifies RS256 only with 2048..=8192 bit keys. A
+        // 1024-bit key from an IdP must give the validator's ordinary rejection, not a panic.
+        let jwk = Jwk {
+            common: CommonParameters {
+                key_algorithm: Some(KeyAlgorithm::RS256),
+                key_id: Some("test-rsa1024-key".to_string()),
+                ..Default::default()
+            },
+            algorithm: AlgorithmParameters::RSA(jsonwebtoken::jwk::RSAKeyParameters {
+                key_type: jsonwebtoken::jwk::RSAKeyType::RSA,
+                n: RSA_1024_N.to_string(),
+                e: "AQAB".to_string(),
+            }),
+        };
+        let authenticator = make_authenticator(StubFetcher::new(jwk), vec![issuer_config("https://idp.example.com", &["aud"])], 60, 16_384);
+
+        let err = authenticator
+            .authenticate(RSA_1024_TOKEN, TokenScheme::Bearer)
+            .await
+            .expect_err("aws-lc-rs verifies RS256 only with 2048..=8192 bit keys");
+        assert!(matches!(err, AuthnError::InvalidToken(TokenDefect::BadSignature)), "got {err:?}");
+    }
+
     #[tokio::test]
     async fn empty_audience_array_is_audience_mismatch() {
         // RFC 7519 §4.1.3 allows `aud` as an array; an EMPTY array can never intersect the

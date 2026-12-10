@@ -28,6 +28,8 @@ pub struct Request {
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The key exchange group that the handshake of this request negotiated.
+    pub kx_group: Option<rustls::NamedGroup>,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -54,8 +56,12 @@ impl TlsReceiver {
     /// Start a receiver on a loopback port. It answers `status` until [`TlsReceiver::set_status`].
     /// A 3xx answer carries `location: /other`.
     pub async fn start(status: u16) -> TlsReceiver {
-        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        TlsReceiver::start_with_provider(status, paigasus_tls::provider()).await
+    }
+
+    /// Like [`TlsReceiver::start`], but the server config uses this crypto provider. A test uses it
+    /// to make a receiver that supports only some key exchange groups.
+    pub async fn start_with_provider(status: u16, provider: Arc<rustls::crypto::CryptoProvider>) -> TlsReceiver {
         let mut ca_params = CertificateParams::new(Vec::new()).expect("ca params");
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.distinguished_name.push(DnType::CommonName, "paigasus-test-webhook-ca");
@@ -70,8 +76,7 @@ impl TlsReceiver {
         let leaf_key = KeyPair::generate().expect("leaf key");
         let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("leaf certificate");
 
-        #[allow(deprecated, reason = "rustls 0.23.48 deprecates the ring provider; deny.toml bans aws-lc, so ring stays")]
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("protocol versions")
             .with_no_client_auth()
@@ -97,7 +102,9 @@ impl TlsReceiver {
                 let (acceptor, st, rq) = (acceptor.clone(), st.clone(), rq.clone());
                 connections.spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else { return };
-                    let Some(request) = read_request(&mut tls).await else { return };
+                    let kx_group = tls.get_ref().1.negotiated_key_exchange_group().map(|group| group.name());
+                    let Some(mut request) = read_request(&mut tls).await else { return };
+                    request.kx_group = kx_group;
                     rq.lock().unwrap_or_else(PoisonError::into_inner).push(request);
                     let code = st.load(Ordering::SeqCst);
                     let location = if (300..400).contains(&code) { "location: /other\r\n" } else { "" };
@@ -197,5 +204,11 @@ async fn read_request<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Option
         body.extend_from_slice(&chunk[..n]);
     }
     body.truncate(length);
-    Some(Request { method, path, headers, body })
+    Some(Request {
+        method,
+        path,
+        headers,
+        body,
+        kx_group: None,
+    })
 }

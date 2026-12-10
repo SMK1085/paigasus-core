@@ -293,6 +293,12 @@ publish = false
 git_release_enable = false
 
 [[package]]
+name = "paigasus-tls"
+release = false
+publish = false
+git_release_enable = false
+
+[[package]]
 name = "paigasus-gateway"
 # release = false stays. MEASURED (SMA-658 M7, release-plz 0.3.158): release-plz never processes a
 # crate whose Cargo manifest sets `publish = false`, so `release = true` would change nothing. A
