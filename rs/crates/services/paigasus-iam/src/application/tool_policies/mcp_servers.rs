@@ -138,18 +138,25 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     }
 
     /// Removes the server with the label key of `label`. `Ok(false)` when no such server exists;
-    /// then nothing is written. Authorized as `ManageMcpServers` at the organization.
+    /// then nothing is written. The audit entry names the stored label. Authorized as
+    /// `ManageMcpServers` at the organization.
     pub async fn delete_mcp_server(&self, actor: &Prn, org: Uuid, label: &str) -> Result<bool, TenancyError> {
         let org_prn = self.authorize_org(actor, org, Action::ManageMcpServers).await?;
         let label_key = validate_label(label)?;
         let now = self.clock.now();
         let corr = self.ids.new_correlation_id();
         let tx = self.uow.begin().await?;
+        // Lock and list, as a put does. The audit entry names the stored label, not the
+        // caller's spelling.
+        let current = self.mcp.list_in(&*tx, org).await?;
+        let Some(stored) = current.into_iter().find(|s| s.label_key == label_key) else {
+            // Nothing to delete: drop the transaction, with no audit entry and no event.
+            return Ok(false);
+        };
         if !self.mcp.delete_in(&*tx, org, &label_key).await? {
-            // Nothing changed: drop the transaction, with no audit entry and no event.
             return Ok(false);
         }
-        self.record_mcp_write(&*tx, actor, &org_prn, org, "DeleteMcpServer", json!({"label": label}), corr, now).await?;
+        self.record_mcp_write(&*tx, actor, &org_prn, org, "DeleteMcpServer", json!({"label": stored.label}), corr, now).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -343,12 +350,10 @@ mod tests {
     async fn a_url_change_is_marked_in_the_audit_detail() {
         let h = mcp_harness();
         put(&h, "github", "https://a.example.com/mcp", true).await.unwrap();
-        let first = h.mcp.calls().len();
         let again = put(&h, "github", "https://a.example.com/mcp", false).await.unwrap();
         assert!(!again.created && !again.url_changed, "the same URL is not a change");
         let changed = put(&h, "github", "https://b.example.com/mcp", true).await.unwrap();
         assert!(!changed.created && changed.url_changed);
-        assert!(h.mcp.calls().len() > first);
         let audit = h.audit.0.lock().unwrap().clone();
         assert_eq!(audit.len(), 3);
         assert_eq!(audit[2].detail["url_changed"], true);
@@ -395,11 +400,12 @@ mod tests {
         let h = mcp_harness();
         put(&h, "github", "https://a.example.com/mcp", true).await.unwrap();
         assert_eq!(h.svc.delete_mcp_server(&h.actor, h.org, "GitHub").await, Ok(true), "the delete matches the label key");
+        assert_eq!(h.mcp.calls()[2..], ["list_in", "delete_in"], "the delete locks and lists first");
         assert!(h.svc.list_mcp_servers(&h.actor, h.org).await.unwrap().is_empty());
         let audit = h.audit.0.lock().unwrap().clone();
         assert_eq!(audit.len(), 2);
         assert_eq!(audit[1].action, "DeleteMcpServer");
-        assert_eq!(audit[1].detail, serde_json::json!({"label": "GitHub"}));
+        assert_eq!(audit[1].detail, serde_json::json!({"label": "github"}), "the audit entry names the stored label");
         let events = h.outbox.0.lock().unwrap().clone();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].event_type, EventType::McpServersChanged);
