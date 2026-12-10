@@ -21,7 +21,7 @@ const DAY_MS: u64 = 86_400_000;
 const BIN: &str = env!("CARGO_BIN_EXE_paigasus-policy-compiler");
 
 /// The `blake3` hash of the golden results that `COMPILER_GENERATION` pins.
-const EXPECTED_GOLDEN_HASH: &str = "49f3be6b52b8391fbebcae9884f4d6f6d8285535956219ad671f90885c83c282";
+const EXPECTED_GOLDEN_HASH: &str = "949b6202cd80d3db9819805702d45f1cfa1171584432a9fdb89157ae96913e7c";
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -134,7 +134,7 @@ fn golden_output_is_pinned_to_the_compiler_generation() {
     let actual_hash = hasher.finalize().to_hex().to_string();
     assert_eq!(
         (COMPILER_GENERATION, actual_hash.as_str()),
-        (3, EXPECTED_GOLDEN_HASH),
+        (4, EXPECTED_GOLDEN_HASH),
         "the golden compiler output changed. Do these three steps in order: \
          (1) bump COMPILER_GENERATION in src/lib.rs; \
          (2) rewrite the result files with PAIGASUS_WRITE_FIXTURES=1 cargo test --locked; \
@@ -261,7 +261,7 @@ fn revision_prints_generation_and_commit() {
     let actual: Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
     assert_eq!(
         actual,
-        serde_json::json!({ "compiler_generation": 3, "protocol_version": 1, "revision": "3+dogwood.8ffd2106daf0+proto.1" })
+        serde_json::json!({ "compiler_generation": 4, "protocol_version": 1, "revision": "4+dogwood.8ffd2106daf0+proto.1" })
     );
-    assert_eq!(revision_string(), "3+dogwood.8ffd2106daf0+proto.1");
+    assert_eq!(revision_string(), "4+dogwood.8ffd2106daf0+proto.1");
 }
