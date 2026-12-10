@@ -209,5 +209,5 @@
 # name = "langfuse"
 # endpoint = "https://cloud.langfuse.com/api/public/otel/v1/traces"
 # headers_file = "/run/secrets/langfuse-otlp-headers"   # one `Name: value` line each; redacted; never inline
-# extra_ca_bundle_path = "/etc/ssl/extra/ca.pem"        # optional; ADDs to the platform roots
+# extra_ca_bundle_path = "/etc/ssl/extra/ca.pem"        # optional; ADDs to the platform roots. Roots only: every cert in the file is an unconstrained trust anchor
 # capture_content = true

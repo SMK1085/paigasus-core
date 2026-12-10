@@ -219,8 +219,10 @@ where
     let targets = Targets::new().with_target("paigasus::core", Level::INFO).with_target("paigasus_agent_host", Level::INFO);
     // tracing-opentelemetry 0.34.0 sets `Status::error("")` on the span for each ERROR event, and
     // no layer flag stops it (`layer.rs:1444-1463`). Spec R7: an error event sets no status. So
-    // ERROR events never reach this layer; they stay in the JSON log. Spans of every level pass,
+    // ERROR events never reach this layer; they stay in the JSON log. Spans that pass the `Targets` filter pass,
     // and a span status recorded through `otel.status_code` or `otel.status_description` stays.
+    // The `Targets` filter has an INFO ceiling for both targets. DEBUG and TRACE spans never
+    // export. The second predicate removes ERROR events only. It does not remove ERROR spans.
     let filter = targets.and(filter_fn(|meta| !(meta.is_event() && *meta.level() == Level::ERROR)));
     let layer = tracing_opentelemetry::layer()
         .with_tracer(provider.tracer(service.name))

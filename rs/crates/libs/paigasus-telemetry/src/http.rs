@@ -81,6 +81,8 @@ impl TokioHttpClient {
 async fn execute(request: reqwest::RequestBuilder) -> Result<http::Response<Bytes>, HttpError> {
     let mut response = request.send().await.map_err(|e| e.without_url())?;
     let status = response.status();
+    // The OTLP retry code reads `Retry-After` from the response. Keep only that header.
+    let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
     let mut body = Vec::new();
     while body.len() < MAX_RESPONSE_BODY_BYTES {
         match response.chunk().await.map_err(|e| e.without_url())? {
@@ -91,7 +93,11 @@ async fn execute(request: reqwest::RequestBuilder) -> Result<http::Response<Byte
     body.truncate(MAX_RESPONSE_BODY_BYTES);
     // Dropping the response closes the connection and discards the rest.
     drop(response);
-    Ok(http::Response::builder().status(status).body(Bytes::from(body))?)
+    let mut builder = http::Response::builder().status(status);
+    if let Some(value) = retry_after {
+        builder = builder.header(http::header::RETRY_AFTER, value);
+    }
+    Ok(builder.body(Bytes::from(body))?)
 }
 
 #[async_trait::async_trait]
@@ -249,6 +255,19 @@ mod tests {
         .collect();
         assert_eq!(*seen.names.lock().unwrap(), expected);
         assert_eq!(seen.auth.lock().unwrap().as_deref(), Some("Bearer sk-lf-1"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_429_keeps_its_retry_after_header() {
+        let app = axum::Router::new().fallback(|| async { (http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "7"), ("x-other", "1")], "slow down") });
+        let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = l.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let c = client(&format!("http://{addr}/t"), headers_of(""), Duration::from_secs(5));
+        let resp = send_from_batch_thread(c, sdk_request("http://other/x")).await.expect("send");
+        assert_eq!(resp.status(), 429);
+        assert_eq!(resp.headers().get("retry-after").map(|v| v.to_str().unwrap()), Some("7"));
+        assert!(resp.headers().get("x-other").is_none(), "only Retry-After is kept");
     }
 
     /// A listener that accepts, never answers and reports when the socket reaches EOF.

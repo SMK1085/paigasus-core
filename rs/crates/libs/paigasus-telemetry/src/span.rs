@@ -27,7 +27,9 @@ fn key_values(attributes: &[(&'static str, String)]) -> Vec<KeyValue> {
 
 /// Add a link from `span` to the context in `traceparent`.
 ///
-/// Returns `true` when a link was added. A value that is not a valid `traceparent` adds no link.
+/// Returns `true` when the header parsed and a link was attempted. It does not prove that a link
+/// attached: a disabled span (`Span::none()`) takes no link and still gives `true`. A value that is
+/// not a valid `traceparent` gives `false` and no link.
 pub fn link_traceparent(span: &tracing::Span, traceparent: &str, attributes: &[(&'static str, String)]) -> bool {
     let Some(cx) = parse_traceparent(traceparent) else {
         return false;
@@ -92,8 +94,6 @@ pub fn set_error_status(span: &tracing::Span, class: &str) {
 mod tests {
     use super::*;
     use crate::testing::{FinishedSpan, capture, capture_layer, traces_config};
-    use std::sync::{Arc, Mutex, PoisonError};
-    use tracing_subscriber::layer::SubscriberExt as _;
 
     const T: &str = "paigasus_agent_host::test";
     const GOOD: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -208,27 +208,10 @@ mod tests {
         assert_eq!(b.attributes["paigasus.x"], "1");
     }
 
-    #[derive(Clone, Default)]
-    struct Buf(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Buf {
-        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(data);
-            Ok(data.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn add_event_and_metadata_go_to_otel_only() {
         let (cap, layer) = capture_layer(&root_cfg());
-        let log = Buf::default();
-        let sink = log.clone();
-        let fmt = tracing_subscriber::fmt::layer().with_ansi(false).with_writer(move || sink.clone());
-        let subscriber = tracing_subscriber::registry().with(layer).with(fmt);
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (log, _guard) = paigasus_logging::test_support::capture_json("info", Some(layer));
         let span = tracing::info_span!(target: T, "r");
         span.in_scope(|| {
             set_content(&span, INPUT_KEY, "MARK-CONTENT");
@@ -241,7 +224,7 @@ mod tests {
         assert_eq!(s.attributes[INPUT_KEY], "MARK-CONTENT");
         assert_eq!(s.attributes["paigasus.meta"], "MARK-META");
         assert_eq!(s.events.iter().filter(|e| e.name == "MARK-EVENT").count(), 1, "{s:?}");
-        let text = String::from_utf8(log.0.lock().unwrap_or_else(PoisonError::into_inner).clone()).expect("utf8");
+        let text = log.text();
         assert!(text.contains("after the helpers"), "positive control: {text}");
         for marker in ["MARK-CONTENT", "MARK-META", "MARK-EVENT", "MARK-ATTR"] {
             assert!(!text.contains(marker), "{marker} reached the log: {text}");
@@ -249,8 +232,17 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "does not declare otel.status_description")]
     fn set_error_status_on_a_span_without_the_field_is_visible() {
+        let (_cap, _guard) = capture(&root_cfg());
+        let span = tracing::info_span!(target: T, "r");
+        set_error_status(&span, "transient");
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn set_error_status_on_a_span_without_the_field_does_not_panic_in_release() {
         let (_cap, _guard) = capture(&root_cfg());
         let span = tracing::info_span!(target: T, "r");
         set_error_status(&span, "transient");
