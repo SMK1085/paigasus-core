@@ -16,5 +16,10 @@ language: 'rust'
 #
 # SMA-528 - the transitive dependsOn closure's sources, consumed by build/test/lint via
 # `@group(upstreams)` in .moon/tasks/rust.yml. Asserted by repo:affected-smoke's A6.
+dependsOn:
+  - 'paigasus-logging-rs'
+
 fileGroups:
-  upstreams: []
+  upstreams:
+    - '/rs/crates/libs/paigasus-logging/src/**/*'
+    - '/rs/crates/libs/paigasus-logging/Cargo.toml'

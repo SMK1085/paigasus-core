@@ -24,6 +24,7 @@ pub use error::InitError;
 pub mod pipeline {
     pub use crate::filter::{CONTENT_KEY_PREFIXES, FilteringProcessor, MAX_ATTRIBUTE_VALUE_BYTES, is_content_key, truncate_utf8};
     pub use crate::http::{TokioHttpClient, read_extra_roots};
+    pub use crate::observer::{FailureWarnLimiter, ObservedExporter, error_class};
     pub use crate::sampler::{MASK_KEY, RootSampler, mask_of};
     pub use crate::traceparent::{format_traceparent, parse_traceparent};
 }

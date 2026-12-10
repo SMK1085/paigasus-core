@@ -21,8 +21,10 @@ reqwest.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 bytes.workspace = true
 async-trait.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+paigasus-logging = { path = "../paigasus-logging", version = "0.0.0", features = ["test-support"] }
 tempfile = "3"
 figment.workspace = true
 axum.workspace = true

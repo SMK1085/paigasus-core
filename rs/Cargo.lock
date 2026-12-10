@@ -3892,12 +3892,14 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-http",
  "opentelemetry_sdk",
+ "paigasus-logging",
  "reqwest",
  "rustls",
  "serde",
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
 ]
 
