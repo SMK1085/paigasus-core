@@ -22,24 +22,43 @@
 //! cannot widen another search: the scope is always the one the caller passes and the service
 //! authorizes in the same call.
 //!
+//! `lookup_for_membership` finds one user by exact email for a member picker (spec 5.3). Its order:
+//! parse the node PRN (syntax only), load the node and check `AttachMembership` on the STORED PRN,
+//! parse the email, read the user, write one audit record in its own unit of work, return. A hit
+//! and a miss both write one record. A call that stops before the user read writes none. If the
+//! audit write fails, the call fails with `AuditStoreUnavailable` and returns no user. The audit
+//! `detail` holds the email, which is personal data. No log line of this service contains it.
+//!
 //! An archived scope node is searchable. `resolve_and_authorize` adds no status gate (spec 5.1).
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
 use crate::application::pagination::{DEFAULT_LIMIT, MAX_LIMIT};
 use crate::application::tenancy_nodes::TenancyNodes;
+use crate::application::user_identities::parse_email;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use paigasus_iam_core::authz::model::root_prn;
-use paigasus_iam_core::{Action, TenancyNodeRef, UserDirectory, UserSearchQuery, UserSortKey, UserSummary};
+use paigasus_iam_core::{
+    Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, IdentityLinkStore, RepositoryError, TenancyNodeRef, UnitOfWork, UserDirectory, UserSearchQuery, UserSortKey, UserSummary,
+};
 use paigasus_kernel::Prn;
 use std::sync::Arc;
 
-/// The ports `UserDirectoryService` uses. Task 5 adds the write-side ports.
+/// The audit action name of a lookup. It is a wire string only: the permission check is
+/// `AttachMembership`.
+pub const LOOKUP_AUDIT_ACTION: &str = "LookupUserForMembership";
+
+/// The ports `UserDirectoryService` uses.
 pub struct UserDirectoryDeps {
     pub authorize: Authorize,
     pub nodes: TenancyNodes,
     pub directory: Arc<dyn UserDirectory>,
+    pub links: Arc<dyn IdentityLinkStore>,
+    pub uow: Arc<dyn UnitOfWork>,
+    pub audit: Arc<dyn AuditLog>,
+    pub ids: Arc<dyn IdGenerator>,
+    pub clock: Arc<dyn Clock>,
 }
 
 #[derive(Clone)]
@@ -47,6 +66,11 @@ pub struct UserDirectoryService {
     authorize: Authorize,
     nodes: TenancyNodes,
     directory: Arc<dyn UserDirectory>,
+    links: Arc<dyn IdentityLinkStore>,
+    uow: Arc<dyn UnitOfWork>,
+    audit: Arc<dyn AuditLog>,
+    ids: Arc<dyn IdGenerator>,
+    clock: Arc<dyn Clock>,
 }
 
 /// One page of a user search. `next_cursor` is `None` on the last page.
@@ -85,6 +109,11 @@ impl UserDirectoryService {
             authorize: deps.authorize,
             nodes: deps.nodes,
             directory: deps.directory,
+            links: deps.links,
+            uow: deps.uow,
+            audit: deps.audit,
+            ids: deps.ids,
+            clock: deps.clock,
         }
     }
 
@@ -127,14 +156,59 @@ impl UserDirectoryService {
             next_cursor,
         })
     }
+
+    /// Finds one user by exact email for the member picker, and audits the lookup. Module docs
+    /// give the order of the steps.
+    pub async fn lookup_for_membership(&self, actor: &Prn, node_prn: &str, email: &str) -> Result<UserSummary, TenancyError> {
+        let prn = Prn::parse(node_prn.trim()).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
+        let claimed = TenancyNodeRef::from_prn(prn)?;
+        let stored = self
+            .nodes
+            .resolve_and_authorize(&self.authorize, actor, Action::AttachMembership, &claimed, LOOKUP_AUDIT_ACTION)
+            .await?;
+        let email = parse_email(email)?;
+        let found = self.links.find_user_by_email(&email).await?;
+        let mut detail = serde_json::json!({ "email": email.as_str(), "found": found.is_some() });
+        if let Some(view) = &found {
+            detail["user_prn"] = serde_json::Value::String(view.user.principal_id.canonical());
+        }
+        let entry = AuditEntry {
+            id: self.ids.new_audit_id(),
+            occurred_at: self.clock.now(),
+            actor_prn: Some(actor.canonical()),
+            action: LOOKUP_AUDIT_ACTION.to_string(),
+            resource_prn: Some(stored.canonical()),
+            outcome: AuditOutcome::Committed,
+            determining_policies: Vec::new(),
+            detail,
+            correlation_id: Some(self.ids.new_correlation_id()),
+        };
+        self.write_audit(&entry).await.map_err(|_| TenancyError::AuditStoreUnavailable)?;
+        let view = found.ok_or(TenancyError::NotFound)?;
+        Ok(UserSummary {
+            principal_id: view.user.principal_id,
+            email: view.user.email.as_str().to_string(),
+            display_name: view.user.display_name,
+            status: view.status,
+        })
+    }
+
+    /// Writes one audit entry in its own unit of work.
+    async fn write_audit(&self, entry: &AuditEntry) -> Result<(), RepositoryError> {
+        let tx = self.uow.begin().await?;
+        self.audit.record(&*tx, entry).await?;
+        tx.commit().await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::fakes::{FakeAuthorizer, InMemoryUserDirectory, seed_org, seed_project, seed_team, tenancy_nodes, test_stamp};
+    use crate::application::fakes::{
+        FailingRecord, FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryIdentityLinks, InMemoryUserDirectory, SeqIds, seed_org, seed_project, seed_team, tenancy_nodes, test_stamp,
+    };
     use chrono::{TimeZone, Utc};
-    use paigasus_iam_core::{Email, Membership, OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, User};
+    use paigasus_iam_core::{AuditLog, Email, Membership, OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, User};
     use uuid::Uuid;
 
     fn pid(n: u128) -> PrincipalId {
@@ -157,11 +231,18 @@ mod tests {
         svc: UserDirectoryService,
         authz: FakeAuthorizer,
         dir: InMemoryUserDirectory,
+        links: InMemoryIdentityLinks,
+        audit: FakeAuditLog,
+        uow: FakeUnitOfWork,
         tree: Tree,
     }
 
     /// O1 has T1 (P1). O2 has T2. No user and no membership yet.
     fn fixture() -> Fixture {
+        fixture_with(None)
+    }
+
+    fn fixture_with(audit_port: Option<Arc<dyn AuditLog>>) -> Fixture {
         let dir = InMemoryUserDirectory::default();
         let store = dir.store.clone();
         let o1 = seed_org(&store, 100);
@@ -170,15 +251,28 @@ mod tests {
         let o2 = seed_org(&store, 200);
         let t2 = seed_team(&store, &o2, 201);
         let authz = FakeAuthorizer::default();
+        let links = InMemoryIdentityLinks::default();
+        let audit = FakeAuditLog::default();
+        let uow = FakeUnitOfWork::default();
+        let clock = FixedClock::default();
+        clock.set(Utc.timestamp_opt(1_700_000_000, 0).unwrap());
         let svc = UserDirectoryService::new(UserDirectoryDeps {
             authorize: Authorize::new(Arc::new(authz.clone())),
             nodes: tenancy_nodes(&store),
             directory: Arc::new(dir.clone()),
+            links: Arc::new(links.clone()),
+            uow: Arc::new(uow.clone()),
+            audit: audit_port.unwrap_or_else(|| Arc::new(audit.clone()) as Arc<dyn AuditLog>),
+            ids: Arc::new(SeqIds::default()),
+            clock: Arc::new(clock),
         });
         Fixture {
             svc,
             authz,
             dir,
+            links,
+            audit,
+            uow,
             tree: Tree { o1, o2, t1, p1, t2 },
         }
     }
@@ -363,5 +457,103 @@ mod tests {
         };
         assert_eq!(decode_cursor(&encode_cursor(&key)), Ok(Some(key)));
         assert_eq!(decode_cursor(""), Ok(None));
+    }
+
+    fn lookup_user(f: &Fixture, n: u128, email: &str) {
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        f.links.seed_user(User::new(pid(n), Email::parse(email).unwrap(), "Anna".to_string(), None, None, now, now));
+    }
+
+    fn allow_attach(f: &Fixture) {
+        f.authz.allow(Action::AttachMembership, f.tree.o1.prn());
+    }
+
+    fn o1(f: &Fixture) -> String {
+        f.tree.o1.prn().canonical()
+    }
+
+    #[tokio::test]
+    async fn a_lookup_needs_attach_membership_on_the_node() {
+        let f = fixture();
+        lookup_user(&f, 10, "anna@x.io");
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert_eq!(f.authz.checks(), vec![(Action::AttachMembership, o1(&f))]);
+        assert_eq!(f.links.calls(), 0);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_memberships_alone_does_not_open_the_lookup() {
+        let f = fixture();
+        lookup_user(&f, 10, "anna@x.io");
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        assert_eq!(f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err(), TenancyError::Forbidden);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_lookup_hit_returns_the_summary_and_writes_one_record() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        let got = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap();
+        assert_eq!(got.principal_id, pid(10));
+        assert_eq!(got.email, "anna@x.io");
+        assert_eq!(got.display_name, "Anna");
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert_eq!(e.action, LOOKUP_AUDIT_ACTION);
+        assert_eq!(e.resource_prn, Some(o1(&f)));
+        assert_eq!(e.actor_prn, Some(actor().canonical()));
+        assert_eq!(e.outcome, AuditOutcome::Committed);
+        assert!(e.determining_policies.is_empty());
+        assert_eq!(e.detail, serde_json::json!({"email": "anna@x.io", "found": true, "user_prn": pid(10).canonical()}));
+        assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_miss_is_not_found_and_still_writes_one_record() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "nobody@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].action, LOOKUP_AUDIT_ACTION);
+        assert_eq!(entries[0].detail, serde_json::json!({"email": "nobody@x.io", "found": false}));
+        assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_email_is_invalid_and_writes_no_record() {
+        let f = fixture();
+        allow_attach(&f);
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "not-an-email").await.unwrap_err();
+        assert!(matches!(err, TenancyError::InvalidEmail(_)), "{err:?}");
+        assert!(f.audit.0.lock().unwrap().is_empty());
+        assert_eq!(f.uow.commits(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_node_is_not_found_and_writes_no_record() {
+        let f = fixture();
+        let unknown = OrganizationId::from_uuid(Uuid::from_u128(999));
+        let err = f.svc.lookup_for_membership(&actor(), &unknown.prn().canonical(), "anna@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+        assert_eq!(f.links.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_audit_write_fails_the_lookup_and_returns_no_user() {
+        let f = fixture_with(Some(Arc::new(FailingRecord)));
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::AuditStoreUnavailable);
+        assert_eq!(f.uow.commits(), 0);
     }
 }

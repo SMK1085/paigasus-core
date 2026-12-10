@@ -192,6 +192,10 @@ pub enum TenancyError {
     /// (`ConflictKind::ExternalIdentityExists`, `uq_external_identity_issuer_subject`).
     #[error("this external identity is linked to another user")]
     ExternalIdentityConflict,
+    /// SMA-928. The audit record of a `LookupUserForMembership` call could not be written. The
+    /// call returns no user (spec 5.3).
+    #[error("the audit record could not be written")]
+    AuditStoreUnavailable,
     /// SMA-774. Two tool names have the same match key (spec section 7).
     #[error("a tool with the same match key already exists")]
     ToolCatalogConflict,
@@ -250,6 +254,7 @@ impl TenancyError {
             Self::InvalidPagination => "invalid-pagination",
             Self::NothingToRename => "nothing-to-rename",
             Self::NotFound => "not-found",
+            Self::AuditStoreUnavailable => "store-unavailable",
             Self::ParentArchived => "parent-archived",
             Self::NodeArchived => "node-archived",
             Self::MissingOrgMembership => "missing-org-membership",
@@ -328,7 +333,7 @@ impl TenancyError {
             | Self::ToolPolicyHeldNotAcceptable
             | Self::ToolPolicyModeTransitionInvalid => ErrorClass::Precondition,
             Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
-            Self::ToolPolicyCompilerUnavailable => ErrorClass::Unavailable,
+            Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
             Self::Forbidden => ErrorClass::Forbidden,
             Self::Internal => ErrorClass::Internal,
@@ -398,6 +403,7 @@ impl TenancyError {
             | Self::ToolPolicyVersionConflict
             | Self::ToolPolicyRecompilePending
             | Self::ToolPolicyCompilerUnavailable
+            | Self::AuditStoreUnavailable
             | Self::ToolPolicyCompilerBusy
             | Self::ToolPolicyVersionNotFound
             | Self::ToolPolicyModeTransitionInvalid
@@ -526,6 +532,7 @@ mod tests {
             (TenancyError::ToolPolicyVersionConflict, "tool-policy-version-conflict", ErrorClass::Aborted),
             (TenancyError::ToolPolicyRecompilePending, "tool-policy-recompile-pending", ErrorClass::Precondition),
             (TenancyError::ToolPolicyCompilerUnavailable, "tool-policy-compiler-unavailable", ErrorClass::Unavailable),
+            (TenancyError::AuditStoreUnavailable, "store-unavailable", ErrorClass::Unavailable),
             (TenancyError::ToolPolicyCompilerBusy, "tool-policy-compiler-busy", ErrorClass::Exhausted),
             (TenancyError::ToolPolicyVersionNotFound, "tool-policy-version-not-found", ErrorClass::NotFound),
             (TenancyError::ToolPolicyModeTransitionInvalid, "tool-policy-mode-transition-invalid", ErrorClass::Precondition),

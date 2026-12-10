@@ -69,7 +69,7 @@ pub struct UserIdentityService {
 
 /// Parses an email and drops the raw input from the error. `DomainError::InvalidEmail` keeps
 /// the raw value, and this service keeps no caller value in an error.
-fn parse_email(raw: &str) -> Result<Email, TenancyError> {
+pub(crate) fn parse_email(raw: &str) -> Result<Email, TenancyError> {
     Email::parse(raw).map_err(|_| TenancyError::InvalidEmail(String::new()))
 }
 
@@ -253,10 +253,9 @@ impl UserIdentityService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::fakes::{FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryIdentityLinks, SeqIds};
-    use async_trait::async_trait;
+    use crate::application::fakes::{FailingRecord, FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryIdentityLinks, SeqIds};
     use chrono::{DateTime, TimeZone, Utc};
-    use paigasus_iam_core::{ApiKeyId, AuditFilter, RepositoryError, Transaction, User};
+    use paigasus_iam_core::{ApiKeyId, User};
     use serde_json::json;
 
     const ISSUER: &str = "https://idp.example.com/realms/main";
@@ -346,25 +345,6 @@ mod tests {
 
     fn fixture(allow: &[Action]) -> Fixture {
         fixture_with(allow, None)
-    }
-
-    /// An `AuditLog` whose in-transaction write always fails, to prove that a failed audit write
-    /// fails the call and never commits.
-    struct FailingRecord;
-
-    #[async_trait]
-    impl AuditLog for FailingRecord {
-        async fn record_out_of_band(&self, _e: &AuditEntry) -> Result<(), RepositoryError> {
-            unimplemented!("the identity calls audit inside the transaction")
-        }
-
-        async fn record(&self, _tx: &dyn Transaction, _e: &AuditEntry) -> Result<(), RepositoryError> {
-            Err(RepositoryError::Backend(Box::new(std::io::Error::other("audit sink down"))))
-        }
-
-        async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
-            unimplemented!("the identity calls never query")
-        }
     }
 
     /// Spec 5.1 and 11: each method asks for ITS OWN action, at Root, and asks first. The fake

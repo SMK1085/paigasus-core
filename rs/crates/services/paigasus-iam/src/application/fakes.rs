@@ -1449,6 +1449,25 @@ impl AuditLog for FakeAuditLog {
     }
 }
 
+/// An `AuditLog` whose in-transaction write always fails, to prove that a failed audit write
+/// fails the call and never commits (SMA-712, SMA-928).
+pub(crate) struct FailingRecord;
+
+#[async_trait]
+impl AuditLog for FailingRecord {
+    async fn record_out_of_band(&self, _e: &AuditEntry) -> Result<(), RepositoryError> {
+        unimplemented!("the callers audit inside the transaction")
+    }
+
+    async fn record(&self, _tx: &dyn Transaction, _e: &AuditEntry) -> Result<(), RepositoryError> {
+        Err(RepositoryError::Backend(Box::new(std::io::Error::other("audit sink down"))))
+    }
+
+    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+        unimplemented!("the callers never query")
+    }
+}
+
 /// An `AuditLog` whose out-of-band writes always fail — proves boot survives a failed audit
 /// write (SMA-477 D9). `record`/`query` are unreachable for this fake's only caller.
 #[derive(Clone, Default)]
