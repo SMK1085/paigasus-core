@@ -40,6 +40,9 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
   const [message, setMessage] = useState<string | null>(null);
   // Each typed draft takes the next number. An answer whose number is not the latest is dropped.
   const sequenceRef = useRef(0);
+  // Each typed draft, each selection and each mode change takes the next number. A lookup answer whose
+  // number is not the latest is dropped, so a late lookup cannot replace a later choice.
+  const intentRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
@@ -54,6 +57,7 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
     setText(trimmed);
     setMessage(null);
     sequenceRef.current += 1;
+    intentRef.current += 1;
     const mine = sequenceRef.current;
     if (timerRef.current !== null) clearTimeout(timerRef.current);
     if (trimmed.length < MIN_CHARS) {
@@ -83,10 +87,13 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
   }
 
   function onValueChange(value: string): void {
+    intentRef.current += 1;
+    const intent = intentRef.current;
     if (value.startsWith(FIND_PREFIX)) {
       setMessage(null);
       lookup(nodePrn, value.slice(FIND_PREFIX.length)).then(
         (result) => {
+          if (intentRef.current !== intent) return;
           if (result.ok) {
             setChosen(result.value);
             setAnswer(null);
@@ -97,6 +104,7 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
           }
         },
         () => {
+          if (intentRef.current !== intent) return;
           setMessage('The lookup failed. Try again.');
         },
       );
@@ -110,7 +118,14 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
     return (
       <div className="flex flex-col gap-1">
         <Input id={inputId} name="principalPrn" required autoComplete="off" />
-        <button type="button" className="self-start text-sm underline" onClick={() => setMode('search')}>
+        <button
+          type="button"
+          className="self-start text-sm underline"
+          onClick={() => {
+            intentRef.current += 1;
+            setMode('search');
+          }}
+        >
           Search for a user
         </button>
       </div>
@@ -141,7 +156,14 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
           {message}
         </p>
       )}
-      <button type="button" className="self-start text-sm underline" onClick={() => setMode('prn')}>
+      <button
+        type="button"
+        className="self-start text-sm underline"
+        onClick={() => {
+          intentRef.current += 1;
+          setMode('prn');
+        }}
+      >
         Enter a PRN
       </button>
     </div>

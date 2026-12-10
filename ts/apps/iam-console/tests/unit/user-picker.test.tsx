@@ -252,4 +252,77 @@ describe('UserPicker', () => {
 
     expect(await screen.findByText('The lookup failed. Try again.')).toBeTruthy();
   });
+
+  it('a_late_lookup_does_not_replace_a_later_selection', async () => {
+    const user = typer();
+    const BOB: PickerUser = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000b1', email: 'bob@example.com', displayName: 'Bob Kim', status: 'active' };
+    let finishLookup: (value: IamResult<PickerUser>) => void = () => {};
+    const lookup = vi.fn<Lookup>(() => new Promise((resolve) => (finishLookup = resolve)));
+    const search = vi.fn<Search>((_node, text) => ok(text === 'bob' ? [BOB] : []));
+    mount(search, lookup);
+
+    await enter(user, 'ann@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find ann@example.com' }));
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    await user.clear(screen.getByLabelText('User'));
+    await enter(user, 'bob');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Bob Kim <bob@example.com>' }));
+    expect(hidden()).toBe(BOB.prn);
+
+    await act(async () => {
+      finishLookup({ ok: true, value: ANN });
+      await Promise.resolve();
+    });
+    await settle(10);
+    expect(hidden()).toBe(BOB.prn);
+    expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe('Bob Kim <bob@example.com>');
+  });
+
+  it('a_late_lookup_failure_after_a_new_selection_shows_no_error', async () => {
+    const user = typer();
+    const BOB: PickerUser = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000b1', email: 'bob@example.com', displayName: 'Bob Kim', status: 'active' };
+    let failLookup: (reason: Error) => void = () => {};
+    const lookup = vi.fn<Lookup>(() => new Promise((_resolve, reject) => (failLookup = reject)));
+    const search = vi.fn<Search>((_node, text) => ok(text === 'bob' ? [BOB] : []));
+    mount(search, lookup);
+
+    await enter(user, 'ann@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find ann@example.com' }));
+    await user.clear(screen.getByLabelText('User'));
+    await enter(user, 'bob');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Bob Kim <bob@example.com>' }));
+
+    await act(async () => {
+      failLookup(new Error('network'));
+      await Promise.resolve();
+    });
+    await settle(10);
+    expect(screen.queryByText('The lookup failed. Try again.')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(hidden()).toBe(BOB.prn);
+  });
+
+  it('a_lookup_with_no_later_interaction_still_selects_its_result', async () => {
+    const user = typer();
+    let finishLookup: (value: IamResult<PickerUser>) => void = () => {};
+    const lookup = vi.fn<Lookup>(() => new Promise((resolve) => (finishLookup = resolve)));
+    mount(
+      vi.fn<Search>(() => ok([])),
+      lookup,
+    );
+    await enter(user, 'ann@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find ann@example.com' }));
+    await act(async () => {
+      finishLookup({ ok: true, value: ANN });
+      await Promise.resolve();
+    });
+    await settle(10);
+    expect(hidden()).toBe(ANN.prn);
+  });
 });
