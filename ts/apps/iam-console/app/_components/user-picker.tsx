@@ -120,7 +120,8 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
   const users = answer?.users ?? [];
   const items = users.map((user) => ({ value: user.prn, label: labelOf(user) }));
   if (chosen !== null && !items.some((item) => item.value === chosen.prn)) items.push({ value: chosen.prn, label: labelOf(chosen) });
-  if (answer !== null && answer.text === text && users.length === 0 && EMAIL.test(text)) items.push({ value: `${FIND_PREFIX}${text}`, label: `Find ${text}` });
+  if (answer !== null && answer.text === text && EMAIL.test(text) && !users.some((user) => user.email.toLowerCase() === text.toLowerCase()))
+    items.push({ value: `${FIND_PREFIX}${text}`, label: `Find ${text}` });
 
   return (
     <div className="flex flex-col gap-1">

@@ -156,6 +156,36 @@ describe('UserPicker', () => {
     expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe('Ann Lee <ann@example.com>');
   });
 
+  it('offers Find <email> when the search returns only a longer email that contains the text', async () => {
+    const user = typer();
+    const ELI: PickerUser = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a3', email: 'eli@corp.com', displayName: 'Eli Fox', status: 'active' };
+    mount(
+      vi.fn<Search>(() => ok([ELI])),
+      vi.fn<Lookup>(),
+    );
+
+    await enter(user, 'li@corp.com');
+    await settle();
+
+    expect(await screen.findByRole('option', { name: 'Eli Fox <eli@corp.com>' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Find li@corp.com' })).toBeTruthy();
+  });
+
+  it('offers no Find entry when a result has the typed email, compared without case', async () => {
+    const user = typer();
+    const LI: PickerUser = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a4', email: 'Li@Corp.com', displayName: 'Li Wu', status: 'active' };
+    mount(
+      vi.fn<Search>(() => ok([LI])),
+      vi.fn<Lookup>(),
+    );
+
+    await enter(user, 'li@corp.com');
+    await settle();
+
+    expect(await screen.findByRole('option', { name: 'Li Wu <Li@Corp.com>' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Find li@corp.com' })).toBeNull();
+  });
+
   it('shows No user has this email. on a lookup miss', async () => {
     const user = typer();
     const search = vi.fn<Search>(() => ok([]));
