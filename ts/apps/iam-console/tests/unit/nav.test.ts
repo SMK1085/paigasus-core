@@ -30,7 +30,7 @@ const byLabel = (entries: ReturnType<typeof buildNavEntries>) => Object.fromEntr
 
 describe('buildNavEntries', () => {
   it('lists Organizations, Audit and Dead letters, in that order, with full-path hrefs when everything is available, and no other console', () => {
-    const entries = buildNavEntries({ iam: iamUp(['iam.audit', 'iam.deadletters']), auditAllowed: true, deadLettersAllowed: true });
+    const entries = buildNavEntries({ iam: iamUp(['iam.audit', 'iam.deadletters']), auditAllowed: true, deadLettersAllowed: true, usersAllowed: false });
     expect(entries.map((e) => [e.label, e.zone, e.href, e.state.state])).toEqual([
       ['Organizations', 'iam', '/iam/orgs', 'available'],
       ['Audit', 'iam', '/iam/audit', 'available'],
@@ -39,7 +39,7 @@ describe('buildNavEntries', () => {
   });
 
   it('groups Organizations under Directory, and Audit and Dead letters under Administration (SMA-783)', () => {
-    const entries = buildNavEntries({ iam: iamUp(['iam.audit', 'iam.deadletters']), auditAllowed: true, deadLettersAllowed: true });
+    const entries = buildNavEntries({ iam: iamUp(['iam.audit', 'iam.deadletters']), auditAllowed: true, deadLettersAllowed: true, usersAllowed: false });
     expect(entries.map((e) => [e.label, e.group])).toEqual([
       ['Organizations', 'Directory'],
       ['Audit', 'Administration'],
@@ -47,26 +47,36 @@ describe('buildNavEntries', () => {
     ]);
   });
 
+  it('shows Users in Directory only when usersAllowed', () => {
+    const on = buildNavEntries({ iam: iamUp([]), auditAllowed: false, deadLettersAllowed: false, usersAllowed: true });
+    expect(on.map((e) => [e.label, e.href, e.group])).toEqual([
+      ['Organizations', '/iam/orgs', 'Directory'],
+      ['Users', '/iam/users', 'Directory'],
+    ]);
+    const off = buildNavEntries({ iam: iamUp([]), auditAllowed: false, deadLettersAllowed: false, usersAllowed: false });
+    expect(off.map((e) => e.label)).toEqual(['Organizations']);
+  });
+
   it('makes Audit absent when IAM does not report iam.audit', () => {
-    const entries = byLabel(buildNavEntries({ iam: iamUp([]), auditAllowed: true, deadLettersAllowed: false }));
+    const entries = byLabel(buildNavEntries({ iam: iamUp([]), auditAllowed: true, deadLettersAllowed: false, usersAllowed: false }));
     expect(entries['Audit']?.state).toEqual({ state: 'absent' });
     expect(entries['Organizations']?.state).toEqual({ state: 'available' });
   });
 
   it('omits Audit when mayI says no', () => {
-    const entries = byLabel(buildNavEntries({ iam: iamUp(['iam.audit']), auditAllowed: false, deadLettersAllowed: false }));
+    const entries = byLabel(buildNavEntries({ iam: iamUp(['iam.audit']), auditAllowed: false, deadLettersAllowed: false, usersAllowed: false }));
     expect(entries['Audit']).toBeUndefined();
   });
 
   it('disables the IAM entries with a reason when IAM is degraded', () => {
-    const entries = byLabel(buildNavEntries({ iam: IAM_DOWN, auditAllowed: true, deadLettersAllowed: true }));
+    const entries = byLabel(buildNavEntries({ iam: IAM_DOWN, auditAllowed: true, deadLettersAllowed: true, usersAllowed: false }));
     expect(entries['Organizations']?.state).toEqual(DEGRADED);
     expect(entries['Audit']?.state).toEqual(DEGRADED);
     expect(entries['Dead letters']?.state).toEqual(DEGRADED);
   });
 
   it('makes the IAM entries absent when IAM is absent', () => {
-    const entries = byLabel(buildNavEntries({ iam: IAM_ABSENT, auditAllowed: true, deadLettersAllowed: true }));
+    const entries = byLabel(buildNavEntries({ iam: IAM_ABSENT, auditAllowed: true, deadLettersAllowed: true, usersAllowed: false }));
     expect(entries['Organizations']?.state).toEqual({ state: 'absent' });
     expect(entries['Audit']?.state).toEqual({ state: 'absent' });
     expect(entries['Dead letters']?.state).toEqual({ state: 'absent' });
@@ -74,7 +84,7 @@ describe('buildNavEntries', () => {
 
   it('takes EVERY entry’s state from navStateOf()', () => {
     navStateOf.mockClear();
-    const entries = buildNavEntries({ iam: iamUp(['iam.audit', 'iam.deadletters']), auditAllowed: true, deadLettersAllowed: true });
+    const entries = buildNavEntries({ iam: iamUp(['iam.audit', 'iam.deadletters']), auditAllowed: true, deadLettersAllowed: true, usersAllowed: false });
     expect(navStateOf).toHaveBeenCalledTimes(entries.length);
     expect(navStateOf.mock.results.map((r) => r.value as unknown)).toEqual(entries.map((e) => e.state));
   });
@@ -125,7 +135,7 @@ describe('the Dead letters entry', () => {
     ['denied, IAM degraded', iamDown(['iam.deadletters']), false, undefined],
     ['denied, IAM absent', IAM_ABSENT, false, undefined],
   ])('%s', (_label, iam, allowed, expected) => {
-    const entry = byLabel(buildNavEntries({ iam, auditAllowed: true, deadLettersAllowed: allowed }))['Dead letters'];
+    const entry = byLabel(buildNavEntries({ iam, auditAllowed: true, deadLettersAllowed: allowed, usersAllowed: false }))['Dead letters'];
     expect(entry?.state).toEqual(expected);
     if (expected !== undefined) expect(entry?.href).toBe('/iam/dead-letters');
   });

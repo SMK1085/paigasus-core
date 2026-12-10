@@ -60,7 +60,7 @@ import type { DescMessage, DescService, MessageInitShape, MessageShape } from '@
 import { Code, ConnectError, type ConnectRouter, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema, ServiceInfoService } from '@paigasus/proto';
-import { AuditService, AuthnService, AuthorizationService, OutboxService, ServiceAccountService, TenancyService } from '@paigasus/proto/iam';
+import { AuditService, AuthnService, AuthorizationService, OutboxService, ServiceAccountService, TenancyService, UserService } from '@paigasus/proto/iam';
 
 /** IAM's error domain on the wire (ErrorDomain.IAM through the registry's mapping rule). */
 export const IAM_ERROR_DOMAIN = 'iam.paigasus.io';
@@ -92,6 +92,8 @@ const SERVICES = {
   serviceAccounts: ServiceAccountService,
   // SMA-629. No default answers, like `audit`: an unscripted dead-letter RPC answers Unimplemented.
   outbox: OutboxService,
+  // SMA-928. No default answers: an unscripted user RPC answers Unimplemented.
+  users: UserService,
 } as const;
 
 type ServiceMap = typeof SERVICES;

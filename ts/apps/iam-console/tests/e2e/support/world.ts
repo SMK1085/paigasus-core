@@ -68,6 +68,8 @@ export const ALL_ACTIONS = [
   'AttachMembership',
   'DetachMembership',
   'ListAuditLog',
+  // SMA-928: the Users nav entry.
+  'SearchUsers',
   // SMA-629: the Dead letters nav entry.
   'ListOutboxDeadLetters',
   // SMA-661: the replay affordance of the dead-letters page. Without it the default world DENIES

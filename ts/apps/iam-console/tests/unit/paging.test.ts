@@ -15,6 +15,7 @@ import {
   parseEventType,
   parseOffset,
   parseParkedBound,
+  parseSearchText,
   standardInstant,
 } from '../../lib/paging';
 
@@ -258,5 +259,17 @@ describe('listHref', () => {
     expect(listHref('/iam/dead-letters', { eventType: 'a', parkedFrom: '', parkedTo: '2026-09-20T00:00:00.000Z', cursor: 'c2' })).toBe(
       '/iam/dead-letters?eventType=a&parkedTo=2026-09-20T00%3A00%3A00.000Z&cursor=c2',
     );
+  });
+});
+
+describe('parseSearchText', () => {
+  it('trims, takes the first array value, accepts 200 chars and refuses 201', () => {
+    expect(parseSearchText(undefined)).toEqual({ ok: true, text: '' });
+    expect(parseSearchText('  ada  ')).toEqual({ ok: true, text: 'ada' });
+    expect(parseSearchText([' a ', 'b'])).toEqual({ ok: true, text: 'a' });
+    expect(parseSearchText('x'.repeat(200))).toEqual({ ok: true, text: 'x'.repeat(200) });
+    const refused = parseSearchText('x'.repeat(201));
+    if (refused.ok) throw new Error('expected a refusal');
+    expect(refused.error.presentation).toBe('invalid-input');
   });
 });

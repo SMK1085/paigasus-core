@@ -107,6 +107,38 @@ export function parseCursor(raw: string | readonly string[] | undefined): Parsed
   return value.length > MAX_CURSOR_LENGTH ? { ok: false, error: cursorTooLong() } : { ok: true, cursor: value };
 }
 
+/** The longest user-search text the console forwards to IAM, in characters. */
+export const MAX_SEARCH_TEXT = 200;
+
+/** What `parseSearchText` answers: the text to send to IAM ('' for none), or the error the page renders. */
+export type ParsedSearchText = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: PaigasusError };
+
+/** A search text longer than the console forwards. Like `cursorTooLong`, it never reached IAM. */
+function searchTextTooLong(): PaigasusError {
+  return {
+    presentation: 'invalid-input',
+    domain: null,
+    reason: null,
+    rawReason: null,
+    rawDomain: null,
+    message: 'The search text is too long.',
+    correlationId: null,
+    requestId: null,
+    retryable: false,
+    metadata: {},
+    transport: { kind: 'http', status: 400 },
+  };
+}
+
+/**
+ * The user-search text: the first value, trimmed. A value past MAX_SEARCH_TEXT is REPORTED as
+ * invalid, never cut, for the same reason as `parseCursor`.
+ */
+export function parseSearchText(raw: string | readonly string[] | undefined): ParsedSearchText {
+  const text = (first(raw) ?? '').trim();
+  return text.length > MAX_SEARCH_TEXT ? { ok: false, error: searchTextTooLong() } : { ok: true, text };
+}
+
 /**
  * The longest event-type filter the console forwards, in characters. It is the console's bound for a
  * short identifier (lib/form.ts's `slugField`). IAM matches `event_type` exactly, so the bound only
