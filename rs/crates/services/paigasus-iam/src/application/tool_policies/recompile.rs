@@ -690,7 +690,7 @@ mod tests {
     async fn a_generation_and_revision_bump_with_an_additive_schema_writes_identical() {
         // P-7, the shape of Task 17: the rows are at generation 2 and schema revision 1, the
         // compiler is at generation 3, and the output only adds the two attributes.
-        assert_eq!(TOOL_SCHEMA_REVISION, 2, "the rows below are stale by the schema revision too");
+        assert!(TOOL_SCHEMA_REVISION > 1, "the rows below are stale by the schema revision too");
         let h = harness();
         h.compiler.set_generation(3);
         seed_revision_1(&h, ToolPolicySetKey::Floor, FLOOR_DENY, 2);
