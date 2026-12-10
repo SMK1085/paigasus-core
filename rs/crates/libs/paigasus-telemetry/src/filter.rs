@@ -275,12 +275,18 @@ mod tests {
         assert_eq!(r.seen.lock().unwrap().len(), 0);
         assert_eq!(r.observer.0.lock().unwrap().len(), 0);
         assert_eq!(r.in_flight.load(Ordering::SeqCst), 0);
+        // Mask "1" has only bit 0 set, so the exporter with index 1 must not pass it.
+        let r1 = rig(1, false, 10);
+        r1.filter.on_end(plain("1"));
+        assert_eq!(r1.seen.lock().unwrap().len(), 0);
+        assert_eq!(r1.observer.0.lock().unwrap().len(), 0);
+        assert_eq!(r1.in_flight.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn a_span_with_the_bit_is_passed() {
         let r = rig(1, false, 10);
-        r.filter.on_end(plain("3"));
+        r.filter.on_end(plain("2"));
         assert_eq!(r.seen.lock().unwrap().len(), 1);
         assert_eq!(r.in_flight.load(Ordering::SeqCst), 1);
     }
@@ -317,13 +323,27 @@ mod tests {
     #[test]
     fn every_string_value_is_cut_to_32_kib() {
         let r = rig(0, true, 10);
-        let big = || vec![KeyValue::new("k", "a".repeat(40000))];
+        let big = || {
+            vec![
+                KeyValue::new("k", "a".repeat(40000)),
+                KeyValue::new("arr", Value::Array(Array::String(vec![StringValue::from("b".repeat(40000))]))),
+            ]
+        };
         r.filter.on_end(span_with("1", big(), big(), big()));
         let seen = r.seen.lock().unwrap();
         let span = &seen[0];
         assert_eq!(len_of(&span.attributes[0]), 32768);
         assert_eq!(len_of(&span.events.events[0].attributes[0]), 32768);
         assert_eq!(len_of(&span.links.links[0].attributes[0]), 32768);
+        for attrs in [&span.attributes, &span.events.events[0].attributes, &span.links.links[0].attributes] {
+            match &attrs[1].value {
+                Value::Array(Array::String(items)) => {
+                    assert_eq!(items.len(), 1);
+                    assert_eq!(items[0].as_str().len(), 32768);
+                }
+                other => panic!("not a string array: {other:?}"),
+            }
+        }
     }
 
     #[test]
