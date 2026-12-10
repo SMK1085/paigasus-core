@@ -720,9 +720,9 @@ when you do not need them.
 A maintainer sets a service version by hand. release-plz does not process these crates, because
 their Cargo manifests set `publish = false` (SMA-658, spec § 3.1).
 
-Before you release a service for the first time, create both registry repositories:
-`ghcr.io/smk1085/paigasus-<svc>` and `docker.io/smaschek/paigasus-<svc>`. Set the Docker Hub
-repository to public. The `decide` step logs in first, then reads Docker Hub. A missing or private
+Before you release a service for the first time, create the Docker Hub repository
+`docker.io/smaschek/paigasus-<svc>` and set it to public. You cannot create the GHCR package
+`ghcr.io/smk1085/paigasus-<svc>` in advance: the first push makes it (step 5). The `decide` step logs in first, then reads Docker Hub. A missing or private
 repository sends a 401 answer. The step treats a 401 answer as a fatal error, not as "no image
 yet".
 
@@ -749,22 +749,22 @@ yet".
 5. After the first push of a new package, set the GHCR package to public and link it to the
    repository. GitHub makes every new package private.
 
-### First release of the agent-host chain (SMA-911)
+### First release of a new chain: the agent-host example (SMA-911)
 
-SMA-911 adds the chain `agent-host` at version `0.4.0`. The merge to `main` plans the tag
-`paigasus-agent-host-v0.4.0`, and `images-build-agent-host` starts at once. The publish job waits
-for the approval. Do these steps in this sequence:
+SMA-911 added the chain `agent-host` at version `0.4.0`. Release run 48573056447 published it on
+2026-12-10, in this sequence. Use the same sequence for the next new chain.
 
-1. Before you approve, create the Docker Hub repository `docker.io/smaschek/paigasus-agent-host`
-   and set it to public. Without it, the `decide` step gets a 401 answer and fails.
-2. Approve the `release-approval` environment for `approve-images-agent-host`.
-3. After the first push, set the GHCR package `paigasus-agent-host` to public and link it to the
-   repository.
-4. At once, open the pull request that removes `UNRELEASED_CHAINS["agent-host"]` from
-   `ci/helm-render/helm_render.py`. The same pull request restores the self-test assertion that
-   `UNRELEASED_CHAINS` "must ship empty". Until that pull request merges, `repo:helm-render` row 8c
-   is red for every pull request that touches a `repo:helm-render` input, because the entry names
-   a chain that now has a tag.
+1. Before the approval, create the Docker Hub repository `docker.io/smaschek/paigasus-<svc>` and
+   set it to public. Without it, the `decide` step gets a 401 answer and fails.
+2. Merge. The `plan` job selects the chain, and its image builds start at once.
+3. Approve the `release-approval` environment for `approve-images-<svc>`.
+4. After the first push, check the GHCR package `paigasus-<svc>`. The agent-host package was
+   already public after its first push (an anonymous pull of the manifest returned 200). If the
+   package is private, set it to public. Link it to the repository.
+5. At once, merge the pull request that removes the chain's `UNRELEASED_CHAINS` entry from
+   `ci/helm-render/helm_render.py`. Until it merges, `repo:helm-render` row 8c is red for every
+   pull request that touches a `repo:helm-render` input, because the entry names a chain that now
+   has a tag.
 
 ### Verify a published image
 
