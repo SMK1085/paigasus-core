@@ -32,7 +32,7 @@ figment = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util"] }
 # `adapters::http` and `adapters::boot` — the routes, the JSON bodies and the shared layers.
 axum = { workspace = true }
 serde_json = { workspace = true }
@@ -55,11 +55,14 @@ paigasus-helikon = { version = "=0.12.0", default-features = false, features = [
 # `rustls-no-provider` feature keeps aws-lc out; the client constructor installs `ring`.
 paigasus-helikon-providers-anthropic = { version = "=0.5.0", default-features = false, features = ["rustls-no-provider"] }
 # `application::lease_keeper` — the cancellation token. It is the type that Helikon re-exports.
-tokio-util = { workspace = true }
+# `adapters::egress::sidecar_sealer` — the length-delimited codec of the control socket.
+tokio-util = { workspace = true, features = ["codec"] }
 paigasus-agent-host-core = { workspace = true }
 # `adapters::persistence::credential_store` — the `CredentialVault` port, its rows and the host
 # overlap rule (SMA-919). A path dependency, as in the egress-proxy sidecar.
 paigasus-egress-core = { path = "../../libs/paigasus-egress-core", version = "0.0.0" }
+# `adapters::egress::sidecar_sealer` — the request frame and the plaintext are zeroized.
+zeroize = { workspace = true }
 # `adapters::persistence::credential_store` — the `cidr[]` column of the private ranges.
 ipnet = { workspace = true }
 # `adapters::persistence::credential_store` — the record times of `CredentialRecord`.

@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod boot;
 pub mod clock;
+pub mod egress;
 pub mod grpc;
 pub mod helikon;
 pub mod http;

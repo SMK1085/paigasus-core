@@ -186,3 +186,14 @@
 # password_file = "/run/secrets/smtp-password"   # the password; a trailing line break is removed
 # extra_ca_bundle_path = "/etc/ssl/smtp-extra.pem"   # ADDs to the webpki roots of the SMTP client. Roots only
 # allow_plaintext = false                 # allow tls = "none". For local tests and development only
+
+# The egress proxy and the credential vault (SMA-919). No [egress] section means no credential API.
+# The agent host seals a credential secret through the control socket of the sidecar. It never
+# holds a key.
+# [egress]
+# control_socket = "/run/egress/control.sock"   # required. An absolute path. The socket of the sidecar
+# allow_domains = []                      # the host patterns that a credential or an agent may name: exact hosts and "*.base". Not a public suffix
+# allowed_ports = [443]                   # the ports that a credential host may use. At least one, each 1 to 65535
+# allow_private_cidrs = []                # the private ranges that a credential may allow, for example "10.0.0.0/8"
+# max_credentials_per_principal = 32      # the most credentials of one principal. Range 1 to 1024
+# seal_timeout_secs = 10                  # the time limit of one seal call to the sidecar. Range 1 to 60
