@@ -560,6 +560,7 @@ fn service_with(db: &DatabaseConnection, compiler: GatedCompiler) -> paigasus_ia
     ToolPolicyService::new(ToolPolicyServiceDeps {
         repo: std::sync::Arc::new(PgToolPolicies::new(db.clone())),
         agent_repo: std::sync::Arc::new(paigasus_iam::adapters::persistence::PgAgentPolicyRepository::new(db.clone())),
+        mcp: std::sync::Arc::new(paigasus_iam::adapters::persistence::PgMcpServerRepository::new(db.clone())),
         orgs: std::sync::Arc::new(PgOrganizationRepository::new(db.clone(), Generations::memory())),
         compiler: std::sync::Arc::new(compiler),
         authorize: Authorize::new(std::sync::Arc::new(AllowAll)),
@@ -573,6 +574,7 @@ fn service_with(db: &DatabaseConnection, compiler: GatedCompiler) -> paigasus_ia
             max_window_ms: 3_600_000,
             max_catalog_response_bytes: 2_097_152,
             history_conditions: false,
+            max_mcp_servers: 50,
         },
         ids: KernelIdGenerator,
         clock: SystemClock,
