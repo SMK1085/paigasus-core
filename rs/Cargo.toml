@@ -114,6 +114,8 @@ tokio-util = { version = "0.7", default-features = false }
 thiserror = "2"
 # idna: IDNA/punycode conversion for host patterns and the Public Suffix List (SMA-919).
 idna = "1"
+ipnet = { version = "2", features = ["serde"] }
+zeroize = "1"
 # jiff: core time type (SMA-786 section 6.2). Helikon core 0.8 and croner 5 need jiff 1 (SMA-851).
 # SMA-788 §5.1, C7, C8: the bundled tz database, so no timer code reads the host zoneinfo.
 jiff = { version = "1", features = ["tzdb-bundle-always"] }

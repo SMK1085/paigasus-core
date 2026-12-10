@@ -11,6 +11,9 @@ publish = false
 thiserror = { workspace = true }
 serde = { workspace = true }
 idna = { workspace = true }
+http = { workspace = true }
+ipnet = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
