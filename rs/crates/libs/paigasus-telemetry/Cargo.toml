@@ -14,6 +14,8 @@ serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 url.workspace = true
 http.workspace = true
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace"] }
 
 [dev-dependencies]
 tempfile = "3"
