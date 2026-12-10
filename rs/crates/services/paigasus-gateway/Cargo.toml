@@ -43,12 +43,10 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 # `adapters::iam::client` — the outbound IAM gRPC adapter. `tonic` provides the `Channel`,
 # `Request`, `metadata::MetadataValue`, and `transport::{ClientTlsConfig, Certificate,
-# Identity}` used to dial IAM. TLS features: `tls-ring` selects the RING rustls CryptoProvider
-# (this workspace is ring-only — NEVER `tls-aws-lc`, which links a second provider and panics
-# rustls 0.23 at first TLS use); `tls-native-roots` supplies the platform trust store for the
-# system-trust (no custom-CA) path. Cargo unions features workspace-wide, so both stay
-# ring-backed and `aws-lc-rs` remains absent from Cargo.lock.
-tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"] }
+# Identity}` used to dial IAM. TLS features: `tls-aws-lc` selects the aws-lc-rs rustls
+# CryptoProvider (the one provider of this workspace, SMA-912, ADR-0029); `tls-native-roots`
+# supplies the platform trust store for the system-trust (no custom-CA) path.
+tonic = { workspace = true, features = ["tls-aws-lc", "tls-native-roots"] }
 # `adapters::http::auth::is_identity_not_provisioned` reads `google.rpc.ErrorInfo` off an IAM
 # `Status` (SMA-504) via `tonic_types::StatusExt::get_error_details`/`ErrorDetails::error_info`;
 # the test harness also builds fake `Status`es carrying `ErrorDetails` with it.
@@ -69,10 +67,8 @@ secrecy = { version = "0.10", features = ["serde"] }
 # `adapters::openai::client::OpenAiClient` — the outbound OpenAI egress adapter (G6). The
 # workspace pins reqwest WITHOUT `stream`; `features = ["stream"]` adds `Response::bytes_stream()`
 # for the UNBUFFERED streaming path (cargo unions features workspace-wide, so this just enables
-# `stream` build-wide). The TLS feature is UNTOUCHED — the workspace baseline `rustls-no-provider`
-# already resolves to the RING provider here (Cargo.lock has `ring`, no `aws-lc-rs`); a second
-# provider would panic rustls 0.23 at first TLS use (see gateway-iam-integration-facts.md).
-rustls = { workspace = true }
+# `stream` build-wide). The TLS feature is UNTOUCHED — the workspace baseline `rustls` feature
+# resolves to the aws-lc-rs provider, so no code installs one (SMA-912, ADR-0029).
 reqwest = { workspace = true, features = ["stream"] }
 # `bytes::Bytes` is the request/response body currency at the egress boundary — the caller's
 # ORIGINAL raw request bytes flow upstream verbatim, and the non-stream response comes back as
@@ -84,6 +80,8 @@ bytes = { workspace = true }
 futures = { workspace = true }
 # `service_info` — the shared ServiceInfo builder + HTTP DTO (SMA-505).
 paigasus-service-info = { workspace = true }
+# `main.rs` logs `describe()` at boot (SMA-912).
+paigasus-tls = { workspace = true }
 # `domain::resolve_org` (SMA-635) parses and builds org PRNs with the kernel `Prn` API. The
 # `tool-policy` feature (SMA-752) brings Cedar into the gateway ON PURPOSE (ADR-0027 (e)): the tool
 # policy evaluates Cedar here, also through gateway-core. paigasus-iam-core stays out: the gateway
@@ -122,7 +120,7 @@ hmac = "0.13"
 base64 = { workspace = true }
 rand = { workspace = true }
 # SMA-752 § 6.3.5: the core NATS subscription on `iam.policy.>` that invalidates the tool-policy
-# cache. The workspace line selects the ring provider (no aws-lc-rs). The `kv` feature is for the generation
+# cache. The workspace line selects the aws-lc-rs provider. The `kv` feature is for the generation
 # bucket of the decision log (SMA-821).
 async-nats = { workspace = true, features = ["kv"] }
 # The same creds callback that IAM uses (SMA-493 D8): it re-reads the creds file on every connect
@@ -150,7 +148,7 @@ paigasus-test-docker = { workspace = true }
 # SMA-677: the Redis image type, `ContainerAsync` and `ExecCommand` for the raw `redis-cli` reads
 # (the single-site gate bans a second Rust Redis client in tests). Already in Cargo.lock via IAM.
 # SMA-752 Task 18 (preflight F11): `nats` for the tool-policy NATS tests. Already in Cargo.lock via IAM.
-testcontainers-modules = { version = "0.15", features = ["redis", "nats"] }
+testcontainers-modules = { version = "0.15", default-features = false, features = ["redis", "nats"] }
 # SMA-677: unit tests read the limit metrics from a local DebuggingRecorder instead of the
 # process-global Prometheus recorder. Same line as paigasus-iam's.
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
@@ -168,7 +166,7 @@ tempfile = "3"
 # the convention paigasus-iam records in tests/support/mod.rs ("no committed PEM/JWK fixtures").
 # Only the cert minter — deliberately NOT axum-server, since no gateway test starts a TLS
 # listener (SMA-558 D6).
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 
 # The shared log-capture helper for the auth and chat tests (SMA-689, spec D3). Listed a second
 # time, here, so that the `test-support` feature reaches test builds only, never the shipped

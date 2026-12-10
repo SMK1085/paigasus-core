@@ -18,3 +18,13 @@ pub(crate) mod timer_rows;
 pub mod timer_store;
 
 pub use migration::{MIGRATION_TABLE, Migrator};
+
+#[cfg(test)]
+mod tests {
+    /// sea-orm has no aws-lc runtime feature. The direct `sqlx` line in Cargo.toml turns on
+    /// `tls-rustls-aws-lc-rs`. Without it, `PgSslMode::Prefer` connects in plaintext (SMA-912 G6).
+    #[test]
+    fn sqlx_is_built_with_tls() {
+        assert!(sqlx_core::net::tls::available(), "sqlx has no TLS: the direct sqlx line in Cargo.toml is missing its TLS feature");
+    }
+}

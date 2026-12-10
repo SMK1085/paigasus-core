@@ -153,6 +153,7 @@ async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
     config.validate()?;
     paigasus_logging::init("paigasus-agent-host", &config.log_level);
+    tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
     for warning in config.startup_warnings() {
         tracing::warn!("{warning}");
     }

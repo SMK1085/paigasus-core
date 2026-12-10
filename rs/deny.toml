@@ -44,8 +44,8 @@ allow = [                   # v2: anything NOT listed is denied
 confidence-threshold = 0.8
 unused-allowed-license = "allow"   # don't warn on allowlist entries no crate matches yet (near-empty lock)
 exceptions = [
-  # sea-orm's runtime-tokio-rustls -> sqlx-core pulls webpki-roots (the embedded Mozilla
-  # root-CA bundle) for TLS cert validation. Its data license is CDLA-Permissive-2.0 —
+  # sqlx's `tls-rustls-aws-lc-rs` (the direct sqlx line in agent-host and iam) pulls webpki-roots
+  # (the embedded Mozilla root-CA bundle) for TLS cert validation. Its data license is CDLA-Permissive-2.0 —
   # a permissive (non-copyleft) data license, not code-copyleft — which predates this repo's
   # allow-list. Covers both the legacy 0.26.x series and the 1.x it now re-exports from.
   { name = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
@@ -66,10 +66,9 @@ exceptions = [
 multiple-versions = "warn"  # duplicates common early-stage — surface, don't block
 wildcards = "deny"          # "*" version reqs are a hygiene smell; the catalog uses none
 deny = [
-  { crate = "aws-lc-rs", reason = "ring-only workspace: a second rustls provider panics at first TLS use (SMA-786 §3)" },
-  { crate = "aws-lc-sys", reason = "ring-only workspace (SMA-786 §3)" },
   { crate = "openssl-sys", reason = "rustls-only workspace: no system OpenSSL (SMA-786 §3)" },
   { crate = "native-tls", reason = "rustls-only workspace (SMA-786 §3)" },
+  { crate = "ring", reason = "aws-lc-rs is the one rustls provider; ring must leave the resolved graph (ADR-0029, SMA-912 G3)" },
 ]
 
 [sources]

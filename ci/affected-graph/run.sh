@@ -403,9 +403,11 @@ run_suite() {
   # SAFETY OF THE NAME FILTER: `assert_task_case` matches the task NAMES build/test/lint across
   # every project, so a same-named task elsewhere would enter this set. One premise makes that safe
   # and it must be stated narrowly: `repo` declares no task named build/test/lint (verify:
-  # `moon query tasks`). The py/ts side is no longer a premise but an ASSERTION — the three tasks
-  # that key on `rs/Cargo.lock` are listed below, so a fourth one appearing shows up here as an
+  # `moon query tasks`). The py/ts side is no longer a premise but an ASSERTION — the three py/ts
+  # tasks that key on `rs/Cargo.lock` are listed below, so a fourth one appearing shows up here as an
   # `unexpected` row rather than passing silently. Add it if intended; do not widen the filter.
+  # `paigasus-tls-rs:test` also keys on `rs/Cargo.lock` (SMA-912 G5). It is an rs task, and it
+  # appears in the expected list below next to the rs `:lint` tasks.
   #
   # The py CONFIGURATION ROOT's tasks (py:test/lint/fmt/typecheck) are deliberately absent. They do
   # not key on these files: `run py` alone serves a CACHED wheel and cannot observe a Rust change
@@ -414,13 +416,13 @@ run_suite() {
   # coverage.
   # SMA-635: gateway-console-ts:test-e2e keys on the gateway's sources and upstreams (its playground project runs the real binary).
   run_task_case "lockfile->all-lint" "rs/Cargo.lock" \
-    "paigasus-agent-host-core-rs:lint,paigasus-agent-host-rs:lint,paigasus-cloudevents-rs:lint,paigasus-egress-core-rs:lint,paigasus-egress-proxy-rs:lint,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:lint,paigasus-iam-core-rs:lint,paigasus-iam-rs:lint,paigasus-kernel-parity-rs:lint,paigasus-kernel-py:test,paigasus-kernel-rs:lint,paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-logging-rs:lint,paigasus-nats-creds-rs:lint,paigasus-node-bindings-rs:lint,paigasus-observability-rs:lint,paigasus-proto-derive-rs:lint,paigasus-proto-rs:lint,paigasus-py-bindings-rs:lint,paigasus-redis-rs:lint,paigasus-service-info-rs:lint,paigasus-test-docker-rs:lint,paigasus-wasm-rs:lint,gateway-console-ts:test-e2e"
+    "paigasus-agent-host-core-rs:lint,paigasus-agent-host-rs:lint,paigasus-cloudevents-rs:lint,paigasus-egress-core-rs:lint,paigasus-egress-proxy-rs:lint,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:lint,paigasus-iam-core-rs:lint,paigasus-iam-rs:lint,paigasus-kernel-parity-rs:lint,paigasus-kernel-py:test,paigasus-kernel-rs:lint,paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-logging-rs:lint,paigasus-nats-creds-rs:lint,paigasus-node-bindings-rs:lint,paigasus-observability-rs:lint,paigasus-proto-derive-rs:lint,paigasus-proto-rs:lint,paigasus-py-bindings-rs:lint,paigasus-redis-rs:lint,paigasus-service-info-rs:lint,paigasus-test-docker-rs:lint,paigasus-tls-rs:lint,paigasus-tls-rs:test,paigasus-wasm-rs:lint,gateway-console-ts:test-e2e"
   # CI-traversal twin of lockfile->all-lint. A Cargo.lock touch reaches every crate through `lint`'s
-  # workspace inputs (SMA-534) and the three FFI tasks through theirs (SMA-546) — through INPUTS,
+  # workspace inputs (SMA-534) and the three FFI tasks through theirs (SMA-546), and `paigasus-tls-rs:test` through its own (SMA-912 G5) — through INPUTS,
   # not dependsOn — so this set is expected to equal the deep one.
   # SMA-635: gateway-console-ts:test-e2e keys on the gateway's sources and upstreams (its playground project runs the real binary).
   run_task_case_ci "lockfile->all-lint-ci" "rs/Cargo.lock" \
-    "paigasus-agent-host-core-rs:lint,paigasus-agent-host-rs:lint,paigasus-cloudevents-rs:lint,paigasus-egress-core-rs:lint,paigasus-egress-proxy-rs:lint,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:lint,paigasus-iam-core-rs:lint,paigasus-iam-rs:lint,paigasus-kernel-parity-rs:lint,paigasus-kernel-py:test,paigasus-kernel-rs:lint,paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-logging-rs:lint,paigasus-nats-creds-rs:lint,paigasus-node-bindings-rs:lint,paigasus-observability-rs:lint,paigasus-proto-derive-rs:lint,paigasus-proto-rs:lint,paigasus-py-bindings-rs:lint,paigasus-redis-rs:lint,paigasus-service-info-rs:lint,paigasus-test-docker-rs:lint,paigasus-wasm-rs:lint,gateway-console-ts:test-e2e"
+    "paigasus-agent-host-core-rs:lint,paigasus-agent-host-rs:lint,paigasus-cloudevents-rs:lint,paigasus-egress-core-rs:lint,paigasus-egress-proxy-rs:lint,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:lint,paigasus-iam-core-rs:lint,paigasus-iam-rs:lint,paigasus-kernel-parity-rs:lint,paigasus-kernel-py:test,paigasus-kernel-rs:lint,paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-logging-rs:lint,paigasus-nats-creds-rs:lint,paigasus-node-bindings-rs:lint,paigasus-observability-rs:lint,paigasus-proto-derive-rs:lint,paigasus-proto-rs:lint,paigasus-py-bindings-rs:lint,paigasus-redis-rs:lint,paigasus-service-info-rs:lint,paigasus-test-docker-rs:lint,paigasus-tls-rs:lint,paigasus-tls-rs:test,paigasus-wasm-rs:lint,gateway-console-ts:test-e2e"
   # SMA-528 — a kernel SOURCE edit must select every consumer's build/test/lint under the traversal
   # `moon ci` uses. This is the case the issue exists for: before SMA-528 a kernel behavioural
   # change ran the kernel's own tests and NOT ONE consumer's, including paigasus-kernel-parity-rs,
