@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// SMA-912: swap to aws_lc_rs::aead / aws_lc_rs::digest / aws_lc_rs::rand.
 
 //! The `Aead` wrapper: the only file that names the crypto crate.
 //!
-//! AES-256-GCM, SHA-256 and the system random generator. Each call builds its own
+//! AES-256-GCM, SHA-256 and the system random generator, from `aws-lc-rs` (the one crypto
+//! provider of the workspace, ADR-0029). Each call builds its own
 //! `LessSafeKey` from the caller's key bytes, so no expanded key lives longer than one call.
 //! No error from this file holds a key, a nonce or a plaintext.
 
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use ring::digest;
-use ring::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use aws_lc_rs::digest;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 
 use super::format::SealError;
 

@@ -47,8 +47,10 @@ tracing = { workspace = true }
 figment = { workspace = true, features = ["test"] }
 # The Postgres tests. `paigasus-test-docker` owns the Docker-skip policy.
 paigasus-test-docker = { workspace = true }
-testcontainers = "0.27"
-testcontainers-modules = { version = "0.15", features = ["postgres"] }
+# No default features: the defaults turn on bollard's `ssl`, which pulls `ring` (banned, ADR-0029).
+# `paigasus-test-docker` turns on the `aws-lc-rs` feature for the whole graph.
+testcontainers = { version = "0.27", default-features = false }
+testcontainers-modules = { version = "0.15", default-features = false, features = ["postgres"] }
 tempfile = "3"
 # `tests/control_socket.rs` builds the row identity of a seal.
 uuid = { workspace = true }

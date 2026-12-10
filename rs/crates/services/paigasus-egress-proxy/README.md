@@ -16,7 +16,8 @@ The sidecar does not proxy a request yet. PR 2 adds the proxy and its egress key
 (`allow_domains`, `allowed_ports`, `allow_private_cidrs`, `deny_cidrs`, `strip_headers`,
 `max_runs`, `max_connections_per_run`). Until then, an unknown key stops the start.
 
-The sidecar uses `ring` for its crypto until SMA-912 merges.
+The sidecar uses `aws-lc-rs` for its crypto. It is the one crypto provider of the workspace
+(ADR-0029). PR 1 builds no TLS client, so no code installs a rustls provider.
 
 ## Configuration
 

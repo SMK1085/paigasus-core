@@ -17,8 +17,9 @@ ipnet = { workspace = true }
 zeroize = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 base64 = { workspace = true }
-# SMA-912: swap to aws-lc-rs. Only `src/seal/aead.rs` names this crate.
-ring = { workspace = true }
+# AES-256-GCM, SHA-256 and the random generator of the seal (ADR-0029). Only
+# `src/seal/aead.rs` names this crate.
+aws-lc-rs = { workspace = true }
 # The agent host holds the sealer as `dyn Sealer`, so its async method needs async-trait.
 async-trait = { workspace = true }
 # `ports` — the created and updated times of a `CredentialRecord`.
