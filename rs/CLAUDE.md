@@ -107,7 +107,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is a client BUILD error.
   The workspace uses reqwest's `rustls` feature. reqwest falls back to `aws_lc_rs::default_provider()`, so no code
   installs a provider (SMA-912, ADR-0029). `outbox.publisher.root_ca_bundle`, the gateway's
-  `iam.tls.ca_cert_path`, `nats.ca_file` and the agent host's `gateway.ca_file` (SMA-851) **REPLACE** it. The `extra_` prefix is the marker — an eleventh knob must pick a side
+  `iam.tls.ca_cert_path`, `nats.ca_file` and the agent host's `gateway.ca_file` (SMA-851) **REPLACE** it. The `extra_` prefix is the marker — a twelfth knob must pick a side
   and say which in its doc. Anything in an added bundle becomes an **unconstrained** anchor (no `cA` check),
   so it must contain roots only; a self-signed LEAF works too (put its own cert in the bundle) since rustls
   applies no `cA` check to a trust anchor.

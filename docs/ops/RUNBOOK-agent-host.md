@@ -622,6 +622,7 @@ x-langfuse-ingestion-version: 4
 - Without `x-langfuse-ingestion-version: 4`, the data can arrive up to 10 minutes late.
 - Nobody tested this set of headers against a Langfuse server yet. The code does not depend on it.
 - The host reads `headers_file` at boot only. A key rotation needs a restart.
+- Boot refuses a header with an empty value, for example `Authorization:` with nothing after it.
 - `capture_content = true` is necessary for the input and the output of a run. Without it, Langfuse
   gets no input and no output.
 
@@ -647,8 +648,10 @@ output.value
 ```
 
 - The host truncates each string attribute value to 32 KiB (32768 bytes) on the span, on each span
-  event and on each link. It cuts at a UTF-8 character boundary. A truncated span has the
-  attribute `paigasus.content.truncated`.
+  event and on each link. It cuts at a UTF-8 character boundary. This cut adds no attribute.
+- The host also cuts a content value (prompt or completion) to 32 KiB when it sets the value. Only
+  this cut sets the attribute `paigasus.content.truncated` to `true`. So the attribute marks a cut
+  content value only.
 - The principal id of the inbox is metadata. It goes to every exporter, with or without
   `capture_content`.
 - The fields of log events follow the rule of the JSON log. They never hold content.
@@ -688,8 +691,10 @@ them yet.
   3. `timeout_secs`: a slow backend can exceed it. A failed call can also come from a timeout.
   4. `max_queue_size` and `max_export_batch_size`: a batch that is too large can exceed the limit
      of the backend.
-  5. The log line `trace export failed`. The host allows at most one of these warnings in 60 s for each exporter. The warning has a count of the failures. The line names the
-     exporter and the HTTP status or the error class. It never holds a header value.
+  5. The log line `trace export failed`. The host writes at most one of these warnings in 60 s
+     for each exporter. The `failures` field is the number of failures since the last warning.
+     The line names the exporter and the HTTP status or the error class. It never holds a
+     header value.
 
 ### 5.7 See a trace locally
 
@@ -710,8 +715,8 @@ them yet.
    ```
 
 3. Make one run happen. A real run needs the full set of section 3:
-   - IAM, the gateway and NATS are running, and the `[iam]`, `[gateway]`, `[nats]` and
-     `[permissions]` sections are set;
+   - IAM, the gateway and NATS are running, and the config has the `[iam]`, `[gateway]`,
+     `[nats]` and `[permissions]` sections;
    - the host runs with `AGENT_HOST_WORKER__ENABLED=true` (for a run with no model provider, use
      the `test-model` build of section 3);
    - you have an IAM bearer token;
