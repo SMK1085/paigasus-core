@@ -6,7 +6,8 @@
 //! attributes, cuts long strings and drops a span when the queue is full. It never blocks.
 
 use crate::observer::{DropReason, TraceExportObserver};
-use crate::sampler::mask_of;
+use crate::sampler::{MASK_KEY, mask_of};
+use opentelemetry::trace::{SpanContext, TraceState};
 use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -81,6 +82,16 @@ fn clean(attributes: &mut Vec<KeyValue>, capture_content: bool) {
     }
 }
 
+/// A copy of `cx` without the exporter mask. The mask is local: it must not reach a backend.
+/// Other TraceState entries stay.
+fn without_mask(cx: &SpanContext) -> SpanContext {
+    if cx.trace_state().get(MASK_KEY).is_none() {
+        return cx.clone();
+    }
+    let state = cx.trace_state().delete(MASK_KEY).unwrap_or(TraceState::NONE);
+    SpanContext::new(cx.trace_id(), cx.span_id(), cx.trace_flags(), cx.is_remote(), state)
+}
+
 /// Filters the spans of one exporter, then hands them to `inner`.
 pub struct FilteringProcessor<P> {
     index: u32,
@@ -139,6 +150,12 @@ impl<P: SpanProcessor> SpanProcessor for FilteringProcessor<P> {
     fn on_end(&self, mut span: SpanData) {
         if mask_of(span.span_context.trace_state()) & 1u32.checked_shl(self.index).unwrap_or(0) == 0 {
             return;
+        }
+        // `span` is this exporter's own copy of the ended span. The live span context, which the
+        // sampler reads for a new child, keeps the mask.
+        span.span_context = without_mask(&span.span_context);
+        for link in &mut span.links.links {
+            link.span_context = without_mask(&link.span_context);
         }
         clean(&mut span.attributes, self.capture_content);
         for event in &mut span.events.events {
@@ -381,6 +398,22 @@ mod tests {
         r.filter.on_end(plain("1"));
         assert_eq!(r.seen.lock().unwrap().len(), 0);
         assert_eq!(*r.observer.0.lock().unwrap(), [("exp".to_string(), DropReason::Shutdown, 1)]);
+    }
+
+    #[test]
+    fn the_exported_span_has_no_mask_and_keeps_other_entries() {
+        let r = rig(0, false, 10);
+        let mut span = plain("1");
+        let state = TraceState::NONE.insert("paigasus", "1").unwrap().insert("vendor", "x").unwrap();
+        let cx = &span.span_context;
+        span.span_context = SpanContext::new(cx.trace_id(), cx.span_id(), cx.trace_flags(), cx.is_remote(), state);
+        r.filter.on_end(span);
+        let seen = r.seen.lock().unwrap();
+        // The OTLP transform of the exporter writes these header strings on the wire.
+        let wire = opentelemetry_proto::tonic::trace::v1::Span::from(seen[0].clone());
+        assert_eq!(wire.trace_state, "vendor=x");
+        assert_eq!(wire.links.len(), 1);
+        assert_eq!(wire.links[0].trace_state, "", "the link in this fixture has the mask only");
     }
 
     #[test]

@@ -528,4 +528,33 @@ mod tests {
         let expected = BTreeMap::from([("service.name".to_string(), SERVICE.name.to_string()), ("service.version".to_string(), SERVICE.version.to_string())]);
         assert_eq!(resource_of(&request), expected);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_exported_span_carries_the_exporter_mask() {
+        let (addr, seen) = collector(Duration::ZERO).await;
+        let mut cfg = traces_config(&[("a", &["agent_host.run"], false)]);
+        set_otlp(&mut cfg, |o| o.endpoint = format!("http://{addr}/v1/traces"));
+        let installed = init(&cfg, SERVICE, tokio::runtime::Handle::current(), Arc::new(Counts::default())).expect("init").expect("installed");
+        {
+            let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(installed.layer));
+            // The child ends first. The sampler must still find the mask in its live parent.
+            tracing::info_span!(target: T, "agent_host.run").in_scope(|| tracing::info_span!(target: T, "c").in_scope(|| {}));
+        }
+        installed.telemetry.shutdown(Duration::from_secs(5)).await;
+        let requests = seen.lock().expect("requests").clone();
+        let spans: Vec<_> = requests
+            .iter()
+            .map(|(_, body)| ExportTraceServiceRequest::decode(body.clone()).expect("an OTLP protobuf body"))
+            .flat_map(|r| r.resource_spans)
+            .flat_map(|r| r.scope_spans)
+            .flat_map(|s| s.spans)
+            .collect();
+        let mut names: Vec<_> = spans.iter().map(|s| s.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["agent_host.run", "c"], "the child is still sampled after the strip");
+        for span in &spans {
+            assert!(!span.trace_state.contains(crate::sampler::MASK_KEY), "{}: {:?}", span.name, span.trace_state);
+            assert_eq!(span.trace_state, "", "{}", span.name);
+        }
+    }
 }
