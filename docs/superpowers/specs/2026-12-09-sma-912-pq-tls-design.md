@@ -3,8 +3,8 @@
 - Linear: SMA-912
 - ADR: ADR-0029 (Accepted 2026-12-08), "Use aws-lc-rs as the rustls provider for post-quantum TLS"
 - Branch: `feature/sma-912-move-rustls-to-the-aws-lc-rs-provider`
-- Revision 2 (2026-12-09): the spec-challenger findings are folded in. The approach (section 6)
-  is open again for Sven's decision, because the reason for the first choice was wrong.
+- Revision 2 (2026-12-09): the spec-challenger findings are folded in.
+- Approved by Sven on 2026-12-10 with option C (section 6).
 
 ## 1. Intent
 
@@ -88,7 +88,7 @@ The probe on 2026-12-08 measured the cost: `aws-lc-rs` builds with gcc only in
   the three binding trees to that gate, because the Windows legs are path-filtered and a leak
   would show first on `main`.
 
-## 6. Approaches (OPEN AGAIN)
+## 6. Approaches
 
 The question is where the provider choice lives and whether the code installs a process default.
 
@@ -127,7 +127,7 @@ The options:
   No Docker, so this costs seconds. It keeps the registration cost of A, but it has no
   install-order trap and no global-state API.
 
-I recommend C. It removes all install lines and the global state, and it is the only option
+**Sven chose C on 2026-12-10.** It removes all install lines and the global state, and it is the only option
 where a Dependabot rustls bump re-runs the post-quantum check. The rest of this spec is written
 for C. Section 6.1 lists what changes for A or B.
 
