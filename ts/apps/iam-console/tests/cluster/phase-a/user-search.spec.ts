@@ -13,9 +13,6 @@ const ROOT_USER = 'paigasus-kind-root';
 const ROOT_EMAIL = 'paigasus-kind-root@paigasus.test';
 const MISSING_EMAIL = 'nobody-sma928@paigasus.test';
 
-// Journey 2 hands the organization id to journey 3 (the describe is serial).
-let orgId = '';
-
 test.describe.serial('SMA-928 user search', () => {
   test('Root searches a user from the Users nav entry', async ({ page }) => {
     await loginAt(page, '/iam/orgs', ROOT_USER);
@@ -32,7 +29,7 @@ test.describe.serial('SMA-928 user search', () => {
     await expect(row).toContainText(/root/i);
   });
 
-  test('Root looks up an email that has no user', async ({ page }) => {
+  test('Root looks up an email that has no user, and the audit page shows the lookup', async ({ page }) => {
     await loginAt(page, '/iam/orgs', ROOT_USER);
     const slug = `sma928-${Date.now().toString(36)}`;
     const form = page.getByRole('form', { name: 'Create organization' });
@@ -44,17 +41,14 @@ test.describe.serial('SMA-928 user search', () => {
       .getByRole('link', { name: `SMA-928 ${slug}` })
       .click();
     await page.waitForURL((url) => /^\/iam\/orgs\/[^/]+$/.test(url.pathname));
-    orgId = new URL(page.url()).pathname.split('/').at(-1) ?? '';
+    const orgId = new URL(page.url()).pathname.split('/').at(-1) ?? '';
     expect(orgId).not.toBe('');
 
     const add = page.getByRole('form', { name: 'Add member' });
     await add.getByLabel('User').fill(MISSING_EMAIL);
     await page.getByRole('option', { name: `Find ${MISSING_EMAIL}` }).click();
     await expect(add.getByText('No user has this email.')).toBeVisible();
-  });
 
-  test('the audit page shows the lookup', async ({ page }) => {
-    expect(orgId, 'journey 2 must run first').not.toBe('');
     await loginAt(page, '/iam/audit', ROOT_USER);
     const rows = page.getByRole('row').filter({ hasText: 'LookupUserForMembership' }).filter({ hasText: orgId });
     await expect(rows.first()).toBeVisible();
