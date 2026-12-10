@@ -6,7 +6,7 @@
   2026-12-10 found, and the decisions that section 6A left to the builder. Section 9 lists the
   two places where this document changes section 6A, and why.
 - Date: 2026-12-10
-- Status: draft, for approval (revision 2, after the spec challenge)
+- Status: approved on 2026-12-10 (revision 2, after the spec challenge)
 
 ## 1. Intent
 
@@ -380,8 +380,8 @@ Not acted on:
 
 ## 8. Open questions for Sven
 
-- Q1. Is a deployable agent host whose worker needs an external TLS IAM endpoint acceptable for
-  "done when" item 4? Or must SMA-911 also give the chart's IAM a TLS gRPC listener?
+- Q1. **Answered (2026-12-10):** yes. A deployable agent host whose worker needs an external TLS
+  IAM endpoint meets "done when" item 4. A TLS gRPC listener for the chart's IAM is a follow-up.
 
 ## 9. Changes to the parent section 6A
 
