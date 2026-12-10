@@ -71,6 +71,30 @@ fn codec() -> LengthDelimitedCodec {
         .new_codec()
 }
 
+/// Counts the bytes that a serializer writes, so the frame buffer is allocated once.
+struct Counter(usize);
+
+impl std::io::Write for Counter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The JSON frame of a request. The buffer has its final size from the start, so it never moves
+/// and no freed copy of the base64 plaintext remains.
+fn frame_of(request: &ControlRequest) -> Result<Zeroizing<Vec<u8>>, SealerError> {
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, request).map_err(|_| SealerError::Refused("internal"))?;
+    let mut frame = Zeroizing::new(Vec::with_capacity(counter.0));
+    serde_json::to_writer(&mut *frame, request).map_err(|_| SealerError::Refused("internal"))?;
+    Ok(frame)
+}
+
 #[async_trait]
 impl Sealer for SidecarSealer {
     async fn seal(&self, aad: &CredentialAad, plaintext: Zeroizing<Vec<u8>>) -> Result<SealedBlob, SealerError> {
@@ -81,7 +105,7 @@ impl Sealer for SidecarSealer {
             plaintext_b64: PlaintextB64::encode(&plaintext),
         };
         drop(plaintext);
-        let frame = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| SealerError::Refused("internal"))?);
+        let frame = frame_of(&request)?;
         drop(request);
         // The sidecar would close the connection on a frame over the limit. Refuse it here.
         if frame.len() > MAX_FRAME_BYTES {
@@ -113,6 +137,18 @@ mod tests {
             principal: Uuid::from_u128(3),
             generation: 1,
         }
+    }
+
+    #[test]
+    fn the_frame_buffer_is_sized_once() {
+        let request = ControlRequest::Seal {
+            id: "r1".to_owned(),
+            aad: aad(),
+            plaintext_b64: PlaintextB64::encode(&[7u8; 5000]),
+        };
+        let frame = frame_of(&request).unwrap();
+        assert_eq!(frame.capacity(), frame.len());
+        assert_eq!(&frame[..], &serde_json::to_vec(&request).unwrap()[..]);
     }
 
     fn secret() -> Zeroizing<Vec<u8>> {
