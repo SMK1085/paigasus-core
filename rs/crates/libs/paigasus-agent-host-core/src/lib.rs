@@ -64,7 +64,9 @@ mod port_tests {
 
 #[cfg(test)]
 mod tests {
-    const ALLOWED: &[&str] = &["paigasus-kernel", "uuid", "jiff", "thiserror", "async-trait", "serde", "serde_json", "croner"];
+    // `paigasus-net-guard` (SMA-756) is here for its pure `address` module, which `outbox` re-exports.
+    // Core code uses no resolver, no `reqwest` and no `tokio` item from it.
+    const ALLOWED: &[&str] = &["paigasus-kernel", "uuid", "jiff", "thiserror", "async-trait", "serde", "serde_json", "croner", "paigasus-net-guard"];
 
     /// The kind of a table header: `Some(None)` is a table of dependencies, `Some(Some(name))` is
     /// the table of one dependency, `None` is any other table (dev-dependencies included).

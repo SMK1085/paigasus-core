@@ -3522,6 +3522,7 @@ dependencies = [
  "paigasus-kernel",
  "paigasus-logging",
  "paigasus-nats-creds",
+ "paigasus-net-guard",
  "paigasus-observability",
  "paigasus-proto",
  "paigasus-service-info",
@@ -3567,6 +3568,7 @@ dependencies = [
  "croner",
  "jiff 1.1.0",
  "paigasus-kernel",
+ "paigasus-net-guard",
  "proptest",
  "serde",
  "serde_json",
@@ -3868,6 +3870,16 @@ dependencies = [
  "async-nats",
  "nkeys 0.6.0",
  "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "paigasus-net-guard"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "reqwest",
  "thiserror",
  "tokio",
 ]

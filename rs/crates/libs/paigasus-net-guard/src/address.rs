@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The webhook address rules: which IP addresses a webhook may reach, and how
+//! The webhook address rules: which IP addresses an outbound connection may reach, and how
 //! a target shows in logs.
 //!
 //! The deny lists follow the IANA IPv4 and IPv6 special-purpose address
@@ -77,7 +77,7 @@ fn in_v6(ip: Ipv6Addr, net: Ipv6Addr, prefix: u32) -> bool {
     u128::from(ip) & mask == u128::from(net) & mask
 }
 
-/// True when a webhook may connect to the address. The address is made
+/// True when an outbound connection may connect to the address. The address is made
 /// canonical first, so a mapped or compatible form gets the IPv4 rules.
 pub fn is_global(ip: IpAddr) -> bool {
     match canonical(ip) {
@@ -86,7 +86,17 @@ pub fn is_global(ip: IpAddr) -> bool {
     }
 }
 
-/// A webhook target for logs: scheme and host only. No userinfo, path, query
+/// The IP address of a URL host, when the host is an IP literal. The WHATWG parser of `url` reads
+/// every IPv4 form (`2130706433`, `0x7f.1`) as the plain address, so the result is the address the
+/// connection would use. A domain name gives `None`.
+pub fn literal_ip(url: &reqwest::Url) -> Option<IpAddr> {
+    // The parser has already turned every `Host::Ipv4` and `Host::Ipv6` into its canonical text.
+    // `host_str` brackets an IPv6 address.
+    let host = url.host_str()?;
+    host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host).parse().ok()
+}
+
+/// A target URL for logs: scheme and host only. No userinfo, path, query
 /// or fragment. An unparsable target gives a fixed marker.
 pub fn redact_url(target: &str) -> String {
     let Some((scheme, rest)) = target.split_once("://") else {
@@ -174,6 +184,19 @@ mod tests {
         assert_eq!(canonical("::ffff:1.2.3.4".parse().unwrap()), "1.2.3.4".parse::<IpAddr>().unwrap());
         assert_eq!(canonical("::1.2.3.4".parse().unwrap()), "1.2.3.4".parse::<IpAddr>().unwrap());
         assert_eq!(canonical("2606::1".parse().unwrap()), "2606::1".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn literal_ip_canonicalises_legacy_forms() {
+        for (u, ip) in [
+            ("http://2130706433/", "127.0.0.1"),
+            ("http://0x7f.1/", "127.0.0.1"),
+            ("http://[::ffff:127.0.0.1]/", "::ffff:7f00:1"),
+            ("http://10.0.0.5/", "10.0.0.5"),
+        ] {
+            assert_eq!(literal_ip(&u.parse().unwrap()), Some(ip.parse().unwrap()), "{u}");
+        }
+        assert_eq!(literal_ip(&"https://mcp.example.com/".parse().unwrap()), None);
     }
 
     #[test]

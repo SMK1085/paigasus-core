@@ -13,6 +13,8 @@ dependsOn:
   - 'paigasus-kernel-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-nats-creds-rs'
+  # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
+  - 'paigasus-net-guard-rs'
   - 'paigasus-observability-rs'
   - 'paigasus-proto-rs'
   - 'paigasus-service-info-rs'
@@ -40,6 +42,8 @@ fileGroups:
     - '/rs/crates/libs/paigasus-logging/Cargo.toml'
     - '/rs/crates/libs/paigasus-nats-creds/src/**/*'
     - '/rs/crates/libs/paigasus-nats-creds/Cargo.toml'
+    - '/rs/crates/libs/paigasus-net-guard/src/**/*'
+    - '/rs/crates/libs/paigasus-net-guard/Cargo.toml'
     - '/rs/crates/libs/paigasus-observability/src/**/*'
     - '/rs/crates/libs/paigasus-observability/Cargo.toml'
     - '/rs/crates/libs/paigasus-proto-derive/src/**/*'

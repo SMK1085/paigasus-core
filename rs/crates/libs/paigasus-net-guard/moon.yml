@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'paigasus-net-guard-rs'
+layer: 'library'
+language: 'rust'
+
+# SMA-528 — the transitive dependsOn closure's sources, consumed by build/test/lint via
+# `@group(upstreams)` in .moon/tasks/rust.yml. Empty because this crate has no in-tree
+# dependencies. Asserted to strict equality by repo:affected-smoke's A6.
+fileGroups:
+  upstreams: []

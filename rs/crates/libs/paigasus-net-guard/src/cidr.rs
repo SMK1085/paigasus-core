@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A CIDR block, as an operator writes it in a config file.
+
+use std::net::IpAddr;
+use std::str::FromStr;
+
+use crate::address::canonical;
+
+/// An address block such as `10.20.0.0/16` or `::1/128`. The host bits are zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    net: IpAddr,
+    prefix: u8,
+}
+
+/// The reason a CIDR text did not parse. The text names no input.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CidrParseError {
+    #[error("a CIDR block is `address/prefix`")]
+    Shape,
+    #[error("the address of a CIDR block does not parse")]
+    Address,
+    #[error("the prefix length is not valid for the address family")]
+    Prefix,
+    #[error("a host bit of the CIDR block is set")]
+    HostBits,
+}
+
+fn mask(bits: u128, width: u32, prefix: u32) -> u128 {
+    let shift = width - prefix;
+    if shift >= 128 { 0 } else { bits & (u128::MAX << shift) }
+}
+
+fn as_bits(ip: IpAddr) -> (u128, u32) {
+    match ip {
+        IpAddr::V4(v4) => (u128::from(u32::from(v4)), 32),
+        IpAddr::V6(v6) => (u128::from(v6), 128),
+    }
+}
+
+impl FromStr for Cidr {
+    type Err = CidrParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (addr, prefix) = s.split_once('/').ok_or(CidrParseError::Shape)?;
+        let net: IpAddr = addr.parse().map_err(|_| CidrParseError::Address)?;
+        let prefix: u8 = prefix.parse().map_err(|_| CidrParseError::Prefix)?;
+        let (bits, width) = as_bits(net);
+        if u32::from(prefix) > width {
+            return Err(CidrParseError::Prefix);
+        }
+        if mask(bits, width, u32::from(prefix)) != bits {
+            return Err(CidrParseError::HostBits);
+        }
+        Ok(Cidr { net, prefix })
+    }
+}
+
+impl Cidr {
+    /// True when the address is in the block. The canonical form of the address is tested, so a
+    /// mapped IPv6 form matches an IPv4 block. The address as written is tested too, because the
+    /// canonical form of `::1` is the IPv4 address `0.0.0.1`, and `::1/128` must still match it.
+    #[must_use]
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.contains_exact(canonical(ip)) || self.contains_exact(ip)
+    }
+
+    fn contains_exact(&self, ip: IpAddr) -> bool {
+        if ip.is_ipv4() != self.net.is_ipv4() {
+            return false;
+        }
+        let (bits, width) = as_bits(ip);
+        let (net, _) = as_bits(self.net);
+        mask(bits, width, u32::from(self.prefix)) == net
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cidr_parse_and_contains() {
+        let c: Cidr = "10.20.0.0/16".parse().unwrap();
+        assert!(c.contains("10.20.3.4".parse().unwrap()) && !c.contains("10.21.0.1".parse().unwrap()));
+        assert!(c.contains("::ffff:10.20.0.9".parse().unwrap())); // canonical first
+        assert!("10.20.0.1/16".parse::<Cidr>().is_err() && "10.0.0.0/33".parse::<Cidr>().is_err());
+    }
+
+    #[test]
+    fn edge_prefixes_and_families() {
+        let all4: Cidr = "0.0.0.0/0".parse().unwrap();
+        let all6: Cidr = "::/0".parse().unwrap();
+        assert!(all4.contains("8.8.8.8".parse().unwrap()) && !all4.contains("2606::1".parse().unwrap()));
+        assert!(all6.contains("2606::1".parse().unwrap()) && !all6.contains("8.8.8.8".parse().unwrap()));
+        let lo: Cidr = "::1/128".parse().unwrap();
+        assert!(lo.contains("::1".parse().unwrap()) && !lo.contains("::2".parse().unwrap()));
+        assert!("::1/129".parse::<Cidr>().is_err());
+        assert!("10.0.0.0".parse::<Cidr>().is_err());
+        assert!("nope/8".parse::<Cidr>().is_err());
+    }
+}
