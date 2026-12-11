@@ -151,6 +151,7 @@ pub fn to_event(r: &DecisionRecord) -> pb::ToolDecisionEvent {
         RecordBasis::ErroredForbid => pb::DecisionBasis::ErroredForbid,
         RecordBasis::Unavailable => pb::DecisionBasis::Unavailable,
         RecordBasis::OnFailure => pb::DecisionBasis::OnFailure,
+        RecordBasis::TooLarge => pb::DecisionBasis::TooLarge,
         _ => pb::DecisionBasis::Unspecified,
     };
     let prevention = match r.prevention {
@@ -312,6 +313,7 @@ pub fn from_event(e: pb::ToolDecisionEvent) -> Result<DecisionRecord, MapError> 
         Ok(pb::DecisionBasis::ErroredForbid) => RecordBasis::ErroredForbid,
         Ok(pb::DecisionBasis::Unavailable) => RecordBasis::Unavailable,
         Ok(pb::DecisionBasis::OnFailure) => RecordBasis::OnFailure,
+        Ok(pb::DecisionBasis::TooLarge) => RecordBasis::TooLarge,
         _ => return Err(MapError::BadEnum("basis")),
     };
     let prevention = match pb::Prevention::try_from(e.prevention) {
@@ -474,6 +476,52 @@ mod tests {
         assert_eq!(req.side, Side::Request);
         assert!(req.request_action.is_some());
         assert_eq!(round_trip(&req), req);
+    }
+
+    fn mcp_record(basis: RecordBasis, name: &str, label: &str) -> DecisionRecord {
+        let entry = ReportEntry {
+            choice: 0,
+            position: 0,
+            name: name.into(),
+            decision: ReportDecision::Block,
+            basis: Some(Basis::Decider),
+            code: Some(BlockCode::Policy),
+            enforced: Some(true),
+            reason: None,
+        };
+        let mut c = ctx();
+        c.ingress = paigasus_gateway_core::INGRESS_MCP.into();
+        let detail = DecisionDetail::new(basis, None, None);
+        let mut r = build_response(header(), &c, &ReportedCall::new(entry, None, Some(Arc::new(detail))));
+        // The tool kind is not part of the mapping. The label goes in `namespace`, as the proxy writes it.
+        r.tool.namespace = label.into();
+        r.tool.truncated |= label.len() > 256;
+        r
+    }
+
+    #[test]
+    fn too_large_round_trips() {
+        let r = mcp_record(RecordBasis::TooLarge, "search", "files");
+        assert_eq!(r.basis, RecordBasis::TooLarge);
+        assert_eq!(to_event(&r).basis, pb::DecisionBasis::TooLarge as i32);
+        assert_eq!(round_trip(&r), r);
+    }
+
+    #[test]
+    fn an_mcp_record_keeps_the_label_in_namespace() {
+        let r = mcp_record(RecordBasis::Policy, &"n".repeat(128), &"l".repeat(64));
+        assert!(!r.tool.truncated);
+        assert_eq!((r.tool.name.len(), r.tool.namespace.len()), (128, 64));
+        let back = round_trip(&r);
+        assert_eq!((back.tool.namespace.as_str(), back.tool.truncated), ("l".repeat(64).as_str(), false));
+        assert_eq!(back, r);
+    }
+
+    #[test]
+    fn the_ingress_mcp_round_trips() {
+        let r = mcp_record(RecordBasis::Policy, "search", "files");
+        assert_eq!(r.ingress, "mcp");
+        assert_eq!(round_trip(&r).ingress, "mcp");
     }
 
     #[test]
