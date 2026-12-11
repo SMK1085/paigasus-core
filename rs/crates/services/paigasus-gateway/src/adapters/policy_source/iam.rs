@@ -25,7 +25,7 @@ use tonic::{Code, Request};
 use uuid::Uuid;
 
 use crate::adapters::iam::client::with_correlation;
-use crate::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
+use crate::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
 
 /// The largest credential file that the source reads. A real API key is far smaller.
 const MAX_CREDENTIAL_BYTES: u64 = 4096;
@@ -157,7 +157,19 @@ pub(crate) fn tenant_from_response(org: Uuid, r: GetCompiledToolPoliciesResponse
     let hooks = webhooks.iter().map(|w| format!("{}.{w}", w.len())).collect::<Vec<_>>().join(",");
     // The judge field is always the last three bytes (`:j0` or `:j1`), so the token stays injective.
     let judge = settings.judge;
-    let version = format!("t{}:{}:{}:{}:j{}", set.version, mode.as_str(), fail, hooks, u8::from(judge));
+    let mut version = format!("t{}:{}:{}:{}:j{}", set.version, mode.as_str(), fail, hooks, u8::from(judge));
+    // SMA-756: a registry change alone must change the token, or the cache would keep the stored
+    // list. An empty registry adds nothing, so the token of a tenant with no server is unchanged.
+    let mcp_servers = routes_from(r.mcp_servers);
+    if !mcp_servers.is_empty() {
+        // Length first, so the token is injective. It holds the URL in clear and is never logged.
+        let list = mcp_servers
+            .iter()
+            .map(|m| format!("{}.{}={}.{}", m.label_key.len(), m.label_key, m.url.as_str().len(), m.url))
+            .collect::<Vec<_>>()
+            .join(",");
+        version.push_str(&format!(":m{list}"));
+    }
     let settings = Some(TenantSettings {
         mode,
         on_unavailable,
@@ -171,7 +183,41 @@ pub(crate) fn tenant_from_response(org: Uuid, r: GetCompiledToolPoliciesResponse
         settings,
         conditions: set.conditions,
         max_window_ms: set.max_window_ms,
+        mcp_servers,
     })
+}
+
+/// The enabled servers of an answer as routes (SMA-756 § 5.1.2), in the order of IAM. A server is
+/// skipped, and logged with the scheme and host only, when its URL does not parse, has a scheme
+/// other than `http` or `https`, or has user info. User info would become a second
+/// `Authorization` header next to the route credential. A second server with the same label key
+/// is skipped: IAM keeps the key unique.
+fn routes_from(servers: Vec<paigasus_proto::paigasus::iam::v1::McpServer>) -> Vec<McpRoute> {
+    let mut routes: Vec<McpRoute> = Vec::with_capacity(servers.len());
+    for server in servers {
+        if !server.enabled {
+            continue;
+        }
+        let Ok(url) = reqwest::Url::parse(&server.url) else {
+            tracing::warn!(url = %paigasus_net_guard::redact_url(&server.url), reason = "unparsable", "an MCP server of the registry is skipped");
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            tracing::warn!(url = %paigasus_net_guard::redact_url(&server.url), reason = "scheme", "an MCP server of the registry is skipped");
+            continue;
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            tracing::warn!(url = %paigasus_net_guard::redact_url(&server.url), reason = "userinfo", "an MCP server of the registry is skipped");
+            continue;
+        }
+        let label_key = paigasus_kernel::tool_policy::normalise(&server.label);
+        if routes.iter().any(|r| r.label_key == label_key) {
+            tracing::warn!(url = %paigasus_net_guard::redact_url(&server.url), reason = "duplicate_label", "an MCP server of the registry is skipped");
+            continue;
+        }
+        routes.push(McpRoute { label: server.label, label_key, url });
+    }
+    routes
 }
 
 /// The floor of a `GetCompiledFloorPolicies` answer. Version 0 is a valid empty floor (R6).
@@ -438,5 +484,59 @@ mod tests {
         assert!(is_malformed(floor_from_response(GetCompiledFloorPoliciesResponse::default())));
         let tenant_kind = GetCompiledFloorPoliciesResponse { set: Some(set(1)) };
         assert!(is_malformed(floor_from_response(tenant_kind)));
+    }
+
+    fn server(label: &str, url: &str, enabled: bool) -> paigasus_proto::paigasus::iam::v1::McpServer {
+        paigasus_proto::paigasus::iam::v1::McpServer {
+            label: label.to_owned(),
+            url: url.to_owned(),
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    fn tenant_with(servers: Vec<paigasus_proto::paigasus::iam::v1::McpServer>) -> TenantPolicies {
+        let r = GetCompiledToolPoliciesResponse {
+            set: Some(set(2)),
+            settings: Some(settings(ToolPolicyMode::Enforce, ToolPolicyFailMode::Closed)),
+            mcp_servers: servers,
+            ..Default::default()
+        };
+        tenant_from_response(org(), r).expect("valid")
+    }
+
+    #[test]
+    fn a_url_with_userinfo_is_skipped() {
+        let t = tenant_with(vec![
+            server("a", "https://user:pass@mcp.example.com/x", true),
+            server("b", "https://user@mcp.example.com/x", true),
+            server("c", "https://:pass@mcp.example.com/x", true),
+            server("ok", "https://mcp.example.com/x", true),
+        ]);
+        let labels: Vec<&str> = t.mcp_servers.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["ok"]);
+    }
+
+    #[test]
+    fn a_url_that_does_not_parse_or_has_another_scheme_is_skipped() {
+        let t = tenant_with(vec![
+            server("bad", "not a url", true),
+            server("ftp", "ftp://mcp.example.com/x", true),
+            server("file", "file:///etc/passwd", true),
+            server("off", "https://mcp.example.com/off", false),
+            server("ok", "http://mcp.example.com:8080/x", true),
+        ]);
+        let labels: Vec<&str> = t.mcp_servers.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["ok"]);
+    }
+
+    #[test]
+    fn the_registry_is_part_of_the_version_token() {
+        let none = tenant_with(vec![]);
+        assert_eq!(none.version, "t2:enforce:closed::j0", "an empty registry keeps the old token");
+        let one = tenant_with(vec![server("a", "https://mcp.example.com/1", true)]);
+        let other = tenant_with(vec![server("a", "https://mcp.example.com/2", true)]);
+        assert_ne!(one.version, none.version);
+        assert_ne!(one.version, other.version);
     }
 }

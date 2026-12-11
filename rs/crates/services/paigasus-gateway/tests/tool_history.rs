@@ -771,6 +771,7 @@ impl PolicySource for FloorCapSource {
             settings: None,
             conditions: Vec::new(),
             max_window_ms: 86_400_000,
+            mcp_servers: Vec::new(),
         })
     }
 }

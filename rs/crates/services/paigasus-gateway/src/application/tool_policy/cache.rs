@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use crate::config::ToolPolicySettings;
 use crate::domain::detectors::{OptIn, WebhookRegistry, valid_name};
-use crate::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
+use crate::domain::tool_policy::{McpRoute, PolicySource, PolicyText, RegistryUnavailable, SourceError, TenantPolicies, TenantSettings};
 
 /// How many tenant reloads one refresh pass runs at the same time.
 const REFRESH_CONCURRENCY: usize = 16;
@@ -473,6 +473,28 @@ impl PolicyCache {
         match &inner.existing(Key::Tenant(org))?.good.as_ref()?.data {
             Data::Tenant(t) => t.source.settings.clone(),
             Data::Floor(_) => None,
+        }
+    }
+
+    /// The enabled MCP server of `org` with the label `label` (SMA-756 § 5.1.2). The label is
+    /// matched by its `name_key`, the case-folded form that tool names use. `Ok(None)` means that
+    /// the registry has no such server, and that includes an IAM that sends no registry.
+    ///
+    /// The registry comes from the fetched `TenantPolicies`, not from the compiled set, so a tenant
+    /// set that does not compile does not hide it. The wait ends at `deadline`. Under every failure
+    /// (the floor or the tenant fetch fails or times out) the answer is `RegistryUnavailable`: a
+    /// registry has no `open` fallback, so a stale entry is not served after its `max_stale`.
+    pub async fn mcp_route_until(self: &Arc<Self>, org: Uuid, label: &str, deadline: Instant) -> Result<Option<McpRoute>, RegistryUnavailable> {
+        // The tenant entry is built against the floor, so the floor loads first.
+        let Lookup::Ready(floor) = self.floor_until(OnUnavailable::Closed, deadline).await else {
+            return Err(RegistryUnavailable);
+        };
+        match self.lookup(Key::Tenant(org), Some(floor), OnUnavailable::Closed, false, deadline).await {
+            Ok(Data::Tenant(data)) => {
+                let key = normalise(label);
+                Ok(data.source.mcp_servers.iter().find(|r| r.label_key == key).cloned())
+            }
+            _ => Err(RegistryUnavailable),
         }
     }
 
@@ -1020,6 +1042,7 @@ mod tests {
                 settings: self.tenant_settings.lock().unwrap().clone(),
                 conditions: self.tenant_conditions.lock().unwrap().clone(),
                 max_window_ms: MAX_WINDOW_MS,
+                mcp_servers: Vec::new(),
             };
             self.pause(Duration::ZERO).await?;
             Ok(answer)

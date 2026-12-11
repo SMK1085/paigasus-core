@@ -756,6 +756,7 @@ impl PolicySource for SettingsSource {
             }),
             conditions: Vec::new(),
             max_window_ms: 0,
+            mcp_servers: Vec::new(),
         })
     }
 }
@@ -961,6 +962,7 @@ impl PolicySource for StaleSource {
             }),
             conditions: Vec::new(),
             max_window_ms: 0,
+            mcp_servers: Vec::new(),
         })
     }
 }
