@@ -23,6 +23,7 @@ members = [
   "crates/bindings/paigasus-wasm",
   "crates/libs/paigasus-agent-host-core",
   "crates/libs/paigasus-cloudevents",
+  "crates/libs/paigasus-egress-core",
   "crates/libs/paigasus-gateway-core",
   "crates/libs/paigasus-iam-core",
   "crates/libs/paigasus-kernel",
@@ -38,6 +39,7 @@ members = [
   "crates/libs/paigasus-test-docker",
   "crates/libs/paigasus-tls",
   "crates/services/paigasus-agent-host",
+  "crates/services/paigasus-egress-proxy",
   "crates/services/paigasus-gateway",
   "crates/services/paigasus-iam",
 ]
@@ -113,6 +115,13 @@ tokio-stream = { version = "0.1", default-features = false }
 # one type. Keep the 0.7 line that Helikon resolves, so the lock holds one tokio-util.
 tokio-util = { version = "0.7", default-features = false }
 thiserror = "2"
+# idna: IDNA/punycode conversion for host patterns and the Public Suffix List (SMA-919).
+idna = "1"
+ipnet = { version = "2", features = ["serde"] }
+zeroize = "1"
+# nix: the egress-proxy sidecar hardening (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) and its uid check
+# (SMA-919). Consumers add no feature beyond these.
+nix = { version = "0.31", features = ["process", "resource", "user"] }
 # jiff: core time type (SMA-786 section 6.2). Helikon core 0.8 and croner 5 need jiff 1 (SMA-851).
 # SMA-788 §5.1, C7, C8: the bundled tz database, so no timer code reads the host zoneinfo.
 jiff = { version = "1", features = ["tzdb-bundle-always"] }

@@ -121,13 +121,15 @@ fn prompt_cache_number(cache: PromptCache) -> pb::PromptCache {
     }
 }
 
-fn fields(name: String, model: String, instructions: String, tools: Vec<String>, context: Option<pb::ContextPolicy>) -> Result<AgentWrite, AdminError> {
+fn fields(name: String, model: String, instructions: String, tools: Vec<String>, context: Option<pb::ContextPolicy>, egress: Option<pb::EgressDomains>) -> Result<AgentWrite, AdminError> {
     Ok(AgentWrite {
         name,
         model_id: model,
         instructions,
         tool_names: tools,
         context: context_patch(context)?,
+        // An absent message keeps the stored list. A present one, even empty, replaces it.
+        egress_domains: egress.map(|e| e.domains),
     })
 }
 
@@ -165,6 +167,7 @@ fn agent_message(record: &AgentRecord) -> Agent {
             verbatim_runs: Some(def.context.verbatim_runs),
             summary_max_tokens: Some(def.context.summary_max_tokens),
         }),
+        egress_domains: record.egress_domains.clone(),
     };
     set_time!(agent.create_time, record.created_at);
     set_time!(agent.update_time, record.updated_at);
@@ -200,7 +203,7 @@ impl AgentService for AgentGrpcSlot {
     async fn create_agent(&self, request: Request<CreateAgentRequest>) -> Result<Response<CreateAgentResponse>, Status> {
         self.call("CreateAgent", request, |admin, caller, m| async move {
             let org = org_of(&m.org_prn)?;
-            let record = admin.create(&caller, org, fields(m.name, m.model, m.instructions, m.tools, m.context)?).await?;
+            let record = admin.create(&caller, org, fields(m.name, m.model, m.instructions, m.tools, m.context, m.egress_domains)?).await?;
             Ok(CreateAgentResponse { agent: Some(agent_message(&record)) })
         })
         .await
@@ -230,7 +233,9 @@ impl AgentService for AgentGrpcSlot {
         self.call("UpdateAgent", request, |admin, caller, m| async move {
             let key = agent_key(&m.agent_prn)?;
             let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
-            let record = admin.update(&caller, key, version, fields(m.name, m.model, m.instructions, m.tools, m.context)?).await?;
+            let record = admin
+                .update(&caller, key, version, fields(m.name, m.model, m.instructions, m.tools, m.context, m.egress_domains)?)
+                .await?;
             Ok(UpdateAgentResponse { agent: Some(agent_message(&record)) })
         })
         .await

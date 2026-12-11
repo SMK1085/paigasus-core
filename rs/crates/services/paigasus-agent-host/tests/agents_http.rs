@@ -55,13 +55,8 @@ fn inbox_uuid() -> Uuid {
 }
 
 fn router(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, mounted: bool) -> Router {
-    let admin = Arc::new(AgentAdmin::new(
-        registry,
-        Arc::new(FixedCapabilities),
-        iam.clone(),
-        Arc::new(CountingIds::default()),
-        GatewayModels::default(),
-    ));
+    let limit = ["*.example.com", "api.other.com"].map(|d| paigasus_egress_core::parse_domain_pattern(d).unwrap()).to_vec();
+    let admin = Arc::new(AgentAdmin::new(registry, Arc::new(FixedCapabilities), iam.clone(), Arc::new(CountingIds::default()), GatewayModels::default()).with_egress_limit(limit));
     app_router(
         AppState {
             db: DatabaseConnection::default(),
@@ -337,6 +332,7 @@ async fn create_is_201_with_the_record_and_bind_is_201_with_the_inbox() {
             "instructions": "Be brief.",
             "tools": ["memory"],
             "context": { "prompt_cache": "5m", "overhead_budget_tokens": 16000, "compaction": "summarize", "compact_at_tokens": null, "verbatim_runs": 2, "summary_max_tokens": 4096 },
+            "egress_domains": [],
             "version": 1,
             "created_at": "1970-01-01T00:00:00Z",
             "updated_at": "1970-01-01T00:00:00Z",
@@ -750,4 +746,30 @@ async fn the_routes_are_not_mounted_without_iam() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{}", route.name);
         assert_eq!(code(&body), "not-found", "{}", route.name);
     }
+}
+
+#[tokio::test]
+async fn update_body_egress_domains_presence_semantics() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let app = router(Arc::new(MemoryRegistry::default()), &iam, true);
+    let body = json!({ "org": org_prn(org()), "name": "helper", "model": "m1", "instructions": "i", "tools": [], "egress_domains": ["api.example.com"] });
+    let (status, created) = send(&app, Method::POST, "/v1/agents", Some(&body), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["egress_domains"], json!(["api.example.com"]));
+    // Absent keeps.
+    let (status, kept) = send(&app, Method::PATCH, &agent_path(&created), Some(&patch_body(1, None)), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["egress_domains"], json!(["api.example.com"]));
+    // An empty list clears.
+    let mut clear = patch_body(2, None);
+    clear["egress_domains"] = json!([]);
+    let (status, cleared) = send(&app, Method::PATCH, &agent_path(&created), Some(&clear), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["egress_domains"], json!([]));
+    // A domain outside the operator list is refused.
+    let mut bad = patch_body(3, None);
+    bad["egress_domains"] = json!(["evil.org"]);
+    let (status, refused) = send(&app, Method::PATCH, &agent_path(&created), Some(&bad), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"]["metadata"], json!({ "field": "egress_domains" }));
 }
