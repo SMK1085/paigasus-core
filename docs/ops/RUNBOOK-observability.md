@@ -2055,6 +2055,10 @@ deploy the copy.
   evaluation error. Cedar skips that policy. Replay can then `ALLOW` a call that the gateway blocked.
   A policy such as `context.input == {}` still evaluates.
 - A revision 1 schema has no `max_severity`. Every call then replays as `DENY`.
+- A trace line from a gateway older than schema revision 3 has no `context.request.key`. Against
+  a revision 3 schema, every call of such a line replays as `DENY`. A revision 2 schema has no
+  `key`, so every call of a newer line replays as `DENY` against it. Replay a trace against the
+  schema revision that the gateway used when it wrote the trace.
 - Replay omits the floor policy set.
 
 **Manual step (fallback).** Make the copy by hand when the command refuses the schema. An example is a context or an `input` that is not an inline record. Make it by hand also when the gateway binary is not on the host. Make every

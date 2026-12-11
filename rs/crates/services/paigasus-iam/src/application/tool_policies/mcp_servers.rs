@@ -109,11 +109,13 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         let parsed = validate_url(url)?;
         let stored_url = parsed.as_str().to_owned();
 
-        let now = self.clock.now();
         let corr = self.ids.new_correlation_id();
         let tx = self.uow.begin().await?;
         // The lock first: the checks below must see every committed row of a concurrent put.
         let current = self.mcp.list_in(&*tx, org).await?;
+        // Read the time after the lock. A concurrent put that committed first then has an earlier
+        // time, so `updated_at` is never before the `created_at` that it wrote.
+        let now = self.clock.now();
         let existing = current.iter().find(|s| s.label_key == label_key);
         match existing {
             Some(s) if s.label != label => return Err(TenancyError::McpServerDuplicateLabel),

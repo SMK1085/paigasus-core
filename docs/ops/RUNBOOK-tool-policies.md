@@ -478,13 +478,16 @@ no attribute, so the re-compile job treats it as additive. The starter policy re
   SELECT kind, org_id, version
   FROM tool_policy_set_version
   WHERE status = 'live'
-    AND source LIKE '%request.key%';
+    AND source LIKE '%request%'
+    AND source LIKE '%key%';
   ```
 
-  Each row is a set that fails on a gateway that does not send the key. An IAM at revision 2
-  refuses to compile it. The organization must change the set first. The query also finds other
-  text that holds `request.key`, for example a comment or a string, so read each row before you
-  act.
+  The query does not look for the exact text `request.key`. A policy can also write
+  `context.request . key` or `context.request["key"]`, and these read the same attribute. Each set
+  that reads the key is a set that fails on a gateway that does not send the key. An IAM at
+  revision 2 refuses to compile it. The organization must change the set first. The query also
+  finds many sets that do not read the key, for example a set with `request` and `key` in other
+  text. Read each row before you act.
 - Before you roll back IAM to a build older than this release, run the `down` step of the migration
   `m0020_mcp_server`. The `down` step drops the table `mcp_server`, so it deletes every registered
   MCP server. An older IAM does not know the applied migration. The migration library
