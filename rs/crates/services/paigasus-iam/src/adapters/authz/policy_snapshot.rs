@@ -208,7 +208,10 @@ impl PolicySnapshot {
     /// (the counter was unreadable at the last load) suppresses request-driven reloads
     /// entirely, and the single-flight gate caps concurrent reloads at one. A stale caller
     /// waits for an in-flight reload, so its decision sees the new grant or revoke. There is
-    /// one compile per waiting cohort. A burst of bumps can add one redundant compile.
+    /// one compile per waiting cohort. A waiter returns without a compile when a load that
+    /// started after its `policy_gen` read has installed, also when that load stamped a newer
+    /// gen (a burst of bumps). A load that started before the read does not count: it may
+    /// predate the grant.
     /// Both guards are evaluated TWICE — once cheaply up front, once again after the gate is
     /// held — because the `policy_gen` read between them is a Redis round-trip the gate does
     /// not cover; see the inline TOCTOU note.
@@ -240,6 +243,11 @@ impl PolicySnapshot {
         if store_gen == current_gen {
             return Ok(());
         }
+        // Every load claims `load_seq + 1` BEFORE its first store read. So a load that installs
+        // with a seq above this value started after the `policy_gen` read above, and read the
+        // data after the commit that this gen reflects. A load with a seq at or below it may have
+        // read the data before that commit, so it does not count.
+        let seq_at_read = self.load_seq.load(Ordering::SeqCst);
         // The snapshot is stale and the stamp is trusted, so WAIT for the gate if a reload is
         // already in flight. A `try_lock` here let parallel decisions run on the old snapshot
         // during a reload: a fresh grant was refused, and a revoked grant was still allowed. The
@@ -264,6 +272,12 @@ impl PolicySnapshot {
                 observed_gen = store_gen,
                 "policy_snapshot: a reload failed while this call waited — not retrying, deciding on the current snapshot"
             );
+            return Ok(());
+        }
+        // A load that started after this call read `policy_gen` already installed while this call
+        // waited. It is at least as fresh as the gen this call observed, even if it stamped a
+        // newer gen (a burst of bumps). Do not compile the same data again once per waiter.
+        if self.state.read().await.installed_seq > seq_at_read {
             return Ok(());
         }
         // TOCTOU re-check — deliberate, do not "simplify" it away. The `policy_gen()` read above
@@ -1369,7 +1383,7 @@ mod tests {
     /// A load that FAILS while callers wait must not be repeated by each waiter. Every waiter
     /// decides on the last-known-good snapshot (fail-open, D1), as a `try_lock` loser did. Without
     /// this, N stale decisions run N serial failing loads.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn waiters_do_not_repeat_a_load_that_failed_while_they_waited() {
         let policies_store = Arc::new(FakePolicyStore::new(vec![org_admin_template()]));
         let policies: Arc<dyn PolicyStore> = policies_store.clone();
@@ -1447,5 +1461,53 @@ mod tests {
         assert_eq!(snapshot.load_seq.load(Ordering::SeqCst) - seq_before, 1, "only A loaded: B must not start a load of its own");
         assert!(Arc::ptr_eq(&before, &snapshot.current().await), "B decides on the current snapshot");
         call_a.abort();
+    }
+
+    /// A burst of bumps must not make every waiter compile again. C holds the gate and parks. The
+    /// counter moves twice more: the waiters read gen 2, then a third bump lands before C
+    /// finishes. C installs gen 1. W1 loads and stamps gen 3, newer than the gen 2 that W2 read.
+    /// W2 must see that a load which started after its gen read installed, and not load again.
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_bumps_costs_one_compile_for_the_whole_cohort() {
+        let policies_store = Arc::new(FakePolicyStore::new(vec![org_admin_template()]));
+        let policies: Arc<dyn PolicyStore> = policies_store.clone();
+        let grants: Arc<dyn RoleGrantStore> = Arc::new(FakeRoleGrantStore::new(vec![]));
+        let snapshot = Arc::new(PolicySnapshot::new(policies, grants).await.expect("build succeeds"));
+
+        policies_store.park_next_list();
+        policies_store.bump_policy_gen().await.unwrap(); // gen 1
+        let seq_before = snapshot.load_seq.load(Ordering::SeqCst);
+        let holder = tokio::spawn({
+            let snapshot = snapshot.clone();
+            async move { snapshot.reload_if_stale().await }
+        });
+        policies_store.await_parked_list().await;
+
+        policies_store.bump_policy_gen().await.unwrap(); // gen 2: the waiters observe this
+        let mut waiters = Vec::new();
+        for _ in 0..2 {
+            let reads_before = policies_store.gen_reads.load(Ordering::SeqCst);
+            waiters.push(tokio::spawn({
+                let snapshot = snapshot.clone();
+                async move { snapshot.reload_if_stale().await }
+            }));
+            while policies_store.gen_reads.load(Ordering::SeqCst) == reads_before {
+                tokio::task::yield_now().await;
+            }
+        }
+        policies_store.bump_policy_gen().await.unwrap(); // gen 3: lands while they wait
+
+        policies_store.release_parked_list();
+        holder.await.expect("holder joins").expect("holder succeeds");
+        for waiter in waiters {
+            waiter.await.expect("waiter joins").expect("waiter succeeds");
+        }
+
+        assert_eq!(snapshot.current().await.r#gen, 3, "the newest gen is installed");
+        assert_eq!(
+            snapshot.load_seq.load(Ordering::SeqCst) - seq_before,
+            2,
+            "two loads: the holder's, and one that started after the waiters read — W2 must not add a third"
+        );
     }
 }
