@@ -196,6 +196,16 @@ impl Drop for GateGuard<'_> {
 /// load cannot hold every decision on the replica. A load normally takes milliseconds.
 const RELOAD_WAIT_BOUND: Duration = Duration::from_secs(2);
 
+/// Decides whether a stale caller skips its own load because an attempt failed.
+///
+/// The rule applies only to a caller that WAITED for the gate. `attempts_before` is read before
+/// `try_take_gate`. An attempt that ends between that read and an immediate acquire moves the
+/// count, but this caller did not wait for it. It has to run the load, or its decision uses the
+/// old snapshot and misses a fresh grant or revoke. The next stale decision loads again.
+fn skips_after_failed_attempt(waited: bool, attempts_before: u64, attempts_now: u64, last_attempt_failed: bool) -> bool {
+    waited && attempts_now != attempts_before && last_attempt_failed
+}
+
 impl PolicySnapshot {
     /// Loads every policy/template + role grant, compiles them, and stamps the result with
     /// the `policy_gen` observed at the START of this load (see the module docs' "no
@@ -302,6 +312,7 @@ impl PolicySnapshot {
         // re-check below stops a waiter from compiling again once the in-flight reload installed.
         // Read the attempt count BEFORE the wait, so a finished attempt is seen after it.
         let attempts_before = self.attempts.load(Ordering::SeqCst);
+        let mut waited = false;
         let _guard = match self.try_take_gate() {
             Some(guard) => guard,
             None => {
@@ -320,7 +331,10 @@ impl PolicySnapshot {
                     return Ok(());
                 }
                 match tokio::time::timeout(RELOAD_WAIT_BOUND, self.take_gate()).await {
-                    Ok(guard) => guard,
+                    Ok(guard) => {
+                        waited = true;
+                        guard
+                    }
                     Err(_) => {
                         // A slow or hung load must not hold every decision (D1). Mark the holder
                         // that this call saw at its `try_lock`: store the epoch read THEN, not a
@@ -340,8 +354,9 @@ impl PolicySnapshot {
                 }
             }
         };
-        if self.attempts.load(Ordering::SeqCst) != attempts_before && self.last_attempt_failed.load(Ordering::SeqCst) {
-            // An attempt failed while this call waited. Repeating it would queue every stale
+        if skips_after_failed_attempt(waited, attempts_before, self.attempts.load(Ordering::SeqCst), self.last_attempt_failed.load(Ordering::SeqCst)) {
+            // An attempt failed while this call waited. A call that got the gate at once did not
+            // wait, so it never reaches this branch. Repeating it would queue every stale
             // decision behind a chain of failing loads. Decide on the last-known-good snapshot.
             tracing::debug!(
                 observed_gen = store_gen,
@@ -1521,6 +1536,21 @@ mod tests {
             "exactly one load attempt: the waiters must not repeat the failed one"
         );
         assert!(Arc::ptr_eq(&before, &snapshot.current().await), "a failed attempt leaves the last-known-good snapshot in place");
+    }
+
+    /// A caller that got the gate at once did not wait for any attempt. A failure that ended
+    /// between its `attempts_before` read and `try_take_gate` must not make it skip its load. The
+    /// two reads have no await between them, so a current-thread test cannot split them. The
+    /// rule is a pure function, and this test pins it.
+    #[test]
+    fn a_caller_that_did_not_wait_never_skips_after_a_failed_attempt() {
+        // Failure ended after the `attempts_before` read, and the caller got the gate at once.
+        assert!(!skips_after_failed_attempt(false, 3, 4, true), "no wait: the caller must run its load");
+        // The same failure, but the caller waited for it: it must not repeat the load.
+        assert!(skips_after_failed_attempt(true, 3, 4, true), "a waiter skips after a failure");
+        // A waiter that saw a success, or no attempt at all, does not skip.
+        assert!(!skips_after_failed_attempt(true, 3, 4, false));
+        assert!(!skips_after_failed_attempt(true, 3, 3, true));
     }
 
     /// A wait that exceeds `RELOAD_WAIT_BOUND` returns `Ok` without a load of its own, so a hung

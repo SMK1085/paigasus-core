@@ -903,7 +903,9 @@ or the `spawn_reload` background task itself panicked/exited without bringing do
   counts many. After the first timeout, later stale callers do not wait for that same reload.
   They use the current snapshot at once and count `wait_skipped`, for as long as that reload
   holds the gate. These decisions can miss a recent grant or revoke. A new reload, the TTL
-  reload included, gets a new wait.
+  reload included, gets a new wait. The TTL reload (`reload_now`) waits for the gate with no
+  bound. While a reload hangs, the TTL reload cannot refresh the snapshot either. It queues
+  behind the hung reload until that reload ends.
 - `failed` dominant, malformed-row-side: find and fix/remove the offending policy/template row
   (Cedar compile errors typically name the policy id); until fixed, every reload attempt keeps
   failing and no grant/revoke made after the row was introduced takes effect.
