@@ -111,6 +111,14 @@ pub struct ScreenRecord {
     pub cedar: CedarDetail,
 }
 
+impl ScreenRecord {
+    /// The screen record of `tool` with verdict A `cedar` (the MCP result path, SMA-756 § 5.5.4).
+    #[must_use]
+    pub fn new(tool: String, cedar: CedarDetail) -> Self {
+        ScreenRecord { tool, cedar }
+    }
+}
+
 impl RequestPlan {
     fn empty() -> Self {
         RequestPlan {
@@ -667,6 +675,42 @@ impl<'k> ResultJudge<'_, '_, 'k> {
         });
         PairOutcome { a, duration, counts }
     }
+}
+
+/// The differential pair of one real tool result whose call the gateway itself forwarded (SMA-756
+/// § 5.5.4): A is the decision on (the call, its real input, the result findings `given`), B the one
+/// on (the call, its real input, no findings). The rule is the one of [`ResultJudge::decide_pair`],
+/// with the real call as the earlier call and its own `Declared`. `None` when the policies are
+/// unavailable or `given` is empty (no pair is decided). Else `(counts, basis, detail)`: `counts`
+/// is `Some(enforced)` when the findings change the verdict in a way that counts, `basis` and
+/// `detail` are those of A.
+pub(crate) fn real_result_pair(snapshot: &PolicySnapshot, call: ToolInvocation, given: &[Finding], now: &dyn Fn() -> Instant) -> Option<(Option<bool>, PolicyBasis, CedarDetail)> {
+    let PolicySet::Available { policies, tenant, facts, .. } = &snapshot.set else {
+        return None;
+    };
+    if given.is_empty() {
+        return None;
+    }
+    let floor_only = snapshot.mode == TenantMode::Off || *tenant != TenantPart::Evaluated;
+    let hosts = call_hosts(&call.input);
+    let declared = call.declared;
+    let inv = call.with_hosts(hosts);
+    let with = kernel_findings(given);
+    let started = now();
+    let a = decide(&inv, facts, &with, policies);
+    let duration = now().saturating_duration_since(started);
+    let b = decide(&inv, facts, &Findings::new(), policies);
+    // RESULT-PAIR begin: the findings must change the verdict (SMA-855 § 6.8.2).
+    let changed = difference(&a, &b);
+    // RESULT-PAIR end
+    let counts = changed.and_then(|policies| {
+        // A floor policy in the difference is enforced in every mode (§ 5.5.6, D33). Else a
+        // floor-only snapshot ignores the difference, and the mode decides.
+        let by_floor = policies.iter().any(|p| p.set == PolicyOrigin::Floor);
+        (by_floor || !floor_only).then_some(by_floor || snapshot.mode == TenantMode::Enforce)
+    });
+    let detail = cedar_detail(&a, given, declared, facts, duration);
+    Some((counts, basis_of(&a), detail))
 }
 
 /// The `tool_choice` after removing `removed` (normalised names): the rewrite, whether to refuse,

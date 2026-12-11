@@ -4,15 +4,16 @@
 //! one `tools/list` page. The service runs the decider, records and counts.
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
-use paigasus_kernel::detect::Severity;
+use paigasus_kernel::detect::{Finding, Severity};
 use paigasus_kernel::tool_policy::{Findings, NAME_COLLISION, ToolVerdict, decide_tool};
 use serde_json::Value;
 
-use super::tools::{CallRequest, collisions, list_items, qualified};
+use super::tools::{CallRequest, call_invocation, collisions, list_items, qualified};
 use crate::decider::DecidedCall;
-use crate::decision_log::{CallFacts, ReportedCall};
-use crate::policy::{FieldPlan, PolicySet, PolicySnapshot, TenantMode, TenantPart, call_fields};
+use crate::decision_log::{CallFacts, CedarDetail, ReportedCall};
+use crate::policy::{FieldPlan, PolicyBasis, PolicySet, PolicySnapshot, TenantMode, TenantPart, call_fields, real_result_pair};
 use crate::report::{ReportDecision, RequestAction, RequestEntry, RequestReason, report_entry};
 use crate::turn::{ToolDefinition, ToolTurn, TurnFacts};
 use crate::types::{Basis, Decision, ToolCall, ToolCallKind};
@@ -114,6 +115,31 @@ pub fn decide_list(snapshot: &PolicySnapshot, label: &str, result: &Value) -> Li
         out.entries.push(RequestEntry::new(tool, RequestAction::RemoveDefinition, enforced, RequestReason::ToolCallDenied));
     }
     out
+}
+
+/// The differential pair of one real `tools/call` result (§ 5.5.4).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ResultPair {
+    /// `Some(enforced)` when the result findings change the verdict in a way that counts: A is
+    /// Deny, and B (no findings) is Allow or lacks a forbid of A. `enforced` when a floor policy
+    /// is in the difference (every mode) or the mode is `enforce`. `None`: the result passes.
+    pub counts: Option<bool>,
+    /// The basis of verdict A.
+    pub basis: PolicyBasis,
+    /// The Cedar detail of verdict A, with the result findings.
+    pub cedar: CedarDetail,
+}
+
+/// Decide the differential pair of the result of the forwarded call `call` on the server `label`
+/// (§ 5.5.4). A is the decision on (the call, its real input, the result findings `given`), B the
+/// decision on (the call, its real input, no findings), both with `Declared::Yes` as the call had.
+/// `None` when `given` is empty or the policies are unavailable: no pair is decided, and the result
+/// passes.
+#[must_use]
+pub fn decide_result(snapshot: &PolicySnapshot, label: &str, call: &CallRequest, given: &[Finding], now: &dyn Fn() -> Instant) -> Option<ResultPair> {
+    let (counts, basis, cedar) = real_result_pair(snapshot, call_invocation(label, call), given, now)?;
+    Some(ResultPair { counts, basis, cedar })
 }
 
 #[cfg(test)]
@@ -250,5 +276,60 @@ mod tests {
         );
         let allowed = call_reported(&tool_call, &DecidedCall::new(Decision::Allow, None), None);
         assert_eq!((allowed.entry.decision, allowed.entry.code), (ReportDecision::Allow, None));
+    }
+
+    /// A snapshot of `floor` and `tenant` (catalog `gh.search`) in `mode`.
+    fn pair_snapshot(mode: TenantMode, floor: &str, tenant: &str) -> PolicySnapshot {
+        let floor = Arc::new(ToolPolicies::compile_floor(floor).expect("floor"));
+        let set = PolicySet::Available {
+            policies: Arc::new(ToolPolicies::compile(Arc::clone(&floor), if mode == TenantMode::Off { "" } else { tenant }, &["gh.search".to_owned()]).expect("compile")),
+            floor_only: Arc::new(ToolPolicies::compile(floor, "", &[]).expect("floor only")),
+            tenant: if mode == TenantMode::Off { TenantPart::Off } else { TenantPart::Evaluated },
+            facts: facts(),
+        };
+        PolicySnapshot::new(set, mode, OnUnavailable::Closed)
+    }
+
+    fn injection() -> Vec<Finding> {
+        vec![Finding::new("injection_markers", "injection_markers", Severity::Medium, "v1")]
+    }
+
+    const PERMIT: &str = r#"@id("p") permit(principal, action in Pgs::Gateway::Action::"InvokeTool", resource);"#;
+    const NO_INJECTION: &str = r#"@id("p") permit(principal, action in Pgs::Gateway::Action::"InvokeTool", resource);
+        @id("inj") forbid(principal, action, resource) when { context.findings.contains("injection_markers") };"#;
+
+    fn counts(snap: &PolicySnapshot, given: &[Finding]) -> Option<Option<bool>> {
+        decide_result(snap, "gh", &call(r#"{"name":"search","arguments":{"q":"x"}}"#), given, &Instant::now).map(|p| p.counts)
+    }
+
+    #[test]
+    fn a_pair_that_differs_counts_and_the_mode_decides_enforcement() {
+        assert_eq!(counts(&pair_snapshot(TenantMode::Enforce, FLOOR, NO_INJECTION), &injection()), Some(Some(true)));
+        assert_eq!(counts(&pair_snapshot(TenantMode::LogOnly, FLOOR, NO_INJECTION), &injection()), Some(Some(false)));
+        // No policy reads the finding: the pair is decided and does not differ.
+        assert_eq!(counts(&pair_snapshot(TenantMode::Enforce, FLOOR, PERMIT), &injection()), Some(None));
+    }
+
+    #[test]
+    fn no_finding_or_no_policies_decides_no_pair() {
+        assert_eq!(counts(&pair_snapshot(TenantMode::Enforce, FLOOR, NO_INJECTION), &[]), None);
+        let snap = PolicySnapshot::new(PolicySet::Unavailable, TenantMode::Enforce, OnUnavailable::Closed);
+        assert_eq!(counts(&snap, &injection()), None);
+    }
+
+    #[test]
+    fn a_floor_policy_in_the_difference_is_enforced_in_off_mode() {
+        let floor = r#"@id("f-inj") forbid(principal, action, resource) when { context.findings.contains("injection_markers") };"#;
+        let pair = decide_result(&pair_snapshot(TenantMode::Off, floor, NO_INJECTION), "gh", &call(r#"{"name":"search"}"#), &injection(), &Instant::now).expect("a pair");
+        assert_eq!((pair.counts, pair.basis), (Some(true), PolicyBasis::Policy));
+        assert!(pair.cedar.floor_denied, "{:?}", pair.cedar);
+    }
+
+    #[test]
+    fn b_with_the_same_forbid_as_a_does_not_count() {
+        // The forbid does not read the result finding: A and B both deny by it.
+        let tenant = r#"@id("p") permit(principal, action in Pgs::Gateway::Action::"InvokeTool", resource);
+            @id("t") forbid(principal, action == Pgs::Gateway::Action::"gh.search", resource);"#;
+        assert_eq!(counts(&pair_snapshot(TenantMode::Enforce, FLOOR, tenant), &injection()), Some(None));
     }
 }

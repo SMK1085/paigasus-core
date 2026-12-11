@@ -546,6 +546,35 @@ impl ToolHistory {
         outcome
     }
 
+    /// SMA-756 § 5.7: the result of an MCP call that the gateway observed itself. One task on the
+    /// tracker writes `ResultEvent::observed` against the call event `event_id` (op `write`), off
+    /// the latency path, as the settle. The store writes it only while that call event lives and
+    /// is not denied, once per event. With no session, nothing is written.
+    pub fn observe(&self, ctx: &DecisionContext, event_id: Uuid, tool: &str) {
+        let Some(session) = ctx.session.clone() else { return };
+        if self.tasks.is_closed() {
+            return;
+        }
+        let mut request = WriteRequest {
+            histories: Histories {
+                org: session.org,
+                principal: ctx.principal.clone(),
+                key: ctx.api_key_id.clone(),
+                session: session.session_id,
+            },
+            turn: None,
+            results: vec![ResultEvent::observed(self.mint(), normalise(tool), event_id)],
+            now_ms: 0,
+        };
+        let this = self.clone();
+        self.tasks.spawn(async move {
+            request.now_ms = this.now_ms();
+            if let Some(reply) = this.off_path("write", this.store.write(&request)).await {
+                count_trimmed(&reply);
+            }
+        });
+    }
+
     /// At the report site. Spawns one task on the tracker for the settle and, when needed, the append.
     pub fn settle(&self, ctx: &DecisionContext, reported: &[ReportedCall]) {
         let Some(session) = ctx.session.clone() else { return };

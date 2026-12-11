@@ -784,6 +784,13 @@ fn n(counts: &HashMap<(String, String, String), u64>, class: &str, outcome: &str
     counts.get(&("to_client".to_owned(), class.to_owned(), outcome.to_owned())).copied().unwrap_or(0)
 }
 
+/// The notice result that replaces the whole result of the call with id 7 (§ 5.5.4).
+fn assert_result_notice(event: &str) {
+    let got: Value = serde_json::from_str(event).expect("a JSON-RPC message");
+    let text = "[paigasus] tool result for \"github.search\" was replaced (tool-result-blocked).";
+    assert_eq!(got, json!({"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": text}], "isError": true}}));
+}
+
 fn assert_unavailable(event: &str, id: Value) {
     let got: Value = serde_json::from_str(event).expect("a JSON-RPC message");
     assert_eq!(got["id"], id, "{got}");
@@ -917,8 +924,10 @@ async fn an_idle_stream_ends_after_the_idle_timeout() {
     assert_unavailable(&got[1], json!(7));
 }
 
+/// An oversized event can be the response, which the gateway cannot scan: the call ends with the
+/// notice result in every mode (§ 5.5.4; this harness is in enforce mode).
 #[tokio::test]
-async fn an_oversized_event_ends_the_call_with_mcp_upstream_unavailable() {
+async fn an_oversized_event_ends_the_call_with_the_notice() {
     let big = format!(r#"{{"jsonrpc":"2.0","id":7,"result":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#, "x".repeat(600));
     let h = harness(
         Opts {
@@ -932,7 +941,7 @@ async fn an_oversized_event_ends_the_call_with_mcp_upstream_unavailable() {
     let got = events(&sent);
     assert_eq!(got.len(), 2, "{got:?}");
     assert_eq!(got[0], PROGRESS);
-    assert_unavailable(&got[1], json!(7));
+    assert_result_notice(&got[1]);
     assert!(!sent.text().contains("xxxx"), "no byte of the oversized event reaches the client");
 }
 
@@ -1122,10 +1131,10 @@ async fn a_trickle_stream_ends_at_sse_max_stream_secs() {
     assert_unavailable(got.last().unwrap(), json!(7));
 }
 
-/// A message that does not parse may be the response: the call ends with
-/// `mcp-upstream-unavailable`, and the bytes never reach the client.
+/// A message that does not parse may be the response: the call ends with the notice result in
+/// enforce mode (§ 5.4.1; this harness is in enforce mode), and the bytes never reach the client.
 #[tokio::test]
-async fn a_malformed_message_on_a_call_stream_gives_mcp_upstream_unavailable() {
+async fn a_malformed_message_on_a_call_stream_is_never_forwarded() {
     let h = harness(
         Opts::default(),
         call_stream(format!("data: {{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{{\"a\":1,\"a\":2}}}}\n\ndata: {CALL_RESULT}\n\n")),
@@ -1134,7 +1143,7 @@ async fn a_malformed_message_on_a_call_stream_gives_mcp_upstream_unavailable() {
     let sent = post_call(&h).await;
     let got = events(&sent);
     assert_eq!(got.len(), 1, "{got:?}");
-    assert_unavailable(&got[0], json!(7));
+    assert_result_notice(&got[0]);
 }
 
 /// An SSE answer to `initialize` is read for at most `json_timeout_ms`, not `sse_max_stream_secs`.

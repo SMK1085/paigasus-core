@@ -19,7 +19,9 @@
 //! `sse_max_stream_secs` (a hard bound, checked before each event and on each answer `POST`), at
 //! an event over `max_event_bytes`, at the server request after [`MAX_SERVER_REQUESTS`], and (on a
 //! call stream) at a message that does not parse. When a call is still open then, the client gets
-//! a JSON-RPC error with the reason `mcp-upstream-unavailable`. A stream slot
+//! the answer of the [`PendingCall`] for the [`Failure`] (the result decision gives the notice for
+//! an oversized event, and for a malformed message in enforce mode), else a JSON-RPC error with the
+//! reason `mcp-upstream-unavailable`. A stream slot
 //! ([`StreamGuard`]) in the context is held until the relay ends or the client goes away.
 
 use std::collections::VecDeque;
@@ -68,11 +70,27 @@ pub enum ResultDecision {
 /// for a screen); the response is held until it is done.
 pub type ResultDecider = Box<dyn FnOnce(&Message) -> BoxFuture<'static, ResultDecision> + Send>;
 
-/// The call that a `POST` stream answers: the id of the forwarded request and the decision on its
-/// response.
+/// Why a call stream ended before the response of its call came (§§ 5.4.1, 5.4.5, 5.5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// A message that does not parse. It can be the response, so the call fails closed.
+    Malformed,
+    /// An event over `max_event_bytes`. It can be the response, which the gateway cannot scan.
+    TooLarge,
+    /// The upstream ended, broke, went idle, ran over its stream time or over the server-request cap.
+    Unavailable,
+}
+
+/// The answer to the client when a call stream ends with `Failure` before its response.
+pub type FailureAnswer = Box<dyn FnOnce(Failure) -> Value + Send>;
+
+/// The call that a `POST` stream answers: the id of the forwarded request, the decision on its
+/// response and the answer when the stream fails first.
 pub struct PendingCall {
     id: Value,
     decide: ResultDecider,
+    /// `None`: every failure gives `mcp-upstream-unavailable`.
+    fail: Option<FailureAnswer>,
 }
 
 impl PendingCall {
@@ -85,7 +103,22 @@ impl PendingCall {
     /// A call whose response waits for `decide`.
     #[must_use]
     pub fn with_decider(id: Value, decide: ResultDecider) -> Self {
-        PendingCall { id, decide }
+        PendingCall { id, decide, fail: None }
+    }
+
+    /// The same call, with `fail` as the answer when the stream fails before the response.
+    #[must_use]
+    pub fn with_failure(mut self, fail: FailureAnswer) -> Self {
+        self.fail = Some(fail);
+        self
+    }
+
+    /// The client's answer for `failure`.
+    fn failed(self, failure: Failure) -> Value {
+        match self.fail {
+            Some(fail) => fail(failure),
+            None => error_response(&self.id, &JsonRpcError::UPSTREAM_UNAVAILABLE),
+        }
     }
 }
 
@@ -119,8 +152,8 @@ enum Step {
     Client(Bytes),
     /// The response to the pending call, with its `data` bytes.
     Response(Message, Vec<u8>),
-    /// The relay ends.
-    End,
+    /// The relay ends, for this reason.
+    End(Failure),
 }
 
 struct Relay<S> {
@@ -197,7 +230,7 @@ where
             let SseItem::Record(record) = item else {
                 count(Direction::ToClient, MALFORMED, "dropped");
                 tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE event over max_event_bytes; stream ended");
-                return Step::End;
+                return Step::End(Failure::TooLarge);
             };
             if record.event.as_deref().is_some_and(|e| e != MESSAGE_EVENT) {
                 count(Direction::ToClient, MALFORMED, "dropped");
@@ -207,7 +240,7 @@ where
                 count(Direction::ToClient, MALFORMED, "dropped");
                 // On a call stream the bad message may be the response: fail closed (§ 5.4.1).
                 if expected.is_some() {
-                    return Step::End;
+                    return Step::End(Failure::Malformed);
                 }
                 continue;
             };
@@ -229,7 +262,7 @@ where
                     if self.server_requests >= MAX_SERVER_REQUESTS {
                         count(Direction::ToClient, class.as_str(), "dropped");
                         tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE stream over {MAX_SERVER_REQUESTS} server requests; ended");
-                        return Step::End;
+                        return Step::End(Failure::Unavailable);
                     }
                     self.server_requests += 1;
                     let answer = if route == Route::AnswerPingToServer {
@@ -243,7 +276,7 @@ where
                 _ => count(Direction::ToClient, class.as_str(), "dropped"),
             }
         }
-        Step::End
+        Step::End(Failure::Unavailable)
     }
 }
 
@@ -298,10 +331,10 @@ where
                 drop(relay);
                 Some((bytes, None))
             }
-            Step::End => {
+            Step::End(failure) => {
                 drop(relay);
                 let call = call?;
-                Some((frame(None, error_response(&call.id, &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes()), None))
+                Some((frame(None, call.failed(failure).to_string().as_bytes()), None))
             }
         }
     })
@@ -321,7 +354,7 @@ where
             // Not returned when `forward` is off: `step` counts and drops the message itself.
             Step::Client(_) => {}
             Step::Response(_, raw) => return Some(Bytes::from(raw)),
-            Step::End => return None,
+            Step::End(_) => return None,
         }
     }
 }
@@ -395,6 +428,24 @@ mod tests {
         let unavailable = frame(None, error_response(&Value::from(7), &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes());
         assert_eq!(out.next().await, Some(unavailable), "no event after the bound");
         assert_eq!(out.next().await, None);
+    }
+
+    /// Each end of a call stream reaches the failure answer with its own cause.
+    #[tokio::test]
+    async fn each_failure_reaches_the_failure_answer() {
+        let cases: [(&'static str, Failure); 3] = [
+            ("data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"a\":1,\"a\":2}}\n\n", Failure::Malformed),
+            (
+                "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}\n\n",
+                Failure::TooLarge,
+            ),
+            ("", Failure::Unavailable),
+        ];
+        for (text, want) in cases {
+            let call = PendingCall::pass(Value::from(7)).with_failure(Box::new(|f| serde_json::json!({"failure": format!("{f:?}")})));
+            let got: Vec<Bytes> = relay_stream(body(text), Some(call), ctx(64)).collect().await;
+            assert_eq!(got, vec![frame(None, serde_json::json!({"failure": format!("{want:?}")}).to_string().as_bytes())], "{want:?}");
+        }
     }
 
     #[tokio::test]

@@ -37,8 +37,8 @@ use secrecy::SecretString;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::decisions::{CallOutcome, McpCtx, McpDecisions, McpPolicy};
-use super::sse::{PendingCall, RelayCtx, ResultDecision, first_response, relay_stream};
+use super::decisions::{CallOutcome, HeldCall, McpCtx, McpDecisions, McpPolicy};
+use super::sse::{Failure, PendingCall, RelayCtx, ResultDecision, first_response, relay_stream};
 use super::streams::{StreamCounter, StreamGuard};
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::mcp::{McpClients, UpstreamRequest, UpstreamResponse};
@@ -227,14 +227,14 @@ impl McpProxy {
         };
         let id = message.id.clone().unwrap_or(Value::Null);
         let (class, route) = classify(Direction::ToServer, &message, false);
-        // The decision facts of a `tools/list` page, for its result.
-        let mut list = None;
+        // The decision facts of a `tools/list` page or of a forwarded `tools/call`, for its result.
+        let mut held = None;
         // The stream slot of a `tools/call`, taken before the decision (§ 5.10).
         let mut call_slot = None;
         let outgoing = match route {
             Route::Forward => {
                 if class == Class::ToolsList {
-                    list = Some(Arc::new(self.decisions.context(call, headers.session.as_ref()).await));
+                    held = Some(Held::List(Arc::new(self.decisions.context(call, headers.session.as_ref()).await)));
                 }
                 count(Direction::ToServer, class.as_str(), "forwarded");
                 body
@@ -261,10 +261,11 @@ impl McpProxy {
                         count(Direction::ToServer, class.as_str(), "refused");
                         return Ok(McpAnswer::json_rpc(200, &notice));
                     }
-                    // The call event stays pending in the history; the result decision (Task 14)
-                    // links the observed result to it.
-                    CallOutcome::Forward { pending: _ } => {
+                    // The result is held for its decision (§ 5.5.4), which links the observed
+                    // result to the call event of this decision.
+                    CallOutcome::Forward { pending } => {
                         count(Direction::ToServer, class.as_str(), "forwarded");
+                        held = Some(Held::Call(Arc::new(HeldCall { ctx, request, pending })));
                         body
                     }
                 }
@@ -317,7 +318,7 @@ impl McpProxy {
         };
         let response = self.send(call, request).await?;
         match response.outcome {
-            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot, list).await,
+            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot, held).await,
             other => self.other_status(other, response).await,
         }
     }
@@ -415,8 +416,9 @@ impl McpProxy {
     }
 
     /// The 200 answer to a `POST`. `slot` is the stream slot of the request: an SSE answer moves it
-    /// into the relay, every other answer frees it on return. `list` is the decision context of a
-    /// `tools/list` request: its result is filtered on both answer types.
+    /// into the relay, every other answer frees it on return. `held` is the decision context of a
+    /// `tools/list` request (its result is filtered) or of a forwarded `tools/call` (its result is
+    /// decided), on both answer types.
     #[allow(clippy::too_many_arguments)]
     async fn answer(
         &self,
@@ -426,7 +428,7 @@ impl McpProxy {
         sent_class: Class,
         response: UpstreamResponse,
         slot: Option<StreamGuard>,
-        list: Option<Arc<McpCtx>>,
+        held: Option<Held>,
     ) -> Result<McpAnswer, GatewayError> {
         let session = response.head.session.clone();
         let content_type = response.head.content_type.clone();
@@ -450,8 +452,8 @@ impl McpProxy {
                     None => Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))),
                 };
             }
-            let pending = match list {
-                Some(list) => {
+            let pending = match held {
+                Some(Held::List(list)) => {
                     let decisions = Arc::clone(&self.decisions);
                     PendingCall::with_decider(
                         expected.clone(),
@@ -460,6 +462,18 @@ impl McpProxy {
                             Box::pin(async move { out })
                         }),
                     )
+                }
+                Some(Held::Call(held)) => {
+                    let (decisions, decided) = (Arc::clone(&self.decisions), Arc::clone(&held));
+                    let failed = Arc::clone(&self.decisions);
+                    PendingCall::with_decider(
+                        expected.clone(),
+                        Box::new(move |reply: &Message| {
+                            let reply = reply.clone();
+                            Box::pin(async move { decisions.decide_result(&decided, &reply).await })
+                        }),
+                    )
+                    .with_failure(Box::new(move |failure| failed.result_failure(&held, failure)))
                 }
                 None => PendingCall::pass(expected.clone()),
             };
@@ -470,12 +484,22 @@ impl McpProxy {
             tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP answer is neither application/json nor text/event-stream");
             return Err(GatewayError::McpUpstreamUnavailable);
         }
-        let bytes = response.read_capped(self.settings.max_response_bytes).await.map_err(refusal_error)?;
+        let bytes = match response.read_capped(self.settings.max_response_bytes).await {
+            Ok(bytes) => bytes,
+            Err(refusal) => {
+                // § 5.5.4: a call result over the cap cannot be scanned; it gets the notice.
+                if let (Refusal::Cap, Some(Held::Call(held))) = (&refusal, &held) {
+                    count(Direction::ToClient, Class::Response.as_str(), "rewritten");
+                    return Ok(McpAnswer::json_rpc(200, &self.decisions.result_failure(held, Failure::TooLarge)));
+                }
+                return Err(refusal_error(refusal));
+            }
+        };
         let Some(expected) = expected else {
             count(Direction::ToClient, sent_class.as_str(), "dropped");
             return Ok(McpAnswer::Empty { status: 202, session });
         };
-        self.json_answer(call, headers, sent_class, expected, session, content_type, bytes, list).await
+        self.json_answer(call, headers, sent_class, expected, session, content_type, bytes, held).await
     }
 
     /// The context of an SSE relay on the route of `call`.
@@ -506,11 +530,15 @@ impl McpProxy {
         session: Option<HeaderValue>,
         content_type: Option<HeaderValue>,
         bytes: Bytes,
-        list: Option<Arc<McpCtx>>,
+        held: Option<Held>,
     ) -> Result<McpAnswer, GatewayError> {
         let unavailable = || McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE));
         let Ok(reply) = parse_message(&bytes) else {
             count(Direction::ToClient, MALFORMED, "dropped");
+            // § 5.4.1: a malformed answer to a call is never forwarded.
+            if let Some(Held::Call(held)) = &held {
+                return Ok(McpAnswer::json_rpc(200, &self.decisions.result_failure(held, Failure::Malformed)));
+            }
             return Ok(unavailable());
         };
         let (class, route) = classify(Direction::ToClient, &reply, sent_class == Class::Initialize);
@@ -555,7 +583,15 @@ impl McpProxy {
                 }
             },
             Route::Forward => {
-                if let Some(filtered) = list.and_then(|list| filtered_list(&self.decisions, &list, &reply)) {
+                let replaced = match held {
+                    Some(Held::List(list)) => filtered_list(&self.decisions, &list, &reply),
+                    Some(Held::Call(held)) => match self.decisions.decide_result(&held, &reply).await {
+                        ResultDecision::Pass => None,
+                        ResultDecision::Replace(value) => Some(value),
+                    },
+                    None => None,
+                };
+                if let Some(filtered) = replaced {
                     count(Direction::ToClient, class.as_str(), "rewritten");
                     return Ok(McpAnswer::Body {
                         status: 200,
@@ -604,6 +640,13 @@ impl McpProxy {
             Err(_) => tracing::debug!(target_url = %redact_url(call.route.url.as_str()), "MCP session DELETE timed out"),
         }
     }
+}
+
+/// The decision context whose result the proxy decides: a `tools/list` page or a forwarded `tools/call`.
+#[derive(Clone)]
+enum Held {
+    List(Arc<McpCtx>),
+    Call(Arc<HeldCall>),
 }
 
 /// The `tools/list` response `reply` without the tools that the list decision hides, or `None`

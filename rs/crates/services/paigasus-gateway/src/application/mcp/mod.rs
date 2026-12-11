@@ -9,7 +9,7 @@ pub(crate) mod session;
 pub mod sse;
 pub mod streams;
 
-pub use decisions::{CallOutcome, ListOutcome, McpCtx, McpDecisions, McpPolicy, PendingCallEvent};
+pub use decisions::{CallOutcome, HeldCall, ListOutcome, McpCtx, McpDecisions, McpPolicy, PendingCallEvent};
 pub use proxy::{ClientHeaders, McpAnswer, McpCall, McpProxy, McpSettings, McpStream};
-pub use sse::{PendingCall, ResultDecider, ResultDecision};
+pub use sse::{Failure, FailureAnswer, PendingCall, ResultDecider, ResultDecision};
 pub use streams::{StreamCounter, StreamGuard};

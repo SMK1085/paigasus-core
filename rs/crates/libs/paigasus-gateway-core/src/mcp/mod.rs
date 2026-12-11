@@ -11,7 +11,7 @@ mod tools;
 
 pub use answer::{JsonRpcError, error_response, ping_result};
 pub use classify::{Class, Direction, Route, classify};
-pub use decide::{ListDecision, call_hold, call_reported, decide_list};
+pub use decide::{ListDecision, ResultPair, call_hold, call_reported, decide_list, decide_result};
 pub use initialize::{NEWEST_VERSION, SUPPORTED_VERSIONS, VersionError, check_version_header, rewrite_initialize_request, rewrite_initialize_result};
 pub use message::{Kind, MalformedMcp, Message, parse_message};
 pub use result::{ResultScan, scan_error, scan_result};

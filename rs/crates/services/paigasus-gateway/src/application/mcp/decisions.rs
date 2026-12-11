@@ -13,8 +13,14 @@
 //!   label as the namespace, and the event is settled. A block is answered with the notice result
 //!   and is never forwarded.
 //!
+//! - The real result: [`McpDecisions::decide_result`] screens the result of a forwarded call with
+//!   the built-in result detectors and decides the differential pair (§ 5.5.4). The client gets the
+//!   server's bytes or, for a block, the whole notice result: the gateway never edits a result. A
+//!   result over a cap, or a malformed one, is answered by [`McpDecisions::result_failure`].
+//!
 //! The webhook detectors and the judge do not run on the MCP path (§ 5.5.5): the snapshot carries
-//! no webhook opt-in and no judge opt-in.
+//! no webhook opt-in and no judge opt-in, and the result screen gives the pipeline result subjects
+//! only, which never reach a webhook or the judge (D40).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -22,9 +28,14 @@ use std::time::{Duration, Instant};
 
 use metrics::counter;
 use paigasus_gateway_core::decision_log::FindingRecord;
-use paigasus_gateway_core::mcp::{CallRequest, call_hold, call_reported, notice_result, qualified, valid_call_name};
-use paigasus_gateway_core::{BlockCode, DecidedCall, Decision, DecisionContext, INGRESS_MCP, OnUnavailable, PolicyBasis, PolicySet, PolicySnapshot, TenantMode, ToolCallDecider, notice_line};
-use paigasus_kernel::detect::{DETECTOR_KERNEL, NAME_COLLISION, Severity};
+use paigasus_gateway_core::mcp::{
+    CallRequest, JsonRpcError, Message, ResultScan, call_hold, call_reported, decide_result, error_response, notice_result, qualified, scan_error, scan_result, valid_call_name,
+};
+use paigasus_gateway_core::{
+    BlockCode, DecidedCall, Decision, DecisionContext, INGRESS_MCP, OnUnavailable, PolicyBasis, PolicySet, PolicySnapshot, RequestAction, RequestEntry, RequestReason, ScreenRecord, TenantMode,
+    ToolCallDecider, notice_line, result_notice, screens,
+};
+use paigasus_kernel::detect::{DETECTOR_BUILT_IN, DETECTOR_KERNEL, Evidence, Finding, NAME_COLLISION, Severity, detector_error};
 use paigasus_kernel::tool_policy::history::Part;
 use paigasus_kernel::tool_policy::{Facts, RequestInfo, SessionInfo};
 use paigasus_kernel::{Prn, to_cedar_uid};
@@ -35,10 +46,12 @@ use uuid::Uuid;
 
 use super::proxy::McpCall;
 use super::session::history_session;
+use super::sse::{Failure, ResultDecision};
 use crate::adapters::history::HmacHistoryDigester;
 use crate::application::tool_policy::decider::{FindingLabels, count_finding};
 use crate::application::tool_policy::request::policies_of;
 use crate::application::tool_policy::{CedarDecider, Lookup, PolicyCache};
+use crate::domain::detectors::{DetectBatch, Side as DetectSide, Stage, Subject, UNSCANNED_SHAPE};
 use crate::domain::tool_policy::TenantSettings;
 
 /// What the MCP decisions need from the tool policy of the gateway.
@@ -89,6 +102,15 @@ pub struct PendingCallEvent {
     /// The `{label}.{name}` of the call.
     pub tool: String,
     pub decision: Arc<DecisionContext>,
+}
+
+/// A forwarded `tools/call` whose result is held for the result decision (§ 5.5.4): the decision
+/// facts of its request, the call itself, and its history event.
+#[derive(Debug, Clone)]
+pub struct HeldCall {
+    pub ctx: McpCtx,
+    pub request: CallRequest,
+    pub pending: PendingCallEvent,
 }
 
 /// The decision on one `tools/call`.
@@ -261,4 +283,119 @@ impl McpDecisions {
             },
         }
     }
+
+    /// The result decision of a held call (§ 5.5.4). `answer` is the server's response to the call:
+    /// a `result` or an `error`. The history gets the observed result event of the call first. The
+    /// built-in result detectors screen every text a model can see (`unscanned_shape` for content
+    /// they cannot read). Without findings the result passes. With findings the differential pair
+    /// decides: an enforced difference replaces the whole result with the notice and is recorded as
+    /// `REPLACE_RESULT`; anything else passes and is recorded as `SCREEN_RESULT`.
+    ///
+    /// The only wait is the built-in screen. A dropped future (the client went away) leaves no
+    /// record; the call event is already settled by [`Self::decide_call`].
+    pub(crate) async fn decide_result(&self, held: &HeldCall, answer: &Message) -> ResultDecision {
+        let HeldCall { ctx, request, pending } = held;
+        let scan = match answer.value.get("result") {
+            Some(result) => scan_result(result),
+            None => answer.value.get("error").map(scan_error).unwrap_or_default(),
+        };
+        self.observe(held);
+        let findings = self.result_findings(ctx, &pending.tool, scan).await;
+        let Some(pair) = decide_result(&ctx.snapshot, &ctx.label, request, &findings, &Instant::now) else {
+            return ResultDecision::Pass;
+        };
+        let recorder = self.policy.decider.recorder();
+        let mode = ctx.mode.as_str();
+        match pair.counts {
+            Some(true) => {
+                counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode, "effect" => "block", "basis" => pair.basis.as_str()).increment(1);
+                let entry = RequestEntry::new(pending.tool.clone(), RequestAction::ReplaceResult, true, RequestReason::ToolResultBlocked);
+                recorder.record_request(&ctx.decision, Some(ctx.mode), &entry, pair.basis, Some(&pair.cedar));
+                ResultDecision::Replace(result_notice_of(held))
+            }
+            counts => {
+                if counts.is_some() {
+                    counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode, "effect" => "observe", "basis" => pair.basis.as_str()).increment(1);
+                }
+                recorder.record_screen(&ctx.decision, Some(ctx.mode), &ScreenRecord::new(pending.tool.clone(), pair.cedar));
+                ResultDecision::Pass
+            }
+        }
+    }
+
+    /// The answer to a held call whose response the gateway cannot decide (§§ 5.4.1, 5.5.4):
+    /// - over a cap (`max_response_bytes` or `max_event_bytes`): the notice result in every mode,
+    ///   recorded as `REPLACE_RESULT` with the basis `TooLarge`, because the gateway cannot scan it;
+    /// - malformed: the notice result in enforce mode, else `mcp-upstream-unavailable`;
+    /// - the upstream ended or failed first: `mcp-upstream-unavailable`.
+    ///
+    /// None of these writes a result event: no result was observed.
+    pub(crate) fn result_failure(&self, held: &HeldCall, failure: Failure) -> Value {
+        let HeldCall { ctx, request, pending } = held;
+        match failure {
+            // RESULT-CAP begin
+            Failure::TooLarge => {
+                counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => ctx.mode.as_str(), "effect" => "block", "basis" => PolicyBasis::TooLarge.as_str()).increment(1);
+                let entry = RequestEntry::new(pending.tool.clone(), RequestAction::ReplaceResult, true, RequestReason::ToolResultBlocked);
+                self.policy.decider.recorder().record_request(&ctx.decision, Some(ctx.mode), &entry, PolicyBasis::TooLarge, None);
+                result_notice_of(held)
+            }
+            // RESULT-CAP end
+            Failure::Malformed if ctx.mode == TenantMode::Enforce => result_notice_of(held),
+            Failure::Malformed | Failure::Unavailable => error_response(&request.id, &JsonRpcError::UPSTREAM_UNAVAILABLE),
+        }
+    }
+
+    /// § 5.7: the observed result event of a held call, against the event id of its own call (the
+    /// decision id, never a server or client value). No event id (no decision was made), no event.
+    fn observe(&self, held: &HeldCall) {
+        if let (Some(history), Some(event_id)) = (self.policy.decider.history(), held.pending.event_id) {
+            history.observe(&held.pending.decision, event_id, &held.pending.tool);
+        }
+    }
+
+    /// The built-in result findings of one answer, counted on the request side. None when § 6.8.0
+    /// says not to screen. The pipeline gets result subjects only, with no caller opt-in, so no
+    /// webhook and no judge runs (§ 5.5.5, D40).
+    async fn result_findings(&self, ctx: &McpCtx, tool: &str, scan: ResultScan) -> Vec<Finding> {
+        if !screens(&ctx.snapshot, self.policy.detection) {
+            return Vec::new();
+        }
+        let mut findings = Vec::new();
+        if let Some(pipeline) = self.policy.decider.pipeline()
+            && !scan.texts.is_empty()
+        {
+            let subjects = scan
+                .texts
+                .into_iter()
+                .map(|text| Subject::Result {
+                    index: 0,
+                    tool: Some(tool.to_owned()),
+                    text: Arc::from(text),
+                })
+                .collect();
+            let batch = DetectBatch::new(DetectSide::Request, Some(ctx.org), ctx.decision.request_id.clone(), subjects, None);
+            let out = pipeline.run(batch, tokio::time::Instant::now() + self.policy.load_timeout).await;
+            findings.extend(out.findings.into_iter().flatten());
+        }
+        // O5: an image, audio or unknown item, or a text that is not a string.
+        if scan.unscanned {
+            findings.push(detector_error(DETECTOR_BUILT_IN).with_evidence(Evidence::result(UNSCANNED_SHAPE, 0)));
+        }
+        for f in &findings {
+            count_finding(
+                FindingLabels::shared_built_in(),
+                "request",
+                &FindingRecord::new(f.kind.clone(), Some(f.severity), f.detector.clone(), f.version.clone()),
+                Some(Stage::BuiltIn),
+            );
+        }
+        findings
+    }
+}
+
+/// The notice result that replaces the whole result of a held call (§ 5.5.4). It is built from the
+/// tool name and the reason only, never from the result.
+fn result_notice_of(held: &HeldCall) -> Value {
+    notice_result(&held.request.id, &result_notice(&held.pending.tool, RequestReason::ToolResultBlocked))
 }
