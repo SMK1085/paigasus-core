@@ -4581,7 +4581,6 @@ pub mod user_service_client {
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
-    ///
     #[derive(Debug, Clone)]
     pub struct UserServiceClient<T> {
         inner: tonic::client::Grpc<T>,
@@ -4662,7 +4661,6 @@ pub mod user_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
-        ///
         pub async fn create_user(
             &mut self,
             request: impl tonic::IntoRequest<super::CreateUserRequest>,
@@ -4812,7 +4810,6 @@ pub mod user_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with UserServiceServer.
     #[async_trait]
     pub trait UserService: std::marker::Send + std::marker::Sync + 'static {
-        ///
         async fn create_user(
             &self,
             request: tonic::Request<super::CreateUserRequest>,
@@ -4849,7 +4846,6 @@ pub mod user_service_server {
             tonic::Status,
         >;
     }
-    ///
     #[derive(Debug)]
     pub struct UserServiceServer<T> {
         inner: Arc<T>,
@@ -5940,6 +5936,94 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /** The MCP server registry of an organization (the MCP gateway).
+*/
+        pub async fn put_mcp_server(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PutMcpServerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutMcpServerResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/PutMcpServer",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("paigasus.iam.v1.ToolPolicyService", "PutMcpServer"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        ///
+        pub async fn delete_mcp_server(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteMcpServerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteMcpServerResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/DeleteMcpServer",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ToolPolicyService",
+                        "DeleteMcpServer",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        ///
+        pub async fn list_mcp_servers(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListMcpServersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListMcpServersResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/ListMcpServers",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ToolPolicyService",
+                        "ListMcpServers",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         ///
         pub async fn put_tool_policy_set(
             &mut self,
@@ -6300,8 +6384,6 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /** SMA-793: the agent policy set of an org (Pgs::Agents).
-*/
         pub async fn put_agent_policy_set(
             &mut self,
             request: impl tonic::IntoRequest<super::PutAgentPolicySetRequest>,
@@ -6433,6 +6515,31 @@ pub mod tool_policy_service_server {
             tonic::Response<super::ImportToolsResponse>,
             tonic::Status,
         >;
+        /** The MCP server registry of an organization (the MCP gateway).
+*/
+        async fn put_mcp_server(
+            &self,
+            request: tonic::Request<super::PutMcpServerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutMcpServerResponse>,
+            tonic::Status,
+        >;
+        ///
+        async fn delete_mcp_server(
+            &self,
+            request: tonic::Request<super::DeleteMcpServerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteMcpServerResponse>,
+            tonic::Status,
+        >;
+        ///
+        async fn list_mcp_servers(
+            &self,
+            request: tonic::Request<super::ListMcpServersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListMcpServersResponse>,
+            tonic::Status,
+        >;
         ///
         async fn put_tool_policy_set(
             &self,
@@ -6529,8 +6636,6 @@ pub mod tool_policy_service_server {
             tonic::Response<super::RunToolPolicyRecompileResponse>,
             tonic::Status,
         >;
-        /** SMA-793: the agent policy set of an org (Pgs::Agents).
-*/
         async fn put_agent_policy_set(
             &self,
             request: tonic::Request<super::PutAgentPolicySetRequest>,
@@ -6796,6 +6901,144 @@ pub mod tool_policy_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ImportToolsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/PutMcpServer" => {
+                    #[allow(non_camel_case_types)]
+                    struct PutMcpServerSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::PutMcpServerRequest>
+                    for PutMcpServerSvc<T> {
+                        type Response = super::PutMcpServerResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::PutMcpServerRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::put_mcp_server(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PutMcpServerSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/DeleteMcpServer" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteMcpServerSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::DeleteMcpServerRequest>
+                    for DeleteMcpServerSvc<T> {
+                        type Response = super::DeleteMcpServerResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeleteMcpServerRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::delete_mcp_server(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteMcpServerSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/ListMcpServers" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListMcpServersSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::ListMcpServersRequest>
+                    for ListMcpServersSvc<T> {
+                        type Response = super::ListMcpServersResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListMcpServersRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::list_mcp_servers(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListMcpServersSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

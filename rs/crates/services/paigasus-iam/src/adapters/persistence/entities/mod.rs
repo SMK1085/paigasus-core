@@ -4,6 +4,7 @@ pub mod api_key;
 pub mod audit_log;
 pub mod event_outbox;
 pub mod external_identity;
+pub mod mcp_server;
 pub mod membership;
 pub mod organization;
 pub mod policy;

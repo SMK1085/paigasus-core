@@ -229,6 +229,10 @@ mod tests {
         "tool-policy-held-not-acceptable",
         "invalid-webhook-opt-in",
         "invalid-audit-detail",
+        "mcp-server-label-invalid",
+        "mcp-server-url-invalid",
+        "mcp-server-limit-exceeded",
+        "mcp-server-duplicate-label",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -300,7 +304,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 116, "the registry should hold 116 reasons");
+        assert_eq!(actual.len(), 120, "the registry should hold 120 reasons");
     }
 
     #[test]

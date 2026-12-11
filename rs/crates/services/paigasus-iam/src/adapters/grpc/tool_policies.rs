@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `ToolPolicyGrpc`: the `ToolPolicyService` gRPC server (16 RPCs, SMA-774 Task 13, SMA-775 and SMA-781, spec sections
+//! `ToolPolicyGrpc`: the `ToolPolicyService` gRPC server (22 RPCs, SMA-774 Task 13, SMA-775, SMA-781 and the MCP gateway, spec sections
 //! 6.2, 7 and 9.1). A thin adapter over `AppState.tool_policies`: check the capability, parse the
 //! wire values, call the service with the bearer-resolved actor, convert the result.
 //!
@@ -17,7 +17,7 @@
 
 use std::time::Instant;
 
-use paigasus_iam_core::tool_policy::{FailMode, ImportFormat, ToolKind, ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, ToolPolicyVersion};
+use paigasus_iam_core::tool_policy::{FailMode, ImportFormat, McpServer, ToolKind, ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, ToolPolicyVersion};
 use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -113,6 +113,17 @@ fn fail_mode_from_wire(raw: i32) -> Result<FailMode, Status> {
         Ok(pb::ToolPolicyFailMode::Open) => Ok(FailMode::Open),
         Ok(pb::ToolPolicyFailMode::Closed) => Ok(FailMode::Closed),
         _ => Err(convert::status_to_grpc(TenancyError::MissingRequiredField("fail_mode"))),
+    }
+}
+
+/// The wire form of one MCP server. The label key is not on the wire.
+pub(crate) fn mcp_server_to_pb(s: &McpServer) -> pb::McpServer {
+    pb::McpServer {
+        label: s.label.clone(),
+        url: s.url.clone(),
+        enabled: s.enabled,
+        created_at: Some(convert::ts(s.created_at)),
+        updated_at: Some(convert::ts(s.updated_at)),
     }
 }
 
@@ -357,6 +368,60 @@ impl ToolPolicyService for ToolPolicyGrpc {
         result
     }
 
+    /// Adds or updates one MCP server. The stored URL is the parsed form (`Url::as_str`): the
+    /// host in lower case, no default port, `/` for an empty path, an IDN host in punycode, and
+    /// no dot segments. The response returns that form.
+    async fn put_mcp_server(&self, request: Request<pb::PutMcpServerRequest>) -> Result<Response<pb::PutMcpServerResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::PutMcpServerResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let org = org_uuid(&req.org_prn)?;
+            let out = svc.put_mcp_server(&actor, org, &req.label, &req.url, req.enabled).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(pb::PutMcpServerResponse {
+                server: Some(mcp_server_to_pb(&out.server)),
+                created: out.created,
+                url_changed: out.url_changed,
+            }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "PutMcpServer", started, &result);
+        result
+    }
+
+    async fn delete_mcp_server(&self, request: Request<pb::DeleteMcpServerRequest>) -> Result<Response<pb::DeleteMcpServerResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::DeleteMcpServerResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let org = org_uuid(&req.org_prn)?;
+            let deleted = svc.delete_mcp_server(&actor, org, &req.label).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(pb::DeleteMcpServerResponse { deleted }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "DeleteMcpServer", started, &result);
+        result
+    }
+
+    async fn list_mcp_servers(&self, request: Request<pb::ListMcpServersRequest>) -> Result<Response<pb::ListMcpServersResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::ListMcpServersResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let org = org_uuid(&req.org_prn)?;
+            let servers = svc.list_mcp_servers(&actor, org).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(pb::ListMcpServersResponse {
+                servers: servers.iter().map(mcp_server_to_pb).collect(),
+            }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "ListMcpServers", started, &result);
+        result
+    }
+
     async fn put_tool_policy_set(&self, request: Request<pb::PutToolPolicySetRequest>) -> Result<Response<pb::PutToolPolicySetResponse>, Status> {
         let started = Instant::now();
         let result: Result<Response<pb::PutToolPolicySetResponse>, Status> = async {
@@ -490,6 +555,7 @@ impl ToolPolicyService for ToolPolicyGrpc {
                 set: Some(compiled_or_empty(fetched.set.as_ref(), ToolPolicySetKey::Tenant(org)).map_err(convert::status_to_grpc)?),
                 settings: Some(settings_to_pb(&fetched.settings)),
                 floor_version: fetched.floor_version,
+                mcp_servers: fetched.mcp_servers.iter().map(mcp_server_to_pb).collect(),
             }))
         }
         .await;

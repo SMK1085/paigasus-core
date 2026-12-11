@@ -121,6 +121,15 @@ impl ToolPolicyService for Fake {
     async fn import_tools(&self, _: Request<pb::ImportToolsRequest>) -> Result<Response<pb::ImportToolsResponse>, Status> {
         unimplemented()
     }
+    async fn put_mcp_server(&self, _: Request<pb::PutMcpServerRequest>) -> Result<Response<pb::PutMcpServerResponse>, Status> {
+        unimplemented()
+    }
+    async fn delete_mcp_server(&self, _: Request<pb::DeleteMcpServerRequest>) -> Result<Response<pb::DeleteMcpServerResponse>, Status> {
+        unimplemented()
+    }
+    async fn list_mcp_servers(&self, _: Request<pb::ListMcpServersRequest>) -> Result<Response<pb::ListMcpServersResponse>, Status> {
+        unimplemented()
+    }
     async fn put_tool_policy_set(&self, _: Request<pb::PutToolPolicySetRequest>) -> Result<Response<pb::PutToolPolicySetResponse>, Status> {
         unimplemented()
     }
@@ -228,6 +237,7 @@ fn tenant_response(version: u64, mode: pb::ToolPolicyMode, text: &str) -> pb::Ge
             ..Default::default()
         }),
         floor_version: 1,
+        mcp_servers: Vec::new(),
     }
 }
 

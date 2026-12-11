@@ -38,6 +38,7 @@ pub enum EventType {
     ToolFloorPublished,
     ToolPolicySettingsChanged,
     AgentPolicySetPublished,
+    McpServersChanged,
 }
 
 impl EventType {
@@ -47,7 +48,7 @@ impl EventType {
     /// test cannot see a `#[cfg(test)]` constant. Kept exhaustive by
     /// `all_lists_every_event_type`, whose wildcard-free match stops compiling when a variant is
     /// added.
-    pub const ALL: [EventType; 26] = [
+    pub const ALL: [EventType; 27] = [
         Self::PrincipalCreated,
         Self::PrincipalArchived,
         Self::RoleGranted,
@@ -74,6 +75,7 @@ impl EventType {
         Self::ToolFloorPublished,
         Self::ToolPolicySettingsChanged,
         Self::AgentPolicySetPublished,
+        Self::McpServersChanged,
     ];
 
     pub fn as_wire(&self) -> &'static str {
@@ -104,6 +106,7 @@ impl EventType {
             Self::ToolFloorPublished => "iam.policy.tool_floor.published",
             Self::ToolPolicySettingsChanged => "iam.policy.tool_settings.changed",
             Self::AgentPolicySetPublished => "iam.agent_policy.set_published",
+            Self::McpServersChanged => "iam.policy.mcp_servers.changed",
         }
     }
 
@@ -135,6 +138,7 @@ impl EventType {
             "iam.policy.tool_floor.published" => Some(Self::ToolFloorPublished),
             "iam.policy.tool_settings.changed" => Some(Self::ToolPolicySettingsChanged),
             "iam.agent_policy.set_published" => Some(Self::AgentPolicySetPublished),
+            "iam.policy.mcp_servers.changed" => Some(Self::McpServersChanged),
             _ => None,
         }
     }
@@ -212,15 +216,21 @@ mod tests {
                 | EventType::ToolPolicySetPublished
                 | EventType::ToolFloorPublished
                 | EventType::ToolPolicySettingsChanged
-                | EventType::AgentPolicySetPublished => {}
+                | EventType::AgentPolicySetPublished
+                | EventType::McpServersChanged => {}
             }
         }
-        assert_eq!(EventType::ALL.len(), 26);
+        assert_eq!(EventType::ALL.len(), 27);
     }
 
     #[test]
     fn the_tool_policy_events_have_four_segments_under_iam_policy() {
-        for et in [EventType::ToolPolicySetPublished, EventType::ToolFloorPublished, EventType::ToolPolicySettingsChanged] {
+        for et in [
+            EventType::ToolPolicySetPublished,
+            EventType::ToolFloorPublished,
+            EventType::ToolPolicySettingsChanged,
+            EventType::McpServersChanged,
+        ] {
             let w = et.as_wire();
             assert!(w.starts_with("iam.policy."));
             assert_eq!(w.split('.').count(), 4);

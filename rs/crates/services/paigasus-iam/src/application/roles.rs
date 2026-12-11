@@ -109,7 +109,8 @@ fn scope_resource_prn(scope: &GrantScope) -> Prn {
 ///    of a platform admin is `GrantRole` AT Root: "may grant roles at platform scope". In the
 ///    starter policy set only `platform_admin` holds it. Every other role is granted below Root,
 ///    and Cedar's `resource in ?resource` never puts Root under a lower scope. `tool_policy_reader`
-///    is the only other Root role, and it holds only `ReadCompiledToolPolicies`. A custom Cedar
+///    is the only other Root role, and it holds only `ReadCompiledToolPolicies` and
+///    `ReadMcpServers`. A custom Cedar
 ///    policy needs `PutPolicy`, which is Root-only.
 ///
 /// A denial is `Forbidden`.

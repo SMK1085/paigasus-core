@@ -323,6 +323,15 @@ impl ToolPolicyService for Svc {
     async fn import_tools(&self, _: Request<pb::ImportToolsRequest>) -> Result<Response<pb::ImportToolsResponse>, Status> {
         not_served()
     }
+    async fn put_mcp_server(&self, _: Request<pb::PutMcpServerRequest>) -> Result<Response<pb::PutMcpServerResponse>, Status> {
+        not_served()
+    }
+    async fn delete_mcp_server(&self, _: Request<pb::DeleteMcpServerRequest>) -> Result<Response<pb::DeleteMcpServerResponse>, Status> {
+        not_served()
+    }
+    async fn list_mcp_servers(&self, _: Request<pb::ListMcpServersRequest>) -> Result<Response<pb::ListMcpServersResponse>, Status> {
+        not_served()
+    }
     async fn put_tool_policy_set(&self, _: Request<pb::PutToolPolicySetRequest>) -> Result<Response<pb::PutToolPolicySetResponse>, Status> {
         not_served()
     }

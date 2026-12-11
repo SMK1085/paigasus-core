@@ -57,16 +57,19 @@ pub struct RequestInfo {
     pub ingress: String,
     /// The model of the request.
     pub model: String,
+    /// The id of the API key of the request. It is empty for an OIDC caller.
+    pub key: String,
 }
 
 impl RequestInfo {
     /// Make the request facts.
     #[must_use]
-    pub fn new(scope: impl Into<String>, ingress: impl Into<String>, model: impl Into<String>) -> Self {
+    pub fn new(scope: impl Into<String>, ingress: impl Into<String>, model: impl Into<String>, key: impl Into<String>) -> Self {
         Self {
             scope: scope.into(),
             ingress: ingress.into(),
             model: model.into(),
+            key: key.into(),
         }
     }
 }
@@ -213,7 +216,7 @@ mod tests {
             entity_id: "x".into(),
         };
         let org = Uuid::nil();
-        let f = Facts::new(uid.clone(), org, RequestInfo::new("s", "responses", "m"), SessionInfo::new("sid", 3));
+        let f = Facts::new(uid.clone(), org, RequestInfo::new("s", "responses", "m", ""), SessionInfo::new("sid", 3));
         assert_eq!((f.principal.clone(), f.org), (uid, org));
         assert_eq!((f.request.scope.as_str(), f.request.ingress.as_str(), f.request.model.as_str()), ("s", "responses", "m"));
         assert_eq!((f.session.id.as_str(), f.session.turn), ("sid", 3));

@@ -86,6 +86,8 @@ path_field!(/// `{version}` on a held tool policy version route (SMA-781) — a 
     HeldVersionSegment => "held_version");
 path_field!(/// `{name}` on a tool route (SMA-774) — a tool name, not a uuid.
     ToolNameSegment => "tool_name");
+path_field!(/// `{label}` on an MCP server route (the MCP gateway) — a label, not a uuid.
+    McpServerLabelSegment => "mcp_server_label");
 
 /// The `{field} must be a uuid` envelope response — the one construction point both extractors
 /// below use, so they cannot drift apart on status, code or shape.
@@ -475,5 +477,6 @@ mod tests {
         assert_eq!(UserId::NAME, "user_id");
         assert_eq!(ExternalIdentityId::NAME, "external_identity_id");
         assert_eq!(ToolNameSegment::NAME, "tool_name");
+        assert_eq!(McpServerLabelSegment::NAME, "mcp_server_label");
     }
 }

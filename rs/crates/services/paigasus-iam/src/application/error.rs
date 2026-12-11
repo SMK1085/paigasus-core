@@ -221,6 +221,21 @@ pub enum TenancyError {
     /// match `[a-z0-9_]{1,64}`.
     #[error("webhooks must hold at most 16 distinct names, and each name must match [a-z0-9_]{{1,64}}")]
     InvalidWebhookOptIn,
+    /// The label of an MCP server does not match `[A-Za-z0-9_-]{1,64}`.
+    #[error("the MCP server label must match [A-Za-z0-9_-]{{1,64}}")]
+    McpServerLabelInvalid,
+    /// The URL of an MCP server breaks the URL rules: scheme `https` or `http`, a host, no user
+    /// info, no query, no fragment, at most 2048 bytes. `reason` is a fixed text. The message
+    /// never holds the URL, because a refused URL can hold a secret.
+    #[error("the MCP server URL is not valid: {reason}")]
+    McpServerUrlInvalid { reason: &'static str },
+    /// The organization already holds `tool_policies.max_mcp_servers` MCP servers.
+    #[error("the organization already holds the maximum number of MCP servers")]
+    McpServerLimitExceeded,
+    /// An MCP server with the same label key (the label in lower case) exists in the organization,
+    /// with another spelling of the label.
+    #[error("an MCP server with this label exists in the organization")]
+    McpServerDuplicateLabel,
     #[error("internal server error")]
     Internal,
 }
@@ -277,6 +292,10 @@ impl TenancyError {
             Self::ToolPolicyModeTransitionInvalid => "tool-policy-mode-transition-invalid",
             Self::ToolPolicyHeldNotAcceptable => "tool-policy-held-not-acceptable",
             Self::InvalidWebhookOptIn => "invalid-webhook-opt-in",
+            Self::McpServerLabelInvalid => "mcp-server-label-invalid",
+            Self::McpServerUrlInvalid { .. } => "mcp-server-url-invalid",
+            Self::McpServerLimitExceeded => "mcp-server-limit-exceeded",
+            Self::McpServerDuplicateLabel => "mcp-server-duplicate-label",
             Self::Internal => "internal",
         }
     }
@@ -308,7 +327,9 @@ impl TenancyError {
             | Self::InvalidReason
             | Self::UnknownIssuer
             | Self::InvalidSubject
-            | Self::InvalidWebhookOptIn => ErrorClass::Validation,
+            | Self::InvalidWebhookOptIn
+            | Self::McpServerLabelInvalid
+            | Self::McpServerUrlInvalid { .. } => ErrorClass::Validation,
             Self::NotFound | Self::ToolPolicyVersionNotFound => ErrorClass::NotFound,
             Self::SlugConflict
             | Self::DuplicateMembership
@@ -316,7 +337,8 @@ impl TenancyError {
             | Self::ServiceAccountNameConflict
             | Self::PolicyConflict(_)
             | Self::ExternalIdentityConflict
-            | Self::ToolCatalogConflict => ErrorClass::Conflict,
+            | Self::ToolCatalogConflict
+            | Self::McpServerDuplicateLabel => ErrorClass::Conflict,
             Self::ParentArchived
             | Self::NodeArchived
             | Self::MissingOrgMembership
@@ -326,7 +348,8 @@ impl TenancyError {
             | Self::CannotUnlinkOwnIdentity
             | Self::ToolPolicyRecompilePending
             | Self::ToolPolicyHeldNotAcceptable
-            | Self::ToolPolicyModeTransitionInvalid => ErrorClass::Precondition,
+            | Self::ToolPolicyModeTransitionInvalid
+            | Self::McpServerLimitExceeded => ErrorClass::Precondition,
             Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
             Self::ToolPolicyCompilerUnavailable => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
@@ -366,6 +389,8 @@ impl TenancyError {
             Self::UnknownIssuer => Some("issuer"),
             Self::InvalidSubject => Some("subject"),
             Self::InvalidWebhookOptIn => Some("webhooks"),
+            Self::McpServerLabelInvalid => Some("label"),
+            Self::McpServerUrlInvalid { .. } => Some("url"),
             Self::SlugConflict
             | Self::DuplicateMembership
             | Self::EmailConflict
@@ -402,6 +427,8 @@ impl TenancyError {
             | Self::ToolPolicyVersionNotFound
             | Self::ToolPolicyModeTransitionInvalid
             | Self::ToolPolicyHeldNotAcceptable
+            | Self::McpServerLimitExceeded
+            | Self::McpServerDuplicateLabel
             | Self::Internal => None,
         }
     }
@@ -544,6 +571,22 @@ mod tests {
         assert_eq!(err.code(), "invalid-webhook-opt-in");
         assert_eq!(err.class(), ErrorClass::Validation);
         assert_eq!(err.field(), Some("webhooks"));
+    }
+
+    /// The four MCP server registry errors: their codes, their classes (P-9: 400, 400, 409 as a
+    /// failed precondition, 409 as a conflict) and their fields.
+    #[test]
+    fn the_mcp_server_errors_have_their_codes_classes_and_fields() {
+        for (err, code, class, field) in [
+            (TenancyError::McpServerLabelInvalid, "mcp-server-label-invalid", ErrorClass::Validation, Some("label")),
+            (TenancyError::McpServerUrlInvalid { reason: "x" }, "mcp-server-url-invalid", ErrorClass::Validation, Some("url")),
+            (TenancyError::McpServerLimitExceeded, "mcp-server-limit-exceeded", ErrorClass::Precondition, None),
+            (TenancyError::McpServerDuplicateLabel, "mcp-server-duplicate-label", ErrorClass::Conflict, None),
+        ] {
+            assert_eq!(err.code(), code);
+            assert_eq!(err.class(), class, "{code}");
+            assert_eq!(err.field(), field, "{code}");
+        }
     }
 
     /// SMA-774: the compare-and-set conflict of the version write is the version conflict, not

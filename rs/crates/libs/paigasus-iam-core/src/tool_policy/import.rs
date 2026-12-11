@@ -10,7 +10,11 @@ use serde_json::{Value, json};
 
 use super::json_schema::{MappingError, map_input_schema};
 use super::model::{CatalogLimits, ToolEntry, ToolKind, ToolSource};
-use super::name::parse_tool_name;
+use super::name::{NameGrammar, grammar_of, parse_tool_name};
+use paigasus_kernel::tool_policy::is_valid_name_part;
+
+/// The skip type of an MCP tool whose name is outside the MCP name grammar.
+pub const SKIP_INVALID_NAME: &str = "invalid_name";
 
 /// The three accepted import forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +50,7 @@ fn invalid(name: Option<&str>, message: impl Into<String>) -> CatalogProblem {
 }
 
 fn build_entry(namespace: Option<&str>, name: &str, kind: ToolKind, input_schema: Option<Value>, source: ToolSource, limits: &CatalogLimits) -> Result<ToolEntry, CatalogProblem> {
-    let tool_name = parse_tool_name(namespace, name).map_err(|e| invalid(Some(name), e.to_string()))?;
+    let tool_name = parse_tool_name(namespace, name, grammar_of(source)).map_err(|e| invalid(Some(name), e.to_string()))?;
     let shown = tool_name.display.clone();
     // A custom tool takes free text, so it keeps no schema and has an empty record.
     let input_schema = if kind == ToolKind::Custom { None } else { input_schema };
@@ -75,7 +79,7 @@ fn build_entry(namespace: Option<&str>, name: &str, kind: ToolKind, input_schema
 
 /// Build one catalog entry from a manual request. `qualified` has at most one dot.
 pub fn build_manual(qualified: &str, kind: ToolKind, input_schema: Option<Value>, limits: &CatalogLimits) -> Result<ToolEntry, Vec<CatalogProblem>> {
-    let parsed = super::name::parse_qualified(qualified).map_err(|e| vec![invalid(Some(qualified), e.to_string())])?;
+    let parsed = super::name::parse_qualified(qualified, NameGrammar::Catalog).map_err(|e| vec![invalid(Some(qualified), e.to_string())])?;
     let (ns, name) = match parsed.display.split_once('.') {
         Some((ns, name)) => (Some(ns), name),
         None => (None, parsed.display.as_str()),
@@ -134,6 +138,9 @@ fn parse_item(format: ImportFormat, item: &Value, namespace: Option<&str>, limit
     match format {
         ImportFormat::McpToolsList => {
             let name = name_of(item)?;
+            if !is_valid_name_part(&name, NameGrammar::Mcp) {
+                return Ok(Parsed::Skip(SKIP_INVALID_NAME.into()));
+            }
             tool(&name, ToolKind::Function, item.get("inputSchema"), ToolSource::Mcp)
         }
         ImportFormat::OpenAiChatCompletions => match type_of(item)? {
@@ -221,20 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn an_mcp_name_outside_the_grammar_is_rejected_with_the_reason() {
-        let doc = json!({"tools": [{"name": "bad name", "inputSchema": params()}]});
-        let problems = parse_import(ImportFormat::McpToolsList, &doc, None, &limits()).unwrap_err();
-        assert_eq!(problems.len(), 1);
-        match &problems[0] {
-            CatalogProblem::Invalid { name, message } => {
-                assert_eq!(name.as_deref(), Some("bad name"));
-                assert!(message.contains("bad name"), "{message}");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
     fn import_batch_with_two_case_variants_conflicts() {
         let doc = json!([{"type": "function", "name": "Search"}, {"type": "function", "name": "search"}]);
         let problems = parse_import(ImportFormat::OpenAiResponses, &doc, None, &limits()).unwrap_err();
@@ -272,8 +265,8 @@ mod tests {
     #[test]
     fn a_very_long_name_is_capped_in_the_problem() {
         let long = "x".repeat(10_000);
-        let doc = json!({"tools": [{"name": long}]});
-        let problems = parse_import(ImportFormat::McpToolsList, &doc, None, &limits()).unwrap_err();
+        let doc = json!([{"type": "function", "function": {"name": long}}]);
+        let problems = parse_import(ImportFormat::OpenAiChatCompletions, &doc, None, &limits()).unwrap_err();
         match &problems[0] {
             CatalogProblem::Invalid { name, message } => {
                 assert_eq!(name.as_ref().map(String::len), Some(64));
@@ -325,5 +318,30 @@ mod tests {
         let ns = build_manual("gh.Search", ToolKind::Function, None, &limits()).unwrap();
         assert_eq!(ns.name.name_key, "gh.search");
         assert_eq!(ns.cedar_input_type, json!({"type": "Record", "attributes": {}}));
+    }
+
+    #[test]
+    fn an_mcp_name_outside_the_grammar_is_skipped_not_refused() {
+        let doc = json!({"tools": [{"name": "ok.tool", "inputSchema": {"type": "object"}}, {"name": "bad name"}, {"name": "x".repeat(129)}]});
+        let r = parse_import(ImportFormat::McpToolsList, &doc, Some("github"), &limits()).unwrap();
+        assert_eq!(r.tools.iter().map(|t| t.name.name_key.as_str()).collect::<Vec<_>>(), ["github.ok.tool"]);
+        assert_eq!(r.skipped, vec![(1, SKIP_INVALID_NAME.to_string()), (2, SKIP_INVALID_NAME.to_string())]);
+    }
+
+    #[test]
+    fn an_mcp_item_with_no_string_name_is_still_refused() {
+        let doc = json!({"tools": [{"name": 7}]});
+        let problems = parse_import(ImportFormat::McpToolsList, &doc, None, &limits()).unwrap_err();
+        assert_eq!(problems, vec![invalid(None, "the tool has no name")]);
+    }
+
+    #[test]
+    fn an_openai_name_with_a_dot_is_still_refused() {
+        let doc = json!([{"type": "function", "function": {"name": "a.b"}}]);
+        let problems = parse_import(ImportFormat::OpenAiChatCompletions, &doc, None, &limits()).unwrap_err();
+        assert_eq!(
+            problems,
+            vec![invalid(Some("a.b"), r#"tool name part "a.b" is not valid (MCP name: [A-Za-z0-9_.-]{1,128}, else [A-Za-z0-9_-]{1,64})"#)]
+        );
     }
 }

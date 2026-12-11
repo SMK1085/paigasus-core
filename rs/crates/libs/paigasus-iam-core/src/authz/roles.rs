@@ -83,8 +83,16 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 ///
 /// `11`: SMA-793 added the `agent_host` role with `CheckAgentPrincipals`, `ScreenToolCalls` and `ReadCompiledToolPolicies`.
 ///
-/// `12`: SMA-794 added `ManageCredentials` (a non-restore write) and `ReadCredentials` to `agent_admin`, and `ReadCredentials` to `org_admin`.
-pub const STARTER_POLICY_REVISION: u32 = 12;
+/// `12`: the MCP gateway added `InvokeMcpTool` and `ManageMcpServers` (non-restore writes, so they join
+/// the generated forbid list), `ReadMcpServers`, and the `mcp_user` role. `org_admin` holds the
+/// registry actions. `tool_policy_reader` also holds `ReadMcpServers`, so the gateway gets the
+/// MCP servers with the compiled policies. This is still revision 12: the revision is not
+/// released yet.
+///
+/// `13`: SMA-794 added `ManageCredentials` (a non-restore write) and `ReadCredentials` to
+/// `agent_admin`, and `ReadCredentials` to `org_admin`. Revision 12 was already on `main` with
+/// the MCP gateway content, so the credential actions take revision 13.
+pub const STARTER_POLICY_REVISION: u32 = 13;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -104,6 +112,7 @@ pub const STARTER_POLICY_IDS: &[&str] = &[
     "agent_event_writer",
     "agent_admin",
     "agent_host",
+    "mcp_user",
 ];
 
 /// Whether `id` is one of the code-owned starter policy ids. The public `PutPolicy` API
@@ -116,7 +125,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "16cfdac051ee05087a4a50937b4db7883988eed973bb059443d7bd73c3f62f7e";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "765554e9da7095056a52e058e95cd75b0b35d0ac5df7659c4373105e36d7b75a";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -168,6 +177,8 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ManageToolPolicySettings,
     Action::ReadAgents,
     Action::ExportToolDecisions,
+    Action::ManageMcpServers,
+    Action::ReadMcpServers,
     Action::ReadCredentials,
 ];
 
@@ -247,9 +258,16 @@ const PROJECT_MEMBER_ACTIONS: &[Action] = &[Action::GetProject];
 /// a spend-capable action never dilutes the read-only `*_member` roles).
 const GATEWAY_USER_ACTIONS: &[Action] = &[Action::InvokeModel];
 
-/// `tool_policy_reader`: only [ReadCompiledToolPolicies], at Root, for the gateway's service
-/// identity (SMA-775). Of the scoped roles, only this one holds it; `platform_admin` also holds it.
-const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies];
+/// `mcp_user`: only [InvokeMcpTool] on its scope subtree (the MCP gateway; a dedicated role, so
+/// `gateway_user` never gains the right to call MCP tools).
+const MCP_USER_ACTIONS: &[Action] = &[Action::InvokeMcpTool];
+
+/// `tool_policy_reader`: [ReadCompiledToolPolicies] and [ReadMcpServers], at Root, for the
+/// gateway's service identity (SMA-775). Of the Root roles, only this one and `platform_admin`
+/// hold [ReadCompiledToolPolicies]. [ReadMcpServers] lets `GetCompiledToolPolicies` fill the MCP
+/// server list for the gateway (the MCP gateway). `agent_host` reads compiled policies too, but
+/// does not hold [ReadMcpServers], because a URL path can name a private system.
+const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers];
 
 /// `agent_event_writer`: only [WriteInboxEvent], at an Organization (SMA-787 §6.1 — a dedicated
 /// role so `org_admin` and `gateway_user` never gain the right to write agent inbox events).
@@ -264,7 +282,7 @@ const AGENT_ADMIN_ACTIONS: &[Action] = &[Action::ManageAgents, Action::ReadAgent
 /// A dedicated role, so `org_admin` never gains the right to screen tool calls.
 const AGENT_HOST_ACTIONS: &[Action] = &[Action::CheckAgentPrincipals, Action::ScreenToolCalls, Action::ReadCompiledToolPolicies];
 
-/// The twelve system roles (design §3.2), each `system = true` and immutable via the policy/role
+/// The thirteen system roles (design §3.2), each `system = true` and immutable via the policy/role
 /// CRUD API. Every `template_id` equals the role's own `key` (see module docs).
 #[must_use]
 pub fn system_roles() -> Vec<Role> {
@@ -329,7 +347,7 @@ pub fn system_roles() -> Vec<Role> {
             key: "tool_policy_reader".to_string(),
             template_id: "tool_policy_reader".to_string(),
             scope_kinds: vec![NodeKind::Root],
-            description: "Read the compiled tool policies of every organization and the floor (the gateway's service identity).".to_string(),
+            description: "Read the compiled tool policies of every organization and the floor, and the MCP server registry of every organization (the gateway's service identity).".to_string(),
             system: true,
         },
         Role {
@@ -351,6 +369,13 @@ pub fn system_roles() -> Vec<Role> {
             template_id: "agent_host".to_string(),
             scope_kinds: vec![NodeKind::Organization],
             description: "Check the principals of an agent run, screen its tool calls and read the compiled tool policies of an organization.".to_string(),
+            system: true,
+        },
+        Role {
+            key: "mcp_user".to_string(),
+            template_id: "mcp_user".to_string(),
+            scope_kinds: vec![NodeKind::Organization, NodeKind::Team, NodeKind::Project],
+            description: "Call MCP tools through the gateway within a scope subtree (org/team/project).".to_string(),
             system: true,
         },
     ]
@@ -408,7 +433,7 @@ fn forbid_archived_writes_source() -> String {
 /// explicitly.
 ///
 /// # Panics
-/// If `key` doesn't name one of the ten roles this module defines. Every call site in this
+/// If `key` doesn't name one of the system roles this module defines. Every call site in this
 /// module passes a key from [`system_roles`]'s own output, so this can never actually happen.
 fn template_source(key: &str) -> String {
     if key == PLATFORM_ADMIN_KEY {
@@ -426,6 +451,7 @@ fn template_source(key: &str) -> String {
         "agent_event_writer" => AGENT_EVENT_WRITER_ACTIONS,
         "agent_admin" => AGENT_ADMIN_ACTIONS,
         "agent_host" => AGENT_HOST_ACTIONS,
+        "mcp_user" => MCP_USER_ACTIONS,
         other => panic!("template_source: unknown system role key {other:?}"),
     };
     format!("permit(principal == ?principal, action in [{}], resource in ?resource);", action_refs(actions))
@@ -1326,6 +1352,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mcp_user_holds_only_invoke_mcp_tool() {
+        let r = role("mcp_user").expect("mcp_user is a system role");
+        assert_eq!(r.scope_kinds, vec![NodeKind::Organization, NodeKind::Team, NodeKind::Project]);
+        assert_eq!(MCP_USER_ACTIONS, &[Action::InvokeMcpTool]);
+        assert_eq!(
+            template_source("mcp_user"),
+            r#"permit(principal == ?principal, action in [Pgs::Iam::Action::"InvokeMcpTool"], resource in ?resource);"#
+        );
+        assert!(is_starter_policy_id("mcp_user"));
+    }
+
+    #[test]
+    fn gateway_user_does_not_allow_invoke_mcp_tool() {
+        assert_eq!(GATEWAY_USER_ACTIONS, &[Action::InvokeModel]);
+    }
+
+    #[test]
+    fn only_org_admin_holds_the_registry_actions() {
+        for a in [Action::ManageMcpServers, Action::ReadMcpServers] {
+            assert!(ORG_ADMIN_ACTIONS.contains(&a), "org_admin holds {}", a.as_wire());
+            assert!(!ORG_MEMBER_ACTIONS.contains(&a), "org_member must not hold {}", a.as_wire());
+            assert!(!TEAM_ADMIN_ACTIONS.contains(&a) && !PROJECT_ADMIN_ACTIONS.contains(&a), "{} stays at the org", a.as_wire());
+        }
+        assert!(!ORG_ADMIN_ACTIONS.contains(&Action::InvokeMcpTool), "org_admin never holds InvokeMcpTool");
+    }
+
+    #[test]
+    fn forbid_archived_writes_covers_invoke_mcp_tool() {
+        let src = forbid_archived_writes_source();
+        assert!(src.contains(r#"Pgs::Iam::Action::"InvokeMcpTool""#));
+        assert!(src.contains(r#"Pgs::Iam::Action::"ManageMcpServers""#));
+        assert!(!src.contains(r#"Pgs::Iam::Action::"ReadMcpServers""#), "a read is not forbidden");
+    }
+
     /// The new action must actually reach the generated forbid list — the whole reason
     /// STARTER_POLICY_REVISION has to move. A hand-updated hash with the action missing from
     /// `Action::ALL` would otherwise look green.
@@ -1348,7 +1409,7 @@ mod tests {
     }
 
     /// SMA-794: `ManageCredentials` is a non-restore write, so it must reach the generated forbid
-    /// list — the reason `STARTER_POLICY_REVISION` moves to 12.
+    /// list — the reason `STARTER_POLICY_REVISION` moves to 13.
     #[test]
     fn the_manage_credentials_action_is_in_the_generated_forbid_source() {
         assert!(
@@ -1421,6 +1482,18 @@ mod tests {
     #[test]
     fn tool_policy_reader_is_root_only() {
         assert_eq!(role("tool_policy_reader").unwrap().scope_kinds, vec![NodeKind::Root]);
+    }
+
+    /// The MCP gateway: the gateway service role reads the MCP server registry with the compiled
+    /// policies, so `GetCompiledToolPolicies` fills `mcp_servers` for it. `agent_host` also reads
+    /// compiled policies, but a URL path can name a private system, so it does not get the
+    /// registry.
+    #[test]
+    fn tool_policy_reader_holds_read_mcp_servers_and_agent_host_does_not() {
+        assert_eq!(TOOL_POLICY_READER_ACTIONS, &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers]);
+        assert!(template_source("tool_policy_reader").contains(r#"Pgs::Iam::Action::"ReadMcpServers""#));
+        assert!(!AGENT_HOST_ACTIONS.contains(&Action::ReadMcpServers));
+        assert!(!template_source("agent_host").contains("ReadMcpServers"));
     }
 
     /// SMA-787: `agent_event_writer` is an Organization-only role. A team grant must not exist.

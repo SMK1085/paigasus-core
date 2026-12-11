@@ -58,7 +58,7 @@ fn the_fixture_holds_the_four_policies_in_order() {
 
 #[test]
 fn every_detector_policy_validates_against_revision_2() {
-    assert_eq!(TOOL_SCHEMA_REVISION, 2, "the detector attributes came with schema revision 2");
+    assert_eq!(TOOL_SCHEMA_REVISION, 3, "the detector attributes exist since schema revision 2; the current revision is 3");
     for text in policy_texts() {
         assert_valid(text);
     }

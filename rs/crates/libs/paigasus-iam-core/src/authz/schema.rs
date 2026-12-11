@@ -25,6 +25,7 @@ namespace Pgs::Iam {
          IssueApiKey, RevokeApiKey, ListApiKeys, ListAuditLog, ListOutboxDeadLetters,
          ReplayOutboxDeadLetter, DiscardOutboxDeadLetter, RetireSystemPolicy, InvokeModel,
          WriteInboxEvent, ManageAgents, ReadAgents,
+         InvokeMcpTool, ManageMcpServers, ReadMcpServers,
          CreateUser, GetUser, LinkExternalIdentity, UnlinkExternalIdentity, ChangeUserEmail,
          ManageToolCatalog, ReadToolCatalog, ManageToolPolicies, ReadToolPolicies,
          ManageToolPolicyFloor, ReadToolPolicyFloor, ManageToolPolicySettings,
@@ -112,6 +113,14 @@ mod tests {
     #[test]
     fn the_agent_permission_actions_validate_against_the_embedded_schema() {
         for name in ["ScreenToolCalls", "CheckAgentPrincipals"] {
+            let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
+            assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
+        }
+    }
+    /// The MCP gateway: the three MCP actions must be declared in `SCHEMA_SRC`.
+    #[test]
+    fn the_mcp_actions_validate_against_the_embedded_schema() {
+        for name in ["InvokeMcpTool", "ManageMcpServers", "ReadMcpServers"] {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }

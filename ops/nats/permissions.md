@@ -91,7 +91,8 @@ everything published to `iam.>`.
 > future consumer can tell it from a user-requested grant.
 >
 > SMA-775 added three more event types: `iam.policy.tool_set.published`,
-> `iam.policy.tool_floor.published` and `iam.policy.tool_settings.changed`. They sit under
+> `iam.policy.tool_floor.published` and `iam.policy.tool_settings.changed`. The MCP server
+> registry added a fourth, `iam.policy.mcp_servers.changed`. They sit under
 > `iam.>` and `iam.policy.>`. `subjects.env` does not change.
 
 The intuitive way to enforce that would be a `subscribe.allow`

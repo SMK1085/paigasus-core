@@ -177,9 +177,12 @@ impl CedarAuthorizer {
 
 impl CedarAuthorizer {
     /// The shared decide logic. `audit` is `true` for `is_authorized` and `false` for
-    /// `decide_unaudited`; it gates only the two `AuditSink` writes (the cache-hit deny and
-    /// the computed decision). The metric and the cache put do not change.
-    async fn decide_with(&self, req: &AccessRequest, audit: bool) -> Result<Decision, AuthzError> {
+    /// `decide_unaudited` and `decide_uncached_unaudited`; it gates only the two `AuditSink`
+    /// writes (the cache-hit deny and the computed decision). `cached` is `false` only for
+    /// `decide_uncached_unaudited`: then the decision cache is neither read nor written, and the
+    /// decision records no `iam_authz_decisions_total` sample. A `cache="bypass"` sample would
+    /// fire `IamAuthzRedisCacheBypassed`, which means "the generation read failed".
+    async fn decide_with(&self, req: &AccessRequest, audit: bool, cached: bool) -> Result<Decision, AuthzError> {
         // Step 1 (AC1): best-effort synchronous staleness reload. A reload error never fails
         // the decision — it just means this call evaluates against the last-known-good
         // snapshot rather than a fresher one.
@@ -196,7 +199,7 @@ impl CedarAuthorizer {
 
         // Step 3: fail-open cache lookup, keyed off `compiled.content_hash` (not a fresh
         // `policy_gen()` read, and not `compiled.r#gen`) plus the entity generation.
-        let cache_key = self.cache_key(&compiled.content_hash, req).await;
+        let cache_key = if cached { self.cache_key(&compiled.content_hash, req).await } else { None };
         if let Some(key) = &cache_key
             && let Some(cached) = self.decisions.get(key).await
         {
@@ -257,8 +260,10 @@ impl CedarAuthorizer {
         // distinguishes a genuine cache miss (a key was minted but `decisions.get` found
         // nothing cached under it) from a fail-open bypass (`Self::cache_key` returned `None`
         // because the entity-generation read failed) — see that method's doc.
-        let cache_label = if cache_key.is_some() { "miss" } else { "bypass" };
-        counter!(names::IAM_AUTHZ_DECISIONS_TOTAL, "decision" => effect_label(&decision), "cache" => cache_label).increment(1);
+        if cached {
+            let cache_label = if cache_key.is_some() { "miss" } else { "bypass" };
+            counter!(names::IAM_AUTHZ_DECISIONS_TOTAL, "decision" => effect_label(&decision), "cache" => cache_label).increment(1);
+        }
 
         // Step 6: best-effort populate the cache (only if step 3 minted a key).
         if let Some(key) = cache_key {
@@ -272,11 +277,15 @@ impl CedarAuthorizer {
 #[async_trait]
 impl Authorizer for CedarAuthorizer {
     async fn is_authorized(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
-        self.decide_with(req, true).await
+        self.decide_with(req, true, true).await
     }
 
     async fn decide_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
-        self.decide_with(req, false).await
+        self.decide_with(req, false, true).await
+    }
+
+    async fn decide_uncached_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.decide_with(req, false, false).await
     }
 }
 

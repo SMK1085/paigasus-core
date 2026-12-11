@@ -229,6 +229,7 @@ async fn an_outbox_failure_after_the_insert_leaves_no_stored_row() {
         ToolPolicyService::new(ToolPolicyServiceDeps {
             repo: std::sync::Arc::new(PgToolPolicies::new(db.clone())),
             agent_repo: std::sync::Arc::new(PgAgentPolicyRepository::new(db.clone())),
+            mcp: std::sync::Arc::new(paigasus_iam::adapters::persistence::PgMcpServerRepository::new(db.clone())),
             orgs: std::sync::Arc::new(PgOrganizationRepository::new(db.clone(), Generations::memory())),
             compiler: std::sync::Arc::new(NoCompiler),
             authorize: Authorize::new(std::sync::Arc::new(AllowAll)),
@@ -242,6 +243,7 @@ async fn an_outbox_failure_after_the_insert_leaves_no_stored_row() {
                 max_window_ms: 3_600_000,
                 max_catalog_response_bytes: 2_097_152,
                 history_conditions: false,
+                max_mcp_servers: 50,
             },
             ids: KernelIdGenerator,
             clock: SystemClock,
