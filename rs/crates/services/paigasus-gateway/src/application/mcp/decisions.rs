@@ -51,7 +51,7 @@ use crate::adapters::history::HmacHistoryDigester;
 use crate::application::tool_policy::decider::{FindingLabels, count_finding};
 use crate::application::tool_policy::request::policies_of;
 use crate::application::tool_policy::{CedarDecider, Lookup, PolicyCache};
-use crate::domain::detectors::{DetectBatch, Side as DetectSide, Stage, Subject, UNSCANNED_SHAPE};
+use crate::domain::detectors::{DetectBatch, SCAN_LIMIT, Side as DetectSide, Stage, Subject, UNSCANNED_SHAPE};
 use crate::domain::tool_policy::TenantSettings;
 
 /// What the MCP decisions need from the tool policy of the gateway.
@@ -285,14 +285,20 @@ impl McpDecisions {
     }
 
     /// The result decision of a held call (§ 5.5.4). `answer` is the server's response to the call:
-    /// a `result` or an `error`. The history gets the observed result event of the call first. The
-    /// built-in result detectors screen every text a model can see (`unscanned_shape` for content
-    /// they cannot read). Without findings the result passes. With findings the differential pair
-    /// decides: an enforced difference replaces the whole result with the notice and is recorded as
-    /// `REPLACE_RESULT`; anything else passes and is recorded as `SCREEN_RESULT`.
+    /// a `result` or an `error`.
+    ///
+    /// The observed result event is written to the history BEFORE the screen: a client that goes
+    /// away during the screen still leaves the result in its session, so a history policy sees it.
+    /// The built-in result detectors then screen every text a model can see, within
+    /// `max_scan_bytes` (`scan_limit` past it, `unscanned_shape` for content they cannot read).
+    /// Without findings the result passes. With findings the differential pair decides, as on the
+    /// LLM path (SMA-855 § 6.11.2):
+    /// - an enforced difference replaces the whole result with the notice: `REPLACE_RESULT`, Block;
+    /// - a difference that is not enforced passes: `REPLACE_RESULT` with `enforced = false`, Observe;
+    /// - no difference passes: `SCREEN_RESULT`, Allow.
     ///
     /// The only wait is the built-in screen. A dropped future (the client went away) leaves no
-    /// record; the call event is already settled by [`Self::decide_call`].
+    /// decision record; the call event is already settled by [`Self::decide_call`].
     pub(crate) async fn decide_result(&self, held: &HeldCall, answer: &Message) -> ResultDecision {
         let HeldCall { ctx, request, pending } = held;
         let scan = match answer.value.get("result") {
@@ -306,21 +312,15 @@ impl McpDecisions {
         };
         let recorder = self.policy.decider.recorder();
         let mode = ctx.mode.as_str();
-        match pair.counts {
-            Some(true) => {
-                counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode, "effect" => "block", "basis" => pair.basis.as_str()).increment(1);
-                let entry = RequestEntry::new(pending.tool.clone(), RequestAction::ReplaceResult, true, RequestReason::ToolResultBlocked);
-                recorder.record_request(&ctx.decision, Some(ctx.mode), &entry, pair.basis, Some(&pair.cedar));
-                ResultDecision::Replace(result_notice_of(held))
-            }
-            counts => {
-                if counts.is_some() {
-                    counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode, "effect" => "observe", "basis" => pair.basis.as_str()).increment(1);
-                }
-                recorder.record_screen(&ctx.decision, Some(ctx.mode), &ScreenRecord::new(pending.tool.clone(), pair.cedar));
-                ResultDecision::Pass
-            }
-        }
+        let Some(enforced) = pair.counts else {
+            recorder.record_screen(&ctx.decision, Some(ctx.mode), &ScreenRecord::new(pending.tool.clone(), pair.cedar));
+            return ResultDecision::Pass;
+        };
+        let effect = if enforced { "block" } else { "observe" };
+        counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode, "effect" => effect, "basis" => pair.basis.as_str()).increment(1);
+        let entry = RequestEntry::new(pending.tool.clone(), RequestAction::ReplaceResult, enforced, RequestReason::ToolResultBlocked);
+        recorder.record_request(&ctx.decision, Some(ctx.mode), &entry, pair.basis, Some(&pair.cedar));
+        if enforced { ResultDecision::Replace(result_notice_of(held)) } else { ResultDecision::Pass }
     }
 
     /// The answer to a held call whose response the gateway cannot decide (§§ 5.4.1, 5.5.4):
@@ -355,28 +355,33 @@ impl McpDecisions {
     }
 
     /// The built-in result findings of one answer, counted on the request side. None when § 6.8.0
-    /// says not to screen. The pipeline gets result subjects only, with no caller opt-in, so no
-    /// webhook and no judge runs (§ 5.5.5, D40).
+    /// says not to screen. As on the LLM request screen, the texts of the result are joined with
+    /// `"\n"` into one subject, and a result over `max_scan_bytes` is not scanned and gets
+    /// `detector_error` with the rule `scan_limit`. The pipeline runs under the detector `timeout`.
+    /// It gets result subjects only, with no caller opt-in, so no webhook and no judge runs
+    /// (§ 5.5.5, D40).
     async fn result_findings(&self, ctx: &McpCtx, tool: &str, scan: ResultScan) -> Vec<Finding> {
         if !screens(&ctx.snapshot, self.policy.detection) {
             return Vec::new();
         }
         let mut findings = Vec::new();
-        if let Some(pipeline) = self.policy.decider.pipeline()
+        if let (Some(pipeline), Some(settings)) = (self.policy.decider.pipeline(), self.policy.decider.detector_settings())
             && !scan.texts.is_empty()
         {
-            let subjects = scan
-                .texts
-                .into_iter()
-                .map(|text| Subject::Result {
+            // The joined length: every text and one "\n" between two texts.
+            let size = scan.texts.iter().fold(scan.texts.len() - 1, |n, t| n.saturating_add(t.len()));
+            if size > settings.max_scan_bytes {
+                findings.push(detector_error(DETECTOR_BUILT_IN).with_evidence(Evidence::result(SCAN_LIMIT, 0)));
+            } else {
+                let subjects = vec![Subject::Result {
                     index: 0,
                     tool: Some(tool.to_owned()),
-                    text: Arc::from(text),
-                })
-                .collect();
-            let batch = DetectBatch::new(DetectSide::Request, Some(ctx.org), ctx.decision.request_id.clone(), subjects, None);
-            let out = pipeline.run(batch, tokio::time::Instant::now() + self.policy.load_timeout).await;
-            findings.extend(out.findings.into_iter().flatten());
+                    text: Arc::from(scan.texts.join("\n")),
+                }];
+                let batch = DetectBatch::new(DetectSide::Request, Some(ctx.org), ctx.decision.request_id.clone(), subjects, None);
+                let out = pipeline.run(batch, tokio::time::Instant::now() + settings.timeout).await;
+                findings.extend(out.findings.into_iter().flatten());
+            }
         }
         // O5: an image, audio or unknown item, or a text that is not a string.
         if scan.unscanned {

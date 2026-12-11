@@ -200,6 +200,8 @@ struct Opts {
     streams: u32,
     max_response_bytes: usize,
     max_event_bytes: usize,
+    /// `[tool_policy.detectors] max_scan_bytes`.
+    max_scan_bytes: usize,
     /// Configure a webhook and a judge, with the org opted in to both: each one sets this flag
     /// when it is called (§ 5.5.5).
     tripwire: Option<Arc<AtomicBool>>,
@@ -217,6 +219,7 @@ impl Default for Opts {
             streams: 10,
             max_response_bytes: 4_194_304,
             max_event_bytes: 4_194_304,
+            max_scan_bytes: 1 << 20,
             tripwire: None,
         }
     }
@@ -289,7 +292,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let detectors = DetectorSettings {
         enabled: true,
         timeout: Duration::from_secs(2),
-        max_scan_bytes: 1 << 20,
+        max_scan_bytes: opts.max_scan_bytes,
         margin: Duration::from_millis(DETECTOR_MARGIN_MS),
     };
     let (hooks, judge): (Vec<Arc<dyn Detector>>, Option<JudgeStage>) = match &opts.tripwire {
@@ -1082,8 +1085,11 @@ async fn the_pair_does_not_block_when_b_is_also_deny() {
     assert_eq!((r.request_action, r.applied), (Some(RecordedAction::ScreenResult), AppliedEffect::Allow));
 }
 
+/// SMA-855 § 6.11.2, as on the LLM path: a pair difference that log-only mode does not enforce
+/// passes and is recorded as an unenforced `REPLACE_RESULT` (Observe), so the log shows the
+/// result that enforce mode would replace.
 #[tokio::test]
-async fn log_only_records_screen_result_and_passes() {
+async fn log_only_records_an_unenforced_replace_result_and_passes() {
     let raw = text_result(INJECTED);
     let h = harness(
         Opts {
@@ -1098,10 +1104,77 @@ async fn log_only_records_screen_result_and_passes() {
     assert_eq!(message(Transport::Json, &sent), raw.as_bytes());
     let r = result_record(&h);
     assert_eq!(
-        (r.request_action, r.applied, r.prevention),
-        (Some(RecordedAction::ScreenResult), AppliedEffect::Allow, Prevention::NotApplicable)
+        (r.request_action, r.applied, r.prevention, r.basis),
+        (Some(RecordedAction::ReplaceResult), AppliedEffect::Observe, Prevention::NotApplicable, RecordBasis::Policy)
     );
-    assert!(r.cedar.is_some());
+    let cedar = r.cedar.expect("verdict A's detail");
+    assert!(cedar.findings.iter().any(|f| f.kind == "injection_markers"), "{cedar:?}");
+}
+
+/// A screen with findings that change nothing passes and is recorded as `SCREEN_RESULT` (Allow).
+#[tokio::test]
+async fn a_screen_with_findings_but_no_difference_records_screen_result() {
+    for mode in [TenantMode::LogOnly, TenantMode::Enforce] {
+        let raw = text_result(INJECTED);
+        let h = harness(Opts { mode: Some(mode), ..Opts::default() }, answering(Transport::Json, raw.clone())).await;
+        assert_eq!(message(Transport::Json, &h.post(&call("search")).await), raw.as_bytes(), "{mode:?}");
+        let r = result_record(&h);
+        assert_eq!(
+            (r.request_action, r.applied, r.block_code),
+            (Some(RecordedAction::ScreenResult), AppliedEffect::Allow, None),
+            "{mode:?}"
+        );
+        assert!(r.cedar.expect("A's detail").findings.iter().any(|f| f.kind == "injection_markers"));
+    }
+}
+
+/// § 6.10 as on the LLM path: a result over `max_scan_bytes` is not scanned and gets
+/// `detector_error` (rule `scan_limit`); the tenant policy decides.
+#[tokio::test]
+async fn a_result_over_max_scan_bytes_gets_scan_limit() {
+    let over = text_result(&format!("{INJECTED} {}", "y".repeat(200)));
+    // A forbid on `detector_error`: the unscanned result is replaced.
+    let tenant = r#"@id("catalog") permit(principal, action in Pgs::Gateway::Action::"InvokeTool", resource);
+@id("no-error") forbid(principal, action, resource) when { context.findings.contains("detector_error") };"#;
+    let h = harness(
+        Opts {
+            tenant,
+            max_scan_bytes: 100,
+            ..Opts::default()
+        },
+        answering(Transport::Json, over.clone()),
+    )
+    .await;
+    assert_result_notice(&message(Transport::Json, &h.post(&call("search")).await));
+    let cedar = result_record(&h).cedar.expect("A's detail");
+    assert_eq!(
+        cedar.findings.iter().map(|f| (f.kind.as_str(), f.detector.as_str())).collect::<Vec<_>>(),
+        [("detector_error", "built_in")]
+    );
+    // The text past the budget is not scanned: no `injection_markers`, so a forbid on it alone
+    // does not replace the result.
+    let h = harness(
+        Opts {
+            tenant: NO_INJECTION,
+            max_scan_bytes: 100,
+            ..Opts::default()
+        },
+        answering(Transport::Json, over.clone()),
+    )
+    .await;
+    assert_eq!(message(Transport::Json, &h.post(&call("search")).await), over.as_bytes());
+    assert_eq!(result_record(&h).request_action, Some(RecordedAction::ScreenResult));
+    // Within the budget the same text is scanned and replaced.
+    let h = harness(
+        Opts {
+            tenant: NO_INJECTION,
+            max_scan_bytes: 1_000,
+            ..Opts::default()
+        },
+        answering(Transport::Json, over),
+    )
+    .await;
+    assert_result_notice(&message(Transport::Json, &h.post(&call("search")).await));
 }
 
 #[tokio::test]

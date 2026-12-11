@@ -667,14 +667,23 @@ impl<'k> ResultJudge<'_, '_, 'k> {
         let a = decide(&inv, judge.facts, with, judge.policies);
         let duration = (self.now)().saturating_duration_since(started);
         let b = decide(&inv, judge.facts, &Findings::new(), judge.policies);
-        let counts = difference(&a, &b).and_then(|policies| {
-            // A floor policy in the difference is enforced in every mode (SMA-752 D33). Else a
-            // floor-only snapshot ignores the difference, and the mode decides.
-            let by_floor = policies.iter().any(|p| p.set == PolicyOrigin::Floor);
-            (by_floor || !judge.floor_only).then_some(by_floor || judge.mode == TenantMode::Enforce)
-        });
+        let counts = difference(&a, &b).and_then(|policies| difference_counts(&policies, judge.floor_only, judge.mode));
         PairOutcome { a, duration, counts }
     }
+}
+
+/// Whether only the floor counts (P-4): the mode is `off`, or the tenant part was not evaluated
+/// (`Off` or `Unavailable`). Then `policies` is the floor alone, or the tenant is ignored.
+pub(crate) fn floor_only(mode: TenantMode, tenant: TenantPart) -> bool {
+    mode == TenantMode::Off || tenant != TenantPart::Evaluated
+}
+
+/// Whether a pair difference (`policies`, from [`difference`]) counts, and if so whether it is
+/// enforced (§ 6.8.2). A floor policy in the difference is enforced in every mode (SMA-752 D33).
+/// Else a floor-only snapshot ignores the difference, and the mode decides.
+fn difference_counts(policies: &[&PolicyRef], floor_only: bool, mode: TenantMode) -> Option<bool> {
+    let by_floor = policies.iter().any(|p| p.set == PolicyOrigin::Floor);
+    (by_floor || !floor_only).then_some(by_floor || mode == TenantMode::Enforce)
 }
 
 /// The differential pair of one real tool result whose call the gateway itself forwarded (SMA-756
@@ -691,7 +700,7 @@ pub(crate) fn real_result_pair(snapshot: &PolicySnapshot, call: ToolInvocation, 
     if given.is_empty() {
         return None;
     }
-    let floor_only = snapshot.mode == TenantMode::Off || *tenant != TenantPart::Evaluated;
+    let floor_only = floor_only(snapshot.mode, *tenant);
     let hosts = call_hosts(&call.input);
     let declared = call.declared;
     let inv = call.with_hosts(hosts);
@@ -703,12 +712,7 @@ pub(crate) fn real_result_pair(snapshot: &PolicySnapshot, call: ToolInvocation, 
     // RESULT-PAIR begin: the findings must change the verdict (SMA-855 § 6.8.2).
     let changed = difference(&a, &b);
     // RESULT-PAIR end
-    let counts = changed.and_then(|policies| {
-        // A floor policy in the difference is enforced in every mode (§ 5.5.6, D33). Else a
-        // floor-only snapshot ignores the difference, and the mode decides.
-        let by_floor = policies.iter().any(|p| p.set == PolicyOrigin::Floor);
-        (by_floor || !floor_only).then_some(by_floor || snapshot.mode == TenantMode::Enforce)
-    });
+    let counts = changed.and_then(|policies| difference_counts(&policies, floor_only, snapshot.mode));
     let detail = cedar_detail(&a, given, declared, facts, duration);
     Some((counts, basis_of(&a), detail))
 }
@@ -753,7 +757,7 @@ pub fn plan_request(snapshot: &PolicySnapshot, format: Format, turn: &TurnFacts,
     // Only the floor counts when the mode is `off` (controller ruling, Task 8), when the set is the
     // floor alone, and when the tenant part is unavailable (controller ruling, I3: D33, the floor
     // is always enforced). In each case `policies` is the floor alone, or the tenant is ignored.
-    let floor_only = snapshot.mode == TenantMode::Off || *tenant != TenantPart::Evaluated;
+    let floor_only = floor_only(snapshot.mode, *tenant);
     debug_assert!(result_findings.is_empty() || result_findings.len() == turn.tool_results.len(), "one finding list per result, or none");
     let mut judge = Judge {
         policies,

@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::tools::{CallRequest, call_invocation, collisions, list_items, qualified};
 use crate::decider::DecidedCall;
 use crate::decision_log::{CallFacts, CedarDetail, ReportedCall};
-use crate::policy::{FieldPlan, PolicyBasis, PolicySet, PolicySnapshot, TenantMode, TenantPart, call_fields, real_result_pair};
+use crate::policy::{FieldPlan, PolicyBasis, PolicySet, PolicySnapshot, TenantMode, call_fields, floor_only, real_result_pair};
 use crate::report::{ReportDecision, RequestAction, RequestEntry, RequestReason, report_entry};
 use crate::turn::{ToolDefinition, ToolTurn, TurnFacts};
 use crate::types::{Basis, Decision, ToolCall, ToolCallKind};
@@ -97,7 +97,7 @@ pub fn decide_list(snapshot: &PolicySnapshot, label: &str, result: &Value) -> Li
     let PolicySet::Available { policies, tenant, facts, .. } = &snapshot.set else {
         return out;
     };
-    let floor_only = snapshot.mode == TenantMode::Off || *tenant != TenantPart::Evaluated;
+    let floor_only = floor_only(snapshot.mode, *tenant);
     for it in items.iter().filter(|it| it.valid) {
         let Some(name) = it.name else { continue };
         let tool = qualified(label, name);
@@ -154,7 +154,7 @@ mod tests {
 
     use super::*;
     use crate::mcp::{call_invocation, call_request, parse_message};
-    use crate::policy::{OnUnavailable, decide_calls, invocation};
+    use crate::policy::{OnUnavailable, TenantPart, decide_calls, invocation};
     use crate::types::BlockCode;
 
     const FLOOR: &str = r#"@id("f") forbid(principal, action == Pgs::Gateway::Action::"gh.rm", resource);"#;
