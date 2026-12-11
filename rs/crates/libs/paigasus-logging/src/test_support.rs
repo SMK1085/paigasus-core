@@ -27,9 +27,10 @@
 //! - **Supported runner: `cargo nextest`** (one process per test). `tracing` caches callsite
 //!   interest for the whole process. Under `cargo test` (one process, many test threads) a
 //!   log assertion can miss a line and flake. The repo's Moon `test` task and CI use nextest.
-//! - The captured text is the `fmt` text format with no ANSI escapes. It is NOT the JSON line
-//!   format that [`crate::init`] writes in production, so captured text is not evidence of the
-//!   production line format.
+//! - The text of [`capture_logs`] and [`capture_logs_at`] is the `fmt` text format with no ANSI
+//!   escapes. It is NOT the JSON line format that [`crate::init`] writes in production.
+//!   [`capture_json`] uses the production stack and the production JSON format. Use it when a
+//!   test must see the production line shape, or must add an extra layer.
 
 use std::sync::{Arc, Mutex};
 
@@ -79,9 +80,19 @@ pub fn capture_logs_at(level: tracing::Level) -> (LogBuffer, tracing::subscriber
     (buffer, tracing::subscriber::set_default(subscriber))
 }
 
+/// Installs the production stack (see [`crate::init_with_layer`]) as a thread-local subscriber.
+/// The JSON layer writes to the returned buffer. `default_level` is the env filter of the JSON
+/// layer. The extra layer, if any, is not filtered by it. Bind the guard to a named variable.
+#[must_use = "bind the guard to a named variable, or the capture stops at once"]
+pub fn capture_json(default_level: &str, extra: Option<crate::ExtraLayer>) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = crate::subscriber(default_level, extra, buffer.clone());
+    (buffer, tracing::subscriber::set_default(subscriber))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{capture_logs, capture_logs_at};
+    use super::{capture_json, capture_logs, capture_logs_at};
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use tracing::Level;
 
@@ -187,5 +198,20 @@ mod tests {
         tracing::info!(name = "Jürgen 🚀", "unicode-probe");
         let text = logs.text();
         assert!(text.contains("unicode-probe") && text.contains("Jürgen 🚀"), "non-ASCII survives: {text:?}");
+    }
+
+    #[test]
+    fn capture_json_writes_the_production_json_shape() {
+        let _serial = serial();
+        // SAFETY: `serial()` holds the lock; `env_filter` reads `RUST_LOG`, so clear it.
+        unsafe { std::env::remove_var("RUST_LOG") };
+        let (logs, _guard) = capture_json("info", None);
+        tracing::info_span!("s", k = 1).in_scope(|| tracing::info!("m"));
+        let text = logs.text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1, "one line: {text:?}");
+        let v: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["fields"]["message"], "m");
+        assert_eq!(v["spans"][0]["name"], "s");
     }
 }

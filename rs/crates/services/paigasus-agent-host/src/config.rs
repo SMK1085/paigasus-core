@@ -121,6 +121,17 @@ pub struct Config {
     /// credential API.
     #[serde(default)]
     pub egress: Option<EgressConfig>,
+    /// The trace export (SMA-798 phase 2). No exporter means no trace layer.
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
+}
+
+/// The `[telemetry]` section. It holds only `[telemetry.traces]` today.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetryConfig {
+    /// The trace exporters and their shared settings (spec 7.2).
+    pub traces: paigasus_telemetry::TracesConfig,
 }
 
 /// The event screen (SMA-853). `min_severity` has no effect with `adapter = "allow_all"`.
@@ -1240,6 +1251,9 @@ pub enum ConfigError {
     ModelIdEmpty(String),
     #[error("agents: the agents \"{first}\" and \"{other}\" use gateway models and belong to different organizations")]
     GatewayAgentsOrgMismatch { first: String, other: String },
+    // Each check error already names its key, so the variant adds no prefix.
+    #[error(transparent)]
+    Telemetry(paigasus_telemetry::ConfigCheckError),
 }
 
 /// The defaults. `database_url` has none: it is required. `iam` has none: no `[iam]` section
@@ -1262,6 +1276,7 @@ struct Defaults {
     outbox: OutboxConfig,
     run: RunSettings,
     retry: RetrySettings,
+    telemetry: TelemetryConfig,
 }
 
 #[derive(Serialize)]
@@ -1492,6 +1507,7 @@ impl Config {
                 base_delay_secs: 30,
                 max_delay_secs: 1800,
             },
+            telemetry: TelemetryConfig::default(),
         }))
         .merge(Toml::file("agent-host.toml"))
         .merge(Env::prefixed("AGENT_HOST_").split("__"))
@@ -1704,6 +1720,7 @@ impl Config {
                 max: retry.max_delay_secs,
             });
         }
+        self.telemetry.traces.validate().map_err(ConfigError::Telemetry)?;
         self.validate_models()?;
         // The worker pool starts with `worker.enabled`. Its run commit cannot commit an external
         // memory store yet, so that pair stops the boot. The S3 store stays usable when the pool
@@ -1873,6 +1890,59 @@ mod tests {
             assert_eq!(cfg.metrics.addr, None);
             assert_eq!(cfg.migration.lock_wait_secs, 120);
             assert_eq!(cfg.database_url.as_str(), "postgres://u:p@localhost/db");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_telemetry_section_defaults_to_no_exporter() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let cfg = with_url();
+            assert_eq!(cfg.telemetry.traces, paigasus_telemetry::TracesConfig::default());
+            assert!(cfg.telemetry.traces.exporters.is_empty());
+            assert_eq!(cfg.telemetry.traces.shutdown_timeout_secs, 5);
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn an_exporter_loads_from_the_toml_file() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file(
+                "agent-host.toml",
+                "[telemetry.traces]\nsample_ratio = 0.5\n\n[[telemetry.traces.exporters]]\nkind = \"otlp\"\nname = \"tempo\"\nendpoint = \"http://localhost:4318/v1/traces\"\n",
+            )?;
+            let cfg = with_url();
+            let traces = &cfg.telemetry.traces;
+            assert_eq!(traces.exporter_names(), ["tempo"]);
+            assert!((traces.sample_ratio - 0.5).abs() < f64::EPSILON);
+            // The default of a key that the file does not set stays.
+            assert_eq!(traces.shutdown_timeout_secs, 5);
+            let paigasus_telemetry::ExporterConfig::Otlp(o) = &traces.exporters[0];
+            assert_eq!(o.endpoint, "http://localhost:4318/v1/traces");
+            assert_eq!(o.root_spans, paigasus_telemetry::DEFAULT_ROOT_SPANS);
+            assert_eq!(o.timeout_secs, 10);
+            assert!(!o.capture_content);
+            assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_bad_exporter_fails_validate() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let toml = |name: &str| format!("[[telemetry.traces.exporters]]\nkind = \"otlp\"\nname = \"{name}\"\nendpoint = \"http://localhost:4318/v1/traces\"\n");
+            jail.create_file("agent-host.toml", &toml("Bad"))?;
+            let err = with_url().validate().expect_err("an upper-case name is refused");
+            assert_eq!(err, ConfigError::Telemetry(paigasus_telemetry::ConfigCheckError::Name { index: 0 }));
+            assert_eq!(err.to_string(), "telemetry.traces.exporters[0].name must match [a-z0-9_-]{1,32}");
+            // Positive control: the same exporter with a valid name passes.
+            jail.create_file("agent-host.toml", &toml("bad"))?;
+            assert_eq!(with_url().validate(), Ok(()));
             Ok(())
         });
     }
@@ -4029,7 +4099,9 @@ mod tests {
     /// Uncomments the sections of the example file that a worker host needs, then loads it.
     #[test]
     fn the_example_file_parses_and_validates() {
-        const OPEN: [&str; 10] = [
+        const OPEN: [&str; 12] = [
+            "[telemetry.traces]",
+            "[[telemetry.traces.exporters]]",
             "[gateway]",
             "[[models]]",
             "[iam]",
@@ -4070,6 +4142,9 @@ mod tests {
             let smtp = cfg.outbox.smtp.as_ref().expect("the example holds an [outbox.smtp] section");
             assert!(smtp.password_file.is_some() && smtp.extra_ca_bundle_path.is_some(), "{smtp:?}");
             assert!(cfg.egress.is_some(), "the example holds an [egress] section");
+            // The two exporters of spec 7.2 (SMA-798).
+            assert_eq!(cfg.telemetry.traces.exporter_names(), ["tempo", "langfuse"]);
+            assert!(cfg.telemetry.traces.content_capture());
             assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });

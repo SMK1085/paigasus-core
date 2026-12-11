@@ -2,7 +2,8 @@
 
 //! paigasus-agent-host composition root (spec §6.5). The boot order is:
 //!
-//! 1. load and validate the configuration, 2. start logging, 3. build the model registry (the
+//! 1. load and validate the configuration, 2. build the trace export of `[telemetry.traces]` (no
+//!    exporter means no trace layer) and start logging with its layer, 3. build the model registry (the
 //!    gateway models of `[[models]]` when `[gateway]` is set, SMA-851; the agents live in the
 //!    database, SMA-852), 4. install the metrics recorder,
 //! 5. connect to the database (and, when the worker pool starts, the lease pool), 6. bind the HTTP
@@ -12,7 +13,9 @@
 //!    channel inbox and the durable (spec §9.1), 11. install the application router in the boot
 //!    slot, 12. start the NATS source, the scheduler loop (when `timers.enabled` is true), the
 //!    outbox dispatcher (when `outbox.enabled` is true) and, when the pool starts, the worker
-//!    pool and the inbox sampler, 13. wait for a shutdown signal and drain.
+//!    pool and the inbox sampler, 13. wait for a shutdown signal and drain, 14. shut the trace
+//!    export down. Steps 3 to 13 run in [`run`]. [`serve`] awaits step 14 on every result of
+//!    [`run`]: a success, an error, and a shutdown signal during the boot (SMA-798 spec 7.2, R5).
 //!
 //! The binary connects to the database first and binds second, as `paigasus-iam` does. A replica
 //! that migrates, or that waits for the lock, is then present and not ready, and not absent.
@@ -63,6 +66,7 @@ use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::screen::event_screen;
+use paigasus_agent_host::adapters::telemetry::{MetricsTraceObserver, prime_trace_metrics};
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
@@ -148,12 +152,44 @@ fn healthcheck(path: &str) -> std::process::ExitCode {
     }
 }
 
+/// The `service.name` and `service.version` of the exported spans.
+const SERVICE: paigasus_telemetry::ServiceInfo = paigasus_telemetry::ServiceInfo {
+    name: "paigasus-agent-host",
+    version: env!("CARGO_PKG_VERSION"),
+};
+
+/// Load and check the config, build the trace export and start logging. Then run the service
+/// and shut the trace export down on every result of [`run`] (spec 7.2, R5).
 #[tokio::main]
 async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
     config.validate()?;
-    paigasus_logging::init("paigasus-agent-host", &config.log_level);
+    let deadline = Duration::from_secs(config.telemetry.traces.shutdown_timeout_secs);
+    let installed = paigasus_telemetry::init(&config.telemetry.traces, SERVICE, tokio::runtime::Handle::current(), Arc::new(MetricsTraceObserver))?;
+    let (telemetry, layer) = match installed {
+        Some(paigasus_telemetry::Installed { telemetry, layer }) => (Some(telemetry), Some(layer)),
+        None => (None, None),
+    };
+    paigasus_logging::init_with_layer("paigasus-agent-host", &config.log_level, layer);
     tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
+    finish(run(config).await, async move {
+        if let Some(telemetry) = telemetry {
+            telemetry.shutdown(deadline).await;
+        }
+    })
+    .await
+}
+
+/// Await `shutdown`, then return `result` unchanged. `serve` passes the shutdown of the trace
+/// export, so that it runs on a success and on an error alike.
+async fn finish(result: anyhow::Result<()>, shutdown: impl std::future::Future<Output = ()>) -> anyhow::Result<()> {
+    shutdown.await;
+    result
+}
+
+/// The service, from the model registry to the drain (steps 3 to 13 of the module doc). Every
+/// return goes back to [`serve`], which then shuts the trace export down.
+async fn run(config: Config) -> anyhow::Result<()> {
     for warning in config.startup_warnings() {
         tracing::warn!("{warning}");
     }
@@ -178,6 +214,7 @@ async fn serve() -> anyhow::Result<()> {
         prime_compaction_metrics();
         prime_tool_decision_metrics();
         prime_outbox_metrics();
+        prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
@@ -515,7 +552,7 @@ fn worker_pool_task(
         committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
         resolver: Arc::new(resolver),
         screen,
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy)),
+        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
         memory: memory.store(),
         faults,
         nonce: run_nonce,
@@ -931,6 +968,12 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_RUN_DURATION_SECONDS,
         "Duration of one run, from just before the claim to the end of the commit, in seconds."
     );
+    // The trace export (SMA-798 spec 7.2, R10).
+    describe_counter!(
+        names::AGENT_HOST_TRACE_SPANS_DROPPED_TOTAL,
+        "Spans that a trace exporter dropped, labeled by exporter (a configured name) and reason (queue_full or shutdown)."
+    );
+    describe_counter!(names::AGENT_HOST_TRACE_EXPORT_FAILURES_TOTAL, "Failed trace exports, labeled by exporter (a configured name).");
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
     describe_counter!(names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, "Outbox messages that a committed run wrote.");
     describe_counter!(
@@ -1110,6 +1153,45 @@ mod tests {
         }
         assert_eq!(logs.text().matches(NO_DISPATCHER_WARNING).count(), 1, "{}", logs.text());
         assert_eq!(logs.text().lines().count(), 1, "one warning line: {}", logs.text());
+    }
+
+    /// R5: `finish` awaits the shutdown of the trace export on an error, and returns the error
+    /// unchanged.
+    #[tokio::test]
+    async fn finish_awaits_the_shutdown_on_an_error() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let result = finish(Err(anyhow::anyhow!("boot failed")), async move {
+            tokio::task::yield_now().await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst), "the shutdown did not run");
+        assert_eq!(result.expect_err("the error is kept").to_string(), "boot failed");
+    }
+
+    /// R5: `finish` awaits the shutdown of the trace export on a success too.
+    #[tokio::test]
+    async fn finish_awaits_the_shutdown_on_success() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let result = finish(Ok(()), async move {
+            tokio::task::yield_now().await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst), "the shutdown did not run");
+        assert!(result.is_ok());
+    }
+
+    /// `init` with one exporter builds its `reqwest` client with no provider install (ADR-0029).
+    #[tokio::test]
+    async fn init_with_one_exporter_does_not_panic() {
+        let cfg = paigasus_telemetry::testing::traces_config(&[("tempo", &["agent_host.run"], false)]);
+        let installed = paigasus_telemetry::init(&cfg, SERVICE, tokio::runtime::Handle::current(), Arc::new(MetricsTraceObserver))
+            .expect("init")
+            .expect("one exporter gives a pipeline");
+        installed.telemetry.shutdown(Duration::from_secs(1)).await;
     }
 
     #[test]

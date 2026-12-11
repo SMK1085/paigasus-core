@@ -207,6 +207,12 @@ pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls
 pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
 /// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
 pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_seconds";
+// Agent host trace export (SMA-798 spec 7.2, R10).
+/// Spans that a trace exporter dropped. Labels: `exporter` (a configured name, bounded by
+/// config), `reason` (`queue_full` or `shutdown`). Primed at 0 for each exporter and reason.
+pub const AGENT_HOST_TRACE_SPANS_DROPPED_TOTAL: &str = "agent_host_trace_spans_dropped_total";
+/// Failed trace exports. Label: `exporter` (a configured name). Primed at 0 for each exporter.
+pub const AGENT_HOST_TRACE_EXPORT_FAILURES_TOTAL: &str = "agent_host_trace_export_failures_total";
 /// Inbox events that the screen flagged. No label.
 pub const AGENT_HOST_EVENTS_SCREENED_TOTAL: &str = "agent_host_events_screened_total";
 /// Run commits that the memory store refused with a version conflict. No label.
@@ -684,6 +690,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_TIMER_TOOL_CALLS_TOTAL,
     AGENT_HOST_RUNS_TOTAL,
     AGENT_HOST_RUN_DURATION_SECONDS,
+    AGENT_HOST_TRACE_SPANS_DROPPED_TOTAL,
+    AGENT_HOST_TRACE_EXPORT_FAILURES_TOTAL,
     AGENT_HOST_EVENTS_SCREENED_TOTAL,
     AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL,
     AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
@@ -894,6 +902,15 @@ mod tests {
             AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
             AGENT_HOST_EVENT_ATTEMPTS,
         ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_trace_export_families_are_registered() {
+        assert_eq!(AGENT_HOST_TRACE_SPANS_DROPPED_TOTAL, "agent_host_trace_spans_dropped_total");
+        assert_eq!(AGENT_HOST_TRACE_EXPORT_FAILURES_TOTAL, "agent_host_trace_export_failures_total");
+        for name in [AGENT_HOST_TRACE_SPANS_DROPPED_TOTAL, AGENT_HOST_TRACE_EXPORT_FAILURES_TOTAL] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
     }

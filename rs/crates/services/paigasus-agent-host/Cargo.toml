@@ -43,6 +43,8 @@ axum = { workspace = true }
 serde_json = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 paigasus-observability = { workspace = true }
+# `main.rs` and `adapters::telemetry` — the trace export of SMA-798 phase 2.
+paigasus-telemetry = { workspace = true }
 # `main.rs` — logging, the `describe_*` lines and the boot error type.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 metrics = { workspace = true }
@@ -156,6 +158,8 @@ paigasus-helikon-sessions-testkit = "=0.4.0"
 tempfile = "3"
 # `adapters::helikon::gateway_model` tests read the log capture, as the gateway and IAM do.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", features = ["test-support"] }
+# `tests/trace_log_stack.rs` and the `main.rs` tests use the capture pipeline of the trace export.
+paigasus-telemetry = { workspace = true, features = ["test-support"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 # `tests/support/tls_receiver.rs` — the local HTTPS receiver of the webhook tests (SMA-792).
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }

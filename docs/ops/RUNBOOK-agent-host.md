@@ -193,6 +193,18 @@ digest. So a high latency does not always mean that the dispatcher is slow.
 | `agent_host_tool_decision_seconds` | histogram | none | The time of one decision. |
 | `agent_host_tool_decision_record_failures_total` | counter | none | Decision records that the host could not write. |
 
+### 2.8 Trace export
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_trace_spans_dropped_total` | counter | `exporter`, `reason` (`queue_full`, `shutdown`) | Spans that the trace pipeline dropped before it sent them. |
+| `agent_host_trace_export_failures_total` | counter | `exporter` | Export calls that failed. |
+
+The label `exporter` is the `name` of an exporter in `[[telemetry.traces.exporters]]`. Both counters
+start at 0 for each configured exporter, and `agent_host_trace_spans_dropped_total` starts at 0
+for each `reason`. When no exporter is configured, the series do not exist. No alert reads these
+counters yet. See section 5.6.
+
 ---
 
 ## 3. Run the local stack
@@ -214,6 +226,11 @@ AGENT_HOST_METRICS__ADDR=0.0.0.0:8086 rs/crates/services/paigasus-agent-host/scr
 cd ops/observability
 docker compose up
 ```
+
+The compose stack also starts Tempo. Tempo takes OTLP traces on port 4318 and serves its API on
+port 3200. Grafana has a Tempo data source, and the dashboard has a Traces row. To send traces
+to it, see section 5.7. Tempo has no volume. When you remove the container, the traces are lost.
+Use this stack for development only.
 
 This start serves metrics only. `dev.sh` starts only Postgres, and it sets
 `AGENT_HOST_WORKER__ENABLED=false` by default. With the workers off, no sampler runs and no event
@@ -238,7 +255,7 @@ rules file `ops/observability/prometheus/rules/agent-host.rules.yml` loads with 
 
 ### Dashboard tour
 
-The dashboard "Paigasus Agent Host" (`agent-host.json`) has five rows. This is how one event moves
+The dashboard "Paigasus Agent Host" (`agent-host.json`) has six rows. This is how one event moves
 through them:
 
 1. **Inbox.** The event arrives. The insert rate rises. `agent_host_inbox_pending_events` goes
@@ -251,6 +268,7 @@ through them:
 4. **Outbox.** If the run sent a message, the delivery result `sent` rises, and the latency
    histogram shows the time to the send.
 5. **Tokens.** The token histograms show the input and the output of the run.
+6. **Traces.** When trace export to Tempo is on (section 5), this row shows the traces of the run.
 
 ---
 
@@ -521,7 +539,204 @@ lag read fails. If both are old, the loop does not run.
 
 ## 5. Traces
 
-Phase 2. Not yet available.
+The agent host can export traces with OTLP over HTTP with protobuf. The export is off by
+default.
+
+### 5.1 Turn on trace export
+
+Add one `[[telemetry.traces.exporters]]` entry for each backend. Trace export is on when the
+list holds at least one exporter. With no exporter, the host builds no OpenTelemetry layer.
+
+```toml
+[telemetry.traces]
+sample_ratio = 1.0            # default
+shutdown_timeout_secs = 5     # default, 1 to 60
+
+[[telemetry.traces.exporters]]
+kind = "otlp"
+name = "tempo"                # the metric label `exporter`; [a-z0-9_-]{1,32}; unique
+endpoint = "http://localhost:4318/v1/traces"
+capture_content = false       # default
+root_spans = ["agent_host.run", "agent_host.compaction", "agent_host.timer.fire"]  # default
+timeout_secs = 10             # default, 1 to 60
+max_queue_size = 2048         # default
+max_export_batch_size = 512   # default
+scheduled_delay_ms = 5000     # default
+```
+
+Each exporter can also set `headers_file` and `extra_ca_bundle_path`.
+
+- `endpoint` is the full URL of the traces endpoint. The path `/v1/traces` is part of the value.
+- `extra_ca_bundle_path` is a PEM file. It ADDS trust anchors to the system store. It does not
+  replace the store. Put roots only in the file.
+- The root allow list: a span goes to exporter X only when the root of its trace is in the
+  `root_spans` of X. A span with a root that X does not list never goes to X.
+- `sample_ratio` applies to the allowed roots only. A trace that no exporter allows is not
+  sampled and is not exported.
+- Boot refuses a config that is not valid. It refuses more than 32 exporters, a name that is not
+  unique, an `endpoint` with user info or a query, and an empty `root_spans`. It refuses an
+  `http://` endpoint to a host that is not loopback when `headers_file` or `capture_content` is
+  set. A backend that is down does not stop the boot.
+- ERROR-level log events never reach the trace exporters. They go to the JSON log only. The status
+  of a run span comes from the class of the run. The classes `transient`, `deterministic`,
+  `host_fault` and `discarded` set the status to error, with the class as the description. The
+  classes `completed`, `screened`, `stopped` and `shutdown` leave the status unset.
+- Some run ends write no run record that the worker knows of. The worker drops the lease, and the
+  runs counter does not count the run. These ends also set the status to error:
+  - a back-off that failed: the description is `transient` or `host_fault`;
+  - a lost lease at the screen-out write: the description is `discarded`;
+  - a commit or a screen-out write with an unknown outcome: the description is `outcome_unknown`.
+    This value is not a class of `agent_host_runs_total`. The commit case also adds 1 to
+    `agent_host_commit_outcome_unknown_total`.
+
+### 5.2 What the host ignores
+
+No `OTEL_*` environment variable has an effect. The host builds each request itself. No proxy
+variable has an effect on the exporters either. To change the export, change the config file.
+
+### 5.3 Langfuse
+
+Use this exporter entry. Do not put a key in the config file.
+
+```toml
+[[telemetry.traces.exporters]]
+kind = "otlp"
+name = "langfuse"
+endpoint = "https://cloud.langfuse.com/api/public/otel/v1/traces"
+headers_file = "/run/secrets/langfuse-otlp-headers"
+extra_ca_bundle_path = "/etc/ssl/extra/ca.pem"   # optional; ADDS
+capture_content = true
+```
+
+The `headers_file` holds one `Name: value` header on each line:
+
+```text
+Authorization: Bearer sk-lf-...
+langfuse-project-id: <project id>
+x-langfuse-ingestion-version: 4
+```
+
+- The endpoint is `<host>/api/public/otel/v1/traces`.
+- Langfuse accepts HTTP/protobuf and HTTP/JSON. It does not accept gRPC. The host uses HTTP/protobuf.
+- A self-hosted Langfuse must be v3.22.0 or later.
+- Without `x-langfuse-ingestion-version: 4`, the data can arrive up to 10 minutes late.
+- Nobody tested this set of headers against a Langfuse server yet. The code does not depend on it.
+- The host reads `headers_file` at boot only. A key rotation needs a restart.
+- Boot refuses a header with an empty value, for example `Authorization:` with nothing after it.
+- Boot refuses a file with more than 64 headers.
+- `capture_content = true` is necessary for the input and the output of a run. Without it, Langfuse
+  gets no input and no output.
+
+### 5.4 Content and privacy
+
+The host strips content from the spans of an exporter that has no `capture_content = true`. The
+strip removes each attribute whose key is, or starts with, one of these values. The strip covers
+the attributes of spans, span events and links.
+
+```text
+gen_ai.prompt
+gen_ai.completion
+gen_ai.input.
+gen_ai.output.
+gen_ai.tool.call.
+langfuse.observation.input
+langfuse.observation.output
+langfuse.trace.input
+langfuse.trace.output
+mlflow.span
+input.value
+output.value
+```
+
+- The host truncates each string attribute value to 32 KiB (32768 bytes) on the span, on each span
+  event and on each link. It cuts at a UTF-8 character boundary. This cut adds no attribute.
+- The host also cuts a content value (prompt or completion) to 32 KiB when it sets the value. Only
+  this cut sets the attribute `paigasus.content.truncated` to `true`. So the attribute marks a cut
+  content value only.
+- The principal id of the inbox is metadata. It goes to every exporter, with or without
+  `capture_content`.
+- The fields of log events follow the rule of the JSON log. They never hold content.
+
+### 5.5 Shutdown and the grace period
+
+On shutdown, the host first drains the outbox. Then it shuts down the trace processors in parallel.
+Each processor gets `shutdown_timeout_secs`.
+
+The drain time plus `shutdown_timeout_secs` must fit in the termination grace period of the pod.
+With the defaults, the drain is up to 42 s: the send timeout of 30 s, the record timeout of 10 s
+and a margin of 2 s, with the outbox on. The trace shutdown is up to 5 s. The total is 47 s. The
+chart default of `terminationGracePeriodSeconds` is 60 s.
+
+The chart check accepts a grace period of `outbox.send_timeout_secs` + 13 s or more. At that
+minimum, the trace shutdown gets only about 1 s. A chart follow-up will raise that minimum. Until
+then, set a larger `agentHost.terminationGracePeriodSeconds` when you change `send_timeout_secs`
+or `shutdown_timeout_secs`.
+
+### 5.6 Trace export counters
+
+The two counters are in section 2.8. The host primes both at 0 for each exporter. No alert reads
+them yet.
+
+- `agent_host_trace_spans_dropped_total{exporter,reason}` counts spans that the pipeline dropped.
+  - `reason="queue_full"`: the queue of the exporter was full. The backend is too slow, or it is
+    not reachable. Check the backend and the network. Check `agent_host_trace_export_failures_total`
+    for the same exporter. If the backend is healthy, raise `max_queue_size` or lower
+    `scheduled_delay_ms`.
+  - `reason="shutdown"`: the exporter was shutting down, and a span arrived. A few of these on
+    each pod stop are normal. A large count means that the pod stopped during busy work. Check
+    the grace period (section 5.5). This reason also counts each span that was still in the
+    queue or in an export when the shutdown of the exporter failed or reached
+    `shutdown_timeout_secs`. A slow or unreachable backend causes these. The worker can still
+    send such a span if the process lives longer, so the count can be too high, but not too low.
+- `agent_host_trace_export_failures_total{exporter}` counts export calls that failed. Check these
+  items in order:
+  1. The backend: is it reachable from the pod, and does it answer on the `endpoint`?
+  2. The `headers_file` and the key: a 401 or 403 means that the key is wrong or has expired.
+  3. `timeout_secs`: a slow backend can exceed it. A failed call can also come from a timeout.
+  4. `max_queue_size` and `max_export_batch_size`: a batch that is too large can exceed the limit
+     of the backend.
+  5. The log line `trace export failed`. The host writes at most one of these warnings in 60 s
+     for each exporter. The `failures` field is the number of failures since the last warning.
+     The line names the exporter and the HTTP status or the error class. It never holds a
+     header value.
+
+### 5.7 See a trace locally
+
+1. Start Tempo with the local stack:
+
+   ```bash
+   cd ops/observability
+   docker compose up -d tempo
+   ```
+
+2. Add this exporter to the config of the agent host (see section 3 for how to start the host):
+
+   ```toml
+   [[telemetry.traces.exporters]]
+   kind = "otlp"
+   name = "tempo"
+   endpoint = "http://localhost:4318/v1/traces"
+   ```
+
+3. Make one run happen. A real run needs the full set of section 3:
+   - IAM, the gateway and NATS are running, and the config has the `[iam]`, `[gateway]`,
+     `[nats]` and `[permissions]` sections;
+   - the host runs with `AGENT_HOST_WORKER__ENABLED=true` (for a run with no model provider, use
+     the `test-model` build of section 3);
+   - you have an IAM bearer token;
+   - an event reaches the inbox: `POST /v1/inboxes/{inbox}/events` with a CloudEvent in the
+     body (see "Event ingress" in `rs/crates/services/paigasus-agent-host/README.md`).
+
+   No real host run to Tempo is recorded yet. The real-host check is open.
+4. Search Tempo with TraceQL. The trace can take up to 30 seconds to be searchable:
+
+   ```bash
+   curl -sG http://localhost:3200/api/search --data-urlencode 'q={ name = "agent_host.run" }'
+   ```
+
+   The answer lists a trace with `rootTraceName` `agent_host.run`. Grafana shows the same trace in
+   the Traces row of the dashboard.
+5. Stop the stack with `docker compose down`. Tempo has no volume, so this also removes the traces.
 
 ---
 

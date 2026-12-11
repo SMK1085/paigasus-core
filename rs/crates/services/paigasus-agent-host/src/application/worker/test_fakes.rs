@@ -131,6 +131,7 @@ pub(crate) struct FakeCommitter {
     calls: StdMutex<Vec<CommitterCall>>,
     pub commit_results: StdMutex<VecDeque<Result<Committed, CommitError>>>,
     pub screen_out_result: Option<Result<ScreenResult, CommitError>>,
+    pub back_off_result: Option<Result<(), CommitError>>,
     pub host_fault_result: Option<Result<(), CommitError>>,
     /// The results of the next compaction writes (flush, compaction, close, guard), in call order.
     /// An empty queue gives `Ok`; a guard write then gives a count of 0.
@@ -252,7 +253,7 @@ impl RunCommitter for FakeCommitter {
 
     async fn back_off(&self, _h: &mut LeaseHandle, b: BackOff) -> Result<(), CommitError> {
         self.record(CommitterCall::BackOff(b));
-        Ok(())
+        self.back_off_result.clone().unwrap_or(Ok(()))
     }
 
     async fn host_fault(&self, _h: &mut LeaseHandle, b: BackOff) -> Result<(), CommitError> {

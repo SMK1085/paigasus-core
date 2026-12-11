@@ -57,17 +57,24 @@ pub fn timer_fired_data(timer: &Timer, fire_at: Timestamp) -> Value {
 
 /// Build the inbox event of one firing. `now` is the time of the actual firing. `fire_at` is the
 /// scheduled time and gives the event identity, so the same firing always has the same `ce_id`.
+/// `traceparent` is the context of the fire span, when it is sampled. It becomes the CloudEvents
+/// `traceparent` extension, so the run that handles the event links to the fire (SMA-798 spec
+/// 7.3). The duplicate check compares only the type and the data, so a retried fire with a new
+/// `traceparent` is not a payload mismatch.
 ///
 /// # Errors
 /// Returns an error when `paigasus-cloudevents` refuses an attribute. The values of a valid timer
 /// never cause this.
-pub fn build_fire_event(timer: &Timer, fire_at: Timestamp, now: Timestamp, event_id: EventId) -> Result<NewInboxEvent, SchemaError> {
+pub fn build_fire_event(timer: &Timer, fire_at: Timestamp, now: Timestamp, event_id: EventId, traceparent: Option<&str>) -> Result<NewInboxEvent, SchemaError> {
     let mut event = CloudEvent::new_text_id(&timer.fire_event_id(fire_at), source_for(timer.origin()), TIMER_FIRED_TYPE, now)?
         .with_datacontenttype("application/json")?
         .with_data(timer_fired_data(timer, fire_at));
     event.set_extension("schemaversion", ExtensionValue::Integer(1))?;
     if let Some(thread) = timer.thread() {
         event.set_extension("threadid", ExtensionValue::String(thread.uuid().hyphenated().to_string()))?;
+    }
+    if let Some(tp) = traceparent {
+        event.set_extension("traceparent", ExtensionValue::String(tp.to_owned()))?;
     }
     Ok(NewInboxEvent {
         id: event_id,
@@ -142,11 +149,25 @@ mod tests {
 
     #[test]
     fn the_event_id_text() {
-        let event = build_fire_event(&follow_up(TimerOrigin::Agent), ts(FIRE_AT), ts(FIRE_AT), EventId::from_uuid(Uuid::from_u128(9))).unwrap();
+        let event = build_fire_event(&follow_up(TimerOrigin::Agent), ts(FIRE_AT), ts(FIRE_AT), EventId::from_uuid(Uuid::from_u128(9)), None).unwrap();
         let text = "timer:00000000-0000-0000-0000-000000000001:2026-03-29T01:00:00Z";
         assert_eq!(event.ce_id, text);
         assert_eq!(event.ce_id.len(), 63);
         assert_eq!(event.envelope["id"], text);
+    }
+
+    #[test]
+    fn a_traceparent_becomes_an_extension() {
+        const TP: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let with = build_fire_event(&follow_up(TimerOrigin::Agent), ts(FIRE_AT), ts(FIRE_AT), EventId::from_uuid(Uuid::from_u128(9)), Some(TP)).unwrap();
+        assert_eq!(with.envelope["traceparent"], TP);
+        let parsed = paigasus_cloudevents::parse(&serde_json::to_vec(&with.envelope).unwrap()).unwrap();
+        assert_eq!(parsed.id(), with.ce_id, "the envelope with the extension is still a valid CloudEvent");
+        let without = build_fire_event(&follow_up(TimerOrigin::Agent), ts(FIRE_AT), ts(FIRE_AT), EventId::from_uuid(Uuid::from_u128(9)), None).unwrap();
+        assert!(without.envelope.get("traceparent").is_none(), "{}", without.envelope);
+        // The duplicate check compares the type and the data only. The extension is outside both.
+        assert_eq!(with.envelope["data"], without.envelope["data"]);
+        assert_eq!(with.ce_type, without.ce_type);
     }
 
     #[test]
@@ -196,7 +217,7 @@ mod tests {
     #[test]
     fn the_envelope_round_trips() {
         let now = ts("2026-03-29T01:00:03Z");
-        let agent = build_fire_event(&follow_up(TimerOrigin::Agent), ts(FIRE_AT), now, EventId::from_uuid(Uuid::from_u128(9))).unwrap();
+        let agent = build_fire_event(&follow_up(TimerOrigin::Agent), ts(FIRE_AT), now, EventId::from_uuid(Uuid::from_u128(9)), None).unwrap();
         assert_eq!(agent.id, EventId::from_uuid(Uuid::from_u128(9)));
         assert_eq!(agent.source, SOURCE_AGENT);
         assert_eq!(agent.ce_type, TIMER_FIRED_TYPE);
@@ -213,7 +234,7 @@ mod tests {
         assert_eq!(parsed.threadid(), Some("00000000-0000-0000-0000-000000000004"));
         assert_eq!(parsed.data(), Some(&timer_fired_data(&follow_up(TimerOrigin::Agent), ts(FIRE_AT))));
 
-        let system = build_fire_event(&schedule(), ts(FIRE_AT), now, EventId::from_uuid(Uuid::from_u128(10))).unwrap();
+        let system = build_fire_event(&schedule(), ts(FIRE_AT), now, EventId::from_uuid(Uuid::from_u128(10)), None).unwrap();
         assert_eq!(system.source, SOURCE_SYSTEM);
         assert_eq!(system.thread, None);
         let parsed = paigasus_cloudevents::parse(&system.envelope.to_string().into_bytes()).unwrap();

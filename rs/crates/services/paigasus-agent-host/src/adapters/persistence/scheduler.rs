@@ -27,6 +27,8 @@ use super::time::from_micros;
 use super::timer_rows::{TIMER_COLUMNS, civil_param, row_to_view};
 use crate::adapters::id::mint_uuid;
 use crate::adapters::timer_event::build_fire_event;
+use paigasus_telemetry::{set_error_status, traceparent_of};
+use tracing::Instrument as _;
 
 // A panic in `plan_fire` must not end the pass: `catch_unwind` turns it into a permanent error of
 // one row. With `panic = "abort"` there is no unwind, so the guard would not work (spec §11.1).
@@ -107,6 +109,14 @@ enum Fail {
 }
 
 impl Fail {
+    /// The error class of the fire span status: `permanent` or `transient`. It holds no error text.
+    fn class(&self) -> &'static str {
+        match self {
+            Fail::Permanent { .. } => "permanent",
+            Fail::Transient(_) => "transient",
+        }
+    }
+
     fn permanent(category: &str) -> Fail {
         Fail::Permanent { category: category.to_string() }
     }
@@ -262,15 +272,36 @@ impl PgScheduler {
             return Ok(None);
         };
         let (ctx, org) = read_ctx(&row).map_err(|e| Failure::transient(&e))?;
+        // The fire root (SMA-798 spec 7.3, R12): it opens only for a locked due row. The rest of
+        // the fire runs inside it.
+        let span = tracing::info_span!(
+            parent: None,
+            "agent_host.timer.fire",
+            paigasus.timer.id = %ctx.id,
+            paigasus.inbox.id = tracing::field::Empty,
+            otel.status_description = tracing::field::Empty,
+        );
+        let fired = self.fire_row(txn, &row, ctx, org, now, &span).instrument(span.clone()).await;
+        if let Err(failure) = &fired {
+            set_error_status(&span, failure.fail.class());
+        }
+        fired
+    }
+
+    /// The fire of one locked row, inside the fire span `span`.
+    async fn fire_row(&self, txn: &DatabaseTransaction, row: &QueryResult, ctx: Ctx, org: Uuid, now: Timestamp, span: &tracing::Span) -> Result<Option<Fired>, Failure> {
         let fail = |fail: Fail| Failure { ctx: Some(ctx.clone()), fail };
+        // `None` when the span is not sampled: then the event carries no `traceparent`.
+        let traceparent = traceparent_of(span);
 
         let (timer, plan, event) = guarded(|| {
-            let view = row_to_view(&row, org, self.tz.as_ref()).map_err(|e| Fail::permanent(e.category))?;
+            let view = row_to_view(row, org, self.tz.as_ref()).map_err(|e| Fail::permanent(e.category))?;
             let plan = plan_fire(&view.timer, now, self.settings.walk_bound).map_err(plan_category)?;
-            let event = build_fire_event(&view.timer, plan.fire_at, now, EventId::from_uuid(mint_uuid())).map_err(|_| Fail::permanent("event build failed"))?;
+            let event = build_fire_event(&view.timer, plan.fire_at, now, EventId::from_uuid(mint_uuid()), traceparent.as_deref()).map_err(|_| Fail::permanent("event build failed"))?;
             Ok((view.timer, plan, event))
         })
         .map_err(fail)?;
+        span.record("paigasus.inbox.id", tracing::field::display(timer.inbox().uuid()));
 
         // `scheduled_at`, not `next_fire_at`: a back-off moves `next_fire_at`.
         let fire_lag_secs = (now.as_microsecond() - timer.scheduled_at().as_microsecond()).max(0) as f64 / 1_000_000.0;
