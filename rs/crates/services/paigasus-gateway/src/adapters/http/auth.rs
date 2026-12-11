@@ -71,6 +71,8 @@ pub(crate) const INVOKE_MODEL_ACTION: &str = "InvokeModel";
 /// The wire action of the MCP routes (SMA-756 § 5.2.2): `/mcp/{label}` asks it instead of
 /// `InvokeModel`, with the same self-query.
 pub(crate) const INVOKE_MCP_TOOL_ACTION: &str = "InvokeMcpTool";
+/// The action of the MCP tool export (SMA-756 § 5.1.4): a catalog manager reads the tools of a server.
+pub(crate) const MANAGE_TOOL_CATALOG_ACTION: &str = "ManageToolCatalog";
 
 /// The request header an OIDC caller names its organization with (SMA-635 D2): one organization
 /// UUID in the 36-character form.

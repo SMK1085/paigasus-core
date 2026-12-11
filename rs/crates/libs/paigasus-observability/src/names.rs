@@ -162,6 +162,9 @@ pub const GATEWAY_MCP_STREAMS_OPEN: &str = "gateway_mcp_streams_open";
 /// `off` | `log_only` | `enforce` (the tenant mode of the request), `reason` = `policy` | `invalid_name`.
 /// No label carries a server label, a tool, an org or a principal.
 pub const GATEWAY_MCP_TOOLS_HIDDEN_TOTAL: &str = "gateway_mcp_tools_hidden_total";
+/// Tool exports of `GET /mcp/{label}/tools` (SMA-756 § 5.1.4); `outcome` = `ok` | `unauthorized` | `limit` | `unavailable`.
+/// No label carries a server label, a tool, an org or a principal.
+pub const GATEWAY_MCP_TOOL_EXPORTS_TOTAL: &str = "gateway_mcp_tool_exports_total";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";
 pub const AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS: &str = "agent_host_http_request_duration_seconds";
@@ -796,6 +799,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_MCP_MESSAGES_TOTAL,
     GATEWAY_MCP_STREAMS_OPEN,
     GATEWAY_MCP_TOOLS_HIDDEN_TOTAL,
+    GATEWAY_MCP_TOOL_EXPORTS_TOTAL,
     IAM_HTTP_REQUESTS_TOTAL,
     IAM_HTTP_REQUEST_DURATION_SECONDS,
     IAM_HTTP_INFLIGHT_REQUESTS,
@@ -1044,6 +1048,7 @@ mod tests {
         assert!(ALL.contains(&GATEWAY_MCP_MESSAGES_TOTAL), "the MCP messages counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_STREAMS_OPEN), "the MCP open-streams gauge is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_TOOLS_HIDDEN_TOTAL), "the MCP hidden-tools counter is missing from ALL");
+        assert!(ALL.contains(&GATEWAY_MCP_TOOL_EXPORTS_TOTAL), "the MCP tool-export counter is missing from ALL");
     }
 
     #[test]

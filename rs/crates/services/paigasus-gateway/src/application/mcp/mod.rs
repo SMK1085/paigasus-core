@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The MCP gateway use cases (SMA-756): the proxy of `/mcp/{label}` ([`proxy`]), its tool decisions ([`decisions`]),
-//! its SSE relay ([`sse`]) and the caps on open streams ([`streams`]).
+//! its SSE relay ([`sse`]), the tool export ([`export`]) and the caps on open streams ([`streams`]).
 
 pub mod decisions;
+pub(crate) mod export;
 pub mod proxy;
 pub(crate) mod session;
 pub mod sse;

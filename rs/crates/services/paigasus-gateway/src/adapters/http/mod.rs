@@ -247,12 +247,21 @@ pub fn router(state: AppState) -> Router {
                 action: auth::INVOKE_MCP_TOOL_ACTION,
                 ..auth_state.clone()
             };
+            // The export asks `ManageToolCatalog` (§ 5.1.4), not `InvokeMcpTool`: its own auth layer.
+            let export_auth = AuthState {
+                action: auth::MANAGE_TOOL_CATALOG_ACTION,
+                ..auth_state.clone()
+            };
+            let export = Router::new()
+                .route("/mcp/{label}/tools", get(mcp::export).head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }))
+                .route_layer(axum::middleware::from_fn_with_state(export_auth, require_iam_auth));
             Router::new()
                 .route(
                     "/mcp/{label}",
                     post(mcp::post).get(mcp::get).delete(mcp::delete).head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }),
                 )
                 .route_layer(axum::middleware::from_fn_with_state(mcp_auth, require_iam_auth))
+                .merge(export)
                 .route_layer(DefaultBodyLimit::max(proxy.max_request_bytes()))
         }
         None => Router::new(),

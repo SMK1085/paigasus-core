@@ -655,6 +655,8 @@ pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow
         sse_idle_timeout: Duration::from_millis(config.mcp.sse_idle_timeout_ms),
         sse_max_stream: Duration::from_secs(config.mcp.sse_max_stream_secs),
         max_event_bytes: config.mcp.max_event_bytes,
+        export_max_pages: config.mcp.export_max_pages,
+        export_max_bytes: config.mcp.export_max_bytes,
     };
     let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
     tracing::info!("the MCP routes are on (SMA-756)");

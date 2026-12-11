@@ -225,6 +225,8 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
             sse_idle_timeout: Duration::from_millis(cfg.sse_idle_timeout_ms),
             sse_max_stream: Duration::from_secs(cfg.sse_max_stream_secs),
             max_event_bytes: cfg.max_event_bytes,
+            export_max_pages: 20,
+            export_max_bytes: 4_194_304,
         };
         let policy = McpPolicy {
             decider: Arc::new(CedarDecider::new(Arc::new(DecisionRecorder::tracing()))),

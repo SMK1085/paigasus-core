@@ -156,6 +156,9 @@ testcontainers-modules = { version = "0.15", default-features = false, features 
 # process-global Prometheus recorder. Same line as paigasus-iam's.
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 figment = { workspace = true, features = ["test"] }
+# SMA-756 Task 15: `tests/mcp_export.rs` feeds the export to `tool_policy::parse_import`, the parser of `ImportTools`.
+# Dev-only: the gateway binary does not link iam-core. `{ workspace = true }`, so `moon.yml` hand-declares the edge.
+paigasus-iam-core = { workspace = true }
 # `src/adapters/http/mod.rs`'s health unit tests and `tests/chat_proxy.rs`'s integration tests
 # both drive the router via `ServiceExt::oneshot` (no real listener).
 tower = { workspace = true, features = ["util"] }

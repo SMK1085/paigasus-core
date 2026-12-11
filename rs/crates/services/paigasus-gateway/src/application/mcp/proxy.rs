@@ -52,7 +52,7 @@ pub(super) const APPLICATION_JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 /// The longest wait for the `DELETE` of a session that the client never gets. The client's answer
 /// waits for it, so it is short and not `json_timeout_ms`.
-const CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The settings of the proxy, from `[mcp]` and `[tool_policy]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,10 @@ pub struct McpSettings {
     pub max_response_bytes: usize,
     /// The longest wait for the registry of an org (`[tool_policy] load_timeout_ms`).
     pub registry_timeout: Duration,
+    /// The most `tools/list` pages of one export (`export_max_pages`, § 5.1.4).
+    pub export_max_pages: u32,
+    /// The most bytes of the pages of one export (`export_max_bytes`, § 5.1.4).
+    pub export_max_bytes: usize,
 }
 
 /// The client headers that the gateway may forward (§ 5.2.4). Every other client header stays
@@ -166,10 +170,10 @@ impl McpAnswer {
 
 /// The MCP proxy. Build once at boot, with `[mcp] enabled = true`.
 pub struct McpProxy {
-    clients: Arc<McpClients>,
+    pub(super) clients: Arc<McpClients>,
     cache: Arc<PolicyCache>,
     streams: StreamCounter,
-    settings: McpSettings,
+    pub(super) settings: McpSettings,
     decisions: Arc<McpDecisions>,
 }
 
@@ -678,7 +682,7 @@ fn check_version(headers: &ClientHeaders) -> Result<(), GatewayError> {
 
 /// The client error of an upstream refusal: 401 and 403 are `mcp-upstream-unauthorized`, every
 /// other refusal is `mcp-upstream-unavailable` (§ 5.2.5).
-fn refusal_error(refusal: Refusal) -> GatewayError {
+pub(super) fn refusal_error(refusal: Refusal) -> GatewayError {
     match refusal {
         Refusal::Status(status) if map_status(status) == StatusOutcome::Unauthorized => GatewayError::McpUpstreamUnauthorized,
         _ => GatewayError::McpUpstreamUnavailable,
@@ -686,12 +690,12 @@ fn refusal_error(refusal: Refusal) -> GatewayError {
 }
 
 /// `application/json`, with any parameters and in any case.
-fn is_json(content_type: Option<&HeaderValue>) -> bool {
+pub(super) fn is_json(content_type: Option<&HeaderValue>) -> bool {
     is_mime(content_type, APPLICATION_JSON)
 }
 
 /// `text/event-stream`, with any parameters and in any case.
-fn is_event_stream(content_type: Option<&HeaderValue>) -> bool {
+pub(super) fn is_event_stream(content_type: Option<&HeaderValue>) -> bool {
     is_mime(content_type, EVENT_STREAM)
 }
 

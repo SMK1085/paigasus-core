@@ -326,6 +326,8 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         sse_idle_timeout: Duration::from_secs(5),
         sse_max_stream: Duration::from_secs(60),
         max_event_bytes: opts.max_event_bytes,
+        export_max_pages: 20,
+        export_max_bytes: 4_194_304,
     };
     let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, opts.streams), settings, policy);
     let app = router(AppState {

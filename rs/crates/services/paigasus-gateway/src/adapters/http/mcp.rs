@@ -75,6 +75,25 @@ pub async fn delete(State(state): State<AppState>, Path(label): Path<String>, ca
     }
 }
 
+/// `GET /mcp/{label}/tools`: every tool of the server, for `ImportTools` (§ 5.1.4). The auth layer of
+/// this route asks `ManageToolCatalog`; the caller needs no `InvokeMcpTool`. The checks after it are
+/// the same as for the other MCP routes: the org, the label, the request rate.
+pub async fn export(State(state): State<AppState>, Path(label): Path<String>, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
+    let credential = client_headers(&headers).authorization;
+    let (proxy, call) = match admit(&state, &label, caller).await {
+        Ok(admitted) => admitted,
+        Err(err) => return err.into_response(),
+    };
+    match proxy.export_tools(call.org, &call.route, credential).await {
+        Ok(document) => {
+            let mut response = axum::Json(document).into_response();
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(err) => err.into_response(),
+    }
+}
+
 /// The steps after the auth layer: the org, the route, the request rate.
 async fn admit(state: &AppState, label: &str, caller: Option<Extension<CallerContext>>) -> Result<(Arc<McpProxy>, McpCall), GatewayError> {
     // The router mounts the routes only with the proxy; this is a defence, not a path.

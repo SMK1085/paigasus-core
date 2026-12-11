@@ -13,6 +13,9 @@ dependsOn:
   # `workspace = true`). It also feeds `fileGroups.upstreams` below.
   - 'paigasus-kernel-rs'
   - 'paigasus-gateway-core-rs'
+  # SMA-756 Task 15: a `{ workspace = true }` dev-dependency (`tests/mcp_export.rs`), so this edge is hand-written.
+  # The closure does not change: iam-core is already in `upstreams` through gateway-core.
+  - 'paigasus-iam-core-rs'
   - 'paigasus-logging-rs'
   # SMA-756: `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-net-guard-rs'
