@@ -243,10 +243,11 @@ impl PolicySnapshot {
         if store_gen == current_gen {
             return Ok(());
         }
-        // Every load claims `load_seq + 1` BEFORE its first store read. So a load that installs
-        // with a seq above this value started after the `policy_gen` read above, and read the
-        // data after the commit that this gen reflects. A load with a seq at or below it may have
-        // read the data before that commit, so it does not count.
+        // Every load claims `load_seq + 1` after its own `policy_gen` read and BEFORE its first
+        // Postgres read (`list_all`). So a load that installs with a seq above this value started
+        // after the `policy_gen` read above, and read the data after the commit that this gen
+        // reflects. A load with a seq at or below it may have read the data before that commit,
+        // so it does not count.
         let seq_at_read = self.load_seq.load(Ordering::SeqCst);
         // The snapshot is stale and the stamp is trusted, so WAIT for the gate if a reload is
         // already in flight. A `try_lock` here let parallel decisions run on the old snapshot
