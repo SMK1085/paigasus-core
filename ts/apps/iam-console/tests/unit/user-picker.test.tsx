@@ -61,6 +61,7 @@ function mount(search: Search, lookup: Lookup, canSearchAll = false) {
   );
 }
 
+const NOT_FOUND_TEXT = 'No user has this email, or this organization, team or project no longer exists.';
 const ok = <T,>(value: T): Promise<IamResult<T>> => Promise.resolve({ ok: true, value });
 const hidden = (): string => (document.querySelector('input[type="hidden"][name="principalPrn"]') as HTMLInputElement).value;
 
@@ -186,7 +187,7 @@ describe('UserPicker', () => {
     expect(screen.queryByRole('option', { name: 'Find li@corp.com' })).toBeNull();
   });
 
-  it('shows No user has this email. on a lookup miss', async () => {
+  it('shows a not-found message on a lookup miss', async () => {
     const user = typer();
     const search = vi.fn<Search>(() => ok([]));
     const lookup = vi.fn<Lookup>(() => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND)));
@@ -196,8 +197,20 @@ describe('UserPicker', () => {
     await settle();
     await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
 
-    expect(await screen.findByText('No user has this email.')).toBeTruthy();
+    expect(await screen.findByText(NOT_FOUND_TEXT)).toBeTruthy();
     expect(hidden()).toBe('');
+  });
+
+  it('says_the_organization_may_be_gone_on_a_not_found_lookup', async () => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(() => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND))),
+    );
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    expect(await screen.findByText('No user has this email, or this organization, team or project no longer exists.')).toBeTruthy();
   });
 
   it('a denied scoped search shows no results and still offers the email lookup', async () => {
@@ -321,6 +334,64 @@ describe('UserPicker', () => {
     await user.type(screen.getByLabelText('User'), 'x');
     await settle();
     expect(hidden()).toBe('');
+    // The typed text stays in the box. It does not vanish with the choice.
+    expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe('Ann Lee <ann@example.com>x');
+  });
+
+  it('keeps_the_typed_email_in_the_box_when_the_lookup_finds_no_user', async () => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(() => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND))),
+    );
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    await settle(10);
+
+    expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe('nobody@example.com');
+    expect(hidden()).toBe('');
+  });
+
+  it('keeps_spaces_that_the_user_types_in_the_box', async () => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(),
+    );
+    await enter(user, 'Ann Lee');
+    expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe('Ann Lee');
+  });
+
+  it('the_add_member_button_is_disabled_until_a_user_is_chosen_in_search_mode', async () => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([ANN])),
+      vi.fn<Lookup>(),
+    );
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' });
+    expect(button.disabled).toBe(true);
+
+    await enter(user, 'ann');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' }));
+    expect(button.disabled).toBe(false);
+
+    await user.type(screen.getByLabelText('User'), 'x');
+    await settle();
+    expect(button.disabled).toBe(true);
+  });
+
+  it('the_add_member_button_is_enabled_in_prn_mode', async () => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(),
+    );
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' }).disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Enter a PRN' }));
+    // The PRN field has `required`, so the browser blocks an empty submit.
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' }).disabled).toBe(false);
   });
 
   it('a_failed_lookup_after_editing_leaves_no_chosen_user', async () => {
@@ -339,7 +410,7 @@ describe('UserPicker', () => {
     await enter(user, 'nobody@example.com');
     await settle();
     await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
-    expect(await screen.findByText('No user has this email.')).toBeTruthy();
+    expect(await screen.findByText(NOT_FOUND_TEXT)).toBeTruthy();
     expect(hidden()).toBe('');
   });
 

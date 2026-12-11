@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useActionState, useId, type ReactElement } from 'react';
+import { useActionState, useId, useState, type ReactElement } from 'react';
 import { Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { FormError } from './form-error';
@@ -29,13 +29,15 @@ export function AttachMembershipForm({
 }): ReactElement {
   const [state, formAction, pending] = useActionState(action, null);
   const id = useId();
+  // False while the picker has no chosen user: the hidden field is empty, and `required` does not check it.
+  const [ready, setReady] = useState(false);
   return (
     <form action={formAction} aria-label="Add member" data-testid="attach-membership" className="flex max-w-md flex-col gap-3">
       <input type="hidden" name="nodePrn" value={nodePrn} />
       <Field label="User" htmlFor={`${id}-principal`} description="Search by name or email, or enter a PRN for a service account.">
-        <UserPicker nodePrn={nodePrn} canSearchAll={canSearchAll} search={search} lookup={lookup} inputId={`${id}-principal`} />
+        <UserPicker nodePrn={nodePrn} canSearchAll={canSearchAll} search={search} lookup={lookup} inputId={`${id}-principal`} onReadyChange={setReady} />
       </Field>
-      <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
+      <button type="submit" disabled={pending || !ready} className={PRIMARY_BUTTON_CLASS}>
         Add member
       </button>
       {state?.ok === true ? (

@@ -5,7 +5,20 @@
 // It takes NO mayI: a command cannot refuse an action on the UI's guess. IAM decides (spec § 6.3).
 import 'server-only';
 import { z } from 'zod';
-import { callIam, invalidFormInput, nameField, organizationPrn, parseTenancyPrn, prnField, toActionResult, type ActionResult, type IamClients, type IamResult } from '@paigasus/console-core';
+import type { PaigasusError } from '@paigasus/sdk/errors/types';
+import {
+  callIam,
+  invalidFormInput,
+  nameField,
+  neverReachedIam,
+  organizationPrn,
+  parseTenancyPrn,
+  prnField,
+  toActionResult,
+  type ActionResult,
+  type IamClients,
+  type IamResult,
+} from '@paigasus/console-core';
 import { slugField } from '../../../lib/form';
 import { MAX_SEARCH_TEXT } from '../../../lib/paging';
 import { toUserRow, type UserRow } from '../../../lib/users';
@@ -67,6 +80,15 @@ export async function searchUsersForNode(
   return { ok: true, value: result.value.users.map(toUserRow) };
 }
 
+/**
+ * IAM answered a successful lookup with no user. That is version skew, not an answer IAM produces, and
+ * it is not the fault of the form. It is a generic failure, not `not-found`: the picker reads
+ * `not-found` as a missing user or node. `neverReachedIam` fills only the fields that carry no IAM data.
+ */
+function missingUser(): PaigasusError {
+  return neverReachedIam({ presentation: 'generic', message: 'IAM returned no user.', transport: { kind: 'grpc', code: 13, codeName: 'Internal' } });
+}
+
 /** The exact-email lookup. IAM checks AttachMembership on the node and answers NOT_FOUND for no match. */
 export async function lookupUserForNode(
   deps: { readonly users: Pick<IamClients['users'], 'lookupUserForMembership'> },
@@ -75,6 +97,6 @@ export async function lookupUserForNode(
   const result = await callIam(() => deps.users.lookupUserForMembership({ nodePrn: input.nodePrn, email: input.email }));
   if (!result.ok) return result;
   const user = result.value.user;
-  if (user === undefined) return { ok: false, error: invalidFormInput() };
+  if (user === undefined) return { ok: false, error: missingUser() };
   return { ok: true, value: toUserRow(user) };
 }

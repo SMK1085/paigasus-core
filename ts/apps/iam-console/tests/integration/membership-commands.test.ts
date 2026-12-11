@@ -169,6 +169,14 @@ describe('searchUsersForNode and lookupUserForNode', () => {
     expect(calls('users.lookupUserForMembership').map((call) => call.request)).toEqual([expect.objectContaining({ nodePrn: TEAM_A1, email: 'ann@example.com' })]);
   });
 
+  it('lookupUserForNode answers a generic IAM-fault error, not invalid-input, when IAM returns no user', async () => {
+    iam.setHandlers({ 'users.lookupUserForMembership': () => ({}) });
+
+    const result = await lookupUserForNode({ users: clientsFor(iam).users }, { nodePrn: TEAM_A1, email: 'ann@example.com' });
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'generic', message: 'IAM returned no user.' } });
+  });
+
   it('searchUsersInput trims the text, and refuses a short, long or non-string text and a non-boolean all', () => {
     expect(searchUsersInput.safeParse({ nodePrn: TEAM_A1, text: '  an  ', all: false })).toMatchObject({ success: true, data: { text: 'an' } });
     expect(searchUsersInput.safeParse({ nodePrn: TEAM_A1, text: 'a', all: false }).success).toBe(false);

@@ -49,6 +49,13 @@ export interface ComboboxProps {
    * that overrides a `<label htmlFor>`, so a caller that has a visible label passes its text here too.
    */
   label?: string;
+  /**
+   * Optional. The text of the input, held by the parent. When it is set, the input shows exactly
+   * this text, whatever `value` is, and the parent updates it from `onSearchChange`. Use it when
+   * the parent clears or changes `value` while the user types and the typed text must stay visible.
+   * When it is not set, the input behaves as before.
+   */
+  search?: string;
 }
 
 /**
@@ -73,7 +80,18 @@ export interface ComboboxProps {
  * Uncontrolled use is unchanged: `internalValue` holds the selection, so selecting an item still
  * paints its label and the component remains usable with no `value`/`onValueChange` at all.
  */
-export function Combobox({ items, value, onValueChange, placeholder, emptyMessage = 'No results found.', className, onSearchChange, filter = true, label }: ComboboxProps): ReactElement {
+export function Combobox({
+  items,
+  value,
+  onValueChange,
+  placeholder,
+  emptyMessage = 'No results found.',
+  className,
+  onSearchChange,
+  filter = true,
+  label,
+  search: controlledSearch,
+}: ComboboxProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [internalValue, setInternalValue] = useState(value);
   const currentValue = value === undefined ? internalValue : value;
@@ -88,7 +106,7 @@ export function Combobox({ items, value, onValueChange, placeholder, emptyMessag
     setDraft(null);
   }
 
-  const search = draft ?? selectedLabel;
+  const inputText = controlledSearch ?? draft ?? selectedLabel;
 
   return (
     <Popover
@@ -114,7 +132,7 @@ export function Combobox({ items, value, onValueChange, placeholder, emptyMessag
       <Command shouldFilter={filter && draft !== null} className={className} {...(label === undefined ? {} : { label })}>
         <PopoverAnchor asChild>
           <CommandInput
-            value={search}
+            value={inputText}
             placeholder={placeholder}
             onValueChange={(next) => {
               setDraft(next);

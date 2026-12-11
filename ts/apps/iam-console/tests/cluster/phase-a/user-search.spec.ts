@@ -47,7 +47,7 @@ test.describe.serial('SMA-928 user search', () => {
     const add = page.getByRole('form', { name: 'Add member' });
     await add.getByLabel('User').fill(MISSING_EMAIL);
     await page.getByRole('option', { name: `Find ${MISSING_EMAIL}` }).click();
-    await expect(add.getByText('No user has this email.')).toBeVisible();
+    await expect(add.getByText(/^No user has this email/)).toBeVisible();
 
     await page.goto('/iam/audit');
     await waitForHydration(page);

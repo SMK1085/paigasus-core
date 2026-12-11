@@ -179,4 +179,31 @@ describe('Combobox', () => {
     render(<Combobox items={ITEMS} label="Service" />);
     expect(screen.getByRole('combobox', { name: 'Service' })).toBeInTheDocument();
   });
+
+  it('shows the controlled search text, whatever the value is', async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn();
+    const { rerender } = render(<Combobox items={ITEMS} value="iam" search="IAM" onSearchChange={onSearchChange} />);
+    expect(screen.getByRole('combobox')).toHaveValue('IAM');
+
+    // The value goes away (a parent that clears its choice) and the text stays.
+    rerender(<Combobox items={ITEMS} value="" search="IAMx" onSearchChange={onSearchChange} />);
+    expect(screen.getByRole('combobox')).toHaveValue('IAMx');
+
+    // A typed key goes to the parent, and the input shows only what the parent holds.
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox'), 'y');
+    expect(onSearchChange).toHaveBeenLastCalledWith('IAMxy');
+    expect(screen.getByRole('combobox')).toHaveValue('IAMx');
+  });
+
+  it('keeps the controlled search text after a selection, until the parent changes it', async () => {
+    const user = userEvent.setup();
+    const onValueChange = vi.fn();
+    render(<Combobox items={ITEMS} value="" search="zz" onValueChange={onValueChange} filter={false} />);
+    await user.click(screen.getByRole('combobox'));
+    await user.click(screen.getByRole('option', { name: 'Gateway' }));
+    expect(onValueChange).toHaveBeenCalledWith('gateway');
+    expect(screen.getByRole('combobox')).toHaveValue('zz');
+  });
 });

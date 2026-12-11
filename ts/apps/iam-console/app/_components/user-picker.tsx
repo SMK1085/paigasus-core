@@ -17,8 +17,9 @@ export type UserPickerProps = {
   readonly search: typeof searchUsersAction;
   readonly lookup: typeof lookupUserAction;
   /** The id of the PRN text field. The search field is named by its own label (see Combobox). */
-  /** The id of the PRN text field. The search field is named by its own label (see Combobox). */
   readonly inputId: string;
+  /** Called with `true` when the form has a value to post: a chosen user, or the PRN field. */
+  readonly onReadyChange?: (ready: boolean) => void;
 };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -26,16 +27,21 @@ const MIN_CHARS = 2;
 const DEBOUNCE_MS = 250;
 const SEARCH_FAILED = 'The search failed. Try again.';
 const FIND_PREFIX = 'find:';
+// IAM answers NOT_FOUND for a missing user AND for a node that does not exist. The two answers carry the
+// same reason and the same details, so the console cannot tell them apart. The text names both causes.
+const NOT_FOUND_TEXT = 'No user has this email, or this organization, team or project no longer exists.';
 
 /** The answer to one search. `users` is empty for a refused search: no results, and the email path stays. */
 type Answer = { readonly text: string; readonly users: readonly PickerUser[] };
 
 const labelOf = (user: PickerUser): string => `${user.displayName} <${user.email}>`;
 
-export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: UserPickerProps): ReactElement {
+export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onReadyChange }: UserPickerProps): ReactElement {
   const [mode, setMode] = useState<'search' | 'prn'>('search');
   const [chosen, setChosen] = useState<PickerUser | null>(null);
   const [text, setText] = useState('');
+  // The raw text of the box, as typed. `text` is the trimmed copy that the search uses.
+  const [inputText, setInputText] = useState('');
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   // Each typed draft takes the next number. An answer whose number is not the latest is dropped.
@@ -52,8 +58,15 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
     [],
   );
 
+  // The form posts a value only for a chosen user, or in PRN mode (the PRN field is `required`).
+  const ready = mode === 'prn' || chosen !== null;
+  useEffect(() => {
+    onReadyChange?.(ready);
+  }, [ready, onReadyChange]);
+
   function onSearchChange(next: string): void {
     const trimmed = next.trim();
+    setInputText(next);
     setText(trimmed);
     setMessage(null);
     // A draft that no longer equals the chosen user's label drops the choice, so the hidden
@@ -99,9 +112,10 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
           if (intentRef.current !== intent) return;
           if (result.ok) {
             setChosen(result.value);
+            setInputText(labelOf(result.value));
             setAnswer(null);
           } else if (result.error.reason === ErrorReason.NOT_FOUND || result.error.presentation === 'not-found') {
-            setMessage('No user has this email.');
+            setMessage(NOT_FOUND_TEXT);
           } else {
             setMessage(formMessage(result.error));
           }
@@ -114,7 +128,10 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
       return;
     }
     const picked = answer?.users.find((user) => user.prn === value);
-    if (picked !== undefined) setChosen(picked);
+    if (picked !== undefined) {
+      setChosen(picked);
+      setInputText(labelOf(picked));
+    }
   }
 
   if (mode === 'prn') {
@@ -147,6 +164,7 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
       <Combobox
         items={items}
         value={chosen?.prn ?? ''}
+        search={inputText}
         onValueChange={onValueChange}
         onSearchChange={onSearchChange}
         filter={false}
