@@ -1387,8 +1387,6 @@ pub async fn a_window_read_returns_an_event_whose_body_is_gone(h: &impl Harness)
 }
 
 pub async fn run_all(h: &impl Harness) {
-    an_observed_result_is_linked_by_event_id_without_a_call_id(h).await;
-    an_old_body_without_o_reads_as_not_observed(h).await;
     a_reserve_appends_one_pending_event_per_history(h).await;
     a_caller_without_a_key_writes_the_principal_history_once(h).await;
     the_split_by_tool_keeps_other_tools(h).await;
@@ -1453,6 +1451,11 @@ pub async fn run_all(h: &impl Harness) {
     an_early_stop_still_writes_the_events_of_the_hold(h).await;
     a_tool_past_256_in_the_index_marks_every_tool(h).await;
     a_window_read_returns_an_event_whose_body_is_gone(h).await;
+    // These two write at NOW + 1 and later. They run LAST: the memory store keeps one clock for all
+    // cases, it never goes back, and `retention_trims_only_events_older_than_25_hours` needs the
+    // clock at NOW or below (its kept event expires at exactly NOW).
+    an_observed_result_is_linked_by_event_id_without_a_call_id(h).await;
+    an_old_body_without_o_reads_as_not_observed(h).await;
 }
 
 /// An observed result links to its call by the event id alone. It carries the mark, the call's
