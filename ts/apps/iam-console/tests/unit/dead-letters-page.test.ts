@@ -40,7 +40,7 @@ const { SectionError } = await import('../../app/_components/section-error');
 const { DeadLettersFrame } = await import('../../app/(console)/dead-letters/dead-letters-frame');
 const { DeadLetterTable } = await import('../../app/(console)/dead-letters/dead-letter-table');
 const { BulkReplayForm } = await import('../../app/(console)/dead-letters/bulk-replay-form');
-const { PAGE_SIZE } = await import('../../lib/paging');
+const { PAGE_SIZE, MAX_CURSOR_LENGTH } = await import('../../lib/paging');
 
 const ID = '0190a1f0-0000-7000-8000-0000000000d1';
 const descriptor = (capabilities: string[]) => ({ service: 'iam', version: '1.0.0', capabilities });
@@ -118,7 +118,7 @@ describe('the gate', () => {
 describe('the query', () => {
   it.each([
     ['an event type of 201 characters', { eventType: 'e'.repeat(201) }],
-    ['a cursor past the bound', { cursor: 'c'.repeat(1025) }],
+    ['a cursor past the bound', { cursor: 'c'.repeat(MAX_CURSOR_LENGTH + 1) }],
   ])('refuses %s as a PageError before any client is built', async (_label, query) => {
     mocks.state.current = WITH_KEY;
 

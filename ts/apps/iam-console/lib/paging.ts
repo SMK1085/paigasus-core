@@ -13,11 +13,13 @@ export const PAGE_SIZE = 50;
 const MAX_OFFSET_DIGITS = 9;
 
 /**
- * The longest cursor the console forwards to IAM, in characters. IAM's own cursors are far shorter;
- * this bounds an attacker-controlled query string, nothing else. A longer value is REPORTED as
- * invalid (see `parseCursor`), never quietly replaced.
+ * The longest cursor the console forwards to IAM, in characters. A user-search cursor holds the
+ * lowercased display name, so it can be long. The limit is 16 KiB because the default maximum HTTP
+ * header size of Node is 16 KiB: a longer URL never reaches the page. So the limit equals what the
+ * transport can carry, and it does not refuse a cursor that IAM issued. A longer value is REPORTED
+ * as invalid (see `parseCursor`), never quietly replaced.
  */
-export const MAX_CURSOR_LENGTH = 1024;
+export const MAX_CURSOR_LENGTH = 16384;
 
 function first(raw: string | readonly string[] | undefined): string | undefined {
   return typeof raw === 'string' ? raw : raw?.[0];
