@@ -25,7 +25,9 @@ jobs:
     # console test-e2e tasks one after another, and a run that selects all three passed 30 minutes.
     # 60, not 45: a run with a cold Rust cache that selects the IAM suites and the policy
     # compiler took 41 to 45 minutes, and the Rust cache saves only after a green push to main.
-    timeout-minutes: 60
+    # 90, not 60 (SMA-919): a run that selects the IAM, gateway and agent-host suites together
+    # was cancelled twice at 60 minutes with every finished test task green.
+    timeout-minutes: 90
     # cedar-policy + its crypto/parser tree (SMA-444) balloons the debug `target/` past even
     # the reclaimed headroom below → `rustc-LLVM ERROR: ... No space left on device` mid-link
     # of the paigasus-iam test binaries. Trim debug info to line tables (panic line numbers are
