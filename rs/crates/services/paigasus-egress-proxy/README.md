@@ -47,8 +47,10 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 - The sidecar refuses to start as `worker_uid`.
 - The sidecar refuses to start when `HOSTNAME` is empty or not set.
 - Only `worker_uid` may connect to the control socket.
-- On Linux, the sidecar sets `PR_SET_DUMPABLE` to 0 and `RLIMIT_CORE` to 0. No other process of the same uid can read
-  its memory, and it writes no core file.
+- On Linux, the sidecar sets `PR_SET_DUMPABLE` to 0 and `RLIMIT_CORE` to 0. An ordinary process of the same uid cannot read
+  its memory, and it writes no core file. This blocks ordinary access by a process of the same uid. It does not stop a
+  process of the same uid that has `CAP_SYS_PTRACE` in the user namespace of the sidecar. Other security controls can
+  also limit that access.
 
 ## The keys
 
