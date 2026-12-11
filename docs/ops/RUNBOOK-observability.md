@@ -2064,7 +2064,11 @@ deploy the copy.
   from that time can hold both kinds of line, so split it and replay each part on its own. Until
   IAM is upgraded, `compiled-tool-policies` serves only revision 2, so no revision 3 schema
   exists yet. Keep the lines with `key` until IAM is upgraded and has compiled the set again.
-  Then get the schema again (see "Get the input") and replay those lines against it.
+  Then get the schema again (see "Get the input") and replay those lines against it. Save the
+  revision 2 schema before you upgrade IAM, because after the upgrade the endpoint serves only
+  revision 3. If you did not save it, make it from the revision 3 schema: remove the attribute
+  `key` from the common type `RequestInfo`. Revision 3 only adds that attribute, so the result is
+  the revision 2 schema of the same set.
 - Replay omits the floor policy set.
 
 **Manual step (fallback).** Make the copy by hand when the command refuses the schema. An example is a context or an `input` that is not an inline record. Make it by hand also when the gateway binary is not on the host. Make every
