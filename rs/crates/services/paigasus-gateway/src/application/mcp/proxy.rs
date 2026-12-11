@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The MCP proxy use case (SMA-756 §§ 5.2-5.4): one `POST`, `GET` or `DELETE` on `/mcp/{label}`
+//! after the HTTP adapter authenticated the caller, checked `InvokeMcpTool`, found the route and
+//! admitted the request.
+//!
+//! - `POST`: the body is one strictly parsed JSON-RPC message (§ 5.4.1). The allowlist of § 5.4.2
+//!   decides. A forwarded message goes to the server as its original bytes; only the `initialize`
+//!   request is re-serialised. A server answer goes to the client as its original bytes, except the
+//!   `initialize` result, which is re-serialised. A server response whose id is not the id of the
+//!   forwarded request is dropped and counted.
+//! - `GET` takes an open-stream slot (§ 5.10) and refuses `Last-Event-ID` (§ 5.4.6).
+//! - Every request other than `initialize` must carry a supported `MCP-Protocol-Version` (§ 5.3).
+//!
+//! `tools/list` and `tools/call` are forwarded unchanged here; the tool decisions come in a later
+//! step of SMA-756. An SSE answer (`text/event-stream`) is not relayed yet: the client gets 502
+//! `mcp-upstream-unavailable`, so nothing passes unfiltered.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use metrics::counter;
+use paigasus_gateway_core::mcp::{
+    Class, Direction, JsonRpcError, Kind, Message, Route, check_version_header, classify, error_response, parse_message, rewrite_initialize_request, rewrite_initialize_result,
+};
+use paigasus_net_guard::redact_url;
+use paigasus_observability::names;
+use reqwest::Method;
+use reqwest::header::HeaderValue;
+use secrecy::SecretString;
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::streams::StreamCounter;
+use crate::adapters::http::error::GatewayError;
+use crate::adapters::mcp::{McpClients, UpstreamRequest, UpstreamResponse};
+use crate::application::tool_policy::PolicyCache;
+use crate::domain::mcp::{Refusal, StatusOutcome, map_status};
+use crate::domain::tool_policy::McpRoute;
+
+/// The `class` label of a message that does not parse.
+const MALFORMED: &str = "malformed";
+const APPLICATION_JSON: &str = "application/json";
+
+/// The settings of the proxy, from `[mcp]` and `[tool_policy]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpSettings {
+    /// The body cap of the route group.
+    pub max_request_bytes: usize,
+    /// The cap of one JSON answer, applied while the body is read.
+    pub max_response_bytes: usize,
+    /// The longest wait for the registry of an org (`[tool_policy] load_timeout_ms`).
+    pub registry_timeout: Duration,
+}
+
+/// The client headers that the gateway may forward (§ 5.2.4). Every other client header stays
+/// at the gateway. `Debug` prints no credential.
+#[derive(Default)]
+pub struct ClientHeaders {
+    pub accept: Option<HeaderValue>,
+    pub content_type: Option<HeaderValue>,
+    pub session: Option<HeaderValue>,
+    pub version: Option<HeaderValue>,
+    /// The value of `paigasus-upstream-authorization`. It goes to the route's server as
+    /// `Authorization`, and to no other host (§ 5.2.3).
+    pub authorization: Option<SecretString>,
+    /// The request carried `Last-Event-ID`.
+    pub last_event_id: bool,
+}
+
+impl std::fmt::Debug for ClientHeaders {
+    // Manual: the credential prints as `<redacted>` (SMA-760 rule).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHeaders")
+            .field("accept", &self.accept)
+            .field("content_type", &self.content_type)
+            .field("session", &self.session)
+            .field("version", &self.version)
+            .field("authorization", &self.authorization.as_ref().map(|_| format_args!("<redacted>")))
+            .field("last_event_id", &self.last_event_id)
+            .finish()
+    }
+}
+
+/// The caller and the route of one request.
+#[derive(Debug, Clone)]
+pub struct McpCall {
+    pub org: Uuid,
+    pub principal: String,
+    pub route: McpRoute,
+}
+
+/// What the client gets when the proxy did not fail with a gateway error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpAnswer {
+    /// A status with a body and its content type.
+    Body {
+        status: u16,
+        content_type: HeaderValue,
+        body: Bytes,
+        session: Option<HeaderValue>,
+    },
+    /// A status with no body.
+    Empty { status: u16, session: Option<HeaderValue> },
+    /// The server answered 429: 429 with the server's `Retry-After`.
+    TooMany { retry_after: Option<HeaderValue> },
+}
+
+impl McpAnswer {
+    /// A JSON-RPC message that the gateway wrote itself.
+    fn json_rpc(status: u16, value: &Value) -> Self {
+        McpAnswer::Body {
+            status,
+            content_type: HeaderValue::from_static(APPLICATION_JSON),
+            body: Bytes::from(value.to_string()),
+            session: None,
+        }
+    }
+}
+
+/// The MCP proxy. Build once at boot, with `[mcp] enabled = true`.
+pub struct McpProxy {
+    clients: McpClients,
+    cache: Arc<PolicyCache>,
+    streams: StreamCounter,
+    settings: McpSettings,
+}
+
+impl McpProxy {
+    #[must_use]
+    pub fn new(clients: McpClients, cache: Arc<PolicyCache>, streams: StreamCounter, settings: McpSettings) -> Self {
+        McpProxy { clients, cache, streams, settings }
+    }
+
+    /// The body cap of the route group.
+    #[must_use]
+    pub fn max_request_bytes(&self) -> usize {
+        self.settings.max_request_bytes
+    }
+
+    /// The route of `label` in the registry of `org` (§ 5.2.2).
+    ///
+    /// # Errors
+    ///
+    /// 404 `McpServerNotFound` for an unknown, disabled or foreign label (one answer for all), 503
+    /// `McpRegistryUnavailable` when the registry of the org cannot be read now.
+    pub async fn route(&self, org: Uuid, label: &str) -> Result<McpRoute, GatewayError> {
+        let deadline = tokio::time::Instant::now() + self.settings.registry_timeout;
+        match self.cache.mcp_route_until(org, label, deadline).await {
+            Ok(Some(route)) => Ok(route),
+            Ok(None) => Err(GatewayError::McpServerNotFound),
+            Err(_) => Err(GatewayError::McpRegistryUnavailable),
+        }
+    }
+
+    /// One `POST`: one JSON-RPC message from the client.
+    ///
+    /// # Errors
+    ///
+    /// 400 `McpProtocolUnsupported` for a missing or unsupported version, and the 502 errors of
+    /// § 5.2.5 for an upstream failure.
+    pub async fn post(&self, call: &McpCall, headers: ClientHeaders, body: Bytes) -> Result<McpAnswer, GatewayError> {
+        let parsed = parse_message(&body);
+        let is_initialize = matches!(&parsed, Ok(m) if m.kind == Kind::Request && m.method.as_deref() == Some("initialize"));
+        // The version check comes before the message rules, so a client of a newer era that sends
+        // its own message shape gets the envelope 400 and falls back to `initialize` (Review Focus 5).
+        if !is_initialize {
+            check_version(&headers)?;
+        }
+        let Ok(message) = parsed else {
+            count(Direction::ToServer, MALFORMED, "refused");
+            return Ok(McpAnswer::json_rpc(400, &error_response(&Value::Null, &JsonRpcError::INVALID_REQUEST)));
+        };
+        let id = message.id.clone().unwrap_or(Value::Null);
+        let (class, route) = classify(Direction::ToServer, &message, false);
+        let outgoing = match route {
+            // `tools/call` (`Decide`) is forwarded unchanged until the tool decisions land.
+            Route::Forward | Route::Decide => {
+                count(Direction::ToServer, class.as_str(), "forwarded");
+                body
+            }
+            Route::Rewrite => match rewrite_initialize_request(&message) {
+                Ok(value) => {
+                    count(Direction::ToServer, class.as_str(), "rewritten");
+                    Bytes::from(value.to_string())
+                }
+                Err(e) => {
+                    count(Direction::ToServer, class.as_str(), "answered");
+                    return Ok(McpAnswer::json_rpc(200, &error_response(&id, &e)));
+                }
+            },
+            Route::AnswerMethodNotFound => {
+                count(Direction::ToServer, class.as_str(), "answered");
+                return Ok(McpAnswer::json_rpc(200, &error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)));
+            }
+            Route::Accept202 => {
+                count(Direction::ToServer, class.as_str(), "accepted");
+                return Ok(McpAnswer::Empty { status: 202, session: None });
+            }
+            // The routes of a server message never come back for a client message; fail closed.
+            Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer | Route::Drop => {
+                count(Direction::ToServer, class.as_str(), "dropped");
+                return Ok(McpAnswer::Empty { status: 202, session: None });
+            }
+        };
+        let request = UpstreamRequest {
+            method: Method::POST,
+            body: Some(outgoing),
+            accept: headers.accept.clone(),
+            content_type: headers.content_type.clone(),
+            session: headers.session.clone(),
+            version: headers.version.clone(),
+            authorization: headers.authorization.clone(),
+            request_id: request_id(),
+        };
+        let response = self.send(call, request).await?;
+        match response.outcome {
+            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response).await,
+            other => self.other_status(other, response).await,
+        }
+    }
+
+    /// One `GET`: the stream that the server starts.
+    ///
+    /// # Errors
+    ///
+    /// 400 `McpProtocolUnsupported` for `Last-Event-ID` or a missing or unsupported version, 429
+    /// `RateLimited` (`Retry-After: 1`) when a stream cap is full, and the 502 errors of § 5.2.5.
+    pub async fn get(&self, call: &McpCall, headers: ClientHeaders) -> Result<McpAnswer, GatewayError> {
+        if headers.last_event_id {
+            return Err(GatewayError::McpProtocolUnsupported);
+        }
+        check_version(&headers)?;
+        let _stream = self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?;
+        let request = UpstreamRequest {
+            method: Method::GET,
+            body: None,
+            accept: headers.accept.clone(),
+            content_type: None,
+            session: headers.session.clone(),
+            version: headers.version.clone(),
+            authorization: headers.authorization.clone(),
+            request_id: request_id(),
+        };
+        let response = self.send(call, request).await?;
+        match response.outcome {
+            StatusOutcome::Handle => {
+                // The relay of a server stream comes with the SSE step of SMA-756; until then the
+                // stream is not passed on unfiltered.
+                tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP GET stream not relayed yet");
+                Err(GatewayError::McpUpstreamUnavailable)
+            }
+            other => self.other_status(other, response).await,
+        }
+    }
+
+    /// One `DELETE`: the client ends its session (§ 5.4.4).
+    ///
+    /// # Errors
+    ///
+    /// 400 `McpProtocolUnsupported` for a missing or unsupported version, and the 502 errors of
+    /// § 5.2.5.
+    pub async fn delete(&self, call: &McpCall, headers: ClientHeaders) -> Result<McpAnswer, GatewayError> {
+        check_version(&headers)?;
+        let request = UpstreamRequest {
+            method: Method::DELETE,
+            body: None,
+            accept: None,
+            content_type: None,
+            session: headers.session.clone(),
+            version: headers.version.clone(),
+            authorization: headers.authorization.clone(),
+            request_id: request_id(),
+        };
+        let response = self.send(call, request).await?;
+        match response.outcome {
+            StatusOutcome::Handle => Ok(McpAnswer::Empty { status: 200, session: None }),
+            other => self.other_status(other, response).await,
+        }
+    }
+
+    async fn send(&self, call: &McpCall, request: UpstreamRequest) -> Result<UpstreamResponse, GatewayError> {
+        tracing::debug!(request_id = %request.request_id, method = %request.method, target_url = %redact_url(call.route.url.as_str()), "MCP upstream request");
+        self.clients.send(call.org, &call.route.url, request).await.map_err(refusal_error)
+    }
+
+    /// The answer to a status other than 200 (§ 5.2.5).
+    async fn other_status(&self, outcome: StatusOutcome, response: UpstreamResponse) -> Result<McpAnswer, GatewayError> {
+        let session = response.head.session.clone();
+        match outcome {
+            StatusOutcome::Accepted202 => Ok(McpAnswer::Empty { status: 202, session }),
+            StatusOutcome::TooMany => Ok(McpAnswer::TooMany {
+                retry_after: response.head.retry_after.clone(),
+            }),
+            StatusOutcome::PassThrough(status) => {
+                let content_type = response.head.content_type.clone().unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON));
+                // The body goes with the status only when it is a strict JSON-RPC message.
+                match response.read_capped(self.settings.max_response_bytes).await {
+                    Ok(body) if parse_message(&body).is_ok() => Ok(McpAnswer::Body { status, content_type, body, session }),
+                    _ => Ok(McpAnswer::Empty { status, session }),
+                }
+            }
+            // `send` returns these as a `Refusal`; a 200 is handled by the caller.
+            StatusOutcome::Handle | StatusOutcome::Unauthorized | StatusOutcome::Unavailable => Err(GatewayError::McpUpstreamUnavailable),
+        }
+    }
+
+    /// The 200 answer to a `POST`.
+    async fn answer(&self, call: &McpCall, headers: &ClientHeaders, sent: &Message, sent_class: Class, response: UpstreamResponse) -> Result<McpAnswer, GatewayError> {
+        let session = response.head.session.clone();
+        let content_type = response.head.content_type.clone();
+        if !is_json(content_type.as_ref()) {
+            tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP answer is not application/json; SSE is not relayed yet");
+            return Err(GatewayError::McpUpstreamUnavailable);
+        }
+        let bytes = response.read_capped(self.settings.max_response_bytes).await.map_err(refusal_error)?;
+        // A notification or a response from the client has no answer to wait for.
+        let Some(expected) = sent.id.as_ref().filter(|_| sent.kind == Kind::Request) else {
+            count(Direction::ToClient, MALFORMED, "dropped");
+            return Ok(McpAnswer::Empty { status: 202, session });
+        };
+        let unavailable = || McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE));
+        let Ok(reply) = parse_message(&bytes) else {
+            count(Direction::ToClient, MALFORMED, "dropped");
+            return Ok(unavailable());
+        };
+        let (class, route) = classify(Direction::ToClient, &reply, sent_class == Class::Initialize);
+        // The id match is the service's job: a response with another id, or a server message that
+        // is not a response, is not the answer to this request (P-4: compared as JSON values).
+        if reply.kind != Kind::Response || reply.id.as_ref() != Some(expected) {
+            count(Direction::ToClient, class.as_str(), "dropped");
+            return Ok(unavailable());
+        }
+        match route {
+            Route::Rewrite if reply.value.get("error").is_some() => {
+                // A server error to `initialize` is not a result: it passes unchanged. A session id
+                // that came with it has no use, so the gateway ends that session.
+                count(Direction::ToClient, class.as_str(), "forwarded");
+                if let Some(session) = session {
+                    self.close_session(call, headers, session).await;
+                }
+                Ok(McpAnswer::Body {
+                    status: 200,
+                    content_type: content_type.unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON)),
+                    body: bytes,
+                    session: None,
+                })
+            }
+            Route::Rewrite => match rewrite_initialize_result(&reply) {
+                Ok(value) => {
+                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    Ok(McpAnswer::Body {
+                        status: 200,
+                        content_type: HeaderValue::from_static(APPLICATION_JSON),
+                        body: Bytes::from(value.to_string()),
+                        session,
+                    })
+                }
+                Err(_) => {
+                    // § 5.3: the server chose a version that the gateway does not support.
+                    count(Direction::ToClient, class.as_str(), "refused");
+                    if let Some(session) = session {
+                        self.close_session(call, headers, session).await;
+                    }
+                    Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::PROTOCOL_UNSUPPORTED)))
+                }
+            },
+            Route::Forward => {
+                count(Direction::ToClient, class.as_str(), "forwarded");
+                Ok(McpAnswer::Body {
+                    status: 200,
+                    content_type: content_type.unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON)),
+                    body: bytes,
+                    session,
+                })
+            }
+            _ => {
+                count(Direction::ToClient, class.as_str(), "dropped");
+                Ok(unavailable())
+            }
+        }
+    }
+
+    /// Send `DELETE` for a session that the client never gets. A failure is logged only.
+    async fn close_session(&self, call: &McpCall, headers: &ClientHeaders, session: HeaderValue) {
+        let request = UpstreamRequest {
+            method: Method::DELETE,
+            body: None,
+            accept: None,
+            content_type: None,
+            session: Some(session),
+            version: None,
+            authorization: headers.authorization.clone(),
+            request_id: request_id(),
+        };
+        if let Err(refusal) = self.clients.send(call.org, &call.route.url, request).await {
+            tracing::debug!(target_url = %redact_url(call.route.url.as_str()), refusal = ?refusal, "MCP session DELETE failed");
+        }
+    }
+}
+
+/// A random v4 id for the one request id header (§ 5.2.4).
+fn request_id() -> Uuid {
+    uuid::Builder::from_random_bytes(rand::random()).into_uuid()
+}
+
+/// § 5.3: every request other than `initialize` carries a supported `MCP-Protocol-Version`.
+fn check_version(headers: &ClientHeaders) -> Result<(), GatewayError> {
+    let value = match &headers.version {
+        None => None,
+        Some(v) => Some(v.to_str().map_err(|_| GatewayError::McpProtocolUnsupported)?),
+    };
+    check_version_header(value).map_err(|_| GatewayError::McpProtocolUnsupported)
+}
+
+/// The client error of an upstream refusal: 401 and 403 are `mcp-upstream-unauthorized`, every
+/// other refusal is `mcp-upstream-unavailable` (§ 5.2.5).
+fn refusal_error(refusal: Refusal) -> GatewayError {
+    match refusal {
+        Refusal::Status(status) if map_status(status) == StatusOutcome::Unauthorized => GatewayError::McpUpstreamUnauthorized,
+        _ => GatewayError::McpUpstreamUnavailable,
+    }
+}
+
+/// `application/json`, with any parameters and in any case.
+fn is_json(content_type: Option<&HeaderValue>) -> bool {
+    content_type
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(APPLICATION_JSON))
+}
+
+/// Add 1 to `gateway_mcp_messages_total`. No label carries a server label, a tool, an org or a principal.
+fn count(direction: Direction, class: &'static str, outcome: &'static str) {
+    let direction = match direction {
+        Direction::ToServer => "to_server",
+        Direction::ToClient => "to_client",
+    };
+    counter!(names::GATEWAY_MCP_MESSAGES_TOTAL, "direction" => direction, "class" => class, "outcome" => outcome).increment(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_content_types() {
+        for ok in ["application/json", "Application/JSON", "application/json; charset=utf-8"] {
+            assert!(is_json(Some(&HeaderValue::from_static(ok))), "{ok}");
+        }
+        for no in ["text/event-stream", "application/jsonx", "text/plain"] {
+            assert!(!is_json(Some(&HeaderValue::from_static(no))), "{no}");
+        }
+        assert!(!is_json(None));
+    }
+
+    #[test]
+    fn refusals_map_to_the_two_reasons() {
+        assert_eq!(refusal_error(Refusal::Status(401)), GatewayError::McpUpstreamUnauthorized);
+        assert_eq!(refusal_error(Refusal::Status(403)), GatewayError::McpUpstreamUnauthorized);
+        for r in [Refusal::Status(500), Refusal::Address, Refusal::Redirect, Refusal::Cap, Refusal::Connect, Refusal::Timeout] {
+            assert_eq!(refusal_error(r), GatewayError::McpUpstreamUnavailable, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn the_credential_is_not_in_debug() {
+        let headers = ClientHeaders {
+            authorization: Some(SecretString::from("Bearer cred-7f3a".to_owned())),
+            ..ClientHeaders::default()
+        };
+        let text = format!("{headers:?}");
+        assert!(!text.contains("cred-7f3a"), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
+    }
+}

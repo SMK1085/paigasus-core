@@ -152,6 +152,12 @@ pub const GATEWAY_DECISION_TRACE_EXPORTS_TOTAL: &str = "gateway_decision_trace_e
 /// MCP upstream requests that the gateway refused or did not forward (SMA-756 § 5.8, § 5.2.5); `reason` = `address` |
 /// `redirect` | `cap` | `status`. A connect failure and a timeout count only under the upstream duration family.
 pub const GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL: &str = "gateway_mcp_upstream_refusals_total";
+/// MCP messages that the gateway classified (SMA-756 § 5.4.2); `direction` = `to_server` | `to_client`, `class` =
+/// `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label carries a server label, a tool name, an
+/// org or a principal.
+pub const GATEWAY_MCP_MESSAGES_TOTAL: &str = "gateway_mcp_messages_total";
+/// The MCP streams that are open now (SMA-756 § 5.10), over every org and principal. Unlabelled.
+pub const GATEWAY_MCP_STREAMS_OPEN: &str = "gateway_mcp_streams_open";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";
 pub const AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS: &str = "agent_host_http_request_duration_seconds";
@@ -783,6 +789,8 @@ pub const ALL: &[&str] = &[
     GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS,
     GATEWAY_DECISION_TRACE_EXPORTS_TOTAL,
     GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL,
+    GATEWAY_MCP_MESSAGES_TOTAL,
+    GATEWAY_MCP_STREAMS_OPEN,
     IAM_HTTP_REQUESTS_TOTAL,
     IAM_HTTP_REQUEST_DURATION_SECONDS,
     IAM_HTTP_INFLIGHT_REQUESTS,
@@ -1028,6 +1036,8 @@ mod tests {
     #[test]
     fn the_gateway_mcp_families_are_registered() {
         assert!(ALL.contains(&GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL), "the MCP upstream refusals counter is missing from ALL");
+        assert!(ALL.contains(&GATEWAY_MCP_MESSAGES_TOTAL), "the MCP messages counter is missing from ALL");
+        assert!(ALL.contains(&GATEWAY_MCP_STREAMS_OPEN), "the MCP open-streams gauge is missing from ALL");
     }
 
     #[test]

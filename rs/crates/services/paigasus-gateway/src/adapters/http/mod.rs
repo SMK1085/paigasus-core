@@ -22,6 +22,7 @@ pub mod dto;
 pub(crate) mod duplicates;
 pub mod error;
 pub mod interception;
+pub mod mcp;
 pub mod messages;
 pub mod pipeline;
 pub(crate) mod relay;
@@ -107,6 +108,9 @@ pub struct AppState {
     /// SMA-793 5.9: the tenant export of the agent decision records, or `None` when
     /// `[decision_log.export]` is absent. [`router`] mounts `GET /v1/decisions/agent` only when this is `Some`.
     pub agent_export: Option<Arc<crate::application::agent_decision_export::AgentDecisionExport>>,
+    /// SMA-756: the MCP proxy, or `None` when `[mcp] enabled = false`. [`router`] mounts
+    /// `/mcp/{label}` only when this is `Some`.
+    pub mcp: Option<Arc<crate::application::mcp::McpProxy>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -167,11 +171,7 @@ pub struct MessagesSettings {
 pub fn router(state: AppState) -> Router {
     // The auth middlewares' state is the IAM port and the DPoP switch (`AuthState`), captured here
     // BEFORE the final `with_state`, and independent of the handler's `AppState`.
-    let auth_state = AuthState {
-        iam: state.iam.clone(),
-        dpop_enabled: state.dpop_enabled,
-        accept_x_api_key: false,
-    };
+    let auth_state = AuthState::invoke_model(state.iam.clone(), state.dpop_enabled);
     let auth = axum::middleware::from_fn_with_state(auth_state.clone(), require_iam_auth);
     // The body-size limit: an over-limit body fails the handler's `EnvelopeBytes` extractor with
     // a `413` rendered inside the OpenAI envelope (SMA-588), not axum's plain text.
@@ -237,6 +237,27 @@ pub fn router(state: AppState) -> Router {
         None => Router::new(),
     };
 
+    // SMA-756 § 5.2: the MCP group exists only with `[mcp] enabled = true`; otherwise the path is
+    // the plain 404 of an unknown path. Its auth layer asks `InvokeMcpTool`, not `InvokeModel`.
+    // HEAD is refused (after the auth layer): axum would answer it with the GET handler, which
+    // opens an upstream stream.
+    let mcp_routes = match &state.mcp {
+        Some(proxy) => {
+            let mcp_auth = AuthState {
+                action: auth::INVOKE_MCP_TOOL_ACTION,
+                ..auth_state.clone()
+            };
+            Router::new()
+                .route(
+                    "/mcp/{label}",
+                    post(mcp::post).get(mcp::get).delete(mcp::delete).head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }),
+                )
+                .route_layer(axum::middleware::from_fn_with_state(mcp_auth, require_iam_auth))
+                .route_layer(DefaultBodyLimit::max(proxy.max_request_bytes()))
+        }
+        None => Router::new(),
+    };
+
     // SMA-505: its own group, because discovery authenticates but does not authorize, and needs
     // no body limit (it is a GET). `route_layer` keeps the middleware off unmatched paths, so a
     // 404 is still a 404 rather than a credential challenge.
@@ -290,6 +311,7 @@ pub fn router(state: AppState) -> Router {
         .merge(decision_trace)
         .merge(agent_decisions)
         .merge(agent_screen)
+        .merge(mcp_routes)
         .layer(paigasus_observability::http_metrics_layer("gateway"))
         // SMA-504 D10: mirrors IAM's placement exactly — outermost, so an auth rejection is
         // attributable. Note this router DOES include /healthz and /readyz (unlike IAM's, which
@@ -463,6 +485,7 @@ mod tests {
         AppState {
             decision_trace: None,
             agent_export: None,
+            mcp: None,
             agent_screen: None,
             iam,
             openai: Arc::new(unused_openai()),

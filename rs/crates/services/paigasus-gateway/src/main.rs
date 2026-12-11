@@ -197,9 +197,12 @@ async fn serve() -> anyhow::Result<()> {
     };
     let (decision_trace, agent_export) = decision_trace;
 
+    // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
+    let mcp = runtime::build_mcp(&config, tool_policy.as_ref().map(|(cache, _)| cache)).await?;
     let state = AppState {
         decision_trace,
         agent_export,
+        mcp,
         agent_screen: Some(agent_screen),
         iam,
         openai: Arc::new(openai),

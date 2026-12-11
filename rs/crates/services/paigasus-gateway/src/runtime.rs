@@ -31,6 +31,7 @@ use crate::adapters::history::HmacHistoryDigester;
 use crate::adapters::http::interception::ToolInterception;
 use crate::adapters::iam::client::build_channel;
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
+use crate::adapters::mcp::McpClients;
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
@@ -43,6 +44,7 @@ use crate::application::detectors::judge_cache::JudgeCache;
 use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
+use crate::application::mcp::{McpProxy, McpSettings, StreamCounter};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::config::{
@@ -612,6 +614,60 @@ pub async fn build_policy_events(config: &GatewayConfig, cache: &Arc<PolicyCache
     };
     let target: Arc<dyn Invalidate> = Arc::clone(cache) as Arc<dyn Invalidate>;
     Ok(Some(crate::adapters::nats::connect(nats, target).await?))
+}
+
+/// SMA-756: the MCP proxy, only with `[mcp] enabled = true`. The addresses of the gateway's own
+/// dependencies are resolved once here (plan decision P-6), and every MCP client refuses them.
+///
+/// # Errors
+///
+/// `[mcp] enabled = true` with no tool-policy cache (boot validation refuses that first), or an
+/// MCP client that does not build (an unreadable `[mcp] extra_ca_bundle_path`).
+pub async fn build_mcp(config: &GatewayConfig, cache: Option<&Arc<PolicyCache>>) -> anyhow::Result<Option<Arc<McpProxy>>> {
+    if !config.mcp.enabled {
+        return Ok(None);
+    }
+    let Some(cache) = cache else {
+        anyhow::bail!("[mcp] enabled = true needs [tool_policy] enabled = true with source = {{ kind = \"iam\" }}");
+    };
+    let deps = resolve_dependencies(&config.dependency_hosts()).await;
+    let clients = McpClients::build(&config.mcp, deps, Arc::new(paigasus_net_guard::SystemLookup))?;
+    let settings = McpSettings {
+        max_request_bytes: config.mcp.max_request_bytes,
+        max_response_bytes: config.mcp.max_response_bytes,
+        registry_timeout: config.tool_policy.settings().load_timeout,
+    };
+    let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
+    tracing::info!("the MCP routes are on (SMA-756)");
+    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings))))
+}
+
+/// The addresses of the dependency hosts (P-6). A host that does not resolve now is left out with
+/// one warning: the boot does not wait for DNS, as IAM connects lazily.
+async fn resolve_dependencies(hosts: &[(String, u16)]) -> Vec<std::net::IpAddr> {
+    let mut out = Vec::new();
+    for (host, port) in hosts {
+        match tokio::net::lookup_host((host.as_str(), *port)).await {
+            Ok(addrs) => out.extend(addrs.map(|a| a.ip())),
+            Err(e) => tracing::warn!(host = %host, error = %e, "an MCP dependency host does not resolve; the MCP clients cannot refuse its addresses"),
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dependency_hosts_resolve_to_their_addresses() {
+        let hosts = vec![("127.0.0.1".to_owned(), 6379), ("::1".to_owned(), 4222), ("no-such-host.invalid".to_owned(), 1)];
+        let ips = resolve_dependencies(&hosts).await;
+        let want: Vec<std::net::IpAddr> = vec!["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+        assert_eq!(ips, want, "a literal resolves to itself, and a name that does not resolve is left out");
+    }
 }
 
 #[cfg(test)]

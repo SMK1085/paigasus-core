@@ -73,6 +73,23 @@ mod tests {
     }
 
     #[test]
+    fn every_json_rpc_reason_is_declared_in_the_canonical_registry() {
+        use paigasus_proto::paigasus::common::v1::ErrorReason;
+        let all = [
+            JsonRpcError::INVALID_REQUEST,
+            JsonRpcError::METHOD_NOT_FOUND,
+            JsonRpcError::INVALID_PARAMS,
+            JsonRpcError::UPSTREAM_UNAVAILABLE,
+            JsonRpcError::PROTOCOL_UNSUPPORTED,
+        ];
+        let reasons: Vec<&str> = all.iter().filter_map(|e| e.reason).collect();
+        assert_eq!(reasons.len(), 2, "the loop must cover the reasons: {reasons:?}");
+        for r in reasons {
+            assert!(ErrorReason::from_wire_reason(r).is_some(), "{r} is not declared in common/v1/error.proto");
+        }
+    }
+
+    #[test]
     fn ping_shape() {
         assert_eq!(ping_result(&json!(9)), json!({"jsonrpc":"2.0","id":9,"result":{}}));
     }

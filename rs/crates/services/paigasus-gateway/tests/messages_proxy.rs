@@ -150,6 +150,7 @@ fn app(base_url: &str, o: Opts) -> Router {
     router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: o.iam,
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
