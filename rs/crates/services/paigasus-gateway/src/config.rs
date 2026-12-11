@@ -968,7 +968,7 @@ impl GatewayConfig {
     }
 
     /// SMA-756 § 5.8, P-6: the `(host, port)` of every dependency of the gateway that the config names: IAM, every NATS
-    /// and Redis URL, and the OpenAI and Anthropic base URLs. The MCP client refuses the addresses that these hosts
+    /// and Redis URL, the OpenAI and Anthropic base URLs, and the `tool_policy.detectors.judge` base URL. Webhook detector URLs are tenant egress and stay out. The MCP client refuses the addresses that these hosts
     /// resolve to, also when a `[[mcp.private_target]]` covers them. The list is sorted and holds no duplicate. A host
     /// is lower case, and an IPv6 literal has no brackets. A URL that does not parse adds nothing: `validate` or the
     /// owner of the URL refuses it elsewhere.
@@ -977,6 +977,9 @@ impl GatewayConfig {
         let mut urls: Vec<String> = vec![self.iam.grpc_addr.clone(), self.upstream.openai.base_url.clone()];
         if let Some(anthropic) = &self.upstream.anthropic {
             urls.push(anthropic.base_url.clone());
+        }
+        if let Some(judge) = &self.tool_policy.detectors.judge {
+            urls.push(judge.base_url.clone());
         }
         if let Some(limits) = &self.limits {
             urls.extend(limits.redis_url.iter().map(|u| u.expose_secret().to_string()));
@@ -4572,6 +4575,10 @@ mod tests {
             [decision_log.export]
             url = "tls://nats-c:4333"
             creds_file = "/c"
+            [tool_policy.detectors.judge]
+            base_url = "https://Judge.example:8443/v1"
+            model = "m"
+            api_key_env = "JUDGE_API_KEY"
         "#;
         let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
         let want: Vec<(String, u16)> = [
@@ -4579,6 +4586,7 @@ mod tests {
             ("api.anthropic.com", 443),
             ("api.openai.com", 443),
             ("iam.internal", 9090),
+            ("judge.example", 8443),
             ("nats-a", 4222),
             ("nats-b", 4222),
             ("nats-c", 4333),
