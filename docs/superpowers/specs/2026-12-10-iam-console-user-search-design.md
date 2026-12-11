@@ -64,9 +64,13 @@ Anti-goals (a failure even if the feature works):
 3. **Substring search with `ILIKE '%term%'` and no new index.** The same results as approach 2, no
    extension. Each search reads the whole `user` table (or the scoped member set).
 
-**Chosen: approach 3** (the user's choice). It gives substring search and no operator requirement.
+**Chosen: approach 3** (the user's choice). It gives substring search and needs no Postgres extension. Non-ASCII case folding needs a UTF-8 locale or ICU collation on the IAM database (see below).
 The cost is a full scan, which is acceptable for some thousand users. A later change can add
 approach 2's index with no API change, because the RPC contract does not say how the match is made.
+
+The match is `lower(col) LIKE lower($1)` on the email and the display name. Non-ASCII case folding
+needs an operator prerequisite: the IAM database must use a UTF-8 locale or an ICU collation. A
+`C` database folds only ASCII letters, so `ÄNNA` does not match `änna` there.
 
 ## 5. Backend (IAM)
 

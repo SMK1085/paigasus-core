@@ -10,6 +10,12 @@
 //!   in-memory fake sorts by bytes too.
 //! - Only the `"user"` table is read, so a service account never matches.
 //! - A stored email that does not parse is returned as it is (`UserSummary::email` is a `String`).
+//!
+//! Case-insensitive matching uses `lower()` on both sides. PostgreSQL applies `lower()` with the
+//! database collation. On a database with a UTF-8 locale (or an ICU collation), `lower()` folds
+//! non-ASCII letters, so `ÄNNA` matches `änna`. On a `C` or `POSIX` database, `lower()` folds only
+//! ASCII letters, and that search misses. The operator must create the IAM database with a UTF-8
+//! locale for non-ASCII case-insensitive search.
 
 use super::map_err;
 use async_trait::async_trait;
