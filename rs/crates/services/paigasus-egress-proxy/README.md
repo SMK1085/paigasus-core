@@ -55,11 +55,12 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 A key file holds exactly 32 raw bytes. Make a key:
 
 ```sh
-(umask 077 && rm -f kek.bin && head -c 32 /dev/urandom > kek.bin)
+(umask 077 && set -o noclobber && head -c 32 /dev/urandom > kek.bin)
 ```
 
 Own the key file by the sidecar user alone, with mode 0600, and mount it into the sidecar container
-only. The `rm -f` makes sure that an existing file does not keep its old permissions.
+only. The command fails when `kek.bin` already exists, so it never replaces a key that seals use.
+`umask 077` gives a new file the mode 0600. Use a new file name for each new key.
 
 The key id is the first 8 bytes of the SHA-256 of the key, in hex (16 characters). Get it:
 
@@ -67,8 +68,13 @@ The key id is the first 8 bytes of the SHA-256 of the key, in hex (16 characters
 sha256sum kek.bin | cut -c1-16
 ```
 
-Put the id in `vault.primary_key_id`. To rotate, add a new key file, set it as the primary, and keep
-the old file until no seal uses it.
+Put the id in `vault.primary_key_id`. The sidecar reads its key ring only at startup, so each
+step of a rotation needs a restart of every sidecar:
+
+1. Add the new key file to every sidecar and restart them. The old key stays the primary.
+2. Change `vault.primary_key_id` to the new key and restart them. Confirm that every sidecar runs
+   with the new primary.
+3. Keep the old key file until no seal uses it. Then remove it and restart them again.
 
 ## Control frames
 
