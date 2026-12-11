@@ -60,7 +60,9 @@ A key file holds exactly 32 raw bytes. Make a key:
 
 Own the key file by the sidecar user alone, with mode 0600, and mount it into the sidecar container
 only. The command fails when `kek.bin` already exists, so it never replaces a key that seals use.
-`umask 077` gives a new file the mode 0600. Use a new file name for each new key.
+Do not rely on `umask 077` alone. A default ACL on the parent directory can override it. Make the key in a
+directory without a default ACL (`getfacl -d <dir>` shows none). Before the sidecar uses the file, confirm that
+its mode is 600 (`stat -c %a kek.bin` on Linux). Use a new file name for each new key.
 
 The key id is the first 8 bytes of the SHA-256 of the key, in hex (16 characters). Get it:
 
@@ -74,7 +76,12 @@ step of a rotation needs a restart of every sidecar:
 1. Add the new key file to every sidecar and restart them. The old key stays the primary.
 2. Change `vault.primary_key_id` to the new key and restart them. Confirm that every sidecar runs
    with the new primary.
-3. Keep the old key file until no seal uses it. Then remove it and restart them again.
+3. Keep the old key file until no seal uses it. A credential write that is in flight can still
+   persist a seal made with the old key after you check. So first make sure that every agent host
+   seals with the new primary key (restart them and wait until their in-flight credential writes
+   finish). Then check that no stored seal uses the old key. Only then remove the old key file and
+   restart the sidecars again. If you remove the old key too early, a credential that carries the old
+   key id stays unreadable until you replace its secret.
 
 ## Control frames
 
