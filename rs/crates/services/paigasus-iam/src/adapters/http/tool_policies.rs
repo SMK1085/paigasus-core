@@ -18,6 +18,13 @@
 //! still needs a change. The retry succeeds. `GET .../compiled-tool-policies` and
 //! `GET /v1/compiled-tool-policy-floor` are the reads of the gateway service identity.
 //!
+//! **The MCP server registry (the MCP gateway).** `PUT .../mcp-servers/{label}` with
+//! `{"url", "enabled"}` adds or updates a server, `DELETE .../mcp-servers/{label}` removes it, and
+//! `GET .../mcp-servers` lists every server. The stored URL is the parsed form (`Url::as_str`):
+//! the host in lower case, no default port, `/` for an empty path, an IDN host in punycode, and
+//! no dot segments. Every answer returns that form. `GET .../compiled-tool-policies` carries the
+//! enabled servers as `mcp_servers` only for a caller that holds `ReadMcpServers`.
+//!
 //! **The floor routes take no organization.** The service authorizes them at Root.
 //! Import has its own path, `/tool-imports`, so a tool named `import` stays reachable at
 //! `/tools/import`.
@@ -25,17 +32,18 @@
 use axum::extract::State;
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
-use paigasus_iam_core::tool_policy::{FailMode, ImportFormat, StoredTool, ToolKind, ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, ToolSource};
+use paigasus_iam_core::tool_policy::{FailMode, ImportFormat, McpServer, StoredTool, ToolKind, ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, ToolSource};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use serde_json::{Value, json};
 
 use super::dto::{
-    DeleteToolQuery, FailModeDto, ImportFormatDto, ImportToolsBody, PageQuery, PolicySetVersionQuery, PutPolicySetBody, PutToolBody, PutToolPolicySettingsBody, ToolKindDto, ToolPolicyModeDto,
+    DeleteToolQuery, FailModeDto, ImportFormatDto, ImportToolsBody, PageQuery, PolicySetVersionQuery, PutMcpServerBody, PutPolicySetBody, PutToolBody, PutToolPolicySettingsBody, ToolKindDto,
+    ToolPolicyModeDto,
 };
 use super::error::ApiError;
 use super::json::EnvelopeJson;
-use super::path::{HeldVersionSegment, OrganizationId, StringPath, ToolNameSegment, UuidAndSegmentPath, UuidPath};
+use super::path::{HeldVersionSegment, McpServerLabelSegment, OrganizationId, StringPath, ToolNameSegment, UuidAndSegmentPath, UuidPath};
 use super::query::EnvelopeQuery;
 use super::{AppState, ToolPolicySvc};
 use crate::adapters::auth::AuthContext;
@@ -49,6 +57,8 @@ pub fn router() -> Router<AppState> {
         .route("/v1/organizations/{id}/tools", get(list_tools).post(put_tool))
         .route("/v1/organizations/{id}/tools/{name}", delete(delete_tool))
         .route("/v1/organizations/{id}/tool-imports", post(import_tools))
+        .route("/v1/organizations/{id}/mcp-servers", get(list_mcp_servers))
+        .route("/v1/organizations/{id}/mcp-servers/{label}", put(put_mcp_server).delete(delete_mcp_server))
         .route("/v1/organizations/{id}/tool-policy-set", put(put_set).get(get_set))
         .route("/v1/tool-policy-floor", put(put_floor).get(get_floor))
         .route("/v1/organizations/{id}/tool-policy-settings", put(put_settings).get(get_settings))
@@ -334,9 +344,48 @@ async fn get_compiled(
     let svc = svc(&s)?;
     let fetched = svc.get_compiled(&actor_prn(&ctx), path.id, q.version).await?;
     let set = compiled_or_empty(fetched.set.as_ref(), ToolPolicySetKey::Tenant(path.id))?;
-    Ok(Json(
-        json!({"set": compiled_json(&set)?, "settings": settings_json(&fetched.settings), "floor_version": fetched.floor_version}),
-    ))
+    Ok(Json(json!({
+        "set": compiled_json(&set)?,
+        "settings": settings_json(&fetched.settings),
+        "floor_version": fetched.floor_version,
+        "mcp_servers": fetched.mcp_servers.iter().map(mcp_server_json).collect::<Vec<_>>(),
+    })))
+}
+
+/// One MCP server as JSON, with the proto field names.
+fn mcp_server_json(s: &McpServer) -> Value {
+    json!({
+        "label": s.label,
+        "url": s.url,
+        "enabled": s.enabled,
+        "created_at": s.created_at.to_rfc3339(),
+        "updated_at": s.updated_at.to_rfc3339(),
+    })
+}
+
+async fn list_mcp_servers(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<OrganizationId>) -> Result<Json<Value>, ApiError> {
+    let svc = svc(&s)?;
+    let servers = svc.list_mcp_servers(&actor_prn(&ctx), path.id).await?;
+    Ok(Json(json!({"servers": servers.iter().map(mcp_server_json).collect::<Vec<_>>()})))
+}
+
+/// Adds or updates the server with the label of the path. The answer holds the stored (parsed)
+/// URL, `created` and `url_changed`.
+async fn put_mcp_server(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    path: UuidAndSegmentPath<OrganizationId, McpServerLabelSegment>,
+    EnvelopeJson(b): EnvelopeJson<PutMcpServerBody>,
+) -> Result<Json<Value>, ApiError> {
+    let svc = svc(&s)?;
+    let out = svc.put_mcp_server(&actor_prn(&ctx), path.id, &path.segment, &b.url, b.enabled).await?;
+    Ok(Json(json!({"server": mcp_server_json(&out.server), "created": out.created, "url_changed": out.url_changed})))
+}
+
+async fn delete_mcp_server(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidAndSegmentPath<OrganizationId, McpServerLabelSegment>) -> Result<Json<Value>, ApiError> {
+    let svc = svc(&s)?;
+    let deleted = svc.delete_mcp_server(&actor_prn(&ctx), path.id, &path.segment).await?;
+    Ok(Json(json!({"deleted": deleted})))
 }
 
 async fn get_compiled_floor(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, EnvelopeQuery(q): EnvelopeQuery<PolicySetVersionQuery>) -> Result<Json<Value>, ApiError> {

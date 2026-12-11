@@ -344,6 +344,9 @@ pub const MAX_TOOL_POLICY_WINDOW_SECS: u64 = 86_400;
 /// `tool_policies.max_catalog_response_bytes` below it.
 pub const TONIC_DEFAULT_DECODE_LIMIT_BYTES: usize = 4 * 1024 * 1024;
 
+/// The highest `tool_policies.max_mcp_servers`.
+pub const MAX_MCP_SERVERS_CEILING: usize = 1000;
+
 /// Tool catalog and tool policy set config (SMA-774, spec sections 5.2 and 6.2). Like `[authz]`,
 /// every field has a default (see `ToolPoliciesDefaults`), so an absent `[tool_policies]` block
 /// is valid config.
@@ -388,6 +391,9 @@ pub struct ToolPoliciesConfig {
     /// `false` (the default) refuses such a save as `tool-policy-history-unsupported`. Turn it on
     /// only when the gateway evaluates history conditions (env `IAM_TOOL_POLICIES__HISTORY_CONDITIONS`).
     pub history_conditions: bool,
+    /// The most MCP servers that one organization can register. A put of a new label over it is
+    /// `mcp-server-limit-exceeded`. From 1 to 1000 (env `IAM_TOOL_POLICIES__MAX_MCP_SERVERS`).
+    pub max_mcp_servers: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -1106,6 +1112,7 @@ struct ToolPoliciesDefaults {
     max_schema_depth: usize,
     max_catalog_response_bytes: usize,
     history_conditions: bool,
+    max_mcp_servers: usize,
 }
 
 impl Default for ToolPoliciesDefaults {
@@ -1125,6 +1132,7 @@ impl Default for ToolPoliciesDefaults {
             max_schema_depth: 8,
             max_catalog_response_bytes: 2_097_152,
             history_conditions: false,
+            max_mcp_servers: 50,
         }
     }
 }
@@ -1149,6 +1157,7 @@ impl Default for ToolPoliciesConfig {
             max_schema_depth: d.max_schema_depth,
             max_catalog_response_bytes: d.max_catalog_response_bytes,
             history_conditions: d.history_conditions,
+            max_mcp_servers: d.max_mcp_servers,
         }
     }
 }
@@ -1744,6 +1753,9 @@ impl IamConfig {
                 "tool_policies.max_catalog_response_bytes ({}) must be at least 1 and below {TONIC_DEFAULT_DECODE_LIMIT_BYTES} (the 4 MiB default decode limit of tonic): a larger catalog makes a ListTools response that a default client cannot decode",
                 tp.max_catalog_response_bytes
             ));
+        }
+        if !(1..=MAX_MCP_SERVERS_CEILING).contains(&tp.max_mcp_servers) {
+            return Err(format!("tool_policies.max_mcp_servers ({}) must be from 1 to {MAX_MCP_SERVERS_CEILING}", tp.max_mcp_servers));
         }
         if tp.rlimit_cpu_secs == 0 || tp.rlimit_cpu_secs.saturating_mul(1000) >= tp.compile_timeout_ms {
             return Err(format!(
@@ -4476,6 +4488,21 @@ mod tests {
         let cfg = tool_policies_config("").expect("the config loads");
         assert_eq!(cfg.tool_policies, d);
         cfg.validate().expect("the defaults validate");
+    }
+
+    #[test]
+    fn max_mcp_servers_defaults_to_50_and_rejects_zero() {
+        assert_eq!(ToolPoliciesConfig::default().max_mcp_servers, 50);
+        let cfg = tool_policies_config("").expect("the config loads");
+        assert_eq!(cfg.tool_policies.max_mcp_servers, 50);
+        for block in ["[tool_policies]\nmax_mcp_servers = 0\n", "[tool_policies]\nmax_mcp_servers = 1001\n"] {
+            let cfg = tool_policies_config(block).expect("the config loads");
+            let err = cfg.validate().expect_err("the value must be refused");
+            assert!(err.contains("tool_policies.max_mcp_servers"), "unexpected error for {block}: {err}");
+        }
+        for block in ["[tool_policies]\nmax_mcp_servers = 1\n", "[tool_policies]\nmax_mcp_servers = 1000\n"] {
+            tool_policies_config(block).expect("the config loads").validate().expect("the boundary validates");
+        }
     }
 
     #[test]

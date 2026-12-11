@@ -1,7 +1,7 @@
 {
   "outcome": "accepted",
   "protocol_version": 1,
-  "compiler_generation": 3,
+  "compiler_generation": 4,
   "compiled": {
     "cedar_policies": "@id(\"search-rate\")\npermit(principal, action == Pgs::Gateway::Action::\"search\", resource) when { context.p_search_hrate_0__temporal_0 };",
     "cedar_schema_json": {
@@ -27,6 +27,10 @@
             "type": "Record",
             "attributes": {
               "ingress": {
+                "type": "EntityOrCommon",
+                "name": "__cedar::String"
+              },
+              "key": {
                 "type": "EntityOrCommon",
                 "name": "__cedar::String"
               },

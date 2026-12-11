@@ -33,7 +33,7 @@ fn facts(format: Format) -> Facts {
     Facts::new(
         to_cedar_uid(&prn),
         Uuid::nil(),
-        RequestInfo::new("prn:pgs:gateway:::scope/x", ingress(format), "m"),
+        RequestInfo::new("prn:pgs:gateway:::scope/x", ingress(format), "m", ""),
         SessionInfo::placeholder(),
     )
 }

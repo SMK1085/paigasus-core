@@ -64,6 +64,9 @@ pub enum TenantPart {
 }
 
 /// The policies of a request.
+// The `key` of the request facts pushed `Available` past the clippy size limit. The set is built once
+// per request and kept in one `Arc`, so a box would only add a call-site change to every builder.
+#[allow(clippy::large_enum_variant)]
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum PolicySet {

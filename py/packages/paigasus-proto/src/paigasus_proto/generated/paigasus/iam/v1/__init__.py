@@ -48,6 +48,8 @@ __all__ = (
     "CreateUserRequest",
     "CreateUserResponse",
     "DeadLetterEntry",
+    "DeleteMcpServerRequest",
+    "DeleteMcpServerResponse",
     "DeletePolicyRequest",
     "DeletePolicyResponse",
     "DeleteToolRequest",
@@ -116,6 +118,8 @@ __all__ = (
     "ListDeadLettersResponse",
     "ListHeldToolPolicyVersionsRequest",
     "ListHeldToolPolicyVersionsResponse",
+    "ListMcpServersRequest",
+    "ListMcpServersResponse",
     "ListMembershipsRequest",
     "ListMembershipsResponse",
     "ListOrganizationsRequest",
@@ -135,6 +139,7 @@ __all__ = (
     "LiteralValue",
     "LookupUserForMembershipRequest",
     "LookupUserForMembershipResponse",
+    "McpServer",
     "Membership",
     "NameDiff",
     "NodeStatus",
@@ -148,6 +153,8 @@ __all__ = (
     "PutAgentPolicySetResponse",
     "PutFloorPolicySetRequest",
     "PutFloorPolicySetResponse",
+    "PutMcpServerRequest",
+    "PutMcpServerResponse",
     "PutPolicyRequest",
     "PutPolicyResponse",
     "PutToolPolicySetRequest",
@@ -1527,6 +1534,37 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class DeleteMcpServerRequest(betterproto2.Message):
+    """
+    Removes the server with the label, case ignored. Authorized as ManageMcpServers at the
+    organization.
+    """
+
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    label: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "DeleteMcpServerRequest", DeleteMcpServerRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class DeleteMcpServerResponse(betterproto2.Message):
+    """
+    deleted is false when no server had the label. Then IAM wrote nothing.
+    """
+
+    deleted: "bool" = betterproto2.field(1, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "DeleteMcpServerResponse", DeleteMcpServerResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class DeletePolicyRequest(betterproto2.Message):
     policy_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -1893,6 +1931,16 @@ class GetCompiledToolPoliciesResponse(betterproto2.Message):
     )
 
     floor_version: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    mcp_servers: "list[McpServer]" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    The enabled MCP servers of the organization, sorted by the label in lower case. A disabled
+    server is not in the list. The list is filled only when the caller also holds
+    ReadMcpServers at the organization, because a url path can name a private system. For
+    another caller the list is empty; that is not an error.
+    """
 
 
 default_message_pool.register_message(
@@ -2742,6 +2790,38 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListMcpServersRequest(betterproto2.Message):
+    """
+    Authorized as ReadMcpServers at the organization.
+    """
+
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ListMcpServersRequest", ListMcpServersRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListMcpServersResponse(betterproto2.Message):
+    """
+    Every server of the organization, disabled ones included, sorted by the label in lower case.
+    Each url is the stored (parsed) form, which can differ from the url that the caller wrote
+    (see McpServer).
+    """
+
+    servers: "list[McpServer]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ListMcpServersResponse", ListMcpServersResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ListMembershipsRequest(betterproto2.Message):
     """
 
@@ -3045,6 +3125,40 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class McpServer(betterproto2.Message):
+    """
+    One MCP server of the registry of an organization (the MCP gateway). The label is unique in
+    the organization, case ignored. The url is the stored form: IAM parses the URL that the caller
+    wrote and stores the parsed form. The parse lower-cases the scheme and the host, drops a
+    default port, makes an empty path `/`, changes an IDN host to punycode, and removes dot
+    segments. So the url that IAM returns can differ from the url that the caller wrote.
+    """
+
+    label: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    url: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    enabled: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    updated_at: "datetime.datetime | None" = betterproto2.field(
+        5,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+
+default_message_pool.register_message("paigasus.iam.v1", "McpServer", McpServer)
+
+
+@dataclass(eq=False, repr=False)
 class Membership(betterproto2.Message):
     id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -3234,6 +3348,53 @@ class PutFloorPolicySetResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "PutFloorPolicySetResponse", PutFloorPolicySetResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutMcpServerRequest(betterproto2.Message):
+    """
+    Adds a server, or changes the url and the enabled flag of the server with the same label.
+    Authorized as ManageMcpServers at the organization. The label grammar is
+    [A-Za-z0-9_-]{1,64}. The url has the scheme https or http, a host, no user info, no query, no
+    fragment, and at most 2048 bytes. IAM stores the parsed form of the url (see McpServer): the
+    response and every later read return that form. The same label in another case is
+    mcp-server-duplicate-label. A new label when the organization holds the limit of servers is
+    mcp-server-limit-exceeded.
+    """
+
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    label: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    url: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    enabled: "bool" = betterproto2.field(4, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PutMcpServerRequest", PutMcpServerRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutMcpServerResponse(betterproto2.Message):
+    """
+    created is true when the label was new. url_changed is true when an existing label got
+    another url; IAM compares the stored (parsed) forms.
+    """
+
+    server: "McpServer | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    created: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+    url_changed: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PutMcpServerResponse", PutMcpServerResponse
 )
 
 
@@ -5317,6 +5478,63 @@ class ToolPolicyServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.ToolPolicyService/ImportTools",
             message,
             ImportToolsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def put_mcp_server(
+        self,
+        message: "PutMcpServerRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PutMcpServerResponse":
+        """
+        The MCP server registry of an organization (the MCP gateway).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/PutMcpServer",
+            message,
+            PutMcpServerResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def delete_mcp_server(
+        self,
+        message: "DeleteMcpServerRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "DeleteMcpServerResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/DeleteMcpServer",
+            message,
+            DeleteMcpServerResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_mcp_servers(
+        self,
+        message: "ListMcpServersRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListMcpServersResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/ListMcpServers",
+            message,
+            ListMcpServersResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

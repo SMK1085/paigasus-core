@@ -1150,6 +1150,14 @@ pub struct DeleteToolQuery {
     pub expected_catalog_revision: u64,
 }
 
+/// Body of `PUT /v1/organizations/{id}/mcp-servers/{label}` (the MCP gateway). Both fields are
+/// required.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PutMcpServerBody {
+    pub url: String,
+    pub enabled: bool,
+}
+
 /// Body of `POST /v1/organizations/{id}/tool-imports`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImportToolsBody {

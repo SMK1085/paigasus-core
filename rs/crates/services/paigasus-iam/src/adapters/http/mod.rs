@@ -67,9 +67,9 @@ use crate::adapters::oidc::jwks::{HttpJwksFetcher, IdpTls, InMemoryJwksCache, Jw
 use crate::adapters::oidc::redis_cache::RedisJwksCache;
 use crate::adapters::oidc::validator::OidcAuthenticator;
 use crate::adapters::persistence::{
-    PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgMembershipRepository, PgOrganizationRepository,
-    PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository, PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository,
-    PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
+    PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgMcpServerRepository, PgMembershipRepository,
+    PgOrganizationRepository, PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository, PgSystemRoleReconciler,
+    PgSystemRowRetirer, PgTeamRepository, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
 use crate::application::agent_principals::{AgentPrincipalService, AgentPrincipalServiceDeps};
@@ -360,6 +360,7 @@ impl AppState {
         self.tool_policies = Some(ToolPolicyService::new(ToolPolicyServiceDeps {
             repo: Arc::new(PgToolPolicies::new(self.db.clone())),
             agent_repo: Arc::new(PgAgentPolicyRepository::new(self.db.clone())),
+            mcp: Arc::new(PgMcpServerRepository::new(self.db.clone())),
             orgs: Arc::new(PgOrganizationRepository::new(self.db.clone(), self.gens.clone())),
             compiler,
             authorize: self.authorize.clone(),
@@ -377,6 +378,7 @@ impl AppState {
                 max_window_ms: cfg.max_window_secs.saturating_mul(1000),
                 max_catalog_response_bytes: cfg.max_catalog_response_bytes,
                 history_conditions: cfg.history_conditions,
+                max_mcp_servers: cfg.max_mcp_servers,
             },
             ids: KernelIdGenerator,
             clock: SystemClock,

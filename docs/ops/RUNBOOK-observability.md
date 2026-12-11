@@ -2063,6 +2063,20 @@ deploy the copy.
   evaluation error. Cedar skips that policy. Replay can then `ALLOW` a call that the gateway blocked.
   A policy such as `context.input == {}` still evaluates.
 - A revision 1 schema has no `max_severity`. Every call then replays as `DENY`.
+- A trace line from a gateway older than schema revision 3 has no `context.request.key`. Against
+  a revision 3 schema, every call of such a line replays as `DENY`. A revision 2 schema has no
+  `key`, so every call of a newer line replays as `DENY` against it. Select the schema by the
+  fields of the trace line, not by the IAM revision at the time. A line whose `request` record
+  holds `key` needs a revision 3 schema. A line without `key` needs a revision 2 schema. During
+  the gateway-first rollout, a new gateway writes `key` while IAM still serves revision 2. A trace
+  from that time can hold both kinds of line, so split it and replay each part on its own. Until
+  IAM is upgraded, `compiled-tool-policies` serves only revision 2, so no revision 3 schema
+  exists yet. Keep the lines with `key` until IAM is upgraded and has compiled the set again.
+  Then get the schema again (see "Get the input") and replay those lines against it. Save the
+  revision 2 schema before you upgrade IAM, because after the upgrade the endpoint serves only
+  revision 3. If you did not save it, make it from the revision 3 schema: remove the attribute
+  `key` from the common type `RequestInfo`. Revision 3 only adds that attribute, so the result is
+  the revision 2 schema of the same set.
 - Replay omits the floor policy set.
 
 **Manual step (fallback).** Make the copy by hand when the command refuses the schema. An example is a context or an `input` that is not an inline record. Make it by hand also when the gateway binary is not on the host. Make every

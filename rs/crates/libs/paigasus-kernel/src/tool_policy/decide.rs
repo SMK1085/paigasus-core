@@ -155,6 +155,7 @@ pub(crate) fn context(call: Option<&ToolInvocation>, facts: &Facts, findings: &F
                 ("scope", string(&facts.request.scope)),
                 ("ingress", string(&facts.request.ingress)),
                 ("model", string(&facts.request.model)),
+                ("key", string(&facts.request.key)),
             ]),
         ),
         (

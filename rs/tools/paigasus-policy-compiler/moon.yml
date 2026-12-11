@@ -26,13 +26,14 @@ language: 'rust'
 tasks:
   build:
     # `paigasus-iam-rs:test` runs this binary. CI restores `.moon/cache` and the cargo `target/`
-    # through two caches with different keys. On a Moon hash hit the build does not run, and the
-    # restored `target/` may not hold the binary. Declaring it as an output makes Moon hydrate it
-    # from its own cache. No inherited task declares `outputs`, so Moon's default append merge
-    # adds nothing else.
-    outputs:
-      - 'target/debug/paigasus-policy-compiler'
+    # through two caches with different keys, so the restored binary can be from another commit.
+    # A declared output does not fix that: on a Moon hash hit, Moon keeps a binary that already
+    # exists and does not unpack its archive. Run 48781855031 (PR 610) measured this. The task was
+    # `cached` in 65 microseconds, and IAM read generation 3 from a binary of generation 4 source.
+    # So the task does not use the Moon cache. Cargo then rebuilds a stale binary, and a fresh
+    # binary costs only the cargo freshness check (the same reason as `paigasus-iam-rs:test-build`).
     options:
+      cache: false
       mergeInputs: 'replace'
     inputs:
       - '@group(sources)'

@@ -136,12 +136,13 @@ pub fn encode(record: &DecisionRecord) -> Encoded {
     let text = format!(
         "@{ts} scope(principal: {p}, resource: {o}) \
          request_context(input: {{}}, findings: [{findings}], max_severity: {max_severity}, call: {{ declared: \"{declared}\", hosts: [] }}, \
-         request: {{ scope: \"{scope}\", ingress: \"{ingress}\", model: \"{model}\" }}, \
+         request: {{ scope: \"{scope}\", ingress: \"{ingress}\", model: \"{model}\", key: \"{key}\" }}, \
          session: {{ id: \"{session}\", turn: {turn} }}) \
          Pgs::Gateway::Action::\"{action}\"::request(input: {{}}, callerPrincipal: {p}, callerResource: {o}, requestId: \"{rid}\", sessionId: \"{session}\")",
         scope = escape(&record.scope_prn),
         ingress = escape(&record.ingress),
         model = escape(&record.model),
+        key = escape(record.api_key_id.as_deref().unwrap_or("")),
         turn = record.session.turn,
         action = escape(&record.tool.action_id),
         rid = escape(record.request_id.as_deref().unwrap_or("")),

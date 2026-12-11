@@ -21,6 +21,7 @@ mod m0016_tool_policy_webhooks;
 mod m0017_audit_log_allowed;
 mod m0018_tool_policy_judge;
 mod m0019_agent_policy_set;
+mod m0020_mcp_server;
 
 pub struct Migrator;
 
@@ -47,6 +48,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0017_audit_log_allowed::Migration),
             Box::new(m0018_tool_policy_judge::Migration),
             Box::new(m0019_agent_policy_set::Migration),
+            Box::new(m0020_mcp_server::Migration),
         ]
     }
 }

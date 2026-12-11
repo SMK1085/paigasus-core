@@ -286,6 +286,10 @@
 #                                  # Measured (release compiler): a 2 MiB catalog gives a compile
 #                                  # result of up to 2.2 MB, below max_result_bytes. A 3 MiB catalog
 #                                  # gives 3.3 MB, over it. Raise max_result_bytes with this value.
+# max_mcp_servers        = 50      # default shown; the most MCP servers that one organization can
+#                                  # register. A put of a new label over it is
+#                                  # mcp-server-limit-exceeded. From 1 to 1000
+#                                  # (env IAM_TOOL_POLICIES__MAX_MCP_SERVERS).
 #
 # Operator note: with enabled = true, IAM on Linux makes itself non-dumpable
 # (prctl PR_SET_DUMPABLE 0) before it starts the first compiler child. Then a process under the
