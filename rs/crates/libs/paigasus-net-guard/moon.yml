@@ -16,3 +16,11 @@ tasks:
     # The resolver tests need the `resolver` feature, which is off by default. Deliberately `args:`
     # so Moon appends it to the inherited `cargo nextest run` command.
     args: ['--features', 'resolver']
+  lint:
+    # Clippy must see the `resolver` feature. Plain `args:` would append after `-- -D warnings` and
+    # clippy would read `--features` as a lint flag, and a second `command:` is appended to the
+    # inherited one. So the args are replaced whole. Keep `--locked --all-targets` and
+    # `-D warnings` (repo:affected-smoke A8).
+    args: ['clippy', '--locked', '--all-targets', '--features', 'resolver', '--', '-D', 'warnings']
+    options:
+      mergeArgs: 'replace'
