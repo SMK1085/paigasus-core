@@ -22,7 +22,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{
-    Class, Direction, JsonRpcError, Kind, Message, Route, check_version_header, classify, error_response, parse_message, rewrite_initialize_request, rewrite_initialize_result,
+    Class, Direction, JsonRpcError, Kind, Message, NEWEST_VERSION, Route, SUPPORTED_VERSIONS, check_version_header, classify, error_response, parse_message, rewrite_initialize_request,
+    rewrite_initialize_result,
 };
 use paigasus_net_guard::redact_url;
 use paigasus_observability::names;
@@ -42,6 +43,9 @@ use crate::domain::tool_policy::McpRoute;
 /// The `class` label of a message that does not parse.
 const MALFORMED: &str = "malformed";
 const APPLICATION_JSON: &str = "application/json";
+/// The longest wait for the `DELETE` of a session that the client never gets. The client's answer
+/// waits for it, so it is short and not `json_timeout_ms`.
+const CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The settings of the proxy, from `[mcp]` and `[tool_policy]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +214,9 @@ impl McpProxy {
             accept: headers.accept.clone(),
             content_type: headers.content_type.clone(),
             session: headers.session.clone(),
-            version: headers.version.clone(),
+            // On `initialize` no version is negotiated yet, and the body version may be lowered:
+            // the header of the client is not forwarded, so it cannot contradict the body.
+            version: if is_initialize { None } else { headers.version.clone() },
             authorization: headers.authorization.clone(),
             request_id: request_id(),
         };
@@ -317,7 +323,7 @@ impl McpProxy {
         let bytes = response.read_capped(self.settings.max_response_bytes).await.map_err(refusal_error)?;
         // A notification or a response from the client has no answer to wait for.
         let Some(expected) = sent.id.as_ref().filter(|_| sent.kind == Kind::Request) else {
-            count(Direction::ToClient, MALFORMED, "dropped");
+            count(Direction::ToClient, sent_class.as_str(), "dropped");
             return Ok(McpAnswer::Empty { status: 202, session });
         };
         let unavailable = || McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE));
@@ -382,20 +388,29 @@ impl McpProxy {
         }
     }
 
-    /// Send `DELETE` for a session that the client never gets. A failure is logged only.
+    /// Send `DELETE` for a session that the client never gets, with the version of the client when
+    /// it is supported, else `NEWEST_VERSION`. The wait is at most [`CLOSE_SESSION_TIMEOUT`]. A
+    /// failure is logged only.
     async fn close_session(&self, call: &McpCall, headers: &ClientHeaders, session: HeaderValue) {
+        let version = headers
+            .version
+            .clone()
+            .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
+            .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
         let request = UpstreamRequest {
             method: Method::DELETE,
             body: None,
             accept: None,
             content_type: None,
             session: Some(session),
-            version: None,
+            version: Some(version),
             authorization: headers.authorization.clone(),
             request_id: request_id(),
         };
-        if let Err(refusal) = self.clients.send(call.org, &call.route.url, request).await {
-            tracing::debug!(target_url = %redact_url(call.route.url.as_str()), refusal = ?refusal, "MCP session DELETE failed");
+        match tokio::time::timeout(CLOSE_SESSION_TIMEOUT, self.clients.send(call.org, &call.route.url, request)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(call.route.url.as_str()), refusal = ?refusal, "MCP session DELETE failed"),
+            Err(_) => tracing::debug!(target_url = %redact_url(call.route.url.as_str()), "MCP session DELETE timed out"),
         }
     }
 }

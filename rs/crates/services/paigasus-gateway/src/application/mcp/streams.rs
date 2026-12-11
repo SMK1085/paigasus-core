@@ -8,9 +8,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use metrics::gauge;
+use metrics::{counter, gauge};
 use paigasus_observability::names;
 use uuid::Uuid;
+
+use crate::domain::limits::RefusalReason;
 
 #[derive(Default)]
 struct Open {
@@ -56,6 +58,15 @@ impl StreamCounter {
         let by_org = open.orgs.get(&org).copied().unwrap_or(0);
         let by_principal = open.principals.get(principal).copied().unwrap_or(0);
         if by_org >= self.inner.max_org || by_principal >= self.inner.max_principal {
+            // P-8: the same refusal as the request rate, in the metric too. The principal cap
+            // counts as `principal_rate`, the org cap as `org_rate`.
+            let reason = if by_principal >= self.inner.max_principal {
+                RefusalReason::PrincipalRate
+            } else {
+                RefusalReason::OrgRate
+            };
+            drop(open);
+            counter!(names::GATEWAY_LIMIT_REFUSALS_TOTAL, "reason" => reason.as_label()).increment(1);
             return None;
         }
         *open.orgs.entry(org).or_insert(0) += 1;
@@ -139,6 +150,34 @@ mod tests {
         drop(a);
         assert!(counter.try_open(ORG_A, "p2").is_some(), "the refusal did not count p2");
         assert!(!counter.inner.lock().principals.contains_key("p1"), "a released entry is removed");
+    }
+
+    #[test]
+    fn a_full_cap_counts_a_limit_refusal() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            let principal_cap = StreamCounter::new(10, 1);
+            let _a = principal_cap.try_open(ORG_A, "p1");
+            assert!(principal_cap.try_open(ORG_A, "p1").is_none());
+            let org_cap = StreamCounter::new(1, 10);
+            let _b = org_cap.try_open(ORG_B, "p1");
+            assert!(org_cap.try_open(ORG_B, "p2").is_none());
+        });
+        // One snapshot: the debugging recorder resets a value when it is read.
+        let snapshot = snapshotter.snapshot().into_vec();
+        let refusals = |reason: &str| {
+            snapshot.iter().find_map(|(key, _, _, v)| match v {
+                metrics_util::debugging::DebugValue::Counter(n)
+                    if key.key().name() == names::GATEWAY_LIMIT_REFUSALS_TOTAL && key.key().labels().any(|l| l.key() == "reason" && l.value() == reason) =>
+                {
+                    Some(*n)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(refusals("principal_rate"), Some(1));
+        assert_eq!(refusals("org_rate"), Some(1));
     }
 
     #[test]

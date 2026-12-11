@@ -430,6 +430,45 @@ async fn an_unsupported_server_version_gives_an_error_and_a_delete() {
     assert_eq!(recorded[1].method, "DELETE");
     assert_eq!(recorded[1].header("mcp-session-id"), Some("s-old"));
     assert_eq!(recorded[1].header("authorization"), Some(CRED));
+    assert_eq!(recorded[1].header("mcp-protocol-version"), Some(VERSION), "the client sent none, so the newest supported version");
+}
+
+/// A client header on `initialize` never contradicts the lowered body version: it is not forwarded.
+#[tokio::test]
+async fn initialize_forwards_no_version_header() {
+    let h = harness(Opts::default(), |_| Reply::json(init_result("2025-11-25"))).await;
+    let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "2026-07-28")], INITIALIZE)).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let seen = &h.mock.recorded()[0];
+    assert_eq!(seen.header("mcp-protocol-version"), None);
+    assert_eq!(seen.json()["params"]["protocolVersion"], "2025-11-25");
+}
+
+/// The `DELETE` of a refused session is bounded: a slow server does not hold the client's answer
+/// for `json_timeout_ms`.
+#[tokio::test]
+async fn a_slow_session_delete_does_not_hold_the_answer() {
+    let h = harness(
+        Opts {
+            json_timeout_ms: 60_000,
+            ..Opts::default()
+        },
+        |r| {
+            if r.method == "DELETE" {
+                Reply::status(200).delayed(Duration::from_secs(30))
+            } else {
+                Reply::json(init_result("2025-03-26")).header("mcp-session-id", "s-old")
+            }
+        },
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "2025-06-18")], INITIALIZE)).await;
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(sent.json()["error"]["data"]["reason"], "mcp-protocol-unsupported");
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded[1].method, "DELETE");
+    assert_eq!(recorded[1].header("mcp-protocol-version"), Some("2025-06-18"), "the client's supported version");
 }
 
 /// Carried from the Task 4 review: a server JSON-RPC error to `initialize` is not a result. It
