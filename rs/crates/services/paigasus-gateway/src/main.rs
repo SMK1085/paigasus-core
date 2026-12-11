@@ -141,7 +141,7 @@ async fn serve() -> anyhow::Result<()> {
     let tool_interception = runtime::tool_interception(&config, &tool_policy_runtime);
     // SMA-793: the screen route of the agent host, over the same pipeline, cache and limits.
     let agent_screen = runtime::build_agent_screen(&config, &tool_policy_runtime, limits.limits.clone());
-    let tool_policy = tool_policy_runtime.policy;
+    let tool_policy = tool_policy_runtime.policy.clone();
 
     // SMA-750 D3, D4: the Anthropic client and the `/v1/messages` group, only with
     // `[messages] enabled = true`. `validate` refuses that without `[upstream.anthropic]`.
@@ -198,7 +198,7 @@ async fn serve() -> anyhow::Result<()> {
     let (decision_trace, agent_export) = decision_trace;
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
-    let mcp = runtime::build_mcp(&config, tool_policy.as_ref().map(|(cache, _)| cache)).await?;
+    let mcp = runtime::build_mcp(&config, &tool_policy_runtime).await?;
     let state = AppState {
         decision_trace,
         agent_export,

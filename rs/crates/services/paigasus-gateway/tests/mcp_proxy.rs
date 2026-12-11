@@ -27,13 +27,15 @@ use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
 use paigasus_gateway::adapters::limits::MemoryLimitStore;
 use paigasus_gateway::adapters::mcp::McpClients;
+use paigasus_gateway::application::decision_log::DecisionRecorder;
 use paigasus_gateway::application::limits::Limits;
-use paigasus_gateway::application::mcp::{McpProxy, McpSettings, StreamCounter};
-use paigasus_gateway::application::tool_policy::{CacheSettings, PolicyCache};
+use paigasus_gateway::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter};
+use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, PolicyCache};
 use paigasus_gateway::config::{McpConfig, PrivateTarget};
 use paigasus_gateway::domain::limits::{BudgetPeriod, FailedCheck, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket};
 use paigasus_gateway::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies};
 use paigasus_gateway::service_info::Capabilities;
+use paigasus_gateway_core::OnUnavailable;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::{Value, json};
 use support::limits::{Sent, limits, openai, rules};
@@ -112,8 +114,9 @@ impl PolicySource for Registry {
         if self.fail.load(Ordering::SeqCst) {
             return Err(SourceError::Io("the registry is down".to_owned()));
         }
+        // Every call is allowed: this suite tests the proxy, `tests/mcp_policy.rs` the decisions.
         Ok(TenantPolicies {
-            text: String::new(),
+            text: r#"@id("all") permit(principal, action, resource);"#.to_owned(),
             catalog: Vec::new(),
             version: "v1".to_owned(),
             settings: None,
@@ -223,7 +226,20 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
             sse_max_stream: Duration::from_secs(cfg.sse_max_stream_secs),
             max_event_bytes: cfg.max_event_bytes,
         };
-        Arc::new(McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings))
+        let policy = McpPolicy {
+            decider: Arc::new(CedarDecider::new(Arc::new(DecisionRecorder::tracing()))),
+            digester: Arc::new(HmacHistoryDigester::keyless()),
+            on_policy_unavailable: OnUnavailable::Closed,
+            load_timeout: Duration::from_secs(2),
+            detection: true,
+        };
+        Arc::new(McpProxy::new(
+            clients,
+            cache,
+            StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal),
+            settings,
+            policy,
+        ))
     });
     let app = router(AppState {
         decision_trace: None,

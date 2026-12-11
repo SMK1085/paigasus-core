@@ -447,6 +447,14 @@ impl ToolHistory {
         Some(LinkedRequest { session, pending })
     }
 
+    /// The session of a request whose session id the caller derived itself, with no lookup and no
+    /// write (SMA-756 § 5.4.4: an MCP request has no conversation to link). It has no request-level
+    /// finding and a fresh store budget of this history.
+    #[must_use]
+    pub fn derived_session(&self, org: Uuid, session: Uuid, turn: i64) -> Arc<SessionContext> {
+        Arc::new(SessionContext::new(org, session, turn, Findings::new(), StoreBudget::new(self.deadline)))
+    }
+
     /// After the admission. A store error is counted (op `write`); the request continues.
     pub async fn commit(&self, pending: PendingWrite) {
         let PendingWrite { session, mut request } = pending;

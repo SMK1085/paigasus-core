@@ -12,8 +12,10 @@
 //! - `GET` takes an open-stream slot (§ 5.10) and refuses `Last-Event-ID` (§ 5.4.6).
 //! - Every request other than `initialize` must carry a supported `MCP-Protocol-Version` (§ 5.3).
 //!
-//! `tools/list` and `tools/call` are forwarded unchanged here; the tool decisions come in a later
-//! step of SMA-756. An SSE answer (`text/event-stream`) goes through the relay of [`super::sse`]:
+//! `tools/call` is decided before the send ([`super::decisions`]): a malformed call gets its
+//! JSON-RPC error, a blocked call gets the notice result, and neither reaches the server. A
+//! `tools/list` result is decided when it comes back, on a JSON answer and on an SSE answer, and
+//! the hidden tools are removed from it. An SSE answer (`text/event-stream`) goes through the relay of [`super::sse`]:
 //! a `POST` stream ends with the response of its call, a `GET` stream holds its stream slot in the
 //! client body. An SSE answer to `initialize` is read up to its response and answered as JSON, so
 //! the client never gets the session of a refused version.
@@ -24,8 +26,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{
-    Class, Direction, JsonRpcError, Kind, Message, NEWEST_VERSION, Route, SUPPORTED_VERSIONS, check_version_header, classify, error_response, parse_message, rewrite_initialize_request,
-    rewrite_initialize_result,
+    Class, Direction, JsonRpcError, Kind, Message, NEWEST_VERSION, Route, SUPPORTED_VERSIONS, call_request, check_version_header, classify, error_response, filter_list, parse_message,
+    rewrite_initialize_request, rewrite_initialize_result,
 };
 use paigasus_net_guard::redact_url;
 use paigasus_observability::names;
@@ -35,7 +37,8 @@ use secrecy::SecretString;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::sse::{PendingCall, RelayCtx, first_response, relay_stream};
+use super::decisions::{CallOutcome, McpCtx, McpDecisions, McpPolicy};
+use super::sse::{PendingCall, RelayCtx, ResultDecision, first_response, relay_stream};
 use super::streams::{StreamCounter, StreamGuard};
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::mcp::{McpClients, UpstreamRequest, UpstreamResponse};
@@ -102,6 +105,12 @@ impl std::fmt::Debug for ClientHeaders {
 pub struct McpCall {
     pub org: Uuid,
     pub principal: String,
+    /// The scope PRN of the caller (`context.request.scope`).
+    pub scope: String,
+    /// The API key id of the caller, `None` for an OIDC caller (`context.request.key`).
+    pub api_key_id: Option<String>,
+    /// The request id of the gateway, for the decision records.
+    pub request_id: Option<String>,
     pub route: McpRoute,
 }
 
@@ -161,13 +170,16 @@ pub struct McpProxy {
     cache: Arc<PolicyCache>,
     streams: StreamCounter,
     settings: McpSettings,
+    decisions: Arc<McpDecisions>,
 }
 
 impl McpProxy {
+    /// `policy` is the tool policy of the gateway: the MCP path has no mode without it (§ 5.12).
     #[must_use]
-    pub fn new(clients: McpClients, cache: Arc<PolicyCache>, streams: StreamCounter, settings: McpSettings) -> Self {
+    pub fn new(clients: McpClients, cache: Arc<PolicyCache>, streams: StreamCounter, settings: McpSettings, policy: McpPolicy) -> Self {
         McpProxy {
             clients: Arc::new(clients),
+            decisions: Arc::new(McpDecisions::new(Arc::clone(&cache), policy)),
             cache,
             streams,
             settings,
@@ -215,11 +227,38 @@ impl McpProxy {
         };
         let id = message.id.clone().unwrap_or(Value::Null);
         let (class, route) = classify(Direction::ToServer, &message, false);
+        // The decision facts of a `tools/list` page, for its result.
+        let mut list = None;
         let outgoing = match route {
-            // `tools/call` (`Decide`) is forwarded unchanged until the tool decisions land.
-            Route::Forward | Route::Decide => {
+            Route::Forward => {
+                if class == Class::ToolsList {
+                    list = Some(Arc::new(self.decisions.context(call, headers.session.as_ref()).await));
+                }
                 count(Direction::ToServer, class.as_str(), "forwarded");
                 body
+            }
+            // `tools/call`: the decision comes before any byte goes upstream (§ 5.5.3).
+            Route::Decide => {
+                let request = match call_request(&message) {
+                    Ok(request) => request,
+                    Err(e) => {
+                        count(Direction::ToServer, class.as_str(), "answered");
+                        return Ok(McpAnswer::json_rpc(200, &error_response(&id, &e)));
+                    }
+                };
+                let ctx = self.decisions.context(call, headers.session.as_ref()).await;
+                match self.decisions.decide_call(&ctx, &request).await {
+                    CallOutcome::Notice(notice) => {
+                        count(Direction::ToServer, class.as_str(), "refused");
+                        return Ok(McpAnswer::json_rpc(200, &notice));
+                    }
+                    // The call event stays pending in the history; the result decision (Task 14)
+                    // links the observed result to it.
+                    CallOutcome::Forward { pending: _ } => {
+                        count(Direction::ToServer, class.as_str(), "forwarded");
+                        body
+                    }
+                }
             }
             Route::Rewrite => match rewrite_initialize_request(&message) {
                 Ok(value) => {
@@ -267,7 +306,7 @@ impl McpProxy {
         };
         let response = self.send(call, request).await?;
         match response.outcome {
-            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot).await,
+            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot, list).await,
             other => self.other_status(other, response).await,
         }
     }
@@ -365,8 +404,19 @@ impl McpProxy {
     }
 
     /// The 200 answer to a `POST`. `slot` is the stream slot of the request: an SSE answer moves it
-    /// into the relay, every other answer frees it on return.
-    async fn answer(&self, call: &McpCall, headers: &ClientHeaders, sent: &Message, sent_class: Class, response: UpstreamResponse, slot: Option<StreamGuard>) -> Result<McpAnswer, GatewayError> {
+    /// into the relay, every other answer frees it on return. `list` is the decision context of a
+    /// `tools/list` request: its result is filtered on both answer types.
+    #[allow(clippy::too_many_arguments)]
+    async fn answer(
+        &self,
+        call: &McpCall,
+        headers: &ClientHeaders,
+        sent: &Message,
+        sent_class: Class,
+        response: UpstreamResponse,
+        slot: Option<StreamGuard>,
+        list: Option<Arc<McpCtx>>,
+    ) -> Result<McpAnswer, GatewayError> {
         let session = response.head.session.clone();
         let content_type = response.head.content_type.clone();
         // A notification or a response from the client has no answer to wait for.
@@ -385,11 +435,24 @@ impl McpProxy {
                 // The answer is JSON to the client, so the JSON time limit bounds the read.
                 ctx.max_stream = self.clients.json_timeout();
                 return match first_response(response.into_stream(), expected.clone(), ctx).await {
-                    Some(bytes) => self.json_answer(call, headers, sent_class, expected, session, None, bytes).await,
+                    Some(bytes) => self.json_answer(call, headers, sent_class, expected, session, None, bytes, None).await,
                     None => Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))),
                 };
             }
-            let body = relay_stream(response.into_stream(), Some(PendingCall::pass(expected.clone())), ctx);
+            let pending = match list {
+                Some(list) => {
+                    let decisions = Arc::clone(&self.decisions);
+                    PendingCall::with_decider(
+                        expected.clone(),
+                        Box::new(move |reply: &Message| {
+                            let out = filtered_list(&decisions, &list, reply).map_or(ResultDecision::Pass, ResultDecision::Replace);
+                            Box::pin(async move { out })
+                        }),
+                    )
+                }
+                None => PendingCall::pass(expected.clone()),
+            };
+            let body = relay_stream(response.into_stream(), Some(pending), ctx);
             return Ok(McpAnswer::Stream { session, body: Box::pin(body) });
         }
         if !is_json(content_type.as_ref()) {
@@ -401,7 +464,7 @@ impl McpProxy {
             count(Direction::ToClient, sent_class.as_str(), "dropped");
             return Ok(McpAnswer::Empty { status: 202, session });
         };
-        self.json_answer(call, headers, sent_class, expected, session, content_type, bytes).await
+        self.json_answer(call, headers, sent_class, expected, session, content_type, bytes, list).await
     }
 
     /// The context of an SSE relay on the route of `call`.
@@ -432,6 +495,7 @@ impl McpProxy {
         session: Option<HeaderValue>,
         content_type: Option<HeaderValue>,
         bytes: Bytes,
+        list: Option<Arc<McpCtx>>,
     ) -> Result<McpAnswer, GatewayError> {
         let unavailable = || McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE));
         let Ok(reply) = parse_message(&bytes) else {
@@ -480,6 +544,15 @@ impl McpProxy {
                 }
             },
             Route::Forward => {
+                if let Some(filtered) = list.and_then(|list| filtered_list(&self.decisions, &list, &reply)) {
+                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    return Ok(McpAnswer::Body {
+                        status: 200,
+                        content_type: HeaderValue::from_static(APPLICATION_JSON),
+                        body: Bytes::from(filtered.to_string()),
+                        session,
+                    });
+                }
                 count(Direction::ToClient, class.as_str(), "forwarded");
                 Ok(McpAnswer::Body {
                     status: 200,
@@ -520,6 +593,19 @@ impl McpProxy {
             Err(_) => tracing::debug!(target_url = %redact_url(call.route.url.as_str()), "MCP session DELETE timed out"),
         }
     }
+}
+
+/// The `tools/list` response `reply` without the tools that the list decision hides, or `None`
+/// when it hides none (the server's bytes then pass) or `reply` is an error.
+fn filtered_list(decisions: &McpDecisions, ctx: &McpCtx, reply: &Message) -> Option<Value> {
+    let result = reply.value.get("result")?;
+    let outcome = decisions.decide_list(ctx, result);
+    if outcome.hidden.is_empty() {
+        return None;
+    }
+    let mut out = reply.value.clone();
+    out["result"] = filter_list(result, &outcome.hidden);
+    Some(out)
 }
 
 /// A random v4 id for the one request id header (§ 5.2.4).

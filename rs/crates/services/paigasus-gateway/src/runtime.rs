@@ -44,7 +44,7 @@ use crate::application::detectors::judge_cache::JudgeCache;
 use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
-use crate::application::mcp::{McpProxy, McpSettings, StreamCounter};
+use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::config::{
@@ -621,14 +621,29 @@ pub async fn build_policy_events(config: &GatewayConfig, cache: &Arc<PolicyCache
 ///
 /// # Errors
 ///
-/// `[mcp] enabled = true` with no tool-policy cache (boot validation refuses that first), or an
-/// MCP client that does not build (an unreadable `[mcp] extra_ca_bundle_path`).
-pub async fn build_mcp(config: &GatewayConfig, cache: Option<&Arc<PolicyCache>>) -> anyhow::Result<Option<Arc<McpProxy>>> {
+/// `[mcp] enabled = true` with no tool policy (boot validation refuses that first), a history key
+/// that does not build, or an MCP client that does not build (an unreadable `[mcp]
+/// extra_ca_bundle_path`).
+pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow::Result<Option<Arc<McpProxy>>> {
     if !config.mcp.enabled {
         return Ok(None);
     }
-    let Some(cache) = cache else {
+    let (Some((cache, _)), Some(decider)) = (rt.policy.as_ref(), rt.cedar.as_ref()) else {
         anyhow::bail!("[mcp] enabled = true needs [tool_policy] enabled = true with source = {{ kind = \"iam\" }}");
+    };
+    // The session id of P-5 uses the current history key. With no `[tool_history]` there is no key,
+    // and each request is its own session.
+    let digester = match config.tool_history.as_ref() {
+        Some(history) => HmacHistoryDigester::from_config(history).map_err(anyhow::Error::msg)?,
+        None => HmacHistoryDigester::keyless(),
+    };
+    let tool_policy = config.tool_policy.settings();
+    let policy = McpPolicy {
+        decider: Arc::clone(decider),
+        digester: Arc::new(digester),
+        on_policy_unavailable: tool_policy.on_policy_unavailable,
+        load_timeout: tool_policy.load_timeout,
+        detection: config.tool_policy.detector_settings(config.default_detector_scan_bytes()).enabled,
     };
     let lookup: Arc<dyn paigasus_net_guard::Lookup> = Arc::new(paigasus_net_guard::SystemLookup);
     let deps = resolve_dependencies(&config.dependency_hosts(), lookup.as_ref(), DependencyResolve::default()).await?;
@@ -636,14 +651,14 @@ pub async fn build_mcp(config: &GatewayConfig, cache: Option<&Arc<PolicyCache>>)
     let settings = McpSettings {
         max_request_bytes: config.mcp.max_request_bytes,
         max_response_bytes: config.mcp.max_response_bytes,
-        registry_timeout: config.tool_policy.settings().load_timeout,
+        registry_timeout: tool_policy.load_timeout,
         sse_idle_timeout: Duration::from_millis(config.mcp.sse_idle_timeout_ms),
         sse_max_stream: Duration::from_secs(config.mcp.sse_max_stream_secs),
         max_event_bytes: config.mcp.max_event_bytes,
     };
     let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
     tracing::info!("the MCP routes are on (SMA-756)");
-    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings))))
+    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings, policy))))
 }
 
 /// How [`resolve_dependencies`] waits for DNS at boot.

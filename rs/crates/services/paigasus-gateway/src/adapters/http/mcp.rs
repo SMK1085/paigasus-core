@@ -34,7 +34,7 @@ use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use crate::adapters::mcp::client::{MCP_PROTOCOL_VERSION, MCP_SESSION_ID};
 use crate::application::mcp::{ClientHeaders, McpAnswer, McpCall, McpProxy};
-use crate::domain::{CallerContext, org_of};
+use crate::domain::{CallerContext, Credential, org_of};
 
 /// The client header that carries the upstream credential (§ 5.2.3).
 pub const UPSTREAM_AUTHORIZATION: &str = "paigasus-upstream-authorization";
@@ -94,6 +94,12 @@ async fn admit(state: &AppState, label: &str, caller: Option<Extension<CallerCon
         McpCall {
             org,
             principal: caller.principal_prn,
+            scope: caller.scope_prn,
+            api_key_id: match caller.credential {
+                Credential::ApiKey { key_id } => Some(key_id),
+                _ => None,
+            },
+            request_id: paigasus_observability::current_ids().map(|ids| ids.request_id.to_string()),
             route,
         },
     ))
