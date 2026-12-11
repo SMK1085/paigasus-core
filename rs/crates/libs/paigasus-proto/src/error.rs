@@ -266,6 +266,12 @@ mod tests {
         "decision-export-key-scope",
         "decision-export-too-large",
         "decision-export-unavailable",
+        // Gateway MCP proxy (SMA-756)
+        "mcp-server-not-found",
+        "mcp-registry-unavailable",
+        "mcp-upstream-unavailable",
+        "mcp-upstream-unauthorized",
+        "mcp-protocol-unsupported",
         // Shared
         "internal",
         "invalid-request-body",
@@ -299,7 +305,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 115, "the registry should hold 115 reasons");
+        assert_eq!(actual.len(), 120, "the registry should hold 120 reasons");
     }
 
     #[test]

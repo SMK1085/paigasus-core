@@ -196,6 +196,16 @@ pub enum GatewayError {
     DecisionExportTooLarge { max_events: u32 },
     /// The decision trace store could not answer → 503. Retryable.
     DecisionExportUnavailable,
+    /// The MCP route names a server the organization has not registered, or has disabled → 404. Not retryable.
+    McpServerNotFound,
+    /// The gateway could not read the MCP server registry → 503. Retryable.
+    McpRegistryUnavailable,
+    /// The gateway could not reach the MCP server, or the address check refused it → 502. Retryable.
+    McpUpstreamUnavailable,
+    /// The MCP server refused the upstream credential → 502. Not retryable.
+    McpUpstreamUnauthorized,
+    /// The MCP request uses a protocol version or era the gateway does not support → 400. Not retryable.
+    McpProtocolUnsupported,
 }
 
 /// Map a request-side tool-policy refusal (SMA-776 § 6.5). An unreadable turn and an unknown
@@ -430,6 +440,41 @@ impl GatewayError {
                 None,
                 "The decision trace is temporarily unavailable. Try again later.",
             ),
+            GatewayError::McpServerNotFound => (
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                Some("mcp-server-not-found"),
+                None,
+                "The MCP server is not registered for this organization.",
+            ),
+            GatewayError::McpRegistryUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                Some("mcp-registry-unavailable"),
+                None,
+                "The MCP server registry is temporarily unavailable. Try again later.",
+            ),
+            GatewayError::McpUpstreamUnavailable => (
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                Some("mcp-upstream-unavailable"),
+                None,
+                "The MCP server is unavailable. Try again later.",
+            ),
+            GatewayError::McpUpstreamUnauthorized => (
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                Some("mcp-upstream-unauthorized"),
+                None,
+                "The MCP server refused the upstream credential.",
+            ),
+            GatewayError::McpProtocolUnsupported => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                Some("mcp-protocol-unsupported"),
+                None,
+                "The MCP protocol version is not supported.",
+            ),
         }
     }
 
@@ -467,7 +512,13 @@ impl GatewayError {
     /// status-class guess this replaces.
     pub fn retryable(self) -> Retryable {
         match self {
-            Self::IamUnavailable | Self::UpstreamUnavailable | Self::UpstreamTimeout | Self::RateLimited { .. } | Self::DecisionExportUnavailable => Retryable::Yes,
+            Self::IamUnavailable
+            | Self::UpstreamUnavailable
+            | Self::UpstreamTimeout
+            | Self::RateLimited { .. }
+            | Self::DecisionExportUnavailable
+            | Self::McpRegistryUnavailable
+            | Self::McpUpstreamUnavailable => Retryable::Yes,
             Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse => Retryable::Unknown,
             Self::MissingBearer
             | Self::InvalidCredential
@@ -488,7 +539,10 @@ impl GatewayError {
             | Self::DecisionExportKeyScope
             | Self::DecisionExportRootKey
             | Self::DecisionExportTooLarge { .. }
-            | Self::BudgetExhausted { .. } => Retryable::No,
+            | Self::BudgetExhausted { .. }
+            | Self::McpServerNotFound
+            | Self::McpUpstreamUnauthorized
+            | Self::McpProtocolUnsupported => Retryable::No,
         }
     }
 
@@ -857,15 +911,41 @@ mod tests {
 
         for err in GatewayError::iter() {
             let want = match err {
-                GatewayError::IamUnavailable | GatewayError::UpstreamUnavailable | GatewayError::UpstreamTimeout | GatewayError::RateLimited { .. } | GatewayError::DecisionExportUnavailable => {
-                    Retryable::Yes
-                }
+                GatewayError::IamUnavailable
+                | GatewayError::UpstreamUnavailable
+                | GatewayError::UpstreamTimeout
+                | GatewayError::RateLimited { .. }
+                | GatewayError::DecisionExportUnavailable
+                | GatewayError::McpRegistryUnavailable
+                | GatewayError::McpUpstreamUnavailable => Retryable::Yes,
                 GatewayError::Internal | GatewayError::MissingScope | GatewayError::ToolInterceptionMalformedResponse => Retryable::Unknown,
                 GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge => Retryable::No,
                 _ => Retryable::No,
             };
             assert_eq!(err.retryable(), want, "{err:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_errors_map_to_their_status_and_reason() {
+        use paigasus_proto::paigasus::common::v1::ErrorReason;
+
+        for (err, status, reason) in [
+            (GatewayError::McpServerNotFound, 404, ErrorReason::McpServerNotFound),
+            (GatewayError::McpRegistryUnavailable, 503, ErrorReason::McpRegistryUnavailable),
+            (GatewayError::McpUpstreamUnavailable, 502, ErrorReason::McpUpstreamUnavailable),
+            (GatewayError::McpUpstreamUnauthorized, 502, ErrorReason::McpUpstreamUnauthorized),
+            (GatewayError::McpProtocolUnsupported, 400, ErrorReason::McpProtocolUnsupported),
+        ] {
+            let resp = err.into_response();
+            assert_eq!(resp.status().as_u16(), status, "{err:?}");
+            let body = body_json(resp).await;
+            let code = body["error"]["code"].as_str().unwrap();
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{err:?} emits {code:?}");
+        }
+        assert_eq!(GatewayError::McpRegistryUnavailable.retryable(), paigasus_observability::Retryable::Yes);
+        assert_eq!(GatewayError::McpUpstreamUnavailable.retryable(), paigasus_observability::Retryable::Yes);
+        assert_eq!(GatewayError::McpServerNotFound.retryable(), paigasus_observability::Retryable::No);
     }
 
     #[tokio::test]
