@@ -27,6 +27,10 @@ pub enum CidrParseError {
     HostBits,
 }
 
+fn is_mapped(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some())
+}
+
 fn mask(bits: u128, width: u32, prefix: u32) -> u128 {
     let shift = width - prefix;
     if shift >= 128 { 0 } else { bits & (u128::MAX << shift) }
@@ -61,9 +65,11 @@ impl Cidr {
     /// True when the address is in the block. The canonical form of the address is tested, so a
     /// mapped IPv6 form matches an IPv4 block. The address as written is tested too, because the
     /// canonical form of `::1` is the IPv4 address `0.0.0.1`, and `::1/128` must still match it.
+    /// An IPv4-mapped address (`::ffff:0:0/96`) is judged by its IPv4 form only, so `::/0` does
+    /// not allow `::ffff:127.0.0.1`.
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
-        self.contains_exact(canonical(ip)) || self.contains_exact(ip)
+        self.contains_exact(canonical(ip)) || (!is_mapped(ip) && self.contains_exact(ip))
     }
 
     fn contains_exact(&self, ip: IpAddr) -> bool {
@@ -96,6 +102,9 @@ mod tests {
         assert!(all6.contains("2606::1".parse().unwrap()) && !all6.contains("8.8.8.8".parse().unwrap()));
         let lo: Cidr = "::1/128".parse().unwrap();
         assert!(lo.contains("::1".parse().unwrap()) && !lo.contains("::2".parse().unwrap()));
+        assert!(!all6.contains("::ffff:127.0.0.1".parse().unwrap()) && !all6.contains("::ffff:169.254.169.254".parse().unwrap()));
+        assert!(lo.contains("::1".parse().unwrap()));
+        assert!("127.0.0.0/8".parse::<Cidr>().unwrap().contains("::ffff:127.0.0.1".parse().unwrap()));
         assert!("::1/129".parse::<Cidr>().is_err());
         assert!("10.0.0.0".parse::<Cidr>().is_err());
         assert!("nope/8".parse::<Cidr>().is_err());

@@ -6,9 +6,13 @@
 pub mod address;
 pub mod cidr;
 pub mod policy;
+#[cfg(feature = "resolver")]
 pub mod resolver;
 
-pub use address::{canonical, is_global, literal_ip, redact_url};
+#[cfg(feature = "resolver")]
+pub use address::literal_ip;
+pub use address::{canonical, is_global, redact_url};
 pub use cidr::{Cidr, CidrParseError};
 pub use policy::AddressPolicy;
+#[cfg(feature = "resolver")]
 pub use resolver::{FilteringResolver, Lookup, SystemLookup, TargetRefused};

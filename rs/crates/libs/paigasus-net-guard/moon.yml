@@ -10,3 +10,9 @@ language: 'rust'
 # dependencies. Asserted to strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams: []
+
+tasks:
+  test:
+    # The resolver tests need the `resolver` feature, which is off by default. Deliberately `args:`
+    # so Moon appends it to the inherited `cargo nextest run` command.
+    args: ['--features', 'resolver']

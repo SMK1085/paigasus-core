@@ -9,14 +9,19 @@ rust-version.workspace = true
 authors.workspace = true
 publish = false
 
+[features]
+# The DNS resolver, `literal_ip` and their I/O dependencies. Off by default, so a pure consumer
+# (the agent host core crate) takes only `address`, `cidr` and `policy`.
+resolver = ["dep:futures", "dep:reqwest", "dep:tokio"]
+
 [dependencies]
-futures = { workspace = true }
-reqwest = { workspace = true }
+futures = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "net"] }
 
 [lints]
 workspace = true

@@ -89,6 +89,7 @@ pub fn is_global(ip: IpAddr) -> bool {
 /// The IP address of a URL host, when the host is an IP literal. The WHATWG parser of `url` reads
 /// every IPv4 form (`2130706433`, `0x7f.1`) as the plain address, so the result is the address the
 /// connection would use. A domain name gives `None`.
+#[cfg(feature = "resolver")]
 pub fn literal_ip(url: &reqwest::Url) -> Option<IpAddr> {
     // The parser has already turned every `Host::Ipv4` and `Host::Ipv6` into its canonical text.
     // `host_str` brackets an IPv6 address.
@@ -186,6 +187,7 @@ mod tests {
         assert_eq!(canonical("2606::1".parse().unwrap()), "2606::1".parse::<IpAddr>().unwrap());
     }
 
+    #[cfg(feature = "resolver")]
     #[test]
     fn literal_ip_canonicalises_legacy_forms() {
         for (u, ip) in [
