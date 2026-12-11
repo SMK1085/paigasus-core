@@ -86,7 +86,7 @@ use paigasus_iam_core::{AuthzError, PolicyStore, RoleGrantStore};
 use paigasus_observability::names;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::RwLock;
@@ -127,9 +127,10 @@ pub struct PolicySnapshot {
     load_seq: AtomicU64,
     /// Single-flight gate: at most one reload runs at a time. A stale [`Self::reload_if_stale`]
     /// caller waits for the gate when a reload is in flight, so its decision sees the new grant
-    /// or revoke. The waiter then finds the snapshot fresh and does not compile again. Without
-    /// this, every in-flight request observing the same staleness runs its own full recompile
-    /// (a pre-existing herd, SMA-470 §3.4 guard 1).
+    /// or revoke. The wait is bounded by [`RELOAD_WAIT_BOUND`]. A waiter that finds the snapshot
+    /// fresh does not compile again. A waiter does not repeat an attempt that failed while it
+    /// waited. Without this gate, every in-flight request observing the same staleness runs
+    /// its own full recompile (a pre-existing herd, SMA-470 §3.4 guard 1).
     ///
     /// [`Self::reload_now`] takes the SAME gate with a blocking `lock` too: it is the TTL
     /// backstop, the only thing that can refresh a provisional stamp, so it must never be
@@ -141,7 +142,20 @@ pub struct PolicySnapshot {
     /// in-process loads claim their `load_seq` and install in the same order — the
     /// monotonic-write guard is left as a defence for the direct (test/`new`) call paths.
     reload_gate: AsyncMutex<()>,
+    /// Counts finished reload attempts (success or failure). Written only while the gate is
+    /// held. A waiter reads it BEFORE it waits for the gate: if it moved while the waiter
+    /// waited, an attempt finished in that time (see `last_attempt_failed`).
+    attempts: AtomicU64,
+    /// Whether the most recent finished attempt failed. Written only while the gate is held.
+    /// A waiter does not repeat a load that failed while it waited: it decides on the
+    /// last-known-good snapshot (fail-open, D1), as a `try_lock` loser did before.
+    last_attempt_failed: AtomicBool,
 }
+
+/// The longest a stale [`PolicySnapshot::reload_if_stale`] caller waits for the reload gate.
+/// When it expires, the call decides on the current snapshot (fail-open, D1) so a slow or hung
+/// load cannot hold every decision on the replica. A load normally takes milliseconds.
+const RELOAD_WAIT_BOUND: Duration = Duration::from_secs(2);
 
 impl PolicySnapshot {
     /// Loads every policy/template + role grant, compiles them, and stamps the result with
@@ -166,6 +180,8 @@ impl PolicySnapshot {
             }),
             load_seq,
             reload_gate: AsyncMutex::new(()),
+            attempts: AtomicU64::new(0),
+            last_attempt_failed: AtomicBool::new(false),
         })
     }
 
@@ -192,9 +208,15 @@ impl PolicySnapshot {
     /// (the counter was unreadable at the last load) suppresses request-driven reloads
     /// entirely, and the single-flight gate caps concurrent reloads at one. A stale caller
     /// waits for an in-flight reload, so its decision sees the new grant or revoke. There is
-    /// still one compile per bump. Both guards are evaluated TWICE — once cheaply up front, once again after the gate is held — because the
-    /// `policy_gen` read between them is a Redis round-trip the gate does not cover; see the
-    /// inline TOCTOU note.
+    /// one compile per waiting cohort. A burst of bumps can add one redundant compile.
+    /// Both guards are evaluated TWICE — once cheaply up front, once again after the gate is
+    /// held — because the `policy_gen` read between them is a Redis round-trip the gate does
+    /// not cover; see the inline TOCTOU note.
+    ///
+    /// The wait is bounded. It ends after [`RELOAD_WAIT_BOUND`], and the call then returns `Ok`
+    /// and decides on the current snapshot (counted as `outcome="wait_timed_out"`). A waiter
+    /// also does not repeat a load that failed while it waited. Both keep the fail-open
+    /// behaviour (D1) when Postgres is slow or down.
     ///
     /// Still returns `Err` when `policy_gen()` itself errors — every caller
     /// (`CedarAuthorizer::is_authorized`, [`Self::spawn_reload`]) logs and swallows it, so a
@@ -222,7 +244,28 @@ impl PolicySnapshot {
         // already in flight. A `try_lock` here let parallel decisions run on the old snapshot
         // during a reload: a fresh grant was refused, and a revoked grant was still allowed. The
         // re-check below stops a waiter from compiling again once the in-flight reload installed.
-        let _guard = self.reload_gate.lock().await;
+        // Read the attempt count BEFORE the wait, so a finished attempt is seen after it.
+        let attempts_before = self.attempts.load(Ordering::SeqCst);
+        let Ok(_guard) = tokio::time::timeout(RELOAD_WAIT_BOUND, self.reload_gate.lock()).await else {
+            // A slow or hung load must not hold every decision (D1). No PII here: only generations.
+            tracing::warn!(
+                current_gen,
+                observed_gen = store_gen,
+                wait_secs = RELOAD_WAIT_BOUND.as_secs(),
+                "policy_snapshot: gave up waiting for an in-flight reload — deciding on the current snapshot"
+            );
+            counter!(names::IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL, "outcome" => "wait_timed_out").increment(1);
+            return Ok(());
+        };
+        if self.attempts.load(Ordering::SeqCst) != attempts_before && self.last_attempt_failed.load(Ordering::SeqCst) {
+            // An attempt failed while this call waited. Repeating it would queue every stale
+            // decision behind a chain of failing loads. Decide on the last-known-good snapshot.
+            tracing::debug!(
+                observed_gen = store_gen,
+                "policy_snapshot: a reload failed while this call waited — not retrying, deciding on the current snapshot"
+            );
+            return Ok(());
+        }
         // TOCTOU re-check — deliberate, do not "simplify" it away. The `policy_gen()` read above
         // is a Redis round-trip, and the gate was NOT held across it; while Redis is flapping it
         // can stall for seconds. A concurrent `reload_now` (the TTL backstop takes this same gate
@@ -246,10 +289,12 @@ impl PolicySnapshot {
                 // fact that this attempt failed. `install_if_fresher` never runs on this path,
                 // so it can't count `failed` on this caller's behalf.
                 counter!(names::IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL, "outcome" => "failed").increment(1);
+                self.record_attempt(true);
                 return Err(err);
             }
         };
         self.install_if_fresher(compiled, seq, stamp_trusted).await;
+        self.record_attempt(false);
         Ok(())
     }
 
@@ -276,11 +321,19 @@ impl PolicySnapshot {
                 // `IamPolicySnapshotReloadsStalled` alert exists to catch (bounded label, never
                 // the error text; see the sibling comment in `reload_if_stale`).
                 counter!(names::IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL, "outcome" => "failed").increment(1);
+                self.record_attempt(true);
                 return Err(err);
             }
         };
         self.install_if_fresher(compiled, seq, trusted).await;
+        self.record_attempt(false);
         Ok(())
+    }
+
+    /// Records a finished reload attempt. Call it only while `reload_gate` is held.
+    fn record_attempt(&self, failed: bool) {
+        self.last_attempt_failed.store(failed, Ordering::SeqCst);
+        self.attempts.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Test-only access to the TTL backstop's unconditional reload, so sibling modules'
@@ -477,6 +530,10 @@ mod tests {
         gen_counter: AtomicU64,
         bump_during_list: AtomicU64,
         park_armed: AtomicBool,
+        /// When set, the parked `list_all()` returns `Err` after it is released.
+        fail_after_park: AtomicBool,
+        /// Counts `policy_gen()` calls, so a test can tell that a caller has passed its read.
+        gen_reads: AtomicU64,
         list_parked: Notify,
         list_released: Notify,
     }
@@ -488,6 +545,8 @@ mod tests {
                 gen_counter: AtomicU64::new(0),
                 bump_during_list: AtomicU64::new(0),
                 park_armed: AtomicBool::new(false),
+                fail_after_park: AtomicBool::new(false),
+                gen_reads: AtomicU64::new(0),
                 list_parked: Notify::new(),
                 list_released: Notify::new(),
             }
@@ -513,6 +572,11 @@ mod tests {
         /// park can happen before or after this call.
         async fn await_parked_list(&self) {
             self.list_parked.notified().await;
+        }
+
+        /// Makes the parked `list_all()` fail once it is released.
+        fn fail_parked_list(&self) {
+            self.fail_after_park.store(true, Ordering::SeqCst);
         }
 
         fn release_parked_list(&self) {
@@ -541,6 +605,9 @@ mod tests {
             if self.park_armed.swap(false, Ordering::SeqCst) {
                 self.list_parked.notify_one();
                 self.list_released.notified().await;
+                if self.fail_after_park.swap(false, Ordering::SeqCst) {
+                    return Err(AuthzError::Backend("simulated postgres failure".into()));
+                }
             }
             Ok(docs)
         }
@@ -562,6 +629,7 @@ mod tests {
         }
 
         async fn policy_gen(&self) -> Result<u64, AuthzError> {
+            self.gen_reads.fetch_add(1, Ordering::SeqCst);
             Ok(self.gen_counter.load(Ordering::SeqCst))
         }
 
@@ -1164,7 +1232,7 @@ mod tests {
         handle.await.expect("the reload loop exits cleanly on shutdown");
     }
 
-    /// SMA-470 §3.4 guard 1, the ASYMMETRY between the two callers of `reload_gate`:
+    /// SMA-470 §3.4 guard 1, the TTL backstop and the gate:
     /// `reload_if_stale` and `reload_now` — the TTL backstop — both take it with a BLOCKING
     /// `lock` (see `a_stale_caller_waits_for_the_in_flight_reload_and_sees_its_result` for the
     /// first). The backstop must never be skipped.
@@ -1243,7 +1311,7 @@ mod tests {
     ///
     /// Call A takes the gate and parks inside `list_all`. Call B starts while A holds the gate.
     /// B must stay pending until A finishes, and the snapshot must hold the grant when B returns.
-    /// Exactly one load runs for the bump. Runs on the current-thread runtime with no clock: a
+    /// Exactly one load runs for the cohort. Runs on the current-thread runtime with no clock: a
     /// spawned task runs to its first pending await before this task is polled again.
     #[tokio::test]
     async fn a_stale_caller_waits_for_the_in_flight_reload_and_sees_its_result() {
@@ -1269,6 +1337,7 @@ mod tests {
         // A is parked inside `list_all` and holds the gate.
         policies_store.await_parked_list().await;
 
+        let reads_before_b = policies_store.gen_reads.load(Ordering::SeqCst);
         let call_b = tokio::spawn({
             let snapshot = snapshot.clone();
             async move {
@@ -1277,8 +1346,11 @@ mod tests {
                 Ok::<_, AuthzError>(snapshot.current().await.policy_set.policy(&grant_policy_id(grant_id)).is_some())
             }
         });
-        // Let B run to its first pending await.
-        tokio::task::yield_now().await;
+        // Let B run until it has read `policy_gen`. In the same poll it then reaches the gate and
+        // parks there, so a check after this point cannot pass only because B did not start.
+        while policies_store.gen_reads.load(Ordering::SeqCst) == reads_before_b {
+            tokio::task::yield_now().await;
+        }
         assert!(!call_b.is_finished(), "a stale caller must wait for the in-flight reload, not decide on the old snapshot");
 
         policies_store.release_parked_list();
@@ -1290,7 +1362,90 @@ mod tests {
         assert_eq!(
             snapshot.load_seq.load(Ordering::SeqCst) - seq_before,
             1,
-            "one compile per bump: B must not reload again after A installed"
+            "one compile for the cohort: B must not reload again after A installed"
         );
+    }
+
+    /// A load that FAILS while callers wait must not be repeated by each waiter. Every waiter
+    /// decides on the last-known-good snapshot (fail-open, D1), as a `try_lock` loser did. Without
+    /// this, N stale decisions run N serial failing loads.
+    #[tokio::test]
+    async fn waiters_do_not_repeat_a_load_that_failed_while_they_waited() {
+        let policies_store = Arc::new(FakePolicyStore::new(vec![org_admin_template()]));
+        let policies: Arc<dyn PolicyStore> = policies_store.clone();
+        let grants: Arc<dyn RoleGrantStore> = Arc::new(FakeRoleGrantStore::new(vec![]));
+        let snapshot = Arc::new(PolicySnapshot::new(policies, grants).await.expect("build succeeds"));
+        let before = snapshot.current().await;
+
+        policies_store.park_next_list();
+        policies_store.fail_parked_list();
+        policies_store.bump_policy_gen().await.unwrap();
+        let seq_before = snapshot.load_seq.load(Ordering::SeqCst);
+
+        let call_a = tokio::spawn({
+            let snapshot = snapshot.clone();
+            async move { snapshot.reload_if_stale().await }
+        });
+        policies_store.await_parked_list().await;
+
+        let mut waiters = Vec::new();
+        for _ in 0..2 {
+            let reads_before = policies_store.gen_reads.load(Ordering::SeqCst);
+            waiters.push(tokio::spawn({
+                let snapshot = snapshot.clone();
+                async move { snapshot.reload_if_stale().await }
+            }));
+            while policies_store.gen_reads.load(Ordering::SeqCst) == reads_before {
+                tokio::task::yield_now().await;
+            }
+        }
+        assert!(waiters.iter().all(|w| !w.is_finished()), "both waiters wait for the in-flight attempt");
+
+        policies_store.release_parked_list();
+        assert!(call_a.await.expect("call A joins").is_err(), "the attempt that failed reports its error to its own caller");
+        for waiter in waiters {
+            waiter.await.expect("waiter joins").expect("a waiter returns Ok and decides on the last-known-good snapshot");
+        }
+
+        assert_eq!(
+            snapshot.load_seq.load(Ordering::SeqCst) - seq_before,
+            1,
+            "exactly one load attempt: the waiters must not repeat the failed one"
+        );
+        assert!(Arc::ptr_eq(&before, &snapshot.current().await), "a failed attempt leaves the last-known-good snapshot in place");
+    }
+
+    /// A wait that exceeds `RELOAD_WAIT_BOUND` returns `Ok` without a load of its own, so a hung
+    /// load cannot hold every decision (D1). The clock is paused: no real sleep happens.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_longer_than_the_bound_decides_on_the_current_snapshot() {
+        let policies_store = Arc::new(FakePolicyStore::new(vec![org_admin_template()]));
+        let policies: Arc<dyn PolicyStore> = policies_store.clone();
+        let grants: Arc<dyn RoleGrantStore> = Arc::new(FakeRoleGrantStore::new(vec![]));
+        let snapshot = Arc::new(PolicySnapshot::new(policies, grants).await.expect("build succeeds"));
+        let before = snapshot.current().await;
+
+        // A parks inside `list_all` and is never released, like a load that hangs.
+        policies_store.park_next_list();
+        policies_store.bump_policy_gen().await.unwrap();
+        let seq_before = snapshot.load_seq.load(Ordering::SeqCst);
+        let call_a = tokio::spawn({
+            let snapshot = snapshot.clone();
+            async move { snapshot.reload_if_stale().await }
+        });
+        policies_store.await_parked_list().await;
+
+        let started = tokio::time::Instant::now();
+        let call_b = tokio::spawn({
+            let snapshot = snapshot.clone();
+            async move { snapshot.reload_if_stale().await }
+        });
+        // The runtime has nothing else to run, so the paused clock advances to B's deadline.
+        call_b.await.expect("call B joins").expect("B returns Ok when the wait runs out");
+
+        assert!(started.elapsed() >= RELOAD_WAIT_BOUND, "B must wait for the whole bound first");
+        assert_eq!(snapshot.load_seq.load(Ordering::SeqCst) - seq_before, 1, "only A loaded: B must not start a load of its own");
+        assert!(Arc::ptr_eq(&before, &snapshot.current().await), "B decides on the current snapshot");
+        call_a.abort();
     }
 }
