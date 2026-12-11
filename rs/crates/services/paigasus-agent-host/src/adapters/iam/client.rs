@@ -300,7 +300,7 @@ fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> {
     Ok(endpoint.connect_lazy())
 }
 
-/// The TLS config: ring-backed rustls (the `tls-ring` feature).
+/// The TLS config: aws-lc-rs-backed rustls (the `tls-aws-lc` feature).
 ///
 /// A configured `ca_cert_path` replaces the trust store: the client trusts that CA only. With no
 /// `ca_cert_path`, the client uses the platform trust store (the `tls-native-roots` feature).

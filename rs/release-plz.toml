@@ -239,6 +239,12 @@ publish = false
 git_release_enable = false
 
 [[package]]
+name = "paigasus-telemetry"
+release = false
+publish = false
+git_release_enable = false
+
+[[package]]
 name = "paigasus-observability"
 release = false
 publish = false
@@ -288,6 +294,12 @@ git_release_enable = false
 
 [[package]]
 name = "paigasus-test-docker"
+release = false
+publish = false
+git_release_enable = false
+
+[[package]]
+name = "paigasus-tls"
 release = false
 publish = false
 git_release_enable = false

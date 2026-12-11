@@ -26,6 +26,11 @@ test-model = []
 # the `uuid[]` parameters of the claim (`lease_store::claim`).
 sea-orm = { workspace = true, features = ["postgres-array"] }
 sea-orm-migration = { workspace = true }
+# Postgres TLS (SMA-912 G6). sea-orm has no aws-lc runtime feature, so this direct line turns on
+# sqlx's `tls-rustls-aws-lc-rs` (aws-lc-rs provider, webpki-roots trust store). Never the
+# `-native-roots` variant: it changes the Postgres trust store. Guard:
+# `adapters::persistence::tests::sqlx_is_built_with_tls`.
+sqlx = { version = "0.9", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
 async-trait = { workspace = true }
 # `config` — layered configuration.
 figment = { workspace = true }
@@ -38,12 +43,14 @@ axum = { workspace = true }
 serde_json = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 paigasus-observability = { workspace = true }
+# `main.rs` and `adapters::telemetry` — the trace export of SMA-798 phase 2.
+paigasus-telemetry = { workspace = true }
 # `main.rs` — logging, the `describe_*` lines and the boot error type.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
 metrics = { workspace = true }
 anyhow = { workspace = true }
 # `adapters::outbox::secret_box` — AES-256-GCM and SHA-256 for webhook secrets at rest.
-ring = { workspace = true }
+aws-lc-rs = { workspace = true }
 # `adapters::outbox::secret_box` — the `whsec_` display form of a secret.
 base64 = { workspace = true }
 # `adapters::helikon` — the agent runtime.
@@ -51,9 +58,9 @@ base64 = { workspace = true }
 # can move the core to a new minor (0.8 to 0.9 in 0.12.0). A facade bump re-checks §6.9 of the spec.
 paigasus-helikon = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
 # `adapters::helikon::gateway_model` — the Anthropic Messages provider (SMA-851). No default
-# features: the default `rustls-aws-lc` links aws-lc-rs, which `rs/deny.toml` bans. The provider's
-# `rustls-no-provider` feature keeps aws-lc out; the client constructor installs `ring`.
-paigasus-helikon-providers-anthropic = { version = "=0.5.0", default-features = false, features = ["rustls-no-provider"] }
+# features: its `rustls-aws-lc` feature selects the aws-lc-rs rustls provider, the one provider
+# of the workspace (SMA-912, ADR-0029). The client constructor installs no provider.
+paigasus-helikon-providers-anthropic = { version = "=0.5.0", default-features = false, features = ["rustls-aws-lc"] }
 # `application::lease_keeper` — the cancellation token. It is the type that Helikon re-exports.
 tokio-util = { workspace = true }
 paigasus-agent-host-core = { workspace = true }
@@ -68,8 +75,8 @@ jiff = { workspace = true }
 paigasus-kernel = { workspace = true }
 rand = { workspace = true }
 # `adapters::iam::client` — the outbound IAM gRPC adapter (spec §6.2). `tonic` gives the
-# `Channel` and the `Status`; ring-backed rustls and the platform trust store, as in the gateway.
-tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"] }
+# `Channel` and the `Status`; aws-lc-rs-backed rustls and the platform trust store, as in the gateway.
+tonic = { workspace = true, features = ["tls-aws-lc", "tls-native-roots"] }
 # `adapters::http::auth` reads the `ErrorInfo` reason of an IAM `Status`.
 tonic-types = { workspace = true }
 # `main.rs` serves the gRPC `AgentService` through a `TcpListenerStream` (SMA-852). The tests of
@@ -81,8 +88,10 @@ paigasus-proto = { workspace = true }
 paigasus-cloudevents = { workspace = true }
 # `adapters::http::service_info` — the `GET /v1/service-info` body (spec §5.3).
 paigasus-service-info = { workspace = true }
+# `main.rs` logs `describe()` at boot and `tests/support/tls_receiver.rs` serves with `provider()` (SMA-912).
+paigasus-tls = { workspace = true }
 # `adapters::nats::consumer` — the JetStream pull consumer of the inbox (spec §9). The workspace
-# line selects the ring provider (no aws-lc-rs).
+# line selects the aws-lc-rs provider.
 async-nats = { workspace = true }
 # The same creds callback as the gateway and IAM (SMA-493 D8): it re-reads the creds file on every
 # connect attempt. `{ workspace = true }`, so `moon.yml` hand-declares the `dependsOn` edge.
@@ -91,14 +100,13 @@ paigasus-nats-creds = { workspace = true }
 # `adapters::helikon` also names the `BoxStream` type of the core `Model` trait.
 futures = { workspace = true }
 # `adapters::memory_s3` — the S3-compatible `MemoryStore` (SMA-829). `object_store` uses the rustls
-# backend that `reqwest` turns on. The `ring` provider is installed before each client build.
+# backend that `reqwest` turns on. Its `aws-lc-rs` feature selects the provider; no code installs one.
 object_store = { workspace = true }
-# `adapters::memory_s3` — `object_store` uses the rustls backend that `reqwest` turns on. The `ring`
-# provider is installed before each client build. reqwest 0.13 uses `rustls-no-provider` (SMA-809),
-# so a test also installs it before it builds a `Client`, or reqwest panics.
+# `adapters::memory_s3` — `object_store` uses the rustls backend that `reqwest` turns on. reqwest
+# uses its `rustls` feature, which falls back to the aws-lc-rs provider, so no code installs one.
 reqwest = { workspace = true }
 # `adapters::outbox::email` — the SMTP channel. The workspace entry keeps the default features off
-# (they pull `native-tls`) and uses rustls with the `ring` provider only (no `aws-lc-rs`).
+# (they pull `native-tls`) and uses rustls with the `aws-lc-rs` provider.
 lettre = { workspace = true }
 rustls = { workspace = true }
 # `adapters::permissions::recorder` (SMA-793): the agent decision record, its limits, its subject and
@@ -111,13 +119,17 @@ prost-types = { workspace = true }
 
 # figment's `Jail` test helper is feature-gated. It is a dev-dependency only.
 [dev-dependencies]
+# The independent HMAC-SHA256 oracle of `tests/outbox_webhook.rs` and `tests/outbox_e2e_pg.rs`.
+# It is RustCrypto, so it shares no code with the aws-lc-rs of `sign`.
+hmac = "0.13"
+sha2 = "0.11"
 # `tests/support/cache_sim.rs` reads the blocks of a request body as they came in (`RawValue`).
 serde_json = { workspace = true, features = ["raw_value"] }
 figment = { workspace = true, features = ["test"] }
 # The Postgres tests. `paigasus-test-docker` owns the Docker-skip policy.
 paigasus-test-docker = { workspace = true }
-testcontainers = "0.27"
-testcontainers-modules = { version = "0.15", features = ["postgres", "nats"] }
+testcontainers = { version = "0.27", default-features = false }
+testcontainers-modules = { version = "0.15", default-features = false, features = ["postgres", "nats"] }
 # The tests of `application::lease_keeper` run on paused time.
 tokio = { workspace = true, features = ["test-util"] }
 # The counter tests of `application::ingest` read a local `DebuggingRecorder`.
@@ -136,12 +148,22 @@ paigasus-helikon-sessions-testkit = "=0.4.0"
 tempfile = "3"
 # `adapters::helikon::gateway_model` tests read the log capture, as the gateway and IAM do.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", features = ["test-support"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# `tests/trace_log_stack.rs` and the `main.rs` tests use the capture pipeline of the trace export.
+paigasus-telemetry = { workspace = true, features = ["test-support"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 # `tests/support/tls_receiver.rs` — the local HTTPS receiver of the webhook tests (SMA-792).
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+# `adapters::persistence::tests::sqlx_is_built_with_tls` reads `sqlx_core::net::tls::available()`.
+sqlx-core = { version = "0.9", default-features = false }
 # `tests/alert_signals_pg.rs` reads the alert rules YAML (SMA-910). The same pin as the
 # observability crate.
 serde_norway = "0.9.42"
+
+[package.metadata.cargo-machete]
+# `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider
+# and the webpki-roots trust store for Postgres. Without it, sqlx has no TLS and PgSslMode::Prefer
+# connects in plaintext. Guard: adapters::persistence::tests::sqlx_is_built_with_tls (SMA-912 G6).
+ignored = ["sqlx"]
 
 [lints]
 workspace = true

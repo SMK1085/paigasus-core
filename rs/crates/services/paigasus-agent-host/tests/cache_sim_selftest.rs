@@ -23,9 +23,6 @@ fn script() -> Script {
 }
 
 async fn sim_with(min: Option<u64>) -> CacheSim {
-    // reqwest 0.13 panics when it builds a `Client` with no installed CryptoProvider (SMA-809).
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     CacheSim::start(
         CacheSimConfig {
             min_cacheable_tokens: min,
@@ -107,8 +104,6 @@ async fn an_identical_second_request_reads_the_whole_prefix() {
 
 #[tokio::test]
 async fn an_error_reply_stores_no_entry() {
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     // The first reply is an error. Every later reply is a text.
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let script: Script = Arc::new(move |_| {
@@ -407,8 +402,6 @@ async fn the_reply_carries_the_usage_and_the_script_text() {
         }),
     )
     .await;
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let text = post(&sim, two_blocks("s", "u")).await;
     let record = sim.calls().pop().expect("a record");
     assert!(text.contains("\"name\":\"memory\""), "{text}");
@@ -422,8 +415,6 @@ async fn the_reply_carries_the_usage_and_the_script_text() {
 #[tokio::test]
 async fn the_usage_reaches_helikon_as_one_input_sum() {
     let sim = sim().await;
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let model = AnthropicModel::messages(MODEL)
         .base_url(format!("http://{}", sim.addr))
         .api_key("sk-test")

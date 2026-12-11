@@ -11,8 +11,9 @@ use paigasus_agent_host_core::compaction::FLUSH_REQUEST;
 use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::permission::ScreenMessages;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow, replace_nul};
-use paigasus_helikon::core::{AgentInput, ContentPart, Item, RunConfig, Runner, Session, SessionError, SessionEvent, ToolDef};
+use paigasus_helikon::core::{AgentInput, ContentPart, Item, RunConfig, Runner, Session, SessionError, SessionEvent, ToolDef, TracerHandle};
 use paigasus_helikon::runtime_tokio::TokioRunner;
+use paigasus_telemetry::{INPUT_KEY, OUTPUT_KEY, set_content, set_metadata};
 use sea_orm::DatabaseConnection;
 use tokio_util::sync::CancellationToken;
 
@@ -35,6 +36,8 @@ pub struct HelikonAgentRunner {
     models: Arc<ModelRegistry>,
     overhead: OverheadWarnings,
     policy: Arc<ToolCallPolicy>,
+    /// Set the input and the output of a run on the run span (spec §7.4, R11). Off by default.
+    content_capture: bool,
 }
 
 impl HelikonAgentRunner {
@@ -45,8 +48,29 @@ impl HelikonAgentRunner {
             models,
             overhead: OverheadWarnings::default(),
             policy,
+            content_capture: false,
         }
     }
+
+    /// Set the input and the output of each run on the current span, for the exporters that opt
+    /// in to content (spec §7.4). A flush turn never sets content (R15).
+    #[must_use]
+    pub fn with_content_capture(mut self, on: bool) -> Self {
+        self.content_capture = on;
+        self
+    }
+}
+
+/// The Langfuse metadata of a run or a flush turn (spec §7.3, R6): the thread id is the session,
+/// and the inbox principal is the user. It is set on the current span, and the handle carries it
+/// to the Helikon spans. A principal id is metadata, not content, so it goes to every exporter.
+fn langfuse_tracer(thread: ThreadId, principal: &PrincipalId) -> TracerHandle {
+    let span = tracing::Span::current();
+    let session = thread.uuid().to_string();
+    let user = principal.as_prn().canonical();
+    set_metadata(&span, "langfuse.session.id", &session);
+    set_metadata(&span, "langfuse.user.id", &user);
+    TracerHandle::builder().with_session_id(session).with_user_id(user).with_tag("agent-host").build()
 }
 
 /// The identity of a turn for its tool calls.
@@ -86,6 +110,8 @@ fn user_message(turn: UserTurn) -> Item {
 #[async_trait]
 impl AgentRunner for HelikonAgentRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
+        let span = tracing::Span::current();
+        let tracer = langfuse_tracer(spec.thread, &spec.principal);
         let Some(model) = self.models.model(&spec.agent.model_id) else {
             return RunOutput::of_end(RunEnd::Transient {
                 error: MODEL_NOT_REGISTERED.to_owned(),
@@ -138,7 +164,10 @@ impl AgentRunner for HelikonAgentRunner {
             calls: spec.calls,
         };
         let run_ctx = run_ctx(ids, turns, &spec.turn.events, spec.turn.events.clone(), tools);
-        let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy));
+        let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer);
+        if self.content_capture {
+            set_content(&span, INPUT_KEY, &spec.turn.events);
+        }
         let mut input = AgentInput::new();
         input.messages = vec![user_message(spec.turn)];
         let mut config = RunConfig::new().with_timeout(spec.limits.timeout);
@@ -152,10 +181,16 @@ impl AgentRunner for HelikonAgentRunner {
         }
         let last_call = last_call_usage(&result);
         let end = classify(result, limits.map(|l| l.context_window_tokens), &recorder.last_call());
+        if self.content_capture
+            && let RunEnd::Completed { output, .. } | RunEnd::Stopped { output, .. } = &end
+        {
+            set_content(&span, OUTPUT_KEY, output);
+        }
         finish(end, last_call, usage.as_ref().map(to_run_usage), overhead.total(), &session.take_buffer(), to_session_row)
     }
 
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
+        let tracer = langfuse_tracer(spec.thread, &spec.principal);
         let Some(model) = self.models.model(&spec.agent.model_id) else {
             return FlushEnd::Failed {
                 error: MODEL_NOT_REGISTERED.to_owned(),
@@ -192,7 +227,7 @@ impl AgentRunner for HelikonAgentRunner {
             calls: spec.calls,
         };
         let run_ctx = run_ctx(ids, turns, FLUSH_REQUEST, FLUSH_REQUEST.to_owned(), tools);
-        let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy));
+        let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(UserTurn {
             memory: spec.turn.memory,

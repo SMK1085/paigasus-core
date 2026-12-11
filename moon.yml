@@ -427,6 +427,9 @@ tasks:
       - 'rs/crates/services/paigasus-iam/tests/support/docker.rs'
       - 'rs/crates/libs/paigasus-test-docker/src/**/*'
       - 'rs/crates/libs/paigasus-test-docker/Cargo.toml'
+      # `cargo nextest -p paigasus-iam` builds the iam binary, which links `paigasus-tls` (SMA-912).
+      - 'rs/crates/libs/paigasus-tls/src/**/*'
+      - 'rs/crates/libs/paigasus-tls/Cargo.toml'
       - 'rs/crates/services/paigasus-iam/src/adapters/events/**/*'
       # The permission tests authenticate through this crate (SMA-752 moved the creds code here).
       - 'rs/crates/libs/paigasus-nats-creds/src/**/*'
@@ -441,7 +444,7 @@ tasks:
       - 'rs/.cargo/config.toml'
 
   wasm-getrandom-free:
-    description: 'Assert the wasm binding pulls no `getrandom` — the kernel mints UUIDv7 from injected bytes, so wasm32-unknown-unknown stays buildable (SMA-448) — that no binding crate pulls `cedar-policy` (SMA-752 D21), and that no binding crate enables the kernel feature `detectors` (SMA-855).'
+    description: 'Assert the wasm binding pulls no `getrandom` — the kernel mints UUIDv7 from injected bytes, so wasm32-unknown-unknown stays buildable (SMA-448) — that no binding crate pulls `cedar-policy` (SMA-752 D21), that no binding crate enables the kernel feature `detectors` (SMA-855), and that no binding crate pulls `rustls` or `aws-lc-sys` (SMA-912).'
     # Resolve the FULL dependency tree first (fail LOUD if `cargo tree` itself errors — a broken
     # invocation must not silently read as "getrandom absent"), then grep it for getrandom. We WANT
     # it absent: fail the task only when the (successfully resolved) tree contains it.
@@ -479,6 +482,17 @@ tasks:
         # Match the `feature "detectors"` line, not the bare word: a checkout path can hold it.
         if grep -qF 'feature "detectors"' < <(printf '%s\n' "$feat"); then
           echo "the kernel feature detectors reached $crate; bindings must not get the detectors (SMA-855 A5)" >&2
+          exit 1
+        fi
+        # SMA-912 spec section 5: the Windows legs build only the bindings, and they are
+        # path-filtered. Resolve first (exit 2 on failure), then grep, as above.
+        if ! tls="$(cargo tree --locked -p "$crate" -e normal,build --target all)"; then
+          echo "cargo tree failed for $crate (tls) — cannot verify rustls/aws-lc-sys absence" >&2
+          exit 2
+        fi
+        # Match the package line (`rustls v0.23.48`), not `rustls-pki-types` or a checkout path.
+        if grep -qE '(^|[ ─])(rustls|aws-lc-sys) v' < <(printf '%s\n' "$tls"); then
+          echo "rustls or aws-lc-sys is in the $crate dependency graph — bindings must stay free of TLS (SMA-912)" >&2
           exit 1
         fi
       done
