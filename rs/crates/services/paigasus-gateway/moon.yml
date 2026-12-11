@@ -35,9 +35,10 @@ fileGroups:
   upstreams:
     - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
     - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
-    # SMA-753: transitive through gateway-core's `dependsOn` on iam-core. That edge exists for a
-    # gateway-core dev-dependency (the parity replay), so the gateway binary does not link
-    # iam-core. A6 walks the Moon closure, not the Cargo dependency kind.
+    # SMA-753: iam-core came in through gateway-core's `dependsOn` (a gateway-core dev-dependency, the
+    # parity replay). Since SMA-756 Task 15 the gateway has its own direct dev edge to iam-core
+    # (`tests/mcp_export.rs`). Either way the gateway binary does not link iam-core. A6 walks the Moon
+    # closure, not the Cargo dependency kind.
     - '/rs/crates/libs/paigasus-iam-core/src/**/*'
     - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-kernel/src/**/*'

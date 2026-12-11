@@ -12,6 +12,8 @@
 //! 502 `mcp-upstream-unavailable`; the detail is in the log only. The route writes no decision event
 //! and no history. It counts `gateway_mcp_tool_exports_total{outcome}` and writes one log line.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{Kind, NEWEST_VERSION, SUPPORTED_VERSIONS, parse_message};
@@ -26,7 +28,7 @@ use uuid::Uuid;
 use super::proxy::{APPLICATION_JSON, CLOSE_SESSION_TIMEOUT, McpProxy, is_event_stream, is_json, refusal_error, request_id};
 use super::sse::{RelayCtx, first_response};
 use crate::adapters::http::error::GatewayError;
-use crate::adapters::mcp::UpstreamRequest;
+use crate::adapters::mcp::{McpClients, UpstreamRequest};
 use crate::domain::mcp::StatusOutcome;
 use crate::domain::tool_policy::McpRoute;
 
@@ -49,11 +51,52 @@ impl From<GatewayError> for Failed {
 
 /// The session of one export.
 struct Upstream {
+    clients: Arc<McpClients>,
     org: Uuid,
     url: reqwest::Url,
     credential: Option<SecretString>,
     session: Option<HeaderValue>,
     version: Option<HeaderValue>,
+}
+
+impl Upstream {
+    /// `DELETE` for the session, at most [`CLOSE_SESSION_TIMEOUT`]. A failure is logged only. The
+    /// version is known after `initialize`; before it the newest one is sent. The credential goes to
+    /// the route URL only.
+    async fn close(&mut self) {
+        if let Some(session) = self.session.take() {
+            close_session(Arc::clone(&self.clients), self.org, self.url.clone(), self.credential.clone(), self.version.clone(), session).await;
+        }
+    }
+}
+
+impl Drop for Upstream {
+    /// A client that aborts drops the handler future with the session still open. The close then
+    /// runs on its own task, so the server session does not stay open.
+    fn drop(&mut self) {
+        let Some(session) = self.session.take() else { return };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let (clients, org, url, credential, version) = (Arc::clone(&self.clients), self.org, self.url.clone(), self.credential.clone(), self.version.clone());
+        runtime.spawn(close_session(clients, org, url, credential, version, session));
+    }
+}
+
+async fn close_session(clients: Arc<McpClients>, org: Uuid, url: reqwest::Url, credential: Option<SecretString>, version: Option<HeaderValue>, session: HeaderValue) {
+    let request = UpstreamRequest {
+        method: Method::DELETE,
+        body: None,
+        accept: None,
+        content_type: None,
+        session: Some(session),
+        version: version.or_else(|| Some(HeaderValue::from_static(NEWEST_VERSION))),
+        authorization: credential,
+        request_id: request_id(),
+    };
+    match tokio::time::timeout(CLOSE_SESSION_TIMEOUT, clients.send(org, &url, request)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(url.as_str()), refusal = ?refusal, "MCP export session DELETE failed"),
+        Err(_) => tracing::debug!(target_url = %redact_url(url.as_str()), "MCP export session DELETE timed out"),
+    }
 }
 
 impl McpProxy {
@@ -66,6 +109,7 @@ impl McpProxy {
     /// message that is not the expected answer.
     pub(crate) async fn export_tools(&self, org: Uuid, route: &McpRoute, credential: Option<SecretString>) -> Result<Value, GatewayError> {
         let mut upstream = Upstream {
+            clients: Arc::clone(&self.clients),
             org,
             url: route.url.clone(),
             credential,
@@ -74,9 +118,7 @@ impl McpProxy {
         };
         let result = self.read_tools(&mut upstream).await;
         // The session ends after a success and after a failure.
-        if let Some(session) = upstream.session.take() {
-            self.close_export_session(&upstream, session).await;
-        }
+        upstream.close().await;
         let (outcome, answer) = match result {
             Ok(tools) => {
                 tracing::info!(org = %org, label = %route.label, tools = tools.len(), "MCP tool export");
@@ -88,7 +130,12 @@ impl McpProxy {
             }
             Err(Failed::Error(err)) => {
                 tracing::warn!(org = %org, label = %route.label, target_url = %redact_url(route.url.as_str()), error = ?err, "MCP tool export failed");
-                (if err == GatewayError::McpUpstreamUnauthorized { "unauthorized" } else { "unavailable" }, Err(err))
+                let outcome = match err {
+                    GatewayError::McpUpstreamUnauthorized => "unauthorized",
+                    GatewayError::RateLimited { .. } => "too_many",
+                    _ => "unavailable",
+                };
+                (outcome, Err(err))
             }
         };
         counter!(names::GATEWAY_MCP_TOOL_EXPORTS_TOTAL, "outcome" => outcome).increment(1);
@@ -106,7 +153,7 @@ impl McpProxy {
                 "clientInfo": {"name": "paigasus-gateway", "version": env!("CARGO_PKG_VERSION")},
             },
         });
-        let (reply, session) = self.call(up, &init, &Value::from(1)).await?;
+        let (reply, session, _) = self.call(up, &init, &Value::from(1)).await?;
         // The session is known from here: a later failure closes it.
         up.session = session;
         let version = reply["result"]["protocolVersion"]
@@ -125,8 +172,9 @@ impl McpProxy {
             let id = Value::from(u64::from(page) + 2);
             let params = cursor.as_ref().map_or_else(|| json!({}), |c| json!({ "cursor": c }));
             let request = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params});
-            let (reply, _) = self.call(up, &request, &id).await?;
-            total += reply.to_string().len();
+            let (reply, _, wire) = self.call(up, &request, &id).await?;
+            // The bytes of the answer: the JSON body, or the data of the SSE event that holds the response.
+            total += wire;
             if total > max_bytes {
                 return Err(Failed::Limit(format!("the pages are over {max_bytes} bytes")));
             }
@@ -159,11 +207,17 @@ impl McpProxy {
     /// One JSON-RPC request. The answer is one JSON body or an SSE answer that holds the response.
     /// Returns the response object and the session of the answer. An error response, a response
     /// with another id and a message that is not a response give `McpUpstreamUnavailable`.
-    async fn call(&self, up: &Upstream, body: &Value, id: &Value) -> Result<(Value, Option<HeaderValue>), Failed> {
+    async fn call(&self, up: &Upstream, body: &Value, id: &Value) -> Result<(Value, Option<HeaderValue>, usize), Failed> {
         let request = self.request(up, Some(Bytes::from(body.to_string())), Method::POST);
         let response = self.clients.send(up.org, &up.url, request).await.map_err(refusal_error)?;
-        if response.outcome != StatusOutcome::Handle {
-            return Err(GatewayError::McpUpstreamUnavailable.into());
+        match response.outcome {
+            StatusOutcome::Handle => {}
+            // § 5.2.5: a 429 passes with the server's `Retry-After` (whole seconds; a date or no value gives 1).
+            StatusOutcome::TooMany => {
+                let secs = response.head.retry_after.as_ref().and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1);
+                return Err(GatewayError::RateLimited { retry_after_secs: secs }.into());
+            }
+            _ => return Err(GatewayError::McpUpstreamUnavailable.into()),
         }
         let session = response.head.session.clone();
         let content_type = response.head.content_type.clone();
@@ -191,7 +245,7 @@ impl McpProxy {
         if message.kind != Kind::Response || message.id.as_ref() != Some(id) || message.value.get("result").is_none() {
             return Err(GatewayError::McpUpstreamUnavailable.into());
         }
-        Ok((message.value, session))
+        Ok((message.value, session, bytes.len()))
     }
 
     /// A notification. The server answers 202; any other success status is accepted, and its body is dropped.
@@ -201,21 +255,6 @@ impl McpProxy {
         match response.outcome {
             StatusOutcome::Handle | StatusOutcome::Accepted202 => Ok(()),
             _ => Err(GatewayError::McpUpstreamUnavailable.into()),
-        }
-    }
-
-    /// `DELETE` for the session. The wait is at most [`CLOSE_SESSION_TIMEOUT`]. A failure is logged only.
-    async fn close_export_session(&self, up: &Upstream, session: HeaderValue) {
-        let mut request = self.request(up, None, Method::DELETE);
-        request.accept = None;
-        request.content_type = None;
-        request.session = Some(session);
-        // The version is known after `initialize`; before it the newest one is sent.
-        request.version = up.version.clone().or_else(|| Some(HeaderValue::from_static(NEWEST_VERSION)));
-        match tokio::time::timeout(CLOSE_SESSION_TIMEOUT, self.clients.send(up.org, &up.url, request)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(up.url.as_str()), refusal = ?refusal, "MCP export session DELETE failed"),
-            Err(_) => tracing::debug!(target_url = %redact_url(up.url.as_str()), "MCP export session DELETE timed out"),
         }
     }
 }

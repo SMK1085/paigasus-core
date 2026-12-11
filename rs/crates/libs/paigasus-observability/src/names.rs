@@ -162,7 +162,7 @@ pub const GATEWAY_MCP_STREAMS_OPEN: &str = "gateway_mcp_streams_open";
 /// `off` | `log_only` | `enforce` (the tenant mode of the request), `reason` = `policy` | `invalid_name`.
 /// No label carries a server label, a tool, an org or a principal.
 pub const GATEWAY_MCP_TOOLS_HIDDEN_TOTAL: &str = "gateway_mcp_tools_hidden_total";
-/// Tool exports of `GET /mcp/{label}/tools` (SMA-756 § 5.1.4); `outcome` = `ok` | `unauthorized` | `limit` | `unavailable`.
+/// Tool exports of `GET /mcp/{label}/tools` (SMA-756 § 5.1.4); `outcome` = `ok` | `unauthorized` | `limit` | `too_many` | `unavailable`.
 /// No label carries a server label, a tool, an org or a principal.
 pub const GATEWAY_MCP_TOOL_EXPORTS_TOTAL: &str = "gateway_mcp_tool_exports_total";
 // Agent host HTTP

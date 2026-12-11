@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
+const TEAM_PRN: &str = "prn:pgs:iam::0190a100-0000-7000-8000-0000000000a1:team/0190a1c3-0000-7000-8000-0000000000d4";
 const ROOT_PRN: &str = "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000";
 const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000001";
 const CALLER_KEY: &str = "pgs_sk_caller-key-9c1d";
@@ -50,7 +51,11 @@ const NEWEST: &str = "2025-11-25";
 struct McpIam {
     scope: String,
     allowed: Vec<&'static str>,
+    /// IAM applies the scope of a key against the resource: a key whose scope is not the resource is denied.
+    scope_must_equal_resource: bool,
     asked: Mutex<Vec<String>>,
+    /// The resource PRN of every self-query, in order.
+    resources: Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
@@ -71,9 +76,10 @@ impl Iam for McpIam {
         unreachable!("the export route never exports")
     }
 
-    async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, _resource_prn: &str) -> Result<bool, IamError> {
+    async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
         self.asked.lock().unwrap().push(action.to_owned());
-        Ok(self.allowed.contains(&action))
+        self.resources.lock().unwrap().push(resource_prn.to_owned());
+        Ok(self.allowed.contains(&action) && (!self.scope_must_equal_resource || self.scope == resource_prn))
     }
 
     async fn introspect_token(&self, _token: &str, _dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
@@ -133,6 +139,7 @@ impl DecisionLog for Records {
 struct Opts {
     allowed: Vec<&'static str>,
     scope: &'static str,
+    scope_must_equal_resource: bool,
     max_pages: u32,
     max_bytes: usize,
 }
@@ -142,6 +149,7 @@ impl Default for Opts {
         Opts {
             allowed: vec!["ManageToolCatalog"],
             scope: ORG_A_PRN,
+            scope_must_equal_resource: false,
             max_pages: 20,
             max_bytes: 4_194_304,
         }
@@ -160,7 +168,9 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let iam = Arc::new(McpIam {
         scope: opts.scope.to_owned(),
         allowed: opts.allowed.clone(),
+        scope_must_equal_resource: opts.scope_must_equal_resource,
         asked: Mutex::new(Vec::new()),
+        resources: Mutex::new(Vec::new()),
     });
     let cfg = McpConfig {
         enabled: true,
@@ -453,4 +463,114 @@ async fn import_tools_accepts_the_export_unchanged() {
     let names: Vec<String> = imported.tools.iter().map(|t| t.name.display.clone()).collect();
     assert_eq!(names, ["github.search", "github.outside_catalog", "github.read"]);
     assert_eq!(imported.skipped, vec![(1, "invalid_name".to_owned())], "the name outside the grammar is skipped");
+}
+
+/// § 5.1.4: the check is against the org PRN, so IAM applies the key's own scope against the org.
+#[tokio::test]
+async fn an_org_key_asks_the_org_prn() {
+    let h = harness(Opts::default(), three_pages).await;
+    assert_eq!(export(&h).await.status, StatusCode::OK);
+    assert_eq!(*h.iam.resources.lock().unwrap(), vec![ORG_A_PRN]);
+}
+
+#[tokio::test]
+async fn a_team_scoped_key_asks_the_org_prn_and_a_narrow_key_is_denied() {
+    let h = harness(
+        Opts {
+            scope: TEAM_PRN,
+            scope_must_equal_resource: true,
+            ..Opts::default()
+        },
+        three_pages,
+    )
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(*h.iam.resources.lock().unwrap(), vec![ORG_A_PRN], "the org PRN, not the team PRN");
+    assert_eq!(sent.status, StatusCode::FORBIDDEN, "IAM denies a key that is narrower than the org");
+    assert_eq!(h.mock.count(), 0);
+}
+
+#[tokio::test]
+async fn an_upstream_429_passes_with_its_retry_after() {
+    let h = harness(Opts::default(), |_| Reply::status(429).header("retry-after", "7")).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::TOO_MANY_REQUESTS, "{}", sent.text());
+    assert_eq!(sent.header("retry-after"), "7");
+    let outcomes: Vec<String> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(k, ..)| k.key().name() == names::GATEWAY_MCP_TOOL_EXPORTS_TOTAL)
+        .flat_map(|(k, ..)| k.key().labels().map(|l| l.value().to_owned()).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(outcomes, ["too_many"]);
+    // A 400, 404 or 405 stays a 502.
+    let h = harness(Opts::default(), |_| Reply::status(404)).await;
+    assert_eq!(export(&h).await.status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn an_unsupported_negotiated_version_gives_502_and_a_delete() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        if r.rpc_method().as_deref() == Some("initialize") {
+            let id = r.json()["id"].clone();
+            return Reply::json(json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "1999-01-01", "capabilities": {}}}).to_string()).header("mcp-session-id", "s-9");
+        }
+        three_pages(r)
+    })
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(code(&sent), "mcp-upstream-unavailable");
+    assert_eq!(sequence(&h), ["initialize", "DELETE"]);
+    let delete = h.mock.recorded().pop().unwrap();
+    assert_eq!(delete.header("mcp-session-id"), Some("s-9"));
+    assert_eq!(delete.header("authorization"), Some(CRED));
+}
+
+/// A client that gives up drops the handler; the session still ends.
+#[tokio::test]
+async fn an_aborting_client_still_ends_the_session() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        if r.rpc_method().as_deref() == Some("tools/list") {
+            return three_pages(r).delayed(Duration::from_secs(10));
+        }
+        three_pages(r)
+    })
+    .await;
+    let aborted = tokio::time::timeout(Duration::from_millis(500), h.app.clone().oneshot(export_request("github", "GET"))).await;
+    assert!(aborted.is_err(), "the export was still running when the client gave up");
+    let mut deleted = None;
+    for _ in 0..50 {
+        deleted = h.mock.recorded().into_iter().find(|r| r.method == "DELETE");
+        if deleted.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let delete = deleted.expect("the session was deleted after the abort");
+    assert_eq!(delete.header("mcp-session-id"), Some("s-1"));
+    assert_eq!(delete.header("mcp-protocol-version"), Some(NEWEST));
+    assert_eq!(delete.header("authorization"), Some(CRED));
+}
+
+/// The byte limit counts the bytes of the answers, not a second serialisation.
+#[tokio::test]
+async fn the_byte_limit_counts_the_wire_bytes() {
+    // One page, padded with whitespace that a re-serialisation would remove.
+    let body = |r: &McpRecorded| {
+        if r.rpc_method().as_deref() == Some("tools/list") {
+            let id = r.json()["id"].clone();
+            let pad = " ".repeat(2000);
+            return Reply::json(format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"tools\":[]}}{pad}}}"));
+        }
+        three_pages(r)
+    };
+    let h = harness(Opts { max_bytes: 1000, ..Opts::default() }, body).await;
+    assert_eq!(export(&h).await.status, StatusCode::BAD_GATEWAY);
+    let h = harness(Opts { max_bytes: 4000, ..Opts::default() }, body).await;
+    assert_eq!(export(&h).await.status, StatusCode::OK);
 }

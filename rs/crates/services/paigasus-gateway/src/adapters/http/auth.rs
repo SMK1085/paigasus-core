@@ -60,7 +60,7 @@ use tonic_types::StatusExt;
 use super::error::GatewayError;
 use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
 use crate::application::decision_trace::ExportCaller;
-use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, resolve_org};
+use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, org_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
@@ -386,7 +386,14 @@ async fn api_key_caller(iam: &dyn Iam, action: &'static str, token: &str, resp: 
         // D5. The header VALUE is never logged: it is caller input.
         tracing::warn!(key_id = %resp.key_id, "paigasus-org ignored for an API key");
     }
-    authorize_self_for(iam, &CallerCredential::ApiKey(token.to_owned()), &resp.principal_prn, action, &resp.scope_prn, Some(&resp.key_id)).await?;
+    // The tool export asks on the ORG PRN (§ 5.1.4), as `ImportTools` does in IAM: IAM applies the key's
+    // own scope against the org, so a narrower key is denied. Every other action asks on the scope.
+    let resource = if action == MANAGE_TOOL_CATALOG_ACTION {
+        org_of(&resp.scope_prn).map_or_else(|| resp.scope_prn.clone(), |org| format!("prn:pgs:iam:::organization/{}", org.hyphenated()))
+    } else {
+        resp.scope_prn.clone()
+    };
+    authorize_self_for(iam, &CallerCredential::ApiKey(token.to_owned()), &resp.principal_prn, action, &resource, Some(&resp.key_id)).await?;
     req.extensions_mut().insert(CallerContext {
         principal_prn: resp.principal_prn,
         scope_prn: resp.scope_prn,
