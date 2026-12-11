@@ -123,13 +123,20 @@ export function Combobox({
       }}
     >
       {/*
-       * B (SMA-503 local review): filter ONLY while the user is typing. `search` falls back to
+       * B (SMA-503 local review): filter ONLY while the user is typing. The input falls back to
        * `selectedLabel` when there is no draft, so an unconditional `shouldFilter` would make
        * cmdk score every item against the CURRENT selection's label on reopen and narrow the
        * list to the one item already chosen — the user could not change their mind without
-       * clearing the box first. `draft !== null` is exactly "the user is typing".
+       * clearing the box first. Without `search`, `draft !== null` is exactly "the user is
+       * typing". With a controlled `search`, the draft is not the visible text (and a value
+       * change resets it while the user types), so the rule follows the VISIBLE text: filter
+       * unless it is empty or only the label of the selected item.
        */}
-      <Command shouldFilter={filter && draft !== null} className={className} {...(label === undefined ? {} : { label })}>
+      <Command
+        shouldFilter={filter && (controlledSearch === undefined ? draft !== null : controlledSearch !== '' && controlledSearch !== selectedLabel)}
+        className={className}
+        {...(label === undefined ? {} : { label })}
+      >
         <PopoverAnchor asChild>
           <CommandInput
             value={inputText}

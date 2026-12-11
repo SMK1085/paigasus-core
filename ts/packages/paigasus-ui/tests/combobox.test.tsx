@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -205,5 +205,39 @@ describe('Combobox', () => {
     await user.click(screen.getByRole('option', { name: 'Gateway' }));
     expect(onValueChange).toHaveBeenCalledWith('gateway');
     expect(screen.getByRole('combobox')).toHaveValue('zz');
+  });
+
+  it('filters by the controlled search text after the parent clears the value while the user types', async () => {
+    function Harness(): ReactElement {
+      const [value, setValue] = useState('iam');
+      const [search, setSearch] = useState('');
+      return (
+        <Combobox
+          items={ITEMS}
+          value={value}
+          search={search}
+          onSearchChange={(next) => {
+            setSearch(next);
+            // The value moves WHILE the user types, on the second key.
+            setValue(next.length >= 2 ? '' : 'iam');
+          }}
+        />
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole('combobox'));
+    await user.type(screen.getByRole('combobox'), 'gate');
+    expect(screen.getByRole('combobox')).toHaveValue('gate');
+    expect(screen.getByRole('option', { name: 'Gateway' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'IAM' })).not.toBeInTheDocument();
+  });
+
+  it('does not narrow the list to the selected item when the controlled search equals its label', async () => {
+    const user = userEvent.setup();
+    render(<Combobox items={ITEMS} value="iam" search="IAM" />);
+    await user.click(screen.getByRole('combobox'));
+    expect(screen.getByRole('option', { name: 'IAM' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Gateway' })).toBeInTheDocument();
   });
 });
