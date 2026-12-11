@@ -414,6 +414,30 @@ describe('UserPicker', () => {
     expect(hidden()).toBe('');
   });
 
+  it('a_search_that_rejects_after_a_choice_shows_no_failure_next_to_the_chosen_user', async () => {
+    const user = typer();
+    const rejectors = new Map<string, (reason: Error) => void>();
+    const search = vi.fn<Search>((_node, text) => (text === 'an' ? ok([ANN]) : new Promise((_resolve, reject) => rejectors.set(text, reject))));
+    mount(search, vi.fn<Lookup>());
+
+    await enter(user, 'an');
+    await settle();
+    // Type more: a second search starts and stays pending. Pick the old result before it answers.
+    await enter(user, 'n');
+    await settle();
+    expect(search.mock.calls.map((call) => call[1])).toEqual(['an', 'ann']);
+    await user.click(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' }));
+    expect(hidden()).toBe(ANN.prn);
+
+    await act(async () => {
+      rejectors.get('ann')?.(new Error('network'));
+      await Promise.resolve();
+    });
+    await settle(10);
+    expect(screen.queryByText('The search failed. Try again.')).toBeNull();
+    expect(hidden()).toBe(ANN.prn);
+  });
+
   it('a_lookup_with_no_later_interaction_still_selects_its_result', async () => {
     const user = typer();
     let finishLookup: (value: IamResult<PickerUser>) => void = () => {};

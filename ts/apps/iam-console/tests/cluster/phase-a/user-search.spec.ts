@@ -26,7 +26,8 @@ test.describe.serial('SMA-928 user search', () => {
     const row = page.getByRole('row').filter({ hasText: ROOT_EMAIL });
     await expect(row).toHaveCount(1);
     // The display name is the `name` claim or, without it, the email local part (lowercase).
-    await expect(row).toContainText(/root/i);
+    // The first cell is the display name and the second is the email (`users/page.tsx`). Check the first cell only.
+    await expect(row.getByRole('cell').first()).toHaveText(/root/i);
   });
 
   test('Root looks up an email that has no user, and the audit page shows the lookup', async ({ page }) => {

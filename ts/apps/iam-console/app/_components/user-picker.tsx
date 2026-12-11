@@ -64,6 +64,15 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
     onReadyChange?.(ready);
   }, [ready, onReadyChange]);
 
+  // A choice ends the search: a pending debounce never fires, and a search in flight is dropped.
+  function cancelPendingSearch(): void {
+    sequenceRef.current += 1;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }
+
   function onSearchChange(next: string): void {
     const trimmed = next.trim();
     setInputText(next);
@@ -111,6 +120,7 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
         (result) => {
           if (intentRef.current !== intent) return;
           if (result.ok) {
+            cancelPendingSearch();
             setChosen(result.value);
             setInputText(labelOf(result.value));
             setAnswer(null);
@@ -129,6 +139,8 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
     }
     const picked = answer?.users.find((user) => user.prn === value);
     if (picked !== undefined) {
+      cancelPendingSearch();
+      setMessage(null);
       setChosen(picked);
       setInputText(labelOf(picked));
     }
