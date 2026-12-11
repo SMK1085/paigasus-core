@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'paigasus-telemetry-rs'
+layer: 'library'
+language: 'rust'
+
+# This crate has one Paigasus path dependency: the dev-dependency `paigasus-logging`. Moon 2.5.3's
+# Rust toolchain does NOT resolve a Paigasus path dependency into the project graph, so it MUST be
+# hand-declared here (SMA-524).
+#
+# BOTH declarations are required, and they do different jobs:
+#   * `dependsOn`      creates the project-graph edge (what `moon query projects --affected` follows);
+#   * task `^:build`   schedules the upstream's build (what `moon ci --include-relations` runs).
+# Neither implies the other. `repo:affected-smoke` asserts both (SMA-524 A1/A3).
+#
+# SMA-528 - the transitive dependsOn closure's sources, consumed by build/test/lint via
+# `@group(upstreams)` in .moon/tasks/rust.yml. Asserted by repo:affected-smoke's A6.
+dependsOn:
+  - 'paigasus-logging-rs'
+
+fileGroups:
+  upstreams:
+    - '/rs/crates/libs/paigasus-logging/src/**/*'
+    - '/rs/crates/libs/paigasus-logging/Cargo.toml'
+
+tasks:
+  build:
+    deps: ['^:build']
+  test:
+    deps: ['^:build']
+  # `lint` needs no declaration here: `.moon/tasks/rust.yml` already gives it `^:build`.

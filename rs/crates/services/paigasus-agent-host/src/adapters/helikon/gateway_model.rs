@@ -110,12 +110,10 @@ pub fn read_key(path: &str) -> Result<GatewayKey, GatewayModelError> {
 #[error("the gateway answered with a redirect; the agent host follows no redirect")]
 struct RedirectRefused;
 
-/// Build the HTTP client of the gateway. It installs the `ring` crypto provider first. The
+/// Build the HTTP client of the gateway. The
 /// client follows no redirect, uses no proxy, and uses rustls. A `ca_file` REPLACES the
 /// platform roots.
 pub fn gateway_client(gateway: &GatewayConfig) -> Result<reqwest::Client, GatewayModelError> {
-    #[allow(deprecated)] // rustls 0.23.48 deprecates the ring provider; no PQ-capable ring provider exists
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = reqwest::Client::builder()
         .tls_backend_rustls()
         .redirect(reqwest::redirect::Policy::custom(|attempt| attempt.error(RedirectRefused)))

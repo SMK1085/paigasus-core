@@ -61,6 +61,25 @@ async fn private_ca_issuer_validates_with_extra_ca_bundle() {
     assert_eq!(claims.subject, "sub-alice");
 }
 
+/// SMA-912: the real JWKS fetcher offers a post-quantum hybrid group, and the mock IdP (built from
+/// `paigasus_tls::provider()`) picks it for every connection.
+#[tokio::test]
+async fn the_jwks_fetch_negotiates_x25519mlkem768() {
+    let (idp, ca_pem) = support::start_mock_idp_private_ca().await;
+
+    let mut bundle = tempfile::NamedTempFile::new().expect("temp file");
+    bundle.write_all(ca_pem.as_bytes()).expect("write ca pem");
+    bundle.flush().expect("flush");
+
+    let authn = authenticator_for(&idp.issuer, Some(bundle.path().to_str().unwrap()));
+    let token = idp.bearer("sub-alice", Some("alice@example.com"), "paigasus", 3600);
+    authn.authenticate(&token, TokenScheme::Bearer).await.expect("the issuer validates");
+
+    let groups = idp.negotiated_groups();
+    assert!(!groups.is_empty(), "the fetcher made no TLS connection");
+    assert!(groups.iter().all(|g| *g == rustls::NamedGroup::X25519MLKEM768), "{groups:?}");
+}
+
 #[tokio::test]
 async fn self_signed_leaf_in_the_bundle_also_validates() {
     // Regression test for a FALSE claim that used to be documented at four sites (this crate's

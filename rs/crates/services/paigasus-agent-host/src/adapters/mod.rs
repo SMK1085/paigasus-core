@@ -15,6 +15,7 @@ pub mod outbox;
 pub mod permissions;
 pub mod persistence;
 pub mod screen;
+pub mod telemetry;
 #[cfg(feature = "test-model")]
 pub mod test_model;
 pub mod timer_event;

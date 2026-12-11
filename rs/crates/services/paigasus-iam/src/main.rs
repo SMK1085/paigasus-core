@@ -63,6 +63,7 @@ async fn serve() -> anyhow::Result<()> {
     let config = IamConfig::load()?;
     config.validate().map_err(|e| anyhow::anyhow!(e))?;
     paigasus_logging::init("paigasus-iam", &config.log_level);
+    tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
 
     // A fresh/empty `authz.bootstrap_admins` is valid config (`IamConfig::validate` allows
     // it — spec §11), but it means a fresh deployment has no way to grant itself the first

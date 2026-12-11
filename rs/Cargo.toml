@@ -34,7 +34,9 @@ members = [
   "crates/libs/paigasus-proto-derive",
   "crates/libs/paigasus-redis",
   "crates/libs/paigasus-service-info",
+  "crates/libs/paigasus-telemetry",
   "crates/libs/paigasus-test-docker",
+  "crates/libs/paigasus-tls",
   "crates/services/paigasus-agent-host",
   "crates/services/paigasus-gateway",
   "crates/services/paigasus-iam",
@@ -127,24 +129,24 @@ futures = "0.3"
 # do NOT set default-features = true here (it re-introduces openssl across the workspace).
 #
 # reqwest 0.13 (SMA-809) removed `rustls-tls`, `rustls-tls-webpki-roots` and
-# `rustls-tls-native-roots`. Its `rustls` feature pulls `aws-lc-rs`, which would link a SECOND
-# rustls CryptoProvider, so this uses `rustls-no-provider`: TLS through rustls with no provider
-# chosen. The one provider is `ring`, enabled by `async-nats`/`sqlx`/`redis` (see the aws-lc-rs
-# note on `async-nats` below); reqwest calls `CryptoProvider::get_default()` and panics when no provider is installed, so the
-# explicit `ring` install before each `Client` build is what prevents the panic. `cargo tree -i aws-lc-rs` must
-# stay empty.
+# `rustls-tls-native-roots`. This uses its `rustls` feature: TLS through rustls with the aws-lc-rs
+# provider. reqwest falls back to `rustls::crypto::aws_lc_rs::default_provider()` when no process
+# default exists, so no code installs a provider (SMA-912, ADR-0029). aws-lc-rs is the one rustls
+# provider of the workspace, and its default key exchange offers X25519MLKEM768 first.
 #
 # Root store: reqwest 0.13 verifies through `rustls-platform-verifier` (the OS trust store) and
 # has no webpki-roots floor any more. `Certificate`s from `add_root_certificate()` are still
 # added on top of it, so an operator can trust a private-CA IdP without `accept_invalid_tls`.
 # `form` is a feature in 0.13 (it was always on in 0.12); only the Keycloak e2e test uses it.
-# rustls — a DIRECT dependency only to install the `ring` CryptoProvider that reqwest 0.13's
-# `rustls-no-provider` requires before any `Client` is built (SMA-809). `ring` only, no
-# `aws_lc_rs`: the workspace has one provider.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form"] }
-# object_store — the S3-compatible `MemoryStore` adapter (SMA-829). Never the `aws` feature: it pulls `aws-lc-rs`.
-object_store = { version = "0.14.2", default-features = false, features = ["aws-base", "reqwest", "ring"] }
+# rustls — a DIRECT dependency for the crates that build a `ClientConfig` or `ServerConfig`
+# themselves. The `aws_lc_rs` feature selects the one provider of the workspace (SMA-912,
+# ADR-0029). No code installs a provider: reqwest and the other TLS crates select aws-lc-rs
+# through their own features.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }
+# object_store — the S3-compatible `MemoryStore` adapter (SMA-829). It uses the `aws-lc-rs` feature,
+# so its TLS provider is aws-lc-rs (SMA-912, ADR-0029). Never the `aws` feature: it pulls more than `aws-base`.
+object_store = { version = "0.14.2", default-features = false, features = ["aws-base", "reqwest", "aws-lc-rs"] }
 # jsonwebtoken — JWT decode/verify + the `jwk` module (`JwkSet`/`Jwk`, `DecodingKey::from_jwk`)
 # for the OIDC adapter's JWKS cache (SMA-443 Task 6) and validator (Task 7). MIT-licensed.
 jsonwebtoken = "12"
@@ -152,9 +154,10 @@ jsonwebtoken = "12"
 # directly (URL_SAFE_NO_PAD engine) to base64url-decode a token's payload segment for the
 # UNVERIFIED `iss` read that picks which issuer's JWKS to check against.
 base64 = "0.23"
-# ring — AES-256-GCM and SHA-256 for webhook secrets at rest (SMA-792). It is the one crypto
-# provider of the workspace; `rs/deny.toml` bans aws-lc-rs.
-ring = "0.17"
+# aws-lc-rs — AES-256-GCM, SHA-256 and HMAC-SHA256 of the outbox: webhook secrets at rest and
+# webhook signatures (SMA-792, SMA-912, ADR-0029). aws-lc-rs is the one crypto provider of the
+# workspace.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 # PyO3 — Rust↔Python FFI for the bindings crates (ADR-0005). `abi3-py312` builds one
 # stable-ABI wheel for CPython >=3.12 (matches the py workspace's requires-python); the
 # `extension-module` feature omits the libpython link so plain `cargo build` works without
@@ -238,26 +241,30 @@ paigasus-cloudevents = { path = "crates/libs/paigasus-cloudevents", version = "0
 # ordering is deterministic, and `capabilities` is always emitted (as `[]` when empty) so a
 # client doing `info.capabilities.includes(k)` cannot throw.
 paigasus-service-info = { path = "crates/libs/paigasus-service-info", version = "0.0.0" }
+paigasus-telemetry = { path = "crates/libs/paigasus-telemetry", version = "0.0.0" }
 # In-tree path dep, DEV-ONLY: the one Docker-skip policy for container-backed test suites
 # (SMA-538, moved out of paigasus-iam by SMA-726 D22). Consumers list it under
 # [dev-dependencies] only.
 paigasus-test-docker = { path = "crates/libs/paigasus-test-docker", version = "0.0.0" }
+# In-tree path dep: the one rustls crypto provider, aws-lc-rs with the post-quantum key exchange first (SMA-912, ADR-0029). `version` is required by `wildcards = "deny"`.
+paigasus-tls = { path = "crates/libs/paigasus-tls", version = "0.0.0" }
 # lettre — the SMTP email channel of the agent host (SMA-792). `default-features = false` is a rule:
-# the defaults pull `native-tls` (OpenSSL), which `deny.toml` bans. TLS is rustls with the `ring`
-# provider only (no `aws-lc-rs`, which would link a second CryptoProvider). `webpki-roots` is the
+# the defaults pull `native-tls` (OpenSSL), which `deny.toml` bans. TLS is rustls with the `aws-lc-rs`
+# provider (SMA-912, ADR-0029). Never `tokio1-rustls-tls`: it pulls `ring`. `webpki-roots` is the
 # root store: this lettre version has no platform-store feature. `builder` makes the message,
 # `smtp-transport` + `tokio1` + `tokio1-rustls` make the async relay client.
-lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 # sea-orm — async ORM for service persistence adapters (paigasus-iam's AppState/readyz ping,
-# later the Postgres repository). `runtime-tokio-rustls` keeps the TLS posture on rustls/ring
-# (see reqwest above) instead of native-tls/openssl; `sqlx-postgres` is the only backend we run.
+# later the Postgres repository). `runtime-tokio` has no TLS: sea-orm has no aws-lc runtime
+# feature, so each consumer adds a direct `sqlx` line with `tls-rustls-aws-lc-rs` (SMA-912).
+# `sqlx-postgres` is the only backend we run.
 sea-orm = { version = "2", default-features = false, features = [
-  "sqlx-postgres", "runtime-tokio-rustls", "macros", "with-uuid", "with-chrono",
+  "sqlx-postgres", "runtime-tokio", "macros", "with-uuid", "with-chrono",
 ] }
 # sea-orm-migration — the migration runner (`MigratorTrait`/`SchemaManager`) for the m0001
-# DDL. Same backend posture as `sea-orm` above (sqlx-postgres + rustls).
+# DDL. Same backend posture as `sea-orm` above (sqlx-postgres; TLS from the consumer's direct `sqlx` line).
 sea-orm-migration = { version = "2", default-features = false, features = [
-  "sqlx-postgres", "runtime-tokio-rustls",
+  "sqlx-postgres", "runtime-tokio",
 ] }
 # redis — external, shared `JwksCache` backend (paigasus-iam's `RedisJwksCache`, SMA-443
 # Task 8). `tokio-comp` selects the tokio async runtime (matches the workspace's tokio
@@ -317,13 +324,11 @@ metrics-exporter-prometheus = { version = "0.19", default-features = false }
 # `server_2_10`/`server_2_11` gate the newer stream-config fields against the broker versions
 # ADR-0016 targets.
 #
-# TLS posture: the crate offers `ring` and `aws-lc-rs`. `ring` is selected explicitly to match
-# the workspace's rustls/ring baseline (see reqwest/sea-orm/redis above) — `aws-lc-rs` would
-# link a SECOND rustls CryptoProvider and panic at runtime with "no process-level
-# CryptoProvider available", as well as adding a native cmake build dep. `nkeys` backs the
+# TLS posture: the crate offers `ring` and `aws-lc-rs`. `aws-lc-rs` is selected so that the
+# workspace has one rustls provider (SMA-912, ADR-0029). `nkeys` backs the
 # `.creds` (JWT + nkey seed) auth `[outbox.publisher].credentials_file` allows.
 async-nats = { version = "0.53", default-features = false, features = [
-  "jetstream", "ring", "server_2_10", "server_2_11", "nkeys",
+  "jetstream", "aws-lc-rs", "server_2_10", "server_2_11", "nkeys",
 ] }
 # nkeys — NATS ed25519 key handling, a DIRECT dependency of `paigasus-iam` since SMA-493.
 # Already in the tree transitively (async-nats' own `auth_utils` under the `nkeys` feature this

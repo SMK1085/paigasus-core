@@ -55,7 +55,7 @@ use sea_orm_migration::MigratorTrait;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ContainerAsync;
 use testcontainers_modules::testcontainers::ImageExt;
@@ -187,11 +187,18 @@ pub struct MockIdp {
     /// The serialized JWKS the `/jwks` route serves; `rotate` replaces it in place, and the
     /// server reads it (under the same lock) on every request.
     jwks_body: Arc<RwLock<String>>,
+    /// The key exchange group of each TLS connection that the server accepted, oldest first.
+    groups: Arc<Mutex<Vec<rustls::NamedGroup>>>,
     handle: JoinHandle<()>,
 }
 
 #[allow(dead_code)]
 impl MockIdp {
+    /// The key exchange group of each TLS connection that the server accepted, oldest first.
+    pub fn negotiated_groups(&self) -> Vec<rustls::NamedGroup> {
+        self.groups.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// Mints a signed ES256 bearer token: `iss` = this IdP, plus the given `sub`/`aud`,
     /// `exp` = now + `exp_offset_secs` (negative for an already-expired token), and an
     /// optional `email` claim (JIT provisioning requires one, spec §6.2). Signs with the
@@ -276,6 +283,68 @@ fn es256_keypair(kid: &str) -> (EncodingKey, Jwk) {
     (encoding_key, jwk)
 }
 
+/// The TLS config of the mock IdP. It uses `paigasus_tls::provider()`, not a process default, so a
+/// change of the provider reaches the key exchange groups that the tests record (SMA-912).
+fn mock_tls_config(cert: rustls::pki_types::CertificateDer<'static>, key_der: Vec<u8>) -> axum_server::tls_rustls::RustlsConfig {
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key_der));
+    let mut config = rustls::ServerConfig::builder_with_provider(paigasus_tls::provider())
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("server config");
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(config))
+}
+
+/// An acceptor that wraps the rustls acceptor of `axum-server`. After each handshake it pushes the
+/// negotiated key exchange group of the connection into a shared list.
+#[derive(Clone)]
+struct RecordingAcceptor {
+    inner: axum_server::tls_rustls::RustlsAcceptor,
+    groups: Arc<Mutex<Vec<rustls::NamedGroup>>>,
+}
+
+impl<S> axum_server::accept::Accept<tokio::net::TcpStream, S> for RecordingAcceptor
+where
+    S: Send + 'static,
+    axum_server::tls_rustls::RustlsAcceptor: axum_server::accept::Accept<tokio::net::TcpStream, S, Stream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
+    <axum_server::tls_rustls::RustlsAcceptor as axum_server::accept::Accept<tokio::net::TcpStream, S>>::Future: Send + 'static,
+{
+    type Stream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Service = <axum_server::tls_rustls::RustlsAcceptor as axum_server::accept::Accept<tokio::net::TcpStream, S>>::Service;
+    type Future = std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<(Self::Stream, Self::Service)>> + Send>>;
+
+    fn accept(&self, stream: tokio::net::TcpStream, service: S) -> Self::Future {
+        let handshake = axum_server::accept::Accept::accept(&self.inner, stream, service);
+        let groups = self.groups.clone();
+        Box::pin(async move {
+            let (tls, service) = handshake.await?;
+            if let Some(group) = tls.get_ref().1.negotiated_key_exchange_group() {
+                groups.lock().unwrap_or_else(PoisonError::into_inner).push(group.name());
+            }
+            Ok((tls, service))
+        })
+    }
+}
+
+/// Serve the mock IdP routes over TLS on this listener. The server records the key exchange group
+/// of each connection in `groups`.
+fn serve_mock_idp(listener: std::net::TcpListener, tls: axum_server::tls_rustls::RustlsConfig, routes: Router, groups: Arc<Mutex<Vec<rustls::NamedGroup>>>) -> JoinHandle<()> {
+    let acceptor = RecordingAcceptor {
+        inner: axum_server::tls_rustls::RustlsAcceptor::new(tls),
+        groups,
+    };
+    tokio::spawn(async move {
+        axum_server::from_tcp(listener)
+            .expect("server from tcp listener")
+            .acceptor(acceptor)
+            .serve(routes.into_make_service())
+            .await
+            .expect("mock idp server");
+    })
+}
+
 /// Starts the mock IdP on an ephemeral 127.0.0.1 port, HTTPS via a runtime self-signed
 /// certificate (`rcgen`), serving `/.well-known/openid-configuration` + `/jwks`.
 #[allow(dead_code)]
@@ -284,9 +353,7 @@ pub async fn start_mock_idp() -> MockIdp {
     let (sign, jwk) = es256_keypair(&kid);
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()]).expect("self-signed cert");
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(cert.cert.pem().into_bytes(), cert.signing_key.serialize_pem().into_bytes())
-        .await
-        .expect("rustls config from generated pem");
+    let tls = mock_tls_config(cert.cert.der().clone(), cert.signing_key.serialize_der());
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
     listener.set_nonblocking(true).expect("nonblocking listener");
@@ -318,15 +385,17 @@ pub async fn start_mock_idp() -> MockIdp {
             }),
         );
 
-    let handle = tokio::spawn(async move {
-        axum_server::from_tcp_rustls(listener, tls)
-            .expect("server from tcp listener")
-            .serve(idp_routes.into_make_service())
-            .await
-            .expect("mock idp server");
-    });
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let handle = serve_mock_idp(listener, tls, idp_routes, groups.clone());
 
-    MockIdp { issuer, sign, kid, jwks_body, handle }
+    MockIdp {
+        issuer,
+        sign,
+        kid,
+        jwks_body,
+        groups,
+        handle,
+    }
 }
 
 /// Like [`start_mock_idp`], but served with a leaf certificate signed by a freshly minted
@@ -375,9 +444,7 @@ pub async fn start_mock_idp_private_ca() -> (MockIdp, String) {
     let kid = "mock-idp-es256-initial".to_string();
     let (sign, jwk) = es256_keypair(&kid);
 
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(leaf_cert.pem().into_bytes(), leaf_key.serialize_pem().into_bytes())
-        .await
-        .expect("rustls config from generated pem");
+    let tls = mock_tls_config(leaf_cert.der().clone(), leaf_key.serialize_der());
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
     listener.set_nonblocking(true).expect("nonblocking listener");
@@ -405,15 +472,20 @@ pub async fn start_mock_idp_private_ca() -> (MockIdp, String) {
             }),
         );
 
-    let handle = tokio::spawn(async move {
-        axum_server::from_tcp_rustls(listener, tls)
-            .expect("server from tcp listener")
-            .serve(idp_routes.into_make_service())
-            .await
-            .expect("mock idp server");
-    });
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let handle = serve_mock_idp(listener, tls, idp_routes, groups.clone());
 
-    (MockIdp { issuer, sign, kid, jwks_body, handle }, ca_pem)
+    (
+        MockIdp {
+            issuer,
+            sign,
+            kid,
+            jwks_body,
+            groups,
+            handle,
+        },
+        ca_pem,
+    )
 }
 
 /// Like [`start_mock_idp`], but also returns the leaf's own certificate PEM (SMA-558 Finding 1
@@ -437,9 +509,7 @@ pub async fn start_mock_idp_self_signed() -> (MockIdp, String) {
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()]).expect("self-signed cert");
     let leaf_pem = cert.cert.pem();
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(cert.cert.pem().into_bytes(), cert.signing_key.serialize_pem().into_bytes())
-        .await
-        .expect("rustls config from generated pem");
+    let tls = mock_tls_config(cert.cert.der().clone(), cert.signing_key.serialize_der());
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
     listener.set_nonblocking(true).expect("nonblocking listener");
@@ -467,15 +537,20 @@ pub async fn start_mock_idp_self_signed() -> (MockIdp, String) {
             }),
         );
 
-    let handle = tokio::spawn(async move {
-        axum_server::from_tcp_rustls(listener, tls)
-            .expect("server from tcp listener")
-            .serve(idp_routes.into_make_service())
-            .await
-            .expect("mock idp server");
-    });
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let handle = serve_mock_idp(listener, tls, idp_routes, groups.clone());
 
-    (MockIdp { issuer, sign, kid, jwks_body, handle }, leaf_pem)
+    (
+        MockIdp {
+            issuer,
+            sign,
+            kid,
+            jwks_body,
+            groups,
+            handle,
+        },
+        leaf_pem,
+    )
 }
 
 /// An `IamConfig` wired to the mock IdP: test defaults, the mock issuer with audience

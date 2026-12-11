@@ -53,6 +53,7 @@ use paigasus_observability::names;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 /// The settings of the dispatcher. `OutboxConfig` makes them.
@@ -335,41 +336,62 @@ impl Dispatcher {
             let timeout = self.settings.send_timeout;
             let pauses = self.pauses.clone();
             let lease_end = claim_started + self.settings.claim_ttl;
-            let handle = flight.sends.spawn(async move {
-                let kind = claim.channel.kind;
-                let outcome = |sent, recorded| SendOutcome {
-                    kind,
-                    head: claim.head,
-                    channel: claim.channel.id,
-                    digest: claim.digest_id.is_some(),
-                    sent,
-                    recorded,
-                };
-                // Send admission (see the module docs).
-                let refusal = if pauses.holds(kind) {
-                    Some(Refusal::HostPause)
-                } else if Instant::now() + timeout + RECORD_TIMEOUT > lease_end {
-                    Some(Refusal::ShortLease)
-                } else {
-                    None
-                };
-                if let Some(refusal) = refusal {
-                    let released = bounded(queue.release(&claim), "release").await;
-                    return outcome(Err(refusal), released);
+            // The deliver root (SMA-798 spec 7.3). It holds no subject and no body (R13). It is
+            // not in the default `root_spans`, so it exports only to an exporter that lists it.
+            let span = tracing::info_span!(
+                parent: None,
+                "agent_host.outbox.deliver",
+                paigasus.outbox.kind = claim.channel.kind.as_str(),
+                paigasus.outbox.result = tracing::field::Empty,
+                paigasus.run.id = tracing::field::Empty,
+                paigasus.outbox.digest_size = tracing::field::Empty,
+            );
+            if let Some(head) = claim.items.first() {
+                span.record("paigasus.run.id", tracing::field::display(head.run.uuid()));
+            }
+            if claim.digest_id.is_some() {
+                span.record("paigasus.outbox.digest_size", claim.items.len());
+            }
+            let handle = flight.sends.spawn(
+                async move {
+                    let kind = claim.channel.kind;
+                    let outcome = |sent, recorded| SendOutcome {
+                        kind,
+                        head: claim.head,
+                        channel: claim.channel.id,
+                        digest: claim.digest_id.is_some(),
+                        sent,
+                        recorded,
+                    };
+                    // Send admission (see the module docs).
+                    let refusal = if pauses.holds(kind) {
+                        Some(Refusal::HostPause)
+                    } else if Instant::now() + timeout + RECORD_TIMEOUT > lease_end {
+                        Some(Refusal::ShortLease)
+                    } else {
+                        None
+                    };
+                    if let Some(refusal) = refusal {
+                        tracing::Span::current().record("paigasus.outbox.result", "refused");
+                        let released = bounded(queue.release(&claim), "release").await;
+                        return outcome(Err(refusal), released);
+                    }
+                    let result = send(&*channel, secrets.as_deref(), &claim, timeout).await;
+                    tracing::Span::current().record("paigasus.outbox.result", result_label(&result));
+                    // The host pause does not wait for the record (see the module docs).
+                    if let SendResult::ChannelFault { reason, host_wide: true, detail } = &result {
+                        pauses.pause(kind, *reason, detail);
+                    }
+                    let recorded = bounded(queue.record(&claim, &result), "record").await;
+                    if matches!((&result, &recorded), (SendResult::Sent { .. }, Ok(Recorded::Applied))) {
+                        // Here, not when the loop joins the task: a host fault of another send in
+                        // between must keep its count.
+                        pauses.reset(kind);
+                    }
+                    outcome(Ok(result), recorded)
                 }
-                let result = send(&*channel, secrets.as_deref(), &claim, timeout).await;
-                // The host pause does not wait for the record (see the module docs).
-                if let SendResult::ChannelFault { reason, host_wide: true, detail } = &result {
-                    pauses.pause(kind, *reason, detail);
-                }
-                let recorded = bounded(queue.record(&claim, &result), "record").await;
-                if matches!((&result, &recorded), (SendResult::Sent { .. }, Ok(Recorded::Applied))) {
-                    // Here, not when the loop joins the task: a host fault of another send in
-                    // between must keep its count.
-                    pauses.reset(kind);
-                }
-                outcome(Ok(result), recorded)
-            });
+                .instrument(span),
+            );
             flight.channels.insert(handle.id(), channel_id);
         }
     }
@@ -587,6 +609,16 @@ fn count_dead(kind: ChannelKind, n: u64) {
 pub fn prime_outbox_metrics() {
     for kind in [ChannelKind::Webhook, ChannelKind::Email] {
         metrics::counter!(names::AGENT_HOST_OUTBOX_DELIVERIES_TOTAL, "kind" => kind.as_str(), "result" => "dead").increment(0);
+    }
+}
+
+/// The `paigasus.outbox.result` of a send on the deliver span.
+fn result_label(result: &SendResult) -> &'static str {
+    match result {
+        SendResult::Sent { .. } => "sent",
+        SendResult::Transient(_) => "transient",
+        SendResult::Permanent(_) => "permanent",
+        SendResult::ChannelFault { .. } => "channel_fault",
     }
 }
 
@@ -1435,5 +1467,102 @@ mod tests {
         assert_eq!(*queue.housekeeps.lock().unwrap(), 2, "a second housekeeping run started during the claim");
         tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the loop ends").expect("join").expect("never an error");
+    }
+
+    /// The deliver root of the trace export (SMA-798 spec 7.3), captured with an exporter that
+    /// lists it.
+    fn deliver_capture() -> (paigasus_telemetry::testing::Capture, tracing::subscriber::DefaultGuard) {
+        paigasus_telemetry::testing::capture(&paigasus_telemetry::testing::traces_config(&[("a", &["agent_host.outbox.deliver"], true)]))
+    }
+
+    fn one_deliver(cap: &paigasus_telemetry::testing::Capture) -> paigasus_telemetry::testing::FinishedSpan {
+        let spans: Vec<_> = cap.spans("a").into_iter().filter(|s| s.name == "agent_host.outbox.deliver").collect();
+        assert_eq!(spans.len(), 1, "{spans:#?}");
+        let span = spans.into_iter().next().expect("one span");
+        assert_eq!(span.parent_span_id, "0000000000000000", "a root: {span:?}");
+        span
+    }
+
+    #[tokio::test]
+    async fn the_deliver_span_has_the_head_run_and_the_digest_size() {
+        let mut digest = claim(ChannelKind::Webhook);
+        digest.digest_id = Some(Uuid::new_v4());
+        let template = digest.items[0].clone();
+        digest.items = (0..3u128)
+            .map(|i| ClaimedItem {
+                delivery: Uuid::new_v4(),
+                seq: i64::try_from(i).unwrap() + 1,
+                run: RunId::new(template.run.org(), Uuid::from_u128(50 + i)),
+                subject: Some(format!("SUBJECT-MARK-{i}")),
+                body: format!("BODY-MARK-{i}"),
+                ..template.clone()
+            })
+            .collect();
+        let head_run = digest.items[0].run.uuid();
+        let texts: Vec<String> = digest.items.iter().flat_map(|i| [i.subject.clone().unwrap(), i.body.clone()]).collect();
+        let queue = FakeQueue::new(vec![Ok(Some(digest))]);
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue.clone(), Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent()))), None, true);
+        let (cap, _guard) = deliver_capture();
+        assert_eq!(d.run_pass(&rx).await, 1);
+        let span = one_deliver(&cap);
+        let a = &span.attributes;
+        assert_eq!(a["paigasus.outbox.kind"], "webhook");
+        assert_eq!(a["paigasus.outbox.result"], "sent");
+        assert_eq!(a["paigasus.run.id"], head_run.to_string());
+        assert_eq!(a["paigasus.outbox.digest_size"], "3");
+        assert!(a.keys().all(|k| !k.contains("subject") && !k.contains("body")), "{a:?}");
+        for text in &texts {
+            assert!(a.values().all(|v| !v.contains(text.as_str())), "{text} in {a:?}");
+        }
+        // An event inside the send becomes a span event. It must not carry a subject or a body.
+        for event in &span.events {
+            let e = &event.attributes;
+            assert!(e.keys().all(|k| !k.contains("subject") && !k.contains("body")), "{event:?}");
+            for text in &texts {
+                assert!(!event.name.contains(text.as_str()), "{text} in {event:?}");
+                assert!(e.values().all(|v| !v.contains(text.as_str())), "{text} in {event:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_single_send_has_no_digest_size() {
+        let single = claim(ChannelKind::Webhook);
+        let head_run = single.items[0].run.uuid();
+        let queue = FakeQueue::new(vec![Ok(Some(single))]);
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(
+            queue.clone(),
+            Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, Box::new(|| SendResult::Permanent("410".into()))))),
+            None,
+            true,
+        );
+        let (cap, _guard) = deliver_capture();
+        assert_eq!(d.run_pass(&rx).await, 1);
+        let span = one_deliver(&cap);
+        assert_eq!(span.attributes["paigasus.outbox.result"], "permanent");
+        assert_eq!(span.attributes["paigasus.run.id"], head_run.to_string());
+        assert!(!span.attributes.contains_key("paigasus.outbox.digest_size"), "{span:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_send_has_the_result_refused() {
+        let queue = FakeQueue::new(vec![Ok(Some(claim(ChannelKind::Webhook)))]);
+        let (_tx, rx) = watch::channel(());
+        let channels = ChannelSet {
+            webhook: Some(Arc::new(FakeChannel::new(ChannelKind::Webhook, sent())) as Arc<dyn Channel>),
+            email: None,
+        };
+        // A claim lease shorter than the send time limit: the send task refuses the send.
+        let short = OutboxLoopSettings {
+            claim_ttl: Duration::from_secs(1),
+            ..settings()
+        };
+        let d = Dispatcher::new(queue.clone(), channels, Some(Arc::new(OpenAll) as Arc<dyn WebhookSecrets>), short);
+        let (cap, _guard) = deliver_capture();
+        assert_eq!(d.run_pass(&rx).await, 1);
+        assert_eq!(queue.releases.lock().unwrap().len(), 1, "the claim was released");
+        assert_eq!(one_deliver(&cap).attributes["paigasus.outbox.result"], "refused");
     }
 }

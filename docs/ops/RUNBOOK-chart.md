@@ -184,6 +184,10 @@ late and unclearly. Check these four items before you install:
    counts each refused request. The alert `IamJitProvisioningFailures` fires on it.
    `RUNBOOK-observability.md` §4 gives the operator action for each `defect` value.
 3. **Algorithm.** The token must be signed with RS256 or ES256, and its header must carry a `kid`.
+   Since SMA-912, IAM verifies tokens with the aws-lc-rs backend of `jsonwebtoken`. This backend
+   accepts an RS256 key only from 2048 to 8192 bits. IAM refuses a token from an IdP key outside
+   this range with the defect `BadSignature`, the same defect as for a wrong key. Check that the
+   RSA signing key of the IdP has at least 2048 bits.
 4. **Discovery.** The discovery document's `issuer` must equal `oidc.issuer`, and its `jwks_uri`
    must be `https`.
 

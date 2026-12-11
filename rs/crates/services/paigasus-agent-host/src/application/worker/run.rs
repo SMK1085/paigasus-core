@@ -9,6 +9,7 @@ use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
 use paigasus_agent_host_core::fault::FaultStage;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::inbox::InboxEvent;
+use paigasus_agent_host_core::lease::ClaimError;
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::layout::{MESSAGES_RECENT, render_run_start, run_start_context};
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommitSet, MemoryPath, MemoryScope, MemoryWorkspace, WorkspaceError};
@@ -21,9 +22,11 @@ use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
 use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
 use paigasus_observability::names;
+use paigasus_telemetry::{add_event, link_traceparent, set_error_status};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
 
 use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
@@ -141,15 +144,15 @@ impl RunWorker {
             if self.pause_left().is_some() {
                 return release(keeper, &inbox, LeaseEnd::Released).await;
             }
-            let claim = match keeper.claim(&self.settings.claim).await {
-                Ok(Some(claim)) => claim,
-                Ok(None) => return release(keeper, &inbox, if runs > 0 { LeaseEnd::Released } else { LeaseEnd::NothingToClaim }).await,
-                Err(e) => {
+            let (step, span) = match self.claim_and_run(&keeper, &inbox, shutdown, started).await {
+                ClaimRun::Ran { step, span } => (step, span),
+                ClaimRun::Empty => return release(keeper, &inbox, if runs > 0 { LeaseEnd::Released } else { LeaseEnd::NothingToClaim }).await,
+                ClaimRun::Failed(e) => {
                     tracing::warn!(inbox = %inbox.uuid(), error = %e, "a claim failed; the worker drops the lease");
                     return LeaseEnd::Dropped;
                 }
             };
-            let compaction = match self.run_claim(&keeper, &inbox, &claim, shutdown, started).await {
+            let compaction = match step {
                 Step::Next { compaction } => compaction,
                 Step::Drop => return LeaseEnd::Dropped,
                 Step::Shutdown => {
@@ -163,17 +166,37 @@ impl RunWorker {
             // D8: the run duration ends here, so the compaction time is not in it.
             metrics::histogram!(names::AGENT_HOST_RUN_DURATION_SECONDS).record(started.elapsed().as_secs_f64());
             if let Some(job) = compaction {
-                match self.compact(&keeper, *job, shutdown).await {
+                match self.compact(&keeper, *job, shutdown, span).await {
                     CompactionStep::Next => {}
                     CompactionStep::Drop => return LeaseEnd::Dropped,
                     // The run commit finished the claim, so no claim is open: a plain release.
                     CompactionStep::Shutdown => return release(keeper, &inbox, LeaseEnd::Shutdown).await,
                 }
+            } else {
+                drop(span);
             }
             if shutdown.is_cancelled() || runs >= self.settings.max_runs_per_lease {
                 return release(keeper, &inbox, LeaseEnd::Released).await;
             }
         }
+    }
+
+    /// Claim a batch and run it. The root span `agent_host.run` opens only when the claim returns
+    /// events (spec §7.3, R2), so an empty claim makes no span and no trace. The run and its commit
+    /// are attached to the span with `.instrument`. The span goes back to the caller, which keeps
+    /// it open until the compaction after the run ends.
+    async fn claim_and_run(&self, keeper: &LeaseKeeper, inbox: &InboxId, shutdown: &CancellationToken, started: Instant) -> ClaimRun {
+        let claim_started = Instant::now();
+        let claim = match keeper.claim(&self.settings.claim).await {
+            Ok(Some(claim)) => claim,
+            Ok(None) => return ClaimRun::Empty,
+            Err(e) => return ClaimRun::Failed(e),
+        };
+        let claim_ms = u64::try_from(claim_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let span = run_span(&claim, inbox, claim_ms);
+        annotate_events(&span, &claim.events);
+        let step = self.run_claim(keeper, inbox, &claim, shutdown, started).instrument(span.clone()).await;
+        ClaimRun::Ran { step, span }
     }
 
     /// Step 4 of spec §6.1 for one claim: resolve, screen, run and end the run.
@@ -192,6 +215,8 @@ impl RunWorker {
             Ok(Err(e)) => return self.transient(keeper, claim, &claim.events, e.to_string(), None, None).await,
             Err(why) => return interrupted_run(why),
         };
+        // Ruling P12: the run span declares the field; the id is recorded once it is resolved.
+        tracing::Span::current().record("paigasus.agent.id", agent.definition.id.as_prn().canonical().as_str());
 
         let mut passed: Vec<InboxEvent> = Vec::with_capacity(claim.events.len());
         let mut flagged = Vec::new();
@@ -226,7 +251,14 @@ impl RunWorker {
                     return Step::NEXT;
                 }
                 Ok(ScreenResult::Continue) => {}
-                Err(CommitError::LeaseLost | CommitError::OutcomeUnknown) => return Step::Drop,
+                Err(CommitError::LeaseLost) => {
+                    mark_run_failed("discarded");
+                    return Step::Drop;
+                }
+                Err(CommitError::OutcomeUnknown) => {
+                    mark_run_failed(OUTCOME_UNKNOWN);
+                    return Step::Drop;
+                }
                 Err(e) => return self.transient(keeper, claim, &claim.events, e.to_string(), None, None).await,
             }
         }
@@ -350,6 +382,11 @@ impl RunWorker {
             RunEnd::Completed { usage, .. } | RunEnd::Stopped { usage, .. } => Some(*usage),
             _ => out.usage,
         };
+        if let Some(u) = &usage {
+            let span = tracing::Span::current();
+            span.record("paigasus.run.input_tokens", u.input_tokens);
+            span.record("paigasus.run.output_tokens", u.output_tokens);
+        }
         let (class, session, close_thread) = match out.end {
             RunEnd::Cancelled => return self.transient(keeper, claim, &passed, "the run was cancelled".to_owned(), None, usage).await,
             RunEnd::Transient { error, retry_after } => return self.transient(keeper, claim, &passed, error, retry_after, usage).await,
@@ -468,6 +505,7 @@ impl RunWorker {
             }
             Err(CommitError::OutcomeUnknown) => {
                 metrics::counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL).increment(1);
+                mark_run_failed(OUTCOME_UNKNOWN);
                 Committed::Yes(Step::Drop)
             }
             // `MemoryRejected` keeps only its `Display` text, never the path (spec §6.8).
@@ -492,6 +530,7 @@ impl RunWorker {
             }
             Err(e) => {
                 tracing::warn!(run = %claim.run.uuid(), error = %e, "a back-off failed; the worker drops the lease");
+                mark_run_failed("transient");
                 Step::Drop
             }
         }
@@ -517,6 +556,7 @@ impl RunWorker {
             }
             Err(e) => {
                 tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
+                mark_run_failed("host_fault");
                 Step::Drop
             }
         }
@@ -549,6 +589,16 @@ impl RunWorker {
             })
             .collect()
     }
+}
+
+/// The result of one claim and its run.
+enum ClaimRun {
+    /// The claim found no event. No span was made.
+    Empty,
+    /// The claim failed. No span was made.
+    Failed(ClaimError),
+    /// The claim ran. `span` is its root span `agent_host.run`.
+    Ran { step: Step, span: tracing::Span },
 }
 
 /// What the worker does after one claim.
@@ -589,8 +639,67 @@ fn interrupted_run(why: Interrupted) -> Step {
     }
 }
 
+/// Count the end of a run, and record its class on the current span: the run span (spec §7.3).
+/// A failed class sets the status `Error` with the class as the description. `completed`,
+/// `screened`, `stopped` and `shutdown` leave the status unset.
 fn count_run(class: &'static str) {
     metrics::counter!(names::AGENT_HOST_RUNS_TOTAL, "class" => class).increment(1);
+    let span = tracing::Span::current();
+    span.record("paigasus.run.class", class);
+    if matches!(class, "transient" | "deterministic" | "host_fault" | "discarded") {
+        set_error_status(&span, class);
+    }
+}
+
+/// The status description of a run whose commit outcome is not known. It is not a metric class.
+const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
+/// Set the error status on the current span, the run span, for a run end that the worker does not
+/// count: the keeper is dropped and no run record is known to be written. It adds no metric. The
+/// description is the class that the run would have had, `discarded` for a lost lease, or
+/// `outcome_unknown`.
+fn mark_run_failed(class: &str) {
+    set_error_status(&tracing::Span::current(), class);
+}
+
+/// The root span of one claim with events (spec §7.3). It declares every field. It records the
+/// ids of the run, the inbox and the thread at once. The agent id, the class and the tokens are
+/// recorded later, on the current span.
+fn run_span(claim: &Claim, inbox: &InboxId, claim_ms: u64) -> tracing::Span {
+    let span = tracing::info_span!(
+        parent: None,
+        "agent_host.run",
+        paigasus.claim.duration_ms = claim_ms,
+        paigasus.run.id = tracing::field::Empty,
+        paigasus.inbox.id = tracing::field::Empty,
+        paigasus.thread.id = tracing::field::Empty,
+        paigasus.agent.id = tracing::field::Empty,
+        paigasus.run.event_count = claim.events.len(),
+        paigasus.run.class = tracing::field::Empty,
+        paigasus.run.input_tokens = tracing::field::Empty,
+        paigasus.run.output_tokens = tracing::field::Empty,
+        otel.status_description = tracing::field::Empty,
+    );
+    span.record("paigasus.run.id", tracing::field::display(claim.run.uuid()));
+    span.record("paigasus.inbox.id", tracing::field::display(inbox.uuid()));
+    span.record("paigasus.thread.id", tracing::field::display(claim.thread.uuid()));
+    span
+}
+
+/// One span event `cloudevents.event` for each claimed event, and one link for each event whose
+/// envelope holds a valid `traceparent` string (spec §7.3). A value that is not valid gives no link.
+fn annotate_events(span: &tracing::Span, events: &[InboxEvent]) {
+    for event in events {
+        let attrs = [
+            ("cloudevents.event_id", event.ce_id.clone()),
+            ("cloudevents.event_source", event.source.clone()),
+            ("cloudevents.event_type", event.ce_type.clone()),
+        ];
+        add_event(span, "cloudevents.event", &attrs);
+        if let Some(traceparent) = event.envelope.get("traceparent").and_then(serde_json::Value::as_str) {
+            link_traceparent(span, traceparent, &attrs);
+        }
+    }
 }
 
 /// Release the lease. A failed release drops the lease instead: it then expires.
@@ -2026,5 +2135,216 @@ mod tests {
         let commits = r.committer.commits();
         assert!(commits[0].outbox.is_empty());
         assert!(commits[0].memory.changes.get(&recent_path()).is_none());
+    }
+
+    /// The traces config of the span tests: one exporter `a` with the default root spans and
+    /// content.
+    fn trace_cfg() -> paigasus_telemetry::TracesConfig {
+        paigasus_telemetry::testing::traces_config(&[("a", &paigasus_telemetry::DEFAULT_ROOT_SPANS, true)])
+    }
+
+    const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    fn the_run(spans: &[paigasus_telemetry::testing::FinishedSpan]) -> &paigasus_telemetry::testing::FinishedSpan {
+        let runs: Vec<_> = spans.iter().filter(|s| s.name == "agent_host.run").collect();
+        assert_eq!(runs.len(), 1, "{spans:?}");
+        runs[0]
+    }
+
+    #[test]
+    fn annotate_events_adds_one_event_per_inbox_event_and_links_valid_traceparents() {
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let mut valid = event(1);
+        valid.envelope = json!({"traceparent": TRACEPARENT});
+        let mut upper = event(2);
+        upper.envelope = json!({"traceparent": TRACEPARENT.to_uppercase()});
+        let mut number = event(3);
+        number.envelope = json!({"traceparent": 42});
+        let none = event(4);
+        let events = vec![valid, upper, number, none];
+        let c = claim(1, events.clone());
+        let span = super::run_span(&c, &inbox(), 7);
+        super::annotate_events(&span, &events);
+        drop(span);
+
+        let spans = cap.spans("a");
+        let run = the_run(&spans);
+        let seen: Vec<_> = run.events.iter().filter(|e| e.name == "cloudevents.event").collect();
+        assert_eq!(seen.len(), 4, "{run:?}");
+        for (e, n) in seen.iter().zip(1..=4u128) {
+            assert_eq!(e.attributes["cloudevents.event_id"], n.to_string());
+            assert_eq!(e.attributes["cloudevents.event_source"], "urn:test");
+            assert_eq!(e.attributes["cloudevents.event_type"], format!("agents.e{n}"));
+        }
+        assert_eq!(run.links.len(), 1, "only the valid lowercase string gives a link: {run:?}");
+        let link = &run.links[0];
+        assert_eq!(link.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(link.span_id, "00f067aa0ba902b7");
+        assert_eq!(link.attributes["cloudevents.event_id"], "1");
+        assert_eq!(link.attributes["cloudevents.event_source"], "urn:test");
+        assert_eq!(link.attributes["cloudevents.event_type"], "agents.e1");
+        assert_eq!(run.attributes["paigasus.run.event_count"], "4");
+        assert_eq!(run.attributes["paigasus.claim.duration_ms"], "7");
+        assert_eq!(run.attributes["paigasus.run.id"], c.run.uuid().to_string());
+        assert_eq!(run.attributes["paigasus.inbox.id"], inbox().uuid().to_string());
+        assert_eq!(run.attributes["paigasus.thread.id"], c.thread.uuid().to_string());
+        assert_eq!(run.parent_span_id, "0000000000000000");
+    }
+
+    #[test]
+    fn the_run_class_sets_the_status() {
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let classes = ["transient", "deterministic", "host_fault", "discarded", "completed", "stopped", "screened", "shutdown"];
+        for (n, class) in (1u128..).zip(classes) {
+            let span = super::run_span(&claim(n, vec![event(1)]), &inbox(), 0);
+            span.in_scope(|| super::count_run(class));
+            drop(span);
+        }
+        let spans = cap.spans("a");
+        assert_eq!(spans.len(), classes.len(), "{spans:?}");
+        for (n, class) in (1u128..).zip(classes) {
+            let run_id = RunId::new(u(1), u(200 + n)).uuid().to_string();
+            let s = spans.iter().find(|s| s.attributes["paigasus.run.id"] == run_id).expect("the span of the class");
+            assert_eq!(s.attributes["paigasus.run.class"], class, "{s:?}");
+            let failed = matches!(class, "transient" | "deterministic" | "host_fault" | "discarded");
+            assert_eq!(s.status_error, failed, "{class}: {s:?}");
+            assert_eq!(s.status_description, if failed { class } else { "" }, "{class}");
+        }
+    }
+
+    /// The run span of a run end that the worker does not count, and the runs counter.
+    async fn uncounted_end(parts: Parts) -> (paigasus_telemetry::testing::FinishedSpan, u64) {
+        let recorder = DebuggingRecorder::new();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let r = rig(parts);
+        assert_eq!(r.serve().await, LeaseEnd::Dropped);
+        let spans = cap.spans("a");
+        // One read with no label filter: every class, also an unknown one. A read per class would
+        // take a new snapshot each time, and a snapshot resets every counter.
+        let runs = counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, None);
+        (the_run(&spans).clone(), runs)
+    }
+
+    fn assert_failed_without_a_count((run, runs): (paigasus_telemetry::testing::FinishedSpan, u64), class: &str) {
+        assert!(run.status_error, "{run:?}");
+        assert_eq!(run.status_description, class, "{run:?}");
+        assert_eq!(runs, 0, "the end adds no runs metric");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_commit_outcome_sets_the_run_status() {
+        let parts = Parts {
+            committer: FakeCommitter::with_commit_results(vec![Err(CommitError::OutcomeUnknown)]),
+            ..Parts::default()
+        };
+        assert_failed_without_a_count(uncounted_end(parts).await, "outcome_unknown");
+    }
+
+    fn flag_one(result: CommitError) -> Parts {
+        let mut committer = FakeCommitter::default();
+        committer.screen_out_result = Some(Err(result));
+        let screen = FakeScreen {
+            flag: HashSet::from([event(1).id]),
+            fail: false,
+            ..FakeScreen::default()
+        };
+        Parts {
+            screen,
+            committer,
+            ..Parts::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_lease_at_the_screen_out_sets_the_run_status() {
+        assert_failed_without_a_count(uncounted_end(flag_one(CommitError::LeaseLost)).await, "discarded");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_screen_out_outcome_sets_the_run_status() {
+        assert_failed_without_a_count(uncounted_end(flag_one(CommitError::OutcomeUnknown)).await, "outcome_unknown");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_transient_back_off_sets_the_run_status() {
+        let mut committer = FakeCommitter::default();
+        committer.back_off_result = Some(Err(CommitError::Store("x".into())));
+        let parts = Parts {
+            runner: FakeRunner::ending(RunEnd::Transient {
+                error: "rate limited".into(),
+                retry_after: None,
+            }),
+            committer,
+            ..Parts::default()
+        };
+        assert_failed_without_a_count(uncounted_end(parts).await, "transient");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_host_fault_back_off_sets_the_run_status() {
+        let mut committer = FakeCommitter::default();
+        committer.host_fault_result = Some(Err(CommitError::Store("x".into())));
+        let parts = Parts {
+            runner: FakeRunner::ending(RunEnd::HostFault { error: "x".into(), retry_after: None }),
+            committer,
+            ..Parts::default()
+        };
+        assert_failed_without_a_count(uncounted_end(parts).await, "host_fault");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_run_exports_the_error_status_with_its_class() {
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let r = rig(Parts {
+            runner: FakeRunner::ending(RunEnd::Transient {
+                error: "rate limited".into(),
+                retry_after: None,
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let spans = cap.spans("a");
+        let run = the_run(&spans);
+        assert_eq!(run.attributes["paigasus.run.class"], "transient");
+        assert!(run.status_error, "{run:?}");
+        assert_eq!(run.status_description, "transient");
+        assert_eq!(run.attributes["paigasus.agent.id"], agent().as_prn().canonical());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_exports_its_class_tokens_and_no_error() {
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let usage = RunUsage {
+            input_tokens: 11,
+            output_tokens: 5,
+            ..RunUsage::default()
+        };
+        let r = rig(Parts {
+            runner: FakeRunner::ending(RunEnd::Completed { output: "done".into(), usage }),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let spans = cap.spans("a");
+        let run = the_run(&spans);
+        assert_eq!(run.attributes["paigasus.run.class"], "completed");
+        assert_eq!(run.attributes["paigasus.run.input_tokens"], "11");
+        assert_eq!(run.attributes["paigasus.run.output_tokens"], "5");
+        assert_eq!(run.attributes["paigasus.run.event_count"], "2");
+        assert!(!run.status_error, "{run:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_claim_opens_no_span() {
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let r = rig(Parts {
+            claims: Vec::new(),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::NothingToClaim);
+        // Positive control: the same pipeline exports a root that it allows.
+        drop(tracing::info_span!("agent_host.run"));
+        let spans = cap.spans("a");
+        assert_eq!(spans.len(), 1, "only the control span: {spans:?}");
     }
 }

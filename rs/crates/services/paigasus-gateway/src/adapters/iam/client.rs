@@ -262,7 +262,7 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
     Ok(endpoint.connect_lazy())
 }
 
-/// Assemble the [`ClientTlsConfig`] (D8) — ring-backed rustls via the crate's `tls-ring` feature.
+/// Assemble the [`ClientTlsConfig`] (D8) — aws-lc-rs-backed rustls via the crate's `tls-aws-lc` feature.
 ///
 /// Trust anchors: a configured `ca_cert_path` **pins** trust to that CA alone — the typical
 /// private-CA / self-signed posture for an internal IAM link carrying raw API keys (narrower, and

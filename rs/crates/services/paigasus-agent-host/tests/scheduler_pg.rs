@@ -414,7 +414,7 @@ async fn a_double_fire_is_a_matching_duplicate() {
         scheduled_at: at,
         next_fire_at: at,
     });
-    let second = build_fire_event(&second_timer, at, now, EventId::from_uuid(Uuid::new_v4())).expect("second build");
+    let second = build_fire_event(&second_timer, at, now, EventId::from_uuid(Uuid::new_v4()), None).expect("second build");
     assert_eq!(stored[0].ce_id, second.ce_id);
     assert_eq!(stored[0].ce_type, second.ce_type);
     assert_eq!(stored[0].envelope["data"], second.envelope["data"]);

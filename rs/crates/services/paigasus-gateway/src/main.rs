@@ -98,6 +98,7 @@ async fn serve() -> anyhow::Result<()> {
     let config = GatewayConfig::load()?;
     config.validate().map_err(anyhow::Error::msg)?;
     paigasus_logging::init("paigasus-gateway", &config.log_level);
+    tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
 
     // Metrics (SMA-446 Unit 2): install the global Prometheus recorder only when `[metrics]` is
     // enabled — `!enabled` means no recorder is installed AND `/metrics` is never mounted below
