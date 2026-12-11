@@ -238,6 +238,12 @@ impl McpClients {
         result
     }
 
+    /// `[mcp] json_timeout_ms`.
+    #[must_use]
+    pub fn json_timeout(&self) -> Duration {
+        self.json_timeout
+    }
+
     /// The address policy that the client for `org` and `scheme` gives its resolver and its
     /// IP-literal check, or `None` when [`McpClients::send`] refuses the scheme for the org before the
     /// send. The tests use it to run the resolver of each client.

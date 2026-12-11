@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use futures::StreamExt;
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
@@ -142,6 +143,7 @@ struct Opts {
     json_timeout_ms: u64,
     max_response_bytes: usize,
     sse_idle_timeout_ms: u64,
+    sse_max_stream_secs: u64,
     max_event_bytes: usize,
     max_streams_per_principal: u32,
 }
@@ -157,6 +159,7 @@ impl Default for Opts {
             json_timeout_ms: 5_000,
             max_response_bytes: 4_194_304,
             sse_idle_timeout_ms: 5_000,
+            sse_max_stream_secs: 3600,
             max_event_bytes: 4_194_304,
             max_streams_per_principal: 10,
         }
@@ -191,6 +194,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
             json_timeout_ms: opts.json_timeout_ms,
             max_response_bytes: opts.max_response_bytes,
             sse_idle_timeout_ms: opts.sse_idle_timeout_ms,
+            sse_max_stream_secs: opts.sse_max_stream_secs,
             max_event_bytes: opts.max_event_bytes,
             max_streams_per_principal: opts.max_streams_per_principal,
             private_target: vec![PrivateTarget {
@@ -941,6 +945,200 @@ async fn get_streams_are_filtered_and_drop_responses() {
     assert_eq!(recorded[1].header("mcp-session-id"), Some("s-g"));
 }
 
+/// The client reads the progress before the server's pause ends. The gateway's ping answer goes
+/// out after the progress and before the held response reaches the client.
+#[tokio::test]
+async fn progress_comes_at_once_and_the_ping_is_answered_before_the_response() {
+    let pause = Duration::from_secs(2);
+    let tail = format!("data: {{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"method\":\"ping\"}}\n\ndata: {CALL_RESULT}\n\n");
+    let h = harness(Opts::default(), move |r| {
+        if r.rpc_method().as_deref() == Some("tools/call") {
+            Reply::sse(format!("data: {PROGRESS}\n\n")).then(pause, tail.clone())
+        } else {
+            Reply::status(202)
+        }
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    let resp = h.app.clone().oneshot(request("POST", "github", &[("mcp-session-id", "s-1")], CALL)).await.expect("the router answers");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = resp.into_body().into_data_stream();
+    let first = body.next().await.expect("a first event").expect("bytes");
+    assert_eq!(first, format!("data: {PROGRESS}\n\n").as_bytes());
+    assert!(started.elapsed() < pause, "the progress came before the pause ended: {:?}", started.elapsed());
+    assert_eq!(h.mock.count(), 1, "no ping answer before the ping");
+    let second = body.next().await.expect("the response").expect("bytes");
+    assert_eq!(second, format!("data: {CALL_RESULT}\n\n").as_bytes());
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded.len(), 2, "the ping answer went out before the response was released");
+    assert_eq!(recorded[1].json(), json!({"jsonrpc":"2.0","id":"srv-1","result":{}}));
+    assert!(body.next().await.is_none(), "the stream ends after the response");
+}
+
+/// § 5.10: a `POST` request takes a stream slot before the send. The eleventh concurrent call of a
+/// principal gets 429 and never reaches the server.
+#[tokio::test]
+async fn a_post_sse_stream_takes_a_slot_before_the_send() {
+    let h = harness(
+        Opts {
+            sse_idle_timeout_ms: 60_000,
+            ..Opts::default()
+        },
+        |_| Reply::sse(format!("data: {PROGRESS}\n\n")).held_open(Duration::from_secs(60)),
+    )
+    .await;
+    let mut held = Vec::new();
+    for _ in 0..10 {
+        let app = h.app.clone();
+        held.push(tokio::spawn(async move { send(&app, request("POST", "github", &[], CALL)).await }));
+    }
+    let start = tokio::time::Instant::now();
+    while h.mock.count() < 10 {
+        assert!(start.elapsed() < Duration::from_secs(10), "the ten calls reach the server");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let refused = send(&h.app, request("POST", "github", &[], CALL)).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code(&refused), "rate-limited");
+    assert_eq!(refused.header("retry-after"), "1");
+    assert_eq!(h.mock.count(), 10, "the refused call made no upstream request");
+    // A notification has no answer stream: it takes no slot.
+    let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    h.mock.script(|_| Reply::status(202));
+    assert_eq!(post(&h, note).await.status, StatusCode::ACCEPTED);
+    for task in held {
+        task.abort();
+    }
+}
+
+/// A JSON answer frees its slot when it returns: more sequential calls than the cap all pass.
+#[tokio::test]
+async fn a_json_answer_frees_its_slot() {
+    let h = harness(
+        Opts {
+            max_streams_per_principal: 1,
+            ..Opts::default()
+        },
+        list_ok,
+    )
+    .await;
+    for _ in 0..3 {
+        assert_eq!(post(&h, LIST).await.status, StatusCode::OK);
+    }
+}
+
+/// A flood of server requests: after 32 answers, the next request ends the call stream.
+#[tokio::test]
+async fn a_ping_flood_ends_at_the_server_request_cap() {
+    let mut body = String::new();
+    for i in 0..100 {
+        body.push_str(&format!("data: {{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"ping\"}}\n\n"));
+    }
+    body.push_str(&format!("data: {CALL_RESULT}\n\n"));
+    let h = harness(Opts::default(), call_stream(body)).await;
+    let sent = post_call(&h).await;
+    let got = events(&sent);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_unavailable(&got[0], json!(7));
+    assert_eq!(h.mock.count(), 1 + 32, "the call and 32 ping answers");
+}
+
+/// A ping flood at a server that never answers the `POST`: `sse_max_stream_secs` still ends the
+/// stream on time, and the server gets at most 32 answers.
+#[tokio::test]
+async fn a_ping_flood_with_a_silent_server_ends_at_the_stream_bound() {
+    let mut body = String::new();
+    for i in 0..100 {
+        body.push_str(&format!("data: {{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"ping\"}}\n\n"));
+    }
+    let h = harness(
+        Opts {
+            sse_max_stream_secs: 1,
+            ..Opts::default()
+        },
+        move |r| {
+            if r.rpc_method().as_deref() == Some("tools/call") {
+                Reply::sse(body.clone())
+            } else {
+                Reply::status(202).delayed(Duration::from_secs(60))
+            }
+        },
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    let sent = tokio::time::timeout(Duration::from_secs(10), post_call(&h)).await.expect("the stream ends");
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    let got = events(&sent);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_unavailable(&got[0], json!(7));
+    assert!(h.mock.count() <= 1 + 32, "{}", h.mock.count());
+}
+
+/// A stream that trickles a notification more often than the idle time still ends at
+/// `sse_max_stream_secs`.
+#[tokio::test]
+async fn a_trickle_stream_ends_at_sse_max_stream_secs() {
+    let h = harness(
+        Opts {
+            sse_max_stream_secs: 1,
+            ..Opts::default()
+        },
+        |r| {
+            if r.rpc_method().as_deref() == Some("tools/call") {
+                let mut reply = Reply::sse(format!("data: {PROGRESS}\n\n"));
+                for _ in 0..50 {
+                    reply = reply.then(Duration::from_millis(200), format!("data: {PROGRESS}\n\n"));
+                }
+                reply
+            } else {
+                Reply::status(202)
+            }
+        },
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    let sent = tokio::time::timeout(Duration::from_secs(10), post_call(&h)).await.expect("the stream ends");
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(4), "{elapsed:?}");
+    let got = events(&sent);
+    assert!(got.len() >= 2, "{got:?}");
+    assert!(got[..got.len() - 1].iter().all(|e| e == PROGRESS), "{got:?}");
+    assert_unavailable(got.last().unwrap(), json!(7));
+}
+
+/// A message that does not parse may be the response: the call ends with
+/// `mcp-upstream-unavailable`, and the bytes never reach the client.
+#[tokio::test]
+async fn a_malformed_message_on_a_call_stream_gives_mcp_upstream_unavailable() {
+    let h = harness(
+        Opts::default(),
+        call_stream(format!("data: {{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{{\"a\":1,\"a\":2}}}}\n\ndata: {CALL_RESULT}\n\n")),
+    )
+    .await;
+    let sent = post_call(&h).await;
+    let got = events(&sent);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_unavailable(&got[0], json!(7));
+}
+
+/// An SSE answer to `initialize` is read for at most `json_timeout_ms`, not `sse_max_stream_secs`.
+#[tokio::test]
+async fn an_sse_answer_to_initialize_is_bounded_by_the_json_timeout() {
+    let h = harness(
+        Opts {
+            json_timeout_ms: 500,
+            ..Opts::default()
+        },
+        |_| Reply::sse(format!("data: {PROGRESS}\n\n")).held_open(Duration::from_secs(60)),
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    let sent = tokio::time::timeout(Duration::from_secs(10), post(&h, INITIALIZE)).await.expect("the answer comes");
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(sent.header("content-type"), "application/json");
+    assert_eq!(sent.json()["error"]["data"]["reason"], UNAVAILABLE_REASON);
+}
+
 /// The slot of a `GET` stream is held by the client body: while the stream is open the cap is full,
 /// and when the client drops the body the slot is free.
 #[tokio::test]
@@ -966,8 +1164,18 @@ async fn a_get_stream_holds_its_slot_until_the_client_goes() {
 #[tokio::test]
 async fn an_sse_answer_to_initialize_is_rewritten_as_json() {
     let result = init_result("2025-11-25");
-    let h = harness(Opts::default(), move |_| Reply::sse(format!("id: p\ndata: \n\ndata: {result}\n\n")).header("mcp-session-id", "s-i")).await;
+    let h = harness(Opts::default(), move |_| {
+        Reply::sse(format!("id: p\ndata: \n\ndata: {PROGRESS}\n\ndata: {result}\n\n")).header("mcp-session-id", "s-i")
+    })
+    .await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
     let sent = post(&h, INITIALIZE).await;
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "progress", "dropped"), 1, "no client stream: the notification is dropped, counted once");
+    assert_eq!(n(&counts, "progress", "forwarded"), 0);
+    assert_eq!(n(&counts, "malformed", "dropped"), 0);
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
     assert_eq!(sent.header("content-type"), "application/json");
     assert_eq!(sent.header("mcp-session-id"), "s-i");

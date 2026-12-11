@@ -245,6 +245,14 @@ impl McpProxy {
                 return Ok(McpAnswer::Empty { status: 202, session: None });
             }
         };
+        // § 5.10: a request with an id can be answered with a stream, so it takes a stream slot
+        // before any byte goes upstream. `initialize` does not: it is always answered as JSON. A
+        // JSON or 202 answer frees the slot when it returns; an SSE answer moves it into the relay.
+        let slot = if message.kind == Kind::Request && message.id.is_some() && !is_initialize {
+            Some(self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?)
+        } else {
+            None
+        };
         let request = UpstreamRequest {
             method: Method::POST,
             body: Some(outgoing),
@@ -259,7 +267,7 @@ impl McpProxy {
         };
         let response = self.send(call, request).await?;
         match response.outcome {
-            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response).await,
+            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot).await,
             other => self.other_status(other, response).await,
         }
     }
@@ -356,8 +364,9 @@ impl McpProxy {
         }
     }
 
-    /// The 200 answer to a `POST`.
-    async fn answer(&self, call: &McpCall, headers: &ClientHeaders, sent: &Message, sent_class: Class, response: UpstreamResponse) -> Result<McpAnswer, GatewayError> {
+    /// The 200 answer to a `POST`. `slot` is the stream slot of the request: an SSE answer moves it
+    /// into the relay, every other answer frees it on return.
+    async fn answer(&self, call: &McpCall, headers: &ClientHeaders, sent: &Message, sent_class: Class, response: UpstreamResponse, slot: Option<StreamGuard>) -> Result<McpAnswer, GatewayError> {
         let session = response.head.session.clone();
         let content_type = response.head.content_type.clone();
         // A notification or a response from the client has no answer to wait for.
@@ -371,8 +380,10 @@ impl McpProxy {
             // The server's answers go with the session of this answer, else the client's. On
             // `initialize` no version is negotiated yet.
             let version = if is_initialize { None } else { headers.version.clone() };
-            let ctx = self.relay_ctx(call, headers, session.clone().or_else(|| headers.session.clone()), version, None);
+            let mut ctx = self.relay_ctx(call, headers, session.clone().or_else(|| headers.session.clone()), version, slot);
             if is_initialize {
+                // The answer is JSON to the client, so the JSON time limit bounds the read.
+                ctx.max_stream = self.clients.json_timeout();
                 return match first_response(response.into_stream(), expected.clone(), ctx).await {
                     Some(bytes) => self.json_answer(call, headers, sent_class, expected, session, None, bytes).await,
                     None => Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))),

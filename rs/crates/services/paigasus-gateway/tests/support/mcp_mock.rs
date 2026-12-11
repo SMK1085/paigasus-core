@@ -47,7 +47,9 @@ pub struct Reply {
     pub headers: Vec<(String, String)>,
     pub body: String,
     pub delay: Duration,
-    /// After the body, keep the connection open this long (an open SSE stream).
+    /// After the body, more chunks, each after its pause.
+    pub parts: Vec<(Duration, String)>,
+    /// After the body and the parts, keep the connection open this long (an open SSE stream).
     pub hold_open: Duration,
 }
 
@@ -59,6 +61,7 @@ impl Reply {
             headers: vec![("content-type".into(), "application/json".into())],
             body: body.into(),
             delay: Duration::ZERO,
+            parts: Vec::new(),
             hold_open: Duration::ZERO,
         }
     }
@@ -70,6 +73,7 @@ impl Reply {
             headers: Vec::new(),
             body: String::new(),
             delay: Duration::ZERO,
+            parts: Vec::new(),
             hold_open: Duration::ZERO,
         }
     }
@@ -81,6 +85,7 @@ impl Reply {
             headers: vec![("content-type".into(), content_type.into())],
             body: body.into(),
             delay: Duration::ZERO,
+            parts: Vec::new(),
             hold_open: Duration::ZERO,
         }
     }
@@ -98,6 +103,12 @@ impl Reply {
     /// 200 `text/event-stream` with `body`.
     pub fn sse(body: impl Into<String>) -> Self {
         Self::with_body(200, "text/event-stream", body)
+    }
+
+    /// After a pause of `pause`, send `chunk`.
+    pub fn then(mut self, pause: Duration, chunk: impl Into<String>) -> Self {
+        self.parts.push((pause, chunk.into()));
+        self
     }
 
     pub fn held_open(mut self, hold_open: Duration) -> Self {
@@ -171,16 +182,20 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     if !reply.delay.is_zero() {
         tokio::time::sleep(reply.delay).await;
     }
-    let body = if reply.hold_open.is_zero() {
+    let body = if reply.hold_open.is_zero() && reply.parts.is_empty() {
         Body::from(reply.body)
     } else {
         let hold = reply.hold_open;
         let first = futures::stream::once(async move { Ok::<_, std::convert::Infallible>(Bytes::from(reply.body)) });
+        let parts = futures::stream::iter(reply.parts).then(|(pause, chunk)| async move {
+            tokio::time::sleep(pause).await;
+            Ok::<_, std::convert::Infallible>(Bytes::from(chunk))
+        });
         let tail = futures::stream::once(async move {
             tokio::time::sleep(hold).await;
             Ok::<_, std::convert::Infallible>(Bytes::new())
         });
-        Body::from_stream(first.chain(tail))
+        Body::from_stream(first.chain(parts).chain(tail))
     };
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::from_u16(reply.status).expect("a valid status");

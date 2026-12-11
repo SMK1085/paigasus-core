@@ -16,10 +16,11 @@
 //!   response on a `GET` stream are dropped and counted.
 //!
 //! The relay ends at the end of the upstream body, after `sse_idle_timeout_ms` with no byte, after
-//! `sse_max_stream_secs`, at an event over `max_event_bytes`, and (on a call stream) at a message
-//! that does not parse. When a call is still open then, the client gets a JSON-RPC error with the
-//! reason `mcp-upstream-unavailable`. A stream slot ([`StreamGuard`]) in the context is held until
-//! the relay ends or the client goes away.
+//! `sse_max_stream_secs` (a hard bound, checked before each event and on each answer `POST`), at
+//! an event over `max_event_bytes`, at the server request after [`MAX_SERVER_REQUESTS`], and (on a
+//! call stream) at a message that does not parse. When a call is still open then, the client gets
+//! a JSON-RPC error with the reason `mcp-upstream-unavailable`. A stream slot
+//! ([`StreamGuard`]) in the context is held until the relay ends or the client goes away.
 
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -50,6 +51,9 @@ const SERVER_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 const ANSWER_ACCEPT: &str = "application/json, text/event-stream";
 /// The SSE event type of an MCP message. An event with another type is not a message.
 const MESSAGE_EVENT: &str = "message";
+/// The most server requests that one stream may carry. The next one ends the stream: each answer
+/// is a `POST` that the relay waits for, so a flood would hold the stream.
+pub(crate) const MAX_SERVER_REQUESTS: u32 = 32;
 
 /// The result decision on a held response.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +109,7 @@ pub(crate) struct RelayCtx {
     pub idle_timeout: Duration,
     pub max_stream: Duration,
     pub max_event_bytes: usize,
-    /// The open-stream slot of a `GET`. Never read: it is held, and dropped when the relay ends.
+    /// The open-stream slot of the stream. Never read: it is held, and dropped when the relay ends.
     pub _guard: Option<StreamGuard>,
 }
 
@@ -125,6 +129,10 @@ struct Relay<S> {
     items: VecDeque<SseItem>,
     ended: bool,
     deadline: Instant,
+    /// The server requests answered so far.
+    server_requests: u32,
+    /// `false` when no client stream exists (`first_response`): an allowed notification is dropped.
+    forward: bool,
     ctx: RelayCtx,
 }
 
@@ -132,13 +140,15 @@ impl<S> Relay<S>
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send,
 {
-    fn new(upstream: S, ctx: RelayCtx) -> Self {
+    fn new(upstream: S, ctx: RelayCtx, forward: bool) -> Self {
         Relay {
             upstream: Box::pin(upstream),
             splitter: SseSplitter::new(ctx.max_event_bytes),
             items: VecDeque::new(),
             ended: false,
             deadline: Instant::now() + ctx.max_stream,
+            server_requests: 0,
+            forward,
             ctx,
         }
     }
@@ -146,6 +156,16 @@ where
     /// The next SSE item, or `None` at the end, the idle timeout, the stream time or a read error.
     async fn next_item(&mut self) -> Option<SseItem> {
         loop {
+            // A hard bound: the time is checked before each item, also when the items come from
+            // one chunk and the upstream is never polled again.
+            if Instant::now() >= self.deadline {
+                if !self.ended {
+                    tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE stream over sse_max_stream_secs; ended");
+                    self.ended = true;
+                }
+                self.items.clear();
+                return None;
+            }
             if let Some(item) = self.items.pop_front() {
                 return Some(item);
             }
@@ -201,16 +221,23 @@ where
                     }
                     count(Direction::ToClient, class.as_str(), "dropped");
                 }
-                (Route::Forward, _) => {
+                (Route::Forward, _) if self.forward => {
                     count(Direction::ToClient, class.as_str(), "forwarded");
                     return Step::Client(frame(None, &record.data));
                 }
-                (Route::AnswerPingToServer, _) => {
-                    answer_server(&self.ctx, &ping_result(&id)).await;
-                    count(Direction::ToClient, class.as_str(), "answered");
-                }
-                (Route::AnswerMethodNotFoundToServer, _) => {
-                    answer_server(&self.ctx, &error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)).await;
+                (Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer, _) => {
+                    if self.server_requests >= MAX_SERVER_REQUESTS {
+                        count(Direction::ToClient, class.as_str(), "dropped");
+                        tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE stream over {MAX_SERVER_REQUESTS} server requests; ended");
+                        return Step::End;
+                    }
+                    self.server_requests += 1;
+                    let answer = if route == Route::AnswerPingToServer {
+                        ping_result(&id)
+                    } else {
+                        error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)
+                    };
+                    answer_server(&self.ctx, &answer, self.deadline).await;
                     count(Direction::ToClient, class.as_str(), "answered");
                 }
                 _ => count(Direction::ToClient, class.as_str(), "dropped"),
@@ -221,8 +248,9 @@ where
 }
 
 /// § 5.4.3: the gateway's answer to a server request, as a `POST` to the route URL with the
-/// session id. A failure is logged only; the server's answer is not read.
-async fn answer_server(ctx: &RelayCtx, answer: &Value) {
+/// session id. A failure is logged only; the server's answer is not read. The wait ends at
+/// [`SERVER_ANSWER_TIMEOUT`] or at the stream `deadline`, whichever comes first.
+async fn answer_server(ctx: &RelayCtx, answer: &Value, deadline: Instant) {
     let request = UpstreamRequest {
         method: Method::POST,
         body: Some(Bytes::from(answer.to_string())),
@@ -233,7 +261,8 @@ async fn answer_server(ctx: &RelayCtx, answer: &Value) {
         authorization: ctx.authorization.clone(),
         request_id: request_id(),
     };
-    match tokio::time::timeout(SERVER_ANSWER_TIMEOUT, ctx.clients.send(ctx.org, &ctx.url, request)).await {
+    let until = (Instant::now() + SERVER_ANSWER_TIMEOUT).min(deadline);
+    match tokio::time::timeout_at(until, ctx.clients.send(ctx.org, &ctx.url, request)).await {
         Ok(Ok(_)) => {}
         Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(ctx.url.as_str()), refusal = ?refusal, "MCP answer to a server request failed"),
         Err(_) => tracing::debug!(target_url = %redact_url(ctx.url.as_str()), "MCP answer to a server request timed out"),
@@ -247,7 +276,7 @@ pub(crate) fn relay_stream<S>(upstream: S, call: Option<PendingCall>, ctx: Relay
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {
-    let relay = Relay::new(upstream, ctx);
+    let relay = Relay::new(upstream, ctx, true);
     futures::stream::unfold(Some((relay, call)), |state| async move {
         let (mut relay, call) = state?;
         match relay.step(call.as_ref().map(|c| &c.id)).await {
@@ -280,15 +309,17 @@ where
 
 /// The response to `id` from an SSE answer, for an answer that the gateway re-serialises as JSON
 /// (`initialize`). Server requests are answered as in a relay; every other message is dropped, as
-/// there is no client stream. `None` when the stream ends first.
+/// there is no client stream. `None` when the stream ends first. The caller sets
+/// `ctx.max_stream` to its own bound (`json_timeout_ms`).
 pub(crate) async fn first_response<S>(upstream: S, id: Value, ctx: RelayCtx) -> Option<Bytes>
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send,
 {
-    let mut relay = Relay::new(upstream, ctx);
+    let mut relay = Relay::new(upstream, ctx, false);
     loop {
         match relay.step(Some(&id)).await {
-            Step::Client(_) => count(Direction::ToClient, MALFORMED, "dropped"),
+            // Not returned when `forward` is off: `step` counts and drops the message itself.
+            Step::Client(_) => {}
             Step::Response(_, raw) => return Some(Bytes::from(raw)),
             Step::End => return None,
         }
@@ -349,6 +380,21 @@ mod tests {
         let got = out.next().await.expect("the decided response");
         assert_eq!(got, frame(None, br#"{"jsonrpc":"2.0","id":7,"result":{"replaced":true}}"#));
         assert_eq!(out.next().await, None, "the call is answered: nothing after the response");
+    }
+
+    /// `sse_max_stream_secs` is a hard bound: events that came in one chunk before the bound are
+    /// not sent after it.
+    #[tokio::test]
+    async fn the_stream_time_is_checked_before_each_event() {
+        let text = format!("data: {PROGRESS}\n\ndata: {PROGRESS}\n\ndata: {PROGRESS}\n\n");
+        let mut short = ctx(4096);
+        short.max_stream = Duration::from_millis(100);
+        let mut out = Box::pin(relay_stream(stream::iter([Ok(Bytes::from(text))]), Some(PendingCall::pass(Value::from(7))), short));
+        assert_eq!(out.next().await, Some(frame(None, PROGRESS.as_bytes())));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let unavailable = frame(None, error_response(&Value::from(7), &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes());
+        assert_eq!(out.next().await, Some(unavailable), "no event after the bound");
+        assert_eq!(out.next().await, None);
     }
 
     #[tokio::test]
