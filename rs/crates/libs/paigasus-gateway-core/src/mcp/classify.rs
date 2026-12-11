@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The MCP allowlist (spec § 5.4.2). One `match` on (direction, kind, method). No default arm forwards.
+
+use super::message::{Kind, Message};
+
+/// Which way a message travels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    ToServer,
+    ToClient,
+}
+
+/// A row of the § 5.4.2 table. `as_str` is a metric label value: keep it snake case and stable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Class {
+    Initialize,
+    InitializeResult,
+    Initialized,
+    Ping,
+    Cancelled,
+    Progress,
+    ToolsList,
+    ToolsCall,
+    ToolsListChanged,
+    ClientRefused,
+    ServerRequestRefused,
+    OtherNotification,
+    Response,
+}
+
+impl Class {
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Initialize => "initialize",
+            Self::InitializeResult => "initialize_result",
+            Self::Initialized => "initialized",
+            Self::Ping => "ping",
+            Self::Cancelled => "cancelled",
+            Self::Progress => "progress",
+            Self::ToolsList => "tools_list",
+            Self::ToolsCall => "tools_call",
+            Self::ToolsListChanged => "tools_list_changed",
+            Self::ClientRefused => "client_refused",
+            Self::ServerRequestRefused => "server_request_refused",
+            Self::OtherNotification => "other_notification",
+            Self::Response => "response",
+        }
+    }
+}
+
+/// What the gateway does with a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// Send the original bytes on.
+    Forward,
+    /// Re-serialise a rewritten value and send it on.
+    Rewrite,
+    /// Decide, then forward or refuse (`tools/call`).
+    Decide,
+    /// Answer the client `-32601`. Do not forward.
+    AnswerMethodNotFound,
+    /// Answer the server's `ping` with `{"result":{}}`.
+    AnswerPingToServer,
+    /// Answer the server `-32601`. Do not forward.
+    AnswerMethodNotFoundToServer,
+    /// Answer HTTP 202. Drop the message.
+    Accept202,
+    /// Drop the message and count it.
+    Drop,
+}
+
+/// Classify one parsed message. `pending_initialize` marks a response to the `initialize` request
+/// that the gateway forwarded.
+#[must_use]
+pub fn classify(direction: Direction, m: &Message, pending_initialize: bool) -> (Class, Route) {
+    use Direction::{ToClient, ToServer};
+    let method = m.method.as_deref();
+    match (direction, m.kind, method) {
+        (ToServer, Kind::Request, Some("initialize")) => (Class::Initialize, Route::Rewrite),
+        (ToClient, Kind::Response, None) if pending_initialize => (Class::InitializeResult, Route::Rewrite),
+        (ToServer, Kind::Notification, Some("notifications/initialized")) => (Class::Initialized, Route::Forward),
+        (ToServer, Kind::Request, Some("ping")) => (Class::Ping, Route::Forward),
+        (ToClient, Kind::Request, Some("ping")) => (Class::Ping, Route::AnswerPingToServer),
+        (_, Kind::Notification, Some("notifications/cancelled")) => (Class::Cancelled, Route::Forward),
+        (_, Kind::Notification, Some("notifications/progress")) => (Class::Progress, Route::Forward),
+        (ToServer, Kind::Request, Some("tools/list")) => (Class::ToolsList, Route::Forward),
+        (ToServer, Kind::Request, Some("tools/call")) => (Class::ToolsCall, Route::Decide),
+        (ToClient, Kind::Notification, Some("notifications/tools/list_changed")) => (Class::ToolsListChanged, Route::Forward),
+        (ToServer, Kind::Request, _) => (Class::ClientRefused, Route::AnswerMethodNotFound),
+        (ToClient, Kind::Request, _) => (Class::ServerRequestRefused, Route::AnswerMethodNotFoundToServer),
+        (ToServer, Kind::Notification, _) => (Class::OtherNotification, Route::Accept202),
+        (ToClient, Kind::Notification, _) => (Class::OtherNotification, Route::Drop),
+        (ToServer, Kind::Response, _) => (Class::Response, Route::Accept202),
+        // A server response to a request the gateway forwarded. The service screens a `tools/list`
+        // and a `tools/call` result itself, and drops a response whose id it did not issue.
+        (ToClient, Kind::Response, _) => (Class::Response, Route::Forward),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::parse_message;
+    use Direction::{ToClient, ToServer};
+
+    fn msg(raw: &str) -> Message {
+        parse_message(raw.as_bytes()).unwrap()
+    }
+    fn req(method: &str) -> Message {
+        msg(&format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}"}}"#))
+    }
+    fn note(method: &str) -> Message {
+        msg(&format!(r#"{{"jsonrpc":"2.0","method":"{method}"}}"#))
+    }
+    fn resp() -> Message {
+        msg(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
+    }
+
+    // Row numbers follow the order of the `Class` variants (13 rows).
+    #[test]
+    fn row_1_initialize() {
+        assert_eq!(classify(ToServer, &req("initialize"), false), (Class::Initialize, Route::Rewrite));
+    }
+    #[test]
+    fn row_2_initialize_result() {
+        assert_eq!(classify(ToClient, &resp(), true), (Class::InitializeResult, Route::Rewrite));
+        assert_eq!(classify(ToClient, &resp(), false), (Class::Response, Route::Forward));
+    }
+    #[test]
+    fn row_3_initialized() {
+        assert_eq!(classify(ToServer, &note("notifications/initialized"), false), (Class::Initialized, Route::Forward));
+    }
+    #[test]
+    fn row_4_ping() {
+        assert_eq!(classify(ToServer, &req("ping"), false), (Class::Ping, Route::Forward));
+        assert_eq!(classify(ToClient, &req("ping"), false), (Class::Ping, Route::AnswerPingToServer));
+    }
+    #[test]
+    fn row_5_cancelled() {
+        for d in [ToServer, ToClient] {
+            assert_eq!(classify(d, &note("notifications/cancelled"), false), (Class::Cancelled, Route::Forward));
+        }
+    }
+    #[test]
+    fn row_6_progress() {
+        for d in [ToServer, ToClient] {
+            assert_eq!(classify(d, &note("notifications/progress"), false), (Class::Progress, Route::Forward));
+        }
+    }
+    #[test]
+    fn row_7_tools_list() {
+        assert_eq!(classify(ToServer, &req("tools/list"), false), (Class::ToolsList, Route::Forward));
+    }
+    #[test]
+    fn row_8_tools_call() {
+        assert_eq!(classify(ToServer, &req("tools/call"), false), (Class::ToolsCall, Route::Decide));
+    }
+    #[test]
+    fn row_9_tools_list_changed() {
+        assert_eq!(classify(ToClient, &note("notifications/tools/list_changed"), false), (Class::ToolsListChanged, Route::Forward));
+        // From the client it is an unknown notification.
+        assert_eq!(classify(ToServer, &note("notifications/tools/list_changed"), false), (Class::OtherNotification, Route::Accept202));
+    }
+    #[test]
+    fn row_10_client_refused() {
+        for m in ["resources/read", "prompts/list", "completion/complete", "logging/setLevel", "tasks/get", "Tools/Call", "whatever"] {
+            assert_eq!(classify(ToServer, &req(m), false), (Class::ClientRefused, Route::AnswerMethodNotFound), "{m}");
+        }
+    }
+    #[test]
+    fn row_11_server_request_refused() {
+        for m in ["sampling/createMessage", "elicitation/create", "roots/list", "tools/call", "initialize", "whatever"] {
+            assert_eq!(classify(ToClient, &req(m), false), (Class::ServerRequestRefused, Route::AnswerMethodNotFoundToServer), "{m}");
+        }
+    }
+    #[test]
+    fn row_12_other_notification() {
+        assert_eq!(classify(ToServer, &note("notifications/roots/list_changed"), false), (Class::OtherNotification, Route::Accept202));
+        assert_eq!(classify(ToClient, &note("notifications/message"), false), (Class::OtherNotification, Route::Drop));
+        assert_eq!(classify(ToClient, &note("notifications/initialized"), false), (Class::OtherNotification, Route::Drop));
+    }
+    #[test]
+    fn row_13_response() {
+        assert_eq!(classify(ToServer, &resp(), false), (Class::Response, Route::Accept202));
+        // A client cannot answer the gateway's initialize.
+        assert_eq!(classify(ToServer, &resp(), true), (Class::Response, Route::Accept202));
+    }
+
+    #[test]
+    fn labels_are_snake_case_and_distinct() {
+        use std::collections::HashSet;
+        let all = [
+            Class::Initialize,
+            Class::InitializeResult,
+            Class::Initialized,
+            Class::Ping,
+            Class::Cancelled,
+            Class::Progress,
+            Class::ToolsList,
+            Class::ToolsCall,
+            Class::ToolsListChanged,
+            Class::ClientRefused,
+            Class::ServerRequestRefused,
+            Class::OtherNotification,
+            Class::Response,
+        ];
+        let set: HashSet<_> = all.iter().map(Class::as_str).collect();
+        assert_eq!(set.len(), 13);
+        assert!(set.iter().all(|s| s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')));
+    }
+
+    mod allowlist {
+        use super::*;
+        use proptest::prelude::*;
+
+        const POOL: [&str; 40] = [
+            "initialize",
+            "ping",
+            "tools/list",
+            "tools/call",
+            "notifications/initialized",
+            "notifications/cancelled",
+            "notifications/progress",
+            "notifications/tools/list_changed",
+            "notifications/resources/list_changed",
+            "notifications/prompts/list_changed",
+            "notifications/roots/list_changed",
+            "notifications/message",
+            "notifications/tasks/status",
+            "resources/list",
+            "resources/read",
+            "resources/subscribe",
+            "resources/templates/list",
+            "prompts/list",
+            "prompts/get",
+            "completion/complete",
+            "logging/setLevel",
+            "tasks/get",
+            "tasks/result",
+            "tasks/list",
+            "tasks/cancel",
+            "sampling/createMessage",
+            "elicitation/create",
+            "roots/list",
+            "Tools/Call",
+            "TOOLS/LIST",
+            "tools/call ",
+            " tools/list",
+            "tools/calI",
+            "tools\\/call",
+            "initialize\\u0000",
+            "ping\n",
+            "",
+            "x",
+            "tools/",
+            "notifications/",
+        ];
+
+        // The allowlist, written a second time from the spec table, not from `classify`.
+        fn allowed(direction: Direction, kind: Kind, method: Option<&str>) -> bool {
+            matches!(
+                (direction, kind, method),
+                (ToServer, Kind::Request, Some("initialize" | "ping" | "tools/list" | "tools/call"))
+                    | (ToServer, Kind::Notification, Some("notifications/initialized"))
+                    | (_, Kind::Notification, Some("notifications/cancelled" | "notifications/progress"))
+                    | (ToClient, Kind::Notification, Some("notifications/tools/list_changed"))
+                    | (ToClient, Kind::Response, None)
+            )
+        }
+
+        fn escape_key(k: &str, mode: u8) -> String {
+            match mode % 3 {
+                0 => k.to_owned(),
+                1 => k.chars().map(|c| format!("\\u{:04x}", c as u32)).collect(),
+                _ => k.to_uppercase(),
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(2048))]
+            #[test]
+            fn no_message_outside_the_allowlist_is_forwarded(
+                idx in 0usize..42,
+                random in "[ -~]{0,12}",
+                shape in 0u8..4,
+                esc in 0u8..3,
+                to_client in any::<bool>(),
+                pending in any::<bool>(),
+            ) {
+                let method = if idx < POOL.len() { POOL[idx].to_owned() } else { random.replace(['"', '\\'], "") };
+                let (jsonrpc, id, mk) = (escape_key("jsonrpc", esc), escape_key("id", esc), escape_key("method", esc));
+                let raw = match shape {
+                    0 => format!(r#"{{"{jsonrpc}":"2.0","{id}":7,"{mk}":"{method}"}}"#),
+                    1 => format!(r#"{{"{jsonrpc}":"2.0","{mk}":"{method}"}}"#),
+                    2 => format!(r#"{{"{jsonrpc}":"2.0","{id}":"a","result":{{}}}}"#),
+                    _ => format!(r#"{{"{jsonrpc}":"2.0","{id}":"a","error":{{"code":1,"message":"m"}}}}"#),
+                };
+                // A refused parse never reaches `classify`.
+                if let Ok(m) = parse_message(raw.as_bytes()) {
+                    let direction = if to_client { ToClient } else { ToServer };
+                    let (_, route) = classify(direction, &m, pending);
+                    if matches!(route, Route::Forward | Route::Rewrite | Route::Decide) {
+                        prop_assert!(allowed(direction, m.kind, m.method.as_deref()), "{raw} {direction:?}");
+                    }
+                    if m.kind == Kind::Response && direction == ToServer {
+                        prop_assert_eq!(route, Route::Accept202);
+                    }
+                }
+            }
+        }
+    }
+}
