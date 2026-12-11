@@ -168,7 +168,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: agent-host
-          image: "ghcr.io/smk1085/paigasus-agent-host:0.4.0"
+          image: "ghcr.io/smk1085/paigasus-agent-host:0.5.0"
           securityContext:
             allowPrivilegeEscalation: false
           # The agent host reads agent-host.toml from its working directory: the ConfigMap mount.
