@@ -141,6 +141,9 @@ struct Opts {
     limits: Option<Arc<Limits>>,
     json_timeout_ms: u64,
     max_response_bytes: usize,
+    sse_idle_timeout_ms: u64,
+    max_event_bytes: usize,
+    max_streams_per_principal: u32,
 }
 
 impl Default for Opts {
@@ -153,6 +156,9 @@ impl Default for Opts {
             limits: None,
             json_timeout_ms: 5_000,
             max_response_bytes: 4_194_304,
+            sse_idle_timeout_ms: 5_000,
+            max_event_bytes: 4_194_304,
+            max_streams_per_principal: 10,
         }
     }
 }
@@ -184,6 +190,9 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
             connect_timeout_ms: 1_000,
             json_timeout_ms: opts.json_timeout_ms,
             max_response_bytes: opts.max_response_bytes,
+            sse_idle_timeout_ms: opts.sse_idle_timeout_ms,
+            max_event_bytes: opts.max_event_bytes,
+            max_streams_per_principal: opts.max_streams_per_principal,
             private_target: vec![PrivateTarget {
                 org: ORG_A,
                 cidrs: vec!["::1/128".to_owned()],
@@ -206,6 +215,9 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
             max_request_bytes: cfg.max_request_bytes,
             max_response_bytes: cfg.max_response_bytes,
             registry_timeout: Duration::from_secs(2),
+            sse_idle_timeout: Duration::from_millis(cfg.sse_idle_timeout_ms),
+            sse_max_stream: Duration::from_secs(cfg.sse_max_stream_secs),
+            max_event_bytes: cfg.max_event_bytes,
         };
         Arc::new(McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings))
     });
@@ -686,16 +698,303 @@ async fn a_large_json_answer_over_the_cap_is_502() {
     assert_eq!(code(&sent), "mcp-upstream-unavailable");
 }
 
-/// SSE answers are relayed by a later step; until then such an answer is never passed unfiltered.
-#[tokio::test]
-async fn an_sse_answer_is_not_relayed_unfiltered() {
-    let h = harness(Opts::default(), |_| Reply::with_body(200, "text/event-stream", format!("data: {LIST_RESULT}\n\n"))).await;
-    let sent = post(&h, LIST).await;
-    assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(code(&sent), "mcp-upstream-unavailable");
+// --- SSE answers and server requests (§§ 5.4.3-5.4.6) --------------------------------------------
+
+const CALL: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search","arguments":{}}}"#;
+const CALL_RESULT: &str = r#"{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"ok"}]}}"#;
+const PROGRESS: &str = r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1}}"#;
+const LIST_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
+const UNAVAILABLE_REASON: &str = "mcp-upstream-unavailable";
+
+/// The SSE events of a client body. Every line must be a `data:` line or the blank line that ends
+/// an event: no `id:`, `retry:`, `event:` or comment reaches the client.
+fn events(sent: &Sent) -> Vec<String> {
+    let text = sent.text();
+    let mut out = Vec::new();
+    let mut data: Vec<&str> = Vec::new();
+    for line in text.split('\n') {
+        if line.is_empty() {
+            if !data.is_empty() {
+                out.push(data.join("\n"));
+                data.clear();
+            }
+            continue;
+        }
+        let payload = line.strip_prefix("data: ").unwrap_or_else(|| panic!("a line that is not data: {line:?} in {text:?}"));
+        data.push(payload);
+    }
+    assert!(data.is_empty(), "every event ends with a blank line: {text:?}");
+    out
 }
 
-// --- headers and sessions ----------------------------------------------------------------------
+/// A call stream answers the `tools/call` with `body`; every other request (the gateway's own
+/// answers) gets 202.
+fn call_stream(body: String) -> impl Fn(&McpRecorded) -> Reply + Send + Sync + 'static {
+    move |r| {
+        if r.rpc_method().as_deref() == Some("tools/call") {
+            Reply::sse(body.clone()).header("mcp-session-id", "s-1")
+        } else {
+            Reply::status(202)
+        }
+    }
+}
+
+async fn post_call(h: &Harness) -> Sent {
+    send(&h.app, request("POST", "github", &[("mcp-session-id", "s-1")], CALL)).await
+}
+
+/// Every `gateway_mcp_messages_total` series as `(direction, class, outcome) -> value`. One
+/// snapshot: the debugging recorder resets what it reads.
+fn messages(snapshotter: &metrics_util::debugging::Snapshotter) -> HashMap<(String, String, String), u64> {
+    let mut out = HashMap::new();
+    for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+        if key.key().name() != paigasus_observability::names::GATEWAY_MCP_MESSAGES_TOTAL {
+            continue;
+        }
+        let label = |name: &str| key.key().labels().find(|l| l.key() == name).map(|l| l.value().to_owned()).unwrap_or_default();
+        let metrics_util::debugging::DebugValue::Counter(n) = value else {
+            panic!("not a counter: {value:?}");
+        };
+        *out.entry((label("direction"), label("class"), label("outcome"))).or_insert(0) += n;
+    }
+    out
+}
+
+fn n(counts: &HashMap<(String, String, String), u64>, class: &str, outcome: &str) -> u64 {
+    counts.get(&("to_client".to_owned(), class.to_owned(), outcome.to_owned())).copied().unwrap_or(0)
+}
+
+fn assert_unavailable(event: &str, id: Value) {
+    let got: Value = serde_json::from_str(event).expect("a JSON-RPC message");
+    assert_eq!(got["id"], id, "{got}");
+    assert_eq!(got["error"]["code"], -32603, "{got}");
+    assert_eq!(got["error"]["data"]["reason"], UNAVAILABLE_REASON, "{got}");
+}
+
+/// Review Focus 2: a priming event, a progress notification, a server `ping`, then the response.
+/// The priming event is skipped, the progress is forwarded, the ping is answered by the gateway on a
+/// `POST` with the same session, and the response comes last.
+#[tokio::test]
+async fn a_call_stream_with_priming_progress_and_ping() {
+    let body = format!("id: prime-0\ndata: \n\nevent: message\nid: e-1\ndata: {PROGRESS}\n\ndata: {{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"method\":\"ping\"}}\n\nid: e-3\ndata: {CALL_RESULT}\n\n");
+    let h = harness(Opts::default(), call_stream(body)).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let sent = post_call(&h).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert_eq!(sent.header("content-type"), "text/event-stream");
+    assert_eq!(sent.header("mcp-session-id"), "s-1");
+    assert_eq!(events(&sent), vec![PROGRESS.to_owned(), CALL_RESULT.to_owned()], "no priming event, no ping, the response last");
+
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded.len(), 2, "the call and the gateway's answer to the ping: {recorded:?}");
+    let answer = &recorded[1];
+    assert_eq!(answer.method, "POST");
+    assert_eq!(answer.path, "/mcp");
+    assert_eq!(answer.json(), json!({"jsonrpc":"2.0","id":"srv-1","result":{}}));
+    assert_eq!(answer.header("mcp-session-id"), Some("s-1"));
+    assert_eq!(answer.header("authorization"), Some(CRED), "the credential goes with the answer to the route URL");
+    assert_eq!(answer.header("mcp-protocol-version"), Some(VERSION));
+    assert_eq!(answer.header("content-type"), Some("application/json"));
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "ping", "answered"), 1);
+    assert_eq!(n(&counts, "progress", "forwarded"), 1);
+    assert_eq!(n(&counts, "response", "forwarded"), 1);
+    assert_eq!(n(&counts, "malformed", "dropped"), 0, "the priming event is not a message");
+}
+
+#[tokio::test]
+async fn a_server_sampling_request_during_a_call_is_answered_32601_and_counted() {
+    let body = format!("data: {{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"sampling/createMessage\",\"params\":{{}}}}\n\ndata: {CALL_RESULT}\n\n");
+    let h = harness(Opts::default(), call_stream(body)).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let sent = post_call(&h).await;
+    assert_eq!(events(&sent), vec![CALL_RESULT.to_owned()], "the client never sees the server request");
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    let answer = recorded[1].json();
+    assert_eq!(answer["id"], 5, "{answer}");
+    assert_eq!(answer["error"]["code"], -32601, "{answer}");
+    assert!(answer.get("result").is_none());
+    assert_eq!(recorded[1].header("mcp-session-id"), Some("s-1"));
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "server_request_refused", "answered"), 1);
+}
+
+/// P-4: `"7"` is not `7`. The response with another id is dropped and counted; the real one passes.
+#[tokio::test]
+async fn a_response_with_another_id_is_dropped_and_counted() {
+    let body = format!("data: {{\"jsonrpc\":\"2.0\",\"id\":\"7\",\"result\":{{\"content\":[]}}}}\n\ndata: {{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{{}}}}\n\ndata: {CALL_RESULT}\n\n");
+    let h = harness(Opts::default(), call_stream(body)).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let sent = post_call(&h).await;
+    assert_eq!(events(&sent), vec![CALL_RESULT.to_owned()]);
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "response", "dropped"), 2);
+    assert_eq!(n(&counts, "response", "forwarded"), 1);
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_before_the_response_gives_mcp_upstream_unavailable() {
+    let h = harness(Opts::default(), call_stream(format!("data: {PROGRESS}\n\n"))).await;
+    let sent = post_call(&h).await;
+    assert_eq!(sent.status, StatusCode::OK);
+    let got = events(&sent);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], PROGRESS);
+    assert_unavailable(&got[1], json!(7));
+}
+
+#[tokio::test]
+async fn list_changed_is_forwarded() {
+    let other = r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#;
+    let h = harness(Opts::default(), call_stream(format!("data: {other}\n\ndata: {LIST_CHANGED}\n\ndata: {CALL_RESULT}\n\n"))).await;
+    let sent = post_call(&h).await;
+    assert_eq!(events(&sent), vec![LIST_CHANGED.to_owned(), CALL_RESULT.to_owned()], "another notification is dropped");
+}
+
+#[tokio::test]
+async fn id_and_retry_fields_are_not_sent_to_the_client() {
+    let body = format!(": a comment\nretry: 1000\nid: 41\nevent: message\ndata: {PROGRESS}\n\nid: 42\nretry: 5\ndata: {CALL_RESULT}\n\n");
+    let h = harness(Opts::default(), call_stream(body)).await;
+    let sent = post_call(&h).await;
+    // `events` refuses any line that is not a `data:` line.
+    assert_eq!(events(&sent), vec![PROGRESS.to_owned(), CALL_RESULT.to_owned()]);
+    let text = sent.text();
+    for field in ["id:", "retry:", "event:", ": a comment", "41", "1000"] {
+        assert!(!text.contains(field), "the client got {field:?}: {text:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_idle_stream_ends_after_the_idle_timeout() {
+    let body = format!("data: {PROGRESS}\n\n");
+    let h = harness(
+        Opts {
+            sse_idle_timeout_ms: 300,
+            ..Opts::default()
+        },
+        move |r| {
+            if r.rpc_method().as_deref() == Some("tools/call") {
+                Reply::sse(body.clone()).held_open(Duration::from_secs(60))
+            } else {
+                Reply::status(202)
+            }
+        },
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    let sent = tokio::time::timeout(Duration::from_secs(10), post_call(&h)).await.expect("the idle timeout ends the stream");
+    assert!(started.elapsed() >= Duration::from_millis(300), "{:?}", started.elapsed());
+    let got = events(&sent);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], PROGRESS);
+    assert_unavailable(&got[1], json!(7));
+}
+
+#[tokio::test]
+async fn an_oversized_event_ends_the_call_with_mcp_upstream_unavailable() {
+    let big = format!(r#"{{"jsonrpc":"2.0","id":7,"result":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#, "x".repeat(600));
+    let h = harness(
+        Opts {
+            max_event_bytes: 512,
+            ..Opts::default()
+        },
+        call_stream(format!("data: {PROGRESS}\n\ndata: {big}\n\ndata: {CALL_RESULT}\n\n")),
+    )
+    .await;
+    let sent = post_call(&h).await;
+    let got = events(&sent);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], PROGRESS);
+    assert_unavailable(&got[1], json!(7));
+    assert!(!sent.text().contains("xxxx"), "no byte of the oversized event reaches the client");
+}
+
+/// A `GET` stream has no call: a response on it is dropped and counted, a server request is
+/// answered, and only the allowed notifications reach the client.
+#[tokio::test]
+async fn get_streams_are_filtered_and_drop_responses() {
+    let body = format!(
+        "id: g-0\ndata: \n\ndata: {CALL_RESULT}\n\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{}}}}\n\ndata: {{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"roots/list\"}}\n\ndata: {LIST_CHANGED}\n\n"
+    );
+    let h = harness(Opts::default(), move |r| if r.method == "GET" { Reply::sse(body.clone()) } else { Reply::status(202) }).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let sent = send(&h.app, request("GET", "github", &[("mcp-session-id", "s-g")], "")).await;
+    assert_eq!(sent.status, StatusCode::OK);
+    assert_eq!(sent.header("content-type"), "text/event-stream");
+    assert_eq!(events(&sent), vec![LIST_CHANGED.to_owned()]);
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "response", "dropped"), 1);
+    assert_eq!(n(&counts, "other_notification", "dropped"), 1);
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[1].method, "POST");
+    assert_eq!(recorded[1].json()["error"]["code"], -32601);
+    assert_eq!(recorded[1].header("mcp-session-id"), Some("s-g"));
+}
+
+/// The slot of a `GET` stream is held by the client body: while the stream is open the cap is full,
+/// and when the client drops the body the slot is free.
+#[tokio::test]
+async fn a_get_stream_holds_its_slot_until_the_client_goes() {
+    let h = harness(
+        Opts {
+            max_streams_per_principal: 1,
+            ..Opts::default()
+        },
+        |_| Reply::sse(format!("data: {LIST_CHANGED}\n\n")).held_open(Duration::from_secs(60)),
+    )
+    .await;
+    let open = h.app.clone().oneshot(request("GET", "github", &[], "")).await.expect("the router answers");
+    assert_eq!(open.status(), StatusCode::OK);
+    let refused = send(&h.app, request("GET", "github", &[], "")).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "the open stream holds the slot");
+    drop(open);
+    let again = h.app.clone().oneshot(request("GET", "github", &[], "")).await.expect("the router answers");
+    assert_eq!(again.status(), StatusCode::OK, "the dropped stream freed its slot");
+}
+
+/// An SSE answer to `initialize` is read up to its response and answered as JSON, rewritten.
+#[tokio::test]
+async fn an_sse_answer_to_initialize_is_rewritten_as_json() {
+    let result = init_result("2025-11-25");
+    let h = harness(Opts::default(), move |_| Reply::sse(format!("id: p\ndata: \n\ndata: {result}\n\n")).header("mcp-session-id", "s-i")).await;
+    let sent = post(&h, INITIALIZE).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert_eq!(sent.header("content-type"), "application/json");
+    assert_eq!(sent.header("mcp-session-id"), "s-i");
+    let got = sent.json();
+    assert_eq!(got["result"]["capabilities"], json!({"tools":{"listChanged":true}}));
+    assert!(got["result"].get("instructions").is_none(), "{got}");
+}
+
+/// An SSE answer to `initialize` with a version the gateway does not support: the client gets the
+/// error as JSON and never the session, and the gateway ends that session.
+#[tokio::test]
+async fn an_sse_answer_to_initialize_with_an_unsupported_version_closes_the_session() {
+    let result = init_result("2024-11-05");
+    let h = harness(Opts::default(), move |r| {
+        if r.method == "POST" {
+            Reply::sse(format!("data: {result}\n\n")).header("mcp-session-id", "s-old")
+        } else {
+            Reply::status(200)
+        }
+    })
+    .await;
+    let sent = post(&h, INITIALIZE).await;
+    assert_eq!(sent.json()["error"]["data"]["reason"], "mcp-protocol-unsupported");
+    assert_eq!(sent.header("mcp-session-id"), "");
+    let recorded = h.mock.recorded();
+    assert_eq!((recorded[1].method.as_str(), recorded[1].header("mcp-session-id")), ("DELETE", Some("s-old")));
+}
 
 #[tokio::test]
 async fn the_session_id_passes_unchanged_and_delete_is_forwarded() {

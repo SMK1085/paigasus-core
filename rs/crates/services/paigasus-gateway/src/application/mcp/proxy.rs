@@ -13,8 +13,10 @@
 //! - Every request other than `initialize` must carry a supported `MCP-Protocol-Version` (§ 5.3).
 //!
 //! `tools/list` and `tools/call` are forwarded unchanged here; the tool decisions come in a later
-//! step of SMA-756. An SSE answer (`text/event-stream`) is not relayed yet: the client gets 502
-//! `mcp-upstream-unavailable`, so nothing passes unfiltered.
+//! step of SMA-756. An SSE answer (`text/event-stream`) goes through the relay of [`super::sse`]:
+//! a `POST` stream ends with the response of its call, a `GET` stream holds its stream slot in the
+//! client body. An SSE answer to `initialize` is read up to its response and answered as JSON, so
+//! the client never gets the session of a refused version.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,7 +35,8 @@ use secrecy::SecretString;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::streams::StreamCounter;
+use super::sse::{PendingCall, RelayCtx, first_response, relay_stream};
+use super::streams::{StreamCounter, StreamGuard};
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::mcp::{McpClients, UpstreamRequest, UpstreamResponse};
 use crate::application::tool_policy::PolicyCache;
@@ -41,8 +44,9 @@ use crate::domain::mcp::{Refusal, StatusOutcome, map_status};
 use crate::domain::tool_policy::McpRoute;
 
 /// The `class` label of a message that does not parse.
-const MALFORMED: &str = "malformed";
-const APPLICATION_JSON: &str = "application/json";
+pub(super) const MALFORMED: &str = "malformed";
+pub(super) const APPLICATION_JSON: &str = "application/json";
+const EVENT_STREAM: &str = "text/event-stream";
 /// The longest wait for the `DELETE` of a session that the client never gets. The client's answer
 /// waits for it, so it is short and not `json_timeout_ms`.
 const CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -50,6 +54,12 @@ const CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// The settings of the proxy, from `[mcp]` and `[tool_policy]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpSettings {
+    /// The longest time with no byte on an SSE answer (`sse_idle_timeout_ms`).
+    pub sse_idle_timeout: Duration,
+    /// The longest life of an SSE answer (`sse_max_stream_secs`).
+    pub sse_max_stream: Duration,
+    /// The cap of one SSE event (`max_event_bytes`).
+    pub max_event_bytes: usize,
     /// The body cap of the route group.
     pub max_request_bytes: usize,
     /// The cap of one JSON answer, applied while the body is read.
@@ -95,8 +105,10 @@ pub struct McpCall {
     pub route: McpRoute,
 }
 
+/// The client body of an SSE answer.
+pub type McpStream = std::pin::Pin<Box<dyn futures::Stream<Item = Bytes> + Send + 'static>>;
+
 /// What the client gets when the proxy did not fail with a gateway error.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpAnswer {
     /// A status with a body and its content type.
     Body {
@@ -109,6 +121,26 @@ pub enum McpAnswer {
     Empty { status: u16, session: Option<HeaderValue> },
     /// The server answered 429: 429 with the server's `Retry-After`.
     TooMany { retry_after: Option<HeaderValue> },
+    /// 200 `text/event-stream` with the relayed events.
+    Stream { session: Option<HeaderValue>, body: McpStream },
+}
+
+impl std::fmt::Debug for McpAnswer {
+    // Manual: the stream has no `Debug`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            McpAnswer::Body { status, content_type, body, session } => f
+                .debug_struct("Body")
+                .field("status", status)
+                .field("content_type", content_type)
+                .field("body_len", &body.len())
+                .field("session", session)
+                .finish(),
+            McpAnswer::Empty { status, session } => f.debug_struct("Empty").field("status", status).field("session", session).finish(),
+            McpAnswer::TooMany { retry_after } => f.debug_struct("TooMany").field("retry_after", retry_after).finish(),
+            McpAnswer::Stream { session, .. } => f.debug_struct("Stream").field("session", session).finish_non_exhaustive(),
+        }
+    }
 }
 
 impl McpAnswer {
@@ -125,7 +157,7 @@ impl McpAnswer {
 
 /// The MCP proxy. Build once at boot, with `[mcp] enabled = true`.
 pub struct McpProxy {
-    clients: McpClients,
+    clients: Arc<McpClients>,
     cache: Arc<PolicyCache>,
     streams: StreamCounter,
     settings: McpSettings,
@@ -134,7 +166,12 @@ pub struct McpProxy {
 impl McpProxy {
     #[must_use]
     pub fn new(clients: McpClients, cache: Arc<PolicyCache>, streams: StreamCounter, settings: McpSettings) -> Self {
-        McpProxy { clients, cache, streams, settings }
+        McpProxy {
+            clients: Arc::new(clients),
+            cache,
+            streams,
+            settings,
+        }
     }
 
     /// The body cap of the route group.
@@ -238,7 +275,7 @@ impl McpProxy {
             return Err(GatewayError::McpProtocolUnsupported);
         }
         check_version(&headers)?;
-        let _stream = self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?;
+        let guard = self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?;
         let request = UpstreamRequest {
             method: Method::GET,
             body: None,
@@ -252,10 +289,17 @@ impl McpProxy {
         let response = self.send(call, request).await?;
         match response.outcome {
             StatusOutcome::Handle => {
-                // The relay of a server stream comes with the SSE step of SMA-756; until then the
-                // stream is not passed on unfiltered.
-                tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP GET stream not relayed yet");
-                Err(GatewayError::McpUpstreamUnavailable)
+                if !is_event_stream(response.head.content_type.as_ref()) {
+                    tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP GET answer is not text/event-stream");
+                    return Err(GatewayError::McpUpstreamUnavailable);
+                }
+                let session = response.head.session.clone();
+                // The slot moves into the body: it is held while the client stream is open.
+                let ctx = self.relay_ctx(call, &headers, session.clone().or_else(|| headers.session.clone()), headers.version.clone(), Some(guard));
+                Ok(McpAnswer::Stream {
+                    session,
+                    body: Box::pin(relay_stream(response.into_stream(), None, ctx)),
+                })
             }
             other => self.other_status(other, response).await,
         }
@@ -316,16 +360,68 @@ impl McpProxy {
     async fn answer(&self, call: &McpCall, headers: &ClientHeaders, sent: &Message, sent_class: Class, response: UpstreamResponse) -> Result<McpAnswer, GatewayError> {
         let session = response.head.session.clone();
         let content_type = response.head.content_type.clone();
+        // A notification or a response from the client has no answer to wait for.
+        let expected = sent.id.as_ref().filter(|_| sent.kind == Kind::Request);
+        if is_event_stream(content_type.as_ref()) {
+            let Some(expected) = expected else {
+                count(Direction::ToClient, sent_class.as_str(), "dropped");
+                return Ok(McpAnswer::Empty { status: 202, session });
+            };
+            let is_initialize = sent_class == Class::Initialize;
+            // The server's answers go with the session of this answer, else the client's. On
+            // `initialize` no version is negotiated yet.
+            let version = if is_initialize { None } else { headers.version.clone() };
+            let ctx = self.relay_ctx(call, headers, session.clone().or_else(|| headers.session.clone()), version, None);
+            if is_initialize {
+                return match first_response(response.into_stream(), expected.clone(), ctx).await {
+                    Some(bytes) => self.json_answer(call, headers, sent_class, expected, session, None, bytes).await,
+                    None => Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))),
+                };
+            }
+            let body = relay_stream(response.into_stream(), Some(PendingCall::pass(expected.clone())), ctx);
+            return Ok(McpAnswer::Stream { session, body: Box::pin(body) });
+        }
         if !is_json(content_type.as_ref()) {
-            tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP answer is not application/json; SSE is not relayed yet");
+            tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP answer is neither application/json nor text/event-stream");
             return Err(GatewayError::McpUpstreamUnavailable);
         }
         let bytes = response.read_capped(self.settings.max_response_bytes).await.map_err(refusal_error)?;
-        // A notification or a response from the client has no answer to wait for.
-        let Some(expected) = sent.id.as_ref().filter(|_| sent.kind == Kind::Request) else {
+        let Some(expected) = expected else {
             count(Direction::ToClient, sent_class.as_str(), "dropped");
             return Ok(McpAnswer::Empty { status: 202, session });
         };
+        self.json_answer(call, headers, sent_class, expected, session, content_type, bytes).await
+    }
+
+    /// The context of an SSE relay on the route of `call`.
+    fn relay_ctx(&self, call: &McpCall, headers: &ClientHeaders, session: Option<HeaderValue>, version: Option<HeaderValue>, guard: Option<StreamGuard>) -> RelayCtx {
+        RelayCtx {
+            clients: Arc::clone(&self.clients),
+            org: call.org,
+            url: call.route.url.clone(),
+            session,
+            version,
+            authorization: headers.authorization.clone(),
+            idle_timeout: self.settings.sse_idle_timeout,
+            max_stream: self.settings.sse_max_stream,
+            max_event_bytes: self.settings.max_event_bytes,
+            _guard: guard,
+        }
+    }
+
+    /// The answer to a request from one JSON message of the server (a JSON body, or the response
+    /// of an SSE answer to `initialize`).
+    #[allow(clippy::too_many_arguments)]
+    async fn json_answer(
+        &self,
+        call: &McpCall,
+        headers: &ClientHeaders,
+        sent_class: Class,
+        expected: &Value,
+        session: Option<HeaderValue>,
+        content_type: Option<HeaderValue>,
+        bytes: Bytes,
+    ) -> Result<McpAnswer, GatewayError> {
         let unavailable = || McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE));
         let Ok(reply) = parse_message(&bytes) else {
             count(Direction::ToClient, MALFORMED, "dropped");
@@ -416,7 +512,7 @@ impl McpProxy {
 }
 
 /// A random v4 id for the one request id header (§ 5.2.4).
-fn request_id() -> Uuid {
+pub(super) fn request_id() -> Uuid {
     uuid::Builder::from_random_bytes(rand::random()).into_uuid()
 }
 
@@ -440,14 +536,23 @@ fn refusal_error(refusal: Refusal) -> GatewayError {
 
 /// `application/json`, with any parameters and in any case.
 fn is_json(content_type: Option<&HeaderValue>) -> bool {
+    is_mime(content_type, APPLICATION_JSON)
+}
+
+/// `text/event-stream`, with any parameters and in any case.
+fn is_event_stream(content_type: Option<&HeaderValue>) -> bool {
+    is_mime(content_type, EVENT_STREAM)
+}
+
+fn is_mime(content_type: Option<&HeaderValue>, mime: &str) -> bool {
     content_type
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
-        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(APPLICATION_JSON))
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case(mime))
 }
 
 /// Add 1 to `gateway_mcp_messages_total`. No label carries a server label, a tool, an org or a principal.
-fn count(direction: Direction, class: &'static str, outcome: &'static str) {
+pub(super) fn count(direction: Direction, class: &'static str, outcome: &'static str) {
     let direction = match direction {
         Direction::ToServer => "to_server",
         Direction::ToClient => "to_client",
@@ -468,6 +573,8 @@ mod tests {
             assert!(!is_json(Some(&HeaderValue::from_static(no))), "{no}");
         }
         assert!(!is_json(None));
+        assert!(is_event_stream(Some(&HeaderValue::from_static("Text/Event-Stream; charset=utf-8"))));
+        assert!(!is_event_stream(Some(&HeaderValue::from_static("application/json"))));
     }
 
     #[test]

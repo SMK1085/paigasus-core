@@ -22,9 +22,11 @@
 
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{Extension, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
 use secrecy::SecretString;
 
 use super::AppState;
@@ -118,9 +120,16 @@ fn render(answer: Result<McpAnswer, GatewayError>) -> Response {
         Err(err) => return err.into_response(),
     };
     let (status, content_type, body, session, retry_after) = match answer {
-        McpAnswer::Body { status, content_type, body, session } => (status, Some(content_type), body, session, None),
-        McpAnswer::Empty { status, session } => (status, None, bytes::Bytes::new(), session, None),
-        McpAnswer::TooMany { retry_after } => (429, None, bytes::Bytes::new(), None, retry_after),
+        McpAnswer::Body { status, content_type, body, session } => (status, Some(content_type), Body::from(body), session, None),
+        McpAnswer::Empty { status, session } => (status, None, Body::empty(), session, None),
+        McpAnswer::TooMany { retry_after } => (429, None, Body::empty(), None, retry_after),
+        McpAnswer::Stream { session, body } => (
+            200,
+            Some(HeaderValue::from_static("text/event-stream")),
+            Body::from_stream(body.map(Ok::<_, std::convert::Infallible>)),
+            session,
+            None,
+        ),
     };
     let mut response = (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body).into_response();
     let out = response.headers_mut();

@@ -637,6 +637,9 @@ pub async fn build_mcp(config: &GatewayConfig, cache: Option<&Arc<PolicyCache>>)
         max_request_bytes: config.mcp.max_request_bytes,
         max_response_bytes: config.mcp.max_response_bytes,
         registry_timeout: config.tool_policy.settings().load_timeout,
+        sse_idle_timeout: Duration::from_millis(config.mcp.sse_idle_timeout_ms),
+        sse_max_stream: Duration::from_secs(config.mcp.sse_max_stream_secs),
+        max_event_bytes: config.mcp.max_event_bytes,
     };
     let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
     tracing::info!("the MCP routes are on (SMA-756)");

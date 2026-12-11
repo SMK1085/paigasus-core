@@ -22,7 +22,7 @@ mod report;
 mod responses;
 mod screen;
 mod session;
-mod sse;
+pub mod sse;
 mod turn;
 mod types;
 

@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The SSE relay of the MCP proxy (SMA-756 §§ 5.4.3-5.4.6).
+//!
+//! The upstream body is split with the splitter of the LLM path (`paigasus_gateway_core::sse`), so
+//! an event with no `data` (the priming event of a 2025-11-25 server, O7) is not a message and is
+//! skipped. Each other event is parsed strictly and classified (§ 5.4.2):
+//! - an allowed notification goes to the client at once, re-framed as a plain `data:` event, so no
+//!   `id:`, `retry:` or `event:` field reaches the client and the client does not try to resume;
+//! - a server `ping` is answered by the gateway with `{"result":{}}`, and every other server request
+//!   with `-32601`. The answer is a separate `POST` to the route URL with the same
+//!   `Mcp-Session-Id` and the same credential. The client never sees the request;
+//! - the response with the id of the forwarded request is held until the result decision of the
+//!   [`PendingCall`] is done, then goes to the client, and the relay ends;
+//! - a response with another id (compared as JSON values, P-4), any other notification and a
+//!   response on a `GET` stream are dropped and counted.
+//!
+//! The relay ends at the end of the upstream body, after `sse_idle_timeout_ms` with no byte, after
+//! `sse_max_stream_secs`, at an event over `max_event_bytes`, and (on a call stream) at a message
+//! that does not parse. When a call is still open then, the client gets a JSON-RPC error with the
+//! reason `mcp-upstream-unavailable`. A stream slot ([`StreamGuard`]) in the context is held until
+//! the relay ends or the client goes away.
+
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::future::BoxFuture;
+use futures::{Stream, StreamExt};
+use paigasus_gateway_core::mcp::{Class, Direction, JsonRpcError, Kind, Message, Route, classify, error_response, parse_message, ping_result};
+use paigasus_gateway_core::sse::{SseItem, SseSplitter, frame};
+use paigasus_net_guard::redact_url;
+use reqwest::header::HeaderValue;
+use reqwest::{Method, Url};
+use secrecy::SecretString;
+use serde_json::Value;
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use super::proxy::{APPLICATION_JSON, MALFORMED, count, request_id};
+use super::streams::StreamGuard;
+use crate::adapters::mcp::{McpClients, UpstreamRequest};
+
+/// The longest wait for the gateway's own answer to a server request. The relay waits for it, so
+/// it is short.
+const SERVER_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// The `Accept` of the gateway's own `POST`: both answer types, as the transport requires.
+const ANSWER_ACCEPT: &str = "application/json, text/event-stream";
+/// The SSE event type of an MCP message. An event with another type is not a message.
+const MESSAGE_EVENT: &str = "message";
+
+/// The result decision on a held response.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResultDecision {
+    /// Send the server's message unchanged.
+    Pass,
+    /// Send this message instead.
+    Replace(Value),
+}
+
+/// The decision on the response of a call. It gets the parsed response and may wait (for example
+/// for a screen); the response is held until it is done.
+pub type ResultDecider = Box<dyn FnOnce(&Message) -> BoxFuture<'static, ResultDecision> + Send>;
+
+/// The call that a `POST` stream answers: the id of the forwarded request and the decision on its
+/// response.
+pub struct PendingCall {
+    id: Value,
+    decide: ResultDecider,
+}
+
+impl PendingCall {
+    /// A call whose response passes unchanged.
+    #[must_use]
+    pub fn pass(id: Value) -> Self {
+        Self::with_decider(id, Box::new(|_| Box::pin(async { ResultDecision::Pass })))
+    }
+
+    /// A call whose response waits for `decide`.
+    #[must_use]
+    pub fn with_decider(id: Value, decide: ResultDecider) -> Self {
+        PendingCall { id, decide }
+    }
+}
+
+impl std::fmt::Debug for PendingCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingCall").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// What the relay needs besides the body: the route for the gateway's own answers, the limits and
+/// the stream slot.
+pub(crate) struct RelayCtx {
+    pub clients: Arc<McpClients>,
+    pub org: Uuid,
+    pub url: Url,
+    /// The `Mcp-Session-Id` of the gateway's answers to server requests.
+    pub session: Option<HeaderValue>,
+    pub version: Option<HeaderValue>,
+    /// Goes to the route URL only.
+    pub authorization: Option<SecretString>,
+    pub idle_timeout: Duration,
+    pub max_stream: Duration,
+    pub max_event_bytes: usize,
+    /// The open-stream slot of a `GET`. Never read: it is held, and dropped when the relay ends.
+    pub _guard: Option<StreamGuard>,
+}
+
+/// One result of the reader.
+enum Step {
+    /// An allowed message for the client, re-framed.
+    Client(Bytes),
+    /// The response to the pending call, with its `data` bytes.
+    Response(Message, Vec<u8>),
+    /// The relay ends.
+    End,
+}
+
+struct Relay<S> {
+    upstream: Pin<Box<S>>,
+    splitter: SseSplitter,
+    items: VecDeque<SseItem>,
+    ended: bool,
+    deadline: Instant,
+    ctx: RelayCtx,
+}
+
+impl<S> Relay<S>
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Send,
+{
+    fn new(upstream: S, ctx: RelayCtx) -> Self {
+        Relay {
+            upstream: Box::pin(upstream),
+            splitter: SseSplitter::new(ctx.max_event_bytes),
+            items: VecDeque::new(),
+            ended: false,
+            deadline: Instant::now() + ctx.max_stream,
+            ctx,
+        }
+    }
+
+    /// The next SSE item, or `None` at the end, the idle timeout, the stream time or a read error.
+    async fn next_item(&mut self) -> Option<SseItem> {
+        loop {
+            if let Some(item) = self.items.pop_front() {
+                return Some(item);
+            }
+            if self.ended {
+                return None;
+            }
+            let wait = (Instant::now() + self.ctx.idle_timeout).min(self.deadline);
+            match tokio::time::timeout_at(wait, self.upstream.next()).await {
+                Err(_) => {
+                    tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE stream idle or over its time; ended");
+                    self.ended = true;
+                }
+                Ok(Some(Ok(chunk))) => self.items.extend(self.splitter.push(&chunk)),
+                Ok(Some(Err(_))) => {
+                    tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE stream broke");
+                    self.ended = true;
+                }
+                Ok(None) => {
+                    self.ended = true;
+                    self.items.extend(self.splitter.finish());
+                }
+            }
+        }
+    }
+
+    /// Read until a message for the client, the response with the id `expected`, or the end.
+    async fn step(&mut self, expected: Option<&Value>) -> Step {
+        while let Some(item) = self.next_item().await {
+            let SseItem::Record(record) = item else {
+                count(Direction::ToClient, MALFORMED, "dropped");
+                tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE event over max_event_bytes; stream ended");
+                return Step::End;
+            };
+            if record.event.as_deref().is_some_and(|e| e != MESSAGE_EVENT) {
+                count(Direction::ToClient, MALFORMED, "dropped");
+                continue;
+            }
+            let Ok(message) = parse_message(&record.data) else {
+                count(Direction::ToClient, MALFORMED, "dropped");
+                // On a call stream the bad message may be the response: fail closed (§ 5.4.1).
+                if expected.is_some() {
+                    return Step::End;
+                }
+                continue;
+            };
+            let (class, route) = classify(Direction::ToClient, &message, false);
+            let id = message.id.clone().unwrap_or(Value::Null);
+            match (route, message.kind) {
+                (Route::Forward, Kind::Response) => {
+                    // P-4: the ids are compared as JSON values, so `1` and `"1"` differ.
+                    if expected.is_some_and(|id| message.id.as_ref() == Some(id)) {
+                        return Step::Response(message, record.data);
+                    }
+                    count(Direction::ToClient, class.as_str(), "dropped");
+                }
+                (Route::Forward, _) => {
+                    count(Direction::ToClient, class.as_str(), "forwarded");
+                    return Step::Client(frame(None, &record.data));
+                }
+                (Route::AnswerPingToServer, _) => {
+                    answer_server(&self.ctx, &ping_result(&id)).await;
+                    count(Direction::ToClient, class.as_str(), "answered");
+                }
+                (Route::AnswerMethodNotFoundToServer, _) => {
+                    answer_server(&self.ctx, &error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)).await;
+                    count(Direction::ToClient, class.as_str(), "answered");
+                }
+                _ => count(Direction::ToClient, class.as_str(), "dropped"),
+            }
+        }
+        Step::End
+    }
+}
+
+/// § 5.4.3: the gateway's answer to a server request, as a `POST` to the route URL with the
+/// session id. A failure is logged only; the server's answer is not read.
+async fn answer_server(ctx: &RelayCtx, answer: &Value) {
+    let request = UpstreamRequest {
+        method: Method::POST,
+        body: Some(Bytes::from(answer.to_string())),
+        accept: Some(HeaderValue::from_static(ANSWER_ACCEPT)),
+        content_type: Some(HeaderValue::from_static(APPLICATION_JSON)),
+        session: ctx.session.clone(),
+        version: ctx.version.clone(),
+        authorization: ctx.authorization.clone(),
+        request_id: request_id(),
+    };
+    match tokio::time::timeout(SERVER_ANSWER_TIMEOUT, ctx.clients.send(ctx.org, &ctx.url, request)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(ctx.url.as_str()), refusal = ?refusal, "MCP answer to a server request failed"),
+        Err(_) => tracing::debug!(target_url = %redact_url(ctx.url.as_str()), "MCP answer to a server request timed out"),
+    }
+}
+
+/// The client body of an SSE answer. With a `call` (a `POST`), the stream ends after the response
+/// of the call, or with a `mcp-upstream-unavailable` error when the upstream ends first. Without a
+/// call (a `GET`), every response is dropped and the stream ends with the upstream.
+pub(crate) fn relay_stream<S>(upstream: S, call: Option<PendingCall>, ctx: RelayCtx) -> impl Stream<Item = Bytes> + Send + 'static
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+{
+    let relay = Relay::new(upstream, ctx);
+    futures::stream::unfold(Some((relay, call)), |state| async move {
+        let (mut relay, call) = state?;
+        match relay.step(call.as_ref().map(|c| &c.id)).await {
+            Step::Client(bytes) => Some((bytes, Some((relay, call)))),
+            Step::Response(message, raw) => {
+                // `step` returns a response only for a call.
+                let call = call?;
+                let bytes = match (call.decide)(&message).await {
+                    ResultDecision::Pass => {
+                        count(Direction::ToClient, Class::Response.as_str(), "forwarded");
+                        frame(None, &raw)
+                    }
+                    ResultDecision::Replace(value) => {
+                        count(Direction::ToClient, Class::Response.as_str(), "rewritten");
+                        frame(None, value.to_string().as_bytes())
+                    }
+                };
+                // The call is answered: the relay (with the upstream and the slot) ends here.
+                drop(relay);
+                Some((bytes, None))
+            }
+            Step::End => {
+                drop(relay);
+                let call = call?;
+                Some((frame(None, error_response(&call.id, &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes()), None))
+            }
+        }
+    })
+}
+
+/// The response to `id` from an SSE answer, for an answer that the gateway re-serialises as JSON
+/// (`initialize`). Server requests are answered as in a relay; every other message is dropped, as
+/// there is no client stream. `None` when the stream ends first.
+pub(crate) async fn first_response<S>(upstream: S, id: Value, ctx: RelayCtx) -> Option<Bytes>
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Send,
+{
+    let mut relay = Relay::new(upstream, ctx);
+    loop {
+        match relay.step(Some(&id)).await {
+            Step::Client(_) => count(Direction::ToClient, MALFORMED, "dropped"),
+            Step::Response(_, raw) => return Some(Bytes::from(raw)),
+            Step::End => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::McpConfig;
+    use futures::stream;
+
+    fn ctx(max_event_bytes: usize) -> RelayCtx {
+        let clients = McpClients::build(&McpConfig::default(), Vec::new(), Arc::new(paigasus_net_guard::SystemLookup)).expect("clients");
+        RelayCtx {
+            clients: Arc::new(clients),
+            org: Uuid::nil(),
+            // Never reached: the tests send no server request.
+            url: Url::parse("https://mcp.invalid/mcp").unwrap(),
+            session: None,
+            version: None,
+            authorization: None,
+            idle_timeout: Duration::from_secs(5),
+            max_stream: Duration::from_secs(60),
+            max_event_bytes,
+            _guard: None,
+        }
+    }
+
+    fn body(text: &'static str) -> impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static {
+        stream::iter([Ok(Bytes::from_static(text.as_bytes()))])
+    }
+
+    const PROGRESS: &str = r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1}}"#;
+    const RESULT: &str = r#"{"jsonrpc":"2.0","id":7,"result":{"content":[]}}"#;
+
+    /// Review Focus 2: the response is held until the decision is done, and the decision's
+    /// message replaces it. The progress before it is not held.
+    #[tokio::test]
+    async fn a_held_response_waits_for_the_decision() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let call = PendingCall::with_decider(
+            Value::from(7),
+            Box::new(move |_| {
+                Box::pin(async move {
+                    let _ = rx.await;
+                    ResultDecision::Replace(serde_json::json!({"jsonrpc":"2.0","id":7,"result":{"replaced":true}}))
+                })
+            }),
+        );
+        let text = format!("data: {PROGRESS}\n\ndata: {RESULT}\n\ndata: {PROGRESS}\n\n");
+        let upstream = stream::iter([Ok(Bytes::from(text))]);
+        let mut out = Box::pin(relay_stream(upstream, Some(call), ctx(4096)));
+        assert_eq!(out.next().await, Some(frame(None, PROGRESS.as_bytes())), "progress passes at once");
+        let held = tokio::time::timeout(Duration::from_millis(200), out.next()).await;
+        assert!(held.is_err(), "the response waits for the decision: {held:?}");
+        tx.send(()).unwrap();
+        let got = out.next().await.expect("the decided response");
+        assert_eq!(got, frame(None, br#"{"jsonrpc":"2.0","id":7,"result":{"replaced":true}}"#));
+        assert_eq!(out.next().await, None, "the call is answered: nothing after the response");
+    }
+
+    #[tokio::test]
+    async fn a_pass_sends_the_server_bytes() {
+        let upstream = body("id: 1\nretry: 10\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n");
+        let got: Vec<Bytes> = relay_stream(upstream, Some(PendingCall::pass(Value::from(7))), ctx(4096)).collect().await;
+        assert_eq!(got, vec![Bytes::from_static(b"data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n")]);
+    }
+
+    #[tokio::test]
+    async fn another_event_type_is_not_a_message() {
+        let upstream = body("event: other\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n");
+        let got: Vec<Bytes> = relay_stream(upstream, Some(PendingCall::pass(Value::from(7))), ctx(4096)).collect().await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got, vec![frame(None, error_response(&Value::from(7), &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes())]);
+    }
+
+    #[tokio::test]
+    async fn a_get_stream_ends_with_the_upstream_and_drops_responses() {
+        let upstream = body("data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n");
+        let got: Vec<Bytes> = relay_stream(upstream, None, ctx(4096)).collect().await;
+        assert_eq!(got, vec![frame(None, br#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#)]);
+    }
+
+    #[tokio::test]
+    async fn first_response_skips_other_messages() {
+        let text = format!("data: {PROGRESS}\n\ndata: {RESULT}\n\n");
+        let got = first_response(stream::iter([Ok(Bytes::from(text))]), Value::from(7), ctx(4096)).await;
+        assert_eq!(got.as_deref(), Some(RESULT.as_bytes()));
+        assert_eq!(first_response(body(""), Value::from(7), ctx(4096)).await, None);
+    }
+}
