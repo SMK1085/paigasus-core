@@ -228,6 +228,9 @@ async fn ip_literals_are_checked_before_the_send() {
         format!("http://2130706433:{p}/"),
         format!("http://127.0.0.1:{p}/"),
         format!("https://127.0.0.1:{p}/"),
+        format!("http://0.0.0.0:{p}/"),
+        format!("http://[::]:{p}/"),
+        format!("http://0x7f000001:{p}/"),
     ] {
         assert_eq!(mcp.send(ORG_A, &url(&target), request()).await.unwrap_err(), Refusal::Address, "{target}");
     }
@@ -273,6 +276,14 @@ async fn https_proxy_is_ignored() {
     let got = mcp.send(ORG_A, &url(&format!("http://{NAME}:{}/mcp", server.port)), request()).await;
     assert!(got.is_ok(), "{got:?}");
     assert_eq!(server.requests(), 1);
+    // The global `https` client (an org with no private target). The name has no allowed address,
+    // so the send fails at the resolver; through a proxy it would reach the proxy instead.
+    let got = mcp.send(ORG_B, &url(&format!("https://{NAME}:{}/mcp", server.port)), request()).await;
+    assert_eq!(got.unwrap_err(), Refusal::Address);
+    // The `https` client of an org with a private target.
+    let tls = mcp.send(ORG_A, &url(&format!("https://{NAME}:{}/mcp", server.port)), request()).await;
+    assert!(tls.is_err(), "the fake server speaks no TLS");
+    assert_eq!(server.accepts(), 2, "the org https client dialled the server directly");
     assert_eq!(proxy.accepts(), 0, "the proxy got a connection");
 }
 
@@ -291,14 +302,65 @@ async fn a_private_target_of_one_org_does_not_apply_to_another() {
     assert_eq!(server.requests(), 1);
 }
 
+/// The exact-IP rule. The dependency is not on loopback (TEST-NET-1), so the loopback range rule
+/// does not apply. Without the rule the client dials `192.0.2.10` and fails with a connect error
+/// or a timeout, not with `Address`.
 #[tokio::test]
 async fn a_dependency_ip_inside_a_private_target_is_refused() {
-    let server = FakeServer::on("[::1]:0", 200).await;
-    let mcp = clients(&[(ORG_A, &["::1/128", "127.0.0.0/8"])], &["::1"], MapLookup::with(&[(NAME, &["::1"])]));
-    for target in [format!("http://{NAME}:{}/mcp", server.port), format!("http://[::1]:{}/mcp", server.port)] {
+    let lookup = MapLookup::with(&[(NAME, &["192.0.2.10"])]);
+    let mcp = clients(&[(ORG_A, &["::1/128", "192.0.2.0/24"])], &["192.0.2.10"], lookup.clone());
+    for target in [format!("http://{NAME}:9/mcp"), "http://192.0.2.10:9/mcp".to_string(), format!("https://{NAME}:9/mcp")] {
         assert_eq!(mcp.send(ORG_A, &url(&target), request()).await.unwrap_err(), Refusal::Address, "{target}");
     }
-    assert_eq!(server.accepts(), 0);
+    assert_eq!(lookup.calls(), 2);
+}
+
+/// A dependency on loopback denies the whole loopback range: a dependency bound to `0.0.0.0`
+/// answers on `127.0.0.2` too, also when a private target covers `127.0.0.0/8`.
+#[tokio::test]
+async fn a_loopback_dependency_denies_the_whole_loopback_range() {
+    let v4 = FakeServer::on("127.0.0.1:0", 200).await;
+    let v6 = FakeServer::on("[::1]:0", 200).await;
+    let lookup = MapLookup::with(&[(NAME, &["127.0.0.2", "::1"])]);
+    let mcp = clients(&[(ORG_A, &["127.0.0.0/8", "::1/128"])], &["127.0.0.1"], lookup.clone());
+    for target in [
+        format!("http://127.0.0.2:{}/", v4.port),
+        format!("http://127.0.0.1:{}/", v4.port),
+        format!("http://[::ffff:127.0.0.2]:{}/", v4.port),
+        format!("http://[::1]:{}/", v6.port),
+        format!("http://{NAME}:{}/", v6.port),
+    ] {
+        assert_eq!(mcp.send(ORG_A, &url(&target), request()).await.unwrap_err(), Refusal::Address, "{target}");
+    }
+    assert_eq!(v4.accepts() + v6.accepts(), 0);
+}
+
+/// The resolver of each client keeps exactly the addresses of its policy: global for the shared
+/// `https` client, global plus the org's CIDRs for the org's `https` client, the org's CIDRs only
+/// for its `http` client. A dependency inside a CIDR is dropped everywhere.
+#[tokio::test]
+async fn each_client_resolver_keeps_only_its_addresses() {
+    use reqwest::dns::Resolve as _;
+    let answer: &[&str] = &["::1", "10.0.0.1", "10.0.0.2", "93.184.215.14", "127.0.0.5"];
+    let lookup = MapLookup::with(&[(NAME, answer)]);
+    let mcp = clients(&[(ORG_A, &["::1/128", "10.0.0.0/8"])], &["10.0.0.1"], lookup.clone());
+    let resolve = |policy: &paigasus_net_guard::AddressPolicy| {
+        let resolver = paigasus_net_guard::FilteringResolver::new(lookup.clone(), policy.clone());
+        async move {
+            match resolver.resolve(NAME.parse().unwrap()).await {
+                Ok(addrs) => addrs.map(|a| a.ip().to_string()).collect::<Vec<_>>(),
+                Err(_) => Vec::new(),
+            }
+        }
+    };
+    assert_eq!(resolve(mcp.policy_for(ORG_B, "https").unwrap()).await, ["93.184.215.14"]);
+    assert_eq!(resolve(mcp.policy_for(ORG_A, "https").unwrap()).await, ["::1", "10.0.0.2", "93.184.215.14"]);
+    assert_eq!(resolve(mcp.policy_for(ORG_A, "http").unwrap()).await, ["::1", "10.0.0.2"]);
+    assert!(mcp.policy_for(ORG_B, "http").is_none());
+    assert!(mcp.policy_for(ORG_A, "ftp").is_none());
+    // A loopback dependency removes `::1` from the org's clients too.
+    let mcp = clients(&[(ORG_A, &["::1/128", "10.0.0.0/8"])], &["127.0.0.1"], lookup.clone());
+    assert_eq!(resolve(mcp.policy_for(ORG_A, "http").unwrap()).await, ["10.0.0.1", "10.0.0.2"]);
 }
 
 #[tokio::test]

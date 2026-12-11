@@ -99,6 +99,7 @@ mod tests {
             allow_global: true,
             allowed: vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()],
             denied: vec![],
+            denied_nets: vec![],
         }
     }
 

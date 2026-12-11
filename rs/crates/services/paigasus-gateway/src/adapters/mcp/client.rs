@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use paigasus_net_guard::{AddressPolicy, Cidr, FilteringResolver, Lookup, TargetRefused, literal_ip, redact_url};
+use paigasus_net_guard::{AddressPolicy, Cidr, FilteringResolver, Lookup, TargetRefused, canonical, literal_ip, redact_url};
 use paigasus_observability::names;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::redirect::Policy;
@@ -45,6 +45,8 @@ pub const MCP_SESSION_ID: &str = "mcp-session-id";
 pub const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 /// The one request id header that the gateway sends to the server (§ 5.2.4).
 pub const REQUEST_ID: &str = "paigasus-request-id";
+const LOOPBACK_V4: &str = "127.0.0.0/8";
+const LOOPBACK_V6: &str = "::1/128";
 
 /// One request to an MCP server. Only the § 5.2.4 headers exist here, so no other client header
 /// can reach the server.
@@ -175,7 +177,10 @@ pub struct McpClients {
 
 impl McpClients {
     /// Build the clients. `deps` are the addresses of the gateway's own dependencies (P-6); every
-    /// client refuses them. A private-target CIDR that does not parse is left out (the config
+    /// client refuses them. When one of them is a loopback address, every client refuses the whole
+    /// loopback range (`127.0.0.0/8` and `::1/128`): a dependency bound to `0.0.0.0` answers on every
+    /// loopback address, so a private target that covers `127.0.0.0/8` would reach it through
+    /// `127.0.0.2`. A private-target CIDR that does not parse is left out (the config
     /// validation refuses it at boot), so a bad block only narrows what the org may reach.
     ///
     /// # Errors
@@ -193,33 +198,23 @@ impl McpClients {
             })?;
             Ok(Guarded { client, policy })
         };
-        let global = make(
-            AddressPolicy {
-                allow_global: true,
-                allowed: Vec::new(),
-                denied: deps.clone(),
-            },
-            true,
-        )?;
+        let denied_nets: Vec<Cidr> = if deps.iter().any(|ip| canonical(*ip).is_loopback()) {
+            vec![LOOPBACK_V4.parse().expect("a built-in CIDR"), LOOPBACK_V6.parse().expect("a built-in CIDR")]
+        } else {
+            Vec::new()
+        };
+        let policy = |allow_global: bool, allowed: Vec<Cidr>| AddressPolicy {
+            allow_global,
+            allowed,
+            denied: deps.clone(),
+            denied_nets: denied_nets.clone(),
+        };
+        let global = make(policy(true, Vec::new()), true)?;
         let mut orgs = HashMap::new();
         for target in &cfg.private_target {
             let cidrs: Vec<Cidr> = target.cidrs.iter().filter_map(|c| c.parse().ok()).collect();
-            let https = make(
-                AddressPolicy {
-                    allow_global: true,
-                    allowed: cidrs.clone(),
-                    denied: deps.clone(),
-                },
-                true,
-            )?;
-            let http = make(
-                AddressPolicy {
-                    allow_global: false,
-                    allowed: cidrs,
-                    denied: deps.clone(),
-                },
-                false,
-            )?;
+            let https = make(policy(true, cidrs.clone()), true)?;
+            let http = make(policy(false, cidrs), false)?;
             orgs.insert(target.org, OrgClients { https, http });
         }
         Ok(McpClients {
@@ -243,9 +238,17 @@ impl McpClients {
         result
     }
 
+    /// The address policy that the client for `org` and `scheme` gives its resolver and its
+    /// IP-literal check, or `None` when [`McpClients::send`] refuses the scheme for the org before the
+    /// send. The tests use it to run the resolver of each client.
+    #[must_use]
+    pub fn policy_for(&self, org: Uuid, scheme: &str) -> Option<&AddressPolicy> {
+        self.pick_scheme(org, scheme).ok().map(|g| &g.policy)
+    }
+
     /// The client for the scheme and the org. Plain `http` exists only for an org with a private target.
-    fn pick(&self, org: Uuid, url: &Url) -> Result<&Guarded, Refusal> {
-        match url.scheme() {
+    fn pick_scheme(&self, org: Uuid, scheme: &str) -> Result<&Guarded, Refusal> {
+        match scheme {
             "https" => Ok(self.orgs.get(&org).map_or(&self.global, |o| &o.https)),
             "http" => self.orgs.get(&org).map(|o| &o.http).ok_or(Refusal::Address),
             _ => Err(Refusal::Address),
@@ -253,7 +256,7 @@ impl McpClients {
     }
 
     async fn send_checked(&self, org: Uuid, url: &Url, req: UpstreamRequest) -> Result<UpstreamResponse, Refusal> {
-        let guarded = self.pick(org, url)?;
+        let guarded = self.pick_scheme(org, url.scheme())?;
         // An IP literal does not reach the resolver: check it here, with the same policy.
         if let Some(ip) = literal_ip(url)
             && !guarded.policy.permits(ip)
@@ -284,7 +287,15 @@ impl McpClients {
         let deadline = Instant::now() + self.json_timeout;
         let response = match tokio::time::timeout_at(deadline, builder.send()).await {
             Err(_) => return Err(Refusal::Timeout),
-            Ok(Err(e)) => return Err(classify(&e)),
+            Ok(Err(e)) => {
+                let refusal = classify(&e);
+                if refusal == Refusal::Connect {
+                    // The detail (for example a TLS failure) for the operator. `without_url`: the log
+                    // shows the target only through `redact_url`.
+                    tracing::warn!(target_url = %redact_url(url.as_str()), error = %ErrorChain(&e.without_url()), "MCP upstream connection failed");
+                }
+                return Err(refusal);
+            }
             Ok(Ok(response)) => response,
         };
         let status = response.status();
@@ -322,6 +333,21 @@ fn classify(error: &reqwest::Error) -> Refusal {
         Refusal::Timeout
     } else {
         Refusal::Connect
+    }
+}
+
+/// An error and its sources, joined with `: `.
+struct ErrorChain<'a>(&'a (dyn std::error::Error + 'static));
+
+impl std::fmt::Display for ErrorChain<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)?;
+        let mut next = self.0.source();
+        while let Some(e) = next {
+            write!(f, ": {e}")?;
+            next = e.source();
+        }
+        Ok(())
     }
 }
 

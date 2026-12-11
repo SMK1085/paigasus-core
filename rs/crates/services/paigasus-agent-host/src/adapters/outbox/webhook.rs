@@ -91,6 +91,7 @@ fn address_policy(allow_private: bool) -> anyhow::Result<AddressPolicy> {
         allow_global: true,
         allowed: vec![all("0.0.0.0/0")?, all("::/0")?],
         denied: vec![],
+        denied_nets: vec![],
     })
 }
 
