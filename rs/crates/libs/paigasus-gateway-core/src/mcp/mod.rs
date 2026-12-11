@@ -5,8 +5,12 @@ mod answer;
 mod classify;
 mod initialize;
 mod message;
+mod result;
+mod tools;
 
 pub use answer::{JsonRpcError, error_response, ping_result};
 pub use classify::{Class, Direction, Route, classify};
 pub use initialize::{NEWEST_VERSION, SUPPORTED_VERSIONS, VersionError, check_version_header, rewrite_initialize_request, rewrite_initialize_result};
 pub use message::{Kind, MalformedMcp, Message, parse_message};
+pub use result::{ResultScan, scan_error, scan_result};
+pub use tools::{CallRequest, ListItem, call_invocation, call_request, collisions, filter_list, list_items, notice_result, qualified};
