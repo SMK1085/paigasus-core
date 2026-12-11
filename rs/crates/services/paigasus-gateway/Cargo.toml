@@ -90,9 +90,9 @@ paigasus-kernel = { workspace = true, features = ["tool-policy"] }
 # SMA-749: the sans-IO tool-call interception core. `{ workspace = true }`, so `moon.yml`
 # hand-declares the `dependsOn` edge (ci/CLAUDE.md).
 paigasus-gateway-core = { workspace = true }
-# SMA-756: `Cidr` parses the `[[mcp.private_target]]` blocks. The `resolver` feature stays off until the MCP client (Task 9).
-# `{ workspace = true }`, so `moon.yml` hand-declares the `dependsOn` edge.
-paigasus-net-guard = { workspace = true }
+# SMA-756: `Cidr` parses the `[[mcp.private_target]]` blocks. The `resolver` feature gives the MCP client its
+# `FilteringResolver` and `literal_ip` (§ 5.8). `{ workspace = true }`, so `moon.yml` hand-declares the `dependsOn` edge.
+paigasus-net-guard = { workspace = true, features = ["resolver"] }
 # `domain::resolve_org` reads the `paigasus-org` header as a UUID (SMA-635). Moved from
 # [dev-dependencies]; the correlation test in `adapters::iam::client` still uses it.
 uuid = { workspace = true }

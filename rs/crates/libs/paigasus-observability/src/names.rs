@@ -149,6 +149,9 @@ pub const GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS: &str = "gateway_dec
 /// Tenant decision trace export requests (SMA-802 § 5.7); `outcome` = `ok` | `bad_request` |
 /// `denied` | `busy` | `too_many` | `timeout` | `unavailable` | `wrong_org`.
 pub const GATEWAY_DECISION_TRACE_EXPORTS_TOTAL: &str = "gateway_decision_trace_exports_total";
+/// MCP upstream requests that the gateway refused or did not forward (SMA-756 § 5.8, § 5.2.5); `reason` = `address` |
+/// `redirect` | `cap` | `status`. A connect failure and a timeout count only under the upstream duration family.
+pub const GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL: &str = "gateway_mcp_upstream_refusals_total";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";
 pub const AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS: &str = "agent_host_http_request_duration_seconds";
@@ -779,6 +782,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_DECISION_LOG_GENERATION_CHECK_ERRORS_TOTAL,
     GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS,
     GATEWAY_DECISION_TRACE_EXPORTS_TOTAL,
+    GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL,
     IAM_HTTP_REQUESTS_TOTAL,
     IAM_HTTP_REQUEST_DURATION_SECONDS,
     IAM_HTTP_INFLIGHT_REQUESTS,
@@ -1019,6 +1023,11 @@ mod tests {
         for name in [GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL, GATEWAY_TOOL_POLICY_NATS_CONNECTED] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
+    }
+
+    #[test]
+    fn the_gateway_mcp_families_are_registered() {
+        assert!(ALL.contains(&GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL), "the MCP upstream refusals counter is missing from ALL");
     }
 
     #[test]
