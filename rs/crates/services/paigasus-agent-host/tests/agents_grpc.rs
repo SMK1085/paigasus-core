@@ -70,13 +70,10 @@ fn seeded(org: Uuid) -> Arc<MemoryRegistry> {
 async fn serve(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, install: bool) -> AgentServiceClient<Channel> {
     let slot = AgentGrpcSlot::default();
     if install {
-        slot.install(Arc::new(AgentAdmin::new(
-            registry,
-            Arc::new(FixedCapabilities),
-            iam.clone(),
-            Arc::new(CountingIds::default()),
-            GatewayModels::default(),
-        )))
+        let limit = ["*.example.com", "api.other.com"].map(|d| paigasus_egress_core::parse_domain_pattern(d).unwrap()).to_vec();
+        slot.install(Arc::new(
+            AgentAdmin::new(registry, Arc::new(FixedCapabilities), iam.clone(), Arc::new(CountingIds::default()), GatewayModels::default()).with_egress_limit(limit),
+        ))
         .unwrap();
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -172,6 +169,7 @@ async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid,
         instructions: "Be brief.".to_owned(),
         tools: vec!["memory".to_owned()],
         context: None,
+        egress_domains: None,
     };
     match rpc.name {
         "CreateAgent" => client
@@ -183,6 +181,7 @@ async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid,
                     instructions: "Be brief.".to_owned(),
                     tools: vec!["memory".to_owned()],
                     context: None,
+                    egress_domains: None,
                 },
                 token,
             ))
@@ -373,6 +372,7 @@ async fn create_agent_wires_to_agent_admin_and_returns_the_agent() {
                 instructions: "Be brief.".to_owned(),
                 tools: vec!["memory".to_owned()],
                 context: None,
+                egress_domains: None,
             },
             Some(TOKEN),
         ))
@@ -446,6 +446,7 @@ async fn update_agent_wires_and_a_stale_version_is_aborted_with_the_version_meta
         instructions: "i".to_owned(),
         tools: vec![],
         context: None,
+        egress_domains: None,
     };
     let status = client.update_agent(req(update(5), Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::Aborted);
@@ -483,6 +484,7 @@ async fn archive_agent_wires_and_sets_archive_time() {
         instructions: "i".to_owned(),
         tools: vec![],
         context: None,
+        egress_domains: None,
     };
     let status = client.update_agent(req(update, Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::FailedPrecondition);
@@ -595,6 +597,7 @@ fn create_with(context: Option<ContextPolicy>) -> CreateAgentRequest {
         instructions: "i".to_owned(),
         tools: vec![],
         context,
+        egress_domains: None,
     }
 }
 
@@ -607,6 +610,7 @@ fn update_with(version: i64, context: Option<ContextPolicy>) -> UpdateAgentReque
         instructions: "i".to_owned(),
         tools: vec![],
         context,
+        egress_domains: None,
     }
 }
 
@@ -763,4 +767,70 @@ async fn a_threshold_at_the_overhead_plus_summary_is_invalid_argument() {
     let status = client.create_agent(req(create_with(threshold_policy(Some(2256))), Some(TOKEN))).await.unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(info(&status).2.get("field").map(String::as_str), Some("compact_at_tokens"));
+}
+
+fn create_with_egress(domains: Option<Vec<&str>>) -> CreateAgentRequest {
+    CreateAgentRequest {
+        org_prn: org_prn(org()),
+        name: "helper".to_owned(),
+        model: "m1".to_owned(),
+        instructions: "Be brief.".to_owned(),
+        tools: vec![],
+        context: None,
+        egress_domains: domains.map(|d| paigasus_proto::paigasus::agents::v1::EgressDomains {
+            domains: d.into_iter().map(str::to_owned).collect(),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn egress_domains_round_trip_and_an_absent_update_keeps_them() {
+    use paigasus_proto::paigasus::agents::v1::EgressDomains;
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = client
+        .create_agent(req(create_with_egress(Some(vec!["api.example.com", "*.example.com"])), Some(TOKEN)))
+        .await
+        .unwrap()
+        .into_inner()
+        .agent
+        .unwrap();
+    assert_eq!(created.egress_domains, vec!["api.example.com".to_owned(), "*.example.com".to_owned()]);
+    let update = |egress: Option<EgressDomains>| UpdateAgentRequest {
+        agent_prn: created.agent_prn.clone(),
+        version: created.version,
+        name: "helper".to_owned(),
+        model: "m1".to_owned(),
+        instructions: "Be brief.".to_owned(),
+        tools: vec![],
+        context: None,
+        egress_domains: egress,
+    };
+    // An absent message keeps the stored list.
+    let kept = client.update_agent(req(update(None), Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    assert_eq!(kept.egress_domains, created.egress_domains);
+    let got = client
+        .get_agent(req(GetAgentRequest { agent_prn: created.agent_prn.clone() }, Some(TOKEN)))
+        .await
+        .unwrap()
+        .into_inner()
+        .agent
+        .unwrap();
+    assert_eq!(got.egress_domains, created.egress_domains);
+    // A present, empty message clears it.
+    let mut next = update(Some(EgressDomains { domains: vec![] }));
+    next.version = kept.version;
+    let cleared = client.update_agent(req(next, Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    assert!(cleared.egress_domains.is_empty());
+}
+
+#[tokio::test]
+async fn an_egress_domain_outside_the_operator_list_is_invalid_argument() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    for bad in [vec!["evil.org"], vec!["*.other.com"], vec!["api.example.com", "api.example.com"], vec!["not a host"]] {
+        let status = client.create_agent(req(create_with_egress(Some(bad.clone())), Some(TOKEN))).await.unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument, "{bad:?}");
+        assert_eq!(info(&status).2.get("field").map(String::as_str), Some("egress_domains"), "{bad:?}");
+    }
 }

@@ -122,6 +122,13 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.DELIVERY_PRECONDITION_FAILED]: 'conflict',
   // A 400 over REST and INVALID_ARGUMENT over gRPC: both tables already give `invalid-input`.
   [ErrorReason.TARGET_NOT_ALLOWED]: 'from-transport',
+  // SMA-919. The credential vault: 409, 409, 400, 409 and 503 over REST. The transport status
+  // table already presents each of them.
+  [ErrorReason.CREDENTIAL_CONFLICT]: 'from-transport',
+  [ErrorReason.CREDENTIAL_LIMIT_REACHED]: 'from-transport',
+  [ErrorReason.INVALID_CREDENTIAL_FIELD]: 'from-transport',
+  [ErrorReason.CREDENTIAL_CHANGED]: 'from-transport',
+  [ErrorReason.VAULT_UNAVAILABLE]: 'from-transport',
   // SMA-774. The IAM tool catalog and tool policy set calls. The transport status table already
   // presents each of their statuses (invalid input, conflict, not found, unavailable).
   [ErrorReason.TOOL_POLICY_INVALID]: 'from-transport',

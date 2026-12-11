@@ -23,14 +23,17 @@ fn code_of(reason: ErrorReason) -> Code {
     match reason {
         ErrorReason::InvalidToken => Code::Unauthenticated,
         ErrorReason::Forbidden => Code::PermissionDenied,
-        ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating => Code::Unavailable,
-        ErrorReason::AgentNameTaken | ErrorReason::InboxExists => Code::AlreadyExists,
-        ErrorReason::AgentVersionMismatch => Code::Aborted,
-        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken | ErrorReason::CapabilityDisabled | ErrorReason::DeliveryPreconditionFailed => Code::FailedPrecondition,
+        ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating | ErrorReason::VaultUnavailable => Code::Unavailable,
+        ErrorReason::AgentNameTaken | ErrorReason::InboxExists | ErrorReason::CredentialConflict => Code::AlreadyExists,
+        ErrorReason::AgentVersionMismatch | ErrorReason::CredentialChanged => Code::Aborted,
+        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken | ErrorReason::CapabilityDisabled | ErrorReason::DeliveryPreconditionFailed | ErrorReason::CredentialLimitReached => {
+            Code::FailedPrecondition
+        }
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
         | ErrorReason::InvalidAgentField
+        | ErrorReason::InvalidCredentialField
         | ErrorReason::TargetNotAllowed
         | ErrorReason::InvalidCursor
         | ErrorReason::InvalidPagination
@@ -109,6 +112,11 @@ mod tests {
             AdminError::NotFound,
             AdminError::FailedPrecondition("the delivery is not dead"),
             AdminError::TargetNotAllowed,
+            AdminError::CredentialConflict("name"),
+            AdminError::CredentialLimit,
+            AdminError::InvalidCredentialField("hosts"),
+            AdminError::CredentialChanged,
+            AdminError::VaultUnavailable,
         ]
     }
 
@@ -151,6 +159,11 @@ mod tests {
             Code::NotFound,
             Code::FailedPrecondition,
             Code::InvalidArgument,
+            Code::AlreadyExists,
+            Code::FailedPrecondition,
+            Code::InvalidArgument,
+            Code::Aborted,
+            Code::Unavailable,
         ];
         let errors = all_errors();
         assert_eq!(errors.len(), expected.len());

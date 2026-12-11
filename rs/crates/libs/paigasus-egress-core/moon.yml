@@ -1,0 +1,10 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'paigasus-egress-core-rs'
+layer: 'library'
+language: 'rust'
+
+# The transitive dependsOn closure's sources, consumed by build/test/lint via
+# `@group(upstreams)` in .moon/tasks/rust.yml. Empty because this crate has no in-tree dependencies.
+fileGroups:
+  upstreams: []

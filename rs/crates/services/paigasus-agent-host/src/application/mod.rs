@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod auth;
+pub mod credentials;
 pub mod delivery;
 pub mod inbox_sampler;
 pub mod ingest;

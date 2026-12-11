@@ -7,6 +7,8 @@ language: 'rust'
 dependsOn:
   - 'paigasus-agent-host-core-rs'
   - 'paigasus-cloudevents-rs'
+  # SMA-919: the credential store implements the vault port of the egress core.
+  - 'paigasus-egress-core-rs'
   # SMA-793: the decision recorder uses the agent record, its subject and the argument digest.
   # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-gateway-core-rs'
@@ -29,6 +31,8 @@ fileGroups:
     - '/rs/crates/libs/paigasus-agent-host-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
     - '/rs/crates/libs/paigasus-cloudevents/Cargo.toml'
+    - '/rs/crates/libs/paigasus-egress-core/src/**/*'
+    - '/rs/crates/libs/paigasus-egress-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
     - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
     # Transitive through gateway-core's `dependsOn` on iam-core (a gateway-core dev-dependency).

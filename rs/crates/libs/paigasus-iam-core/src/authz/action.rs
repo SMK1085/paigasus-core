@@ -116,6 +116,12 @@ pub enum Action {
     /// Check that the principals of an agent run are valid for an organization, SMA-793. A read.
     /// Held by the `agent_host` role.
     CheckAgentPrincipals,
+    /// Create, update, rotate, enable, disable and delete the credentials of a principal
+    /// that has an inbox (an agent or a user) in the credential vault, SMA-794. A write. Held by the `agent_admin` role.
+    ManageCredentials,
+    /// List and read the metadata of credentials in the credential vault, SMA-794. A read. It
+    /// never returns a secret. Held by the `agent_admin` and `org_admin` roles.
+    ReadCredentials,
 }
 
 impl Action {
@@ -184,6 +190,8 @@ impl Action {
         Action::ExportToolDecisions,
         Action::ScreenToolCalls,
         Action::CheckAgentPrincipals,
+        Action::ManageCredentials,
+        Action::ReadCredentials,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -254,6 +262,8 @@ impl Action {
             Action::ExportToolDecisions => "ExportToolDecisions",
             Action::ScreenToolCalls => "ScreenToolCalls",
             Action::CheckAgentPrincipals => "CheckAgentPrincipals",
+            Action::ManageCredentials => "ManageCredentials",
+            Action::ReadCredentials => "ReadCredentials",
         }
     }
 
@@ -305,7 +315,8 @@ impl Action {
             | Action::ReadMcpServers
             | Action::ExportToolDecisions
             | Action::ScreenToolCalls
-            | Action::CheckAgentPrincipals => false,
+            | Action::CheckAgentPrincipals
+            | Action::ReadCredentials => false,
             Action::CreateOrganization
             | Action::RenameOrganization
             | Action::ArchiveOrganization
@@ -344,7 +355,8 @@ impl Action {
             | Action::ManageToolPolicies
             | Action::ManageToolPolicyFloor
             | Action::ManageToolPolicySettings
-            | Action::ManageToolPolicyRecompile => true,
+            | Action::ManageToolPolicyRecompile
+            | Action::ManageCredentials => true,
         }
     }
 
@@ -456,7 +468,9 @@ mod tests {
                 | Action::ReadMcpServers
                 | Action::ExportToolDecisions
                 | Action::ScreenToolCalls
-                | Action::CheckAgentPrincipals => {}
+                | Action::CheckAgentPrincipals
+                | Action::ManageCredentials
+                | Action::ReadCredentials => {}
             }
         }
         for a in Action::ALL {
@@ -464,8 +478,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            63,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway"
+            65,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.

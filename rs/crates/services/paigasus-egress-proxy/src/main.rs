@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! paigasus-egress-proxy composition root. The start order is:
+//!
+//! 1. load the configuration, 2. start logging, 3. validate the configuration, 4. refuse uid 0,
+//!    the worker uid and an empty `HOSTNAME`, 5. harden the process, 6. load the key ring,
+//!    7. serve HTTP (health and metrics), 8. connect to the database, 9. wait for the agent-host
+//!    migration, 10. clear `runs_dir`, 11. bind the control socket, 12. report ready, 13. serve
+//!    the control socket until SIGTERM or Ctrl-C.
+//!
+//! The configuration loads before logging, because the log level comes from it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use paigasus_egress_proxy::config::Config;
+use paigasus_egress_proxy::control::{bind_control_socket, clear_runs_dir, serve_control};
+use paigasus_egress_proxy::hardening::{check_identity, harden_process};
+use paigasus_egress_proxy::http::router;
+use paigasus_egress_proxy::keys::load_keyring;
+use paigasus_egress_proxy::migrations::wait_for_migrations;
+use tokio::sync::watch;
+
+const SERVICE: &str = "paigasus-egress-proxy";
+/// The poll interval of the migration wait.
+const MIGRATION_POLL: Duration = Duration::from_secs(2);
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let config = Config::load()?;
+    paigasus_logging::init(SERVICE, &config.log_level);
+    config.validate()?;
+    let hostname = std::env::var("HOSTNAME").ok();
+    check_identity(nix::unistd::getuid().as_raw(), config.worker_uid, hostname.as_deref())?;
+    harden_process().context("process hardening")?;
+    let ring = Arc::new(load_keyring(&config.vault)?);
+    tracing::info!(primary_key_id = %ring.primary(), "the key ring is loaded");
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let ready = Arc::new(AtomicBool::new(false));
+    let metrics = paigasus_observability::init(SERVICE);
+    let http_listener = tokio::net::TcpListener::bind(config.http_addr)
+        .await
+        .with_context(|| format!("bind the HTTP listener on {}", config.http_addr))?;
+    let mut http_shutdown = shutdown_rx.clone();
+    let app = router(ready.clone(), Some(metrics));
+    let http = tokio::spawn(async move {
+        axum::serve(http_listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = http_shutdown.wait_for(|stop| *stop).await;
+            })
+            .await
+    });
+
+    let signal = tokio::spawn(async move {
+        wait_for_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    let db = sea_orm::Database::connect(config.database_url.as_str()).await.context("connect to the database")?;
+    let mut waiting = shutdown_rx.clone();
+    tokio::select! {
+        () = wait_for_migrations(&db, MIGRATION_POLL) => {}
+        _ = waiting.wait_for(|stop| *stop) => {
+            tracing::info!("shutdown before the migration was applied");
+            let _ = http.await;
+            return Ok(());
+        }
+    }
+    clear_runs_dir(&config.runs_dir).with_context(|| format!("clear runs_dir {}", config.runs_dir.display()))?;
+    let listener = bind_control_socket(&config.control_socket).with_context(|| format!("bind the control socket {}", config.control_socket.display()))?;
+    ready.store(true, Ordering::Release);
+    tracing::info!(control_socket = %config.control_socket.display(), "ready");
+
+    serve_control(listener, config.worker_uid, ring, shutdown_rx).await;
+    ready.store(false, Ordering::Release);
+    let _ = std::fs::remove_file(&config.control_socket);
+    signal.abort();
+    match http.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "the HTTP server ended with an error"),
+        Err(e) => tracing::warn!(error = %e, "the HTTP task failed"),
+    }
+    tracing::info!("stopped");
+    Ok(())
+}
+
+/// SIGTERM (the pod stops) or Ctrl-C.
+async fn wait_for_signal() {
+    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(term) => term,
+        Err(e) => {
+            tracing::warn!(error = %e, "SIGTERM handler cannot be installed; only Ctrl-C stops the sidecar");
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        }
+    };
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}

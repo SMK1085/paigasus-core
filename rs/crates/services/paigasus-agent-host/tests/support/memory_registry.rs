@@ -49,6 +49,7 @@ impl MemoryRegistry {
                 tool_names: vec![],
                 context: ContextPolicy::default(),
             },
+            egress_domains: Vec::new(),
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
@@ -111,6 +112,7 @@ impl AgentRegistry for MemoryRegistry {
                 tool_names: fields.tool_names.clone(),
                 context: fields.context,
             },
+            egress_domains: fields.egress_domains.clone(),
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
@@ -148,7 +150,7 @@ impl AgentRegistry for MemoryRegistry {
         if row.version != version {
             return Err(RegistryError::VersionMismatch { current: row.version });
         }
-        let fields = write.clone().resolve(&row.definition.context);
+        let fields = write.clone().resolve(&row.definition.context, &row.egress_domains);
         check(&fields)?;
         let me = row.definition.id.clone();
         let org = me.org();
@@ -169,6 +171,7 @@ impl AgentRegistry for MemoryRegistry {
         row.definition.instructions = fields.instructions.clone();
         row.definition.tool_names = fields.tool_names.clone();
         row.definition.context = fields.context;
+        row.egress_domains = fields.egress_domains.clone();
         row.version += 1;
         Ok(row.clone())
     }

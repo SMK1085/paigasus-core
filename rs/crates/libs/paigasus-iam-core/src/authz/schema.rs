@@ -30,7 +30,8 @@ namespace Pgs::Iam {
          ManageToolCatalog, ReadToolCatalog, ManageToolPolicies, ReadToolPolicies,
          ManageToolPolicyFloor, ReadToolPolicyFloor, ManageToolPolicySettings,
          ReadCompiledToolPolicies, ManageToolPolicyRecompile, ExportToolDecisions,
-         ScreenToolCalls, CheckAgentPrincipals
+         ScreenToolCalls, CheckAgentPrincipals,
+         ManageCredentials, ReadCredentials
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 }
 "#;
@@ -120,6 +121,14 @@ mod tests {
     #[test]
     fn the_mcp_actions_validate_against_the_embedded_schema() {
         for name in ["InvokeMcpTool", "ManageMcpServers", "ReadMcpServers"] {
+            let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
+            assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
+        }
+    }
+    /// SMA-794: the two credential actions must be declared in `SCHEMA_SRC`.
+    #[test]
+    fn credential_actions_are_declared_in_the_schema() {
+        for name in ["ManageCredentials", "ReadCredentials"] {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }

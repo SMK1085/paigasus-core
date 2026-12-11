@@ -88,7 +88,11 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// registry actions. `tool_policy_reader` also holds `ReadMcpServers`, so the gateway gets the
 /// MCP servers with the compiled policies. This is still revision 12: the revision is not
 /// released yet.
-pub const STARTER_POLICY_REVISION: u32 = 12;
+///
+/// `13`: SMA-794 added `ManageCredentials` (a non-restore write) and `ReadCredentials` to
+/// `agent_admin`, and `ReadCredentials` to `org_admin`. Revision 12 was already on `main` with
+/// the MCP gateway content, so the credential actions take revision 13.
+pub const STARTER_POLICY_REVISION: u32 = 13;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -121,7 +125,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "7bce54af99d4b51d3bc95b3d9164e76d28910b42954a77c1545503a0a9ff9f9f";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "765554e9da7095056a52e058e95cd75b0b35d0ac5df7659c4373105e36d7b75a";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -175,6 +179,7 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ExportToolDecisions,
     Action::ManageMcpServers,
     Action::ReadMcpServers,
+    Action::ReadCredentials,
 ];
 
 /// `org_member`: org/team/project reads only (design §3.2) — no membership rosters, no grant
@@ -268,9 +273,10 @@ const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies
 /// role so `org_admin` and `gateway_user` never gain the right to write agent inbox events).
 const AGENT_EVENT_WRITER_ACTIONS: &[Action] = &[Action::WriteInboxEvent];
 
-/// `agent_admin`: [ManageAgents] and [ReadAgents], at an Organization (SMA-852). A dedicated role,
-/// so `org_admin` reads agents but never manages them.
-const AGENT_ADMIN_ACTIONS: &[Action] = &[Action::ManageAgents, Action::ReadAgents];
+/// `agent_admin`: [ManageAgents], [ReadAgents], [ManageCredentials] and [ReadCredentials], at an
+/// Organization (SMA-852, SMA-794). A dedicated role, so `org_admin` reads agents but never
+/// manages them.
+const AGENT_ADMIN_ACTIONS: &[Action] = &[Action::ManageAgents, Action::ReadAgents, Action::ManageCredentials, Action::ReadCredentials];
 
 /// `agent_host`: the three actions of the agent host decision path, at an Organization (SMA-793).
 /// A dedicated role, so `org_admin` never gains the right to screen tool calls.
@@ -1097,6 +1103,49 @@ mod tests {
                 resource: uni.archived_org.prn().clone(),
                 expect: Effect::Deny,
             },
+            // -- SMA-794: ManageCredentials, ReadCredentials.
+            Case {
+                name: "agent_admin allows ManageCredentials on its own org (SMA-794)",
+                grants: vec![grant(901, &uni.principal, "agent_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ManageCredentials,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "agent_admin allows ReadCredentials on its own org (SMA-794)",
+                grants: vec![grant(902, &uni.principal, "agent_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadCredentials,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin allows ReadCredentials (SMA-794)",
+                grants: vec![grant(903, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadCredentials,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin denies ManageCredentials (SMA-794)",
+                grants: vec![grant(904, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ManageCredentials,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_member denies ReadCredentials (SMA-794)",
+                grants: vec![grant(905, &uni.principal, "org_member", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadCredentials,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "forbid-archived-writes denies ManageCredentials on an archived org even for agent_admin (SMA-794)",
+                grants: vec![grant(906, &uni.principal, "agent_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.archived_org.clone())))],
+                action: Action::ManageCredentials,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Deny,
+            },
             // -- SMA-802: ExportToolDecisions is held by org_admin (and platform_admin, whose
             // template has no action list). A read, so the forbid list does not change.
             Case {
@@ -1356,6 +1405,16 @@ mod tests {
         assert!(
             forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"WriteInboxEvent""#),
             "WriteInboxEvent is a write action, so it must appear in forbid-archived-writes"
+        );
+    }
+
+    /// SMA-794: `ManageCredentials` is a non-restore write, so it must reach the generated forbid
+    /// list — the reason `STARTER_POLICY_REVISION` moves to 13.
+    #[test]
+    fn the_manage_credentials_action_is_in_the_generated_forbid_source() {
+        assert!(
+            forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ManageCredentials""#),
+            "ManageCredentials is a write action, so it must appear in forbid-archived-writes"
         );
     }
 

@@ -10,6 +10,14 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+### Added
+
+- Two IAM actions, `ManageCredentials` (a write) and `ReadCredentials` (a read), for the
+  credential vault of the agent host. The `agent_admin` role holds both. The `org_admin` role
+  holds `ReadCredentials`. `ManageCredentials` is a non-restore write, so the
+  `forbid-archived-writes` policy covers it. `STARTER_POLICY_REVISION` moves from 11 to 12
+  (SMA-919).
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

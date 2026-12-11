@@ -156,6 +156,14 @@ MANIFEST = (
     ("rs/crates/libs/paigasus-observability/src/grpc.rs", "excluded", None,
      "grpc_code_name maps tonic::Code to a METRIC LABEL; its \"internal\" collides with the "
      "registry's reason by spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/libs/paigasus-egress-core/src/control.rs", "excluded", None,
+     "ControlErrorCode wire names for the local control socket between the agent host and the "
+     "egress sidecar. \"internal\" is a control-socket code, not an API error code; it collides "
+     "with the registry's reason by spelling only."),
+    ("rs/crates/services/paigasus-agent-host/src/adapters/egress/sidecar_sealer.rs", "excluded", None,
+     "maps the control-socket ControlErrorCode to a log/refusal label. \"internal\" is a local "
+     "control-socket code, not an API error code; it collides with the registry's reason by "
+     "spelling only."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.
