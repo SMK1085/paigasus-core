@@ -27,6 +27,13 @@ pub struct ListItem<'a> {
     pub valid: bool,
 }
 
+/// True when `name`, the name of a `tools/call`, is one valid MCP name part (§ 5.1.3). The list
+/// hides a tool with any other name, so a call to it is refused before the decision.
+#[must_use]
+pub fn valid_call_name(name: &str) -> bool {
+    is_valid_name_part(name, NameGrammar::Mcp)
+}
+
 /// The entries of `result.tools`. A result with no `tools` array has none.
 #[must_use]
 pub fn list_items<'a>(result: &'a Value, _label: &str) -> Vec<ListItem<'a>> {

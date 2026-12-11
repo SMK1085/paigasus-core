@@ -22,10 +22,8 @@ use std::time::{Duration, Instant};
 
 use metrics::counter;
 use paigasus_gateway_core::decision_log::FindingRecord;
-use paigasus_gateway_core::mcp::{CallRequest, call_hold, call_reported, notice_result, qualified};
-use paigasus_gateway_core::{
-    BlockCode, DecidedCall, Decision, DecisionContext, INGRESS_MCP, OnUnavailable, PolicyBasis, PolicySet, PolicySnapshot, RequestEntry, TenantMode, ToolCallDecider, notice_line,
-};
+use paigasus_gateway_core::mcp::{CallRequest, call_hold, call_reported, notice_result, qualified, valid_call_name};
+use paigasus_gateway_core::{BlockCode, DecidedCall, Decision, DecisionContext, INGRESS_MCP, OnUnavailable, PolicyBasis, PolicySet, PolicySnapshot, TenantMode, ToolCallDecider, notice_line};
 use paigasus_kernel::detect::{DETECTOR_KERNEL, NAME_COLLISION, Severity};
 use paigasus_kernel::tool_policy::history::Part;
 use paigasus_kernel::tool_policy::{Facts, RequestInfo, SessionInfo};
@@ -80,8 +78,6 @@ pub struct McpCtx {
 pub struct ListOutcome {
     /// The indexes of `result.tools` that the client does not get.
     pub hidden: BTreeSet<usize>,
-    /// One remove-definition entry per tool that a policy denies for every input, each recorded.
-    pub records: Vec<RequestEntry>,
 }
 
 /// The `tools/call` event of the history that a forwarded call reserved. Task 14 links the
@@ -218,7 +214,19 @@ impl McpDecisions {
             counter!(names::GATEWAY_TOOL_POLICY_DECISIONS_TOTAL, "side" => "request", "mode" => mode, "effect" => effect, "basis" => PolicyBasis::Policy.as_str()).increment(1);
             recorder.record_request(&ctx.decision, Some(ctx.mode), e, PolicyBasis::Policy, None);
         }
-        ListOutcome { hidden: d.hidden, records: d.entries }
+        ListOutcome { hidden: d.hidden }
+    }
+
+    /// The answer to a `tools/call` whose name is not one valid MCP name part (§ 5.1.3), or `None`
+    /// for a valid name. The list hides such a tool in every mode, so the call gets the answer of a
+    /// hidden tool: the notice result, with no reference, because no decision is made or recorded.
+    /// It counts `gateway_mcp_tools_hidden_total{reason="invalid_name"}`.
+    pub(crate) fn refuse_invalid_name(&self, ctx: &McpCtx, call: &CallRequest) -> Option<Value> {
+        if valid_call_name(&call.name) {
+            return None;
+        }
+        counter!(names::GATEWAY_MCP_TOOLS_HIDDEN_TOTAL, "mode" => ctx.mode.as_str(), "reason" => "invalid_name").increment(1);
+        Some(notice_result(&call.id, &notice_line(&qualified(&ctx.label, &call.name), BlockCode::Policy, None)))
     }
 
     /// Decide one `tools/call` (§ 5.5.3). The decider reserves the pending `call` event, runs the

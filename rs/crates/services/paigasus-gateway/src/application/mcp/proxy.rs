@@ -229,6 +229,8 @@ impl McpProxy {
         let (class, route) = classify(Direction::ToServer, &message, false);
         // The decision facts of a `tools/list` page, for its result.
         let mut list = None;
+        // The stream slot of a `tools/call`, taken before the decision (§ 5.10).
+        let mut call_slot = None;
         let outgoing = match route {
             Route::Forward => {
                 if class == Class::ToolsList {
@@ -247,6 +249,13 @@ impl McpProxy {
                     }
                 };
                 let ctx = self.decisions.context(call, headers.session.as_ref()).await;
+                if let Some(notice) = self.decisions.refuse_invalid_name(&ctx, &request) {
+                    count(Direction::ToServer, class.as_str(), "refused");
+                    return Ok(McpAnswer::json_rpc(200, &notice));
+                }
+                // The slot comes before the decision, so a 429 never follows a recorded call. An
+                // early return frees it.
+                call_slot = Some(self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?);
                 match self.decisions.decide_call(&ctx, &request).await {
                     CallOutcome::Notice(notice) => {
                         count(Direction::ToServer, class.as_str(), "refused");
@@ -287,7 +296,9 @@ impl McpProxy {
         // § 5.10: a request with an id can be answered with a stream, so it takes a stream slot
         // before any byte goes upstream. `initialize` does not: it is always answered as JSON. A
         // JSON or 202 answer frees the slot when it returns; an SSE answer moves it into the relay.
-        let slot = if message.kind == Kind::Request && message.id.is_some() && !is_initialize {
+        let slot = if call_slot.is_some() {
+            call_slot
+        } else if message.kind == Kind::Request && message.id.is_some() && !is_initialize {
             Some(self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?)
         } else {
             None

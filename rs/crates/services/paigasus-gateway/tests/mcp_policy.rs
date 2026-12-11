@@ -174,6 +174,8 @@ struct Opts {
     tenant_fail: OnUnavailable,
     global: OnUnavailable,
     floor_fails: bool,
+    /// The stream cap per principal.
+    streams: u32,
 }
 
 impl Default for Opts {
@@ -184,6 +186,7 @@ impl Default for Opts {
             tenant_fail: OnUnavailable::Closed,
             global: OnUnavailable::Closed,
             floor_fails: false,
+            streams: 10,
         }
     }
 }
@@ -275,7 +278,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         sse_max_stream: Duration::from_secs(60),
         max_event_bytes: cfg.max_event_bytes,
     };
-    let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
+    let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, opts.streams), settings, policy);
     let app = router(AppState {
         decision_trace: None,
         agent_export: None,
@@ -773,4 +776,114 @@ async fn an_allowed_call_is_counted_as_forwarded_and_a_notice_as_refused() {
         }
     }
     assert_eq!(got, HashMap::from([("refused".to_owned(), 1), ("forwarded".to_owned(), 1)]));
+}
+
+// --- fix round 1 -------------------------------------------------------------------------------
+
+const PERMIT_ALL: &str = r#"@id("all") permit(principal, action, resource);"#;
+
+/// The answer is the notice result of a hidden tool with no reference: no decision was made.
+fn assert_unreferenced_notice(sent: &Sent) {
+    assert_eq!(sent.status, StatusCode::OK);
+    let v = sent.json();
+    assert_eq!((v["id"].clone(), v["result"]["isError"].clone()), (json!(7), json!(true)), "{v}");
+    let text = v["result"]["content"][0]["text"].as_str().expect("a text item");
+    assert!(text.starts_with("[paigasus] tool call \"github."), "{text}");
+    assert!(text.ends_with("was blocked (policy)."), "no ref: {text}");
+}
+
+/// § 5.1.3: a call whose name is outside the MCP name grammar is refused in every mode, also under
+/// a tenant permit for every action. Nothing is recorded, and the server gets no `tools/call`.
+#[tokio::test]
+async fn an_invalid_call_name_is_refused_in_every_mode() {
+    let bad = ["bad name".to_owned(), "x".repeat(129), "search\u{200b}".to_owned(), "search ".to_owned(), String::new()];
+    for mode in [TenantMode::Off, TenantMode::LogOnly, TenantMode::Enforce] {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let h = harness(
+            Opts {
+                tenant: PERMIT_ALL,
+                mode: Some(mode),
+                ..Opts::default()
+            },
+            server(tools(&[])),
+        )
+        .await;
+        for name in &bad {
+            assert_unreferenced_notice(&h.post(&call(name)).await);
+        }
+        assert_eq!(h.calls_sent(), 0, "{mode:?}");
+        assert!(h.records.all().is_empty(), "{mode:?}: {:?}", h.records.all());
+        assert_eq!(
+            counter(&snapshotter, names::GATEWAY_MCP_TOOLS_HIDDEN_TOTAL, &[("mode", mode.as_str()), ("reason", "invalid_name")]),
+            bad.len() as u64,
+            "{mode:?}"
+        );
+        // A valid name still forwards.
+        assert_forwarded(&h.post(&call("search")).await);
+    }
+}
+
+/// § 5.10: the stream slot comes before the decision, so a refused slot leaves no record, no
+/// history event and no `forwarded` count.
+#[tokio::test]
+async fn a_full_stream_cap_refuses_a_call_before_the_decision() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let h = harness(Opts { streams: 0, ..Opts::default() }, server(tools(&[]))).await;
+    let sent = h.post(&call("search")).await;
+    assert_eq!(sent.status, StatusCode::TOO_MANY_REQUESTS, "{}", sent.text());
+    assert_eq!(h.calls_sent(), 0);
+    assert!(h.records.all().is_empty(), "{:?}", h.records.all());
+    let forwarded = counter(
+        &snapshotter,
+        names::GATEWAY_MCP_MESSAGES_TOTAL,
+        &[("direction", "to_server"), ("class", "tools_call"), ("outcome", "forwarded")],
+    );
+    assert_eq!(forwarded, 0);
+}
+
+/// Today's behaviour: with the floor down, the set is unavailable and the list hides only invalid
+/// names, the floor tool `rm` included.
+#[tokio::test]
+async fn a_list_in_a_floor_outage_hides_only_invalid_names() {
+    let h = harness(
+        Opts { floor_fails: true, ..Opts::default() },
+        server(json!([{"name": "search"}, {"name": "unknown"}, {"name": "rm"}, {"name": "bad name"}])),
+    )
+    .await;
+    assert_eq!(listed(&h.post(LIST).await), ["search", "unknown", "rm"]);
+    assert!(h.records.all().is_empty(), "{:?}", h.records.all());
+}
+
+/// Today's behaviour: with the tenant set unavailable (it does not compile), the tenant decides
+/// nothing at list time; the floor still applies.
+#[tokio::test]
+async fn a_list_in_a_tenant_outage_hides_only_invalid_names_and_the_floor() {
+    let h = harness(
+        Opts {
+            tenant: "this is not cedar",
+            ..Opts::default()
+        },
+        server(json!([{"name": "search"}, {"name": "unknown"}, {"name": "rm"}, {"name": "bad name"}])),
+    )
+    .await;
+    assert_eq!(listed(&h.post(LIST).await), ["search", "unknown"]);
+}
+
+/// Today's behaviour: a label-prefixed name is a valid MCP name, so it is decided as
+/// `github.github.search`, which the catalog does not hold: enforce refuses it. A padded name is
+/// outside the grammar and is refused with no decision.
+#[tokio::test]
+async fn a_prefixed_or_padded_call_name_is_refused() {
+    let h = harness(Opts::default(), server(tools(&[]))).await;
+    assert_notice(&h.post(&call("github.search")).await, "github.github.search", "policy");
+    let records = h.records.side(Side::Response);
+    assert_eq!(records.len(), 1);
+    assert_eq!((records[0].tool.name.as_str(), records[0].tool.action_id.as_str()), ("github.search", "github.github.search"));
+    assert_unreferenced_notice(&h.post(&call("search ")).await);
+    assert_eq!(h.records.all().len(), 1, "the padded name made no decision");
+    assert_eq!(h.calls_sent(), 0);
 }
