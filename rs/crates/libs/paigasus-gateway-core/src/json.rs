@@ -58,6 +58,48 @@ const CLASSIFIER_KEYS: &[&str] = &[
     "usage",
 ];
 
+/// Keys the MCP classifiers read (spec § 5.4.1). Separate from `CLASSIFIER_KEYS` on purpose: the
+/// LLM formats must keep refusing exactly what they refuse today.
+const MCP_CLASSIFIER_KEYS: &[&str] = &[
+    "jsonrpc",
+    "id",
+    "method",
+    "params",
+    "name",
+    "arguments",
+    "result",
+    "error",
+    "tools",
+    "content",
+    "structuredContent",
+    "isError",
+    "capabilities",
+    "protocolVersion",
+    "instructions",
+    "task",
+    "nextCursor",
+    "_meta",
+];
+
+/// MCP keys whose value is application data: tool arguments, schemas, structured results and `_meta`.
+const MCP_DATA_KEYS: &[&str] = &["arguments", "inputSchema", "outputSchema", "structuredContent", "_meta"];
+
+/// `check_key_in` for a key set with mixed case: a key equal to an entry is the real key, and a key
+/// that folds to the same string as an entry without being byte-equal to it is a differential.
+fn check_key_mcp(k: &str) -> Result<(), &'static str> {
+    if PROTOTYPE_KEYS.contains(&k) {
+        return Err("prototype_key");
+    }
+    if MCP_CLASSIFIER_KEYS.contains(&k) {
+        return Ok(());
+    }
+    let folded = fold(k);
+    if MCP_CLASSIFIER_KEYS.iter().any(|c| fold(c) == folded) {
+        return Err("case_folded_key");
+    }
+    Ok(())
+}
+
 const PROTOTYPE_KEYS: &[&str] = &["__proto__", "constructor", "prototype"];
 
 fn fold(s: &str) -> String {
@@ -93,6 +135,13 @@ fn check_key_in(k: &str, classifier_keys: &[&str]) -> Result<(), &'static str> {
 /// `DATA_KEYS` key gets the `parse_value_strict` rules.
 pub(crate) fn parse_strict(bytes: &[u8]) -> Result<Value, Malformed> {
     parse_with(bytes, Mode::Envelope)
+}
+
+/// Parse one MCP (JSON-RPC) message strictly (spec § 5.4.1). The duplicate-key, prototype-key,
+/// non-finite-number and case-fold rules hold at every depth, except below `MCP_DATA_KEYS`, where
+/// the `parse_value_strict` rules apply.
+pub(crate) fn parse_strict_mcp(bytes: &[u8]) -> Result<Value, Malformed> {
+    parse_with(bytes, Mode::Mcp)
 }
 
 /// Parse an Anthropic Messages request strictly (spec D18). The envelope key rules hold, except
@@ -132,6 +181,8 @@ const DATA_KEYS: &[&str] = &["input", "input_schema", "parameters"];
 enum Mode {
     Envelope,
     Data,
+    /// Any object of an MCP message outside the data members.
+    Mcp,
     /// The top-level object of a Responses document (spec § 7.1).
     ResponsesTop(ResponsesDoc),
     /// The `response` object of a Responses event.
@@ -255,6 +306,10 @@ impl<'de> Visitor<'de> for StrictVisitor {
                         _ if DATA_KEYS.contains(&k.as_str()) => Mode::Data,
                         _ => Mode::Envelope,
                     }
+                }
+                Mode::Mcp => {
+                    check_key_mcp(&k).map_err(de::Error::custom)?;
+                    if MCP_DATA_KEYS.contains(&k.as_str()) { Mode::Data } else { Mode::Mcp }
                 }
                 Mode::Data if k == "__proto__" => return Err(de::Error::custom("prototype_key")),
                 Mode::Data => Mode::Data,
@@ -459,6 +514,18 @@ pub(crate) fn opt_obj<'a>(v: Option<&'a Value>, what: &'static str) -> Result<Op
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_llm_classifier_set_is_unchanged() {
+        // C3: MCP keys must not join CLASSIFIER_KEYS. An OpenAI body may carry `Params` beside `params`.
+        let body = br#"{"model":"m","Params":1,"params":2,"Method":1,"method":2,"Result":1,"result":2,"messages":[]}"#;
+        assert!(parse_strict(body).is_ok());
+        assert!(parse_strict_mcp(br#"{"Params":1,"params":2}"#).is_err());
+        // the camelCase keys are real keys; only a differing case is refused
+        assert!(parse_strict_mcp(br#"{"result":{"structuredContent":{},"isError":false}}"#).is_ok());
+        assert!(parse_strict_mcp(br#"{"result":{"structuredcontent":{}}}"#).is_err());
+        assert!(parse_strict_mcp(br#"{"result":{"ISERROR":false}}"#).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 

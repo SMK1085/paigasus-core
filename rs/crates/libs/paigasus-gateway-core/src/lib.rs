@@ -13,6 +13,7 @@ pub mod decision_log;
 mod interceptor;
 mod json;
 mod limits;
+pub mod mcp;
 mod message_text;
 mod openai;
 mod policy;
