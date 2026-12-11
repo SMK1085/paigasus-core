@@ -2061,7 +2061,10 @@ deploy the copy.
   fields of the trace line, not by the IAM revision at the time. A line whose `request` record
   holds `key` needs a revision 3 schema. A line without `key` needs a revision 2 schema. During
   the gateway-first rollout, a new gateway writes `key` while IAM still serves revision 2. A trace
-  from that time can hold both kinds of line, so split it and replay each part on its own.
+  from that time can hold both kinds of line, so split it and replay each part on its own. Until
+  IAM is upgraded, `compiled-tool-policies` serves only revision 2, so no revision 3 schema
+  exists yet. Keep the lines with `key` until IAM is upgraded and has compiled the set again.
+  Then get the schema again (see "Get the input") and replay those lines against it.
 - Replay omits the floor policy set.
 
 **Manual step (fallback).** Make the copy by hand when the command refuses the schema. An example is a context or an `input` that is not an inline record. Make it by hand also when the gateway binary is not on the host. Make every
