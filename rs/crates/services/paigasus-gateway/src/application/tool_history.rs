@@ -424,6 +424,7 @@ impl ToolHistory {
                 call_id: r.call_id,
                 tool: r.tool,
                 event_id: r.event_id,
+                observed: false,
             })
             .collect();
         let touch = link.joined.then_some(turn_no);

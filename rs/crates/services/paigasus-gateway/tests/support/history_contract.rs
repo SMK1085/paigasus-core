@@ -439,6 +439,7 @@ pub async fn a_result_event_is_written_once_per_call_id(h: &impl Harness) {
         call_id: "call-1".into(),
         tool: "send".into(),
         event_id: c.id,
+        observed: false,
     };
     let first = store.write(&ctx.write(Some(2), vec![result(fresh_id())], NOW + 1)).await.unwrap();
     let second = store.write(&ctx.write(Some(2), vec![result(fresh_id())], NOW + 2)).await.unwrap();
@@ -494,6 +495,7 @@ pub async fn every_written_key_expires_after_the_retention(h: &impl Harness) {
         call_id: "call-1".into(),
         tool: "send".into(),
         event_id: c.id,
+        observed: false,
     };
     store.write(&ctx.write(Some(2), vec![result], NOW)).await.unwrap();
     let ttls = h.ttls_ms(ctx.org, NOW).await;
@@ -621,6 +623,7 @@ pub async fn a_second_allow_settle_of_a_call_id_relinks_it_to_the_new_event(h: &
         call_id: "call-1".into(),
         tool: "send".into(),
         event_id: a.id,
+        observed: false,
     };
     store.write(&first.write(None, vec![result], NOW)).await.unwrap();
     let before = store.lookup(&first.lookup(&["call-1"], &[], &[])).await.unwrap();
@@ -654,6 +657,7 @@ pub async fn a_repeated_settle_of_the_same_event_keeps_result_written(h: &impl H
         call_id: "call-1".into(),
         tool: "send".into(),
         event_id: c.id,
+        observed: false,
     };
     store.write(&ctx.write(None, vec![result], NOW + 1)).await.unwrap();
     store.settle(&settle).await.unwrap();
@@ -670,6 +674,7 @@ pub async fn a_result_for_a_call_event_that_is_gone_writes_nothing(h: &impl Harn
         call_id: "call-gone".into(),
         tool: "send".into(),
         event_id: fresh_id(),
+        observed: false,
     };
     let reply = store.write(&ctx.write(None, vec![result], NOW)).await.unwrap();
     assert_eq!(reply.written, 0);
@@ -692,6 +697,7 @@ pub async fn a_result_for_a_denied_call_event_writes_nothing(h: &impl Harness) {
         call_id: "call-1".into(),
         tool: linked.tool.clone(),
         event_id: linked.event_id,
+        observed: false,
     };
     let reply = store.write(&ctx.write(None, vec![result], NOW + 2)).await.unwrap();
     assert_eq!(reply.written, 0);
@@ -723,6 +729,7 @@ pub async fn a_local_shell_result_under_both_aliases_is_written_once(h: &impl Ha
         call_id: alias.into(),
         tool: "shell".into(),
         event_id: c.id,
+        observed: false,
     };
     let both = store.write(&ctx.write(None, vec![result("call-1"), result("item-1")], NOW + 1)).await.unwrap();
     let again = store.write(&ctx.write(None, vec![result("item-1")], NOW + 2)).await.unwrap();
@@ -756,6 +763,7 @@ pub async fn a_relink_between_lookup_and_write_marks_the_original_event(h: &impl
         call_id: "call-1".into(),
         tool: l.tool.clone(),
         event_id: l.event_id,
+        observed: false,
     };
     let reply = store.write(&first.write(None, vec![result(&linked)], NOW + 2)).await.unwrap();
     assert_eq!(reply.written, 1);
@@ -860,6 +868,7 @@ pub async fn a_result_event_copies_the_fields_of_its_call(h: &impl Harness) {
         call_id: call_id.into(),
         tool: "send".into(),
         event_id,
+        observed: false,
     };
     let (r1, r2, r3) = (result("call-1", parsed.id), result("call-2", unparsed.id), result("call-3", plain.id));
     let reply = store.write(&ctx.write(None, vec![r1.clone(), r2.clone(), r3.clone()], NOW + 1)).await.unwrap();
@@ -1023,6 +1032,7 @@ pub async fn a_result_copies_the_exact_fields_of_an_adversarial_call(h: &impl Ha
         call_id: call_id.into(),
         tool: tool.into(),
         event_id,
+        observed: false,
     };
     let (r1, r2) = (result("call-1", parsed.id), result("call-2", unparsed.id));
     assert_eq!(store.write(&ctx.write(None, vec![r1.clone(), r2.clone()], NOW + 1)).await.unwrap().written, 2);
@@ -1377,6 +1387,8 @@ pub async fn a_window_read_returns_an_event_whose_body_is_gone(h: &impl Harness)
 }
 
 pub async fn run_all(h: &impl Harness) {
+    an_observed_result_is_linked_by_event_id_without_a_call_id(h).await;
+    an_old_body_without_o_reads_as_not_observed(h).await;
     a_reserve_appends_one_pending_event_per_history(h).await;
     a_caller_without_a_key_writes_the_principal_history_once(h).await;
     the_split_by_tool_keeps_other_tools(h).await;
@@ -1441,4 +1453,39 @@ pub async fn run_all(h: &impl Harness) {
     an_early_stop_still_writes_the_events_of_the_hold(h).await;
     a_tool_past_256_in_the_index_marks_every_tool(h).await;
     a_window_read_returns_an_event_whose_body_is_gone(h).await;
+}
+
+/// An observed result links to its call by the event id alone. It carries the mark, the call's
+/// `r` guard is set, and a second result for the same event is refused.
+pub async fn an_observed_result_is_linked_by_event_id_without_a_call_id(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let c = call("send");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let first = ResultEvent::observed(fresh_id(), "send".into(), c.id);
+    assert_eq!((first.call_id.as_str(), first.observed), ("", true));
+    let reply = store.write(&ctx.write(None, vec![first.clone()], NOW + 1)).await.unwrap();
+    assert_eq!(reply.written, 1);
+    let second = ResultEvent::observed(fresh_id(), "send".into(), c.id);
+    let reply = store.write(&ctx.write(None, vec![second.clone()], NOW + 2)).await.unwrap();
+    assert_eq!(reply.written, 0);
+    let events = principal_events(h, &ctx, "send").await;
+    let of = |id: Uuid| events.iter().find(|e| e.id == id);
+    let got = of(first.id).expect("the observed result");
+    assert_eq!((got.kind, got.observed), (EventKind::Result, true));
+    assert!(of(second.id).is_none());
+    // The call itself is not marked.
+    assert!(!of(c.id).expect("the call").observed);
+}
+
+/// A body of an older version has no `o`: it reads as not observed.
+pub async fn an_old_body_without_o_reads_as_not_observed(h: &impl Harness) {
+    let (ctx, store) = (Ctx::new(false), h.store().await);
+    let c = call("send");
+    store.reserve(&ctx.reserve(vec![c.clone()], NOW, None)).await.unwrap();
+    let result = ResultEvent::observed(fresh_id(), "send".into(), c.id);
+    store.write(&ctx.write(None, vec![result.clone()], NOW + 1)).await.unwrap();
+    let rid = result.id;
+    h.put_raw_body(ctx.org, rid, &format!(r#"{{"v":1,"id":"{rid}","ts":{},"k":"response","t":"send"}}"#, NOW + 1)).await;
+    let events = principal_events(h, &ctx, "send").await;
+    assert!(!events.iter().find(|e| e.id == rid).expect("the result").observed);
 }
