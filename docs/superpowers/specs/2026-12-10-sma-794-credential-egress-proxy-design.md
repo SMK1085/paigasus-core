@@ -815,8 +815,10 @@ A new section in `docs/ops/RUNBOOK-agent-host.md`:
   list.
 - A platform table: works with configuration (k3s, EKS and ECS on EC2, AKS, GKE Standard); not
   available (Fargate, GKE Autopilot, N2).
-- Key rotation: add the new key to `vault.key_files` of every sidecar first, then change
-  `vault.primary_key_id`. Retiring an old key needs N10.
+- Key rotation: add the new key to `vault.key_files` of every sidecar first and restart each
+  sidecar. Then change `vault.primary_key_id`, restart each sidecar again and confirm that each
+  one loaded the new primary. The sidecar reads its key ring only at start. Retiring an old key
+  needs N10.
 - Credential guidance: use least-privilege tokens; prefer tokens that cannot mint other tokens
   (R3). Keep egress domain lists small (R8).
 - The default agent policy refuses `Bash` (the `destructive` tier); add a permit (§9.3).
@@ -961,10 +963,12 @@ that sub-issue. Only PR 3 closes SMA-794.
 After a suspected worker compromise:
 
 1. Rebuild the agent-host fleet from known images.
-2. Make a new KEK, add it to every sidecar, make it primary.
+2. Make a new KEK, add it to every sidecar and restart each sidecar. Make it primary, restart
+   each sidecar again, and confirm that each one loaded the new primary (the sidecar reads its key
+   ring only at start).
 3. Create every credential again from its source (new tokens at the issuer). Select the old rows
    by the key id **inside the sealed blob**, not by the `key_id` column, because the column is
-   not authenticated, and delete them. Then remove the old key from `vault.key_files` at once.
+   not authenticated, and delete them. Then remove the old key from `vault.key_files` at once and restart each sidecar.
 4. Review the audit log lines of §8.10 for the time of the compromise.
 
 ## 13. Open items for the builder (they do not change what gets built)

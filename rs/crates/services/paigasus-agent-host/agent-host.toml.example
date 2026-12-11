@@ -190,7 +190,8 @@
 # The egress proxy and the credential vault (SMA-919). No [egress] section means no credential API.
 # The agent host seals a credential secret through the control socket of the sidecar. It never
 # holds a key. [egress] needs [iam]: a configuration with [egress] and no [iam] fails the boot.
-# Keep allow_domains, allowed_ports and allow_private_cidrs the same as the sidecar values.
+# Keep allow_domains, allowed_ports and allow_private_cidrs the same as the sidecar values after the
+# sidecar accepts these keys (PR 2). The sidecar of PR 1 does not read them and refuses unknown keys.
 # [egress]
 # control_socket = "/run/paigasus-egress/control/control.sock"   # required. An absolute path. The socket of the sidecar
 # allow_domains = []                      # the host patterns that an agent may name in egress_domains: exact hosts and "*.base". Not a public suffix. It does not limit credential hosts

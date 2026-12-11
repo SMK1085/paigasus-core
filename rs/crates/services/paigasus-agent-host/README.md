@@ -1096,7 +1096,7 @@ fails the boot.
 | `max_credentials_per_principal` | 32 | The most credentials of one principal (1 to 1024). |
 | `seal_timeout_secs` | 10 | The time limit of one seal call (1 to 60). |
 
-Keep `allow_domains`, `allowed_ports` and `allow_private_cidrs` the same as the sidecar values.
+Keep `allow_domains`, `allowed_ports` and `allow_private_cidrs` the same as the sidecar values after the sidecar accepts these keys (PR 2). The sidecar of PR 1 does not read them, and its configuration refuses unknown keys.
 
 ### The rule for every future HTTP tool
 

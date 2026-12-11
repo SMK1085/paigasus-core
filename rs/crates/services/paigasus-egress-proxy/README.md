@@ -36,7 +36,7 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 | `http_addr` | The address of the health and metrics server. |
 | `log_level` | The log level. |
 | `worker_uid` | The uid of the agent-host worker. Default 65532. |
-| `control_socket` | Required, absolute. The control socket, mode 0660. |
+| `control_socket` | Required, absolute. The control socket, mode 0660. The sidecar and the worker need distinct uids and one shared group. Give the socket that group, and let the parent directory allow the worker to traverse it (mode 0750 with that group). |
 | `runs_dir` | Required, absolute. `control_socket` must not be inside it. |
 | `vault.key_files` | Required, at least one key file. |
 | `vault.primary_key_id` | Required. The key id that new seals use. |
@@ -55,8 +55,11 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 A key file holds exactly 32 raw bytes. Make a key:
 
 ```sh
-head -c 32 /dev/urandom > kek.bin
+(umask 077 && rm -f kek.bin && head -c 32 /dev/urandom > kek.bin)
 ```
+
+Own the key file by the sidecar user alone, with mode 0600, and mount it into the sidecar container
+only. The `rm -f` makes sure that an existing file does not keep its old permissions.
 
 The key id is the first 8 bytes of the SHA-256 of the key, in hex (16 characters). Get it:
 

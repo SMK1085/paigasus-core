@@ -145,8 +145,15 @@ async fn serve_connection(stream: UnixStream, worker_uid: u32, ring: Arc<KeyRing
             Ok(body) => body,
             Err(_) => return,
         };
-        if framed.send(tokio_util::bytes::Bytes::from(body)).await.is_err() || close {
-            return;
+        // A peer that never reads its answers must not hold the connection open.
+        match tokio::time::timeout(IDLE_TIMEOUT, framed.send(tokio_util::bytes::Bytes::from(body))).await {
+            Ok(Ok(())) if !close => {}
+            Ok(Ok(())) => return,
+            Ok(Err(_)) => return,
+            Err(_) => {
+                tracing::debug!("control socket: write timeout; connection closed");
+                return;
+            }
         }
     }
 }

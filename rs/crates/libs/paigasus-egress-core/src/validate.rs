@@ -16,6 +16,7 @@ pub const PLACEHOLDER_VALUE: &str = "paigasus-egress-placeholder";
 pub const DEFAULT_TOKEN_LIFETIME_SECS: u64 = 300;
 
 const MAX_SCOPES: usize = 32;
+const MAX_ALLOW_PRIVATE_CIDRS: usize = 256;
 const MAX_FIELD_LEN: usize = 256;
 const MAX_PEM_LEN: usize = 64 * 1024;
 
@@ -43,12 +44,11 @@ pub fn validate_draft(draft: &CredentialDraft, limits: &OperatorLimits) -> Resul
                 return Err(FieldError("header"));
             }
             check_secret_len(draft)?;
-            let value = &draft.secret.value;
-            let injected: Vec<u8> = match format {
-                HeaderFormat::Bearer => [b"Bearer ".as_slice(), value.as_slice()].concat(),
-                HeaderFormat::Raw => value.to_vec(),
-            };
-            http::HeaderValue::from_bytes(&injected).map_err(|_| FieldError("secret"))?;
+            // Check the bytes in place. A copy into a `Vec` or a `HeaderValue` would leave an
+            // unwiped secret. The `Bearer ` prefix is plain ASCII, so only the secret needs a check.
+            if !draft.secret.value.iter().all(|&b| is_header_value_byte(b)) {
+                return Err(FieldError("secret"));
+            }
         }
         CredentialKind::Basic { username } => {
             if username.is_empty() || username.len() > MAX_FIELD_LEN || username.contains(':') || has_control(username) {
@@ -163,6 +163,11 @@ fn validate_client_id(id: &str) -> Result<(), FieldError> {
     Ok(())
 }
 
+/// The rule of `http::HeaderValue::from_bytes`: a tab, or a byte from 0x20 up except DEL.
+fn is_header_value_byte(b: u8) -> bool {
+    b == b'\t' || (b >= 32 && b != 127)
+}
+
 fn validate_scopes(scopes: &[String]) -> Result<(), FieldError> {
     let bad = |s: &String| s.is_empty() || s.len() > MAX_FIELD_LEN || s.chars().any(|c| !matches!(c, '\x21' | '\x23'..='\x5B' | '\x5D'..='\x7E'));
     if scopes.len() > MAX_SCOPES || scopes.iter().any(bad) {
@@ -182,7 +187,18 @@ fn validate_token_url(url: &str) -> Result<(), FieldError> {
         return Err(err);
     }
     let host = authority.host().to_ascii_lowercase();
-    let port = authority.port_u16().unwrap_or(443);
+    // `port_u16()` gives `None` for an explicit port that does not fit in 16 bits. Read the text
+    // after the host, so that only an absent port means 443.
+    let tail = &authority.as_str()[authority.host().len()..];
+    let port = if tail.is_empty() {
+        443
+    } else {
+        tail.strip_prefix(':')
+            .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .ok_or(err)?
+    };
     let rules = HostRules {
         allow_wildcard: false,
         allowed_ports: &[port],
@@ -207,6 +223,10 @@ fn validate_placeholder_env(env: &str) -> Result<(), FieldError> {
 }
 
 fn validate_cidrs(draft: &CredentialDraft, limits: &OperatorLimits) -> Result<(), FieldError> {
+    // The sealed binding must fit the control frame, so the list has an upper bound.
+    if draft.binding.allow_private_cidrs.len() > MAX_ALLOW_PRIVATE_CIDRS {
+        return Err(FieldError("allow_private_cidrs"));
+    }
     for net in &draft.binding.allow_private_cidrs {
         if !limits.allow_private_cidrs.iter().any(|l| l.contains(net)) {
             return Err(FieldError("allow_private_cidrs"));
@@ -518,6 +538,39 @@ mod tests {
             d.kind = refresh(u);
             assert_eq!(field(&d, &limits()), "token_url", "{u}");
         }
+    }
+
+    #[test]
+    fn oauth_token_url_port_must_be_absent_or_valid() {
+        let mut d = draft();
+        d.kind = refresh("https://auth.x.com:443/token");
+        assert_eq!(validate_draft(&d, &limits()), Ok(()));
+        for u in ["https://auth.x.com:65536/token", "https://auth.x.com:0/token", "https://auth.x.com:/token"] {
+            d.kind = refresh(u);
+            assert_eq!(field(&d, &limits()), "token_url", "{u}");
+        }
+    }
+
+    #[test]
+    fn too_many_private_cidrs_are_refused_before_sealing() {
+        let mut d = draft();
+        let mut l = limits();
+        l.allow_private_cidrs = vec!["10.0.0.0/8".parse().unwrap()];
+        d.binding.allow_private_cidrs = vec!["10.1.0.0/16".parse().unwrap(); MAX_ALLOW_PRIVATE_CIDRS];
+        assert_eq!(validate_draft(&d, &l), Ok(()));
+        d.binding.allow_private_cidrs.push("10.1.0.0/16".parse().unwrap());
+        assert_eq!(field(&d, &l), "allow_private_cidrs");
+    }
+
+    #[test]
+    fn static_header_secret_with_a_control_byte_is_refused() {
+        let mut d = draft();
+        d.kind = CredentialKind::StaticHeader {
+            header: "x-api-key".into(),
+            format: HeaderFormat::Raw,
+        };
+        d.secret.value = zeroize::Zeroizing::new(b"0123456789abcdef\x7f".to_vec());
+        assert_eq!(field(&d, &limits()), "secret");
     }
 
     #[test]
