@@ -75,7 +75,8 @@ sha256sum kek.bin | cut -c1-16
 Put the id in `vault.primary_key_id`. The sidecar reads its key ring only at startup, so each
 step of a rotation needs a restart of every sidecar:
 
-1. Add the new key file to every sidecar and restart them. The old key stays the primary.
+1. Add the path of the new key file to `vault.key_files` in every sidecar configuration, then
+   restart the sidecars. The old key stays the primary.
 2. Change `vault.primary_key_id` to the new key and restart them. Confirm that every sidecar runs
    with the new primary.
 3. Keep the old key file until no seal uses it. A credential write that is in flight can still
@@ -83,7 +84,9 @@ step of a rotation needs a restart of every sidecar:
    seals with the new primary key (restart them and wait until their in-flight credential writes
    finish). Then check that no stored seal uses the old key. Only then remove the old key file and
    restart the sidecars again. If you remove the old key too early, a credential that carries the old
-   key id stays unreadable until you replace its secret.
+   key id stays unreadable. To recover, restore a backup of the old key file, add its path to
+   `vault.key_files` again, and restart the sidecars. If no usable backup exists, replace the
+   secret of the credential.
 
 ## Control frames
 
