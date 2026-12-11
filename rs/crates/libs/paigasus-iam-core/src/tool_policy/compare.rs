@@ -321,6 +321,13 @@ mod tests {
     }
 
     #[test]
+    fn revision_3_is_additive_over_revision_2() {
+        let mut old = base_schema_json();
+        assert!(old["Pgs::Gateway"]["commonTypes"]["RequestInfo"]["attributes"].as_object_mut().unwrap().remove("key").is_some());
+        assert!(eq(old, base_schema_json()));
+    }
+
+    #[test]
     fn the_same_output_is_equivalent() {
         assert!(eq(base(), base()));
         assert!(eq(json!({}), json!({})));

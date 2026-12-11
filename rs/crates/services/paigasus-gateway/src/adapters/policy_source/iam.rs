@@ -231,6 +231,7 @@ mod tests {
             set: Some(set),
             settings: Some(settings),
             floor_version: 3,
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -399,6 +400,7 @@ mod tests {
             set: Some(set(1)),
             settings: None,
             floor_version: 0,
+            mcp_servers: Vec::new(),
         };
         assert!(is_malformed(tenant_from_response(org(), no_settings)));
         let mut floor_kind = set(1);

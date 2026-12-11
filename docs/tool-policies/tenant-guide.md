@@ -116,6 +116,37 @@ forbid (principal, action == Pgs::Gateway::Action::"shell", resource)
 when { context.input has command && context.input.command like "*rm -rf*" };
 ```
 
+### Narrow by team or key
+
+A policy can apply to one team or to one API key. Use these two attributes of `context.request`.
+
+- `context.request.scope` is the exact scope PRN of the API key that made the call. For a caller
+  who signs in with OIDC, it is always the PRN of the organization.
+- `context.request.key` is the ID of the API key. For a caller who signs in with OIDC, it is the
+  empty string `""`. The attribute is always present, so a policy that reads it never skips.
+
+The match is a string match. There is no hierarchy. A key at a project under a team does not
+match the PRN of the team. To narrow a team, a policy must name the exact scope of each key.
+
+A policy that denies one tool to the API keys of one team:
+
+```
+@id("team-no-delete-repo")
+forbid (principal, action == Pgs::Gateway::Action::"github.delete_repo", resource)
+when { context.request.scope == "<team PRN>" };
+```
+
+A policy that denies one tool to one API key:
+
+```
+@id("key-no-delete-repo")
+forbid (principal, action == Pgs::Gateway::Action::"github.delete_repo", resource)
+when { context.request.key == "<key id>" };
+```
+
+Replace `<team PRN>` and `<key id>` with your own values. The action must name a tool that is in
+your catalog.
+
 ### A value of the wrong type makes a policy inert
 
 The gateway maps the arguments of a call by value, not by your schema.

@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::tool_policy::{
-    CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn, StoredTool, ToolEntry,
-    ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
+    CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, McpServer, McpServerRepository, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn,
+    StoredTool, ToolEntry, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
 };
 use paigasus_iam_core::{
     AccessRequest, Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, BulkReplayRequest, Clock, ConflictKind, DeadLetterEntry,
@@ -2480,6 +2480,52 @@ impl AgentPolicyRepository for InMemoryAgentPolicies {
         }
         rows.insert(v.org, v.clone());
         Ok(())
+    }
+}
+
+/// In-memory `McpServerRepository`: the servers of each organization by label key. It ignores
+/// `tx`. `calls()` gives the method names in call order, so that a test can pin that a write
+/// lists under the lock (`list_in`) before it writes.
+#[derive(Clone, Default)]
+pub struct InMemoryMcpServers {
+    rows: Arc<Mutex<HashMap<Uuid, std::collections::BTreeMap<String, McpServer>>>>,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl InMemoryMcpServers {
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn rows_of(&self, org: Uuid) -> Vec<McpServer> {
+        self.rows.lock().unwrap().get(&org).map(|m| m.values().cloned().collect()).unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl McpServerRepository for InMemoryMcpServers {
+    async fn list(&self, org: Uuid) -> Result<Vec<McpServer>, RepositoryError> {
+        self.calls.lock().unwrap().push("list");
+        Ok(self.rows_of(org))
+    }
+
+    async fn list_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<Vec<McpServer>, RepositoryError> {
+        self.calls.lock().unwrap().push("list_in");
+        Ok(self.rows_of(org))
+    }
+
+    async fn upsert_in(&self, _tx: &dyn Transaction, org: Uuid, server: &McpServer) -> Result<(), RepositoryError> {
+        self.calls.lock().unwrap().push("upsert_in");
+        let mut rows = self.rows.lock().unwrap();
+        let entry = rows.entry(org).or_default();
+        let created_at = entry.get(&server.label_key).map_or(server.created_at, |old| old.created_at);
+        entry.insert(server.label_key.clone(), McpServer { created_at, ..server.clone() });
+        Ok(())
+    }
+
+    async fn delete_in(&self, _tx: &dyn Transaction, org: Uuid, label_key: &str) -> Result<bool, RepositoryError> {
+        self.calls.lock().unwrap().push("delete_in");
+        Ok(self.rows.lock().unwrap().get_mut(&org).is_some_and(|m| m.remove(label_key).is_some()))
     }
 }
 

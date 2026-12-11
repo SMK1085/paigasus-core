@@ -542,7 +542,7 @@ async fn the_consumer_core_subscription_receives_a_jetstream_policy_publish() {
     }
 }
 
-/// SMA-775: the three tool policy events sit under `iam.policy.>`, so the consumer's one core
+/// SMA-775: the tool policy events and the MCP registry event sit under `iam.policy.>`, so the consumer's one core
 /// subscription must receive all of them from the production publisher.
 #[tokio::test]
 async fn the_consumer_core_subscription_receives_each_tool_policy_event() {
@@ -554,7 +554,12 @@ async fn the_consumer_core_subscription_receives_each_tool_policy_event() {
     client.flush().await.expect("flush");
 
     let publisher = NatsEventPublisher::connect(&cfg_for(&fixture, &fixture.publisher, PUBLISHER_INBOX)).await.expect("connect publisher");
-    let types = [EventType::ToolPolicySetPublished, EventType::ToolFloorPublished, EventType::ToolPolicySettingsChanged];
+    let types = [
+        EventType::ToolPolicySetPublished,
+        EventType::ToolFloorPublished,
+        EventType::ToolPolicySettingsChanged,
+        EventType::McpServersChanged,
+    ];
     for (i, et) in types.into_iter().enumerate() {
         publisher
             .publish(&event(i as u128 + 1, et))

@@ -243,7 +243,7 @@ mod tests {
     fn available_ctx(mode: TenantMode) -> (DecisionContext, Uuid) {
         let org = Uuid::from_u128(9);
         let principal = to_cedar_uid(&Prn::parse(PRN).unwrap());
-        let facts = Facts::new(principal, org, RequestInfo::new(SCOPE, "chat_completions", "gpt-x"), SessionInfo::new("s-1", 3));
+        let facts = Facts::new(principal, org, RequestInfo::new(SCOPE, "chat_completions", "gpt-x", ""), SessionInfo::new("s-1", 3));
         let policies = Arc::new(ToolPolicies::compile(Arc::new(ToolPolicies::compile_floor("").unwrap()), "", &[]).unwrap());
         let snap = PolicySnapshot::new(
             PolicySet::Available {

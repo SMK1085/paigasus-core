@@ -75,6 +75,22 @@ pub(crate) fn agent_set_published(ids: &impl IdGenerator, corr: Uuid, author: &A
     }
 }
 
+/// `iam.policy.mcp_servers.changed`: the MCP server registry of `org` was written. The payload
+/// holds the organization only. A label or a URL is not in it, because a URL path can identify a
+/// private system.
+pub(crate) fn mcp_servers_changed(ids: &impl IdGenerator, corr: Uuid, actor: &Prn, org_prn: &Prn, org: Uuid, now: DateTime<Utc>) -> DomainEvent {
+    DomainEvent {
+        id: ids.new_event_id(),
+        event_type: EventType::McpServersChanged,
+        schema_version: 1,
+        aggregate_prn: org_prn.canonical(),
+        actor_prn: Some(actor.canonical()),
+        occurred_at: now,
+        payload: json!({"org_id": org.to_string()}),
+        correlation_id: Some(corr),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,6 +67,13 @@ impl Authorize {
         self.authorizer.decide_unaudited(req).await
     }
 
+    /// Like [`Authorize::decide_unaudited`], and the decision cache is neither read nor written.
+    /// For a filter that only shapes an answer (the MCP server list of the compiled-policy
+    /// fetch), so that it cannot hide the audit event of a later enforced call.
+    pub async fn decide_uncached_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.authorizer.decide_uncached_unaudited(req).await
+    }
+
     /// The `IsAuthorized` self/admin exposure rule (spec §9.2, SMA-444 Task 18/19), shared by
     /// every transport so they can never diverge: `actor` may always ask about themselves
     /// (`req.principal == actor`) and gets back the raw `Decision`. Asking about a DIFFERENT

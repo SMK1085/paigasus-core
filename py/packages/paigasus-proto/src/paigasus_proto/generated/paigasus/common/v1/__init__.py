@@ -629,6 +629,30 @@ class ErrorReason(betterproto2.Enum):
     "invalid-audit-detail" — the `detail` map of an AuthorizeAudited call breaks the audit detail rules (SMA-802). gRPC INVALID_ARGUMENT.
     """
 
+    MCP_SERVER_LABEL_INVALID = 66
+    """
+    "mcp-server-label-invalid" — the label of an MCP server breaks the label rules. gRPC
+    INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MCP_SERVER_URL_INVALID = 67
+    """
+    "mcp-server-url-invalid" — the URL of an MCP server breaks the URL rules. gRPC
+    INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MCP_SERVER_LIMIT_EXCEEDED = 68
+    """
+    "mcp-server-limit-exceeded" — the organization already holds the maximum number of MCP
+    servers. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    MCP_SERVER_DUPLICATE_LABEL = 69
+    """
+    "mcp-server-duplicate-label" — a put with the same spelling of a label is an update. Only a label
+    that differs in letter case from an existing label is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -1006,6 +1030,10 @@ class ErrorReason(betterproto2.Enum):
             63: "ERROR_REASON_TOOL_POLICY_HELD_NOT_ACCEPTABLE",
             64: "ERROR_REASON_INVALID_WEBHOOK_OPT_IN",
             65: "ERROR_REASON_INVALID_AUDIT_DETAIL",
+            66: "ERROR_REASON_MCP_SERVER_LABEL_INVALID",
+            67: "ERROR_REASON_MCP_SERVER_URL_INVALID",
+            68: "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED",
+            69: "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1123,6 +1151,10 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TOOL_POLICY_HELD_NOT_ACCEPTABLE": 63,
             "ERROR_REASON_INVALID_WEBHOOK_OPT_IN": 64,
             "ERROR_REASON_INVALID_AUDIT_DETAIL": 65,
+            "ERROR_REASON_MCP_SERVER_LABEL_INVALID": 66,
+            "ERROR_REASON_MCP_SERVER_URL_INVALID": 67,
+            "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED": 68,
+            "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL": 69,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

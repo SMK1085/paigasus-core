@@ -90,7 +90,7 @@ fn a_response_record_gives_the_golden_line() {
         line(&record_a()),
         concat!(
             r#"@1763460000 scope(principal: Pgs::Iam::Principal::"0190a1e5-0000-7000-8000-000000000004", resource: Pgs::Iam::Organization::"0190a100-0000-7000-8000-0000000000a1") "#,
-            r#"request_context(input: {}, findings: ["name_collision"], max_severity: 3, call: { declared: "yes", hosts: [] }, request: { scope: "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1", ingress: "chat_completions", model: "gpt-4o" }, session: { id: "", turn: 0 }) "#,
+            r#"request_context(input: {}, findings: ["name_collision"], max_severity: 3, call: { declared: "yes", hosts: [] }, request: { scope: "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1", ingress: "chat_completions", model: "gpt-4o", key: "" }, session: { id: "", turn: 0 }) "#,
             r#"Pgs::Gateway::Action::"read_file"::request(input: {}, callerPrincipal: Pgs::Iam::Principal::"0190a1e5-0000-7000-8000-000000000004", callerResource: Pgs::Iam::Organization::"0190a100-0000-7000-8000-0000000000a1", requestId: "req-1", sessionId: "")"#
         )
     );
@@ -329,6 +329,8 @@ fn fixtures() -> Vec<(&'static str, String)> {
     writeln!(log, "{}", line(&rec(Duration::from_secs(9100), "read_file", "gpt (x) \"q\" \\ \n end"))).unwrap();
     // A record with a Cedar detail: a non-empty `findings` list and `declared: "yes"` go through the real parser.
     let mut with_cedar = rec(Duration::from_secs(20_000), "search", "gpt-4o");
+    // A non-empty key: the replay proves a non-empty `request.key` against the schema.
+    with_cedar.api_key_id = Some("k1".into());
     with_cedar.cedar = Some(CedarDetail::new(
         Effect::Allow,
         vec![],
@@ -408,4 +410,19 @@ fn the_strict_fixture_has_the_three_strict_cases() {
     let relaxed_read = action_block(&relaxed, "read_file");
     assert!(relaxed_read.contains("input_text?: __cedar::String"), "{relaxed_read}");
     assert!(!relaxed.contains("p_search_hrate_0__temporal_0"), "{relaxed}");
+}
+
+#[test]
+fn the_trace_line_carries_the_key() {
+    let mut r = record_a();
+    r.api_key_id = Some("k1".into());
+    assert!(line(&r).contains(r#"ingress: "chat_completions", model: "gpt-4o", key: "k1" }, session"#));
+}
+
+#[test]
+fn the_trace_line_escapes_the_key() {
+    let mut r = record_a();
+    r.api_key_id = Some(r#"a"b\c"#.into());
+    assert!(line(&r).contains(&format!(r#"key: "{}" }}, session"#, escape(r#"a"b\c"#))));
+    assert!(line(&r).contains(r#"key: "a\"b\\c" }, session"#));
 }

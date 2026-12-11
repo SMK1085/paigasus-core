@@ -32,6 +32,7 @@ pub mod catalog;
 mod events;
 mod fetch;
 mod held;
+pub mod mcp_servers;
 mod recompile;
 pub mod rejection;
 pub mod sets;
@@ -44,9 +45,9 @@ use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::AgentPolicyRepository;
 use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::tool_policy::{
-    CatalogLimits, CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, FailMode, ImportFormat, PROTOCOL_VERSION, PolicyCompiler, RecompileLock, STARTER_TOOL_POLICY_SOURCE, SetKind,
-    StoredTool, TOOL_SCHEMA_REVISION, ToolEntry, ToolKind, ToolPolicyMode, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionOrigin,
-    VersionStatus, base_schema_json, build_manual, catalog_names, check_compiled, outputs_identical, parse_import, tenant_schema_json,
+    CatalogLimits, CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, FailMode, ImportFormat, McpServerRepository, PROTOCOL_VERSION, PolicyCompiler, RecompileLock,
+    STARTER_TOOL_POLICY_SOURCE, SetKind, StoredTool, TOOL_SCHEMA_REVISION, ToolEntry, ToolKind, ToolPolicyMode, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState,
+    ToolPolicyVersion, VersionOrigin, VersionStatus, base_schema_json, build_manual, catalog_names, check_compiled, outputs_identical, parse_import, tenant_schema_json,
 };
 use paigasus_iam_core::{Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, OrganizationRepository, Outbox, Transaction, UnitOfWork};
 use paigasus_kernel::Prn;
@@ -56,6 +57,7 @@ use uuid::Uuid;
 use self::catalog::{CatalogPlan, PlanStop, apply_plan, check_catalog_size, check_tool_limit, plan_delete, plan_import, plan_put, problems_to_stop, size_check_time, stored_next, stored_upserts};
 pub use self::fetch::CompiledTenant;
 pub use self::held::HeldTarget;
+pub use self::mcp_servers::PutMcpOutcome;
 pub use self::recompile::{RECOMPILE_JOB_ACTOR, RECOMPILE_RESULT_LABELS, RecompileOutcome, RecompileRun, RecompileTasks, SetRecompile};
 pub use self::rejection::{RejectionReason, ToolPolicyRejection};
 use self::sets::{CompiledMeta, add_dropped_field_reasons, decode_compiled, encode_compiled, history_rejections};
@@ -79,6 +81,8 @@ pub struct ToolPolicyLimits {
     /// `tool_policies.history_conditions`. When `false`, a save with a history rule is refused as
     /// `tool-policy-history-unsupported`.
     pub history_conditions: bool,
+    /// `tool_policies.max_mcp_servers`: the most MCP servers of one organization.
+    pub max_mcp_servers: usize,
 }
 
 /// The ports and values that [`ToolPolicyService::new`] takes.
@@ -86,6 +90,8 @@ pub struct ToolPolicyServiceDeps<I, C> {
     pub repo: Arc<dyn ToolPolicyRepository>,
     /// The store of the agent policy set (SMA-793).
     pub agent_repo: Arc<dyn AgentPolicyRepository>,
+    /// The MCP server registry.
+    pub mcp: Arc<dyn McpServerRepository>,
     pub orgs: Arc<dyn OrganizationRepository>,
     pub compiler: Arc<dyn PolicyCompiler>,
     pub authorize: Authorize,
@@ -130,6 +136,7 @@ pub struct SettingsAccepted {
 pub struct ToolPolicyService<I, C> {
     repo: Arc<dyn ToolPolicyRepository>,
     agent_repo: Arc<dyn AgentPolicyRepository>,
+    mcp: Arc<dyn McpServerRepository>,
     orgs: Arc<dyn OrganizationRepository>,
     compiler: Arc<dyn PolicyCompiler>,
     authorize: Authorize,
@@ -154,6 +161,7 @@ impl<I, C> Clone for ToolPolicyService<I, C> {
         Self {
             repo: self.repo.clone(),
             agent_repo: self.agent_repo.clone(),
+            mcp: self.mcp.clone(),
             orgs: self.orgs.clone(),
             compiler: self.compiler.clone(),
             authorize: self.authorize.clone(),
@@ -246,6 +254,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         Self {
             repo: deps.repo,
             agent_repo: deps.agent_repo,
+            mcp: deps.mcp,
             orgs: deps.orgs,
             compiler: deps.compiler,
             authorize: deps.authorize,
@@ -846,8 +855,8 @@ fn set_detail(set: &str, version: Option<&ToolPolicyVersion>, catalog_revision: 
 mod tests {
     use super::*;
     use crate::application::fakes::{
-        ConcurrentChange, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePolicyCompiler, FakeRecompileLock, FakeUnitOfWork, FixedClock, InMemoryAgentPolicies, InMemoryOrgs, InMemoryToolPolicies,
-        SeqIds, seed_org,
+        ConcurrentChange, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePolicyCompiler, FakeRecompileLock, FakeUnitOfWork, FixedClock, InMemoryAgentPolicies, InMemoryMcpServers, InMemoryOrgs,
+        InMemoryToolPolicies, SeqIds, seed_org,
     };
     use crate::application::tool_policies::sets::{CompiledMeta, decode_compiled, encode_compiled};
     use paigasus_iam_core::tool_policy::{CompileOutcome, CompiledOutput, CompilerFailure, Rejection, STARTER_TOOL_POLICY_SOURCE, ToolPolicyRepository, VersionStatus};
@@ -858,6 +867,7 @@ mod tests {
     const MAX_SOURCE: usize = 4096;
     pub(super) const MAX_WINDOW_MS: u64 = 3_600_000;
     const DEFAULT_CATALOG_CAP: usize = 2_097_152;
+    pub(super) const MAX_MCP_SERVERS: usize = 50;
     const SEARCH_POLICY: &str = "@id(\"search-q\")\nforbid(principal, action == Pgs::Gateway::Action::\"search\", resource) when { context.input.q == \"x\" };\n";
     pub(super) const FLOOR_DENY: &str = "@id(\"floor-deny\")\nforbid(principal, action in Pgs::Gateway::Action::\"Unregistered\", resource);\n";
 
@@ -879,6 +889,7 @@ mod tests {
         pub(super) outbox: FakeOutbox,
         pub(super) uow: FakeUnitOfWork,
         pub(super) lock: FakeRecompileLock,
+        pub(super) mcp: InMemoryMcpServers,
         pub(super) org: Uuid,
         pub(super) org_prn: Prn,
         pub(super) actor: Prn,
@@ -928,10 +939,12 @@ mod tests {
         let outbox = FakeOutbox::default();
         let uow = FakeUnitOfWork::default();
         let lock = FakeRecompileLock::default();
+        let mcp = InMemoryMcpServers::default();
         let clock = FixedClock::default();
         let svc = ToolPolicyService::new(ToolPolicyServiceDeps {
             repo: Arc::new(repo.clone()),
             agent_repo: Arc::new(agent_repo.clone()),
+            mcp: Arc::new(mcp.clone()),
             orgs: Arc::new(orgs),
             compiler: Arc::new(compiler.clone()),
             authorize: Authorize::new(Arc::new(authz.clone())),
@@ -945,6 +958,7 @@ mod tests {
                 max_window_ms: MAX_WINDOW_MS,
                 max_catalog_response_bytes,
                 history_conditions,
+                max_mcp_servers: MAX_MCP_SERVERS,
             },
             ids: SeqIds::default(),
             clock: clock.clone(),
@@ -959,6 +973,7 @@ mod tests {
             outbox,
             uow,
             lock,
+            mcp,
             org: org_id.uuid(),
             org_prn: org_id.prn().clone(),
             actor: principal(1),
