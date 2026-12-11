@@ -318,9 +318,13 @@ impl PolicySnapshot {
             None => {
                 // The gate was busy at the `try_lock`. The release epoch moves before a holder
                 // releases its permit, so if the epoch read here still equals `timed_out_on`, the
-                // holder that made an earlier wait time out still holds the gate.
+                // holder that made an earlier wait time out still holds the gate. Read the mark
+                // FIRST and the epoch SECOND: a release between the two reads then moves the epoch
+                // past the mark, and the call waits. In the other order, such a release goes
+                // unseen and the call skips the wait for a holder that is already gone.
+                let marked = self.timed_out_on.load(Ordering::SeqCst);
                 let epoch = self.gate_releases.load(Ordering::SeqCst);
-                if epoch == self.timed_out_on.load(Ordering::SeqCst) {
+                if epoch == marked {
                     // Waiting again for the same hung holder would cost every decision the whole
                     // bound (D1). Decide on the current snapshot.
                     tracing::debug!(
