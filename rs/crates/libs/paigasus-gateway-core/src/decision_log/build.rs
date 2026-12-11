@@ -501,6 +501,28 @@ mod tests {
     }
 
     #[test]
+    fn an_mcp_label_goes_through_the_namespace_cap() {
+        let run = |label: &str| {
+            let mut e = entry(ReportDecision::Block, Some(Basis::Decider), Some(BlockCode::Policy));
+            e.name = "n".repeat(128);
+            let facts = CallFacts::of(&ToolCall {
+                choice: 0,
+                position: 0,
+                id: None,
+                name: "n".repeat(128),
+                namespace: Some(label.into()),
+                kind: ToolCallKind::Function,
+                arguments: String::new(),
+            });
+            build_response(header(None), &ctx(), &ReportedCall::new(e, Some(facts), None)).tool
+        };
+        let t = run(&"l".repeat(64));
+        assert_eq!((t.name.len(), t.namespace.len(), t.truncated), (128, 64, false));
+        let t = run(&"l".repeat(300));
+        assert_eq!((t.name.len(), t.namespace.len(), t.truncated), (128, MAX_FIELD_BYTES, true));
+    }
+
+    #[test]
     fn model_and_ingress_are_capped() {
         let c = ctx().with_request(None, "i".repeat(1000), "m".repeat(1000));
         let rec = build_refusal(header(None), &c, None);

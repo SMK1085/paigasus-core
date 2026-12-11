@@ -493,9 +493,8 @@ mod tests {
         c.ingress = paigasus_gateway_core::INGRESS_MCP.into();
         let detail = DecisionDetail::new(basis, None, None);
         let mut r = build_response(header(), &c, &ReportedCall::new(entry, None, Some(Arc::new(detail))));
-        // The tool kind is not part of the mapping. The label goes in `namespace`, as the proxy writes it.
+        // `ToolCall` cannot be built outside the core crate, so this sets the field by hand. It has the shape of the core builder's output for an MCP call. The caps are proven in `decision_log::build` (`an_mcp_label_goes_through_the_namespace_cap`). This test proves only the proto round trip.
         r.tool.namespace = label.into();
-        r.tool.truncated |= label.len() > 256;
         r
     }
 
@@ -508,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn an_mcp_record_keeps_the_label_in_namespace() {
+    fn an_mcp_record_round_trips_with_the_label_in_namespace() {
         let r = mcp_record(RecordBasis::Policy, &"n".repeat(128), &"l".repeat(64));
         assert!(!r.tool.truncated);
         assert_eq!((r.tool.name.len(), r.tool.namespace.len()), (128, 64));
