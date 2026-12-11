@@ -357,3 +357,27 @@
 # max_range_days  = 30                           # default shown; 1 to 30
 # max_concurrent  = 2                            # default shown; 1 to 32
 # timeout_secs    = 60                           # default shown; 1 to 3600
+
+# SMA-756: the MCP proxy (spec 5.12). Off by default; with enabled = false the gateway behaves as
+# before. A misspelt key fails at start. enabled = true needs [tool_policy] enabled = true with
+# source = { kind = "iam" }, because the MCP server registry comes from IAM.
+# [mcp]
+# enabled                    = false     # env GATEWAY_MCP__ENABLED
+# max_request_bytes          = 1048576   # env GATEWAY_MCP__MAX_REQUEST_BYTES; one request body. All values: at least 1
+# connect_timeout_ms         = 5000      # time to open the connection to an MCP server
+# json_timeout_ms            = 60000     # total time of a JSON answer
+# sse_idle_timeout_ms        = 60000     # longest time between two events of an SSE answer
+# sse_max_stream_secs        = 3600      # longest time of one SSE stream
+# max_response_bytes         = 4194304   # cap of a JSON answer, applied while the body is read
+# max_event_bytes            = 4194304   # cap of one SSE event
+# max_streams_per_org        = 100       # open SSE streams of one org
+# max_streams_per_principal  = 10        # open SSE streams of one caller
+# export_max_pages           = 20        # page cap of the export route
+# export_max_bytes           = 4194304   # byte cap of the export route
+# extra_ca_bundle_path       = "/etc/paigasus/mcp-ca.pem"   # optional; ADDS to the platform trust store (does not replace it)
+
+# Private address ranges for one org (TOML only). Plain http is allowed only to such a range.
+# The addresses of the gateway dependencies (IAM, NATS, Redis, the model providers) stay refused.
+# [[mcp.private_target]]
+# org   = "6f1c0000-0000-4000-8000-000000000001"
+# cidrs = ["10.20.0.0/16", "fd00:20::/32"]

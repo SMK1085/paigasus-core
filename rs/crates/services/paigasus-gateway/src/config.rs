@@ -85,6 +85,9 @@ pub struct GatewayConfig {
     /// is optional; every key has a default.
     #[serde(default)]
     pub agent_screen: AgentScreenConfig,
+    /// SMA-756: the MCP proxy. Off by default (§ 5.12). The `Defaults` layer has no entry on purpose.
+    #[serde(default)]
+    pub mcp: McpConfig,
 }
 
 /// `[agent_screen]` (SMA-793 § 5.4): the settings of the screen route for agent tool calls.
@@ -958,6 +961,209 @@ impl GatewayConfig {
         }
         if self.tool_policy.enabled && matches!(self.tool_policy.source, Some(PolicySourceConfig::Iam {})) && self.iam.service_credential_file.is_none() {
             return Err("iam.service_credential_file is required when tool_policy.source kind = \"iam\"".to_string());
+        }
+        // SMA-756: the MCP table is validated even when it is off (a typo in a CIDR must not wait for the switch).
+        self.mcp.validate(&self.tool_policy)?;
+        Ok(())
+    }
+
+    /// SMA-756 § 5.8, P-6: the `(host, port)` of every dependency of the gateway that the config names: IAM, every NATS
+    /// and Redis URL, and the OpenAI and Anthropic base URLs. The MCP client refuses the addresses that these hosts
+    /// resolve to, also when a `[[mcp.private_target]]` covers them. The list is sorted and holds no duplicate. A host
+    /// is lower case, and an IPv6 literal has no brackets. A URL that does not parse adds nothing: `validate` or the
+    /// owner of the URL refuses it elsewhere.
+    #[must_use]
+    pub fn dependency_hosts(&self) -> Vec<(String, u16)> {
+        let mut urls: Vec<String> = vec![self.iam.grpc_addr.clone(), self.upstream.openai.base_url.clone()];
+        if let Some(anthropic) = &self.upstream.anthropic {
+            urls.push(anthropic.base_url.clone());
+        }
+        if let Some(limits) = &self.limits {
+            urls.extend(limits.redis_url.iter().map(|u| u.expose_secret().to_string()));
+        }
+        if let Some(history) = &self.tool_history {
+            urls.extend(history.redis_url.iter().map(|u| u.expose_secret().to_string()));
+        }
+        urls.extend(self.tool_policy.nats.iter().map(|n| n.url.expose_secret().to_string()));
+        urls.extend(self.decision_log.redis_url.iter().map(|u| u.expose_secret().to_string()));
+        urls.extend(self.decision_log.nats.iter().map(|n| n.url.expose_secret().to_string()));
+        urls.extend(self.decision_log.export.iter().map(|e| e.url.expose_secret().to_string()));
+        let mut out: Vec<(String, u16)> = urls.iter().filter_map(|u| url_host_port(u)).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// The host and port of a dependency URL. A scheme that `reqwest::Url` has no default port for (`redis`, `nats`, `tls`)
+/// gets the port of that service. A URL with no port and an unknown scheme adds nothing.
+fn url_host_port(raw: &str) -> Option<(String, u16)> {
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let port = url.port().or_else(|| match url.scheme() {
+        "redis" | "rediss" => Some(6379),
+        "nats" | "tls" | "ws" | "wss" => Some(4222),
+        _ => url.port_or_known_default(),
+    })?;
+    Some((host, port))
+}
+
+const fn default_mcp_max_request_bytes() -> usize {
+    1_048_576
+}
+const fn default_mcp_connect_timeout_ms() -> u64 {
+    5_000
+}
+const fn default_mcp_json_timeout_ms() -> u64 {
+    60_000
+}
+const fn default_mcp_sse_idle_timeout_ms() -> u64 {
+    60_000
+}
+const fn default_mcp_sse_max_stream_secs() -> u64 {
+    3_600
+}
+const fn default_mcp_max_response_bytes() -> usize {
+    4_194_304
+}
+const fn default_mcp_max_event_bytes() -> usize {
+    4_194_304
+}
+const fn default_mcp_max_streams_per_org() -> u32 {
+    100
+}
+const fn default_mcp_max_streams_per_principal() -> u32 {
+    10
+}
+const fn default_mcp_export_max_pages() -> u32 {
+    20
+}
+const fn default_mcp_export_max_bytes() -> usize {
+    4_194_304
+}
+
+/// `[mcp]` (SMA-756 § 5.12): the MCP proxy. Off by default: with `enabled = false` the gateway behaves as before. A
+/// misspelt key fails extraction. `enabled = true` needs `[tool_policy] enabled = true` with `source = { kind = "iam" }`,
+/// because the server registry comes from IAM.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    pub enabled: bool,
+    /// The cap of one MCP request body.
+    pub max_request_bytes: usize,
+    /// The time limit to open the connection to an MCP server.
+    pub connect_timeout_ms: u64,
+    /// The total time limit of a JSON answer.
+    pub json_timeout_ms: u64,
+    /// The longest time between two events of an SSE answer.
+    pub sse_idle_timeout_ms: u64,
+    /// The longest time of one SSE stream.
+    pub sse_max_stream_secs: u64,
+    /// The cap of a JSON answer, applied while the gateway reads the body.
+    pub max_response_bytes: usize,
+    /// The cap of one SSE event.
+    pub max_event_bytes: usize,
+    pub max_streams_per_org: u32,
+    pub max_streams_per_principal: u32,
+    /// The page cap of the export route.
+    pub export_max_pages: u32,
+    /// The byte cap of the export route.
+    pub export_max_bytes: usize,
+    /// A PEM bundle that is ADDED to the platform trust store (it does not replace it). For in-cluster `https` MCP servers
+    /// with a private CA. Absent: the platform trust store only.
+    pub extra_ca_bundle_path: Option<String>,
+    /// TOML only (figment's environment provider cannot express an array of tables).
+    pub private_target: Vec<PrivateTarget>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        McpConfig {
+            enabled: false,
+            max_request_bytes: default_mcp_max_request_bytes(),
+            connect_timeout_ms: default_mcp_connect_timeout_ms(),
+            json_timeout_ms: default_mcp_json_timeout_ms(),
+            sse_idle_timeout_ms: default_mcp_sse_idle_timeout_ms(),
+            sse_max_stream_secs: default_mcp_sse_max_stream_secs(),
+            max_response_bytes: default_mcp_max_response_bytes(),
+            max_event_bytes: default_mcp_max_event_bytes(),
+            max_streams_per_org: default_mcp_max_streams_per_org(),
+            max_streams_per_principal: default_mcp_max_streams_per_principal(),
+            export_max_pages: default_mcp_export_max_pages(),
+            export_max_bytes: default_mcp_export_max_bytes(),
+            extra_ca_bundle_path: None,
+            private_target: Vec::new(),
+        }
+    }
+}
+
+/// `[[mcp.private_target]]` (§ 5.8): the private address ranges that one org may reach.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateTarget {
+    /// The org UUID. Any letter case parses to the same value.
+    #[serde(deserialize_with = "deserialize_org_uuid", serialize_with = "serialize_org_uuid")]
+    pub org: Uuid,
+    /// `address/prefix` blocks with no host bit set, for example `10.20.0.0/16`.
+    pub cidrs: Vec<String>,
+}
+
+fn deserialize_org_uuid<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Uuid, D::Error> {
+    let s = String::deserialize(d)?;
+    parse_org_uuid(&s).ok_or_else(|| serde::de::Error::custom("mcp.private_target.org must be a UUID in the 36-character hyphenated form"))
+}
+
+fn serialize_org_uuid<S: serde::Serializer>(org: &Uuid, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&org.hyphenated().to_string())
+}
+
+impl McpConfig {
+    /// Every rule of § 5.12. The numeric and CIDR rules hold also when `enabled = false`. The IAM source rule waits for `enabled`.
+    ///
+    /// # Errors
+    /// A message that names the key of the first invalid value.
+    pub fn validate(&self, tp: &ToolPolicyConfig) -> Result<(), String> {
+        for (key, v) in [
+            ("mcp.max_request_bytes", self.max_request_bytes as u64),
+            ("mcp.connect_timeout_ms", self.connect_timeout_ms),
+            ("mcp.json_timeout_ms", self.json_timeout_ms),
+            ("mcp.sse_idle_timeout_ms", self.sse_idle_timeout_ms),
+            ("mcp.sse_max_stream_secs", self.sse_max_stream_secs),
+            ("mcp.max_response_bytes", self.max_response_bytes as u64),
+            ("mcp.max_event_bytes", self.max_event_bytes as u64),
+            ("mcp.max_streams_per_org", u64::from(self.max_streams_per_org)),
+            ("mcp.max_streams_per_principal", u64::from(self.max_streams_per_principal)),
+            ("mcp.export_max_pages", u64::from(self.export_max_pages)),
+            ("mcp.export_max_bytes", self.export_max_bytes as u64),
+        ] {
+            if v == 0 {
+                return Err(format!("{key} must be at least 1"));
+            }
+        }
+        if let Some(path) = self.extra_ca_bundle_path.as_deref() {
+            if path.trim().is_empty() {
+                return Err("mcp.extra_ca_bundle_path must not be empty (omit the key to use the platform trust store only)".to_string());
+            }
+            if path != path.trim() {
+                return Err(format!("mcp.extra_ca_bundle_path has leading/trailing whitespace, which is never valid config: {path:?}"));
+            }
+        }
+        let mut seen = HashSet::new();
+        for t in &self.private_target {
+            if !seen.insert(t.org) {
+                return Err(format!("mcp.private_target: org {} appears twice (list all its cidrs in one entry)", t.org));
+            }
+            if t.cidrs.is_empty() {
+                return Err(format!("mcp.private_target[{}].cidrs must not be empty", t.org));
+            }
+            for c in &t.cidrs {
+                if let Err(e) = c.parse::<paigasus_net_guard::Cidr>() {
+                    return Err(format!("mcp.private_target[{}].cidrs: {c:?} is not valid: {e}", t.org));
+                }
+            }
+        }
+        if self.enabled && !(tp.enabled && matches!(tp.source, Some(PolicySourceConfig::Iam {}))) {
+            return Err("mcp.enabled = true requires tool_policy.enabled = true with tool_policy.source kind = \"iam\" (the MCP server registry comes from IAM)".to_string());
         }
         Ok(())
     }
@@ -4232,6 +4438,179 @@ mod tests {
             tp_load(&format!("{}\n[agent_screen]\njudge_failure_severity = \"severe\"\n", valid_toml())).is_err(),
             "an unknown severity fails"
         );
+    }
+
+    // --- SMA-756 `[mcp]` ----------------------------------------------------------------------------
+
+    const MCP_ORG_A: &str = "6f1c0000-0000-4000-8000-00000000000a";
+    const MCP_IAM_TP: &str = "[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = { kind = \"iam\" }\n[iam]\nservice_credential_file = \"/c\"\n";
+
+    fn mcp_load(extra: &str) -> GatewayConfig {
+        tp_load(&format!("{}\n{extra}\n", valid_toml())).expect("loads")
+    }
+
+    #[test]
+    fn mcp_is_off_by_default() {
+        let cfg = tp_load(valid_toml()).expect("loads");
+        let m = &cfg.mcp;
+        assert!(!m.enabled);
+        assert_eq!((m.max_request_bytes, m.connect_timeout_ms, m.json_timeout_ms, m.sse_idle_timeout_ms), (1_048_576, 5000, 60_000, 60_000));
+        assert_eq!((m.sse_max_stream_secs, m.max_response_bytes, m.max_event_bytes), (3600, 4_194_304, 4_194_304));
+        assert_eq!((m.max_streams_per_org, m.max_streams_per_principal, m.export_max_pages, m.export_max_bytes), (100, 10, 20, 4_194_304));
+        assert!(m.extra_ca_bundle_path.is_none() && m.private_target.is_empty());
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn mcp_reads_the_environment_form() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_MCP__ENABLED", "true");
+            jail.set_env("GATEWAY_MCP__CONNECT_TIMEOUT_MS", "250");
+            let cfg = GatewayConfig::figment().extract::<GatewayConfig>().expect("loads");
+            assert!(cfg.mcp.enabled);
+            assert_eq!(cfg.mcp.connect_timeout_ms, 250);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn mcp_rejects_an_unknown_key() {
+        let err = tp_load(&format!("{}\n[mcp]\ntypo = 1\n", valid_toml())).expect_err("deny_unknown_fields");
+        assert!(err.contains("typo"), "{err}");
+    }
+
+    #[test]
+    fn mcp_needs_tool_policy_from_iam() {
+        // Tool policy off.
+        let err = mcp_load("[mcp]\nenabled = true").validate().expect_err("tool_policy off");
+        assert!(err.contains("mcp.enabled") && err.contains("tool_policy"), "{err}");
+        // Tool policy on with a file source.
+        let file = "[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = { kind = \"file\", dir = \"/p\" }\n[mcp]\nenabled = true";
+        let err = mcp_load(file).validate().expect_err("file source");
+        assert!(err.contains("mcp.enabled") && err.contains("iam"), "{err}");
+        // Tool policy on with the IAM source.
+        let ok = format!("[tool_interception]\nenabled = true\n{MCP_IAM_TP}[mcp]\nenabled = true");
+        let cfg = mcp_load(&ok);
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn a_private_target_needs_valid_cidrs_and_a_unique_org() {
+        let t = |body: &str| mcp_load(&format!("[[mcp.private_target]]\n{body}")).validate();
+        assert!(t(&format!("org = \"{MCP_ORG_A}\"\ncidrs = [\"10.20.0.0/16\", \"::1/128\"]")).is_ok());
+        for bad in ["10.20.0.0", "10.20.0.1/16", "10.20.0.0/33", "nonsense/8", "10.20.0.0/x"] {
+            let err = t(&format!("org = \"{MCP_ORG_A}\"\ncidrs = [\"{bad}\"]")).expect_err(bad);
+            assert!(err.contains("mcp.private_target") && err.contains(bad), "{bad}: {err}");
+        }
+        let err = t(&format!("org = \"{MCP_ORG_A}\"\ncidrs = []")).expect_err("empty");
+        assert!(err.contains("cidrs must not be empty"), "{err}");
+        let two = |a: &str, b: &str| {
+            mcp_load(&format!(
+                "[[mcp.private_target]]\norg = \"{a}\"\ncidrs = [\"10.0.0.0/8\"]\n[[mcp.private_target]]\norg = \"{b}\"\ncidrs = [\"10.1.0.0/16\"]"
+            ))
+            .validate()
+        };
+        let err = two(MCP_ORG_A, MCP_ORG_A).expect_err("duplicate");
+        assert!(err.contains("appears twice"), "{err}");
+        let err = two(MCP_ORG_A, &MCP_ORG_A.to_uppercase()).expect_err("upper-case duplicate");
+        assert!(err.contains("appears twice"), "{err}");
+        assert!(two(MCP_ORG_A, "6f1c0000-0000-4000-8000-00000000000b").is_ok());
+        // A bad org UUID fails at extraction.
+        assert!(tp_load(&format!("{}\n[[mcp.private_target]]\norg = \"nope\"\ncidrs = [\"10.0.0.0/8\"]\n", valid_toml())).is_err());
+    }
+
+    #[test]
+    fn zero_caps_and_timeouts_are_refused() {
+        for key in [
+            "max_request_bytes",
+            "connect_timeout_ms",
+            "json_timeout_ms",
+            "sse_idle_timeout_ms",
+            "sse_max_stream_secs",
+            "max_response_bytes",
+            "max_event_bytes",
+            "max_streams_per_org",
+            "max_streams_per_principal",
+            "export_max_pages",
+            "export_max_bytes",
+        ] {
+            let err = mcp_load(&format!("[mcp]\n{key} = 0")).validate().expect_err(key);
+            assert!(err.contains(&format!("mcp.{key}")), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_blank_or_padded_extra_ca_bundle_path_is_refused() {
+        for (v, want) in [("", "must not be empty"), ("  ", "must not be empty"), (" /ca.pem", "whitespace")] {
+            let err = mcp_load(&format!("[mcp]\nextra_ca_bundle_path = \"{v}\"")).validate().expect_err(v);
+            assert!(err.contains("mcp.extra_ca_bundle_path") && err.contains(want), "{v:?}: {err}");
+        }
+        assert!(mcp_load("[mcp]\nextra_ca_bundle_path = \"/ca.pem\"").validate().is_ok());
+    }
+
+    #[test]
+    fn dependency_hosts_lists_iam_nats_redis_and_providers() {
+        let toml = r#"
+            [iam]
+            grpc_addr = "https://IAM.internal:9090"
+            [upstream.anthropic]
+            api_key = "k"
+            base_url = "https://api.anthropic.com"
+            [limits]
+            backend = "redis"
+            redis_url = "redis://:pw@redis-a:6380/0"
+            [tool_history]
+            backend = "redis"
+            redis_url = "redis://redis-a:6380"
+            [tool_policy.nats]
+            url = "nats://user:pw@nats-a:4222"
+            [decision_log]
+            redis_url = "redis://[::1]"
+            [decision_log.nats]
+            url = "tls://nats-b"
+            [decision_log.export]
+            url = "tls://nats-c:4333"
+            creds_file = "/c"
+        "#;
+        let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
+        let want: Vec<(String, u16)> = [
+            ("::1", 6379),
+            ("api.anthropic.com", 443),
+            ("api.openai.com", 443),
+            ("iam.internal", 9090),
+            ("nats-a", 4222),
+            ("nats-b", 4222),
+            ("nats-c", 4333),
+            ("redis-a", 6380),
+        ]
+        .iter()
+        .map(|(h, p)| ((*h).to_string(), *p))
+        .collect();
+        assert_eq!(cfg.dependency_hosts(), want);
+        // The default config lists IAM and OpenAI only.
+        let plain = tp_load(valid_toml()).expect("loads").dependency_hosts();
+        assert_eq!(plain, vec![("127.0.0.1".to_string(), 9090), ("api.openai.com".to_string(), 443)]);
+    }
+
+    #[test]
+    fn the_example_mcp_block_parses_and_validates() {
+        let example = include_str!("../gateway.toml.example");
+        let uncomment = |marker: &str| -> Vec<String> {
+            let start = example.find(marker).unwrap_or_else(|| panic!("the example holds {marker}"));
+            example[start..]
+                .lines()
+                .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty() || l.trim() == "#")
+                .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+                .collect()
+        };
+        let block = [uncomment("# [mcp]"), uncomment("# [[mcp.private_target]]")].concat();
+        let cfg = tp_load(&format!("{}\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        assert!(!cfg.mcp.enabled, "the example keeps MCP off");
+        assert_eq!(cfg.mcp.extra_ca_bundle_path.as_deref(), Some("/etc/paigasus/mcp-ca.pem"));
+        assert_eq!(cfg.mcp.private_target.len(), 1);
+        assert_eq!(cfg.mcp.private_target[0].cidrs.len(), 2);
     }
 
     #[test]

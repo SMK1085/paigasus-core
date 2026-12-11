@@ -3608,6 +3608,7 @@ dependencies = [
  "paigasus-kernel",
  "paigasus-logging",
  "paigasus-nats-creds",
+ "paigasus-net-guard",
  "paigasus-observability",
  "paigasus-proto",
  "paigasus-redis",
