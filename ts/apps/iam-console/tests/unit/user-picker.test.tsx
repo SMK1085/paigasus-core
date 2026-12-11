@@ -307,6 +307,42 @@ describe('UserPicker', () => {
     expect(hidden()).toBe(BOB.prn);
   });
 
+  it('editing_the_text_after_a_choice_clears_the_chosen_user', async () => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([ANN])),
+      vi.fn<Lookup>(),
+    );
+    await enter(user, 'ann');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' }));
+    expect(hidden()).toBe(ANN.prn);
+
+    await user.type(screen.getByLabelText('User'), 'x');
+    await settle();
+    expect(hidden()).toBe('');
+  });
+
+  it('a_failed_lookup_after_editing_leaves_no_chosen_user', async () => {
+    const user = typer();
+    const lookup = vi.fn<Lookup>(() => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND)));
+    mount(
+      vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [])),
+      lookup,
+    );
+    await enter(user, 'ann');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' }));
+    expect(hidden()).toBe(ANN.prn);
+
+    await user.clear(screen.getByLabelText('User'));
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    expect(await screen.findByText('No user has this email.')).toBeTruthy();
+    expect(hidden()).toBe('');
+  });
+
   it('a_lookup_with_no_later_interaction_still_selects_its_result', async () => {
     const user = typer();
     let finishLookup: (value: IamResult<PickerUser>) => void = () => {};

@@ -56,6 +56,9 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId }: U
     const trimmed = next.trim();
     setText(trimmed);
     setMessage(null);
+    // A draft that no longer equals the chosen user's label drops the choice, so the hidden
+    // `principalPrn` cannot post the old user. The label itself (set on a selection) keeps it.
+    setChosen((current) => (current !== null && labelOf(current) !== trimmed ? null : current));
     sequenceRef.current += 1;
     intentRef.current += 1;
     const mine = sequenceRef.current;
