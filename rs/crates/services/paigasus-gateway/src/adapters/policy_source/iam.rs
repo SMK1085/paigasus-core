@@ -187,7 +187,7 @@ pub(crate) fn tenant_from_response(org: Uuid, r: GetCompiledToolPoliciesResponse
     })
 }
 
-/// The enabled servers of an answer as routes (SMA-756 § 5.1.2), in the order of IAM. A server is
+/// The enabled servers of an answer as routes (SMA-756 § 5.1.2), sorted by `label_key`. A server is
 /// skipped, and logged with the scheme and host only, when its URL does not parse, has a scheme
 /// other than `http` or `https`, or has user info. User info would become a second
 /// `Authorization` header next to the route credential. A second server with the same label key
@@ -217,6 +217,9 @@ fn routes_from(servers: Vec<paigasus_proto::paigasus::iam::v1::McpServer>) -> Ve
         }
         routes.push(McpRoute { label: server.label, label_key, url });
     }
+    // A stable sort: the token does not depend on the order of IAM. The duplicate rule above keeps the
+    // first server in IAM order among equal keys.
+    routes.sort_by(|a, b| a.label_key.cmp(&b.label_key));
     routes
 }
 
@@ -538,5 +541,21 @@ mod tests {
         let other = tenant_with(vec![server("a", "https://mcp.example.com/2", true)]);
         assert_ne!(one.version, none.version);
         assert_ne!(one.version, other.version);
+    }
+
+    #[test]
+    fn a_duplicate_label_key_is_skipped_and_the_first_wins() {
+        let t = tenant_with(vec![server("Git", "https://mcp.example.com/first", true), server("git", "https://mcp.example.com/second", true)]);
+        assert_eq!(t.mcp_servers.len(), 1);
+        assert_eq!(t.mcp_servers[0].url.as_str(), "https://mcp.example.com/first");
+    }
+
+    #[test]
+    fn the_registry_is_sorted_by_label_key_and_the_token_ignores_iam_order() {
+        let a = tenant_with(vec![server("b", "https://mcp.example.com/b", true), server("A", "https://mcp.example.com/a", true)]);
+        let b = tenant_with(vec![server("A", "https://mcp.example.com/a", true), server("b", "https://mcp.example.com/b", true)]);
+        let keys: Vec<&str> = a.mcp_servers.iter().map(|m| m.label_key.as_str()).collect();
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(a.version, b.version);
     }
 }

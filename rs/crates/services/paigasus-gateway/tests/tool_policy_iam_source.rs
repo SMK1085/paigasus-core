@@ -1031,3 +1031,28 @@ async fn a_registry_change_alone_applies_on_the_next_load() {
     let second = cache.mcp_route_until(org(), "github", soon()).await.expect("available").expect("route");
     assert_eq!(second.url.as_str(), "https://mcp.example.com/two");
 }
+
+/// § 5.5.6: a floor outage does not hide the registry. The floor fetch fails, the tenant fetch
+/// works, and the route is found.
+#[tokio::test]
+async fn a_floor_outage_does_not_hide_the_registry() {
+    let s = start().await;
+    s.script_floor(Err(Status::unavailable("down")));
+    s.script_tenant(Ok(tenant_with_servers(1, "", vec![mcp_server("github", "https://mcp.example.com/gh")])));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+
+    let route = cache.mcp_route_until(org(), "github", soon()).await.expect("available").expect("a route");
+    assert_eq!(route.url.as_str(), "https://mcp.example.com/gh");
+    // The same entry serves the next lookup, and the floor coming back compiles it.
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    assert!(cache.mcp_route_until(org(), "github", soon()).await.expect("available").is_some());
+    let floor = match cache.floor(OnUnavailable::Closed).await {
+        Lookup::Ready(f) => f,
+        Lookup::Unavailable => panic!("the floor loads"),
+    };
+    assert!(
+        matches!(cache.tenant(org(), &floor, OnUnavailable::Closed).await, Lookup::Ready(_)),
+        "the stored tenant data compiles on the real floor"
+    );
+}

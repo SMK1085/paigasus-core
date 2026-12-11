@@ -481,15 +481,18 @@ impl PolicyCache {
     /// the registry has no such server, and that includes an IAM that sends no registry.
     ///
     /// The registry comes from the fetched `TenantPolicies`, not from the compiled set, so a tenant
-    /// set that does not compile does not hide it. The wait ends at `deadline`. Under every failure
-    /// (the floor or the tenant fetch fails or times out) the answer is `RegistryUnavailable`: a
-    /// registry has no `open` fallback, so a stale entry is not served after its `max_stale`.
+    /// set that does not compile does not hide it. It does not need the floor either: a floor
+    /// outage follows the floor fail setting in the caller and never hides the registry (§ 5.5.6).
+    /// The lookup uses the floor that the cache holds now, and it never waits for the floor. With
+    /// no floor held, the entry stores the tenant data with no compiled set, and the next request
+    /// on a floor compiles it from the stored text. The wait ends at `deadline`. `RegistryUnavailable`
+    /// means that the tenant fetch failed or timed out: a registry has no `open` fallback.
     pub async fn mcp_route_until(self: &Arc<Self>, org: Uuid, label: &str, deadline: Instant) -> Result<Option<McpRoute>, RegistryUnavailable> {
-        // The tenant entry is built against the floor, so the floor loads first.
-        let Lookup::Ready(floor) = self.floor_until(OnUnavailable::Closed, deadline).await else {
-            return Err(RegistryUnavailable);
+        let floor = match &self.lock().floor.good {
+            Some(Good { data: Data::Floor(f), .. }) => Some(f.clone()),
+            _ => None,
         };
-        match self.lookup(Key::Tenant(org), Some(floor), OnUnavailable::Closed, false, deadline).await {
+        match self.lookup(Key::Tenant(org), floor, OnUnavailable::Closed, false, deadline).await {
             Ok(Data::Tenant(data)) => {
                 let key = normalise(label);
                 Ok(data.source.mcp_servers.iter().find(|r| r.label_key == key).cloned())
@@ -667,7 +670,7 @@ impl PolicyCache {
                     match (&good.data, &floor) {
                         (Data::Tenant(t), Some(f)) if !Arc::ptr_eq(&t.floor, &f.floor) => Some(t.clone()),
                         // A remembered tenant set that does not compile is still a compile failure, not a good load.
-                        (Data::Tenant(t), _) if t.compiled.is_none() => {
+                        (Data::Tenant(t), _) if t.compiled.is_none() && floor.is_some() => {
                             good.stale = true;
                             counter!(names::GATEWAY_TOOL_POLICY_CACHE_LOADS_TOTAL, "result" => "compile_error").increment(1);
                             return false;
@@ -802,11 +805,18 @@ impl PolicyCache {
                 })
             }
             Fetched::Tenant(org, t) => {
-                let Some(floor) = floor else {
-                    fail(CompileFailure::Cedar);
-                    return Err(None);
-                };
                 let source = Arc::new(t);
+                let Some(floor) = floor else {
+                    // No floor is held (SMA-756: the registry read needs none). Store the fetched data
+                    // with no compiled set, on an empty floor that no request holds. The next request
+                    // with a real floor sees another floor and compiles from the stored text.
+                    let placeholder = ToolPolicies::compile_floor("").map_err(|_| CompileFailure::Cedar).map_err(fail).map_err(|()| None)?;
+                    return Ok(Data::Tenant(TenantData {
+                        source,
+                        floor: Arc::new(placeholder),
+                        compiled: None,
+                    }));
+                };
                 let compiled = self.compile_tenant(org, &source, &floor).map_err(fail).ok();
                 let data = TenantData { source, floor: floor.floor, compiled };
                 if data.compiled.is_some() { Ok(Data::Tenant(data)) } else { Err(Some(Data::Tenant(data))) }
