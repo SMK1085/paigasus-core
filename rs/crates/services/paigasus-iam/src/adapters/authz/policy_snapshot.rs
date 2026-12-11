@@ -125,16 +125,17 @@ pub struct PolicySnapshot {
     /// Postgres read (see [`Self::load_and_compile`]) so it orders loads by when they read
     /// their data — which is the property the monotonic-write guard actually needs.
     load_seq: AtomicU64,
-    /// Single-flight gate: at most one reload runs at a time. [`Self::reload_if_stale`]
-    /// `try_lock`s and gives up immediately if a reload is already in flight, deciding against
-    /// the current snapshot instead. Without this, every in-flight request observing the same
-    /// staleness runs its own full recompile (a pre-existing herd, SMA-470 §3.4 guard 1).
+    /// Single-flight gate: at most one reload runs at a time. A stale [`Self::reload_if_stale`]
+    /// caller waits for the gate when a reload is in flight, so its decision sees the new grant
+    /// or revoke. The waiter then finds the snapshot fresh and does not compile again. Without
+    /// this, every in-flight request observing the same staleness runs its own full recompile
+    /// (a pre-existing herd, SMA-470 §3.4 guard 1).
     ///
-    /// [`Self::reload_now`] deliberately takes the SAME gate with a blocking `lock` rather
-    /// than a `try_lock`: it is the TTL backstop, the only thing that can refresh a
-    /// provisional stamp, so it must never be skipped merely because a request-driven reload
-    /// happened to be in flight. `tokio::sync::Mutex` is FIFO-fair and `reload_if_stale` never
-    /// queues on it, so the backstop waits for at most one in-flight reload.
+    /// [`Self::reload_now`] takes the SAME gate with a blocking `lock` too: it is the TTL
+    /// backstop, the only thing that can refresh a provisional stamp, so it must never be
+    /// skipped merely because a request-driven reload happened to be in flight.
+    /// `tokio::sync::Mutex` is FIFO-fair, so each waiter waits for at most the reloads queued
+    /// before it.
     ///
     /// Both callers hold the gate across `load_and_compile` AND `install_if_fresher`, so
     /// in-process loads claim their `load_seq` and install in the same order — the
@@ -189,8 +190,9 @@ impl PolicySnapshot {
     ///
     /// Two guards keep that from becoming a recompile-per-decision storm: a provisional stamp
     /// (the counter was unreadable at the last load) suppresses request-driven reloads
-    /// entirely, and the single-flight gate caps concurrent reloads at one. Both are evaluated
-    /// TWICE — once cheaply up front, once again after the gate is held — because the
+    /// entirely, and the single-flight gate caps concurrent reloads at one. A stale caller
+    /// waits for an in-flight reload, so its decision sees the new grant or revoke. There is
+    /// still one compile per bump. Both guards are evaluated TWICE — once cheaply up front, once again after the gate is held — because the
     /// `policy_gen` read between them is a Redis round-trip the gate does not cover; see the
     /// inline TOCTOU note.
     ///
@@ -216,11 +218,11 @@ impl PolicySnapshot {
         if store_gen == current_gen {
             return Ok(());
         }
-        // Give up immediately if a reload is already in flight rather than queueing behind it:
-        // this call's decision is served from the current snapshot either way.
-        let Ok(_guard) = self.reload_gate.try_lock() else {
-            return Ok(());
-        };
+        // The snapshot is stale and the stamp is trusted, so WAIT for the gate if a reload is
+        // already in flight. A `try_lock` here let parallel decisions run on the old snapshot
+        // during a reload: a fresh grant was refused, and a revoked grant was still allowed. The
+        // re-check below stops a waiter from compiling again once the in-flight reload installed.
+        let _guard = self.reload_gate.lock().await;
         // TOCTOU re-check — deliberate, do not "simplify" it away. The `policy_gen()` read above
         // is a Redis round-trip, and the gate was NOT held across it; while Redis is flapping it
         // can stall for seconds. A concurrent `reload_now` (the TTL backstop takes this same gate
@@ -255,10 +257,9 @@ impl PolicySnapshot {
     /// [`Self::spawn_reload`]'s TTL branch calls it as the max-staleness backstop (AC3), and it
     /// is the ONLY path that can refresh a provisional generation stamp back to authoritative.
     ///
-    /// Takes the single-flight gate with a BLOCKING `lock`, unlike [`Self::reload_if_stale`]'s
-    /// `try_lock`: skipping the backstop because some request-driven reload happened to be
-    /// mid-flight would leave the snapshot suppressed for another whole `ttl`
-    /// (see [`Self::reload_gate`]).
+    /// Takes the single-flight gate with a BLOCKING `lock`. It must not skip because some
+    /// request-driven reload happened to be mid-flight: that would leave the snapshot
+    /// suppressed for another whole `ttl` (see [`Self::reload_gate`]).
     ///
     /// [`Self::reload_if_stale`] deliberately does NOT delegate here — it inlines the same
     /// load-and-install because it already holds `reload_gate`, and `tokio::sync::Mutex` is not
@@ -1164,11 +1165,11 @@ mod tests {
     }
 
     /// SMA-470 §3.4 guard 1, the ASYMMETRY between the two callers of `reload_gate`:
-    /// `reload_if_stale` takes it with `try_lock` and gives up immediately (its decision is
-    /// served from the current snapshot either way), but `reload_now` — the TTL backstop —
-    /// takes it with a BLOCKING `lock` and must never be skipped.
+    /// `reload_if_stale` and `reload_now` — the TTL backstop — both take it with a BLOCKING
+    /// `lock` (see `a_stale_caller_waits_for_the_in_flight_reload_and_sees_its_result` for the
+    /// first). The backstop must never be skipped.
     ///
-    /// That distinction is load-bearing and was untested: flipping `reload_now` to a
+    /// The backstop's blocking wait is load-bearing: flipping `reload_now` to a
     /// `try_lock` passes every other test in this module while reintroducing a genuinely stuck
     /// backstop. Under sustained request-driven reloads the backstop is starved indefinitely —
     /// and it is the ONLY path that can refresh a provisional generation stamp or recover a
@@ -1232,6 +1233,64 @@ mod tests {
         assert!(
             snapshot.current().await.policy_set.policy(&PolicyId::new(late_policy_id)).is_some(),
             "the TTL backstop must WAIT for the single-flight gate, not skip its reload — a `try_lock` here starves the only path that refreshes a provisional stamp"
+        );
+    }
+
+    /// A decision that finds the snapshot stale must WAIT for an in-flight reload, not decide on
+    /// the old snapshot. Before this, `reload_if_stale` used `try_lock` and returned at once when
+    /// another call held the gate: parallel decisions right after a grant were refused, and
+    /// parallel decisions right after a revoke were still allowed.
+    ///
+    /// Call A takes the gate and parks inside `list_all`. Call B starts while A holds the gate.
+    /// B must stay pending until A finishes, and the snapshot must hold the grant when B returns.
+    /// Exactly one load runs for the bump. Runs on the current-thread runtime with no clock: a
+    /// spawned task runs to its first pending await before this task is polled again.
+    #[tokio::test]
+    async fn a_stale_caller_waits_for_the_in_flight_reload_and_sees_its_result() {
+        let policies_store = Arc::new(FakePolicyStore::new(vec![org_admin_template()]));
+        let grants_store = Arc::new(FakeRoleGrantStore::new(vec![]));
+        let policies: Arc<dyn PolicyStore> = policies_store.clone();
+        let grants: Arc<dyn RoleGrantStore> = grants_store.clone();
+
+        let snapshot = Arc::new(PolicySnapshot::new(policies, grants).await.expect("build succeeds"));
+        let grant_id = Uuid::from_u128(1100);
+        assert!(snapshot.current().await.policy_set.policy(&grant_policy_id(grant_id)).is_none());
+
+        // The grant commits and the counter moves: the installed snapshot is now stale.
+        grants_store.grant(&role_grant(grant_id, "org_admin")).await.unwrap();
+        policies_store.park_next_list();
+        policies_store.bump_policy_gen().await.unwrap();
+        let seq_before = snapshot.load_seq.load(Ordering::SeqCst);
+
+        let call_a = tokio::spawn({
+            let snapshot = snapshot.clone();
+            async move { snapshot.reload_if_stale().await }
+        });
+        // A is parked inside `list_all` and holds the gate.
+        policies_store.await_parked_list().await;
+
+        let call_b = tokio::spawn({
+            let snapshot = snapshot.clone();
+            async move {
+                snapshot.reload_if_stale().await?;
+                // The state B decides on, read at the moment B returns.
+                Ok::<_, AuthzError>(snapshot.current().await.policy_set.policy(&grant_policy_id(grant_id)).is_some())
+            }
+        });
+        // Let B run to its first pending await.
+        tokio::task::yield_now().await;
+        assert!(!call_b.is_finished(), "a stale caller must wait for the in-flight reload, not decide on the old snapshot");
+
+        policies_store.release_parked_list();
+        call_a.await.expect("call A joins").expect("call A succeeds");
+        let b_saw_grant = call_b.await.expect("call B joins").expect("call B succeeds");
+
+        assert!(b_saw_grant, "after B returns, the snapshot must hold the grant");
+        assert_eq!(snapshot.current().await.r#gen, 1);
+        assert_eq!(
+            snapshot.load_seq.load(Ordering::SeqCst) - seq_before,
+            1,
+            "one compile per bump: B must not reload again after A installed"
         );
     }
 }
