@@ -220,9 +220,10 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
 }
 
 /// The `RunContext` of a run or a flush turn: deferral off, mode `Default`, no allow rule, and
-/// the tool-call policy. Every tool call then reaches the policy (spec §5.5, C1).
-pub fn run_context(ctx: Arc<RunCtx>, session: Arc<dyn Session>, cancel: CancellationToken, policy: Arc<ToolCallPolicy>) -> RunContext<RunCtx> {
-    RunContext::new(ctx, session, HookRegistry::new(), TracerHandle::default(), cancel)
+/// the tool-call policy. Every tool call then reaches the policy (spec §5.5, C1). `tracer` carries
+/// the Langfuse metadata to the Helikon spans (spec §7.3).
+pub fn run_context(ctx: Arc<RunCtx>, session: Arc<dyn Session>, cancel: CancellationToken, policy: Arc<ToolCallPolicy>, tracer: TracerHandle) -> RunContext<RunCtx> {
+    RunContext::new(ctx, session, HookRegistry::new(), tracer, cancel)
         .with_deferred_tool_calls(false)
         .with_permission_policy(policy)
 }
@@ -335,7 +336,7 @@ mod tests {
     async fn run(agent: &LlmAgent<RunCtx, SharedModel, String>, tools: Arc<ToolTiers>, policy: Arc<ToolCallPolicy>) -> (Vec<SessionEvent>, Arc<RunCtx>) {
         let session = Arc::new(MemorySession::new());
         let ctx = Arc::new(test_run_ctx(tools));
-        let run_ctx = run_context(Arc::clone(&ctx), session.clone() as Arc<dyn Session>, CancellationToken::new(), policy);
+        let run_ctx = run_context(Arc::clone(&ctx), session.clone() as Arc<dyn Session>, CancellationToken::new(), policy, TracerHandle::default());
         let mut input = AgentInput::new();
         input.messages = vec![Item::UserMessage {
             content: vec![ContentPart::Text { text: "go".to_owned() }],
@@ -381,7 +382,13 @@ mod tests {
     async fn the_runner_context_reaches_the_policy_for_every_call() {
         let recorder = Arc::new(MemoryRecorder::new());
         let policy = policy(Arc::new(FixedScreen::clean()), recorder.clone(), Duration::from_secs(5));
-        let ctx = run_context(Arc::new(test_run_ctx(Arc::default())), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy));
+        let ctx = run_context(
+            Arc::new(test_run_ctx(Arc::default())),
+            Arc::new(MemorySession::new()),
+            CancellationToken::new(),
+            Arc::clone(&policy),
+            TracerHandle::default(),
+        );
         assert_eq!(ctx.permission_mode(), PermissionMode::Default);
         assert!(ctx.permission_policy().is_some());
         // M3: no deferral, and no rule or handler that decides a call before the policy.
@@ -521,7 +528,7 @@ mod tests {
         let (_agent, tiers, _calls) = external();
         let policy = policy(Arc::new(SlowScreen), recorder.clone(), Duration::from_millis(5000));
         let ctx = Arc::new(test_run_ctx(tiers));
-        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy));
+        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy), TracerHandle::default());
         let started = tokio::time::Instant::now();
         let decision = policy.check(&run_ctx, "send_email", &json!({"to": "a"})).await;
         assert!(matches!(&decision, PermissionDecision::Deny { reason } if reason == CHECK_FAILED), "{decision:?}");
@@ -568,7 +575,7 @@ mod tests {
         );
         tiers = Arc::new(entries);
         let ctx = Arc::new(test_run_ctx(tiers));
-        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy));
+        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy), TracerHandle::default());
         let decision = policy.check(&run_ctx, tool, &json!({})).await;
         assert!(matches!(&decision, PermissionDecision::Deny { reason } if reason == CHECK_FAILED), "{decision:?}");
         assert!(ctx.check_failed());
@@ -690,7 +697,7 @@ mod tests {
         let policy = Arc::new(ToolCallPolicy::new(Arc::new(decider), Duration::from_secs(5)));
         let (_agent, tiers) = scripted_agent(vec![]);
         let ctx = Arc::new(test_run_ctx(tiers));
-        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy));
+        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy), TracerHandle::default());
         let decision = policy.check(&run_ctx, "memory", &view()).await;
         (decision, ctx, logs.text())
     }
@@ -746,7 +753,13 @@ mod tests {
                 schema: Arc::new(json!({"type": "object"})),
             },
         );
-        let run_ctx = run_context(Arc::new(test_run_ctx(Arc::new(tiers))), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy));
+        let run_ctx = run_context(
+            Arc::new(test_run_ctx(Arc::new(tiers))),
+            Arc::new(MemorySession::new()),
+            CancellationToken::new(),
+            Arc::clone(&policy),
+            TracerHandle::default(),
+        );
         policy.check(&run_ctx, &name, &json!({})).await;
         let text = logs.text();
         assert!(text.contains("did not finish before its deadline"), "{text}");

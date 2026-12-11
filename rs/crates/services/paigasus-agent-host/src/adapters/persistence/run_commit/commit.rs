@@ -30,7 +30,9 @@ use paigasus_agent_host_core::memory::MemoryCommitSet;
 use paigasus_agent_host_core::ports::MemoryApplyError;
 use paigasus_agent_host_core::run::{CommitError, Committed, RunClass, RunRecord, RunUsage, replace_nul};
 use paigasus_observability::names::{self, LeaseLostOperation};
+use paigasus_telemetry::set_error_status;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use super::outbox::{OutboxCounts, write_outbox};
@@ -83,16 +85,29 @@ impl PgRunCommitter {
     /// A `Store` error before COMMIT retries the whole transaction at most 2 times. `LeaseLost`,
     /// `MemoryRejected`, an unencodable text and `OutcomeUnknown` are never retried. The keeper,
     /// not this method, calls `record_complete` on the handle.
+    ///
+    /// The commit is the span `agent_host.run.commit`, with one child span
+    /// `agent_host.run.commit.attempt` for each attempt (spec §7.3). A failed attempt has the
+    /// status `Error`.
     pub async fn commit_record(&self, h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError> {
-        check_handle(h, &r.run, r.token, LeaseLostOperation::Commit)?;
-        let r = without_nul(r);
-        let mut attempt = 1;
-        loop {
-            match self.attempt(h, &r).await {
-                Err(e @ CommitError::Store(_)) if !e.is_unencodable() && attempt < STORE_ATTEMPTS => attempt += 1,
-                other => return other,
+        async move {
+            check_handle(h, &r.run, r.token, LeaseLostOperation::Commit)?;
+            let r = without_nul(r);
+            let mut attempt = 1;
+            loop {
+                let span = tracing::info_span!("agent_host.run.commit.attempt", paigasus.commit.attempt = attempt, otel.status_description = tracing::field::Empty);
+                let result = self.attempt(h, &r).instrument(span.clone()).await;
+                if let Err(e) = &result {
+                    set_error_status(&span, error_class(e));
+                }
+                match result {
+                    Err(e @ CommitError::Store(_)) if !e.is_unencodable() && attempt < STORE_ATTEMPTS => attempt += 1,
+                    other => return other,
+                }
             }
         }
+        .instrument(tracing::info_span!("agent_host.run.commit"))
+        .await
     }
 
     /// One transaction: steps 1 to 7.
@@ -176,7 +191,11 @@ impl PgRunCommitter {
 
         // Step 5a: the outbox. A failure commit writes none.
         let outbox = match &r.class {
-            RunClass::Completed { .. } | RunClass::Stopped { .. } => write_outbox(txn, inbox, thread, run, &r.outbox).await?,
+            RunClass::Completed { .. } | RunClass::Stopped { .. } => {
+                write_outbox(txn, inbox, thread, run, &r.outbox)
+                    .instrument(tracing::info_span!("agent_host.outbox.write", paigasus.outbox.message_count = r.outbox.len()))
+                    .await?
+            }
             RunClass::Deterministic { .. } => OutboxCounts::default(),
         };
 
@@ -220,6 +239,17 @@ impl PgRunCommitter {
             MemoryApplyError::Conflict { .. } | MemoryApplyError::CapExceeded(_) => CommitError::MemoryRejected(e),
             MemoryApplyError::Store(_) | MemoryApplyError::Partial { .. } => CommitError::Store(e.to_string()),
         })
+    }
+}
+
+/// The status description of a failed commit attempt: a fixed class, never the error text.
+fn error_class(e: &CommitError) -> &'static str {
+    match e {
+        CommitError::LeaseLost => "lease_lost",
+        CommitError::OutcomeUnknown => "outcome_unknown",
+        CommitError::MemoryRejected(_) => "memory_rejected",
+        CommitError::Store(_) => "store",
+        CommitError::NotCompactable => "not_compactable",
     }
 }
 

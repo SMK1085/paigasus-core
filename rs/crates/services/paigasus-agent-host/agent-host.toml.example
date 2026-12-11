@@ -186,3 +186,28 @@
 # password_file = "/run/secrets/smtp-password"   # the password; a trailing line break is removed
 # extra_ca_bundle_path = "/etc/ssl/smtp-extra.pem"   # ADDs to the webpki roots of the SMTP client. Roots only
 # allow_plaintext = false                 # allow tls = "none". For local tests and development only
+
+# The trace export (SMA-798 phase 2). No exporter: no trace layer and no cost. The host reads no
+# OTEL_* variable; this file and AGENT_HOST_TELEMETRY__* are the only source.
+# [telemetry.traces]
+# sample_ratio = 1.0                      # applies to allowed roots; children follow the root. Range 0.0 to 1.0
+# shutdown_timeout_secs = 5               # the shutdown deadline of each exporter. Range 1 to 60
+
+# [[telemetry.traces.exporters]]
+# kind = "otlp"
+# name = "tempo"                          # the metric label `exporter`; unique, [a-z0-9_-]{1,32}
+# endpoint = "http://localhost:4318/v1/traces"   # the full signal URL, used as given
+# capture_content = false                 # default
+# root_spans = ["agent_host.run", "agent_host.compaction", "agent_host.timer.fire"]  # default
+# timeout_secs = 10                       # default. Range 1 to 60
+# max_queue_size = 2048                   # default
+# max_export_batch_size = 512             # default
+# scheduled_delay_ms = 5000               # default
+
+# [[telemetry.traces.exporters]]
+# kind = "otlp"
+# name = "langfuse"
+# endpoint = "https://cloud.langfuse.com/api/public/otel/v1/traces"
+# headers_file = "/run/secrets/langfuse-otlp-headers"   # one `Name: value` line each; redacted; never inline
+# extra_ca_bundle_path = "/etc/ssl/extra/ca.pem"        # optional; ADDs to the platform roots. Roots only: every cert in the file is an unconstrained trust anchor
+# capture_content = true
