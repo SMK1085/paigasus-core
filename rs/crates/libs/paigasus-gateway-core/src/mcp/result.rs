@@ -7,7 +7,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResultScan {
     pub texts: Vec<String>,
-    /// An `image`, `audio` or unknown item is present.
+    /// Some content is not readable as text: an `image`, `audio` or unknown item, a `text` item with no string `text`,
+    /// a `resource` item with no string `resource.text` (for example a `blob`), or a `content` that is not an array.
     pub unscanned: bool,
 }
 
@@ -25,12 +26,14 @@ pub fn scan_result(result: &Value) -> ResultScan {
         Some(Value::Array(items)) => {
             for item in items {
                 match item.get("type").and_then(Value::as_str) {
-                    Some("text") => push_str(&mut scan.texts, item, "text"),
-                    Some("resource") => {
-                        if let Some(r) = item.get("resource") {
-                            push_str(&mut scan.texts, r, "text");
-                        }
-                    }
+                    Some("text") => match item.get("text").and_then(Value::as_str) {
+                        Some(t) => scan.texts.push(t.to_owned()),
+                        None => scan.unscanned = true,
+                    },
+                    Some("resource") => match item.get("resource").and_then(|r| r.get("text")).and_then(Value::as_str) {
+                        Some(t) => scan.texts.push(t.to_owned()),
+                        None => scan.unscanned = true,
+                    },
                     Some("resource_link") => {
                         for k in ["uri", "name", "title", "description"] {
                             push_str(&mut scan.texts, item, k);
@@ -92,6 +95,20 @@ mod tests {
         assert!(s.unscanned);
         assert!(scan_result(&json!({"content": [{"type": "audio", "data": "AA==", "mimeType": "audio/wav"}]})).unscanned);
         assert!(scan_result(&json!({"content": [{"type": "future"}]})).unscanned);
+    }
+
+    #[test]
+    fn content_with_no_readable_text_is_unscanned() {
+        for item in [
+            json!({"type": "resource", "resource": {"uri": "u", "blob": "AA=="}}),
+            json!({"type": "resource", "resource": {"uri": "u", "text": 5}}),
+            json!({"type": "resource"}),
+            json!({"type": "text"}),
+            json!({"type": "text", "text": 5}),
+        ] {
+            let s = scan_result(&json!({"content": [item.clone()]}));
+            assert!(s.texts.is_empty() && s.unscanned, "{item}");
+        }
     }
 
     #[test]
