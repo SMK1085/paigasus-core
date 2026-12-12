@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.9.0...paigasus-proto-derive-v0.10.0) - 2026-12-12
+
+### Added
+
+- *(rs)* MCP gateway with SSRF guard, tool policy and result screening (SMA-756) ([#614](https://github.com/SMK1085/paigasus-core/pull/614))
+- *(iam)* user search, a Users page and a user picker in Add member ([#608](https://github.com/SMK1085/paigasus-core/pull/608))
+- *(rs)* add the credential vault and the Seal sidecar (SMA-919) ([#609](https://github.com/SMK1085/paigasus-core/pull/609))
+- *(rs)* add the MCP server registry to IAM and the kernel (SMA-926) ([#610](https://github.com/SMK1085/paigasus-core/pull/610))
+- *(rs)* add the agent outbox with webhook and email delivery ([#597](https://github.com/SMK1085/paigasus-core/pull/597))
+- *(rs)* per-tool-call Allow, Deny and Defer for unattended agent runs (SMA-793) ([#580](https://github.com/SMK1085/paigasus-core/pull/580))
+- *(rs)* [**breaking**] SMA-884 compact agent-host threads with a flush turn and a summary ([#574](https://github.com/SMK1085/paigasus-core/pull/574))
+
+### Fixed
+
+- *(rs)* SMA-793 follow-up sweep: decision records, agent_host grants and screen fixes ([#582](https://github.com/SMK1085/paigasus-core/pull/582))
+
 ## [0.9.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.8.0...paigasus-proto-derive-v0.9.0) - 2026-12-04
 
 ### Added
