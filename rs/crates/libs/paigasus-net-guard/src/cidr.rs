@@ -25,6 +25,8 @@ pub enum CidrParseError {
     Prefix,
     #[error("a host bit of the CIDR block is set")]
     HostBits,
+    #[error("an IPv4-mapped IPv6 block never matches; write the IPv4 block")]
+    Mapped,
 }
 
 fn is_mapped(ip: IpAddr) -> bool {
@@ -56,6 +58,11 @@ impl FromStr for Cidr {
         }
         if mask(bits, width, u32::from(prefix)) != bits {
             return Err(CidrParseError::HostBits);
+        }
+        // `contains` judges a mapped address by its IPv4 form only, so a block inside
+        // `::ffff:0:0/96` can never match. Refuse it, so that the config is not a silent no-op.
+        if prefix >= 96 && is_mapped(net) {
+            return Err(CidrParseError::Mapped);
         }
         Ok(Cidr { net, prefix })
     }
@@ -108,5 +115,14 @@ mod tests {
         assert!("::1/129".parse::<Cidr>().is_err());
         assert!("10.0.0.0".parse::<Cidr>().is_err());
         assert!("nope/8".parse::<Cidr>().is_err());
+    }
+
+    #[test]
+    fn a_mapped_ipv6_block_is_refused_because_it_can_never_match() {
+        for bad in ["::ffff:10.0.0.0/104", "::ffff:0:0/96", "::ffff:127.0.0.1/128"] {
+            assert_eq!(bad.parse::<Cidr>(), Err(CidrParseError::Mapped), "{bad}");
+        }
+        // A wider IPv6 block that holds the mapped range is still a valid block.
+        assert!("::/0".parse::<Cidr>().is_ok() && "::/64".parse::<Cidr>().is_ok());
     }
 }
