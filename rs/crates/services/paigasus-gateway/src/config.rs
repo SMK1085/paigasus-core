@@ -979,9 +979,9 @@ impl GatewayConfig {
     /// # Errors
     ///
     /// An entry that gives no host (or no port) fails the boot, the same way a host that does not resolve does: the
-    /// MCP clients could not refuse its addresses. The error names the config key and the entry through
-    /// `redact_url` only, never a credential.
-    pub fn dependency_hosts(&self) -> Result<Vec<(String, u16)>, String> {
+    /// MCP clients could not refuse its addresses. The error names the config key and the position of the entry
+    /// only, never the entry text.
+    pub fn dependency_hosts(&self) -> Result<Vec<DependencyHost>, String> {
         let mut urls: Vec<(&str, String, Option<u16>)> = vec![
             ("iam.grpc_addr", self.iam.grpc_addr.clone(), None),
             ("upstream.openai.base_url", self.upstream.openai.base_url.clone(), None),
@@ -1004,37 +1004,37 @@ impl GatewayConfig {
         urls.extend(self.decision_log.redis_url.iter().map(|u| ("decision_log.redis_url", u.expose_secret().to_string(), redis)));
         urls.extend(self.decision_log.nats.iter().map(|n| ("decision_log.nats.url", n.url.expose_secret().to_string(), nats)));
         urls.extend(self.decision_log.export.iter().map(|e| ("decision_log.export.url", e.url.expose_secret().to_string(), nats)));
-        let mut out: Vec<(String, u16)> = Vec::new();
+        let mut out: Vec<DependencyHost> = Vec::new();
         for (key, value, default_port) in &urls {
-            for entry in value.split(',') {
-                let host = url_host_port(entry, *default_port).ok_or_else(|| {
-                    format!(
-                        "[mcp] enabled = true: the dependency address {} in {key} gives no host and port; the MCP clients must refuse its addresses",
-                        redact_entry(entry)
-                    )
-                })?;
-                out.push(host);
+            let entries: Vec<&str> = value.split(',').collect();
+            for (i, entry) in entries.iter().enumerate() {
+                // The entry text never goes into an error or a log: a comma in a password splits a URL before
+                // its userinfo ends, so no redaction can find the credential (final re-review).
+                let origin = format!("{key} (entry {} of {})", i + 1, entries.len());
+                let (host, port) =
+                    url_host_port(entry, *default_port).ok_or_else(|| format!("[mcp] enabled = true: the dependency address {origin} has no host; the MCP clients must refuse its addresses"))?;
+                out.push(DependencyHost { host, port, origin });
             }
         }
-        out.sort();
-        out.dedup();
+        out.sort_by(|a, b| (&a.host, a.port).cmp(&(&b.host, b.port)));
+        out.dedup_by(|a, b| a.host == b.host && a.port == b.port);
         Ok(out)
     }
 }
 
+/// One dependency host of [`GatewayConfig::dependency_hosts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyHost {
+    /// The host, in lower case, with no brackets.
+    pub host: String,
+    pub port: u16,
+    /// The config key and the position of the entry, for example `tool_policy.nats.url (entry 1 of 2)`. An error
+    /// names a dependency by this text only: the host can come from a part of a URL that holds a credential.
+    pub origin: String,
+}
+
 /// The placeholder scheme of a dependency entry that has none.
 const NO_SCHEME: &str = "dependency";
-
-/// A dependency entry for an error: scheme and host only (`paigasus_net_guard::redact_url`).
-fn redact_entry(entry: &str) -> String {
-    let entry = entry.trim();
-    if entry.contains("://") {
-        paigasus_net_guard::redact_url(entry)
-    } else {
-        let redacted = paigasus_net_guard::redact_url(&format!("{NO_SCHEME}://{entry}"));
-        redacted.strip_prefix(&format!("{NO_SCHEME}://")).map_or(redacted.clone(), str::to_owned)
-    }
-}
 
 /// The host and port of one dependency entry. A scheme that `reqwest::Url` has no default port for (`redis`, `nats`,
 /// `tls`) gets the port of that service. An entry with no scheme is `host:port` or a bare host, and a bare host gets
@@ -4643,10 +4643,15 @@ mod tests {
         .iter()
         .map(|(h, p)| ((*h).to_string(), *p))
         .collect();
-        assert_eq!(cfg.dependency_hosts(), Ok(want));
+        assert_eq!(pairs(&cfg.dependency_hosts().expect("hosts")), want);
         // The default config lists IAM and OpenAI only.
         let plain = tp_load(valid_toml()).expect("loads").dependency_hosts().expect("hosts");
-        assert_eq!(plain, vec![("127.0.0.1".to_string(), 9090), ("api.openai.com".to_string(), 443)]);
+        assert_eq!(pairs(&plain), vec![("127.0.0.1".to_string(), 9090), ("api.openai.com".to_string(), 443)]);
+        assert_eq!(plain[0].origin, "iam.grpc_addr (entry 1 of 1)");
+    }
+
+    fn pairs(hosts: &[DependencyHost]) -> Vec<(String, u16)> {
+        hosts.iter().map(|h| (h.host.clone(), h.port)).collect()
     }
 
     /// I4: a comma list gives every host, and a scheme-less `host:port` gives its host.
@@ -4661,7 +4666,7 @@ mod tests {
             redis_url = "redis-a"
         "#;
         let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
-        let hosts = cfg.dependency_hosts().expect("hosts");
+        let hosts = pairs(&cfg.dependency_hosts().expect("hosts"));
         for want in [("nats-a", 4222), ("nats-b", 4223), ("nats-c", 4333), ("redis-a", 6379)] {
             assert!(hosts.iter().any(|(h, p)| h == want.0 && *p == want.1), "{want:?} in {hosts:?}");
         }

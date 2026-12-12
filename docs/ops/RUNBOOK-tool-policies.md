@@ -1747,9 +1747,9 @@ decimal and other legacy IPv4 forms canonical. The gateway follows no redirect a
 - **How the gateway reads a dependency setting.** The gateway splits each value on `,`, because a
   NATS client accepts a list of servers. An entry with no scheme is `host:port` or a bare host. A
   bare host gets the default port of its service: 6379 for Redis, 4222 for NATS. A comma in a
-  dependency URL separates two servers, so percent-encode a comma in a password (`%2C`). An entry that
-  gives no host stops the boot. The error names the setting and shows the entry through
-  `redact_url`, with no credential.
+  dependency URL separates two servers, so percent-encode a comma in a password (`%2C`). An entry
+  that gives no host stops the boot. The error names the setting and the position of the entry
+  only, for example `tool_policy.nats.url (entry 1 of 2)`. It never shows the entry text.
 - **The list is fixed at boot.** The gateway resolves the dependency addresses once, at boot. If an
   address changes later, for example after a failover, the gateway does not refuse the new address.
   Restart the gateway after such a change.
@@ -1767,8 +1767,10 @@ decimal and other legacy IPv4 forms canonical. The gateway follows no redirect a
 - **The boot resolves the dependencies.** With `enabled = true`, the gateway resolves every
   dependency host at boot. The lookups run concurrently. Each lookup has a time limit of 5 s, and
   each host gets 3 attempts, with a wait of 500 ms and then 1 s. The worst case is about 16.5 s. A
-  host that does not resolve after the third attempt stops the boot. The error names the host and
-  the port only. Make sure that DNS works for every dependency before you turn on `[mcp]`.
+  host that does not resolve after the third attempt stops the boot. The error and the log name
+  the setting and the position of the entry only, for example
+  `decision_log.redis_url (entry 1 of 2)`. They do not show the host or the port, because a comma
+  in a password can put a part of the password in the host. Make sure that DNS works for every dependency before you turn on `[mcp]`.
 
 A refusal gives the client 502 `mcp-upstream-unavailable`. A connect failure gives the same
 answer, so a caller cannot use the gateway to scan ports. The log line `MCP upstream request refused`
