@@ -24,6 +24,10 @@
 //! `enforce_tenancy` gate (spec 5.1). `{id}` is the user's principal uuid, the convention of
 //! `/v1/service-accounts/{sa}`. Unlink is a `POST`, not a `DELETE`, because it carries a
 //! `reason` body.
+//!
+//! **The directory routes (SMA-928)** — `POST /v1/users/search` and
+//! `POST /v1/users/lookup-for-membership` — authorize INSIDE `UserDirectoryService`, also with no
+//! `enforce_tenancy` gate. Both are `POST` so no query text or email is in a request line.
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -33,7 +37,10 @@ use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::{Action, PrincipalId};
 
 use super::AppState;
-use super::dto::{ChangeUserEmailBody, CreateUserBody, CreateUserResponse, ExternalIdentityDto, FindUserByEmailBody, LinkExternalIdentityBody, UnlinkExternalIdentityBody, UserDto};
+use super::dto::{
+    ChangeUserEmailBody, CreateUserBody, CreateUserResponse, ExternalIdentityDto, FindUserByEmailBody, LinkExternalIdentityBody, LookupUserForMembershipBody, SearchUsersBody,
+    UnlinkExternalIdentityBody, UserDto, UserSearchPageDto, UserSummaryDto,
+};
 use super::error::ApiError;
 use super::json::EnvelopeJson;
 use super::path::{ExternalIdentityId, UserId, UuidPath, UuidPathPair};
@@ -44,6 +51,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/users", post(create_user))
         .route("/v1/users/find-by-email", post(find_by_email))
+        .route("/v1/users/search", post(search_users))
+        .route("/v1/users/lookup-for-membership", post(lookup_for_membership))
         .route("/v1/users/{id}/external-identities", post(link_identity))
         .route("/v1/users/{id}/external-identities/{identity_id}/unlink", post(unlink_identity))
         .route("/v1/users/{id}/email", post(change_email))
@@ -83,6 +92,37 @@ async fn create_user(State(s): State<AppState>, Extension(ctx): Extension<AuthCo
 async fn find_by_email(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, EnvelopeJson(b): EnvelopeJson<FindUserByEmailBody>) -> Result<Json<UserDto>, ApiError> {
     let view = s.user_identities.find_by_email(&actor_prn(&ctx), b.email.as_deref().unwrap_or_default()).await?;
     Ok(Json(view.into()))
+}
+
+/// `POST /v1/users/search` (SMA-928): 200 with one page. Authorized in `UserDirectoryService`.
+async fn search_users(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, EnvelopeJson(b): EnvelopeJson<SearchUsersBody>) -> Result<Json<UserSearchPageDto>, ApiError> {
+    let page = s
+        .user_directory
+        .search(
+            &actor_prn(&ctx),
+            b.query.as_deref().unwrap_or_default(),
+            b.scope_prn.as_deref().unwrap_or_default(),
+            b.cursor.as_deref().unwrap_or_default(),
+            b.limit.unwrap_or_default(),
+        )
+        .await?;
+    Ok(Json(UserSearchPageDto {
+        users: page.users.into_iter().map(Into::into).collect(),
+        next_cursor: page.next_cursor,
+    }))
+}
+
+/// `POST /v1/users/lookup-for-membership` (SMA-928): 200 with the user, or 404. The call is audited.
+async fn lookup_for_membership(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    EnvelopeJson(b): EnvelopeJson<LookupUserForMembershipBody>,
+) -> Result<Json<UserSummaryDto>, ApiError> {
+    let user = s
+        .user_directory
+        .lookup_for_membership(&actor_prn(&ctx), b.node_prn.as_deref().unwrap_or_default(), b.email.as_deref().unwrap_or_default())
+        .await?;
+    Ok(Json(user.into()))
 }
 
 /// `POST /v1/users/{id}/external-identities` (SMA-712): 201 with the new identity, or 200 with

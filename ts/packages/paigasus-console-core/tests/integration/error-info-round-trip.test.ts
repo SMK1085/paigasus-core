@@ -48,7 +48,7 @@ describe('the ErrorInfo round trip', () => {
   it('sends the correlation header from every client', async () => {
     const clients = createIamClients({ baseUrl: fake.grpcUrl, token: 'token-a', correlationId: REQUEST_ID });
     // Some calls fail. The beforeEach handler denies getOrganization, and the fake has no default
-    // answer for listAuditEntries, listServiceAccounts or listDeadLetters, so each of those three
+    // answer for listAuditEntries, listServiceAccounts, listDeadLetters or searchUsers, so each of those four
     // answers Unimplemented. That does not matter here: the fake records each call as it ARRIVED,
     // before it runs a handler (also when `defaults()` throws), so the header of every call is in
     // fake.calls. The last assertion compares the called clients with the keys of IamClients, so a
@@ -59,6 +59,7 @@ describe('the ErrorInfo round trip', () => {
     await callIam(() => clients.audit.listAuditEntries({}));
     await callIam(() => clients.serviceAccounts.listServiceAccounts({}));
     await callIam(() => clients.outbox.listDeadLetters({}));
+    await callIam(() => clients.users.searchUsers({}));
     const sent = fake.calls.map((call) => [call.method, call.correlationId]);
     expect(sent).toEqual([
       ['tenancy.getOrganization', REQUEST_ID],
@@ -67,6 +68,7 @@ describe('the ErrorInfo round trip', () => {
       ['audit.listAuditEntries', REQUEST_ID],
       ['serviceAccounts.listServiceAccounts', REQUEST_ID],
       ['outbox.listDeadLetters', REQUEST_ID],
+      ['users.searchUsers', REQUEST_ID],
     ]);
     expect(new Set(fake.calls.map((call) => call.method.split('.')[0]))).toEqual(new Set(Object.keys(clients)));
   });

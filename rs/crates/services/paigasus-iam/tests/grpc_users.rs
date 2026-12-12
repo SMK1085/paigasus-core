@@ -21,7 +21,9 @@ use paigasus_iam_core::PrincipalId;
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::user_service_client::UserServiceClient;
-use paigasus_proto::paigasus::iam::v1::{ChangeUserEmailRequest, CreateUserRequest, FindUserByEmailRequest, LinkExternalIdentityRequest, UnlinkExternalIdentityRequest};
+use paigasus_proto::paigasus::iam::v1::{
+    ChangeUserEmailRequest, CreateUserRequest, FindUserByEmailRequest, LinkExternalIdentityRequest, LookupUserForMembershipRequest, SearchUsersRequest, UnlinkExternalIdentityRequest, UserSummary,
+};
 use sea_orm::{EntityTrait, PaginatorTrait};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -739,6 +741,199 @@ async fn unlink_refuses_the_identity_that_authenticated_the_caller() {
         .unwrap_err();
     assert_eq!(err.code(), Code::FailedPrecondition, "{err:?}");
     assert_eq!(reason_of(&err), "cannot-unlink-own-identity");
+
+    server.abort();
+}
+
+// --- SMA-928: SearchUsers and LookupUserForMembership ---------------------------------------
+
+fn search_request(query: &str, scope_prn: &str, cursor: &str) -> SearchUsersRequest {
+    SearchUsersRequest {
+        query: query.to_string(),
+        scope_prn: scope_prn.to_string(),
+        cursor: cursor.to_string(),
+        limit: 0,
+    }
+}
+
+/// An unscoped search needs `SearchUsers` at Root: a `platform_admin` passes, and a provisioned
+/// principal with no grant gets `PermissionDenied`.
+#[tokio::test]
+async fn search_users_is_root_only_without_a_scope() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let plain = idp.bearer("grpc-search-plain", Some("grpc-search-plain@example.com"), "paigasus", 3600);
+    support::provision(&state, &plain).await;
+    let admin = idp.bearer("grpc-search-admin", Some("grpc-search-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+
+    let err = client.search_users(authed(search_request("", "", ""), &plain)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+    let err = client.search_users(tonic::Request::new(search_request("", "", ""))).await.unwrap_err();
+    assert_eq!(err.code(), Code::Unauthenticated, "{err:?}");
+
+    let page = client.search_users(authed(search_request("grpc-search", "", ""), &admin)).await.unwrap().into_inner();
+    let emails: Vec<&str> = page.users.iter().map(|u| u.email.as_str()).collect();
+    assert_eq!(emails, vec!["grpc-search-admin@example.com", "grpc-search-plain@example.com"]);
+    assert_eq!(page.next_cursor, "", "a short page has no next cursor");
+
+    server.abort();
+}
+
+/// R2: the caller is NOT Root. It holds `org_admin` on org A only. Its scoped search works, the
+/// same caller is denied an unscoped search and a search scoped to org B, and a member of org B is
+/// not in its result.
+#[tokio::test]
+async fn search_users_with_an_org_scope_works_for_the_org_admin() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-scope-root", Some("grpc-scope-root@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let actor = idp.bearer("grpc-scope-actor", Some("grpc-scope-actor@example.com"), "paigasus", 3600);
+    let actor_prn = support::provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+    let (addr, server) = spawn_server(state.clone()).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+
+    let in_a = client.create_user(authed(create_user_request("in-a@example.com"), &admin)).await.unwrap().into_inner().principal_prn;
+    let in_b = client.create_user(authed(create_user_request("in-b@example.com"), &admin)).await.unwrap().into_inner().principal_prn;
+    support::seed_member(&db, &in_a, &org_a).await;
+    support::seed_member(&db, &in_b, &org_b).await;
+
+    let page = client.search_users(authed(search_request("", &org_a.canonical(), ""), &actor)).await.unwrap().into_inner();
+    let prns: Vec<&str> = page.users.iter().map(|u| u.prn.as_str()).collect();
+    assert_eq!(prns, vec![in_a.as_str()], "only the member of org A, never the member of org B");
+
+    let err = client.search_users(authed(search_request("", "", ""), &actor)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "an org admin cannot search the whole directory: {err:?}");
+    let err = client.search_users(authed(search_request("", &org_b.canonical(), ""), &actor)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "an org admin cannot search another org: {err:?}");
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_bad_cursor_is_invalid_argument_with_reason_invalid_cursor() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-cursor-admin", Some("grpc-cursor-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+
+    let err = client.search_users(authed(search_request("", "", "!!not-a-cursor!!"), &admin)).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
+    assert_eq!(reason_of(&err), "invalid-cursor");
+
+    server.abort();
+}
+
+/// The org admin finds a user by exact email, and a miss is `NotFound`.
+#[tokio::test]
+async fn lookup_user_for_membership_finds_by_exact_email_for_the_org_admin() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-lookup-root", Some("grpc-lookup-root@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let actor = idp.bearer("grpc-lookup-actor", Some("grpc-lookup-actor@example.com"), "paigasus", 3600);
+    let actor_prn = support::provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+
+    let target = client
+        .create_user(authed(create_user_request("lookup-target@example.com"), &admin))
+        .await
+        .unwrap()
+        .into_inner()
+        .principal_prn;
+    let lookup = |node: &str, email: &str| LookupUserForMembershipRequest {
+        node_prn: node.to_string(),
+        email: email.to_string(),
+    };
+
+    let found = client
+        .lookup_user_for_membership(authed(lookup(&org_a.canonical(), "lookup-target@example.com"), &actor))
+        .await
+        .unwrap()
+        .into_inner()
+        .user
+        .expect("user");
+    assert_eq!(found.prn, target);
+    assert_eq!(found.email, "lookup-target@example.com");
+
+    let err = client.lookup_user_for_membership(authed(lookup(&org_a.canonical(), "nobody@example.com"), &actor)).await.unwrap_err();
+    assert_eq!(err.code(), Code::NotFound, "{err:?}");
+    let err = client
+        .lookup_user_for_membership(authed(lookup(&org_b.canonical(), "lookup-target@example.com"), &actor))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "no AttachMembership on org B: {err:?}");
+
+    server.abort();
+}
+
+/// The lookup answers with the four summary fields and nothing else: the `user` is a
+/// `UserSummary`, not the `User` of `FindUserByEmail` (no identities, no audit block).
+#[tokio::test]
+async fn the_lookup_response_has_only_the_four_summary_fields() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-four-admin", Some("grpc-four-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let org = support::seed_org_ref(&state.db).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+    let target = client
+        .create_user(authed(create_user_request("four-fields@example.com"), &admin))
+        .await
+        .unwrap()
+        .into_inner()
+        .principal_prn;
+
+    let user: UserSummary = client
+        .lookup_user_for_membership(authed(
+            LookupUserForMembershipRequest {
+                node_prn: org.canonical(),
+                email: "four-fields@example.com".to_string(),
+            },
+            &admin,
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .user
+        .expect("user");
+    assert_eq!(
+        user,
+        UserSummary {
+            prn: target,
+            email: "four-fields@example.com".to_string(),
+            display_name: "Test User".to_string(),
+            status: "active".to_string(),
+        }
+    );
 
     server.abort();
 }

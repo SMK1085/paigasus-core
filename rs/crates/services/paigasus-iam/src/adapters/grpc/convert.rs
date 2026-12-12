@@ -17,7 +17,7 @@ use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::reconcile::policy_kind_str;
 use paigasus_iam_core::{
     ApiKey, ApiKeyStatus, AuthnError, Credential, ExternalIdentity, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization, OrganizationId, PolicyDocument, PrincipalContext, PrincipalId,
-    Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserWithIdentities,
+    Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use paigasus_observability::{Retryable, current_ids};
@@ -27,7 +27,7 @@ use paigasus_proto::paigasus::iam::v1::{
     ApiKey as ProtoApiKey, ApiKeyStatus as ProtoApiKeyStatus, DeadLetterEntry as ProtoDeadLetterEntry, ExternalIdentity as ProtoExternalIdentity, IntrospectApiKeyResponse, IntrospectResponse,
     IssueApiKeyResponse, Membership, NodeStatus as ProtoNodeStatus, Organization as ProtoOrganization, Policy as ProtoPolicy, Project as ProtoProject, RetireSystemPolicyResponse, RetiredPolicy,
     RetirementBlocked, RetirementNeedsAcknowledgement, RoleGrant as ProtoRoleGrant, RoleGrantRef as ProtoRoleGrantRef, ServiceAccount as ProtoServiceAccount, SurvivingGrant, Team as ProtoTeam,
-    User as ProtoUser, WhoAmIResponse,
+    User as ProtoUser, UserSummary as ProtoUserSummary, WhoAmIResponse,
 };
 use tonic::{Code, Status};
 use tonic_types::{ErrorDetails, StatusExt};
@@ -543,6 +543,17 @@ pub fn to_proto_external_identity(identity: &ExternalIdentity) -> ProtoExternalI
             creator: None,
             modifier: None,
         })),
+    }
+}
+
+/// Projects a user search hit or a lookup answer into its wire message (SMA-928). `status` is the
+/// principal status string.
+pub fn to_proto_user_summary(u: &UserSummary) -> ProtoUserSummary {
+    ProtoUserSummary {
+        prn: u.principal_id.canonical(),
+        email: u.email.clone(),
+        display_name: u.display_name.clone(),
+        status: u.status.as_str().to_string(),
     }
 }
 

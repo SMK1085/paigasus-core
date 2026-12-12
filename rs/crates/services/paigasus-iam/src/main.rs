@@ -822,7 +822,7 @@ fn describe_iam_metrics() {
     );
     describe_counter!(
         names::IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL,
-        "Every PolicySnapshot reload attempt, labeled by outcome (installed/rejected/failed). 'installed' must stay non-zero — the TTL backstop installs one every authz.policy_cache_ttl_secs regardless of whether the generation counter moved, so silence means revocations are not taking effect (SMA-470)."
+        "Every PolicySnapshot reload outcome, and each caller that stopped waiting or did not wait for the reload gate, labeled by outcome. 'installed', 'rejected' and 'failed' are reload attempts. 'wait_timed_out' is a caller (a decision or the poll loop) that waited 2 s for an in-flight reload and then used the current snapshot. 'wait_skipped' is a caller that did not wait, because a wait already timed out on the reload that still holds the gate; it used the current snapshot at once. Neither is a reload attempt. 'installed' must stay non-zero — the TTL backstop installs one every authz.policy_cache_ttl_secs regardless of whether the generation counter moved, so silence means revocations are not taking effect (SMA-470)."
     );
     describe_counter!(
         names::IAM_AUTHZ_GENERATION_REWINDS_TOTAL,

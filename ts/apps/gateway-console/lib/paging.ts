@@ -46,3 +46,21 @@ export function linkHref(path: string, query: Readonly<Record<string, string | n
   const text = params.toString();
   return text === '' ? path : `${path}?${text}`;
 }
+
+/**
+ * The two hrefs of an offset pager, for the shared `Pager` of `@paigasus/ui`. There is no previous
+ * link on the first page and no next link when `nextOffset` is null. The previous offset never goes
+ * below 0. The links come from `linkHref`, so an offset of 0 is left out of the previous link.
+ */
+export function offsetPagerHrefs(
+  path: string,
+  param: string,
+  offset: number,
+  nextOffset: number | null,
+  keep: Readonly<Record<string, string | number | null>> = {},
+): { previousHref: string | null; nextHref: string | null } {
+  return {
+    previousHref: offset > 0 ? linkHref(path, { ...keep, [param]: Math.max(0, offset - PAGE_SIZE) }) : null,
+    nextHref: nextOffset === null ? null : linkHref(path, { ...keep, [param]: nextOffset }),
+  };
+}

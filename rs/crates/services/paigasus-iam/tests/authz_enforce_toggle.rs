@@ -85,10 +85,17 @@ async fn enforce_tenancy_false_does_not_open_the_identity_routes() {
     let (app, state) = app_with_config(db, &cfg).await;
     let token = idp.bearer("no-grants-identity", Some("no-grants-identity@example.com"), "paigasus", 3600);
     provision(&state, &token).await;
+    let org = support::seed_org_ref(&state.db).await;
 
     let missing = uuid::Uuid::from_u128(0xdead);
     for (uri, body) in [
         ("/v1/users/find-by-email".to_string(), json!({"email": "someone@example.com"})),
+        ("/v1/users/search".to_string(), json!({"query": "someone"})),
+        (
+            "/v1/users/lookup-for-membership".to_string(),
+            // The org must exist: the node is loaded before the check, so a missing node is 404.
+            json!({"node_prn": org.canonical(), "email": "someone@example.com"}),
+        ),
         (
             format!("/v1/users/{missing}/external-identities"),
             json!({"issuer": idp.issuer, "subject": "attacker-sub", "reason": "takeover"}),

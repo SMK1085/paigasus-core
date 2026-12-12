@@ -31,8 +31,8 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
   const { zone, zones } = getPublicConfig();
   const probe = discovery();
   const [iam, gateway, may, scopes] = await Promise.all([probe.getServiceState('iam', session.accessToken), probe.getServiceState('gateway', session.accessToken), mayI(), myScopes()]);
-  const [auditAllowed, deadLettersAllowed] = await Promise.all([may('ListAuditLog', ROOT_PRN), may('ListOutboxDeadLetters', ROOT_PRN)]);
-  const nav = buildNavEntries({ iam, auditAllowed, deadLettersAllowed });
+  const [auditAllowed, deadLettersAllowed, usersAllowed] = await Promise.all([may('ListAuditLog', ROOT_PRN), may('ListOutboxDeadLetters', ROOT_PRN), may('SearchUsers', ROOT_PRN)]);
+  const nav = buildNavEntries({ iam, auditAllowed, deadLettersAllowed, usersAllowed });
   const consoles = buildConsoleEntries({ iam, gateway, zones });
   return (
     <Providers zone={zone} zones={zones} session={toSessionView(session)}>

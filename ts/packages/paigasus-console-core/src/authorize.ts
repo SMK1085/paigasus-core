@@ -61,6 +61,8 @@ export const IAM_ACTIONS = [
   'AttachMembership',
   'DetachMembership',
   'ListAuditLog',
+  // SMA-928: the Users nav entry asks this at Root.
+  'SearchUsers',
   // SMA-629: the Dead letters nav entry asks this at Root.
   'ListOutboxDeadLetters',
   // SMA-661: the dead-letters page asks this at Root, for the bulk form and the row Replay buttons.
