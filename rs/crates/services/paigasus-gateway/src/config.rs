@@ -968,44 +968,92 @@ impl GatewayConfig {
     }
 
     /// SMA-756 § 5.8, P-6: the `(host, port)` of every dependency of the gateway that the config names: IAM, every NATS
-    /// and Redis URL, the OpenAI and Anthropic base URLs, and the `tool_policy.detectors.judge` base URL. Webhook detector URLs are tenant egress and stay out. The MCP client refuses the addresses that these hosts
-    /// resolve to, also when a `[[mcp.private_target]]` covers them. The list is sorted and holds no duplicate. A host
-    /// is lower case, and an IPv6 literal has no brackets. A URL that does not parse adds nothing: `validate` or the
-    /// owner of the URL refuses it elsewhere.
-    #[must_use]
-    pub fn dependency_hosts(&self) -> Vec<(String, u16)> {
-        let mut urls: Vec<String> = vec![self.iam.grpc_addr.clone(), self.upstream.openai.base_url.clone()];
+    /// and Redis URL, the OpenAI and Anthropic base URLs, and the `tool_policy.detectors.judge` base URL. Webhook
+    /// detector URLs are tenant egress and stay out. The MCP client refuses the addresses that these hosts resolve to,
+    /// also when a `[[mcp.private_target]]` covers them. The list is sorted and holds no duplicate. A host is lower
+    /// case, and an IPv6 literal has no brackets.
+    ///
+    /// I4: each value is split on `,` (a NATS client takes a comma list of servers). An entry with no scheme is read
+    /// as `host:port` or a bare host; a bare host gets the default port of its service.
+    ///
+    /// # Errors
+    ///
+    /// An entry that gives no host (or no port) fails the boot, the same way a host that does not resolve does: the
+    /// MCP clients could not refuse its addresses. The error names the config key and the entry through
+    /// `redact_url` only, never a credential.
+    pub fn dependency_hosts(&self) -> Result<Vec<(String, u16)>, String> {
+        let mut urls: Vec<(&str, String, Option<u16>)> = vec![
+            ("iam.grpc_addr", self.iam.grpc_addr.clone(), None),
+            ("upstream.openai.base_url", self.upstream.openai.base_url.clone(), None),
+        ];
         if let Some(anthropic) = &self.upstream.anthropic {
-            urls.push(anthropic.base_url.clone());
+            urls.push(("upstream.anthropic.base_url", anthropic.base_url.clone(), None));
         }
         if let Some(judge) = &self.tool_policy.detectors.judge {
-            urls.push(judge.base_url.clone());
+            urls.push(("tool_policy.detectors.judge.base_url", judge.base_url.clone(), None));
         }
+        let redis = Some(6379);
+        let nats = Some(4222);
         if let Some(limits) = &self.limits {
-            urls.extend(limits.redis_url.iter().map(|u| u.expose_secret().to_string()));
+            urls.extend(limits.redis_url.iter().map(|u| ("limits.redis_url", u.expose_secret().to_string(), redis)));
         }
         if let Some(history) = &self.tool_history {
-            urls.extend(history.redis_url.iter().map(|u| u.expose_secret().to_string()));
+            urls.extend(history.redis_url.iter().map(|u| ("tool_history.redis_url", u.expose_secret().to_string(), redis)));
         }
-        urls.extend(self.tool_policy.nats.iter().map(|n| n.url.expose_secret().to_string()));
-        urls.extend(self.decision_log.redis_url.iter().map(|u| u.expose_secret().to_string()));
-        urls.extend(self.decision_log.nats.iter().map(|n| n.url.expose_secret().to_string()));
-        urls.extend(self.decision_log.export.iter().map(|e| e.url.expose_secret().to_string()));
-        let mut out: Vec<(String, u16)> = urls.iter().filter_map(|u| url_host_port(u)).collect();
+        urls.extend(self.tool_policy.nats.iter().map(|n| ("tool_policy.nats.url", n.url.expose_secret().to_string(), nats)));
+        urls.extend(self.decision_log.redis_url.iter().map(|u| ("decision_log.redis_url", u.expose_secret().to_string(), redis)));
+        urls.extend(self.decision_log.nats.iter().map(|n| ("decision_log.nats.url", n.url.expose_secret().to_string(), nats)));
+        urls.extend(self.decision_log.export.iter().map(|e| ("decision_log.export.url", e.url.expose_secret().to_string(), nats)));
+        let mut out: Vec<(String, u16)> = Vec::new();
+        for (key, value, default_port) in &urls {
+            for entry in value.split(',') {
+                let host = url_host_port(entry, *default_port).ok_or_else(|| {
+                    format!(
+                        "[mcp] enabled = true: the dependency address {} in {key} gives no host and port; the MCP clients must refuse its addresses",
+                        redact_entry(entry)
+                    )
+                })?;
+                out.push(host);
+            }
+        }
         out.sort();
         out.dedup();
-        out
+        Ok(out)
     }
 }
 
-/// The host and port of a dependency URL. A scheme that `reqwest::Url` has no default port for (`redis`, `nats`, `tls`)
-/// gets the port of that service. A URL with no port and an unknown scheme adds nothing.
-fn url_host_port(raw: &str) -> Option<(String, u16)> {
-    let url = reqwest::Url::parse(raw.trim()).ok()?;
+/// The placeholder scheme of a dependency entry that has none.
+const NO_SCHEME: &str = "dependency";
+
+/// A dependency entry for an error: scheme and host only (`paigasus_net_guard::redact_url`).
+fn redact_entry(entry: &str) -> String {
+    let entry = entry.trim();
+    if entry.contains("://") {
+        paigasus_net_guard::redact_url(entry)
+    } else {
+        let redacted = paigasus_net_guard::redact_url(&format!("{NO_SCHEME}://{entry}"));
+        redacted.strip_prefix(&format!("{NO_SCHEME}://")).map_or(redacted.clone(), str::to_owned)
+    }
+}
+
+/// The host and port of one dependency entry. A scheme that `reqwest::Url` has no default port for (`redis`, `nats`,
+/// `tls`) gets the port of that service. An entry with no scheme is `host:port` or a bare host, and a bare host gets
+/// `default_port`. `None` when the entry gives no host or no port.
+fn url_host_port(raw: &str, default_port: Option<u16>) -> Option<(String, u16)> {
+    let raw = raw.trim();
+    let url = if raw.contains("://") {
+        reqwest::Url::parse(raw).ok()?
+    } else {
+        reqwest::Url::parse(&format!("{NO_SCHEME}://{raw}")).ok()?
+    };
     let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
     let port = url.port().or_else(|| match url.scheme() {
         "redis" | "rediss" => Some(6379),
         "nats" | "tls" | "ws" | "wss" => Some(4222),
+        NO_SCHEME => default_port,
         _ => url.port_or_known_default(),
     })?;
     Some((host, port))
@@ -4595,10 +4643,40 @@ mod tests {
         .iter()
         .map(|(h, p)| ((*h).to_string(), *p))
         .collect();
-        assert_eq!(cfg.dependency_hosts(), want);
+        assert_eq!(cfg.dependency_hosts(), Ok(want));
         // The default config lists IAM and OpenAI only.
-        let plain = tp_load(valid_toml()).expect("loads").dependency_hosts();
+        let plain = tp_load(valid_toml()).expect("loads").dependency_hosts().expect("hosts");
         assert_eq!(plain, vec![("127.0.0.1".to_string(), 9090), ("api.openai.com".to_string(), 443)]);
+    }
+
+    /// I4: a comma list gives every host, and a scheme-less `host:port` gives its host.
+    #[test]
+    fn dependency_hosts_reads_comma_lists_and_scheme_less_entries() {
+        let toml = r#"
+            [tool_policy.nats]
+            url = "nats://user:pw@nats-a:4222, nats://nats-b:4223"
+            [decision_log.nats]
+            url = "nats-c:4333"
+            [decision_log]
+            redis_url = "redis-a"
+        "#;
+        let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
+        let hosts = cfg.dependency_hosts().expect("hosts");
+        for want in [("nats-a", 4222), ("nats-b", 4223), ("nats-c", 4333), ("redis-a", 6379)] {
+            assert!(hosts.iter().any(|(h, p)| h == want.0 && *p == want.1), "{want:?} in {hosts:?}");
+        }
+    }
+
+    /// I4: an entry that gives no host fails the build of the list. The error holds no credential.
+    #[test]
+    fn a_dependency_entry_without_a_host_fails() {
+        for url in ["nats://user:secret-pw@nats-a:4222,", "redis://:secret-pw@", "nats://user:secret-pw@nats-a:4222,nats://[bad"] {
+            let toml = format!("[tool_policy.nats]\nurl = \"{url}\"\n");
+            let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
+            let err = cfg.dependency_hosts().expect_err(url);
+            assert!(err.contains("tool_policy.nats.url"), "{err}");
+            assert!(!err.contains("secret-pw"), "{err}");
+        }
     }
 
     #[test]

@@ -646,7 +646,8 @@ pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow
         detection: config.tool_policy.detector_settings(config.default_detector_scan_bytes()).enabled,
     };
     let lookup: Arc<dyn paigasus_net_guard::Lookup> = Arc::new(paigasus_net_guard::SystemLookup);
-    let deps = resolve_dependencies(&config.dependency_hosts(), lookup.as_ref(), DependencyResolve::default()).await?;
+    let hosts = config.dependency_hosts().map_err(anyhow::Error::msg)?;
+    let deps = resolve_dependencies(&hosts, lookup.as_ref(), DependencyResolve::default()).await?;
     let clients = McpClients::build(&config.mcp, deps, lookup)?;
     let settings = McpSettings {
         max_request_bytes: config.mcp.max_request_bytes,
