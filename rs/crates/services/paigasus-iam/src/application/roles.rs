@@ -41,8 +41,9 @@
 //!
 //! **SMA-932 — the last admin of a node stays.** `revoke` refuses to remove the last active
 //! holder of an admin role at its node (`LastAdmin`). The check is the [`LastAdminGuard`] port.
-//! It runs on the transaction of the delete, so two concurrent revokes cannot both pass. Nobody
-//! bypasses it, also not a platform admin: grant the role to another principal first.
+//! It runs on the transaction of the delete, so two concurrent revokes cannot together remove
+//! the last admin. Nobody bypasses it, also not a platform admin: grant the role to another
+//! principal first.
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
@@ -1011,8 +1012,8 @@ mod tests {
         assert_nothing_revoked(&h, &grants, id);
     }
 
-    /// The refusal tells how many admins a node has. A caller without `RevokeRole` must not learn
-    /// it, so the guard must not run before the authorization.
+    /// The refusal tells that the node has no other active admin. A caller without `RevokeRole`
+    /// must not learn it, so the guard must not run before the authorization.
     #[tokio::test]
     async fn an_unauthorized_revoke_never_reaches_the_guard() {
         let guard = FakeLastAdminGuard::answering(Ok(true));

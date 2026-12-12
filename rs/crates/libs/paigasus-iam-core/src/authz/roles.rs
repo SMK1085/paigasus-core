@@ -288,6 +288,9 @@ const AGENT_HOST_ACTIONS: &[Action] = &[Action::CheckAgentPrincipals, Action::Sc
 /// admin (SMA-932).
 #[must_use]
 pub fn is_admin_role_at(role_key: &str, kind: NodeKind) -> bool {
+    // A release that removes one of these roles from the catalog must also remove it here.
+    // Otherwise the last grant can never be revoked, and `retire` cannot finish
+    // (RUNBOOK-observability.md, "Retiring an orphaned system-owned row").
     matches!(
         (role_key, kind),
         ("org_admin", NodeKind::Organization) | ("team_admin", NodeKind::Team) | ("project_admin", NodeKind::Project)

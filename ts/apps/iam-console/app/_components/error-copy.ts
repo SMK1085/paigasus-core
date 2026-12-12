@@ -5,9 +5,9 @@
 // so form-error.tsx (a client component) can use it.
 //
 // Two tables. PRESENTATION_COPY is total over Presentation, so an eleventh presentation fails the
-// type-check. FORM_REASON_COPY covers the reasons that the create, membership (including the revoke of a
-// role), rename, archive and restore forms can get (SMA-630 added the last three); a test asserts every key
-// is a real ErrorReason. A reason with no entry — including one this build does not know, which
+// type-check. FORM_REASON_COPY covers the reasons that the create, membership, role-revoke, rename,
+// archive and restore forms can get. SMA-630 added the last three. A test asserts every key is a
+// real ErrorReason. A reason with no entry — including one this build does not know, which
 // the SDK reports as reason null — falls back to the presentation's copy (the version-skew rule).
 // No copy ever repeats IAM's message.
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';

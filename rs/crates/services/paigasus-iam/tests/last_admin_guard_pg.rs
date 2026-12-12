@@ -338,6 +338,9 @@ async fn the_last_admin_can_be_replaced() {
     f.state.roles.revoke(&f.actor, first.id).await.unwrap();
 
     assert_eq!(org_admins(&f.db).await, [u(2)]);
+    // The positive control for the tests that expect no event and no audit row.
+    assert_eq!(revoke_events(&f.db).await, 1);
+    assert_eq!(revoke_audit_rows(&f.db).await, 1);
 }
 
 /// Two revokes of one grant. The second one waits at the node lock, then finds no grant. It must
