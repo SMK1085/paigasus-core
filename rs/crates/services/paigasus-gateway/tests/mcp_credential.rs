@@ -318,6 +318,17 @@ impl Harness {
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("the body reads");
+        // The answer to the client never holds the secret: not the status line, a header or the body
+        // (the 502 `mcp-upstream-unauthorized` body and the export JSON included).
+        let status_line = format!("{status} {}", status.canonical_reason().unwrap_or_default());
+        assert!(!status_line.contains(SECRET), "{method} {uri}: the status line holds the credential");
+        for (name, value) in &headers {
+            assert!(
+                !name.as_str().contains(SECRET) && !String::from_utf8_lossy(value.as_bytes()).contains(SECRET),
+                "{method} {uri}: the response header {name} holds the credential"
+            );
+        }
+        assert!(!String::from_utf8_lossy(&body).contains(SECRET), "{method} {uri}: the response body holds the credential");
         self.history.tasks().close();
         self.history.tasks().wait().await;
         // A closed tracker refuses the settle of the next request.
