@@ -22,6 +22,22 @@
 //! cannot widen another search: the scope is always the one the caller passes and the service
 //! authorizes in the same call.
 //!
+//! `batch_get` returns the users among a list of principal PRNs that are users in scope (SMA-933).
+//! Its order:
+//!
+//! 1. `authorize_scope`: the scope parse and the check of `search` (steps 1 and 2 above).
+//! 2. Count the list. An empty list, or more than `MAX_BATCH_PRNS` (200) entries, is
+//!    `InvalidPagination`. The count is on the RAW list, before dedup (D1), so the bound on the
+//!    request size does not depend on how many entries repeat.
+//! 3. Trim and parse each entry as an IAM principal PRN. The first failure is `InvalidPrn`.
+//! 4. Remove duplicates by canonical PRN and keep the first occurrence.
+//! 5. Ask the directory port. No audit record is written.
+//!
+//! Only the scope parse and the node load come before the check (an unknown node is NotFound, as in
+//! search). The count and the entries come after it, so a denied caller gets `Forbidden` for any
+//! list. The result holds only users in scope. A caller
+//! cannot tell "not a user" from "not in your scope": both are left out.
+//!
 //! `lookup_for_membership` finds one user by exact email for a member picker (spec 5.3). Its order:
 //! parse the node PRN (syntax only), load the node and check `AttachMembership` on the STORED PRN,
 //! parse the email, read the user, write one audit record in its own unit of work, return. A hit
@@ -33,6 +49,7 @@
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::memberships::parse_principal_prn;
 use crate::application::pagination::{DEFAULT_LIMIT, MAX_LIMIT};
 use crate::application::tenancy_nodes::TenancyNodes;
 use crate::application::user_identities::parse_email;
@@ -40,14 +57,19 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, IdentityLinkStore, RepositoryError, TenancyNodeRef, UnitOfWork, UserDirectory, UserSearchQuery, UserSortKey, UserSummary,
+    Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, IdentityLinkStore, RepositoryError, TenancyNodeRef, UnitOfWork, UserBatchQuery, UserDirectory, UserSearchQuery, UserSortKey,
+    UserSummary,
 };
 use paigasus_kernel::Prn;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The audit action name of a lookup. It is a wire string only: the permission check is
 /// `AttachMembership`.
 pub const LOOKUP_AUDIT_ACTION: &str = "LookupUserForMembership";
+
+/// The most PRNs one `batch_get` accepts, counted on the raw list (D1).
+pub const MAX_BATCH_PRNS: usize = 200;
 
 /// The ports `UserDirectoryService` uses.
 pub struct UserDirectoryDeps {
@@ -124,8 +146,10 @@ impl UserDirectoryService {
         }
     }
 
-    /// Searches users by name or email. Module docs give the order of the steps.
-    pub async fn search(&self, actor: &Prn, query: &str, scope_prn: &str, cursor: &str, limit: u32) -> Result<UserSearchPage, TenancyError> {
+    /// Trims `scope_prn`, parses it as a tenancy node (syntax only), and authorizes: an empty
+    /// scope needs `SearchUsers` at the root, a set scope needs `ListMemberships` on the STORED
+    /// node. `operation` is the RPC name for the mismatch warning line.
+    async fn authorize_scope(&self, actor: &Prn, scope_prn: &str, operation: &'static str) -> Result<Option<TenancyNodeRef>, TenancyError> {
         let scope_prn = scope_prn.trim();
         let claimed = if scope_prn.is_empty() {
             None
@@ -133,13 +157,36 @@ impl UserDirectoryService {
             let prn = Prn::parse(scope_prn).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
             Some(TenancyNodeRef::from_prn(prn)?)
         };
-        let scope = match &claimed {
+        match &claimed {
             None => {
                 self.authorize.check(actor, Action::SearchUsers, &root_prn()).await?;
-                None
+                Ok(None)
             }
-            Some(node) => Some(self.nodes.resolve_and_authorize(&self.authorize, actor, Action::ListMemberships, node, "SearchUsers").await?),
-        };
+            Some(node) => Ok(Some(self.nodes.resolve_and_authorize(&self.authorize, actor, Action::ListMemberships, node, operation).await?)),
+        }
+    }
+
+    /// Returns the users among `principal_prns` that are users in scope. The order is not
+    /// defined. Module docs give the order of the steps.
+    pub async fn batch_get(&self, actor: &Prn, scope_prn: &str, principal_prns: &[String]) -> Result<Vec<UserSummary>, TenancyError> {
+        let scope = self.authorize_scope(actor, scope_prn, "BatchGetUsers").await?;
+        if principal_prns.is_empty() || principal_prns.len() > MAX_BATCH_PRNS {
+            return Err(TenancyError::InvalidPagination);
+        }
+        let mut seen = HashSet::new();
+        let mut prns = Vec::with_capacity(principal_prns.len());
+        for raw in principal_prns {
+            let id = parse_principal_prn(raw.trim())?;
+            if seen.insert(id.canonical()) {
+                prns.push(id);
+            }
+        }
+        Ok(self.directory.get_many(&UserBatchQuery { prns, scope }).await?)
+    }
+
+    /// Searches users by name or email. Module docs give the order of the steps.
+    pub async fn search(&self, actor: &Prn, query: &str, scope_prn: &str, cursor: &str, limit: u32) -> Result<UserSearchPage, TenancyError> {
+        let scope = self.authorize_scope(actor, scope_prn, "SearchUsers").await?;
         // Bound the input after authorization, so a denied caller still gets `Forbidden`.
         // The query length drives the ILIKE cost. The cursor has no length limit: IAM issues a
         // cursor that holds a long display name, and it must accept that cursor again.
@@ -227,7 +274,7 @@ mod tests {
         FailingRecord, FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryIdentityLinks, InMemoryUserDirectory, SeqIds, seed_org, seed_project, seed_team, tenancy_nodes, test_stamp,
     };
     use chrono::{TimeZone, Utc};
-    use paigasus_iam_core::{AuditLog, Email, Membership, OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, User};
+    use paigasus_iam_core::{AuditLog, Email, GrantScope, Membership, OrganizationId, PrincipalId, PrincipalStatus, ProjectId, RoleGrant, TeamId, User};
     use uuid::Uuid;
 
     fn pid(n: u128) -> PrincipalId {
@@ -312,10 +359,162 @@ mod tests {
         fn allow_root(&self) {
             self.authz.allow(Action::SearchUsers, &root_prn());
         }
+
+        fn grant(&self, n: u128, role: &str, scope: GrantScope) {
+            self.dir.seed_grant(RoleGrant {
+                id: Uuid::from_u128(5000 + n),
+                principal: pid(n),
+                role_key: role.to_string(),
+                scope,
+                linked_policy_id: format!("grant:{n}"),
+                created_at: Utc.timestamp_opt(0, 0).unwrap(),
+            });
+        }
     }
 
     fn ids(page: &UserSearchPage) -> Vec<PrincipalId> {
         page.users.iter().map(|u| u.principal_id.clone()).collect()
+    }
+
+    fn strs(prns: &[PrincipalId]) -> Vec<String> {
+        prns.iter().map(PrincipalId::canonical).collect()
+    }
+
+    fn sorted(users: Vec<UserSummary>) -> Vec<PrincipalId> {
+        let mut v: Vec<PrincipalId> = users.into_iter().map(|u| u.principal_id).collect();
+        v.sort_by_key(PrincipalId::canonical);
+        v
+    }
+
+    #[tokio::test]
+    async fn an_unscoped_batch_get_needs_search_users_at_root() {
+        let f = fixture();
+        f.user(10, "a@x.io", "Amy");
+        let ask = strs(&[pid(10)]);
+        let err = f.svc.batch_get(&actor(), "", &ask).await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert_eq!(f.authz.checks(), vec![(Action::SearchUsers, root_prn().canonical())]);
+        f.allow_root();
+        assert_eq!(f.svc.batch_get(&actor(), "", &ask).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_scoped_batch_get_needs_list_memberships_on_the_stored_node() {
+        let f = fixture();
+        let o1 = TenancyNodeRef::Organization(f.tree.o1.clone());
+        f.user(10, "a@x.io", "Amy");
+        f.member(10, o1.clone());
+        let ask = strs(&[pid(10)]);
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        assert_eq!(f.svc.batch_get(&actor(), &o1.canonical(), &ask).await.unwrap().len(), 1);
+        assert_eq!(f.authz.checks(), vec![(Action::ListMemberships, o1.canonical())]);
+        assert_eq!(f.svc.batch_get(&actor(), "", &ask).await.unwrap_err(), TenancyError::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn a_denied_caller_with_bad_input_gets_forbidden() {
+        let f = fixture();
+        let o1 = f.tree.o1.prn().canonical();
+        let valid = pid(10).canonical();
+        let inputs: Vec<Vec<String>> = vec![vec![], vec![valid.clone(); 201], vec!["garbage".to_string()], vec![String::new()]];
+        for input in inputs {
+            assert_eq!(f.svc.batch_get(&actor(), "", &input).await.unwrap_err(), TenancyError::Forbidden);
+            assert_eq!(f.svc.batch_get(&actor(), &o1, &input).await.unwrap_err(), TenancyError::Forbidden);
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_or_more_than_two_hundred_prns_is_invalid_pagination() {
+        let f = fixture();
+        f.allow_root();
+        let distinct = |n: u128| -> Vec<String> { (0..n).map(|i| pid(1000 + i).canonical()).collect() };
+        assert_eq!(f.svc.batch_get(&actor(), "", &[]).await.unwrap_err(), TenancyError::InvalidPagination);
+        assert_eq!(f.svc.batch_get(&actor(), "", &distinct(201)).await.unwrap_err(), TenancyError::InvalidPagination);
+        assert!(f.svc.batch_get(&actor(), "", &distinct(200)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_limit_counts_the_raw_list_and_duplicates_are_removed() {
+        let f = fixture();
+        f.allow_root();
+        f.user(1000, "a@x.io", "Amy");
+        f.user(1001, "b@x.io", "Ben");
+        let twice = |n: u128| -> Vec<String> { (0..n).flat_map(|i| [pid(1000 + i).canonical(), pid(1000 + i).canonical()]).collect() };
+        assert_eq!(f.svc.batch_get(&actor(), "", &twice(150)).await.unwrap_err(), TenancyError::InvalidPagination);
+        let got = f.svc.batch_get(&actor(), "", &twice(100)).await.unwrap();
+        assert_eq!(sorted(got), vec![pid(1000), pid(1001)]);
+    }
+
+    #[tokio::test]
+    async fn a_prn_that_is_not_an_iam_principal_is_invalid_prn() {
+        let f = fixture();
+        f.allow_root();
+        f.user(10, "a@x.io", "Amy");
+        let valid = pid(10).canonical();
+        for bad in [vec!["not-a-prn".to_string()], vec![f.tree.o1.prn().canonical()], vec![valid.clone(), "  ".to_string()]] {
+            let err = f.svc.batch_get(&actor(), "", &bad).await.unwrap_err();
+            assert!(matches!(err, TenancyError::InvalidPrn(_)), "{err:?}");
+        }
+        assert_eq!(f.svc.batch_get(&actor(), "", &[format!("  {valid}  ")]).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_claimed_scope_of_another_orgs_team_is_forbidden_or_a_mismatch() {
+        let f = fixture();
+        f.user(10, "a@x.io", "Amy");
+        f.member(10, TenancyNodeRef::Team(f.tree.t2.clone()));
+        let claimed = TeamId::from_parts(f.tree.o1.uuid(), f.tree.t2.uuid());
+        let claimed_prn = claimed.prn().canonical();
+        let ask = strs(&[pid(10)]);
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        assert_eq!(f.svc.batch_get(&actor(), &claimed_prn, &ask).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(f.authz.checks(), vec![(Action::ListMemberships, f.tree.t2.prn().canonical())]);
+        f.authz.allow(Action::ListMemberships, f.tree.t2.prn());
+        assert_eq!(f.svc.batch_get(&actor(), &claimed_prn, &ask).await.unwrap_err(), TenancyError::PrnMismatch);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_scope_node_is_not_found_for_batch_get() {
+        let f = fixture();
+        let unknown = OrganizationId::from_uuid(Uuid::from_u128(999));
+        let err = f.svc.batch_get(&actor(), &unknown.prn().canonical(), &strs(&[pid(10)])).await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+    }
+
+    #[tokio::test]
+    async fn batch_get_returns_grant_only_users_and_leaves_out_the_rest() {
+        let f = fixture();
+        for (n, e) in [(10, "a"), (11, "b"), (12, "c"), (20, "d")] {
+            f.user(n, &format!("{e}@x.io"), e);
+        }
+        f.dir.seed_service_account(pid(20));
+        f.member(10, TenancyNodeRef::Organization(f.tree.o1.clone()));
+        f.grant(11, "team_admin", GrantScope::Node(TenancyNodeRef::Team(f.tree.t1.clone())));
+        f.member(12, TenancyNodeRef::Organization(f.tree.o2.clone()));
+        f.member(20, TenancyNodeRef::Organization(f.tree.o1.clone()));
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        let ask = strs(&[pid(10), pid(11), pid(12), pid(999), pid(20)]);
+        let got = f.svc.batch_get(&actor(), &f.tree.o1.prn().canonical(), &ask).await.unwrap();
+        assert_eq!(sorted(got), vec![pid(10), pid(11)]);
+    }
+
+    #[tokio::test]
+    async fn a_scoped_search_finds_a_grant_only_user() {
+        let f = fixture();
+        f.user(11, "b@x.io", "Ben");
+        f.grant(11, "team_admin", GrantScope::Node(TenancyNodeRef::Team(f.tree.t1.clone())));
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        let page = f.svc.search(&actor(), "", &f.tree.o1.prn().canonical(), "", 10).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(11)]);
+    }
+
+    #[tokio::test]
+    async fn batch_get_writes_no_audit_record() {
+        let f = fixture();
+        f.allow_root();
+        f.user(10, "a@x.io", "Amy");
+        assert_eq!(f.svc.batch_get(&actor(), "", &strs(&[pid(10)])).await.unwrap().len(), 1);
+        assert!(f.audit.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

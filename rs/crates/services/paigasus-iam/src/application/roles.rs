@@ -41,6 +41,7 @@
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::memberships::parse_principal_prn;
 use crate::application::pagination::Page;
 use crate::application::principal_kind::PrincipalKindFilter;
 use paigasus_iam_core::authz::model::root_prn;
@@ -55,22 +56,6 @@ use uuid::Uuid;
 
 /// The system role of the agent host decision path. Only a platform admin grants it (SMA-793 sweep).
 const AGENT_HOST_ROLE_KEY: &str = "agent_host";
-
-/// Parses a raw principal PRN string: must be syntactically valid (else `InvalidPrn` with the
-/// kernel's stable error-kind token), and must be service `"iam"`, resource type
-/// `"principal"` (else `InvalidPrn` with the PRN's canonical form). Like
-/// `application::memberships::parse_principal_prn`, it checks ONLY the syntax, the service and
-/// the type — duplicated rather than shared across modules (a five-line pure parse). For
-/// `grant`, [`RoleService::resolve_principal`] confirms the region and the organization slot
-/// against the stored principal (SMA-649); [`RoleService::list`] does the same for a principal
-/// filter (SMA-649 §4.8).
-fn parse_principal_prn(raw: &str) -> Result<PrincipalId, TenancyError> {
-    let prn = Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
-    if prn.service() != "iam" || prn.resource_type() != "principal" {
-        return Err(TenancyError::InvalidPrn(prn.canonical()));
-    }
-    Ok(PrincipalId::from_prn(prn))
-}
 
 /// Parses a raw grant-scope PRN string into a [`GrantScope`]: the synthetic Root sentinel's
 /// own canonical PRN maps to `GrantScope::Root`; anything else must parse as a tenancy-node

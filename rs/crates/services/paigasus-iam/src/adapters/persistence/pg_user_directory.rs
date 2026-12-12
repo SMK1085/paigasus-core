@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Postgres-backed `UserDirectory` (SMA-928). One statement per scope kind.
+//! Postgres-backed `UserDirectory` (SMA-928). One scope predicate, shared by `search` and `get_many`.
 //!
 //! - The match is `lower(col) LIKE lower($1) ESCAPE '\'` on the email and the display name.
 //!   `like_pattern` escapes the three LIKE wildcards, so `%`, `_` and `\` match literally.
-//! - The scope predicate is an `EXISTS` over `"membership"`, not a join. A user with three
-//!   memberships in scope is still one row.
+//! - The scope predicate is `EXISTS` over `"membership"` OR `EXISTS` over `"role_grant"`, not a
+//!   join. A user with three memberships and two grants in scope is still one row. A Root grant
+//!   never matches a node scope, because its scope id columns are NULL.
+//! - `get_many` reads the same rows by PRN (`p.prn IN (…)`) with the same scope predicate. Each
+//!   PRN binds as a text value, so a PRN with a region slot does not match a stored PRN.
 //! - The order and the keyset cursor use `COLLATE "C"`, so they compare in byte order. The
 //!   in-memory fake sorts by bytes too.
 //! - Only the `"user"` table is read, so a service account never matches.
@@ -19,7 +22,7 @@
 
 use super::map_err;
 use async_trait::async_trait;
-use paigasus_iam_core::{PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
+use paigasus_iam_core::{PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
 use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, Value};
 
@@ -59,12 +62,50 @@ fn search_sql(scope_predicate: &str) -> String {
     )
 }
 
-const ORG_SCOPE: &str = r#"AND EXISTS (SELECT 1 FROM "membership" m WHERE m.principal_id = u.principal_id
-        AND (m.org_id = $5 OR m.team_id IN (SELECT id FROM "team" WHERE org_id = $5)
-             OR m.project_id IN (SELECT id FROM "project" WHERE org_id = $5)))"#;
-const TEAM_SCOPE: &str = r#"AND EXISTS (SELECT 1 FROM "membership" m WHERE m.principal_id = u.principal_id
-        AND (m.team_id = $5 OR m.project_id IN (SELECT id FROM "project" WHERE team_id = $5)))"#;
-const PROJECT_SCOPE: &str = r#"AND EXISTS (SELECT 1 FROM "membership" m WHERE m.principal_id = u.principal_id AND m.project_id = $5)"#;
+/// The scope filter for `u.principal_id`, with `$<param>` as the node uuid. It is
+/// `AND (EXISTS membership … OR EXISTS role_grant …)` over the same node set for both tables.
+fn scope_predicate(node: &TenancyNodeRef, param: usize) -> String {
+    let n = format!("${param}");
+    let node_set = |org: &str, team: &str, project: &str| match node {
+        TenancyNodeRef::Organization(_) => {
+            format!(r#"{org} = {n} OR {team} IN (SELECT id FROM "team" WHERE org_id = {n}) OR {project} IN (SELECT id FROM "project" WHERE org_id = {n})"#)
+        }
+        TenancyNodeRef::Team(_) => format!(r#"{team} = {n} OR {project} IN (SELECT id FROM "project" WHERE team_id = {n})"#),
+        TenancyNodeRef::Project(_) => format!("{project} = {n}"),
+    };
+    let membership = node_set("m.org_id", "m.team_id", "m.project_id");
+    let grant = node_set("g.scope_org_id", "g.scope_team_id", "g.scope_project_id");
+    format!(
+        r#"AND (EXISTS (SELECT 1 FROM "membership" m WHERE m.principal_id = u.principal_id AND ({membership}))
+    OR EXISTS (SELECT 1 FROM "role_grant" g WHERE g.principal_id = u.principal_id AND ({grant})))"#
+    )
+}
+
+/// The batch statement: `p.prn IN ($1, …, $n)`, then the scope predicate on `$n+1`.
+fn batch_sql(n_prns: usize, scope_predicate: &str) -> String {
+    let placeholders = (1..=n_prns).map(|i| format!("${i}")).collect::<Vec<_>>().join(", ");
+    format!(
+        r#"SELECT p.prn AS prn, u.email AS email, u.display_name AS display_name, p.status AS status
+  FROM "user" u JOIN "principal" p ON p.id = u.principal_id
+ WHERE p.prn IN ({placeholders})
+   {scope_predicate}"#
+    )
+}
+
+fn summary_from_row(row: &sea_orm::QueryResult) -> Result<UserSummary, RepositoryError> {
+    let prn: String = row.try_get("", "prn").map_err(map_err)?;
+    let email: String = row.try_get("", "email").map_err(map_err)?;
+    let display_name: String = row.try_get("", "display_name").map_err(map_err)?;
+    let status: String = row.try_get("", "status").map_err(map_err)?;
+    let principal_id = Prn::parse(&prn).map(PrincipalId::from_prn).map_err(|_| backend("a stored principal prn does not parse"))?;
+    let status = PrincipalStatus::parse(&status).ok_or_else(|| backend("a stored principal status is unknown"))?;
+    Ok(UserSummary {
+        principal_id,
+        email,
+        display_name,
+        status,
+    })
+}
 
 #[async_trait]
 impl UserDirectory for PgUserDirectory {
@@ -76,38 +117,42 @@ impl UserDirectory for PgUserDirectory {
         let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
         let mut values: Vec<Value> = vec![like_pattern(&query.text).into(), after_name.into(), after_prn.into(), limit.into()];
         let predicate = match &query.scope {
-            None => "",
+            None => String::new(),
             Some(node) => {
                 values.push(node.resource_uuid().into());
-                match node {
-                    TenancyNodeRef::Organization(_) => ORG_SCOPE,
-                    TenancyNodeRef::Team(_) => TEAM_SCOPE,
-                    TenancyNodeRef::Project(_) => PROJECT_SCOPE,
-                }
+                scope_predicate(node, 5)
             }
         };
-        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, search_sql(predicate), values);
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, search_sql(&predicate), values);
         let rows = self.db.query_all_raw(stmt).await.map_err(map_err)?;
         rows.into_iter()
             .map(|row| {
-                let prn: String = row.try_get("", "prn").map_err(map_err)?;
-                let email: String = row.try_get("", "email").map_err(map_err)?;
-                let display_name: String = row.try_get("", "display_name").map_err(map_err)?;
-                let status: String = row.try_get("", "status").map_err(map_err)?;
                 let name_key: String = row.try_get("", "name_key").map_err(map_err)?;
-                let principal_id = Prn::parse(&prn).map(PrincipalId::from_prn).map_err(|_| backend("a stored principal prn does not parse"))?;
-                let status = PrincipalStatus::parse(&status).ok_or_else(|| backend("a stored principal status is unknown"))?;
-                Ok(UserSearchHit {
-                    user: UserSummary {
-                        principal_id,
-                        email,
-                        display_name,
-                        status,
-                    },
-                    key: UserSortKey { name_key, prn },
-                })
+                let user = summary_from_row(&row)?;
+                let key = UserSortKey {
+                    name_key,
+                    prn: row.try_get("", "prn").map_err(map_err)?,
+                };
+                Ok(UserSearchHit { user, key })
             })
             .collect()
+    }
+
+    async fn get_many(&self, query: &UserBatchQuery) -> Result<Vec<UserSummary>, RepositoryError> {
+        if query.prns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut values: Vec<Value> = query.prns.iter().map(|p| p.canonical().into()).collect();
+        let predicate = match &query.scope {
+            None => String::new(),
+            Some(node) => {
+                values.push(node.resource_uuid().into());
+                scope_predicate(node, query.prns.len() + 1)
+            }
+        };
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, batch_sql(query.prns.len(), &predicate), values);
+        let rows = self.db.query_all_raw(stmt).await.map_err(map_err)?;
+        rows.iter().map(summary_from_row).collect()
     }
 }
 
@@ -119,5 +164,25 @@ mod tests {
     fn like_pattern_escapes_the_three_wildcards() {
         assert_eq!(like_pattern("a%b_c\\d"), r"%a\%b\_c\\d%");
         assert_eq!(like_pattern(""), "%%");
+    }
+
+    #[test]
+    fn scope_predicate_uses_the_given_param_and_both_tables() {
+        let org = TenancyNodeRef::Organization(paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::from_u128(1)));
+        let team = TenancyNodeRef::Team(paigasus_iam_core::TeamId::from_parts(uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)));
+        let project = TenancyNodeRef::Project(paigasus_iam_core::ProjectId::from_parts(uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(3)));
+        for node in [org, team, project] {
+            let sql = scope_predicate(&node, 5);
+            assert!(sql.contains(r#""membership""#), "{sql}");
+            assert!(sql.contains(r#""role_grant""#), "{sql}");
+            assert!(sql.contains("$5"), "{sql}");
+            assert!(!sql.contains("$4"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn batch_sql_numbers_one_placeholder_for_each_prn() {
+        let sql = batch_sql(3, "");
+        assert!(sql.contains("p.prn IN ($1, $2, $3)"), "{sql}");
     }
 }

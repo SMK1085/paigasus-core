@@ -92,6 +92,10 @@ async fn enforce_tenancy_false_does_not_open_the_identity_routes() {
         ("/v1/users/find-by-email".to_string(), json!({"email": "someone@example.com"})),
         ("/v1/users/search".to_string(), json!({"query": "someone"})),
         (
+            "/v1/users/batch-get".to_string(),
+            json!({"principal_prns": ["prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000042"]}),
+        ),
+        (
             "/v1/users/lookup-for-membership".to_string(),
             // The org must exist: the node is loaded before the check, so a missing node is 404.
             json!({"node_prn": org.canonical(), "email": "someone@example.com"}),
