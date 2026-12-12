@@ -44,7 +44,7 @@ pub enum MembershipFilter {
 /// the service and the type. The region and the organization slot are confirmed against the
 /// stored principal by the repository (`attach_in`, `MembershipListQuery::list`,
 /// SMA-649).
-fn parse_principal_prn(raw: &str) -> Result<PrincipalId, TenancyError> {
+pub(crate) fn parse_principal_prn(raw: &str) -> Result<PrincipalId, TenancyError> {
     let prn = Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
     if prn.service() != "iam" || prn.resource_type() != "principal" {
         return Err(TenancyError::InvalidPrn(prn.canonical()));
