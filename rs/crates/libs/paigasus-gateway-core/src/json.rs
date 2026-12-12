@@ -139,7 +139,8 @@ pub(crate) fn parse_strict(bytes: &[u8]) -> Result<Value, Malformed> {
 
 /// Parse one MCP (JSON-RPC) message strictly (spec § 5.4.1). The duplicate-key, prototype-key,
 /// non-finite-number and case-fold rules hold at every depth, except below `MCP_DATA_KEYS`, where
-/// the `parse_value_strict` rules apply.
+/// the `parse_value_strict` rules apply. At every depth, the data members included, two sibling
+/// keys that are equal after case folding are refused (I1).
 pub(crate) fn parse_strict_mcp(bytes: &[u8]) -> Result<Value, Malformed> {
     parse_with(bytes, Mode::Mcp)
 }
@@ -183,6 +184,8 @@ enum Mode {
     Data,
     /// Any object of an MCP message outside the data members.
     Mcp,
+    /// An object below an MCP data member: the `Data` rules, and the MCP sibling case-fold rule.
+    McpData,
     /// The top-level object of a Responses document (spec § 7.1).
     ResponsesTop(ResponsesDoc),
     /// The `response` object of a Responses event.
@@ -291,7 +294,16 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut out = Map::new();
+        // I1: in an MCP message, two sibling keys that are equal after case folding are refused at
+        // every depth, the data members included. A case-insensitive client that keeps the last
+        // key would read another value than the one the gateway decided on.
+        let mut folded = matches!(self.0, Mode::Mcp | Mode::McpData).then(std::collections::HashSet::new);
         while let Some(k) = map.next_key::<String>()? {
+            if let Some(seen) = folded.as_mut()
+                && !seen.insert(fold(&k))
+            {
+                return Err(de::Error::custom("case_folded_sibling"));
+            }
             let child = match self.0 {
                 Mode::Envelope => {
                     check_key(&k).map_err(de::Error::custom)?;
@@ -309,10 +321,11 @@ impl<'de> Visitor<'de> for StrictVisitor {
                 }
                 Mode::Mcp => {
                     check_key_mcp(&k).map_err(de::Error::custom)?;
-                    if MCP_DATA_KEYS.contains(&k.as_str()) { Mode::Data } else { Mode::Mcp }
+                    if MCP_DATA_KEYS.contains(&k.as_str()) { Mode::McpData } else { Mode::Mcp }
                 }
-                Mode::Data if k == "__proto__" => return Err(de::Error::custom("prototype_key")),
+                Mode::Data | Mode::McpData if k == "__proto__" => return Err(de::Error::custom("prototype_key")),
                 Mode::Data => Mode::Data,
+                Mode::McpData => Mode::McpData,
                 Mode::ResponsesTop(doc) => {
                     check_key_in(&k, RESPONSES_CLASSIFIER_KEYS).map_err(de::Error::custom)?;
                     match doc {
