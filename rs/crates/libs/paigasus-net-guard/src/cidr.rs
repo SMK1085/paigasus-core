@@ -74,9 +74,21 @@ impl Cidr {
     /// canonical form of `::1` is the IPv4 address `0.0.0.1`, and `::1/128` must still match it.
     /// An IPv4-mapped address (`::ffff:0:0/96`) is judged by its IPv4 form only, so `::/0` does
     /// not allow `::ffff:127.0.0.1`.
+    ///
+    /// This is the deny-side test: it fails closed, so an IPv4 block also matches the
+    /// IPv4-compatible form (`::a.b.c.d`). Use [`Cidr::admits`] for an allow block.
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.contains_exact(canonical(ip)) || (!is_mapped(ip) && self.contains_exact(ip))
+    }
+
+    /// True when an allow block admits the address. An IPv4-mapped address reaches the IPv4
+    /// host, so it is judged by its IPv4 form only. Every other address is judged as written.
+    /// So an IPv4 block never admits an IPv4-compatible IPv6 address: `0.0.0.1/32` does not
+    /// admit `::1`, which is IPv6 loopback.
+    #[must_use]
+    pub fn admits(&self, ip: IpAddr) -> bool {
+        if is_mapped(ip) { self.contains_exact(canonical(ip)) } else { self.contains_exact(ip) }
     }
 
     fn contains_exact(&self, ip: IpAddr) -> bool {
@@ -98,6 +110,8 @@ mod tests {
         let c: Cidr = "10.20.0.0/16".parse().unwrap();
         assert!(c.contains("10.20.3.4".parse().unwrap()) && !c.contains("10.21.0.1".parse().unwrap()));
         assert!(c.contains("::ffff:10.20.0.9".parse().unwrap())); // canonical first
+        assert!(c.admits("10.20.3.4".parse().unwrap()) && c.admits("::ffff:10.20.0.9".parse().unwrap()));
+        assert!(c.contains("::a14:9".parse().unwrap()) && !c.admits("::a14:9".parse().unwrap())); // compatible
         assert!("10.20.0.1/16".parse::<Cidr>().is_err() && "10.0.0.0/33".parse::<Cidr>().is_err());
     }
 
@@ -110,7 +124,12 @@ mod tests {
         let lo: Cidr = "::1/128".parse().unwrap();
         assert!(lo.contains("::1".parse().unwrap()) && !lo.contains("::2".parse().unwrap()));
         assert!(!all6.contains("::ffff:127.0.0.1".parse().unwrap()) && !all6.contains("::ffff:169.254.169.254".parse().unwrap()));
-        assert!(lo.contains("::1".parse().unwrap()));
+        assert!(lo.contains("::1".parse().unwrap()) && lo.admits("::1".parse().unwrap()));
+        for v4 in ["0.0.0.1/32", "0.0.0.0/8", "0.0.0.0/0"] {
+            let c: Cidr = v4.parse().unwrap();
+            assert!(c.contains("::1".parse().unwrap()) && !c.admits("::1".parse().unwrap()), "{v4}");
+        }
+        assert!(!all6.admits("::ffff:127.0.0.1".parse().unwrap()));
         assert!("127.0.0.0/8".parse::<Cidr>().unwrap().contains("::ffff:127.0.0.1".parse().unwrap()));
         assert!("::1/129".parse::<Cidr>().is_err());
         assert!("10.0.0.0".parse::<Cidr>().is_err());

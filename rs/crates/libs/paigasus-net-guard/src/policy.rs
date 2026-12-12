@@ -10,6 +10,8 @@ use crate::cidr::Cidr;
 /// The address policy of one client. A denied address or an address in a `denied_nets` block always
 /// loses. Every other address needs a reason: `allow_global` (the address passes [`is_global`]) or
 /// an `allowed` block.
+/// A deny block matches through [`Cidr::contains`], which fails closed. An allow block matches
+/// through [`Cidr::admits`], so an IPv4 allow block never admits an IPv4-compatible IPv6 address.
 #[derive(Debug, Clone, Default)]
 pub struct AddressPolicy {
     pub allow_global: bool,
@@ -36,7 +38,7 @@ impl AddressPolicy {
     #[must_use]
     pub fn permits(&self, ip: IpAddr) -> bool {
         let canon = canonical(ip);
-        !self.denied.iter().any(|d| canonical(*d) == canon) && !self.denied_nets.iter().any(|c| c.contains(ip)) && ((self.allow_global && is_global(ip)) || self.allowed.iter().any(|c| c.contains(ip)))
+        !self.denied.iter().any(|d| canonical(*d) == canon) && !self.denied_nets.iter().any(|c| c.contains(ip)) && ((self.allow_global && is_global(ip)) || self.allowed.iter().any(|c| c.admits(ip)))
     }
 }
 
@@ -67,6 +69,45 @@ mod tests {
             assert!(!p.permits(ip.parse().unwrap()), "{ip}");
         }
         assert!(p.permits("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn an_ipv4_allow_block_does_not_admit_an_ipv4_compatible_ipv6_target() {
+        // `::1` is IPv6 loopback. Its IPv4-compatible reading `0.0.0.1` must not let an IPv4
+        // block admit it.
+        for block in ["0.0.0.1/32", "0.0.0.0/8", "0.0.0.0/0"] {
+            let p = AddressPolicy {
+                allowed: vec![block.parse().unwrap()],
+                ..AddressPolicy::default()
+            };
+            for ip in ["::1", "::a00:1"] {
+                assert!(!p.permits(ip.parse().unwrap()), "{block} admitted {ip}");
+            }
+        }
+        // A mapped address reaches the IPv4 host, so the IPv4 block still admits it.
+        let p = AddressPolicy {
+            allowed: vec!["10.0.0.0/8".parse().unwrap()],
+            ..AddressPolicy::default()
+        };
+        assert!(p.permits("::ffff:10.0.0.1".parse().unwrap()) && p.permits("10.0.0.1".parse().unwrap()));
+        // An IPv6 block still admits the address as written.
+        let p = AddressPolicy {
+            allowed: vec!["::1/128".parse().unwrap()],
+            ..AddressPolicy::default()
+        };
+        assert!(p.permits("::1".parse().unwrap()) && !p.permits("0.0.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn an_ipv4_deny_block_still_refuses_the_mapped_and_compatible_forms() {
+        let p = AddressPolicy {
+            allowed: vec!["::/0".parse().unwrap(), "0.0.0.0/0".parse().unwrap()],
+            denied_nets: vec!["10.0.0.0/8".parse().unwrap()],
+            ..AddressPolicy::default()
+        };
+        for ip in ["10.0.0.1", "::ffff:10.0.0.1", "::a00:1"] {
+            assert!(!p.permits(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[test]
