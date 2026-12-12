@@ -59,6 +59,10 @@ const UPDATED_BY: &str = "paigasus-egress-proxy";
 /// The token call runs between statements while the row lock is held; a `statement_timeout`
 /// would not cover it (spec §8.7).
 const IDLE_TIMEOUT_SQL: &str = "SET LOCAL idle_in_transaction_session_timeout = '15s'";
+/// The longest wait for the row lock. It is longer than the 10 s token call, so a refresh that
+/// holds the lock for a full token call does not make a waiter fail. A longer wait is a stuck
+/// holder: the waiter ends as the refresh outcome `error`.
+pub const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 /// The row lock. No expiry check here: the token row is read in the next statement.
 const LOCK_SQL: &str = "SELECT org_id, principal_id, generation, state, sealed FROM credential WHERE id = $1 FOR UPDATE";
 const TOKEN_SQL: &str = "SELECT generation, sealed, expires_at, refreshed_at, \
@@ -167,11 +171,26 @@ pub struct RefreshService {
     resolver: Arc<dyn Resolver>,
     addresses: Arc<dyn AddressPolicy>,
     states: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<TokenState>>>>,
+    /// The `lock_timeout` of the refresh transaction ([`LOCK_TIMEOUT`] outside tests).
+    lock_timeout: Duration,
 }
 
 impl RefreshService {
     pub fn new(db: DatabaseConnection, ring: Arc<KeyRing>, limits: Arc<EgressLimits>, resolver: Arc<dyn Resolver>, addresses: Arc<dyn AddressPolicy>) -> Arc<RefreshService> {
+        Self::with_lock_timeout(db, ring, limits, resolver, addresses, LOCK_TIMEOUT)
+    }
+
+    /// As [`RefreshService::new`], with another wait for the row lock (tests use a short one).
+    pub fn with_lock_timeout(
+        db: DatabaseConnection,
+        ring: Arc<KeyRing>,
+        limits: Arc<EgressLimits>,
+        resolver: Arc<dyn Resolver>,
+        addresses: Arc<dyn AddressPolicy>,
+        lock_timeout: Duration,
+    ) -> Arc<RefreshService> {
         Arc::new(RefreshService {
+            lock_timeout,
             store: PgEgressStore::new(db.clone()),
             db,
             ring,
@@ -361,6 +380,11 @@ impl RefreshService {
         txn.execute_raw(Statement::from_string(DatabaseBackend::Postgres, IDLE_TIMEOUT_SQL))
             .await
             .map_err(|e| store_failed("idle_timeout", &e))?;
+        // No wait without a limit for the row lock: a stuck holder ends this refresh as `error`.
+        let lock_timeout = format!("SET LOCAL lock_timeout = '{}ms'", self.lock_timeout.as_millis().max(1));
+        txn.execute_raw(Statement::from_string(DatabaseBackend::Postgres, lock_timeout))
+            .await
+            .map_err(|e| store_failed("lock_timeout", &e))?;
         let row = query_one(txn, LOCK_SQL, [id.into()], "lock_credential").await?.ok_or(Fail::Unusable)?;
         let read = |e: DbErr| store_failed("lock_credential", &e);
         let state: String = row.try_get("", "state").map_err(read)?;

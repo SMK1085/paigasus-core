@@ -242,17 +242,71 @@ impl Forward {
     }
 }
 
-/// True when a `WWW-Authenticate` value has the auth parameter `error="invalid_token"` (RFC 6750
-/// §3), quoted or not, in any case of the name.
+/// True when a `WWW-Authenticate` value has the auth parameter `error=invalid_token` (RFC 6750
+/// §3), as a token or a quoted string, in any case of the name.
 fn says_invalid_token(headers: &HeaderMap) -> bool {
-    headers.get_all(WWW_AUTHENTICATE).iter().filter_map(|v| v.to_str().ok()).any(|v| {
-        v.split(',').any(|param| {
-            // The first parameter follows the scheme (`Bearer error="invalid_token"`), so the
-            // name is the last word before the `=`. Spaces around the `=` are allowed.
-            param
-                .split_once('=')
-                .is_some_and(|(name, value)| name.split_whitespace().next_back().is_some_and(|name| name.eq_ignore_ascii_case("error")) && value.trim().trim_matches('"') == "invalid_token")
-        })
+    headers.get_all(WWW_AUTHENTICATE).iter().filter_map(|v| v.to_str().ok()).any(has_invalid_token)
+}
+
+/// A lexical element of a `WWW-Authenticate` value (RFC 7235 §2.1 and §4.1).
+#[derive(Debug, PartialEq)]
+enum Lex {
+    /// A token, or a scheme name.
+    Word(String),
+    /// A quoted-string, with the backslash escapes resolved.
+    Quoted(String),
+    Equals,
+}
+
+/// Split a value into words, quoted strings and `=`. A comma or a space outside a quoted
+/// string only separates; inside a quoted string it is text.
+fn lex_challenges(value: &str) -> Vec<Lex> {
+    let mut out = Vec::new();
+    let mut chars = value.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        match c {
+            ',' | ' ' | '\t' => {
+                chars.next();
+            }
+            '=' => {
+                chars.next();
+                out.push(Lex::Equals);
+            }
+            '"' => {
+                chars.next();
+                let mut text = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => text.extend(chars.next()),
+                        c => text.push(c),
+                    }
+                }
+                out.push(Lex::Quoted(text));
+            }
+            _ => {
+                let mut word = String::new();
+                while let Some(&c) = chars.peek() {
+                    if matches!(c, ',' | ' ' | '\t' | '=' | '"') {
+                        break;
+                    }
+                    word.push(c);
+                    chars.next();
+                }
+                out.push(Lex::Word(word));
+            }
+        }
+    }
+    out
+}
+
+/// True when one header value has `error` = `invalid_token` as an auth-param of any challenge.
+/// A param is a word, `=`, then a word or a quoted string; a scheme name is a word that no `=`
+/// follows.
+fn has_invalid_token(value: &str) -> bool {
+    lex_challenges(value).windows(3).any(|w| match w {
+        [Lex::Word(name), Lex::Equals, Lex::Word(v) | Lex::Quoted(v)] => name.eq_ignore_ascii_case("error") && v == "invalid_token",
+        _ => false,
     })
 }
 
@@ -364,6 +418,27 @@ mod tests {
         assert!(!says(&[r#"Bearer error="insufficient_scope""#]));
         assert!(!says(&[r#"Bearer error_description="invalid_token""#]), "another parameter");
         assert!(!says(&[r#"Bearer error="invalid_token_x""#]));
+    }
+
+    #[test]
+    fn quoting_follows_the_auth_param_syntax() {
+        let says = |value: &str| has_invalid_token(value);
+        assert!(says("Bearer error=invalid_token"), "plain");
+        assert!(says(r#"Bearer error="invalid_token""#), "quoted");
+        assert!(says(r#"BEARER ERROR="invalid_token""#), "case of the scheme and the name");
+        assert!(!says(r#"Bearer error_description="the error=invalid_token was seen""#), "text in another quoted value");
+        assert!(
+            !says(r#"Bearer error="insufficient_scope", error_description="x, error=invalid_token""#),
+            "after a comma in a quoted value"
+        );
+        assert!(
+            says(r#"Bearer error_description="a, b=c \"quoted\" d", error="invalid_token""#),
+            "a quoted value with a comma, an equals sign and an escaped quote"
+        );
+        assert!(!says(r#"Bearer error_description="a \" error=invalid_token""#), "an escaped quote does not end the value");
+        assert!(says(r#"Basic realm="x", Bearer realm="api", error="invalid_token""#), "two challenges in one value");
+        assert!(!says(r#"Basic error="x", Bearer realm="api, error=invalid_token""#));
+        assert!(says(r#"Bearer error = "invalid_token""#), "spaces around the equals sign");
     }
 
     #[test]

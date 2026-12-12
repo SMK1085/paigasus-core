@@ -132,7 +132,9 @@ answer cannot change it.
 
 The sidecar keeps the access token of each OAuth credential in memory and in `credential_token`.
 It uses a token that has 60 s or more left. One refresh runs at a time for a credential in one
-process. The database row lock does the same across sidecars. The token endpoint must use
+process. The database row lock does the same across sidecars. A refresh waits at most 15 s for
+the row lock (`lock_timeout`), then it ends as the outcome `error` and injects no token. The
+token endpoint must use
 `https`. The sidecar follows no redirect, uses no proxy and applies the address rule to the token
 host.
 
@@ -141,7 +143,8 @@ host.
 - If the endpoint rotated the refresh token and the commit fails, the credential is set to
   `needs_reauthorization` (R5). The rotated token is lost.
 - After an upstream 401, the sidecar starts a refresh when the token is older than 60 s or the
-  answer holds `error="invalid_token"`. It does not replay the request.
+  answer holds the auth parameter `error=invalid_token` (token or quoted string; text inside
+another quoted value does not count). It does not replay the request.
 
 ## Residual risks
 

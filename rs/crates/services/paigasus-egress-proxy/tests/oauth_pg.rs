@@ -192,6 +192,18 @@ impl Harness {
         sql(&self.db, "DELETE FROM credential_token").await;
     }
 
+    /// A refresh service with a short wait for the row lock.
+    fn refresh_service_with_lock_timeout(&self, lock_timeout: Duration) -> Arc<RefreshService> {
+        RefreshService::with_lock_timeout(
+            self.db.clone(),
+            support::ring_of(9),
+            limits(),
+            self.resolver.clone(),
+            Arc::new(LoopbackPolicy(IanaAddressPolicy::default())),
+            lock_timeout,
+        )
+    }
+
     fn refresh_service(&self) -> Arc<RefreshService> {
         RefreshService::new(
             self.db.clone(),
@@ -949,4 +961,49 @@ async fn a_failure_marks_only_the_token_row_that_it_read() {
     assert_eq!(h.token_row().await.unwrap().1, None);
     assert_eq!(write(read).await, 1, "the row that the refresh read gets the error");
     assert_eq!(h.token_row().await.unwrap().1.as_deref(), Some("token_endpoint_status"));
+}
+
+#[tokio::test]
+async fn a_stuck_row_lock_ends_the_refresh_as_an_error_without_a_token() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    // The same service, with a 400 ms wait for the row lock (the default is `LOCK_TIMEOUT`).
+    let refresh = h.refresh_service_with_lock_timeout(Duration::from_millis(400));
+    let cred = a.credential();
+    // Another connection holds the credential row for longer than the wait.
+    let holder = h.db.begin().await.unwrap();
+    holder
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT id FROM credential WHERE id = $1 FOR UPDATE",
+            [Uuid::from_u128(ID).into()],
+        ))
+        .await
+        .unwrap();
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let started = Instant::now();
+    let result = {
+        // The test runtime has one thread, and the refresh runs on this task.
+        let _local = metrics::set_default_local_recorder(&recorder);
+        tokio::time::timeout(Duration::from_secs(10), refresh.access_token(&cred))
+            .await
+            .expect("the refresh ended within the bound")
+    };
+    let waited = started.elapsed();
+    assert!(matches!(result, Err(RefreshError::Failed)), "{:?}", result.map(|(_, stamp)| stamp));
+    assert!(waited >= Duration::from_millis(300), "the refresh waited for the lock: {waited:?}");
+    assert!(waited < Duration::from_secs(8), "the lock wait is bounded: {waited:?}");
+    assert_eq!(h.server.token_calls(), 0, "no token call without the lock");
+    assert_eq!(h.token_row().await, None, "no token stored");
+    let outcome = |name: &str| {
+        snapshotter.snapshot().into_vec().into_iter().find_map(|(key, _, _, value)| {
+            let key = key.key();
+            let hit = key.name() == paigasus_observability::names::AGENT_HOST_EGRESS_REFRESHES_TOTAL && key.labels().any(|l| l.key() == "outcome" && l.value() == name);
+            hit.then_some(value)
+        })
+    };
+    assert_eq!(outcome("error"), Some(metrics_util::debugging::DebugValue::Counter(1)), "counted as `error`");
+    holder.rollback().await.unwrap();
 }
