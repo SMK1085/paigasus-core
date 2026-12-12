@@ -145,15 +145,24 @@ async fn the_only_active_admin_is_the_last_admin_at_every_node_kind() {
 async fn a_second_active_admin_makes_the_guard_pass() {
     for second_kind in ["user", "service_account"] {
         let Some((_pg, db, store)) = fixture().await else { return };
-        let org = u(0x100);
+        let (org, team, project) = (u(0x100), u(0x110), u(0x120));
         seed_org(&db, org).await;
+        seed_team(&db, org, team).await;
+        seed_project(&db, org, team, project).await;
         seed_principal(&db, u(1), "user", "active").await;
         seed_principal(&db, u(2), second_kind, "active").await;
-        let first = insert_grant(&store, 0xa1, u(1), "org_admin", org_scope(org)).await;
-        let second = insert_grant(&store, 0xa2, u(2), "org_admin", org_scope(org)).await;
+        let cases = [
+            ("org_admin", org_scope(org), 0xa1),
+            ("team_admin", team_scope(org, team), 0xb1),
+            ("project_admin", project_scope(org, project), 0xc1),
+        ];
+        for (role, scope, id) in cases {
+            let first = insert_grant(&store, id, u(1), role, scope.clone()).await;
+            let second = insert_grant(&store, id + 1, u(2), role, scope).await;
 
-        assert!(!guard(&db, &store, &first).await, "first, second is a {second_kind}");
-        assert!(!guard(&db, &store, &second).await, "second, first is a user");
+            assert!(!guard(&db, &store, &first).await, "{role}: first, second is a {second_kind}");
+            assert!(!guard(&db, &store, &second).await, "{role}: second, first is a user");
+        }
     }
 }
 
@@ -194,6 +203,7 @@ async fn another_role_or_another_node_does_not_count() {
     let target = insert_grant(&store, 0xa1, u(1), "org_admin", org_scope(org)).await;
     insert_grant(&store, 0xa2, u(2), "org_member", org_scope(org)).await;
     insert_grant(&store, 0xa3, u(3), "org_admin", org_scope(other_org)).await;
+    // A different role at a different node: it checks that neither counts, not one predicate.
     insert_grant(&store, 0xa4, u(4), "team_admin", team_scope(org, team)).await;
 
     assert!(guard(&db, &store, &target).await);

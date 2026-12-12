@@ -34,7 +34,6 @@ use super::entities::{organization, project, role_grant, team};
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
-use paigasus_iam_core::authz::model::NodeKind;
 use paigasus_iam_core::authz::roles::is_admin_role_at;
 use paigasus_iam_core::{AuthzError, GrantScope, LastAdminGuard, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TenancyNodeRef, Transaction};
 use paigasus_kernel::Prn;
@@ -253,27 +252,19 @@ impl RoleGrantStore for PgRoleGrantStore {
 impl LastAdminGuard for PgRoleGrantStore {
     async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError> {
         let GrantScope::Node(node) = &grant.scope else { return Ok(false) };
-        let kind = match node {
-            TenancyNodeRef::Organization(_) => NodeKind::Organization,
-            TenancyNodeRef::Team(_) => NodeKind::Team,
-            TenancyNodeRef::Project(_) => NodeKind::Project,
-        };
-        if !is_admin_role_at(&grant.role_key, kind) {
+        if !is_admin_role_at(&grant.role_key, grant.scope.kind()) {
             return Ok(false);
         }
         let txn = recover_txn(tx).map_err(map_txn_err)?;
+        let node_id = node.resource_uuid();
 
         // Statement 1: lock the node row, as rename and archive do. A second revoke at this node
-        // waits here until the first one ends.
-        let (node_id, scope_column) = match node {
-            TenancyNodeRef::Organization(id) => (id.uuid(), "scope_org_id"),
-            TenancyNodeRef::Team(id) => (id.uuid(), "scope_team_id"),
-            TenancyNodeRef::Project(id) => (id.uuid(), "scope_project_id"),
-        };
-        let exists = match node {
-            TenancyNodeRef::Organization(_) => organization::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(),
-            TenancyNodeRef::Team(_) => team::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(),
-            TenancyNodeRef::Project(_) => project::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(),
+        // waits here until the first one ends. The match also fixes the scope column of
+        // statement 2.
+        let (exists, scope_column) = match node {
+            TenancyNodeRef::Organization(_) => (organization::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(), "scope_org_id"),
+            TenancyNodeRef::Team(_) => (team::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(), "scope_team_id"),
+            TenancyNodeRef::Project(_) => (project::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(), "scope_project_id"),
         };
         if !exists {
             return Ok(false);

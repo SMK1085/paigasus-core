@@ -490,12 +490,10 @@ mod tests {
     #[test]
     fn each_admin_role_is_an_admin_role_at_its_own_node_kind_only() {
         let kinds = [NodeKind::Root, NodeKind::Organization, NodeKind::Team, NodeKind::Project];
+        let admin_pairs = [("org_admin", NodeKind::Organization), ("team_admin", NodeKind::Team), ("project_admin", NodeKind::Project)];
         for role in system_roles() {
             for kind in kinds {
-                let expected = matches!(
-                    (role.key.as_str(), kind),
-                    ("org_admin", NodeKind::Organization) | ("team_admin", NodeKind::Team) | ("project_admin", NodeKind::Project)
-                );
+                let expected = admin_pairs.contains(&(role.key.as_str(), kind));
                 assert_eq!(is_admin_role_at(&role.key, kind), expected, "{} at {kind:?}", role.key);
             }
         }

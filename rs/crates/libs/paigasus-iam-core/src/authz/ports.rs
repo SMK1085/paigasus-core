@@ -73,8 +73,10 @@ pub trait PolicyStore: Send + Sync {
 pub trait RoleGrantStore: Send + Sync {
     /// Inserts the grant row and bumps the policy generation counter.
     async fn grant(&self, g: &RoleGrant) -> Result<(), AuthzError>;
+    /// Deletes the grant in a one-shot transaction.
     ///
-    /// Does not run the [`LastAdminGuard`]. It has no production caller.
+    /// Does not run the [`LastAdminGuard`]. A production caller must run the guard first. It has
+    /// no production caller today.
     async fn revoke(&self, id: Uuid) -> Result<(), AuthzError>;
     /// Txn-scoped twin of [`RoleGrantStore::grant`] (SMA-446, Slice B — the
     /// `RoleService::grant` reference pattern): inserts the row on the caller's own `tx`,
@@ -99,7 +101,7 @@ pub trait RoleGrantStore: Send + Sync {
     async fn find(&self, id: Uuid) -> Result<Option<RoleGrant>, AuthzError>;
 }
 
-/// Refuses the removal of the last admin of a node (SMA-932). A separate port, not a
+/// Reports if a revoke removes the last admin of a node (SMA-932). The caller refuses. A separate port, not a
 /// [`RoleGrantStore`] method: that trait has many implementations, most of them test fakes.
 #[async_trait]
 pub trait LastAdminGuard: Send + Sync {
