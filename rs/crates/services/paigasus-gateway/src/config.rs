@@ -120,7 +120,23 @@ pub struct IamClientConfig {
     /// Required when `tool_policy.source` is `kind = "iam"`.
     #[serde(default)]
     pub service_credential_file: Option<String>,
+    /// `iam.call_timeout_ms`: the time limit of one authentication or authorization call, in
+    /// milliseconds. Range 100 to 30000. One timer bounds the whole call: the wait for a
+    /// connection, the response and the trailers. The audited check of the decision export gets
+    /// 2 s more, for the audit write of IAM. The policy fetches use `tool_policy.load_timeout_ms`
+    /// and take only the TCP connect limit and the TLS handshake limit from this key. One request
+    /// can make more than one IAM call in sequence, so the total wait can be more than this limit.
+    #[serde(default = "default_iam_call_timeout_ms")]
+    pub call_timeout_ms: u64,
 }
+
+/// The default of `iam.call_timeout_ms`.
+fn default_iam_call_timeout_ms() -> u64 {
+    2000
+}
+
+/// The range of `iam.call_timeout_ms`, in milliseconds.
+const IAM_CALL_TIMEOUT_MS_RANGE: std::ops::RangeInclusive<u64> = 100..=30_000;
 
 /// D8: TLS is the default transport to `paigasus-iam`'s gRPC endpoint — the introspect call
 /// carries raw caller-presented API keys, so the link must be encrypted unless an operator
@@ -154,6 +170,7 @@ impl Default for IamClientConfig {
             grpc_addr: "https://127.0.0.1:9090".to_string(),
             tls: IamTlsConfig::default(),
             service_credential_file: None,
+            call_timeout_ms: default_iam_call_timeout_ms(),
         }
     }
 }
@@ -954,6 +971,9 @@ impl GatewayConfig {
         let history_ms = self.tool_history.as_ref().map_or(0, |h| u64::try_from(h.deadline().as_millis()).unwrap_or(u64::MAX));
         self.tool_policy.detectors.validate_judge(self.tool_policy.enabled, &self.tool_interception, history_ms)?;
         self.decision_log.validate(&self.tool_policy)?;
+        if !IAM_CALL_TIMEOUT_MS_RANGE.contains(&self.iam.call_timeout_ms) {
+            return Err(format!("iam.call_timeout_ms must be between 100 and 30000 (got {})", self.iam.call_timeout_ms));
+        }
         // SMA-775: the cross-table rule that `ToolPolicyConfig::validate` cannot see (it has no `iam`).
         // A blank or padded path is refused at all times (as a blank `tool_policy.nats.creds_file` is).
         // Only "the file is required" waits for `enabled`.
@@ -3393,6 +3413,27 @@ mod tests {
             "{}\n[iam]\n{iam}\n[tool_interception]\nenabled = true\n\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n{extra}\n",
             valid_toml()
         )
+    }
+
+    #[test]
+    fn iam_call_timeout_ms_defaults_to_2000_when_the_key_is_absent() {
+        assert_eq!(IamClientConfig::default().call_timeout_ms, 2000);
+        let cfg = tp_load(&tp_iam_toml("service_credential_file = \"/k\"", "")).expect("a config with no call_timeout_ms loads");
+        assert_eq!(cfg.iam.call_timeout_ms, 2000);
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn iam_call_timeout_ms_range_is_100_to_30000() {
+        for (value, ok) in [(99_u64, false), (100, true), (30_000, true), (30_001, false)] {
+            let cfg = tp_load(&tp_iam_toml(&format!("service_credential_file = \"/k\"\ncall_timeout_ms = {value}"), "")).expect("loads");
+            assert_eq!(cfg.iam.call_timeout_ms, value);
+            match (ok, cfg.validate()) {
+                (true, Ok(())) => {}
+                (false, Err(err)) => assert!(err.contains("iam.call_timeout_ms") && err.contains(&value.to_string()), "{err}"),
+                (ok, other) => panic!("value {value}: expected ok = {ok}, got {other:?}"),
+            }
+        }
     }
 
     #[test]
