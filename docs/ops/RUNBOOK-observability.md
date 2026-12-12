@@ -1697,7 +1697,12 @@ principal. Otherwise the compromised admin can revoke the new grant first. Your 
 
      Then wait for `api_keys.introspect_cache.ttl_secs` (default 30 s). A cached key can work
      until then, for example on another replica with the `memory` cache.
-   - **User:** as a `platform_admin`, find the user with `POST /v1/users/find-by-email`. Unlink
+   - **User:** first look for a `zones.iam.backend.bootstrapAdmins` key of this user. If there is
+     one, remove it from the configuration and restart IAM **before** you unlink. Otherwise the user
+     can sign in with a changed email, and JIT gives the new user a `platform_admin` grant. The
+     removal of the key does not revoke a grant.
+
+     Then, as a `platform_admin`, find the user with `POST /v1/users/find-by-email`. Unlink
      every entry of `external_identities` with
      `POST /v1/users/<principal-uuid>/external-identities/<identity-id>/unlink`. The body needs a
      `reason`, as in the C3 example above. Then find the user again, and check that
@@ -1708,16 +1713,20 @@ principal. Otherwise the compromised admin can revoke the new grant first. Your 
 
      IAM refuses a new login while the email is the same. With a different email, JIT can make a
      new user. That user does not have the old grants.
-     **Exception:** a `zones.iam.backend.bootstrapAdmins` key gives that new user
-     `platform_admin`. Remove such a key from the configuration and restart IAM.
-2. Look for other access that the compromised admin made. An admin can grant roles to other
+2. Find and remove other access that the compromised admin made. An admin can grant roles to other
    principals, and can issue API keys for service accounts. Step 1 does not remove them.
-   - Read the audit log by `actor`, as in "Reverse a wrong link" above.
-   - List the grants of the node and of each node below it, without `role_key`.
+   - Read the audit log by `actor`, as in "Reverse a wrong link" above. An audit row of `GrantRole`
+     does not name the principal that got the role. Only the grant list names it.
+   - List the grants of the node and of each node below it, without `role_key`. If the user had a
+     `bootstrapAdmins` key, also list the `platform_admin` grants at Root. A list returns at most
+     200 rows. Use `offset` to read more.
+   - Stop the access of each unexpected holder as in step 1. Then revoke its grants. Revoke each
+     unexpected API key. Do this **before** step 3: such a holder can revoke the new grant too.
+   - If IAM refuses one of these revokes with `last-admin`, do step 3 first. Then revoke again.
 3. Do steps 2 to 4 of "Replace an admin".
-
-An unlinked user stays active. So an agent run for that user still passes the principal check at
-its start.
+4. Remove the other grants and the memberships of the compromised user in the organization. An
+   unlinked user stays active. While it has a membership or a grant there, an agent run for that
+   user still passes the principal check at its start.
 
 ### `IamRedisBreakerOpen` — Redis circuit breaker is not closed (warning)
 
