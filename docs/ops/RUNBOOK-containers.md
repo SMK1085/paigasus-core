@@ -366,9 +366,8 @@ image has the same shape as the Rust service images:
 - **The image runs as uid:gid `65532:65532`** (`USER 65532:65532`). The Rust service images `iam`,
   `gateway` and `agent-host` use the same uid (`rs/Dockerfile`'s `USER ${RUN_UID}:${RUN_UID}`,
   default 65532). The `egress-proxy` image is the exception: it runs as 65533, because it refuses
-  the worker uid 65532. So one Kubernetes `securityContext` (`runAsNonRoot: true`,
-  `runAsUser: 65532`) covers the console images and the other three Rust images, and the sidecar
-  needs `runAsUser: 65533`. `smoke_consoles` reads the
+  the worker uid 65532. So one Kubernetes `securityContext` (`runAsNonRoot: true`, `runAsUser: 65532`) covers the
+  console images and the other three Rust images. The sidecar needs `runAsUser: 65533`. `smoke_consoles` reads the
   uid of the running container with `docker top`. It fails if the uid is not `65532`.
 - **The image holds two fixed-path `.mjs` files**, `/app/entrypoint.mjs` and
   `/app/healthcheck.mjs`. The builder writes them. `ENTRYPOINT` and `HEALTHCHECK` name them

@@ -48,7 +48,8 @@ Every 30 seconds the sidecar checks each run again. The run must still pass the 
 registration. If it does not, the sidecar removes the run. The sidecar reloads a credential whose
 generation or state changed.
 
-- A credential that is disabled or deleted stops at once, also on an open tunnel.
+- A credential that is disabled or deleted stops within 30 seconds, at the next re-check. This
+  also applies to an open tunnel. The spec says "at once", so this is a delta.
 - A credential whose binding changed stops for the rest of the run. It does not return in this
   run, also when the binding returns to the old value. It works again in the next run.
 - A credential that is created or turned on during a run applies from the next run. The name
@@ -82,8 +83,8 @@ ALPN `h2` and `http/1.1`. For each request in the tunnel the sidecar does these 
 - It refuses `TRACE`, `TRACK`, `CONNECT` and every `Upgrade` except `websocket` with 405.
 - It removes the credential headers of the agent, the hop-by-hop headers, and the names in
   `strip_headers`. It builds the upstream URI from the `CONNECT` target only.
-- It injects the credential. The injected value overwrites a header of the agent. It never
-  merges.
+- It injects the credential. The injected value overwrites a header of the agent. It does not
+  merge the two values.
 - It sets `Accept-Encoding: identity` and masks the injected value in the response.
 
 An upstream error gives 502 (`upstream_error`). An address that the address rule refuses gives
@@ -92,8 +93,8 @@ sidecar waits at most 60 seconds for the response head of the upstream.
 
 An egress domain that no credential covers is intercepted and forwarded with no injection
 (outcome `passed`). A host that a credential names never takes this path, on any port. If the
-credential is not usable, the answer is 403. So the agent cannot send its own `Authorization` to
-a credential host. This rule is stricter than the match on host and port that the injection uses.
+credential is not usable, the answer is 403. So the proxy does not forward the own
+`Authorization` of the agent to a credential host. This rule is stricter than the match on host and port that the injection uses.
 It also reads the display column `hosts` of a credential to find such a host. The injection uses
 the sealed binding only.
 
@@ -134,7 +135,8 @@ host.
 
 ## Residual risks
 
-These risks are accepted. The spec numbers them R1 to R8.
+These risks are accepted. The spec names more risks. This list holds the ones that apply here:
+R1, R3, R4, R5 and R8.
 
 - **R1, use without reading.** An attacker in the worker can write a `run` row and a lease for any
   inbox and register that run. The attacker can then use the credentials of that inbox towards
@@ -171,6 +173,8 @@ Other limits of this version:
   A skew between that clock and the clock of the identity provider changes the result.
 - **A refused token.** An upstream that refuses every token with `invalid_token` causes one call
   to the identity provider for each refusal.
+- **A rotation that fails.** A commit failure after a rotation, together with `invalid_grant`,
+  sets no back-off. The effect is bounded.
 - **An open websocket.** A websocket that is open stays open after its credential is disabled or
   suspended. The re-check stops new requests only.
 - **An idle tunnel.** An HTTP/1.1 tunnel closes after 30 seconds without a request. A client dials
@@ -194,7 +198,7 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 | `http_addr` | `0.0.0.0:8087` | The address of the health and metrics server. |
 | `log_level` | `info` | The log level. |
 | `worker_uid` | `65532` | The uid of the agent-host worker. |
-| `control_socket` | none, required | Absolute. The control socket, mode 0660. The sidecar and the worker need distinct uids and one shared group. Give the socket that group, and let the parent directory allow the worker to traverse it (mode 0750 with that group). |
+| `control_socket` | none, required | Absolute. The control socket, mode 0660. The sidecar and the worker need distinct uids and one shared group. Give the socket that group. Let the parent directory allow the worker to traverse it (mode 0750 with that group). |
 | `runs_dir` | none, required | Absolute, at most 65 bytes. The directory of the run sockets. `control_socket` must not be inside it. The sidecar deletes every `*.sock` in it at start. |
 | `vault.key_files` | none, required | At least one key file. |
 | `vault.primary_key_id` | none, required | The key id that new seals use. |

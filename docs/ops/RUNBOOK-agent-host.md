@@ -634,6 +634,9 @@ WHERE t.last_error IS NOT NULL OR c.state <> 'active';
    refuses private and metadata addresses for the token endpoint, so a code `address_denied` means
    a bad endpoint address.
 4. For `commit_failed`, check the database. Then ask the owner to authorize the credential again.
+5. An upstream that refuses every token with `invalid_token` causes one call to the token endpoint
+   for each refusal. Each call counts as `ok`, so this alert stays quiet. The load on the token
+   endpoint grows. Check the upstream, not the sidecar.
 
 ### AgentHostEgressCredentialsNeedAttention
 
@@ -967,9 +970,9 @@ refusals is in `charts/paigasus/README.md`.
 The worker is the part of the agent host that runs the agents (`[worker] enabled = true`).
 
 - With the worker off, you get the HTTP API, the migration and the database metrics. The rule
-  group has nine alerts. Of the first five, three can fire, and the two sampler alerts cannot.
+  group has nine alerts. Three of the first five can fire. The two sampler alerts cannot fire.
   The four egress alerts need the egress-proxy sidecar. The chart deploys that sidecar in a later
-  issue (SMA-924), so these four cannot fire today.
+  issue (SMA-924). So these four cannot fire today.
 - With the worker on, you need four things outside the chart.
   - The agent host's own Postgres database.
   - NATS with the agent-host identities.
