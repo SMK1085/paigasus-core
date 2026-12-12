@@ -1,9 +1,6 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
 id: 'paigasus-egress-proxy-rs'
-# SMA-921: not 'application'. Moon 2.6.6 refuses an application that `dependsOn` another application
-# in every scope (production, development, build, peer: measured), and the Postgres tests need the
-# agent host.
 layer: 'application'
 language: 'rust'
 
