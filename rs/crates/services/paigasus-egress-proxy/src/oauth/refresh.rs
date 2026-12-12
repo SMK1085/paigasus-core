@@ -191,21 +191,24 @@ impl RefreshService {
         self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&credential_id);
     }
 
-    /// The access token of an OAuth credential of a run, and its stamp (ruling F6).
-    pub async fn access_token(&self, cred: &BoundCredential) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
+    /// The access token of an OAuth credential of a run, and its stamp (ruling F6). The refresh
+    /// runs in a detached task: a caller that drops its future cannot roll back a transaction
+    /// after the token endpoint rotated the refresh token.
+    pub async fn access_token(self: &Arc<Self>, cred: &Arc<BoundCredential>) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
         if !is_oauth(&cred.kind) {
             return Err(RefreshError::Unusable);
         }
         let started = Instant::now();
-        let state = self.state_of(cred.id);
-        let mut st = state.lock().await;
+        let mut st = self.state_of(cred.id).lock_owned().await;
         if let Some(hit) = st.usable(cred.generation, started) {
             return Ok(hit);
         }
         if st.in_backoff() {
             return Err(RefreshError::Failed);
         }
-        self.refresh(cred, None, &mut st).await
+        let this = Arc::clone(self);
+        let cred = Arc::clone(cred);
+        tokio::spawn(async move { this.refresh(&cred, None, &mut st).await }).await.unwrap_or(Err(RefreshError::Failed))
     }
 
     /// After an upstream 401 on a request that used the token `used`: refresh in the background

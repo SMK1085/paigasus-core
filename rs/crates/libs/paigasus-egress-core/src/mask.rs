@@ -68,8 +68,8 @@ pub struct Masker {
     longest: usize,
     /// The bytes held back from earlier chunks, at most `longest - 1`.
     carry: Zeroizing<Vec<u8>>,
-    /// The first `carry_masked` bytes of the carry lie inside an occurrence that already matched.
-    carry_masked: usize,
+    /// `carry_covered[i]`: carry byte `i` lies inside an occurrence that already matched.
+    carry_covered: Vec<bool>,
 }
 
 impl Masker {
@@ -80,7 +80,7 @@ impl Masker {
             forms,
             longest,
             carry: Zeroizing::new(Vec::new()),
-            carry_masked: 0,
+            carry_covered: Vec::new(),
         }
     }
 
@@ -95,7 +95,7 @@ impl Masker {
         let n = buf.len();
         // `covered[i]`: byte `i` lies inside an occurrence of any form.
         let mut covered = vec![false; n];
-        covered[..self.carry_masked].fill(true);
+        covered[..self.carry_covered.len()].copy_from_slice(&self.carry_covered);
         for i in 0..n {
             for form in &self.forms {
                 if buf[i..].starts_with(form) {
@@ -113,16 +113,21 @@ impl Masker {
             }
         }
         let out: Vec<u8> = (0..hold).map(|i| if covered[i] { b'*' } else { buf[i] }).collect();
-        self.carry_masked = covered[hold..].iter().take_while(|c| **c).count();
+        self.carry_covered = covered[hold..].to_vec();
         self.carry = Zeroizing::new(buf[hold..].to_vec());
         Bytes::from(out)
     }
 
     /// Release the held bytes at the end of the stream. A partial prefix is not a match.
     pub fn finish(&mut self) -> Bytes {
-        let out: Vec<u8> = self.carry.iter().enumerate().map(|(i, b)| if i < self.carry_masked { b'*' } else { *b }).collect();
+        let out: Vec<u8> = self
+            .carry
+            .iter()
+            .enumerate()
+            .map(|(i, b)| if self.carry_covered.get(i).copied().unwrap_or(false) { b'*' } else { *b })
+            .collect();
         self.carry = Zeroizing::new(Vec::new());
-        self.carry_masked = 0;
+        self.carry_covered = Vec::new();
         Bytes::from(out)
     }
 }
@@ -246,6 +251,17 @@ mod tests {
         }
         out.extend_from_slice(&m.finish());
         out
+    }
+
+    #[test]
+    fn a_match_after_a_prefix_in_the_held_bytes_is_still_masked() {
+        // The whole input is a proper prefix of the long form, so it is held to the end. The short
+        // form matches inside it, after a leading byte pair that no form covers.
+        let forms = zs(&[b"secret", b"aasecretZZ"]);
+        let out = run(&forms, &[b"aasecret"]);
+        assert!(!find(&out, b"secret"), "{out:?}");
+        let masked = mask_header_value(&HeaderValue::from_static("aasecret"), &forms);
+        assert!(!find(masked.as_bytes(), b"secret"));
     }
 
     fn find(hay: &[u8], needle: &[u8]) -> bool {

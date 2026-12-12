@@ -663,7 +663,7 @@ async fn a_stale_binding_never_reuses_a_token_of_a_newer_binding() {
         },
         injection: None,
     };
-    h.refresh_service().access_token(&fresh).await.expect("the new binding refreshes");
+    h.refresh_service().access_token(&Arc::new(fresh)).await.expect("the new binding refreshes");
     assert_eq!(h.server.token_calls(), 1);
     assert!(h.token_row().await.is_some(), "a fresh token of the new generation is stored");
 

@@ -217,7 +217,7 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 | `runs_dir` | none, required | Absolute, at most 65 bytes. The directory of the run sockets. `control_socket` must not be inside it. The sidecar deletes every `*.sock` in it at start. |
 | `vault.key_files` | none, required | At least one key file. |
 | `vault.primary_key_id` | none, required | The key id that new seals use. |
-| `allow_domains` | `[]` | The egress domains that an agent may use: `example.com` or `*.example.com`. The port is 443. A wildcard on a public suffix stops the start. |
+| `allow_domains` | `[]` | The egress domains that an agent may use: `example.com` or `*.example.com`. The port is always 443, so an egress domain works only when `allowed_ports` holds 443. Without 443 the sidecar drops every egress domain and gives no error. A wildcard on a public suffix stops the start. |
 | `allowed_ports` | `[443]` | The upstream ports that a request may reach. Not empty, 1 to 65535, no repeat. |
 | `allow_private_cidrs` | `[]` | The private ranges that a credential may reach. A sealed range must be inside one of these. |
 | `deny_cidrs` | `[]` | The ranges that no request may reach, whatever a credential says. |
@@ -228,6 +228,11 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 Keep `allow_domains`, `allowed_ports` and `allow_private_cidrs` equal to the `[egress]` values of
 the agent host. The agent host uses them to refuse a bad value at the API. The sidecar uses them
 as the real limit.
+
+Delta from spec section 7.4: the spec says that the egress port is always 443 and does not mention
+`allowed_ports`. The sidecar also requires 443 in `allowed_ports`. If `allowed_ports` has no 443,
+the sidecar drops every egress domain and gives no error. The agent host does not refuse such an
+egress domain at the API.
 
 ## Metrics and alerts
 

@@ -152,12 +152,13 @@ fn push_unique(list: &mut Vec<HostPattern>, pattern: HostPattern) {
     }
 }
 
-/// The agent's egress domains that the operator list covers. An entry that does not parse is
-/// dropped.
-pub fn egress_intersection(agent: &[String], limit: &[HostPattern]) -> Vec<HostPattern> {
+/// The agent's egress domains that the operator list covers, on a port in `allowed_ports`. An
+/// entry that does not parse is dropped.
+pub fn egress_intersection(agent: &[String], limit: &[HostPattern], allowed_ports: &[u16]) -> Vec<HostPattern> {
     let mut out = Vec::new();
     for entry in agent {
         if let Ok(pattern) = parse_domain_pattern(entry)
+            && allowed_ports.contains(&pattern.port())
             && covered_by(&pattern, limit)
         {
             push_unique(&mut out, pattern);
@@ -561,13 +562,20 @@ mod tests {
     }
 
     #[test]
+    fn egress_intersection_drops_a_port_outside_allowed_ports() {
+        let limit = limits().allow_domains;
+        let agent = vec!["api.test".to_owned()];
+        assert!(egress_intersection(&agent, &limit, &[8443]).is_empty());
+    }
+
+    #[test]
     fn egress_intersection_keeps_only_covered_entries() {
         let limit = limits().allow_domains;
         let agent: Vec<String> = ["api.test", "a.cdn.test", "*.cdn.test", "other.test", "*.other.test", "Bad.Test", "10.0.0.1", "api.test"]
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
-        let got: Vec<String> = egress_intersection(&agent, &limit).iter().map(ToString::to_string).collect();
+        let got: Vec<String> = egress_intersection(&agent, &limit, &[443]).iter().map(ToString::to_string).collect();
         assert_eq!(got, vec!["api.test:443", "a.cdn.test:443", "*.cdn.test:443"]);
     }
 }

@@ -308,7 +308,7 @@ impl RunRegistry {
         }
 
         let (bound, seen) = self.load_bound(&ctx).await.map_err(|StoreError::Unavailable| ControlErrorCode::StoreUnavailable)?;
-        let egress = egress_intersection(&ctx.egress_domains, &self.deps.limits.allow_domains);
+        let egress = egress_intersection(&ctx.egress_domains, &self.deps.limits.allow_domains, &self.deps.limits.allowed_ports);
         let mut permitted: Vec<HostPattern> = bound.usable.iter().flat_map(|c| c.binding.hosts.iter().cloned()).collect();
         permitted.extend(egress.iter().cloned());
         let ca = RunCa::new(&permitted, deadline + Duration::seconds(CA_GRACE_SECONDS)).map_err(|_| ControlErrorCode::Internal)?;
@@ -381,12 +381,15 @@ impl RunRegistry {
         for &(id, generation, skip) in &bound.skipped {
             m::credential_skipped(skip);
             if skip == Skip::AuthFailed && active.contains(&id) {
-                // A failed write leaves the row as it is; the credential stays out of the run.
-                if let Ok(true) = self.deps.store.mark_state(id, generation, CredentialState::Unreadable).await
+                // The credential stays out of the run whatever the write does.
+                // `Ok(true)`: the row now reads `unreadable`; record it, so the next check does
+                // not reload for the write of this sidecar. `Err`: the write may not have
+                // committed. Record `unreadable` anyway: the row still reads `active`, so the
+                // versions differ at the next check, which reloads and retries the guarded write.
+                // `Ok(false)`: the guard refused; the row differs already.
+                if matches!(self.deps.store.mark_state(id, generation, CredentialState::Unreadable).await, Ok(true) | Err(_))
                     && let Some(v) = seen.iter_mut().find(|v| v.id == id && v.generation == generation)
                 {
-                    // The row now reads `unreadable`; record it, so the next check does not
-                    // reload for the write of this sidecar.
                     v.state = CredentialState::Unreadable;
                 }
             }
@@ -1200,5 +1203,74 @@ mod tests {
         assert_eq!(registry.recheck_all().await.reloaded, 1, "the deletion reloads the run");
         let after = route();
         assert!(matches!(after, crate::bindings::Route::Unusable), "a deleted credential host never routes Pass: {after:?}");
+    }
+
+    /// A store whose credential 10 becomes unreadable (its seal no longer authenticates) when
+    /// `unreadable` is set, and whose `mark_state` always fails. It counts the calls.
+    struct FailingWriteStore {
+        ring: Arc<KeyRing>,
+        unreadable: AtomicBool,
+        marks: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl EgressStore for FailingWriteStore {
+        async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+            Ok(Some(RunContext {
+                org: uuid(1),
+                principal: uuid(2),
+                agent: uuid(3),
+                started_at: Utc::now(),
+                egress_domains: Vec::new(),
+            }))
+        }
+        async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            let mut row = good_row(&self.ring, 10, 1, CredentialState::Active, "api.test:443");
+            if self.unreadable.load(Ordering::SeqCst) {
+                // Sealed for generation 1, stored as generation 2: the seal does not authenticate.
+                row.generation = 2;
+            }
+            Ok(vec![row])
+        }
+        async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            let generation = if self.unreadable.load(Ordering::SeqCst) { 2 } else { 1 };
+            Ok(vec![CredentialVersion {
+                id: uuid(10),
+                generation,
+                state: CredentialState::Active,
+            }])
+        }
+        async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+            self.marks.fetch_add(1, Ordering::SeqCst);
+            Err(StoreError::Unavailable)
+        }
+        async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_unreadable_write_is_retried_at_the_next_check() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let ring = ring();
+        let store = Arc::new(FailingWriteStore {
+            ring: Arc::clone(&ring),
+            unreadable: AtomicBool::new(false),
+            marks: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let registry = RunRegistry::new(deps(store.clone(), ring, dir.path(), 8));
+        registry.register(args(6)).await.expect("registered");
+        assert_eq!(store.marks.load(Ordering::SeqCst), 0, "a readable credential is not marked");
+        store.unreadable.store(true, Ordering::SeqCst);
+        // The first check reloads, the seal fails and the write fails.
+        assert_eq!(registry.recheck_all().await.reloaded, 1);
+        assert_eq!(store.marks.load(Ordering::SeqCst), 1);
+        // The row still reads `active`, so the next check reloads and writes again.
+        let report = registry.recheck_all().await;
+        assert_eq!(report.reloaded, 1, "the next check reloads the run");
+        assert_eq!(store.marks.load(Ordering::SeqCst), 2, "the write is tried again");
+        assert!(!report.store_failed, "a failed write is not a store failure");
+        assert!(!registry.is_suspended());
+        assert!(injects(&registry, 6).is_none(), "the unreadable credential stays out of the run");
     }
 }
