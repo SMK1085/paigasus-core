@@ -1,0 +1,587 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! OAuth refresh (SMA-921, spec §8.7) end to end: a real Postgres, the HTTPS test server as the
+//! upstream host `api.test` and as the token endpoint `idp.test`, an injected resolver (every name
+//! goes to the test server) and an address policy that lets 127.0.0.1 pass. A "sidecar" is one
+//! `RunRegistry` with its own `RefreshService`; two sidecars share the database.
+
+mod support;
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use chrono::Utc;
+use http::{Request, StatusCode};
+use http_body_util::Full;
+use ipnet::IpNet;
+use paigasus_egress_core::address::AddressDenial;
+use paigasus_egress_core::seal::{self, SealedCredential};
+use paigasus_egress_core::{ClientAuth, CredentialAad, CredentialKind, HeaderPolicy};
+use paigasus_egress_proxy::bindings::BoundCredential;
+use paigasus_egress_proxy::config::EgressLimits;
+use paigasus_egress_proxy::forward::UPSTREAM_ALPN;
+use paigasus_egress_proxy::net::{AddressPolicy, IanaAddressPolicy, Resolver};
+use paigasus_egress_proxy::oauth::refresh::{RefreshError, RefreshService};
+use paigasus_egress_proxy::oauth::token_client::{TokenClient, TokenError};
+use paigasus_egress_proxy::proxy::ProxyDeps;
+use paigasus_egress_proxy::registry::{RegisterRunArgs, RunRegistry};
+use paigasus_egress_proxy::store::PgEgressStore;
+use paigasus_egress_proxy::upstream::client_tls;
+use paigasus_logging::test_support::{LogBuffer, capture_logs_at};
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait as _};
+use testcontainers::ContainerAsync;
+use testcontainers_modules::postgres::Postgres;
+use uuid::Uuid;
+
+use support::credentials::{Plain, sealed_for};
+use support::https_server::{HttpsServer, TOKEN_ERROR_DETAIL, TokenMode};
+use support::sandbox_client::{self as sandbox, H1};
+use support::schema::{Seed, credential_state, reseal_credential, seed_run, seed_sealed_credential, sql};
+
+const NAMES: &[&str] = &["api.test", "idp.test"];
+const TOKEN_URL: &str = "https://idp.test/token";
+/// The refresh token of a new credential.
+const REFRESH: &str = "refresh-token-original";
+const CLIENT_SECRET: &str = "client-secret-value";
+const ID: u128 = 100;
+
+/// Every name goes to `default`, except the names in `names`.
+struct TestResolver {
+    default: SocketAddr,
+    names: Mutex<HashMap<String, Vec<SocketAddr>>>,
+}
+
+#[async_trait::async_trait]
+impl Resolver for TestResolver {
+    async fn resolve(&self, host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok(self.names.lock().unwrap().get(host).cloned().unwrap_or_else(|| vec![self.default]))
+    }
+
+    /// The answers carry the port of the test server.
+    fn honours_answer_port(&self) -> bool {
+        true
+    }
+}
+
+/// The real policy, except that 127.0.0.1 passes.
+struct LoopbackPolicy(IanaAddressPolicy);
+
+impl AddressPolicy for LoopbackPolicy {
+    fn check(&self, ip: IpAddr, private_allow: &[IpNet]) -> Result<(), AddressDenial> {
+        if ip == IpAddr::V4(Ipv4Addr::LOCALHOST) {
+            return Ok(());
+        }
+        self.0.check(ip, private_allow)
+    }
+}
+
+struct Harness {
+    _node: ContainerAsync<Postgres>,
+    db: DatabaseConnection,
+    seed: Seed,
+    server: HttpsServer,
+    resolver: Arc<TestResolver>,
+    logs: LogBuffer,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+/// One sidecar: a registry with its own refresh service, and the run registered in it.
+struct Sidecar {
+    registry: Arc<RunRegistry>,
+    refresh: Arc<RefreshService>,
+    run: Uuid,
+    socket: PathBuf,
+    ca_pem: String,
+    _dir: tempfile::TempDir,
+}
+
+async fn harness() -> Option<Harness> {
+    let (logs, guard) = capture_logs_at(tracing::Level::DEBUG);
+    let (node, db) = support::migrated_postgres().await?;
+    let seed = seed_run(&db, &[], "podA/1/0", 7, 60, "running", 7).await;
+    let server = HttpsServer::start(NAMES).await;
+    let resolver = Arc::new(TestResolver {
+        default: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), server.port()),
+        names: Mutex::new(HashMap::new()),
+    });
+    Some(Harness {
+        _node: node,
+        db,
+        seed,
+        server,
+        resolver,
+        logs,
+        _guard: guard,
+    })
+}
+
+fn limits() -> Arc<EgressLimits> {
+    Arc::new(EgressLimits {
+        allow_domains: Vec::new(),
+        allowed_ports: vec![443],
+        allow_private_cidrs: vec!["10.0.0.0/8".parse().unwrap()],
+        deny_cidrs: Vec::new(),
+        strip_headers: Vec::new(),
+        max_runs: 8,
+        max_connections_per_run: 64,
+    })
+}
+
+/// An `OAuthRefresh` kind for `idp.test`.
+fn refresh_kind(client_auth: ClientAuth) -> CredentialKind {
+    CredentialKind::OAuthRefresh {
+        token_url: TOKEN_URL.into(),
+        client_id: "client-1".into(),
+        scopes: vec!["read".into(), "write".into()],
+        client_auth,
+    }
+}
+
+/// An `OAuthClientCredentials` kind for `idp.test`.
+fn client_credentials_kind() -> CredentialKind {
+    CredentialKind::OAuthClientCredentials {
+        token_url: TOKEN_URL.into(),
+        client_id: "client-2".into(),
+        scopes: vec!["read".into()],
+        audience: Some("api://upstream".into()),
+        client_auth: ClientAuth::ClientSecretPost,
+    }
+}
+
+fn get(path: &str) -> Request<Full<Bytes>> {
+    Request::get(path).header("host", "api.test").body(Full::new(Bytes::new())).unwrap()
+}
+
+/// `Bearer access-token-<n>`, as the test server numbers its token calls.
+fn bearer_of_call(n: usize) -> String {
+    format!("Bearer access-token-{n:08}")
+}
+
+impl Harness {
+    /// The plaintext of an OAuth credential on `api.test:443`, with the test server's CA.
+    fn plain(&self, kind: CredentialKind, secret: &str) -> Plain {
+        let plain = Plain::bearer(&["api.test:443"]).kind(kind.clone()).secret(secret).ca(&self.server.ca_pem);
+        match kind {
+            CredentialKind::OAuthRefresh { .. } => plain.client_secret(CLIENT_SECRET),
+            _ => plain,
+        }
+    }
+
+    /// Seed the credential `ID` of generation 1.
+    async fn oauth(&self, kind: CredentialKind, secret: &str) {
+        let id = Uuid::from_u128(ID);
+        let (key_id, blob) = sealed_for(&support::ring_of(9), &self.seed, id, 1, &self.plain(kind, secret).plaintext());
+        seed_sealed_credential(&self.db, id, (self.seed.org, self.seed.principal), "oauth", 1, "active", &["api.test:443"], (&key_id, &blob)).await;
+    }
+
+    /// Replace the seal of `ID` as the management API does: `generation`, the new blob, and no
+    /// token row.
+    async fn replace(&self, generation: i64, kind: CredentialKind, secret: &str) {
+        let id = Uuid::from_u128(ID);
+        let (key_id, blob) = sealed_for(&support::ring_of(9), &self.seed, id, generation, &self.plain(kind, secret).plaintext());
+        reseal_credential(&self.db, id, generation, &["api.test:443"], (&key_id, &blob)).await;
+        sql(&self.db, "DELETE FROM credential_token").await;
+    }
+
+    fn refresh_service(&self) -> Arc<RefreshService> {
+        RefreshService::new(
+            self.db.clone(),
+            support::ring_of(9),
+            limits(),
+            self.resolver.clone(),
+            Arc::new(LoopbackPolicy(IanaAddressPolicy::default())),
+        )
+    }
+
+    /// A sidecar with the run registered. `hook`: the re-check calls `RefreshService::forget`, as
+    /// in `main.rs`.
+    async fn sidecar(&self, hook: bool) -> Sidecar {
+        let refresh = self.refresh_service();
+        let limits = limits();
+        let suspended = Arc::new(AtomicBool::new(false));
+        let dir = support::short_tempdir();
+        let runs_dir = dir.path().join("runs");
+        paigasus_egress_proxy::control::clear_runs_dir(&runs_dir).unwrap();
+        let proxy = Arc::new(ProxyDeps {
+            resolver: self.resolver.clone(),
+            addresses: Arc::new(LoopbackPolicy(IanaAddressPolicy::default())),
+            limits: Arc::clone(&limits),
+            worker_uid: nix::unistd::getuid().as_raw(),
+            policy: Arc::new(HeaderPolicy::default()),
+            suspended: Arc::clone(&suspended),
+            egress_tls: client_tls(Some(&self.server.ca_pem), &UPSTREAM_ALPN).unwrap(),
+            refresh: Arc::clone(&refresh),
+        });
+        let mut deps = support::test_deps(Arc::new(PgEgressStore::new(self.db.clone())), runs_dir);
+        deps.limits = limits;
+        deps.suspended = suspended;
+        deps.proxy = proxy;
+        if hook {
+            let r = Arc::clone(&refresh);
+            deps.on_generation_change.push(Box::new(move |id| r.forget(id)));
+        }
+        let registry = RunRegistry::new(deps);
+        let reply = registry
+            .register(RegisterRunArgs {
+                run_id: self.seed.run,
+                inbox_id: self.seed.inbox,
+                lease_token: 7,
+                deadline: Utc::now() + chrono::Duration::minutes(10),
+            })
+            .await
+            .expect("registered");
+        Sidecar {
+            registry,
+            refresh,
+            run: self.seed.run,
+            socket: PathBuf::from(reply.socket_path),
+            ca_pem: reply.ca_pem,
+            _dir: dir,
+        }
+    }
+
+    async fn one(&self, sql_text: &str) -> Option<sea_orm::QueryResult> {
+        self.db
+            .query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql_text, [Uuid::from_u128(ID).into()]))
+            .await
+            .expect("query")
+    }
+
+    async fn generation(&self) -> i64 {
+        self.one("SELECT generation FROM credential WHERE id = $1").await.expect("row").try_get("", "generation").unwrap()
+    }
+
+    /// The generation and the `last_error` of the token row.
+    async fn token_row(&self) -> Option<(i64, Option<String>)> {
+        let row = self.one("SELECT generation, last_error FROM credential_token WHERE credential_id = $1").await?;
+        Some((row.try_get("", "generation").unwrap(), row.try_get("", "last_error").unwrap()))
+    }
+
+    /// The requests to `path` that the test server got.
+    fn requests_to(&self, path: &str) -> Vec<support::https_server::Recorded> {
+        self.server.requests().into_iter().filter(|r| r.path == path).collect()
+    }
+
+    /// Wait up to 5 s for `token_calls() == n`.
+    async fn wait_for_token_calls(&self, n: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.server.token_calls() != n && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(self.server.token_calls(), n, "token calls");
+    }
+}
+
+impl Sidecar {
+    /// The bound credential of the run at this moment.
+    fn credential(&self) -> Arc<BoundCredential> {
+        let entry = self.registry.get(self.run).expect("the run");
+        Arc::clone(entry.current_bindings().usable.first().expect("a usable credential"))
+    }
+
+    /// `GET path` on `api.test` in a new tunnel; the status.
+    async fn get(&self, path: &str) -> StatusCode {
+        let tls = sandbox::tunnel(&self.socket, &self.ca_pem, "api.test:443", "api.test", H1).await;
+        let (response, _) = sandbox::send_h1(&mut sandbox::h1(tls).await, get(path)).await;
+        response.status()
+    }
+}
+
+#[tokio::test]
+async fn refresh_with_rotation_makes_one_call_for_ten_requests_on_two_sidecars() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    // The call is slow, so every request waits for it.
+    h.server.set_token_mode(TokenMode::Slow(Duration::from_millis(500)));
+    h.server.require_header("authorization", &bearer_of_call(1));
+    let a = Arc::new(h.sidecar(true).await);
+    let b = Arc::new(h.sidecar(true).await);
+    let mut tasks = Vec::new();
+    for sidecar in [&a, &b] {
+        for _ in 0..5 {
+            let s = Arc::clone(sidecar);
+            tasks.push(tokio::spawn(async move { s.get("/whoami").await }));
+        }
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap(), StatusCode::OK, "every request injects the one new token");
+    }
+    assert_eq!(h.server.token_calls(), 1);
+    assert_eq!(h.generation().await, 2, "the rotation moves the generation to G + 1");
+    assert_eq!(h.token_row().await, Some((2, None)));
+
+    // The new seal opens under generation 2 and holds the new refresh token and the old client secret.
+    let row = h.one("SELECT sealed FROM credential WHERE id = $1").await.unwrap();
+    let blob: Vec<u8> = row.try_get("", "sealed").unwrap();
+    let aad = CredentialAad {
+        id: Uuid::from_u128(ID),
+        org: h.seed.org,
+        principal: h.seed.principal,
+        generation: 2,
+    };
+    let opened = SealedCredential::from_plaintext(&seal::open(&support::ring_of(9), &aad.encode(), &blob).expect("opens")).expect("parses");
+    assert_eq!(opened.secret.value.as_slice(), b"refresh-token-00000001");
+    assert_eq!(opened.secret.client_secret.as_deref().map(Vec::as_slice), Some(CLIENT_SECRET.as_bytes()));
+    assert_eq!(opened.kind, refresh_kind(ClientAuth::ClientSecretBasic));
+
+    // The call used the sealed refresh token.
+    let call = &h.requests_to("/token")[0];
+    let body = String::from_utf8(call.body.to_vec()).unwrap();
+    assert!(body.contains("grant_type=refresh_token") && body.contains(&format!("refresh_token={REFRESH}")), "{body}");
+    assert!(call.headers.get("authorization").unwrap().to_str().unwrap().starts_with("Basic "));
+}
+
+#[tokio::test]
+async fn after_a_rotation_a_second_sidecar_uses_the_stored_token() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.require_header("authorization", &bearer_of_call(1));
+    let a = h.sidecar(true).await;
+    assert_eq!(a.get("/whoami").await, StatusCode::OK);
+    assert_eq!(h.server.token_calls(), 1);
+    let b = h.sidecar(true).await;
+    assert_eq!(b.get("/whoami").await, StatusCode::OK, "sidecar B injects the stored token");
+    assert_eq!(h.server.token_calls(), 1, "sidecar B made no token call");
+}
+
+#[tokio::test]
+async fn client_credentials_never_change_the_generation() {
+    let Some(h) = harness().await else { return };
+    // For client credentials the sealed `value` is the client secret.
+    h.oauth(client_credentials_kind(), CLIENT_SECRET).await;
+    h.server.require_header("authorization", &bearer_of_call(1));
+    let a = h.sidecar(true).await;
+    // The test server sends a refresh token on every answer; it is ignored here.
+    assert_eq!(a.get("/whoami").await, StatusCode::OK);
+    assert_eq!(h.generation().await, 1);
+    assert_eq!(h.token_row().await, Some((1, None)));
+    let call = &h.requests_to("/token")[0];
+    let body = String::from_utf8(call.body.to_vec()).unwrap();
+    for part in [
+        "grant_type=client_credentials",
+        "client_id=client-2",
+        &format!("client_secret={CLIENT_SECRET}"),
+        "scope=read",
+        "audience=api%3A%2F%2Fupstream",
+    ] {
+        assert!(body.contains(part), "{part} in {body}");
+    }
+    assert!(call.headers.get("authorization").is_none(), "client_secret_post sends no Authorization");
+}
+
+#[tokio::test]
+async fn invalid_grant_sets_needs_reauthorization() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_mode(TokenMode::InvalidGrant);
+    let a = h.sidecar(true).await;
+    assert_eq!(a.get("/whoami").await, StatusCode::FORBIDDEN);
+    assert_eq!(credential_state(&h.db, ID).await, ("needs_reauthorization".to_owned(), "paigasus-egress-proxy".to_owned()));
+    // The row is no longer active: the next request makes no call.
+    assert_eq!(a.get("/whoami").await, StatusCode::FORBIDDEN);
+    assert_eq!(h.server.token_calls(), 1);
+    assert!(h.requests_to("/whoami").is_empty());
+}
+
+#[tokio::test]
+async fn an_error_sets_last_error_and_a_30_second_back_off() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    // A first good refresh makes the token row (spec delta 5). Its 30 s life is under the 60 s
+    // margin, so the next request refreshes.
+    h.server.set_token_expires_in(Some(30));
+    let a = h.sidecar(true).await;
+    assert_eq!(a.get("/whoami").await, StatusCode::OK);
+    h.server.set_token_mode(TokenMode::ServerError);
+    assert_eq!(a.get("/whoami").await, StatusCode::BAD_GATEWAY);
+    assert_eq!(h.server.token_calls(), 2);
+    let (_, last_error) = h.token_row().await.expect("the token row");
+    assert_eq!(last_error.as_deref(), Some("token_endpoint_status"), "a fixed code, never the body");
+    // Inside the back-off: no call, 502.
+    assert_eq!(a.get("/whoami").await, StatusCode::BAD_GATEWAY);
+    assert_eq!(h.server.token_calls(), 2);
+    assert!(h.logs.text().contains("refresh_failed"));
+    assert!(!h.logs.text().contains(TOKEN_ERROR_DETAIL), "no log line holds the answer body");
+}
+
+#[tokio::test]
+async fn replace_credential_secret_removes_the_cached_token() {
+    // With and without the hook: the cache keys on (id, generation), not on the hook alone.
+    for hook in [true, false] {
+        let Some(h) = harness().await else { return };
+        h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+        let a = h.sidecar(hook).await;
+        assert_eq!(a.get("/whoami").await, StatusCode::OK);
+        assert_eq!(h.server.token_calls(), 1);
+        // The rotation made generation 2; the API replaces the secret with generation 3.
+        h.replace(3, refresh_kind(ClientAuth::ClientSecretBasic), "refresh-token-replaced").await;
+        a.registry.recheck_all().await;
+        assert_eq!(a.credential().generation, 3);
+        assert_eq!(a.get("/whoami").await, StatusCode::OK);
+        assert_eq!(h.server.token_calls(), 2, "hook {hook}: the next request calls the token endpoint");
+        let body = String::from_utf8(h.requests_to("/token")[1].body.to_vec()).unwrap();
+        assert!(body.contains("refresh_token=refresh-token-replaced"), "hook {hook}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_stored_access_token_opens_after_the_database_round_trip() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    // A new service has no memory: it must open the stored seal, whose AAD holds `expires_at`.
+    let fresh = h.refresh_service();
+    let (_, second) = fresh.access_token(&cred).await.expect("the stored token");
+    assert_eq!(h.server.token_calls(), 1, "the stored token opened");
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn a_token_with_a_short_lifetime_serves_the_waiting_requests() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_expires_in(Some(30));
+    h.server.set_token_mode(TokenMode::Slow(Duration::from_millis(500)));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let mut tasks = Vec::new();
+    for _ in 0..5 {
+        let (r, c) = (Arc::clone(&a.refresh), Arc::clone(&cred));
+        tasks.push(tokio::spawn(async move { r.access_token(&c).await }));
+    }
+    let mut stamps = Vec::new();
+    for task in tasks {
+        let (_, stamp) = task.await.unwrap().expect("every waiter gets a token");
+        stamps.push(stamp);
+    }
+    assert_eq!(h.server.token_calls(), 1, "one call for the burst");
+    assert!(stamps.windows(2).all(|w| w[0] == w[1]), "the waiters use the token of the refresh they waited for");
+    // The next request refreshes again: 30 s is under the 60 s margin.
+    a.refresh.access_token(&cred).await.expect("a token");
+    assert_eq!(h.server.token_calls(), 2);
+}
+
+#[tokio::test]
+async fn a_401_with_a_young_token_does_not_refresh() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.require_header("authorization", "Bearer not-the-token");
+    let a = h.sidecar(true).await;
+    assert_eq!(a.get("/whoami").await, StatusCode::UNAUTHORIZED);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.server.token_calls(), 1, "a token younger than 60 s with no invalid_token is kept");
+    assert_eq!(h.requests_to("/whoami").len(), 1);
+}
+
+#[tokio::test]
+async fn a_401_with_invalid_token_refreshes_once_without_replay() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.require_header("authorization", "Bearer not-the-token");
+    h.server.set_unauthorized_challenge(Some(r#"Bearer realm="api", error="invalid_token", error_description="expired""#));
+    let a = Arc::new(h.sidecar(true).await);
+    // Three requests with the first token, each refused.
+    let mut tasks = Vec::new();
+    for _ in 0..3 {
+        let s = Arc::clone(&a);
+        tasks.push(tokio::spawn(async move { s.get("/whoami").await }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap(), StatusCode::UNAUTHORIZED, "the 401 goes back to the agent");
+    }
+    h.wait_for_token_calls(2).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.server.token_calls(), 2, "one refresh for the three 401s of one token");
+    assert_eq!(h.requests_to("/whoami").len(), 3, "no request was replayed");
+    // The next request uses the new token.
+    h.server.require_header("authorization", &bearer_of_call(2));
+    assert_eq!(a.get("/whoami").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_token_call_times_out_after_10_seconds() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_mode(TokenMode::Slow(Duration::from_secs(30)));
+    let a = h.sidecar(true).await;
+    let started = Instant::now();
+    let result = a.refresh.access_token(&a.credential()).await;
+    let took = started.elapsed();
+    assert!(matches!(result, Err(RefreshError::Failed)), "{result:?}");
+    assert!(took >= Duration::from_secs(9) && took < Duration::from_secs(12), "{took:?}");
+}
+
+#[tokio::test]
+async fn the_token_endpoint_address_is_checked() {
+    let Some(h) = harness().await else { return };
+    h.resolver.names.lock().unwrap().insert("idp.test".into(), vec![SocketAddr::new("10.0.0.1".parse().unwrap(), 443)]);
+    let plain = h.plain(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH);
+    // The real policy, and no private range on the credential.
+    let client = TokenClient::new(&plain.kind, &plain.binding, h.resolver.clone(), Arc::new(IanaAddressPolicy::default())).expect("a client");
+    let secret = paigasus_egress_core::CredentialSecret {
+        value: zeroize::Zeroizing::new(REFRESH.as_bytes().to_vec()),
+        client_secret: None,
+    };
+    let result = client.request(&plain.kind, &secret).await;
+    assert!(matches!(result, Err(TokenError::AddressDenied)), "{result:?}");
+    assert_eq!(result.unwrap_err().code(), "address_denied");
+    assert_eq!(h.server.accepts(), 0, "no connect");
+}
+
+#[tokio::test]
+async fn a_long_token_call_holds_the_row_lock_for_less_than_the_idle_timeout() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_mode(TokenMode::Slow(Duration::from_secs(3)));
+    let a = h.sidecar(true).await;
+    let (refresh, cred) = (Arc::clone(&a.refresh), a.credential());
+    let started = Instant::now();
+    let call = tokio::spawn(async move { refresh.access_token(&cred).await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let nowait = "SELECT id FROM credential WHERE id = $1 FOR UPDATE NOWAIT";
+    let try_lock = || async {
+        let txn = h.db.begin().await.unwrap();
+        let locked = txn
+            .query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, nowait, [Uuid::from_u128(ID).into()]))
+            .await
+            .is_ok();
+        txn.rollback().await.unwrap();
+        locked
+    };
+    assert!(!try_lock().await, "the row is locked during the token call");
+    call.await.unwrap().expect("a token");
+    assert!(started.elapsed() < Duration::from_secs(15), "the lock is held for less than the idle timeout");
+    assert!(try_lock().await, "the lock ends with the refresh");
+}
+
+#[tokio::test]
+async fn a_refresh_refuses_a_binding_that_differs_from_the_run() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    // A new seal with another token URL, and no re-check yet: the run still holds the old binding.
+    let other = CredentialKind::OAuthRefresh {
+        token_url: "https://other.test/token".into(),
+        client_id: "client-1".into(),
+        scopes: vec!["read".into(), "write".into()],
+        client_auth: ClientAuth::ClientSecretBasic,
+    };
+    h.replace(2, other, REFRESH).await;
+    let result = a.refresh.access_token(&cred).await;
+    assert!(matches!(result, Err(RefreshError::Unusable)), "{result:?}");
+    assert_eq!(h.server.token_calls(), 0, "no call with a binding the run does not hold");
+
+    // The control: the same binding under a new generation refreshes.
+    h.replace(3, refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    a.refresh.access_token(&cred).await.expect("the same binding refreshes");
+    assert_eq!(h.server.token_calls(), 1);
+}

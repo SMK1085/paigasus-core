@@ -6,7 +6,7 @@
 //!
 //! Routes:
 //! - `/whoami`: 200. With a required header set (`require_header`), 401 when the request does not
-//!   carry that exact value.
+//!   carry that exact value. The 401 carries the `WWW-Authenticate` of `set_unauthorized_challenge`.
 //! - `/echo`: 200 with the request body, and the request `content-type`.
 //! - `/gzip-echo`: as `/echo`, with `content-encoding: gzip` (the body is not compressed).
 //! - `/redirect`: 302 to `https://elsewhere.test/`.
@@ -62,7 +62,12 @@ pub enum TokenMode {
     InvalidGrant,
     /// Wait, then answer as `Rotate`.
     Slow(Duration),
+    /// 500 with a JSON body that holds [`TOKEN_ERROR_DETAIL`].
+    ServerError,
 }
+
+/// The text in the body of a `ServerError` token answer. No log line and no stored error may hold it.
+pub const TOKEN_ERROR_DETAIL: &str = "idp-error-detail-text";
 
 struct State {
     accepts: AtomicUsize,
@@ -72,6 +77,8 @@ struct State {
     token_mode: Mutex<TokenMode>,
     /// `None` leaves `expires_in` out of the token answer.
     token_expires_in: Mutex<Option<u64>>,
+    /// The `WWW-Authenticate` value of a 401 from `/whoami`.
+    challenge: Mutex<Option<HeaderValue>>,
 }
 
 /// A running HTTPS test server. It stops when dropped.
@@ -115,6 +122,7 @@ impl HttpsServer {
             required_header: Mutex::new(None),
             token_mode: Mutex::new(TokenMode::Rotate),
             token_expires_in: Mutex::new(Some(3600)),
+            challenge: Mutex::new(None),
         });
         let task = tokio::spawn(accept_loop(listener, acceptor, Arc::clone(&state)));
         HttpsServer { addr, ca_pem, state, task }
@@ -148,6 +156,11 @@ impl HttpsServer {
     /// `None` leaves `expires_in` out of the token answer.
     pub fn set_token_expires_in(&self, expires_in: Option<u64>) {
         *self.state.token_expires_in.lock().expect("token expiry") = expires_in;
+    }
+
+    /// The `WWW-Authenticate` value of a 401 from `/whoami`; `None` sends none.
+    pub fn set_unauthorized_challenge(&self, value: Option<&str>) {
+        *self.state.challenge.lock().expect("challenge") = value.map(|v| HeaderValue::from_str(v).expect("a header value"));
     }
 
     /// The calls to `/token` so far.
@@ -229,7 +242,13 @@ async fn route(parts: &http::request::Parts, body: Bytes, state: &State, on_upgr
         "/whoami" => {
             let required = state.required_header.lock().expect("required header").clone();
             match required {
-                Some((name, value)) if parts.headers.get(&name) != Some(&value) => answer(StatusCode::UNAUTHORIZED, "unauthorized"),
+                Some((name, value)) if parts.headers.get(&name) != Some(&value) => {
+                    let mut response = answer(StatusCode::UNAUTHORIZED, "unauthorized");
+                    if let Some(challenge) = state.challenge.lock().expect("challenge").clone() {
+                        response.headers_mut().insert(http::header::WWW_AUTHENTICATE, challenge);
+                    }
+                    response
+                }
                 _ => answer(StatusCode::OK, "whoami"),
             }
         }
@@ -261,6 +280,9 @@ async fn token(state: &State) -> Response<Full<Bytes>> {
     let mode = *state.token_mode.lock().expect("token mode");
     match mode {
         TokenMode::InvalidGrant => return json(StatusCode::BAD_REQUEST, serde_json::json!({"error": "invalid_grant"})),
+        TokenMode::ServerError => {
+            return json(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({"error": "server_error", "error_description": TOKEN_ERROR_DETAIL}));
+        }
         TokenMode::Slow(delay) => tokio::time::sleep(delay).await,
         TokenMode::Rotate => {}
     }

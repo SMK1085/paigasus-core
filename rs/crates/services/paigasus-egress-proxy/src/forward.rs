@@ -5,9 +5,14 @@
 //! every failure itself with an error status and sets its outcome (ruling F5), so its error type
 //! is `Infallible`.
 //!
-//! [`StaticInjector`] gives the layer the credential of a tunnel. It reads the bindings of the run
-//! for each request (ruling F12): a credential that a re-check disabled, replaced or dropped
-//! stops at once, also on an open tunnel.
+//! [`RouteInjector`] gives the layer the credential of a tunnel: the static header, or the OAuth
+//! access token of the refresh service. It reads the bindings of the run for each request (ruling
+//! F12): a credential that a re-check disabled, replaced or dropped stops at once, also on an
+//! open tunnel.
+//!
+//! The 401 rule (spec §8.7): after an upstream 401 on a request that used an OAuth token, the
+//! forwarder tells the refresh service, which refreshes in the background when the token is
+//! older than 60 s or the answer says `error="invalid_token"`. The request is not replayed.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -17,19 +22,20 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use http::header::{CONNECTION, UPGRADE};
+use http::header::{CONNECTION, UPGRADE, WWW_AUTHENTICATE};
 use http::uri::Authority as UriAuthority;
 use http::{HeaderMap, HeaderName, Request, Response, StatusCode, Uri, Version};
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use paigasus_egress_core::layer::Resolved;
-use paigasus_egress_core::{Authority, InjectError, Injector, Outcome};
+use paigasus_egress_core::{Authority, InjectError, Injector, Outcome, TokenStamp};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::bindings::{BoundCredential, Route};
+use crate::oauth::refresh::{RefreshError, RefreshService};
 use crate::proxy::ProxyDeps;
 use crate::registry::RunEntry;
 use crate::upstream::{BoxBody, BoxError, CheckedConnector, ConnectError, PoolKey, UpstreamClient, UpstreamError, UpstreamPool, client_tls, connect_error, websocket_handshake};
@@ -53,32 +59,38 @@ pub fn route_credential(route: &Route) -> Option<&Arc<BoundCredential>> {
     }
 }
 
-/// The injector of a static credential or of an egress domain. Task 11 adds the OAuth injector.
-pub struct StaticInjector {
+/// The injector of a tunnel: a static credential, an OAuth credential, or none for an egress
+/// domain.
+pub struct RouteInjector {
     entry: Arc<RunEntry>,
     connect: Authority,
     /// The `(id, generation)` that the tunnel was opened for; `None` for an egress domain.
     bound: Option<(Uuid, i64)>,
+    refresh: Arc<RefreshService>,
 }
 
-impl StaticInjector {
+impl RouteInjector {
     /// `route` is the route of `connect` when the tunnel was opened (`Inject` or `Pass`).
-    pub fn new(entry: Arc<RunEntry>, connect: Authority, route: &Route) -> StaticInjector {
+    pub fn new(entry: Arc<RunEntry>, connect: Authority, route: &Route, refresh: Arc<RefreshService>) -> RouteInjector {
         let bound = route_credential(route).map(|c| (c.id, c.generation));
-        StaticInjector { entry, connect, bound }
+        RouteInjector { entry, connect, bound, refresh }
     }
 }
 
 #[async_trait]
-impl Injector for StaticInjector {
+impl Injector for RouteInjector {
     async fn injection(&self) -> Result<Option<Resolved>, InjectError> {
         // Ruling F12: the route of this request, not the route of the tunnel.
         let route = self.entry.current_bindings().route(self.connect.host(), self.connect.port());
         match (route, self.bound) {
             (Route::Inject(c), Some(bound)) if (c.id, c.generation) == bound => match &c.injection {
                 Some(injection) => Ok(Some((Arc::clone(injection), None))),
-                // An OAuth kind has no static injection; it never passes un-injected (ruling F15).
-                None => Err(InjectError::Unusable),
+                // An OAuth kind: the access token and its stamp, never an un-injected pass.
+                None => match self.refresh.access_token(&c).await {
+                    Ok((injection, stamp)) => Ok(Some((injection, Some(stamp)))),
+                    Err(RefreshError::Unusable) => Err(InjectError::Unusable),
+                    Err(RefreshError::Failed) => Err(InjectError::RefreshFailed),
+                },
             },
             (Route::Pass, None) => Ok(None),
             // The credential was disabled, replaced or dropped, or the host changed its route.
@@ -143,17 +155,22 @@ impl Forward {
         let Ok((connector, client)) = self.upstream() else {
             return answer(StatusCode::BAD_GATEWAY, Outcome::UpstreamError);
         };
+        // The stamp of the OAuth token that the layer injected, for the 401 rule.
+        let stamp = req.extensions().get::<TokenStamp>().copied();
         drop_default_port(&mut req, &self.connect);
         // The upstream connection decides h1 or h2 (ALPN); the client refuses an h2 request
         // on an h1 connection.
         *req.version_mut() = Version::HTTP_11;
         // After the policy, an `Upgrade` header is left only on a websocket handshake.
         if req.headers().contains_key(UPGRADE) {
-            return self.websocket(&connector, req).await;
+            return self.websocket(&connector, req, stamp).await;
         }
         let req = req.map(box_body);
         match tokio::time::timeout(UPSTREAM_RESPONSE_TIMEOUT, client.request(req)).await {
-            Ok(Ok(response)) => upstream_response(response),
+            Ok(Ok(response)) => {
+                self.after_answer(&response, stamp);
+                upstream_response(response)
+            }
             Ok(Err(e)) if connect_error(&e) == Some(&ConnectError::AddressDenied) => answer(StatusCode::FORBIDDEN, Outcome::DeniedIp),
             Ok(Err(_)) | Err(_) => answer(StatusCode::BAD_GATEWAY, Outcome::UpstreamError),
         }
@@ -161,7 +178,7 @@ impl Forward {
 
     /// A websocket handshake with the credential, then the two streams copied both ways. The
     /// frames are not masked (spec §8.6, R4).
-    async fn websocket(&self, connector: &CheckedConnector, mut req: Request<Incoming>) -> Response<BoxBody> {
+    async fn websocket(&self, connector: &CheckedConnector, mut req: Request<Incoming>, stamp: Option<TokenStamp>) -> Response<BoxBody> {
         let client_side = hyper::upgrade::on(&mut req);
         let req = req.map(box_body);
         match tokio::time::timeout(UPSTREAM_RESPONSE_TIMEOUT, websocket_handshake(connector, req)).await {
@@ -181,11 +198,42 @@ impl Forward {
                 response.map(box_body)
             }
             // Not `101`: the upstream answer goes back to the client.
-            Ok(Ok((response, None))) => upstream_response(response),
+            Ok(Ok((response, None))) => {
+                self.after_answer(&response, stamp);
+                upstream_response(response)
+            }
             Ok(Err(UpstreamError::Connect(ConnectError::AddressDenied))) => answer(StatusCode::FORBIDDEN, Outcome::DeniedIp),
             Ok(Err(_)) | Err(_) => answer(StatusCode::BAD_GATEWAY, Outcome::UpstreamError),
         }
     }
+}
+
+impl Forward {
+    /// The 401 rule: a 401 on a request with an OAuth token goes to the refresh service, which
+    /// checks the token age and the back-off. The request is not replayed.
+    fn after_answer(&self, response: &Response<Incoming>, stamp: Option<TokenStamp>) {
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return;
+        }
+        if let (Some(stamp), Some(credential)) = (stamp, &self.credential) {
+            self.deps.refresh.on_unauthorized(Arc::clone(credential), stamp, says_invalid_token(response.headers()));
+        }
+    }
+}
+
+/// True when a `WWW-Authenticate` value has the auth parameter `error="invalid_token"` (RFC 6750
+/// §3), quoted or not, in any case of the name.
+fn says_invalid_token(headers: &HeaderMap) -> bool {
+    headers.get_all(WWW_AUTHENTICATE).iter().filter_map(|v| v.to_str().ok()).any(|v| {
+        v.split(',').any(|param| {
+            // The first parameter follows the scheme: `Bearer error="invalid_token"`.
+            let param = param.trim();
+            let param = param.rsplit_once(' ').map_or(param, |(_, p)| p);
+            param
+                .split_once('=')
+                .is_some_and(|(name, value)| name.trim().eq_ignore_ascii_case("error") && value.trim().trim_matches('"') == "invalid_token")
+        })
+    })
 }
 
 impl tower::Service<Request<Incoming>> for Forward {
@@ -272,6 +320,26 @@ mod tests {
         let mut req = Request::get("https://api.test:8443/a").body(()).unwrap();
         drop_default_port(&mut req, &parse_connect("api.test:8443").unwrap());
         assert_eq!(req.uri(), "https://api.test:8443/a");
+    }
+
+    #[test]
+    fn only_the_error_parameter_invalid_token_counts() {
+        let says = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for v in values {
+                headers.append(WWW_AUTHENTICATE, v.parse().unwrap());
+            }
+            says_invalid_token(&headers)
+        };
+        assert!(says(&[r#"Bearer error="invalid_token""#]));
+        assert!(says(&[r#"Bearer realm="api", error="invalid_token", error_description="expired""#]));
+        assert!(says(&["Bearer realm=api,Error=invalid_token"]));
+        assert!(says(&[r#"Basic realm="x""#, r#"Bearer error="invalid_token""#]), "any of the values");
+        assert!(!says(&[]));
+        assert!(!says(&[r#"Bearer realm="api""#]));
+        assert!(!says(&[r#"Bearer error="insufficient_scope""#]));
+        assert!(!says(&[r#"Bearer error_description="invalid_token""#]), "another parameter");
+        assert!(!says(&[r#"Bearer error="invalid_token_x""#]));
     }
 
     #[test]

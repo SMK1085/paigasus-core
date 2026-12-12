@@ -22,6 +22,8 @@ pub struct Plain {
     pub kind: CredentialKind,
     pub binding: Binding,
     pub secret: Vec<u8>,
+    /// The client secret of an `OAuthRefresh` credential.
+    pub client_secret: Option<Vec<u8>>,
 }
 
 impl Plain {
@@ -40,6 +42,7 @@ impl Plain {
                 placeholder_env: None,
             },
             secret: SECRET.as_bytes().to_vec(),
+            client_secret: None,
         }
     }
 
@@ -68,6 +71,11 @@ impl Plain {
         self
     }
 
+    pub fn client_secret(mut self, secret: &str) -> Plain {
+        self.client_secret = Some(secret.as_bytes().to_vec());
+        self
+    }
+
     pub fn plaintext(self) -> Zeroizing<Vec<u8>> {
         SealedCredential {
             v: 1,
@@ -75,7 +83,7 @@ impl Plain {
             binding: self.binding,
             secret: CredentialSecret {
                 value: Zeroizing::new(self.secret),
-                client_secret: None,
+                client_secret: self.client_secret.map(Zeroizing::new),
             },
         }
         .to_plaintext()

@@ -38,7 +38,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
 
 use support::credentials::{Plain, SECRET, sealed_for};
-use support::https_server::HttpsServer;
+use support::https_server::{HttpsServer, TokenMode};
 use support::sandbox_client::{self as sandbox, H1, H2};
 use support::schema::{Seed, seed_run, seed_sealed_credential, sql};
 
@@ -205,6 +205,7 @@ impl Harness {
             policy: Arc::new(HeaderPolicy::default()),
             suspended: Arc::clone(&self.suspended),
             egress_tls: client_tls(Some(&self.server.ca_pem), &UPSTREAM_ALPN).unwrap(),
+            refresh: paigasus_egress_proxy::oauth::refresh::RefreshService::new(self.db.clone(), support::ring_of(9), Arc::clone(&limits), self.resolver.clone(), self.policy.clone()),
         });
         let mut deps = support::test_deps(Arc::new(PgEgressStore::new(self.db.clone())), self.runs_dir.clone());
         deps.limits = limits;
@@ -512,9 +513,11 @@ async fn two_matching_credentials_get_403_ambiguous_binding() {
 }
 
 #[tokio::test]
-async fn an_oauth_credential_is_refused_until_its_refresh_exists() {
-    // Ruling F15: never forwarded with no injection.
+async fn an_oauth_credential_with_no_token_is_never_forwarded() {
+    // Ruling F15: an OAuth credential whose refresh gives no token is never forwarded with no
+    // injection, so the agent's own `Authorization` never reaches the credential host.
     let Some(mut h) = harness(Case::default()).await else { return };
+    h.server.set_token_mode(TokenMode::InvalidGrant);
     let oauth = CredentialKind::OAuthRefresh {
         token_url: "https://api.test/token".into(),
         client_id: "client".into(),
@@ -527,7 +530,8 @@ async fn an_oauth_credential_is_refused_until_its_refresh_exists() {
     request.headers_mut().insert("authorization", HeaderValue::from_static("Bearer agent-own-key"));
     let (response, _) = sandbox::send_h1(&mut h.h1("api.test").await, request).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert!(h.server.requests().is_empty());
+    assert!(h.server.requests().iter().all(|r| r.path == "/token"), "only the token call reached the server");
+    assert_eq!(h.server.token_calls(), 1);
     assert!(h.logged("credential_unusable"));
 }
 

@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::audit::{log_connect, log_request};
 use crate::bindings::Route;
-use crate::forward::{Forward, StaticInjector, route_credential};
+use crate::forward::{Forward, RouteInjector, route_credential};
 use crate::proxy::ProxyDeps;
 use crate::registry::RunEntry;
 use crate::upstream::{BoxBody, UpstreamPool};
@@ -108,7 +108,7 @@ pub async fn serve(upgraded: Upgraded, connect: Authority, route: Route, leaf: A
     let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
     let cancel = ctx.entry.cancel.clone();
     let forward = Forward::new(connect.clone(), &route, Arc::clone(&ctx.deps), ctx.pool, cancel.clone(), ctx.permit);
-    let injector = Arc::new(StaticInjector::new(Arc::clone(&ctx.entry), connect.clone(), &route));
+    let injector = Arc::new(RouteInjector::new(Arc::clone(&ctx.entry), connect.clone(), &route, Arc::clone(&ctx.deps.refresh)));
     let layer = EgressPolicyLayer::new(connect.clone(), sni, Arc::clone(&ctx.deps.policy), injector);
     let service = InnerService {
         inner: layer.layer(forward),

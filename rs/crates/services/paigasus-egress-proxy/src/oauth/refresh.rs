@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The OAuth refresh service (spec §8.7). It keeps the access token of each OAuth credential in
+//! memory and in `credential_token`, and refreshes it at most once at a time per credential in
+//! the process (single flight). The database row lock makes it once at a time across sidecars.
+//!
+//! The order of one refresh:
+//! 1. A cached token with 60 s or more left is used. A waiter uses the token of the refresh it
+//!    waited for, whatever its life (ruling F16). In the back-off: `Failed`.
+//! 2. `BEGIN`, `SET LOCAL idle_in_transaction_session_timeout = '15s'`, then the credential row
+//!    `FOR UPDATE`. No row, or not `active`: `Unusable`.
+//! 3. The token row, read in a new statement after the lock (`rs/CLAUDE.md`, "Postgres fences").
+//!    A row of the credential's generation that is still fresh (and, after a 401, is not the
+//!    refused token) is opened and used: outcome `reused`.
+//! 4. Else the credential seal is opened again; its kind and binding must equal the run's
+//!    (decision D6), else `Unusable`. The token endpoint gets only that opened secret.
+//! 5. A rotated refresh token is sealed with the final generation G + 1, and the access token
+//!    with the final generation; both rows are written, then the commit: outcome `ok`.
+//! 6. `invalid_grant`: `needs_reauthorization` (guarded by `state = 'active'`), `Unusable`.
+//!    Another error: `last_error` (a fixed code), a 30 s back-off, `Failed`.
+//! 7. A failed commit after a rotation (spec R5): `needs_reauthorization`, `commit_failed`.
+//!
+//! No log line, error text or metric label holds a token, a secret or a response body.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use paigasus_egress_core::address::intersect_private;
+use paigasus_egress_core::seal::{self, SEALED_CREDENTIAL_VERSION, SealedCredential};
+use paigasus_egress_core::{AccessTokenAad, Binding, CredentialAad, CredentialKind, CredentialSecret, CredentialState, Injection, KeyRing, TokenStamp};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait as _, Value};
+use tokio::time::Instant;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::bindings::BoundCredential;
+use crate::config::EgressLimits;
+use crate::metrics as m;
+use crate::net::{AddressPolicy, Resolver};
+use crate::oauth::token_client::{TokenClient, TokenError, TokenResponse};
+use crate::store::{EgressStore as _, PgEgressStore};
+
+/// A token is used only with at least this much life left (spec §8.7).
+pub const REUSE_MARGIN: Duration = Duration::from_secs(60);
+/// The back-off after a failed refresh.
+pub const BACKOFF: Duration = Duration::from_secs(30);
+/// After a 401, a token younger than this is refreshed only on `error="invalid_token"`.
+pub const UNAUTHORIZED_MIN_AGE: Duration = Duration::from_secs(60);
+
+/// The writer name in `credential.updated_by`.
+const UPDATED_BY: &str = "paigasus-egress-proxy";
+
+/// The token call runs between statements while the row lock is held; a `statement_timeout`
+/// would not cover it (spec §8.7).
+const IDLE_TIMEOUT_SQL: &str = "SET LOCAL idle_in_transaction_session_timeout = '15s'";
+/// The row lock. No expiry check here: the token row is read in the next statement.
+const LOCK_SQL: &str = "SELECT org_id, principal_id, generation, state, sealed FROM credential WHERE id = $1 FOR UPDATE";
+const TOKEN_SQL: &str = "SELECT generation, sealed, expires_at, refreshed_at, \
+     expires_at > clock_timestamp() + interval '60 seconds' AS fresh \
+     FROM credential_token WHERE credential_id = $1";
+const ROTATE_SQL: &str = "UPDATE credential SET sealed = $2, key_id = $3, generation = $4, updated_at = now(), updated_by = $5 \
+     WHERE id = $1 AND generation = $6";
+const UPSERT_TOKEN_SQL: &str = "INSERT INTO credential_token (credential_id, generation, sealed, key_id, expires_at, refreshed_at, last_error) \
+     VALUES ($1, $2, $3, $4, $5, now(), NULL) \
+     ON CONFLICT (credential_id) DO UPDATE SET generation = EXCLUDED.generation, sealed = EXCLUDED.sealed, \
+     key_id = EXCLUDED.key_id, expires_at = EXCLUDED.expires_at, refreshed_at = EXCLUDED.refreshed_at, last_error = NULL \
+     RETURNING refreshed_at";
+/// No token row: nothing is written (spec delta 5).
+const LAST_ERROR_SQL: &str = "UPDATE credential_token SET last_error = $2 WHERE credential_id = $1";
+
+/// Why no token was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RefreshError {
+    /// The credential cannot be used (403, `credential_unusable`).
+    #[error("the credential cannot be used")]
+    Unusable,
+    /// The refresh failed or is in its back-off (502, `refresh_failed`).
+    #[error("the token refresh failed")]
+    Failed,
+}
+
+/// A token in memory.
+struct CachedToken {
+    /// The generation of the bound credential that the token was given for. A token is used only
+    /// for that generation, whether or not the re-check hook has run.
+    generation: i64,
+    injection: Arc<Injection>,
+    expires_at: DateTime<Utc>,
+    stamp: TokenStamp,
+    /// When this process got the token (ruling F16).
+    fetched: Instant,
+}
+
+/// The state of one credential. The lock holder refreshes; the others wait for it.
+#[derive(Default)]
+struct TokenState {
+    cached: Option<CachedToken>,
+    backoff_until: Option<Instant>,
+    /// The token client of `(id, generation)`; the id is the map key.
+    client: Option<(i64, Arc<TokenClient>)>,
+}
+
+impl TokenState {
+    fn in_backoff(&self) -> bool {
+        self.backoff_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// The cached token for `generation` when it has 60 s left, or when it was fetched after
+    /// `started` (the waiter waited for that refresh, ruling F16).
+    fn usable(&self, generation: i64, started: Instant) -> Option<(Arc<Injection>, TokenStamp)> {
+        let cached = self.cached.as_ref().filter(|c| c.generation == generation)?;
+        let left = (cached.expires_at - Utc::now()).to_std().unwrap_or_default();
+        (left >= REUSE_MARGIN || cached.fetched > started).then(|| (Arc::clone(&cached.injection), cached.stamp))
+    }
+}
+
+/// A token that a refresh gave.
+struct Token {
+    injection: Arc<Injection>,
+    expires_at: DateTime<Utc>,
+    stamp: TokenStamp,
+}
+
+/// What the transaction found or wrote, before the commit.
+enum Plan {
+    /// A stored token of the right generation (outcome `reused`).
+    Reuse(Token),
+    /// A new token was written. `rotated`: a new refresh token too.
+    Written { token: Token, rotated: bool, seen: i64 },
+}
+
+/// Why a refresh did not give a token.
+enum Fail {
+    Unusable,
+    /// The endpoint refused the grant; `seen` is the generation that the lock read.
+    InvalidGrant {
+        seen: i64,
+    },
+    Token(TokenError),
+    Store,
+    /// The writes or the commit failed. `rotated`: the endpoint had rotated the refresh token.
+    CommitFailed {
+        rotated: bool,
+        seen: i64,
+    },
+}
+
+/// The refresh service of the sidecar. `ProxyDeps` holds it; it holds no registry, so there is
+/// no cycle.
+pub struct RefreshService {
+    db: DatabaseConnection,
+    /// The guarded failure-state write (`state = 'active'`, ruling F17).
+    store: PgEgressStore,
+    ring: Arc<KeyRing>,
+    limits: Arc<EgressLimits>,
+    resolver: Arc<dyn Resolver>,
+    addresses: Arc<dyn AddressPolicy>,
+    states: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<TokenState>>>>,
+}
+
+impl RefreshService {
+    pub fn new(db: DatabaseConnection, ring: Arc<KeyRing>, limits: Arc<EgressLimits>, resolver: Arc<dyn Resolver>, addresses: Arc<dyn AddressPolicy>) -> Arc<RefreshService> {
+        Arc::new(RefreshService {
+            store: PgEgressStore::new(db.clone()),
+            db,
+            ring,
+            limits,
+            resolver,
+            addresses,
+            states: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn state_of(&self, id: Uuid) -> Arc<tokio::sync::Mutex<TokenState>> {
+        let mut states = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(states.entry(id).or_default())
+    }
+
+    /// The re-check hook: drop the memory of a credential whose generation or state changed. It
+    /// does not block on a refresh, does no I/O and is idempotent. The cache keys on the
+    /// generation too, so a missed call only keeps memory longer.
+    pub fn forget(&self, credential_id: Uuid) {
+        self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&credential_id);
+    }
+
+    /// The access token of an OAuth credential of a run, and its stamp (ruling F6).
+    pub async fn access_token(&self, cred: &BoundCredential) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
+        if !is_oauth(&cred.kind) {
+            return Err(RefreshError::Unusable);
+        }
+        let started = Instant::now();
+        let state = self.state_of(cred.id);
+        let mut st = state.lock().await;
+        if let Some(hit) = st.usable(cred.generation, started) {
+            return Ok(hit);
+        }
+        if st.in_backoff() {
+            return Err(RefreshError::Failed);
+        }
+        self.refresh(cred, None, &mut st).await
+    }
+
+    /// After an upstream 401 on a request that used the token `used`: refresh in the background
+    /// when the token is older than 60 s or the answer says `error="invalid_token"`, and only
+    /// outside the back-off (spec §8.7). The request is not replayed.
+    pub fn on_unauthorized(self: &Arc<Self>, cred: Arc<BoundCredential>, used: TokenStamp, invalid_token: bool) {
+        if !refresh_after_401(token_age(used, Utc::now()), invalid_token, false) {
+            return;
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let state = this.state_of(cred.id);
+            let mut st = state.lock().await;
+            if !refresh_after_401(token_age(used, Utc::now()), invalid_token, st.in_backoff()) {
+                return;
+            }
+            // Another refresh already replaced the refused token.
+            if st.cached.as_ref().is_some_and(|c| c.generation == cred.generation && c.stamp != used) {
+                return;
+            }
+            // The outcome is counted and logged inside; nobody waits for it.
+            let _ = this.refresh(&cred, Some(used), &mut st).await;
+        });
+    }
+
+    /// The token client of `cred`, built once per `(id, generation)`.
+    fn client(&self, cred: &BoundCredential, st: &mut TokenState) -> Result<Arc<TokenClient>, TokenError> {
+        if let Some((generation, client)) = &st.client
+            && *generation == cred.generation
+        {
+            return Ok(Arc::clone(client));
+        }
+        let client = Arc::new(TokenClient::new(&cred.kind, &cred.binding, Arc::clone(&self.resolver), Arc::clone(&self.addresses))?);
+        st.client = Some((cred.generation, Arc::clone(&client)));
+        Ok(client)
+    }
+
+    /// One refresh under the credential lock `st`. `force`: the stamp of a token that got a 401.
+    async fn refresh(&self, cred: &BoundCredential, force: Option<TokenStamp>, st: &mut TokenState) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
+        let result = match self.client(cred, st) {
+            Ok(client) => self.run_refresh(cred, &client, force).await,
+            Err(e) => Err(Fail::Token(e)),
+        };
+        match result {
+            Ok((token, reused)) => {
+                m::refresh(if reused { "reused" } else { "ok" });
+                let hit = (Arc::clone(&token.injection), token.stamp);
+                st.cached = Some(CachedToken {
+                    generation: cred.generation,
+                    injection: token.injection,
+                    expires_at: token.expires_at,
+                    stamp: token.stamp,
+                    fetched: Instant::now(),
+                });
+                st.backoff_until = None;
+                Ok(hit)
+            }
+            Err(Fail::Unusable) => {
+                st.cached = None;
+                Err(RefreshError::Unusable)
+            }
+            Err(Fail::InvalidGrant { seen }) => {
+                st.cached = None;
+                m::refresh("invalid_grant");
+                tracing::warn!(credential_id = %cred.id, "the token endpoint refused the grant; the credential needs a new grant");
+                self.mark_needs_reauthorization(cred.id, seen).await;
+                Err(RefreshError::Unusable)
+            }
+            Err(Fail::Token(e)) => {
+                m::refresh("error");
+                tracing::warn!(credential_id = %cred.id, code = e.code(), "the token refresh failed; back-off");
+                self.write_last_error(cred.id, e).await;
+                st.backoff_until = Some(Instant::now() + BACKOFF);
+                Err(RefreshError::Failed)
+            }
+            Err(Fail::Store) => {
+                m::refresh("error");
+                Err(RefreshError::Failed)
+            }
+            Err(Fail::CommitFailed { rotated: true, seen }) => {
+                // Spec R5: the endpoint may have spent the old refresh token.
+                st.cached = None;
+                m::refresh("commit_failed");
+                tracing::warn!(credential_id = %cred.id, "the rotated refresh token was not stored; the credential needs a new grant");
+                self.mark_needs_reauthorization(cred.id, seen).await;
+                Err(RefreshError::Failed)
+            }
+            Err(Fail::CommitFailed { rotated: false, .. }) => {
+                m::refresh("error");
+                st.backoff_until = Some(Instant::now() + BACKOFF);
+                Err(RefreshError::Failed)
+            }
+        }
+    }
+
+    /// The transaction of one refresh; `true` with the token when a stored token was reused.
+    async fn run_refresh(&self, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>) -> Result<(Token, bool), Fail> {
+        let txn = self.db.begin().await.map_err(|e| store_failed("begin", &e))?;
+        match self.in_transaction(&txn, cred, client, force).await {
+            Ok(Plan::Reuse(token)) => match txn.commit().await {
+                Ok(()) => Ok((token, true)),
+                Err(e) => {
+                    store_failed("commit", &e);
+                    Err(Fail::CommitFailed {
+                        rotated: false,
+                        seen: cred.generation,
+                    })
+                }
+            },
+            Ok(Plan::Written { token, rotated, seen }) => match txn.commit().await {
+                Ok(()) => Ok((token, false)),
+                Err(e) => {
+                    store_failed("commit", &e);
+                    Err(Fail::CommitFailed { rotated, seen })
+                }
+            },
+            Err(fail) => {
+                if let Err(e) = txn.rollback().await {
+                    store_failed("rollback", &e);
+                }
+                Err(fail)
+            }
+        }
+    }
+
+    async fn in_transaction(&self, txn: &DatabaseTransaction, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>) -> Result<Plan, Fail> {
+        let id = cred.id;
+        txn.execute_raw(Statement::from_string(DatabaseBackend::Postgres, IDLE_TIMEOUT_SQL))
+            .await
+            .map_err(|e| store_failed("idle_timeout", &e))?;
+        let row = query_one(txn, LOCK_SQL, [id.into()], "lock_credential").await?.ok_or(Fail::Unusable)?;
+        let read = |e: DbErr| store_failed("lock_credential", &e);
+        let state: String = row.try_get("", "state").map_err(read)?;
+        if CredentialState::parse(&state) != Some(CredentialState::Active) {
+            return Err(Fail::Unusable);
+        }
+        let generation: i64 = row.try_get("", "generation").map_err(read)?;
+        let aad = CredentialAad {
+            id,
+            org: row.try_get("", "org_id").map_err(read)?,
+            principal: row.try_get("", "principal_id").map_err(read)?,
+            generation,
+        };
+        let sealed = Zeroizing::new(row.try_get::<Vec<u8>>("", "sealed").map_err(read)?);
+
+        // A new statement after the lock (`rs/CLAUDE.md`, "Postgres fences").
+        if let Some(token) = query_one(txn, TOKEN_SQL, [id.into()], "read_token").await? {
+            let read = |e: DbErr| store_failed("read_token", &e);
+            let token_generation: i64 = token.try_get("", "generation").map_err(read)?;
+            let fresh: bool = token.try_get("", "fresh").map_err(read)?;
+            let refreshed_at: DateTime<Utc> = token.try_get("", "refreshed_at").map_err(read)?;
+            let refused = force.is_some_and(|used| used.refreshed_at == refreshed_at);
+            if token_generation == generation && fresh && !refused {
+                let expires_at: DateTime<Utc> = token.try_get("", "expires_at").map_err(read)?;
+                let blob = Zeroizing::new(token.try_get::<Vec<u8>>("", "sealed").map_err(read)?);
+                if let Some(injection) = self.open_token(id, generation, expires_at, &blob) {
+                    return Ok(Plan::Reuse(Token {
+                        injection,
+                        expires_at,
+                        stamp: TokenStamp { refreshed_at },
+                    }));
+                }
+            }
+        }
+
+        // The seal again, inside the transaction: only this refresh token and this binding.
+        let opened = seal::open(&self.ring, &aad.encode(), &sealed)
+            .ok()
+            .and_then(|plain| SealedCredential::from_plaintext(&plain).ok())
+            .ok_or(Fail::Unusable)?;
+        if !same_binding(&opened.kind, &opened.binding, cred, &self.limits.allow_private_cidrs) {
+            // Decision D6: the run's binding is not the stored one; the re-check reloads it.
+            tracing::warn!(credential_id = %id, "the stored credential differs from the run's binding; no refresh");
+            return Err(Fail::Unusable);
+        }
+        let response = match client.request(&opened.kind, &opened.secret).await {
+            Ok(response) => response,
+            Err(TokenError::InvalidGrant) => return Err(Fail::InvalidGrant { seen: generation }),
+            Err(e) => return Err(Fail::Token(e)),
+        };
+        self.store_token(txn, &aad, opened, response).await
+    }
+
+    /// Write the rows of a new token: the rotated refresh token first (when there is one), then
+    /// the access token, both under the final generation.
+    async fn store_token(&self, txn: &DatabaseTransaction, aad: &CredentialAad, opened: SealedCredential, response: TokenResponse) -> Result<Plan, Fail> {
+        let (id, seen) = (aad.id, aad.generation);
+        let rotation = match (&opened.kind, response.refresh_token) {
+            (CredentialKind::OAuthRefresh { .. }, Some(refresh_token)) => Some(refresh_token),
+            _ => None,
+        };
+        let rotated = rotation.is_some();
+        let fail = Fail::CommitFailed { rotated, seen };
+        let injection = match Injection::bearer(&response.access_token) {
+            Ok(injection) => Arc::new(injection),
+            // The answer was checked; only a rotated grant makes this a lost rotation.
+            Err(_) if rotated => return Err(fail),
+            Err(_) => return Err(Fail::Token(TokenError::Invalid)),
+        };
+        let final_generation = if rotated { seen + 1 } else { seen };
+        if let Some(refresh_token) = rotation {
+            let next = SealedCredential {
+                v: SEALED_CREDENTIAL_VERSION,
+                kind: opened.kind,
+                binding: opened.binding,
+                secret: CredentialSecret {
+                    value: refresh_token,
+                    client_secret: opened.secret.client_secret,
+                },
+            };
+            let aad = CredentialAad { generation: final_generation, ..*aad };
+            let blob = seal::seal(&self.ring, &aad.encode(), &next.to_plaintext()).map_err(|_| Fail::CommitFailed { rotated, seen })?;
+            let values = [id.into(), blob.bytes.into(), Value::from(blob.key_id), final_generation.into(), Value::from(UPDATED_BY), seen.into()];
+            match txn.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, ROTATE_SQL, values)).await {
+                Ok(done) if done.rows_affected() == 1 => {}
+                Ok(_) => return Err(Fail::CommitFailed { rotated, seen }),
+                Err(e) => {
+                    store_failed("rotate", &e);
+                    return Err(Fail::CommitFailed { rotated, seen });
+                }
+            }
+        }
+        let expires_at = token_expiry(Utc::now(), response.lifetime);
+        let token_aad = AccessTokenAad {
+            credential_id: id,
+            generation: final_generation,
+            expires_at_unix_micros: expires_at.timestamp_micros(),
+        };
+        let blob = seal::seal(&self.ring, &token_aad.encode(), &response.access_token).map_err(|_| Fail::CommitFailed { rotated, seen })?;
+        let values = [id.into(), final_generation.into(), blob.bytes.into(), Value::from(blob.key_id), expires_at.into()];
+        let row = query_one(txn, UPSERT_TOKEN_SQL, values, "store_token")
+            .await
+            .map_err(|_| Fail::CommitFailed { rotated, seen })?
+            .ok_or(Fail::CommitFailed { rotated, seen })?;
+        let refreshed_at: DateTime<Utc> = row.try_get("", "refreshed_at").map_err(|e| {
+            store_failed("store_token", &e);
+            Fail::CommitFailed { rotated, seen }
+        })?;
+        Ok(Plan::Written {
+            token: Token {
+                injection,
+                expires_at,
+                stamp: TokenStamp { refreshed_at },
+            },
+            rotated,
+            seen,
+        })
+    }
+
+    /// The injection of a stored access token, or `None` when its seal does not open.
+    fn open_token(&self, id: Uuid, generation: i64, expires_at: DateTime<Utc>, blob: &[u8]) -> Option<Arc<Injection>> {
+        let aad = AccessTokenAad {
+            credential_id: id,
+            generation,
+            expires_at_unix_micros: expires_at.timestamp_micros(),
+        };
+        let token = seal::open(&self.ring, &aad.encode(), blob).ok()?;
+        Injection::bearer(&token).ok().map(Arc::new)
+    }
+
+    async fn mark_needs_reauthorization(&self, id: Uuid, seen: i64) {
+        // Best effort: the store logs its own failure.
+        let _ = self.store.mark_state(id, seen, CredentialState::NeedsReauthorization).await;
+    }
+
+    async fn write_last_error(&self, id: Uuid, e: TokenError) {
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LAST_ERROR_SQL, [id.into(), Value::from(e.code())]);
+        if let Err(e) = self.db.execute_raw(stmt).await {
+            store_failed("last_error", &e);
+        }
+    }
+}
+
+fn is_oauth(kind: &CredentialKind) -> bool {
+    matches!(kind, CredentialKind::OAuthRefresh { .. } | CredentialKind::OAuthClientCredentials { .. })
+}
+
+async fn query_one<C: ConnectionTrait>(conn: &C, sql: &str, values: impl IntoIterator<Item = Value>, what: &'static str) -> Result<Option<sea_orm::QueryResult>, Fail> {
+    conn.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values))
+        .await
+        .map_err(|e| store_failed(what, &e))
+}
+
+/// Log the database text at `warn` (it holds no token: the values are bound parameters).
+fn store_failed(what: &'static str, e: &DbErr) -> Fail {
+    tracing::warn!(operation = what, error = %e, "the token store failed");
+    Fail::Store
+}
+
+/// `now + lifetime`, cut to whole microseconds: Postgres keeps microseconds, and the access-token
+/// AAD holds `expires_at`, so a stored token must open after the round trip (Review Focus 2).
+pub fn token_expiry(now: DateTime<Utc>, lifetime: Duration) -> DateTime<Utc> {
+    let expires = now + chrono::Duration::from_std(lifetime).unwrap_or(chrono::Duration::zero());
+    DateTime::from_timestamp_micros(expires.timestamp_micros()).unwrap_or(expires)
+}
+
+fn token_age(used: TokenStamp, now: DateTime<Utc>) -> Duration {
+    (now - used.refreshed_at).to_std().unwrap_or_default()
+}
+
+/// The 401 rule of spec §8.7.
+pub fn refresh_after_401(age: Duration, invalid_token: bool, in_backoff: bool) -> bool {
+    !in_backoff && (invalid_token || age > UNAUTHORIZED_MIN_AGE)
+}
+
+/// Decision D6: the opened kind and binding equal the run's. The run's private ranges are the
+/// sealed ones intersected with the operator limit, so the opened ranges are intersected first.
+fn same_binding(kind: &CredentialKind, binding: &Binding, cred: &BoundCredential, operator_private: &[ipnet::IpNet]) -> bool {
+    let effective = Binding {
+        allow_private_cidrs: intersect_private(&binding.allow_private_cidrs, operator_private),
+        ..binding.clone()
+    };
+    *kind == cred.kind && effective == cred.binding
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone as _;
+
+    use super::*;
+
+    #[test]
+    fn the_expiry_is_cut_to_whole_microseconds() {
+        let now = Utc.timestamp_opt(1_800_000_000, 123_456_789).unwrap();
+        let expires = token_expiry(now, Duration::from_secs(30));
+        assert_eq!(expires.timestamp(), 1_800_000_030);
+        assert_eq!(expires.timestamp_subsec_nanos(), 123_456_000, "no nanoseconds: Postgres keeps microseconds");
+    }
+
+    #[test]
+    fn the_401_rule() {
+        let young = Duration::from_secs(10);
+        let old = Duration::from_secs(61);
+        assert!(!refresh_after_401(young, false, false), "a young token without invalid_token is kept");
+        assert!(refresh_after_401(young, true, false), "invalid_token refreshes a young token");
+        assert!(refresh_after_401(old, false, false), "an old token refreshes");
+        assert!(!refresh_after_401(Duration::from_secs(60), false, false), "older than 60 s, not 60 s");
+        assert!(!refresh_after_401(old, true, true), "never in the back-off");
+    }
+
+    fn cred(kind: CredentialKind, binding: Binding) -> BoundCredential {
+        BoundCredential {
+            id: Uuid::nil(),
+            generation: 1,
+            kind,
+            binding,
+            secret: CredentialSecret {
+                value: Zeroizing::new(b"rt".to_vec()),
+                client_secret: None,
+            },
+            injection: None,
+        }
+    }
+
+    fn kind(url: &str) -> CredentialKind {
+        CredentialKind::OAuthRefresh {
+            token_url: url.into(),
+            client_id: "c".into(),
+            scopes: Vec::new(),
+            client_auth: Default::default(),
+        }
+    }
+
+    fn binding(private: &[&str]) -> Binding {
+        Binding {
+            hosts: vec!["api.test:443".parse().unwrap()],
+            allow_wildcard: false,
+            allow_private_cidrs: private.iter().map(|c| c.parse().unwrap()).collect(),
+            upstream_ca_pem: None,
+            placeholder_env: None,
+        }
+    }
+
+    #[test]
+    fn a_binding_that_differs_from_the_run_is_refused() {
+        let operator: Vec<ipnet::IpNet> = vec!["10.0.0.0/8".parse().unwrap()];
+        // The run holds the intersected ranges: the sealed 192.168.0.0/16 is not in it.
+        let run = cred(kind("https://idp.test/t"), binding(&["10.1.0.0/16"]));
+        assert!(same_binding(&kind("https://idp.test/t"), &binding(&["10.1.0.0/16", "192.168.0.0/16"]), &run, &operator));
+        assert!(!same_binding(&kind("https://other.test/t"), &binding(&["10.1.0.0/16"]), &run, &operator), "kind");
+        assert!(!same_binding(&kind("https://idp.test/t"), &binding(&["10.2.0.0/16"]), &run, &operator), "private ranges");
+        let mut hosts = binding(&["10.1.0.0/16"]);
+        hosts.hosts = vec!["other.test:443".parse().unwrap()];
+        assert!(!same_binding(&kind("https://idp.test/t"), &hosts, &run, &operator), "hosts");
+        let mut ca = binding(&["10.1.0.0/16"]);
+        ca.upstream_ca_pem = Some("pem".into());
+        assert!(!same_binding(&kind("https://idp.test/t"), &ca, &run, &operator), "extra CA");
+    }
+
+    #[test]
+    fn a_waiter_uses_the_token_it_waited_for() {
+        let started = Instant::now();
+        let injection = Arc::new(Injection::bearer(b"0123456789abcdef").unwrap());
+        let stamp = TokenStamp { refreshed_at: Utc::now() };
+        let state = |expires_in: i64, fetched: Instant| TokenState {
+            cached: Some(CachedToken {
+                generation: 1,
+                injection: Arc::clone(&injection),
+                expires_at: Utc::now() + chrono::Duration::seconds(expires_in),
+                stamp,
+                fetched,
+            }),
+            ..TokenState::default()
+        };
+        let later = started + Duration::from_millis(1);
+        assert!(state(30, later).usable(1, started).is_some(), "fetched after the waiter started (F16)");
+        assert!(state(30, started).usable(1, later).is_none(), "an old short-lived token is refreshed");
+        assert!(state(120, started).usable(1, later).is_some(), "60 s or more left");
+        assert!(state(120, later).usable(2, started).is_none(), "another generation never matches");
+    }
+}

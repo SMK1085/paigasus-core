@@ -17,6 +17,7 @@ pub mod keys;
 pub mod metrics;
 pub mod migrations;
 pub mod net;
+pub mod oauth;
 pub mod proxy;
 pub mod recheck;
 pub mod registry;

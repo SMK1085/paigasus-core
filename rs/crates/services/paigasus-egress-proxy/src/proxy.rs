@@ -37,6 +37,7 @@ use crate::ca::CaError;
 use crate::config::EgressLimits;
 use crate::forward::route_credential;
 use crate::net::{AddressPolicy, Resolver};
+use crate::oauth::refresh::RefreshService;
 use crate::registry::RunEntry;
 use crate::tunnel::{self, TunnelContext};
 use crate::upstream::UpstreamPool;
@@ -61,6 +62,8 @@ pub struct ProxyDeps {
     /// The client TLS config of the egress-domain path: the platform roots. A test injects its
     /// own roots here, as it injects the resolver.
     pub egress_tls: Arc<ClientConfig>,
+    /// The OAuth tokens of every run (spec §8.7).
+    pub refresh: Arc<RefreshService>,
 }
 
 /// Serve the run socket of `entry` until the run is cancelled. At most
@@ -221,5 +224,20 @@ pub(crate) fn test_proxy() -> Arc<ProxyDeps> {
         policy: Arc::new(paigasus_egress_core::HeaderPolicy::default()),
         suspended: Arc::new(AtomicBool::new(false)),
         egress_tls: crate::upstream::client_tls(None, &crate::forward::UPSTREAM_ALPN).unwrap(),
+        refresh: RefreshService::new(
+            sea_orm::DatabaseConnection::default(),
+            Arc::new(paigasus_egress_core::KeyRing::new(vec![zeroize::Zeroizing::new([1u8; 32])], &paigasus_egress_core::KeyId::of(&[1u8; 32]).to_hex()).unwrap()),
+            Arc::new(EgressLimits {
+                allow_domains: Vec::new(),
+                allowed_ports: vec![443],
+                allow_private_cidrs: Vec::new(),
+                deny_cidrs: Vec::new(),
+                strip_headers: Vec::new(),
+                max_runs: 1,
+                max_connections_per_run: 1,
+            }),
+            Arc::new(crate::net::SystemResolver),
+            Arc::new(crate::net::IanaAddressPolicy::default()),
+        ),
     })
 }

@@ -12,6 +12,7 @@ use paigasus_egress_core::{HeaderPolicy, HostPattern, KeyId, KeyRing};
 use paigasus_egress_proxy::config::EgressLimits;
 use paigasus_egress_proxy::forward::UPSTREAM_ALPN;
 use paigasus_egress_proxy::net::{IanaAddressPolicy, SystemResolver};
+use paigasus_egress_proxy::oauth::refresh::RefreshService;
 use paigasus_egress_proxy::proxy::ProxyDeps;
 use paigasus_egress_proxy::registry::RegistryDeps;
 use paigasus_egress_proxy::store::EgressStore;
@@ -61,7 +62,8 @@ pub fn test_limits() -> EgressLimits {
 
 /// The one builder of `RegistryDeps` for every test binary (ruling F22). The key ring is
 /// `ring_of(9)`, the holder prefix `podA/`, the worker uid the own uid. The proxy uses the
-/// system resolver and the real address policy; `proxy_pg` builds its own [`ProxyDeps`].
+/// system resolver and the real address policy; `proxy_pg` and `oauth_pg` build their own
+/// [`ProxyDeps`]. Its refresh service has no database: no binary that uses it refreshes a token.
 #[allow(dead_code, reason = "used by the binaries that build a registry")]
 pub fn test_deps(store: Arc<dyn EgressStore>, runs_dir: PathBuf) -> RegistryDeps {
     let limits = Arc::new(test_limits());
@@ -75,6 +77,13 @@ pub fn test_deps(store: Arc<dyn EgressStore>, runs_dir: PathBuf) -> RegistryDeps
         policy: Arc::new(HeaderPolicy::default()),
         suspended: Arc::clone(&suspended),
         egress_tls: client_tls(None, &UPSTREAM_ALPN).expect("the egress TLS config"),
+        refresh: RefreshService::new(
+            sea_orm::DatabaseConnection::default(),
+            ring_of(9),
+            Arc::clone(&limits),
+            Arc::new(SystemResolver),
+            Arc::new(IanaAddressPolicy::default()),
+        ),
     });
     RegistryDeps {
         store,
