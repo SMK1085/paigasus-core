@@ -17,9 +17,12 @@ const recordingFetch = async (input, init) => {
   } catch {}
   const response = await fetch(input, init);
   const entry = { http: init?.method ?? 'GET', rpc, version: headers.get('mcp-protocol-version'), status: response.status };
-  try {
-    entry.error = (await response.clone().json()).error ?? null;
-  } catch {}
+  // Read the body only when it is JSON. An SSE body can stay open, and a read would block.
+  if ((response.headers.get('content-type') ?? '').includes('application/json')) {
+    try {
+      entry.error = (await response.clone().json()).error ?? null;
+    } catch {}
+  }
   exchanges.push(entry);
   return response;
 };

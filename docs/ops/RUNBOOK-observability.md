@@ -2099,7 +2099,7 @@ fail to block a call, and no diagnostic shows it.
 
 **Meaning.** For 5 minutes, the gateway refused more than 5 MCP upstream requests in each 10-minute
 window because the target address is not allowed (SMA-756). The address check refuses private,
-loopback and link-local addresses, the addresses of the gateway's own dependencies, IP literals,
+loopback and link-local addresses, the addresses of the gateway's own dependencies,
 and plain `http` for an org with no private target. A tenant that registered an MCP server on an
 internal address causes this. A probe for SSRF causes it too.
 
