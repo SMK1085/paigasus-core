@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-kernel-v0.4.0...paigasus-kernel-v0.5.0) - 2026-12-12
+
+### Added
+
+- *(rs)* add the MCP server registry to IAM and the kernel (SMA-926) ([#610](https://github.com/SMK1085/paigasus-core/pull/610))
+- *(rs)* add the agent outbox with webhook and email delivery ([#597](https://github.com/SMK1085/paigasus-core/pull/597))
+- *(rs)* per-tool-call Allow, Deny and Defer for unattended agent runs (SMA-793) ([#580](https://github.com/SMK1085/paigasus-core/pull/580))
+
+### Fixed
+
+- *(rs)* SMA-793 follow-up sweep: decision records, agent_host grants and screen fixes ([#582](https://github.com/SMK1085/paigasus-core/pull/582))
+
 ## [0.4.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-kernel-v0.3.0...paigasus-kernel-v0.4.0) - 2026-12-04
 
 ### Added
