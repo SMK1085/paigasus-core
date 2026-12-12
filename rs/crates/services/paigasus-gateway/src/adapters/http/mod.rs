@@ -547,6 +547,49 @@ mod tests {
         }
     }
 
+    /// A real `IamClient` over an IAM that sends the response headers and then stalls. Each call
+    /// ends at `iam.call_timeout_ms`, so a hung IAM gives `503` and does not hold the request.
+    async fn state_with_hung_iam() -> AppState {
+        let addr = crate::adapters::iam::client::headers_then_stall_server().await;
+        let cfg = crate::config::IamClientConfig {
+            grpc_addr: format!("http://{addr}"),
+            tls: crate::config::IamTlsConfig::LoopbackInsecure,
+            service_credential_file: None,
+            call_timeout_ms: 200,
+        };
+        let iam = crate::adapters::iam::IamClient::connect(&cfg).await.expect("lazy connect");
+        state_with_iam(Arc::new(iam))
+    }
+
+    #[tokio::test]
+    async fn a_hung_iam_gives_503_on_a_protected_route() {
+        let app = router(state_with_hung_iam().await);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("authorization", "Bearer sk-test-key")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        // The limit of 10 s is only a stop for a hang. It is not a measure of speed.
+        let resp = tokio::time::timeout(Duration::from_secs(10), app.oneshot(req))
+            .await
+            .expect("a hung IAM must not hold the request")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("iam-unavailable"), "{}", String::from_utf8_lossy(&body));
+    }
+
+    #[tokio::test]
+    async fn a_hung_iam_gives_503_on_readyz() {
+        let app = router(state_with_hung_iam().await);
+        let status = tokio::time::timeout(Duration::from_secs(10), get_status(app, "/readyz"))
+            .await
+            .expect("a hung IAM must not hold the probe");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
     #[tokio::test]
     async fn readyz_is_503_when_iam_is_unreachable() {
         // A transport/backend outcome (Connect, or an Unavailable/DeadlineExceeded/Internal Rpc) →

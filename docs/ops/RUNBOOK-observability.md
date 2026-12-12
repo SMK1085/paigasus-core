@@ -1778,6 +1778,15 @@ needs IAM** (gateway-m0 design §4.1), so gateway health during an IAM outage is
 own recovery. Restore IAM connectivity/health; there is no gateway-side fallback in M0 (a
 combined introspect-and-authorize RPC and reduced IAM coupling are noted follow-ups, §6).
 
+An IAM that accepts the connection and then does not answer also counts here. The key
+`iam.call_timeout_ms` (default 2000, range 100 to 30000) limits the authentication and
+authorization calls. A call that exceeds it gives a `503`. The audited check of the decision export
+gets 2 s more, because IAM waits up to 2 s for its audit write after the decision. The policy
+fetches use `tool_policy.load_timeout_ms`. They take only the TCP connect limit and the TLS
+handshake limit from this key. One request can make up to three IAM calls in sequence (the API key
+check, the OIDC token check and the authorization). So the total wait of one request can be more
+than one limit.
+
 ### `GatewayUpstreamErrors` — elevated OpenAI upstream 5xx ratio (warning)
 
 **Meaning.** More than 5% of `gateway_upstream_requests_total` carried `status_class="5xx"` over
