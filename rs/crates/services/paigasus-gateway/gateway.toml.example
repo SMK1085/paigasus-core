@@ -273,7 +273,8 @@
 #                                    # The judge has its own judge.timeout_ms (SMA-857 D6).
 #                                    # With tool_policy.enabled: timeout_ms + 250 <= tool_interception.decide_timeout_secs * 1000
 # max_scan_bytes = 16777216          # at least 65536, no upper bound; the text that one run scans.
-#                                    # The default is responses.max_request_bytes, the largest request cap
+#                                    # The default is the largest request cap of the routes in use:
+#                                    # max_request_bytes, responses, and messages and mcp when they are on.
 
 # SMA-856: a signed webhook detector. Up to 8 providers. The table is checked even when the detectors are off.
 # A secret must hold at least 32 bytes with no leading or trailing whitespace. secret_env must not start with GATEWAY_.

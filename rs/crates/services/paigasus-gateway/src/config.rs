@@ -861,12 +861,15 @@ impl GatewayConfig {
     /// The detector scan budget when `tool_policy.detectors.max_scan_bytes` is unset: the largest
     /// request cap of the routes in use. `responses.max_request_bytes` always counts, so the
     /// default does not drop when `[responses]` is off. `messages.max_request_bytes` counts only
-    /// when `[messages]` is on.
+    /// when `[messages]` is on, and `mcp.max_request_bytes` only when `[mcp]` is on.
     #[must_use]
     pub fn default_detector_scan_bytes(&self) -> usize {
         let mut n = self.max_request_bytes.max(self.responses.max_request_bytes);
         if self.messages.enabled {
             n = n.max(self.messages.max_request_bytes);
+        }
+        if self.mcp.enabled {
+            n = n.max(self.mcp.max_request_bytes);
         }
         n
     }
@@ -4496,6 +4499,20 @@ mod tests {
 
     fn mcp_load(extra: &str) -> GatewayConfig {
         tp_load(&format!("{}\n{extra}\n", valid_toml())).expect("loads")
+    }
+
+    /// The default detector scan budget covers the MCP request cap when `[mcp]` is on, as it
+    /// covers the `[messages]` cap. An explicit `max_scan_bytes` still wins.
+    #[test]
+    fn the_default_scan_budget_covers_the_mcp_request_cap_when_mcp_is_on() {
+        let mut cfg = mcp_load("");
+        let before = cfg.default_detector_scan_bytes();
+        cfg.mcp.max_request_bytes = before * 2;
+        assert_eq!(cfg.default_detector_scan_bytes(), before, "[mcp] off: its cap does not count");
+        cfg.mcp.enabled = true;
+        assert_eq!(cfg.default_detector_scan_bytes(), before * 2, "[mcp] on: its cap counts");
+        cfg.tool_policy.detectors.max_scan_bytes = Some(65_536);
+        assert_eq!(cfg.tool_policy.detector_settings(cfg.default_detector_scan_bytes()).max_scan_bytes, 65_536);
     }
 
     #[test]
