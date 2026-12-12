@@ -58,6 +58,17 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 time = "0.3"
 # `metrics` — the sidecar counters and gauges (spec §8.10).
 metrics = { workspace = true }
+# `upstream` — the checked upstream connector and the upstream pool (decision D2: hyper-util with
+# one connector, not reqwest). `tower` gives the `Service<Uri>` trait of the connector.
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1", "http2"] }
+http-body-util = "0.1"
+bytes = { workspace = true }
+tower = { workspace = true }
+# No default features: the defaults pull `ring`. The provider is `paigasus_tls::provider()`.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+# `upstream` — the platform verifier plus the extra roots of a credential.
+rustls-platform-verifier = "0.7"
 
 [dev-dependencies]
 # `test-util`: the re-check tests run on paused time, so no test waits 30 real seconds.
@@ -75,6 +86,9 @@ tempfile = "3"
 paigasus-agent-host = { workspace = true }
 # `debugging`: the `DebuggingRecorder` of the metric tests.
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
+# `tests/support/https_server.rs` — the h1 and h2 HTTPS test server.
+hyper = { version = "1", features = ["server"] }
+hyper-util = { version = "0.1", features = ["server-auto"] }
 
 [lints]
 workspace = true

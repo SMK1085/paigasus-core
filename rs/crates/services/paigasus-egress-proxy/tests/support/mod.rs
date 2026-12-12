@@ -26,6 +26,9 @@ pub mod credentials;
 // Only some test binaries send control frames.
 #[allow(dead_code, reason = "used by the binaries that talk to the control socket")]
 pub mod control_client;
+// Only the upstream test binaries start the HTTPS test server.
+#[allow(dead_code, reason = "used by the binaries that talk to an HTTPS upstream")]
+pub mod https_server;
 
 /// The key ring of the tests: one key of byte `byte`.
 #[allow(dead_code, reason = "used by the binaries that build a registry")]

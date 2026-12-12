@@ -13,6 +13,8 @@ pub mod http;
 pub mod keys;
 pub mod metrics;
 pub mod migrations;
+pub mod net;
 pub mod recheck;
 pub mod registry;
 pub mod store;
+pub mod upstream;

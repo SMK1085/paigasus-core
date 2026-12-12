@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The HTTPS test server of the upstream tests (SMA-921). It has its own CA (rcgen) and a leaf for
+//! the names it is started with, serves HTTP/1.1 and HTTP/2 on 127.0.0.1, and records every TCP
+//! accept and every request.
+//!
+//! Routes:
+//! - `/whoami`: 200. With a required header set (`require_header`), 401 when the request does not
+//!   carry that exact value.
+//! - `/echo`: 200 with the request body, and the request `content-type`.
+//! - `/redirect`: 302 to `https://elsewhere.test/`.
+//! - `/token`: an OAuth token endpoint. Its answer follows `TokenMode` and `set_token_expires_in`.
+//! - `/ws`: an HTTP/1.1 `Upgrade: websocket` gets 101, then every byte is echoed back.
+//!
+//! A new route or token mode goes into `route` and `TokenMode`; nothing else changes.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::header::{CONTENT_TYPE, LOCATION};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
+use http_body_util::{BodyExt as _, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto;
+use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
+
+/// The ALPN protocols of the server when the test does not choose.
+pub const H2_AND_H1: &[&[u8]] = &[b"h2", b"http/1.1"];
+
+/// One request the server got.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub method: Method,
+    pub path: String,
+    pub version: Version,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+    /// The SNI of the TLS connection that carried the request.
+    pub sni: Option<String>,
+}
+
+/// How `/token` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenMode {
+    /// A new access token and a new refresh token on every call (`access-token-00000001`, …).
+    Rotate,
+    /// 400 with `{"error":"invalid_grant"}`.
+    InvalidGrant,
+    /// Wait, then answer as `Rotate`.
+    Slow(Duration),
+}
+
+struct State {
+    accepts: AtomicUsize,
+    token_calls: AtomicUsize,
+    requests: Mutex<Vec<Recorded>>,
+    required_header: Mutex<Option<(HeaderName, HeaderValue)>>,
+    token_mode: Mutex<TokenMode>,
+    /// `None` leaves `expires_in` out of the token answer.
+    token_expires_in: Mutex<Option<u64>>,
+}
+
+/// A running HTTPS test server. It stops when dropped.
+pub struct HttpsServer {
+    pub addr: SocketAddr,
+    /// The CA that signed the server certificate.
+    pub ca_pem: String,
+    state: Arc<State>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for HttpsServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl HttpsServer {
+    /// Start with a certificate for `names` and the ALPN protocols `h2` and `http/1.1`.
+    pub async fn start(names: &[&str]) -> HttpsServer {
+        Self::start_with(names, H2_AND_H1).await
+    }
+
+    /// Start with a certificate for `names` and the ALPN protocols `alpn`.
+    pub async fn start_with(names: &[&str], alpn: &[&[u8]]) -> HttpsServer {
+        let (ca_pem, chain, key) = certificates(names);
+        let mut config = ServerConfig::builder_with_provider(paigasus_tls::provider())
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .expect("server certificate");
+        config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the test server");
+        let addr = listener.local_addr().expect("local address");
+        let state = Arc::new(State {
+            accepts: AtomicUsize::new(0),
+            token_calls: AtomicUsize::new(0),
+            requests: Mutex::new(Vec::new()),
+            required_header: Mutex::new(None),
+            token_mode: Mutex::new(TokenMode::Rotate),
+            token_expires_in: Mutex::new(Some(3600)),
+        });
+        let task = tokio::spawn(accept_loop(listener, acceptor, Arc::clone(&state)));
+        HttpsServer { addr, ca_pem, state, task }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    /// The TCP connections the server accepted, before TLS.
+    pub fn accepts(&self) -> usize {
+        self.state.accepts.load(Ordering::SeqCst)
+    }
+
+    /// Every request so far, in order.
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.state.requests.lock().expect("requests").clone()
+    }
+
+    /// `/whoami` answers 401 unless the request carries `name: value`.
+    pub fn require_header(&self, name: &str, value: &str) {
+        let name = HeaderName::from_bytes(name.as_bytes()).expect("a header name");
+        let value = HeaderValue::from_str(value).expect("a header value");
+        *self.state.required_header.lock().expect("required header") = Some((name, value));
+    }
+
+    pub fn set_token_mode(&self, mode: TokenMode) {
+        *self.state.token_mode.lock().expect("token mode") = mode;
+    }
+
+    /// `None` leaves `expires_in` out of the token answer.
+    pub fn set_token_expires_in(&self, expires_in: Option<u64>) {
+        *self.state.token_expires_in.lock().expect("token expiry") = expires_in;
+    }
+
+    /// The calls to `/token` so far.
+    pub fn token_calls(&self) -> usize {
+        self.state.token_calls.load(Ordering::SeqCst)
+    }
+}
+
+/// A CA, and a leaf for `names` signed by it. The leaf is valid for one day: the Apple verifier
+/// refuses a server certificate with a long validity.
+fn certificates(names: &[&str]) -> (String, Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+    let now = time::OffsetDateTime::now_utc();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
+    ca_params.distinguished_name.push(DnType::CommonName, "upstream test ca");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    ca_params.not_before = now - time::Duration::hours(1);
+    ca_params.not_after = now + time::Duration::days(1);
+    let ca_key = KeyPair::generate().expect("CA key");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("CA certificate");
+    let issuer = Issuer::new(ca_params, ca_key);
+
+    let mut leaf_params = CertificateParams::new(names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>()).expect("leaf parameters");
+    leaf_params.distinguished_name.push(DnType::CommonName, names.first().copied().unwrap_or("upstream"));
+    leaf_params.is_ca = IsCa::NoCa;
+    leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf_params.not_before = now - time::Duration::hours(1);
+    leaf_params.not_after = now + time::Duration::days(1);
+    let leaf_key = KeyPair::generate().expect("leaf key");
+    let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("leaf certificate");
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+    (ca_cert.pem(), vec![leaf.der().clone()], key)
+}
+
+async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, state: Arc<State>) {
+    loop {
+        let Ok((tcp, _)) = listener.accept().await else { continue };
+        state.accepts.fetch_add(1, Ordering::SeqCst);
+        let acceptor = acceptor.clone();
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let Ok(tls) = acceptor.accept(tcp).await else { return };
+            let sni = tls.get_ref().1.server_name().map(str::to_owned);
+            let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
+            let service = service_fn(move |req| handle(req, Arc::clone(&state), sni.clone()));
+            let io = TokioIo::new(tls);
+            // Serve the protocol that ALPN chose, as a real server does. The auto builder reads
+            // the preface and would accept HTTP/1.1 on an `h2` connection; `http2_only` does not
+            // apply to `serve_connection_with_upgrades`, so an `h2` connection uses the plain
+            // h2 server. Upgrades exist only in HTTP/1.1.
+            if h2 {
+                let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(io, service).await;
+            } else {
+                let _ = auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(io, service).await;
+            }
+        });
+    }
+}
+
+async fn handle(mut req: Request<Incoming>, state: Arc<State>, sni: Option<String>) -> Result<Response<Full<Bytes>>, Infallible> {
+    let on_upgrade = hyper::upgrade::on(&mut req);
+    let (parts, body) = req.into_parts();
+    let body = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    state.requests.lock().expect("requests").push(Recorded {
+        method: parts.method.clone(),
+        path: parts.uri.path().to_owned(),
+        version: parts.version,
+        headers: parts.headers.clone(),
+        body: body.clone(),
+        sni,
+    });
+    Ok(route(&parts, body, &state, on_upgrade).await)
+}
+
+async fn route(parts: &http::request::Parts, body: Bytes, state: &State, on_upgrade: hyper::upgrade::OnUpgrade) -> Response<Full<Bytes>> {
+    match parts.uri.path() {
+        "/whoami" => {
+            let required = state.required_header.lock().expect("required header").clone();
+            match required {
+                Some((name, value)) if parts.headers.get(&name) != Some(&value) => answer(StatusCode::UNAUTHORIZED, "unauthorized"),
+                _ => answer(StatusCode::OK, "whoami"),
+            }
+        }
+        "/echo" => {
+            let mut response = Response::new(Full::new(body));
+            if let Some(content_type) = parts.headers.get(CONTENT_TYPE) {
+                response.headers_mut().insert(CONTENT_TYPE, content_type.clone());
+            }
+            response
+        }
+        "/redirect" => {
+            let mut response = answer(StatusCode::FOUND, "");
+            response.headers_mut().insert(LOCATION, HeaderValue::from_static("https://elsewhere.test/"));
+            response
+        }
+        "/token" => token(state).await,
+        "/ws" => websocket(parts, on_upgrade),
+        _ => answer(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+async fn token(state: &State) -> Response<Full<Bytes>> {
+    let call = state.token_calls.fetch_add(1, Ordering::SeqCst) + 1;
+    let mode = *state.token_mode.lock().expect("token mode");
+    match mode {
+        TokenMode::InvalidGrant => return json(StatusCode::BAD_REQUEST, serde_json::json!({"error": "invalid_grant"})),
+        TokenMode::Slow(delay) => tokio::time::sleep(delay).await,
+        TokenMode::Rotate => {}
+    }
+    let mut answer = serde_json::json!({
+        "access_token": format!("access-token-{call:08}"),
+        "token_type": "Bearer",
+        "refresh_token": format!("refresh-token-{call:08}"),
+    });
+    if let Some(expires_in) = *state.token_expires_in.lock().expect("token expiry") {
+        answer["expires_in"] = serde_json::json!(expires_in);
+    }
+    json(StatusCode::OK, answer)
+}
+
+/// 101 for an HTTP/1.1 `Upgrade: websocket`, then an echo of every byte. Anything else gets 400.
+fn websocket(parts: &http::request::Parts, on_upgrade: hyper::upgrade::OnUpgrade) -> Response<Full<Bytes>> {
+    let is_websocket = parts.headers.get(http::header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    if parts.version != Version::HTTP_11 || !is_websocket {
+        return answer(StatusCode::BAD_REQUEST, "not a websocket handshake");
+    }
+    tokio::spawn(async move {
+        let Ok(upgraded) = on_upgrade.await else { return };
+        let (mut read, mut write) = tokio::io::split(TokioIo::new(upgraded));
+        let _ = tokio::io::copy(&mut read, &mut write).await;
+    });
+    let mut response = answer(StatusCode::SWITCHING_PROTOCOLS, "");
+    response.headers_mut().insert(http::header::UPGRADE, HeaderValue::from_static("websocket"));
+    response.headers_mut().insert(http::header::CONNECTION, HeaderValue::from_static("upgrade"));
+    response
+}
+
+fn answer(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from_static(body.as_bytes())));
+    *response.status_mut() = status;
+    response
+}
+
+fn json(status: StatusCode, value: serde_json::Value) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(value.to_string())));
+    *response.status_mut() = status;
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+}
