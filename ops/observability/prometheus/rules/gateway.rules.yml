@@ -86,3 +86,19 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations: { summary: "Gateway judge failures > 20% of judge calls", description: "More than 20 percent of the tool calls that the judge saw failed for 10m. Each failed call gets a detector_error finding with the judge failure_severity, so under a policy that blocks on it the calls are blocked. Read gateway_tool_policy_judge_calls_total by outcome. See RUNBOOK-observability.md, section \"GatewayJudgeFailing\".", runbook_url: "docs/ops/RUNBOOK-tool-policies.md#12-the-judge-model-sma-857" }
+      - alert: GatewayMcpAddressRefusals
+        # SMA-756 § 5.11. More than 5 MCP upstream requests in 10m that the address check refused, for 5m. This can be an SSRF probe.
+        # The series is primed at 0, so increase() sees the first event.
+        expr: sum(increase(gateway_mcp_upstream_refusals_total{reason="address"}[10m])) > 5
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway MCP upstream requests are refused by the address check", description: "The gateway refused more than 5 MCP upstream requests in 10m because the target address is not allowed (a private, loopback or dependency address, an IP literal, or plain http without a private target). A tenant that registers an MCP server URL on an internal address, or a probe for SSRF, causes this. See RUNBOOK-observability.md, section \"GatewayMcpAddressRefusals\"." }
+      - alert: GatewayMcpUpstreamUnavailableHigh
+        # SMA-756 § 5.11. The calls that the gateway answered with mcp-upstream-unavailable, over every tools/call that the gateway received.
+        # The series are primed at 0. With no calls the ratio is NaN and the alert does not fire.
+        expr: >
+          sum(rate(gateway_mcp_messages_total{direction="to_client",class="tools_call",outcome="upstream_unavailable"}[5m]))
+          / sum(rate(gateway_mcp_messages_total{direction="to_server",class="tools_call"}[5m])) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway MCP upstream unavailable for > 5% of tool calls", description: "For 10m, more than 5 percent of the MCP tools/call requests got the answer mcp-upstream-unavailable (an upstream connect failure, a time limit, a 5xx status, a redirect, a refused address, a malformed answer outside enforce mode or a stream that ended before its response; a tools/call answer over the cap gets the notice result, and the gateway does not count it here). Read gateway_mcp_upstream_duration_seconds by outcome and gateway_mcp_upstream_refusals_total by reason. See RUNBOOK-observability.md, section \"GatewayMcpUpstreamUnavailableHigh\"." }

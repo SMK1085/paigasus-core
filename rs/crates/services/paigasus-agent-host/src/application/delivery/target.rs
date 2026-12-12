@@ -8,7 +8,7 @@
 
 use std::net::IpAddr;
 
-use paigasus_agent_host_core::outbox::address::is_global;
+use paigasus_net_guard::is_global;
 use url::{Host, Url};
 
 use crate::application::agents::AdminError;

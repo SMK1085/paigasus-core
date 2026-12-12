@@ -256,6 +256,7 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
     router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: screen,
         iam,
         openai: Arc::new(openai(upstream, Duration::from_secs(10))),
@@ -756,6 +757,7 @@ impl PolicySource for SettingsSource {
             }),
             conditions: Vec::new(),
             max_window_ms: 0,
+            mcp_servers: Vec::new(),
         })
     }
 }
@@ -961,6 +963,7 @@ impl PolicySource for StaleSource {
             }),
             conditions: Vec::new(),
             max_window_ms: 0,
+            mcp_servers: Vec::new(),
         })
     }
 }

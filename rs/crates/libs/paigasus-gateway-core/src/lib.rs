@@ -13,6 +13,7 @@ pub mod decision_log;
 mod interceptor;
 mod json;
 mod limits;
+pub mod mcp;
 mod message_text;
 mod openai;
 mod policy;
@@ -21,7 +22,7 @@ mod report;
 mod responses;
 mod screen;
 mod session;
-mod sse;
+pub mod sse;
 mod turn;
 mod types;
 
@@ -32,8 +33,8 @@ pub use json::{Malformed, parse_value_strict};
 pub use limits::{Limits, OnFailure};
 pub use message_text::{CUT_MARKER, MessageText, TextRole};
 pub use policy::{
-    CallOutcome, CallScan, ChoiceRewrite, FieldPlan, HistoryPolicy, MAX_PREDICATE_DEPTH, MalformedCondition, OnUnavailable, PlanItem, PolicyBasis, PolicySet, PolicySnapshot, ReadPlan, ReadSet,
-    RefusalCause, RequestPlan, ResultTarget, ScreenRecord, SeenHosts, TenantMode, TenantPart, call_fields, call_findings, call_schema, decide_calls, decide_calls_with, ingress, invocation,
+    CallOutcome, CallScan, ChoiceRewrite, FieldPlan, HistoryPolicy, INGRESS_MCP, MAX_PREDICATE_DEPTH, MalformedCondition, OnUnavailable, PlanItem, PolicyBasis, PolicySet, PolicySnapshot, ReadPlan,
+    ReadSet, RefusalCause, RequestPlan, ResultTarget, ScreenRecord, SeenHosts, TenantMode, TenantPart, call_fields, call_findings, call_schema, decide_calls, decide_calls_with, ingress, invocation,
     map_conditions, name_collisions, plan_request, result_notice, rewrite_request,
 };
 pub use report::{ReportDecision, ReportEntry, RequestAction, RequestEntry, RequestReason, notice_line, notice_ref, reason_label, report_header, request_comments, sanitize_name};

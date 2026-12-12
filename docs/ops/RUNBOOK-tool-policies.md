@@ -1659,3 +1659,195 @@ The event has three fields:
 A stream writes at most 256 events. The event holds no record content, no tool name and no
 argument. Use the field `rule` to find the cause when the alert
 `GatewayToolInterceptionMalformedRecords` fires.
+
+## 14. MCP gateway (SMA-756)
+
+The gateway can forward MCP streamable HTTP traffic between the MCP clients and the MCP servers of
+a tenant. It applies the tool policies of the tenant to `tools/list`, `tools/call` and the call
+results. The routes are
+`POST`, `GET` and `DELETE` on `/mcp/{label}`, and `GET /mcp/{label}/tools` for the tool export.
+The tenant side is in section 7 of the tenant guide. The design is in
+`docs/superpowers/specs/2026-12-10-sma-756-mcp-gateway-design.md`.
+
+### The `[mcp]` table
+
+The routes exist only with `[mcp] enabled = true`. The default is `false`, and then the gateway
+behaves as before. The gateway refuses to start with `enabled = true` unless
+`[tool_policy] enabled = true` and `source = { kind = "iam" }`. Reason: the server registry comes
+from IAM, and the MCP path must never run without a policy.
+
+```toml
+[mcp]
+enabled = true
+# extra_ca_bundle_path = "/etc/paigasus/mcp-ca.pem"
+
+[[mcp.private_target]]
+org   = "6f1c0000-0000-4000-8000-000000000001"
+cidrs = ["10.20.0.0/16", "fd00:20::/32"]
+```
+
+| Key | Default | Env | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | `GATEWAY_MCP__ENABLED` | Mounts the MCP routes. |
+| `max_request_bytes` | `1048576` | `GATEWAY_MCP__MAX_REQUEST_BYTES` | The cap of one client request body. |
+| `connect_timeout_ms` | `5000` | `GATEWAY_MCP__CONNECT_TIMEOUT_MS` | The time limit to open a connection to a server. |
+| `json_timeout_ms` | `60000` | `GATEWAY_MCP__JSON_TIMEOUT_MS` | The total time of a JSON answer, and of an SSE answer to `initialize` or to an export request. |
+| `sse_idle_timeout_ms` | `60000` | `GATEWAY_MCP__SSE_IDLE_TIMEOUT_MS` | The longest time between two events of an SSE answer. |
+| `sse_max_stream_secs` | `3600` | `GATEWAY_MCP__SSE_MAX_STREAM_SECS` | The longest time of one SSE stream. This is a hard bound: the gateway ends a stream at this time, also when events still arrive. A tool result that arrives just before this time still goes through the screen. The answer can then reach the client after this time, by up to the detector timeout. |
+| `max_response_bytes` | `4194304` | `GATEWAY_MCP__MAX_RESPONSE_BYTES` | The cap of a JSON answer. It applies while the gateway reads the body. |
+| `max_event_bytes` | `4194304` | `GATEWAY_MCP__MAX_EVENT_BYTES` | The cap of one SSE event. |
+| `max_streams_per_org` | `100` | `GATEWAY_MCP__MAX_STREAMS_PER_ORG` | The open streams of one organization. |
+| `max_streams_per_principal` | `10` | `GATEWAY_MCP__MAX_STREAMS_PER_PRINCIPAL` | The open streams of one caller. |
+| `export_max_pages` | `20` | `GATEWAY_MCP__EXPORT_MAX_PAGES` | The page cap of the export route. |
+| `export_max_bytes` | `4194304` | `GATEWAY_MCP__EXPORT_MAX_BYTES` | The byte cap of the export route. |
+| `extra_ca_bundle_path` | absent | `GATEWAY_MCP__EXTRA_CA_BUNDLE_PATH` | A PEM bundle that is ADDED to the platform trust store. It does not replace it. Use it for in-cluster `https` servers with a private CA. |
+| `[[mcp.private_target]]` | none | none (TOML only) | The private address ranges of one organization. |
+
+Every number must be at least 1. `extra_ca_bundle_path` must not be empty and must not have
+leading or trailing white space. An organization can have only one `[[mcp.private_target]]`
+entry. Put all of its CIDRs in that entry. Each CIDR must have no host bit set, for example
+`10.20.0.0/16`. The gateway checks the `[mcp]` table also when `enabled = false`, so a wrong CIDR
+stops the boot at once. The environment provider cannot express an array of tables, so
+`private_target` is TOML only.
+
+The `extra_ca_bundle_path` knob has the ADD semantics of the other `extra_` knobs. Anything in the
+bundle becomes an unconstrained trust anchor, so put roots only in it. See the CA knob list in
+`rs/CLAUDE.md`.
+
+**The Helm chart does not deploy the gateway.** The chart sets
+`zones.gateway.backend.deploy: false`, and it has no gateway ConfigMap. So the chart has no `[mcp]`
+values. Set the table in the `gateway.toml` of your own deployment, or use the `GATEWAY_MCP__*`
+variables above.
+
+### The address check
+
+The gateway connects only to global addresses. It refuses these addresses:
+
+- loopback, private and link-local addresses (including `169.254.169.254`);
+- CGNAT, multicast and unspecified addresses;
+- IPv4-mapped and IPv4-compatible IPv6 addresses, and NAT64 `64:ff9b::/96`;
+- `0.0.0.0/8`, 6to4, Teredo, `198.18.0.0/15` and `240.0.0.0/4`.
+
+The resolver checks a DNS name. The gateway checks an IP literal before the send. It first makes
+decimal and other legacy IPv4 forms canonical. The gateway follows no redirect and uses no proxy.
+
+- **Private targets.** A `[[mcp.private_target]]` entry lets one organization reach the listed
+  ranges. Plain `http` works only to an address in a private target of the caller's organization.
+  The gateway refuses an `http` URL of an organization with no private target before the send.
+- **The dependency rule (by IP).** The gateway always refuses the addresses of its own
+  dependencies, also inside a private target. The dependencies are the hosts of these settings:
+  - `iam.grpc_addr`;
+  - the OpenAI and Anthropic base URLs, and the judge `base_url`;
+  - every Redis URL (limits, tool history, decision log);
+  - every NATS URL (tool policy, decision log);
+  - the decision log export URL.
+
+  The check is by IP address, not by port. reqwest gives the resolver the host name only. So the
+  gateway refuses an MCP server on the same IP as a dependency, also on another port.
+- **How the gateway reads a dependency setting.** Each dependency setting holds one URL. A comma
+  is part of that URL, also in a NATS URL. An entry with no scheme is `host:port` or a bare host. A
+  bare host gets the default port of its service: 6379 for Redis, 4222 for NATS. A setting that
+  gives no host stops the boot. The error names the setting only, for example
+  `tool_policy.nats.url (entry 1 of 1)`. It never shows the setting value.
+- **The list is fixed at boot.** The gateway resolves the dependency addresses once, at boot. If an
+  address changes later, for example after a failover, the gateway does not refuse the new address.
+  Restart the gateway after such a change.
+- **Peers that a client learns at runtime are not in the list.** A NATS server can send the
+  addresses of other cluster members (`connect_urls`). A Redis cluster or Redis Sentinel can send
+  the addresses of other nodes. The gateway does not refuse these addresses. Do not configure a
+  private target that covers them.
+- **Loopback.** When any dependency IP is a loopback address, the gateway refuses the whole
+  loopback range (`127.0.0.0/8` and `::1`) for every MCP client. A private target that covers
+  loopback does not change this.
+- **Warning: a private target can reach the gateway itself.** A private target that covers loopback
+  or the pod CIDR can reach the addresses of the gateway. A server URL can then point at the
+  gateway `/metrics` route, or at the MCP route of the gateway (a loop). The gateway does not refuse
+  its own addresses. Do not configure a private target that covers an address of the gateway.
+- **The boot resolves the dependencies.** With `enabled = true`, the gateway resolves every
+  dependency host at boot. The lookups run concurrently. Each lookup has a time limit of 5 s, and
+  each host gets 3 attempts, with a wait of 500 ms and then 1 s. The worst case is about 16.5 s. A
+  host that does not resolve after the third attempt stops the boot. The error and the log name
+  the setting and the position of the entry only, for example
+  `decision_log.redis_url (entry 1 of 1)`. They do not show the host or the port, because a URL
+  can hold a credential. Make sure that DNS works for every dependency before you turn on `[mcp]`.
+
+A refusal gives the client 502 `mcp-upstream-unavailable`. A connect failure gives the same
+answer, so a caller cannot use the gateway to scan ports. The log line `MCP upstream request refused`
+shows the target through `redact_url`, with the path removed.
+
+### Streams and limits
+
+- The request rate limit applies to each `POST`, `GET` and `DELETE` on `/mcp/{label}`, with the same
+  key as on the LLM path. A spent token budget does not block MCP. MCP calls charge no tokens.
+- **The stream caps.** Each client `POST` that carries a JSON-RPC id, except `initialize`, takes a
+  stream slot before the gateway sends it. So an open JSON call counts too, not only an SSE stream.
+  A `GET` stream takes a slot for its whole life. With `max_streams_per_principal` open slots, the
+  caller also gets 429 on a `ping` or a `tools/list`. The refusal is 429 with `Retry-After: 1`.
+  It counts in `gateway_limit_refusals_total` with the reason `principal_rate` or `org_rate`.
+- `gateway_mcp_streams_open` counts the open JSON requests and the SSE streams.
+- **SSE.** The gateway reads SSE event by event and applies the allowlist to each message. It
+  answers a server `ping` itself. It accepts at most 32 server requests on one stream, and then it
+  ends the stream.
+- **Authentication cost.** Each HTTP request costs 2 to 3 IAM RPCs, and one tool call takes about
+  three MCP requests. Watch `gateway_iam_calls_total` after you turn on MCP.
+
+### The export route
+
+`GET /mcp/{label}/tools` needs `ManageToolCatalog`. The gateway refuses an API key with a team or
+project scope itself, with 403 `insufficient-permissions`. Reason: IAM does not apply the scope of
+an API key. The gateway opens its own session with the server and reads every `tools/list`
+page. It sends `DELETE` for the session at the end, also after a failure.
+
+| Server answer | To the client |
+|---|---|
+| `initialize` with a version that the gateway does not support | 502 `mcp-upstream-unavailable`, and a `DELETE` |
+| 401 or 403 | 502 `mcp-upstream-unauthorized` |
+| 429 | 429 with the server's `Retry-After` (whole seconds; a date or no value gives 1) |
+| 400, 404 or 405 | 502 `mcp-upstream-unavailable` |
+| More pages than `export_max_pages`, or more bytes than `export_max_bytes` | 502 `mcp-upstream-unavailable`, with the detail in the log |
+
+The export writes no decision record and no history. It writes one log line and counts
+`gateway_mcp_tool_exports_total{outcome}`.
+
+### Metrics and alerts
+
+The metrics and the alerts are in `RUNBOOK-observability.md`. No label of these metrics holds a
+server label, a tool name, an organization or a principal.
+
+| Metric | Labels | Use |
+|---|---|---|
+| `gateway_mcp_messages_total` | `direction`, `class`, `outcome` | Every classified message. |
+| `gateway_mcp_upstream_duration_seconds` | `outcome` | The time to the response headers of one upstream request. `outcome` is `ok`, `address`, `redirect`, `status`, `connect` or `timeout`. A cap applies to the body read after the sample, so no sample has the outcome `cap`. A request that the gateway cancels before the headers records no sample. |
+| `gateway_mcp_upstream_refusals_total` | `reason` | `address`, `redirect`, `cap` or `status`. A connect failure and a time limit count only in the duration histogram. |
+| `gateway_mcp_tools_hidden_total` | `mode`, `reason` | Hidden tools, by `policy` or `invalid_name`. |
+| `gateway_mcp_streams_open` | none | The open slots of the stream caps. |
+| `gateway_mcp_tool_exports_total` | `outcome` | `ok`, `unauthorized`, `limit`, `too_many` or `unavailable`. |
+
+The MCP decisions also count in the `gateway_tool_policy_*` metrics, and the decision records have
+the ingress `mcp`.
+
+| Alert | Fires when | Section in `RUNBOOK-observability.md` |
+|---|---|---|
+| `GatewayMcpAddressRefusals` | More than 5 address refusals in 10 minutes, for 5 minutes. | `GatewayMcpAddressRefusals` |
+| `GatewayMcpUpstreamUnavailableHigh` | More than 5 % of `tools/call` requests get `mcp-upstream-unavailable`, for 10 minutes. | `GatewayMcpUpstreamUnavailableHigh` |
+
+A `tools/call` answer over the cap is not a cause of `GatewayMcpUpstreamUnavailableHigh`. The
+client gets the notice result for it, with the basis `too_large`.
+
+### The upstream credential
+
+The client sends the credential of the MCP server in `paigasus-upstream-authorization`. The gateway
+sends it as `Authorization` to the server of the route only. It never logs, stores, hashes or
+measures the value. The test
+`rs/crates/services/paigasus-gateway/tests/mcp_credential.rs` checks this for every upstream path.
+It also checks the logs at `TRACE`, the metrics, the decision events and the history.
+
+### MCP `2026-07-28` (a follow-up)
+
+The gateway supports `2025-06-18` and `2025-11-25` only. MCP `2026-07-28` changes the protocol
+model. It has no sessions and no `initialize`. It adds `server/discover` and the `Mcp-Method` and
+`Mcp-Name` headers. It uses results with several round trips, it has no SSE resume, and it
+renumbers the errors. It is not compatible with the phase 1 design, so its support is a follow-up
+issue. Until then, a client of that version that sends its own request first gets 400 with the
+gateway envelope. The MCP clients then fall back to `initialize` with `2025-11-25`. When a client
+sends `initialize` with `2026-07-28`, the gateway lowers the version to `2025-11-25`.

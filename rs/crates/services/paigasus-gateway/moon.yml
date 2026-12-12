@@ -13,7 +13,12 @@ dependsOn:
   # `workspace = true`). It also feeds `fileGroups.upstreams` below.
   - 'paigasus-kernel-rs'
   - 'paigasus-gateway-core-rs'
+  # SMA-756 Task 15: a `{ workspace = true }` dev-dependency (`tests/mcp_export.rs`), so this edge is hand-written.
+  # The closure does not change: iam-core is already in `upstreams` through gateway-core.
+  - 'paigasus-iam-core-rs'
   - 'paigasus-logging-rs'
+  # SMA-756: `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
+  - 'paigasus-net-guard-rs'
   # SMA-752 Task 18: the tool-policy NATS subscriber signs with the IAM creds callback (§ 6.3.5).
   # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-nats-creds-rs'
@@ -30,9 +35,10 @@ fileGroups:
   upstreams:
     - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
     - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
-    # SMA-753: transitive through gateway-core's `dependsOn` on iam-core. That edge exists for a
-    # gateway-core dev-dependency (the parity replay), so the gateway binary does not link
-    # iam-core. A6 walks the Moon closure, not the Cargo dependency kind.
+    # SMA-753: iam-core came in through gateway-core's `dependsOn` (a gateway-core dev-dependency, the
+    # parity replay). Since SMA-756 Task 15 the gateway has its own direct dev edge to iam-core
+    # (`tests/mcp_export.rs`). Either way the gateway binary does not link iam-core. A6 walks the Moon
+    # closure, not the Cargo dependency kind.
     - '/rs/crates/libs/paigasus-iam-core/src/**/*'
     - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-kernel/src/**/*'
@@ -41,6 +47,8 @@ fileGroups:
     - '/rs/crates/libs/paigasus-logging/Cargo.toml'
     - '/rs/crates/libs/paigasus-nats-creds/src/**/*'
     - '/rs/crates/libs/paigasus-nats-creds/Cargo.toml'
+    - '/rs/crates/libs/paigasus-net-guard/src/**/*'
+    - '/rs/crates/libs/paigasus-net-guard/Cargo.toml'
     - '/rs/crates/libs/paigasus-observability/src/**/*'
     - '/rs/crates/libs/paigasus-observability/Cargo.toml'
     - '/rs/crates/libs/paigasus-proto-derive/src/**/*'

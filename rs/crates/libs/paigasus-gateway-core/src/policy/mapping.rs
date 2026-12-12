@@ -13,6 +13,9 @@ use crate::policy::history::FieldPlan;
 use crate::turn::{ToolDefinition, ToolTurn};
 use crate::types::{Format, ToolCall, ToolCallKind};
 
+/// The value of `context.request.ingress` for the MCP proxy (SMA-756).
+pub const INGRESS_MCP: &str = "mcp";
+
 /// The value of `context.request.ingress` for a wire format.
 #[must_use]
 pub fn ingress(format: Format) -> &'static str {

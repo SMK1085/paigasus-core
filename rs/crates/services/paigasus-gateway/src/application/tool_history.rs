@@ -424,6 +424,7 @@ impl ToolHistory {
                 call_id: r.call_id,
                 tool: r.tool,
                 event_id: r.event_id,
+                observed: false,
             })
             .collect();
         let touch = link.joined.then_some(turn_no);
@@ -444,6 +445,14 @@ impl ToolHistory {
             },
         });
         Some(LinkedRequest { session, pending })
+    }
+
+    /// The session of a request whose session id the caller derived itself, with no lookup and no
+    /// write (SMA-756 § 5.4.4: an MCP request has no conversation to link). It has no request-level
+    /// finding and a fresh store budget of this history.
+    #[must_use]
+    pub fn derived_session(&self, org: Uuid, session: Uuid, turn: i64) -> Arc<SessionContext> {
+        Arc::new(SessionContext::new(org, session, turn, Findings::new(), StoreBudget::new(self.deadline)))
     }
 
     /// After the admission. A store error is counted (op `write`); the request continues.
@@ -535,6 +544,35 @@ impl ToolHistory {
             outcome.window = WindowRead::Read(window_of(plan, keyed, &reply.window, &own));
         }
         outcome
+    }
+
+    /// SMA-756 § 5.7: the result of an MCP call that the gateway observed itself. One task on the
+    /// tracker writes `ResultEvent::observed` against the call event `event_id` (op `write`), off
+    /// the latency path, as the settle. The store writes it only while that call event lives and
+    /// is not denied, once per event. With no session, nothing is written.
+    pub fn observe(&self, ctx: &DecisionContext, event_id: Uuid, tool: &str) {
+        let Some(session) = ctx.session.clone() else { return };
+        if self.tasks.is_closed() {
+            return;
+        }
+        let mut request = WriteRequest {
+            histories: Histories {
+                org: session.org,
+                principal: ctx.principal.clone(),
+                key: ctx.api_key_id.clone(),
+                session: session.session_id,
+            },
+            turn: None,
+            results: vec![ResultEvent::observed(self.mint(), normalise(tool), event_id)],
+            now_ms: 0,
+        };
+        let this = self.clone();
+        self.tasks.spawn(async move {
+            request.now_ms = this.now_ms();
+            if let Some(reply) = this.off_path("write", this.store.write(&request)).await {
+                count_trimmed(&reply);
+            }
+        });
     }
 
     /// At the report site. Spawns one task on the tracker for the settle and, when needed, the append.

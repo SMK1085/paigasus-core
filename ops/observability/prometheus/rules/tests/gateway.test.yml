@@ -590,3 +590,71 @@ tests:
       - eval_time: 14m
         alertname: GatewayJudgeFailing
         exp_alerts: []
+
+  # GatewayMcpAddressRefusals: 1 refusal per minute for 15 minutes is 10 in 10m (above 5), for 5m. Control series:
+  # reason="status" refusals rise at the same rate and must not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_mcp_upstream_refusals_total{reason="address"}'
+        values: '0+1x15'
+      - series: 'gateway_mcp_upstream_refusals_total{reason="status"}'
+        values: '0+5x15'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayMcpAddressRefusals
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: GatewayMcpAddressRefusals
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Gateway MCP upstream requests are refused by the address check"
+              description: "The gateway refused more than 5 MCP upstream requests in 10m because the target address is not allowed (a private, loopback or dependency address, an IP literal, or plain http without a private target). A tenant that registers an MCP server URL on an internal address, or a probe for SSRF, causes this. See RUNBOOK-observability.md, section \"GatewayMcpAddressRefusals\"."
+
+  # GatewayMcpAddressRefusals quiet: a rise of 4 in 10m, and a steep rise of the other reasons only.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_mcp_upstream_refusals_total{reason="address"}'
+        values: '0+0.3x20'
+      - series: 'gateway_mcp_upstream_refusals_total{reason="redirect"}'
+        values: '0+9x20'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: GatewayMcpAddressRefusals
+        exp_alerts: []
+
+  # GatewayMcpUpstreamUnavailableHigh: 10 calls per minute, 2 of them answered with mcp-upstream-unavailable (20 %), for 15 minutes.
+  # Control series: a tools_list series rises at the same rate and must not count in the numerator or the denominator.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_mcp_messages_total{direction="to_server",class="tools_call",outcome="forwarded"}'
+        values: '0+10x15'
+      - series: 'gateway_mcp_messages_total{direction="to_client",class="tools_call",outcome="upstream_unavailable"}'
+        values: '0+2x15'
+      - series: 'gateway_mcp_messages_total{direction="to_server",class="tools_list",outcome="forwarded"}'
+        values: '0+100x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayMcpUpstreamUnavailableHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: GatewayMcpUpstreamUnavailableHigh
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Gateway MCP upstream unavailable for > 5% of tool calls"
+              description: "For 10m, more than 5 percent of the MCP tools/call requests got the answer mcp-upstream-unavailable (an upstream connect failure, a time limit, a 5xx status, a redirect, a refused address, a malformed answer outside enforce mode or a stream that ended before its response; a tools/call answer over the cap gets the notice result, and the gateway does not count it here). Read gateway_mcp_upstream_duration_seconds by outcome and gateway_mcp_upstream_refusals_total by reason. See RUNBOOK-observability.md, section \"GatewayMcpUpstreamUnavailableHigh\"."
+
+  # GatewayMcpUpstreamUnavailableHigh quiet: 1 of 100 calls (1 %) is unavailable, and the tools_list unavailable series is steep.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_mcp_messages_total{direction="to_server",class="tools_call",outcome="forwarded"}'
+        values: '0+100x15'
+      - series: 'gateway_mcp_messages_total{direction="to_client",class="tools_call",outcome="upstream_unavailable"}'
+        values: '0+1x15'
+      - series: 'gateway_mcp_messages_total{direction="to_client",class="tools_list",outcome="upstream_unavailable"}'
+        values: '0+50x15'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: GatewayMcpUpstreamUnavailableHigh
+        exp_alerts: []
