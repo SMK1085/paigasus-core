@@ -240,9 +240,24 @@ mod tests {
     }
 
     #[test]
+    fn transition_forms_are_refused_even_inside_private_allow() {
+        let allow = [net("::/0")];
+        for a in ["::ffff:1.1.1.1", "::ffff:0:1.1.1.1", "::1.1.1.1", "64:ff9b::101:101", "64:ff9b:1::1", "2002:101:101::1", "2001:0:1::1"] {
+            assert_eq!(check_address(ip(a), &[], &allow), Err(AddressDenial::Transition), "{a}");
+        }
+    }
+
+    #[test]
+    fn private_ranges_are_not_global_each_on_their_own() {
+        for a in ["100.64.0.1", "172.16.0.1", "192.168.0.1", "fc00::1", "fe80::1"] {
+            assert_eq!(check_address(ip(a), &[], &[]), Err(AddressDenial::NotGlobal), "{a}");
+        }
+    }
+
+    #[test]
     fn the_metadata_list_is_refused_even_inside_private_allow() {
         let allow = [net("0.0.0.0/0"), net("::/0")];
-        for a in ["169.254.169.254", "100.100.100.200", "168.63.129.16", "fd00:ec2::254", "192.0.0.192"] {
+        for a in ["169.254.169.254", "169.254.0.1", "100.100.100.200", "168.63.129.16", "fd00:ec2::254", "192.0.0.192"] {
             assert_eq!(check_address(ip(a), &[], &allow), Err(AddressDenial::Metadata), "{a}");
         }
     }
@@ -254,8 +269,8 @@ mod tests {
 
     #[test]
     fn loopback_is_never_allowed() {
-        let allow = [net("127.0.0.0/8"), net("::1/128")];
-        for a in ["127.0.0.1", "::1"] {
+        let allow = [net("127.0.0.0/8"), net("::1/128"), net("0.0.0.0/8"), net("::/128")];
+        for a in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
             assert_eq!(check_address(ip(a), &[], &allow), Err(AddressDenial::Loopback), "{a}");
         }
     }
