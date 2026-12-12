@@ -631,8 +631,11 @@ async fn search_with_an_org_scope_works_for_the_org_admin_over_http() {
 
     let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({"scope_prn": org_a.canonical()})), Some(actor.as_str())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let found: Vec<&str> = body["users"].as_array().unwrap().iter().map(|u| u["prn"].as_str().unwrap()).collect();
-    assert_eq!(found, vec![prns[0].as_str()], "only the member of org A");
+    let mut found: Vec<&str> = body["users"].as_array().unwrap().iter().map(|u| u["prn"].as_str().unwrap()).collect();
+    found.sort_unstable();
+    let mut expected = vec![actor_prn.as_str(), prns[0].as_str()];
+    expected.sort_unstable();
+    assert_eq!(found, expected, "the member of org A and the org_admin grantee, never the member of org B");
 
     let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({})), Some(actor.as_str())).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "an org admin cannot search the whole directory: {body}");

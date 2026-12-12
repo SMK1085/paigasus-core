@@ -787,7 +787,7 @@ async fn search_users_is_root_only_without_a_scope() {
 
 /// R2: the caller is NOT Root. It holds `org_admin` on org A only. Its scoped search works, the
 /// same caller is denied an unscoped search and a search scoped to org B, and a member of org B is
-/// not in its result.
+/// not in its result. The caller itself is in the result, because a node grant counts as scope.
 #[tokio::test]
 async fn search_users_with_an_org_scope_works_for_the_org_admin() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
@@ -811,8 +811,11 @@ async fn search_users_with_an_org_scope_works_for_the_org_admin() {
     support::seed_member(&db, &in_b, &org_b).await;
 
     let page = client.search_users(authed(search_request("", &org_a.canonical(), ""), &actor)).await.unwrap().into_inner();
-    let prns: Vec<&str> = page.users.iter().map(|u| u.prn.as_str()).collect();
-    assert_eq!(prns, vec![in_a.as_str()], "only the member of org A, never the member of org B");
+    let mut prns: Vec<&str> = page.users.iter().map(|u| u.prn.as_str()).collect();
+    prns.sort_unstable();
+    let mut expected = vec![actor_prn.as_str(), in_a.as_str()];
+    expected.sort_unstable();
+    assert_eq!(prns, expected, "the member of org A and the org_admin grantee, never the member of org B");
 
     let err = client.search_users(authed(search_request("", "", ""), &actor)).await.unwrap_err();
     assert_eq!(err.code(), Code::PermissionDenied, "an org admin cannot search the whole directory: {err:?}");

@@ -1847,7 +1847,7 @@ impl InMemoryUserDirectory {
                 .any(|g| g.principal.uuid() == principal.uuid() && matches!(&g.scope, paigasus_iam_core::GrantScope::Node(node) if self.covers(scope, node)))
     }
 
-    /// True when the membership node is the scope or lies below it.
+    /// True when the node is the scope or lies below it. The node is a membership node or a grant node.
     fn covers(&self, scope: &TenancyNodeRef, node: &TenancyNodeRef) -> bool {
         match (scope, node) {
             (s, n) if s == n => true,
@@ -2100,8 +2100,8 @@ mod tests {
         assert_eq!(members(dir.search(&scoped(7)).await.unwrap()), of(&[7]));
     }
 
-    /// O1 contains T1 contains P1, and O2 contains T2. Returns (o1, t1, p1, o2, t2) as scope nodes.
-    fn grant_tree(dir: &InMemoryUserDirectory) -> [TenancyNodeRef; 5] {
+    /// O1 contains T1 (with P1) and T1b, and O2 contains T2. Returns (o1, t1, p1, o2, t2, t1b) as scope nodes.
+    fn grant_tree(dir: &InMemoryUserDirectory) -> [TenancyNodeRef; 6] {
         let stamp = test_stamp(Utc.timestamp_opt(0, 0).unwrap(), 1);
         let store = &dir.store;
         let seed_org = |n: u128, slug: &str| {
@@ -2126,6 +2126,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert(p1.uuid(), Project::new(p1.clone(), t1.clone(), Slug::parse("p1").unwrap(), "P", &stamp).unwrap());
+        let t1b = seed_team(&o1, 103, "t1b");
         let o2 = seed_org(200, "o2");
         let t2 = seed_team(&o2, 201, "t2");
         [
@@ -2134,6 +2135,7 @@ mod tests {
             TenancyNodeRef::Project(p1),
             TenancyNodeRef::Organization(o2),
             TenancyNodeRef::Team(t2),
+            TenancyNodeRef::Team(t1b),
         ]
     }
 
@@ -2180,7 +2182,7 @@ mod tests {
     #[tokio::test]
     async fn a_team_grant_puts_a_user_in_the_org_scope() {
         let dir = InMemoryUserDirectory::default();
-        let [o1, t1, _p1, o2, _t2] = grant_tree(&dir);
+        let [o1, t1, _p1, o2, ..] = grant_tree(&dir);
         dir.seed_user(directory_user(10, "u10@x.io", "User 10"), PrincipalStatus::Active);
         dir.seed_grant(node_grant(1, 10, "team_admin", at(&t1)));
         assert_eq!(search_ids(&dir, Some(&o1)).await, vec![principal(10)]);
@@ -2202,14 +2204,14 @@ mod tests {
     #[tokio::test]
     async fn a_project_grant_puts_a_user_in_the_team_and_org_scope_only_above_it() {
         let dir = InMemoryUserDirectory::default();
-        let [o1, t1, p1, o2, t2] = grant_tree(&dir);
+        let [o1, t1, p1, o2, t2, t1b] = grant_tree(&dir);
         dir.seed_user(directory_user(11, "u11@x.io", "User 11"), PrincipalStatus::Active);
         dir.seed_grant(node_grant(2, 11, "project_member", at(&p1)));
         for scope in [&o1, &t1, &p1] {
             assert_eq!(search_ids(&dir, Some(scope)).await, vec![principal(11)]);
             assert_eq!(many(&dir, &[principal(11)], Some(scope)).await, vec![principal(11)]);
         }
-        for scope in [&t2, &o2] {
+        for scope in [&t1b, &t2, &o2] {
             assert!(search_ids(&dir, Some(scope)).await.is_empty());
             assert!(many(&dir, &[principal(11)], Some(scope)).await.is_empty());
         }
@@ -2252,7 +2254,7 @@ mod tests {
     #[tokio::test]
     async fn get_many_leaves_out_unknown_and_out_of_scope_prns() {
         let dir = InMemoryUserDirectory::default();
-        let [o1, _t1, _p1, o2, _t2] = grant_tree(&dir);
+        let [o1, _t1, _p1, o2, ..] = grant_tree(&dir);
         dir.seed_user(directory_user(30, "u30@x.io", "User 30"), PrincipalStatus::Active);
         dir.seed_user(directory_user(31, "u31@x.io", "User 31"), PrincipalStatus::Active);
         member_of(&dir, 30, &o1);

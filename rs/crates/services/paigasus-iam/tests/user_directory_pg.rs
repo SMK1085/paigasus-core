@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Postgres coverage for SMA-928: `PgUserDirectory::search` over real rows. It checks the scope
-//! predicates, the one-row-per-user rule, the literal match of the LIKE wildcards, the case
-//! rule, the keyset cursor and the status.
+//! Postgres coverage for SMA-928 and the batch lookup: `PgUserDirectory::search` and `get_many`
+//! over real rows. It checks the scope predicate (the membership half and the role grant half),
+//! the one-row-per-user rule, the literal match of the LIKE wildcards, the case rule, the keyset
+//! cursor and the status. A Root grant never matches a node scope.
+//!
+//! The grant and `get_many` cases have the same names as the fake cases in `application/fakes.rs`.
+//! The fake is `#[cfg(test)]`, so an integration test cannot call it.
 //!
 //! **Order parity with the fake.** The ASCII-only cases agree with `InMemoryUserDirectory`.
 //! Postgres `lower()` and Rust `to_lowercase()` differ outside ASCII, so the order test uses
@@ -15,7 +19,8 @@ mod support;
 use chrono::Utc;
 use paigasus_iam::adapters::persistence::PgUserDirectory;
 use paigasus_iam::adapters::persistence::entities::{principal, user};
-use paigasus_iam_core::{OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, TenancyNodeRef, UserDirectory, UserSearchHit, UserSearchQuery};
+use paigasus_iam_core::authz::model::root_prn;
+use paigasus_iam_core::{OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery};
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, Set, Statement};
 use uuid::Uuid;
@@ -168,6 +173,61 @@ async fn join(db: &DatabaseConnection, who: &PrincipalId, node: &TenancyNodeRef)
         ),
     )
     .await;
+}
+
+static NEXT_GRANT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Seeds a node role grant with raw SQL. `role_grant.role_key` has a foreign key to `role`, so the
+/// caller first calls `support::seed_org_admin_role_row(db)`. The key `org_admin` is used at every
+/// node: the SQL checks only the scope columns, not the role's scope kinds.
+async fn grant(db: &DatabaseConnection, who: &PrincipalId, node: &TenancyNodeRef) {
+    let (kind, column) = match node {
+        TenancyNodeRef::Organization(_) => ("organization", "scope_org_id"),
+        TenancyNodeRef::Team(_) => ("team", "scope_team_id"),
+        TenancyNodeRef::Project(_) => ("project", "scope_project_id"),
+    };
+    let id = Uuid::from_u128(0x7000_0000 + u128::from(NEXT_GRANT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    exec(
+        db,
+        format!(
+            r#"INSERT INTO "role_grant" (id, principal_id, role_key, scope_kind, scope_node_prn, {column}, linked_policy_id, created_at)
+               VALUES ('{id}', '{}', 'org_admin', '{kind}', '{}', '{}', 'grant:{id}', now())"#,
+            who.uuid(),
+            node.canonical(),
+            node.resource_uuid()
+        ),
+    )
+    .await;
+}
+
+/// Seeds a Root grant: `scope_kind` is `root` and all three scope ids are NULL.
+async fn grant_root(db: &DatabaseConnection, who: &PrincipalId) {
+    let id = Uuid::from_u128(0x7000_0000 + u128::from(NEXT_GRANT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    exec(
+        db,
+        format!(
+            r#"INSERT INTO "role_grant" (id, principal_id, role_key, scope_kind, scope_node_prn, linked_policy_id, created_at)
+               VALUES ('{id}', '{}', 'org_admin', 'root', '{}', 'grant:{id}', now())"#,
+            who.uuid(),
+            root_prn().canonical()
+        ),
+    )
+    .await;
+}
+
+async fn many(dir: &PgUserDirectory, who: &[PrincipalId], scope: Option<&TenancyNodeRef>) -> Vec<PrincipalId> {
+    let mut got: Vec<PrincipalId> = dir
+        .get_many(&UserBatchQuery {
+            prns: who.to_vec(),
+            scope: scope.cloned(),
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|u| u.principal_id)
+        .collect();
+    got.sort_by_key(PrincipalId::canonical);
+    got
 }
 
 fn q(text: &str, scope: Option<&TenancyNodeRef>) -> UserSearchQuery {
@@ -345,6 +405,205 @@ async fn every_status_is_returned() {
     assert_eq!(ids(&hits), vec![active, disabled]);
     assert_eq!(hits[0].user.status, PrincipalStatus::Active);
     assert_eq!(hits[1].user.status, PrincipalStatus::Disabled);
+}
+
+#[tokio::test]
+async fn a_team_grant_puts_a_user_in_the_org_scope() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    support::seed_org_admin_role_row(&db).await;
+    let tree = seed_tree(&db).await;
+    let u = seed_user(&db, 10, "u10@x.io", "User 10", "active").await;
+    grant(&db, &u, &tree.t1).await;
+    let dir = PgUserDirectory::new(db.clone());
+    assert_eq!(ids(&dir.search(&q("", Some(&tree.o1))).await.unwrap()), vec![u.clone()]);
+    assert_eq!(ids(&dir.search(&q("", Some(&tree.t1))).await.unwrap()), vec![u.clone()]);
+    assert!(dir.search(&q("", Some(&tree.o2))).await.unwrap().is_empty());
+    let got = dir
+        .get_many(&UserBatchQuery {
+            prns: vec![u.clone()],
+            scope: Some(tree.o1.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].principal_id, u);
+    assert_eq!(got[0].email, "u10@x.io");
+    assert!(many(&dir, &[u], Some(&tree.o2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_project_grant_puts_a_user_in_the_team_and_org_scope_only_above_it() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    support::seed_org_admin_role_row(&db).await;
+    let tree = seed_tree(&db).await;
+    let u = seed_user(&db, 11, "u11@x.io", "User 11", "active").await;
+    grant(&db, &u, &tree.p1).await;
+    let dir = PgUserDirectory::new(db.clone());
+    for scope in [&tree.o1, &tree.t1, &tree.p1] {
+        assert_eq!(ids(&dir.search(&q("", Some(scope))).await.unwrap()), vec![u.clone()]);
+        assert_eq!(many(&dir, std::slice::from_ref(&u), Some(scope)).await, vec![u.clone()]);
+    }
+    for scope in [&tree.t1b, &tree.t2, &tree.o2] {
+        assert!(dir.search(&q("", Some(scope))).await.unwrap().is_empty());
+        assert!(many(&dir, std::slice::from_ref(&u), Some(scope)).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_root_grant_puts_no_user_in_a_node_scope() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    support::seed_org_admin_role_row(&db).await;
+    let tree = seed_tree(&db).await;
+    let u = seed_user(&db, 12, "u12@x.io", "User 12", "active").await;
+    grant_root(&db, &u).await;
+    let dir = PgUserDirectory::new(db.clone());
+    assert!(dir.search(&q("", Some(&tree.o1))).await.unwrap().is_empty());
+    assert!(many(&dir, std::slice::from_ref(&u), Some(&tree.o1)).await.is_empty());
+    assert_eq!(ids(&dir.search(&q("", None)).await.unwrap()), vec![u]);
+}
+
+#[tokio::test]
+async fn a_user_with_a_membership_and_a_grant_appears_once() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    support::seed_org_admin_role_row(&db).await;
+    let tree = seed_tree(&db).await;
+    let u = seed_user(&db, 13, "u13@x.io", "User 13", "active").await;
+    join(&db, &u, &tree.o1).await;
+    grant(&db, &u, &tree.o1).await;
+    grant(&db, &u, &tree.t1).await;
+    let dir = PgUserDirectory::new(db.clone());
+    assert_eq!(ids(&dir.search(&q("", Some(&tree.o1))).await.unwrap()), vec![u]);
+}
+
+#[tokio::test]
+async fn get_many_never_returns_a_service_account() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let tree = seed_tree(&db).await;
+    let user_id = seed_user(&db, 10, "u10@x.io", "User 10", "active").await;
+    join(&db, &user_id, &tree.o1).await;
+    let sa = pid(20);
+    let now = Utc::now();
+    principal::ActiveModel {
+        id: Set(sa.uuid()),
+        prn: Set(sa.canonical()),
+        kind: Set("service_account".to_string()),
+        status: Set("active".to_string()),
+        created_at: Set(now),
+        updated_at: Set(now),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    join(&db, &sa, &tree.o1).await;
+    let dir = PgUserDirectory::new(db.clone());
+    assert_eq!(many(&dir, &[sa.clone(), user_id.clone()], Some(&tree.o1)).await, vec![user_id.clone()]);
+    assert_eq!(many(&dir, &[sa, user_id.clone()], None).await, vec![user_id]);
+}
+
+#[tokio::test]
+async fn get_many_leaves_out_unknown_and_out_of_scope_prns() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let tree = seed_tree(&db).await;
+    let a = seed_user(&db, 30, "u30@x.io", "User 30", "active").await;
+    let b = seed_user(&db, 31, "u31@x.io", "User 31", "active").await;
+    join(&db, &a, &tree.o1).await;
+    join(&db, &b, &tree.o2).await;
+    let dir = PgUserDirectory::new(db.clone());
+    let ask = [a.clone(), b.clone(), pid(999)];
+    assert_eq!(many(&dir, &ask, Some(&tree.o1)).await, vec![a.clone()]);
+    assert_eq!(many(&dir, &ask, None).await, vec![a, b]);
+    assert!(many(&dir, &[], None).await.is_empty());
+}
+
+#[tokio::test]
+async fn get_many_leaves_out_a_prn_with_a_region_slot() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let u = seed_user(&db, 10, "u10@x.io", "User 10", "active").await;
+    let regional = PrincipalId::from_prn(Prn::build("iam", "eu", None, "principal", Uuid::from_u128(10)).unwrap());
+    assert_ne!(regional.canonical(), u.canonical());
+    let dir = PgUserDirectory::new(db.clone());
+    assert!(many(&dir, &[regional], None).await.is_empty());
+}
+
+#[tokio::test]
+async fn get_many_returns_each_user_once() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    support::seed_org_admin_role_row(&db).await;
+    let tree = seed_tree(&db).await;
+    let u = seed_user(&db, 10, "u10@x.io", "User 10", "active").await;
+    // Distinct nodes: a unique key rejects two memberships, or two equal grants, in one node.
+    join(&db, &u, &tree.o1).await;
+    join(&db, &u, &tree.t1).await;
+    grant(&db, &u, &tree.o1).await;
+    grant(&db, &u, &tree.t1).await;
+    let dir = PgUserDirectory::new(db.clone());
+    let got = dir
+        .get_many(&UserBatchQuery {
+            prns: vec![u.clone()],
+            scope: Some(tree.o1.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].principal_id, u);
+}
+
+#[tokio::test]
+async fn get_many_with_two_hundred_prns_binds_every_placeholder() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let tree = seed_tree(&db).await;
+    let mut real = Vec::new();
+    for n in [10u128, 11, 12] {
+        let u = seed_user(&db, n, &format!("u{n}@x.io"), &format!("User {n}"), "active").await;
+        join(&db, &u, &tree.o1).await;
+        real.push(u);
+    }
+    let mut ask = real.clone();
+    ask.extend((0..197u128).map(|i| pid(5000 + i)));
+    assert_eq!(ask.len(), 200);
+    let dir = PgUserDirectory::new(db.clone());
+    real.sort_by_key(PrincipalId::canonical);
+    assert_eq!(many(&dir, &ask, Some(&tree.o1)).await, real);
+    assert_eq!(many(&dir, &ask, None).await, real);
+}
+
+#[tokio::test]
+async fn every_status_is_returned_by_get_many() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let active = seed_user(&db, 1, "a@x.io", "Ann", "active").await;
+    let disabled = seed_user(&db, 2, "b@x.io", "Bob", "disabled").await;
+    let dir = PgUserDirectory::new(db.clone());
+    let got = dir
+        .get_many(&UserBatchQuery {
+            prns: vec![active.clone(), disabled.clone()],
+            scope: None,
+        })
+        .await
+        .unwrap();
+    let status_of = |id: &PrincipalId| got.iter().find(|u| &u.principal_id == id).unwrap().status;
+    assert_eq!(got.len(), 2);
+    assert_eq!(status_of(&active), PrincipalStatus::Active);
+    assert_eq!(status_of(&disabled), PrincipalStatus::Disabled);
 }
 
 /// SMA-928 end to end over the real `PgAuditLog`: a lookup that finds a user writes one audit row,
