@@ -1779,10 +1779,13 @@ own recovery. Restore IAM connectivity/health; there is no gateway-side fallback
 combined introspect-and-authorize RPC and reduced IAM coupling are noted follow-ups, §6).
 
 An IAM that accepts the connection and then does not answer also counts here. The key
-`iam.call_timeout_ms` (default 2000, range 100 to 30000) ends each IAM call with a `503`. The same
-value limits the TCP connect and the TLS handshake. One request can make up to three IAM calls in
-sequence (the API key check, the OIDC token check and the authorization). So the total wait of one
-request can be more than one limit.
+`iam.call_timeout_ms` (default 2000, range 100 to 30000) limits the authentication and
+authorization calls. A call that exceeds it gives a `503`. The audited check of the decision export
+gets 2 s more, because IAM waits up to 2 s for its audit write after the decision. The policy
+fetches use `tool_policy.load_timeout_ms`. They take only the TCP connect limit and the TLS
+handshake limit from this key. One request can make up to three IAM calls in sequence (the API key
+check, the OIDC token check and the authorization). So the total wait of one request can be more
+than one limit.
 
 ### `GatewayUpstreamErrors` — elevated OpenAI upstream 5xx ratio (warning)
 

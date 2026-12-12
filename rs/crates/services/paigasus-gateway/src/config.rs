@@ -120,10 +120,12 @@ pub struct IamClientConfig {
     /// Required when `tool_policy.source` is `kind = "iam"`.
     #[serde(default)]
     pub service_credential_file: Option<String>,
-    /// `iam.call_timeout_ms`: the time limit of one IAM call, in milliseconds. Range 100 to 30000.
-    /// One timer bounds the whole call: the wait for a connection, the response and the trailers.
-    /// The same value bounds the TCP connect and the TLS handshake. One request can make more than
-    /// one IAM call in sequence, so the total wait of a request can be more than this limit.
+    /// `iam.call_timeout_ms`: the time limit of one authentication or authorization call, in
+    /// milliseconds. Range 100 to 30000. One timer bounds the whole call: the wait for a
+    /// connection, the response and the trailers. The audited check of the decision export gets
+    /// 2 s more, for the audit write of IAM. The policy fetches use `tool_policy.load_timeout_ms`
+    /// and take only the TCP connect limit and the TLS handshake limit from this key. One request
+    /// can make more than one IAM call in sequence, so the total wait can be more than this limit.
     #[serde(default = "default_iam_call_timeout_ms")]
     pub call_timeout_ms: u64,
 }

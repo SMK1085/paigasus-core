@@ -12,11 +12,14 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Added
 
-- The new key `iam.call_timeout_ms` (default 2000, range 100 to 30000) limits each IAM call. A
-  call that exceeds it gives a `503` with the code `iam-unavailable`. Before, an IAM that accepted
-  the connection and then did not answer held each request with no limit. The same value limits
-  the TCP connect and the TLS handshake. One request can make more than one IAM call in sequence,
-  so the total wait can be more than one limit. A config with no such key still loads.
+- The new key `iam.call_timeout_ms` (default 2000, range 100 to 30000) limits each
+  authentication and authorization call to IAM. A call that exceeds it gives a `503` with the code
+  `iam-unavailable`. Before, an IAM that accepted the connection and then did not answer held each
+  request with no limit. The audited check of the decision export gets 2 s more, because IAM waits
+  up to 2 s for its audit write after the decision. The policy fetches use
+  `tool_policy.load_timeout_ms`. They take only the TCP connect limit and the TLS handshake limit
+  from this key. One request can make more than one IAM call in sequence, so the total wait can be
+  more than one limit. A config with no such key still loads.
 - Tool-call interception logs a warn event `tool interception: an upstream record broke a rule`
   for each rule that fires. The fields are `rule`, `class` and `record`. The event holds no
   record content. At most 256 events are logged for one stream. See

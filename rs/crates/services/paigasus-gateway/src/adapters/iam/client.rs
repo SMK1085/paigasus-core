@@ -143,45 +143,62 @@ impl IamClient {
 impl Iam for IamClient {
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         let mut authn = self.authn.clone();
-        let resp = bounded(self.call_timeout, authn.introspect_api_key(introspect_request(token))).await?;
+        let resp = bounded(self.call_timeout, Duration::ZERO, authn.introspect_api_key(introspect_request(token))).await?;
         Ok(resp.into_inner())
     }
 
     async fn is_authorized_self(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
         let req = self_authorize_request(caller, principal_prn, action, resource_prn)?;
         let mut authz = self.authz.clone();
-        let resp = bounded(self.call_timeout, authz.is_authorized(req)).await?;
+        let resp = bounded(self.call_timeout, Duration::ZERO, authz.is_authorized(req)).await?;
         Ok(resp.into_inner().allowed)
     }
 
     async fn introspect_token(&self, token: &str, dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
         let mut authn = self.authn.clone();
-        let resp = bounded(self.call_timeout, authn.introspect(token_introspect_request(token, dpop))).await?;
+        let resp = bounded(self.call_timeout, Duration::ZERO, authn.introspect(token_introspect_request(token, dpop))).await?;
         Ok(resp.into_inner())
     }
 
     async fn authorize_audited(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str, detail: &BTreeMap<String, String>) -> Result<bool, IamError> {
         let req = audited_request(caller, principal_prn, action, resource_prn, detail)?;
         let mut authz = self.authz.clone();
-        let resp = bounded(self.call_timeout, authz.authorize_audited(req)).await?;
+        let resp = bounded(self.call_timeout, AUDIT_WRITE_ALLOWANCE, authz.authorize_audited(req)).await?;
         Ok(resp.into_inner().allowed)
     }
 }
+
+/// The extra time of `authorize_audited`: IAM waits up to this long for its audit insert AFTER it
+/// has decided (`AUDIT_WRITE_TIMEOUT` in `paigasus-iam/src/adapters/grpc/authz.rs`, 2 s). A limit of
+/// `iam.call_timeout_ms` alone could give a 503 after IAM committed an `Allowed` row, and a retry
+/// would add a second row. Keep it equal to the IAM constant. The export route has its own
+/// deadline (`decision_log.export.timeout_secs`), which wraps this call and stays the upper limit.
+const AUDIT_WRITE_ALLOWANCE: Duration = Duration::from_secs(2);
 
 /// Bound one whole unary call by `limit`. This is the only timer of a call. The endpoint has no
 /// `timeout`, and it must not get one. The `GrpcTimeout` of tonic stops when the response HEADERS
 /// arrive, so the generated client could then decode the message and read the trailers with no
 /// bound. A second timer of the same length also races this one: when a poll is late, both timers
 /// are due, and the endpoint timer can win with `Cancelled`, which the callers do not treat as an
-/// IAM outage. On expiry the call is dropped, and the result is `Status::deadline_exceeded`.
-/// The text names the key and the limit. It holds no secret.
-async fn bounded<T>(limit: Duration, call: impl std::future::Future<Output = Result<T, tonic::Status>>) -> Result<T, IamError> {
-    match tokio::time::timeout(limit, call).await {
+/// IAM outage. The limit is `call_timeout` plus `allowance`. The allowance is zero, except for the
+/// audited call ([`AUDIT_WRITE_ALLOWANCE`]). On expiry the call is dropped, and the result is
+/// `Status::deadline_exceeded`. The text names the key, its value and the allowance that applied.
+/// It holds no secret.
+async fn bounded<T>(call_timeout: Duration, allowance: Duration, call: impl std::future::Future<Output = Result<T, tonic::Status>>) -> Result<T, IamError> {
+    match tokio::time::timeout(call_timeout + allowance, call).await {
         Ok(result) => result.map_err(IamError::from),
-        Err(_) => Err(IamError::Rpc(tonic::Status::deadline_exceeded(format!(
-            "the IAM call did not end within iam.call_timeout_ms ({} ms)",
-            limit.as_millis()
-        )))),
+        Err(_) => {
+            let text = if allowance.is_zero() {
+                format!("the IAM call did not end within iam.call_timeout_ms ({} ms)", call_timeout.as_millis())
+            } else {
+                format!(
+                    "the IAM call did not end within iam.call_timeout_ms ({} ms) plus {} ms for the audit write",
+                    call_timeout.as_millis(),
+                    allowance.as_millis()
+                )
+            };
+            Err(IamError::Rpc(tonic::Status::deadline_exceeded(text)))
+        }
     }
 }
 
@@ -273,9 +290,10 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
     let endpoint = Channel::from_shared(cfg.grpc_addr.clone()).map_err(|e| IamError::Connect(format!("invalid iam.grpc_addr {:?}: {e}", cfg.grpc_addr)))?;
     // `bounded` is the only timer of a call. Do not add `Endpoint::timeout` here: it has the same
     // length, and under load it wins the race with `Cancelled` instead of `DeadlineExceeded`.
-    // `connect_timeout` bounds the TCP connect, which the channel makes in its own task. Without
-    // it, a black-holed IAM address holds each request for the TCP connect timeout of the OS
-    // (about 75 s on macOS, about 2 min on Linux) before the 503.
+    // `connect_timeout` ends the background connect attempt of the channel. `bounded` already ends
+    // each request. Without this limit the attempt would run until the TCP connect timeout of the
+    // OS (about 75 s on macOS, about 2 min on Linux). It is also the only connect bound of
+    // `IamPolicySource`, which shares this channel and has no `bounded` call.
     let call_timeout = Duration::from_millis(cfg.call_timeout_ms);
     let endpoint = endpoint.connect_timeout(call_timeout);
 
@@ -569,7 +587,7 @@ mod tests {
     /// `call_timeout_ms` in the bound tests. It is far below the TCP connect timeout of the OS.
     const SHORT_MS: u64 = 200;
     /// The time a bounded call may take. It is a limit for a hang, not a measure of speed.
-    const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+    const BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
     fn loopback(addr: impl std::fmt::Display) -> IamClientConfig {
         IamClientConfig {
@@ -751,6 +769,105 @@ mod tests {
             "authorize_audited",
             tokio::time::timeout(BUDGET, client.authorize_audited(&caller, "p", "a", "r", &BTreeMap::new())).await,
         );
+    }
+
+    /// An h2c gRPC server that answers every call after `delay` with one empty message (every
+    /// field at its default, so `allowed = false`) and `grpc-status: 0`.
+    async fn delayed_answer_server(delay: Duration) -> std::net::SocketAddr {
+        use axum::body::Body;
+        use axum::http::{Response, header};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let app = axum::Router::new().fallback(move || async move {
+            tokio::time::sleep(delay).await;
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("grpc-status", "0")
+                .body(Body::from(vec![0u8; 5]))
+                .expect("a valid response")
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        addr
+    }
+
+    /// IAM can wait up to `AUDIT_WRITE_ALLOWANCE` for its audit insert after the decision. A
+    /// gateway limit of `call_timeout` alone would give a 503 after IAM committed the row.
+    #[tokio::test]
+    async fn authorize_audited_waits_for_the_audit_write_allowance() {
+        let addr = delayed_answer_server(Duration::from_millis(3 * SHORT_MS)).await;
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let caller = CallerCredential::ApiKey("k".into());
+        let answer = tokio::time::timeout(BUDGET, client.authorize_audited(&caller, "p", "a", "r", &BTreeMap::new()))
+            .await
+            .expect("must end within the budget");
+        assert!(matches!(answer, Ok(false)), "an answer after call_timeout but within the allowance must succeed: {answer:?}");
+    }
+
+    /// The same delay on a call without an audit write is a `DeadlineExceeded`.
+    #[tokio::test]
+    async fn is_authorized_self_gets_no_audit_write_allowance() {
+        let addr = delayed_answer_server(Duration::from_millis(3 * SHORT_MS)).await;
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let caller = CallerCredential::ApiKey("k".into());
+        expect_deadline("is_authorized_self", tokio::time::timeout(BUDGET, client.is_authorized_self(&caller, "p", "a", "r")).await);
+    }
+
+    /// The text of an audited call names the real limit that applied: the key, its value and the allowance.
+    #[tokio::test]
+    async fn the_audited_deadline_text_names_the_real_limit() {
+        let client = stalled_client().await;
+        let caller = CallerCredential::ApiKey("k".into());
+        let err = tokio::time::timeout(BUDGET, client.authorize_audited(&caller, "p", "a", "r", &BTreeMap::new()))
+            .await
+            .expect("must end within the budget")
+            .expect_err("a stalled call is an error");
+        let IamError::Rpc(status) = err else { panic!("expected Rpc") };
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        let allowance = AUDIT_WRITE_ALLOWANCE.as_millis().to_string();
+        assert!(status.message().contains("iam.call_timeout_ms (200 ms)") && status.message().contains(&allowance), "{status:?}");
+    }
+
+    // ---- the connect limit and the handshake limit, with no `bounded` -----------------------
+
+    /// One raw generated call on the channel of `build_channel`, with no `bounded` around it. The
+    /// stop is a limit for a hang, not a measure of speed.
+    async fn raw_call(cfg: &IamClientConfig) -> Result<(), tonic::Status> {
+        let channel = build_channel(cfg).expect("lazy channel");
+        let mut authn = AuthnServiceClient::new(channel);
+        let outcome = tokio::time::timeout(BUDGET, authn.introspect_api_key(introspect_request("tok"))).await;
+        outcome
+            .unwrap_or_else(|_| panic!("the raw call to {} did not end within {BUDGET:?}: the channel has no bound", cfg.grpc_addr))
+            .map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn the_channel_connect_limit_ends_a_connect_that_hangs() {
+        let target = hanging_tcp_target();
+        let probe = tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(target.addr)).await;
+        if probe.is_ok() {
+            eprintln!("skipped: a TCP connect to {} does not hang on this host ({probe:?})", target.addr);
+            return;
+        }
+        let status = raw_call(&loopback(target.addr)).await.expect_err("a hanging connect is an error");
+        assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
+    }
+
+    #[tokio::test]
+    async fn the_channel_handshake_limit_ends_a_tls_handshake_that_hangs() {
+        let addr = silent_server().await;
+        let mut cfg = loopback(addr);
+        cfg.grpc_addr = format!("https://{addr}");
+        cfg.tls = IamTlsConfig::Tls {
+            ca_cert_path: None,
+            client_cert_path: None,
+            client_key_path: None,
+        };
+        let status = raw_call(&cfg).await.expect_err("a hanging handshake is an error");
+        assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
     }
 
     #[test]
