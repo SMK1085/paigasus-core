@@ -422,15 +422,15 @@ mod tests {
     }
 
     /// `sse_max_stream_secs` is a hard bound: events that came in one chunk before the bound are
-    /// not sent after it.
-    #[tokio::test]
+    /// not sent after it. The clock is paused, so a slow runner cannot pass the bound early.
+    #[tokio::test(start_paused = true)]
     async fn the_stream_time_is_checked_before_each_event() {
         let text = format!("data: {PROGRESS}\n\ndata: {PROGRESS}\n\ndata: {PROGRESS}\n\n");
         let mut short = ctx(4096);
         short.max_stream = Duration::from_millis(100);
         let mut out = Box::pin(relay_stream(stream::iter([Ok(Bytes::from(text))]), Some(PendingCall::pass(Value::from(7))), short));
         assert_eq!(out.next().await, Some(frame(None, PROGRESS.as_bytes())));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::advance(Duration::from_millis(150)).await;
         let unavailable = frame(None, error_response(&Value::from(7), &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes());
         assert_eq!(out.next().await, Some(unavailable), "no event after the bound");
         assert_eq!(out.next().await, None);

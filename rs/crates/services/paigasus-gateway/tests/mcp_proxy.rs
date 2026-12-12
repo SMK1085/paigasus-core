@@ -714,6 +714,9 @@ async fn each_upstream_status_maps_per_the_table() {
         list_ok,
     )
     .await;
+    // A reachable second server: a followed redirect would reach it and get a valid answer.
+    let target = McpMock::start(|_| Reply::json(LIST_RESULT)).await;
+    let elsewhere = target.url();
     // (name, the server reply, the client status, the client reason, the client body)
     let cases: Vec<Case> = vec![
         ("200 json", Reply::json(LIST_RESULT), 200, None, Some(LIST_RESULT)),
@@ -724,7 +727,7 @@ async fn each_upstream_status_maps_per_the_table() {
         ("405", Reply::status(405), 405, None, Some("")),
         ("401", Reply::status(401), 502, Some("mcp-upstream-unauthorized"), None),
         ("403", Reply::status(403), 502, Some("mcp-upstream-unauthorized"), None),
-        ("302", Reply::status(302).header("location", "http://[::1]:1/elsewhere"), 502, Some("mcp-upstream-unavailable"), None),
+        ("302", Reply::status(302).header("location", &elsewhere), 502, Some("mcp-upstream-unavailable"), None),
         ("500", Reply::with_body(500, "text/plain", "boom"), 502, Some("mcp-upstream-unavailable"), None),
         ("slow", Reply::json(LIST_RESULT).delayed(Duration::from_secs(2)), 502, Some("mcp-upstream-unavailable"), None),
     ];
@@ -739,6 +742,7 @@ async fn each_upstream_status_maps_per_the_table() {
             assert_eq!(sent.text(), body, "{name}");
         }
     }
+    assert_eq!(target.count(), 0, "the gateway follows no redirect");
 
     h.mock.script(|_| Reply::status(429).header("retry-after", "7"));
     let sent = post(&h, LIST).await;
@@ -822,12 +826,13 @@ const LIST_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/tools/lis
 const UNAVAILABLE_REASON: &str = "mcp-upstream-unavailable";
 
 /// The SSE events of a client body. Every line must be a `data:` line or the blank line that ends
-/// an event: no `id:`, `retry:`, `event:` or comment reaches the client.
+/// an event: no `id:`, `retry:`, `event:` or comment reaches the client. Only lines that end with
+/// LF count, so a last event with one LF (which an SSE client discards at EOF) is refused.
 fn events(sent: &Sent) -> Vec<String> {
     let text = sent.text();
     let mut out = Vec::new();
     let mut data: Vec<&str> = Vec::new();
-    for line in text.split('\n') {
+    for line in text.split_terminator('\n') {
         if line.is_empty() {
             if !data.is_empty() {
                 out.push(data.join("\n"));
@@ -1129,28 +1134,34 @@ async fn get_streams_are_filtered_and_drop_responses() {
     assert_eq!(recorded[1].header("mcp-session-id"), Some("s-g"));
 }
 
-/// The client reads the progress before the server's pause ends. The gateway's ping answer goes
-/// out after the progress and before the held response reaches the client.
+/// The client reads the progress while the server still holds the rest of its answer: the mock
+/// sends the tail only after the test has the progress frame. The gateway's ping answer goes out
+/// after the progress and before the held response reaches the client.
 #[tokio::test]
 async fn progress_comes_at_once_and_the_ping_is_answered_before_the_response() {
-    let pause = Duration::from_secs(2);
+    let gate = Arc::new(tokio::sync::Notify::new());
     let tail = format!("data: {{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"method\":\"ping\"}}\n\ndata: {CALL_RESULT}\n\n");
+    let mock_gate = Arc::clone(&gate);
     let h = harness(Opts::default(), move |r| {
         if r.rpc_method().as_deref() == Some("tools/call") {
-            Reply::sse(format!("data: {PROGRESS}\n\n")).then(pause, tail.clone())
+            Reply::sse(format!("data: {PROGRESS}\n\n")).then(Duration::ZERO, tail.clone()).gated(Arc::clone(&mock_gate))
         } else {
             Reply::status(202)
         }
     })
     .await;
-    let started = tokio::time::Instant::now();
     let resp = h.app.clone().oneshot(request("POST", "github", &[("mcp-session-id", "s-1")], CALL)).await.expect("the router answers");
     assert_eq!(resp.status(), StatusCode::OK);
     let mut body = resp.into_body().into_data_stream();
-    let first = body.next().await.expect("a first event").expect("bytes");
+    // A relay that buffers the progress gets no tail to flush it, so this wait runs out.
+    let first = tokio::time::timeout(Duration::from_secs(10), body.next())
+        .await
+        .expect("the progress comes before the tail")
+        .expect("a first event")
+        .expect("bytes");
     assert_eq!(first, format!("data: {PROGRESS}\n\n").as_bytes());
-    assert!(started.elapsed() < pause, "the progress came before the pause ended: {:?}", started.elapsed());
     assert_eq!(h.mock.count(), 1, "no ping answer before the ping");
+    gate.notify_one();
     let second = body.next().await.expect("the response").expect("bytes");
     assert_eq!(second, format!("data: {CALL_RESULT}\n\n").as_bytes());
     let recorded = h.mock.recorded();
@@ -1251,10 +1262,13 @@ async fn a_ping_flood_with_a_silent_server_ends_at_the_stream_bound() {
     .await;
     let started = tokio::time::Instant::now();
     let sent = tokio::time::timeout(Duration::from_secs(10), post_call(&h)).await.expect("the stream ends");
+    // The stream bound ended the stream: not an early end before the first ping answer.
+    assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
     assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     let got = events(&sent);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_unavailable(&got[0], json!(7));
+    assert!(h.mock.count() >= 2, "the call and one ping answer at least: {}", h.mock.count());
     assert!(h.mock.count() <= 1 + 32, "{}", h.mock.count());
 }
 

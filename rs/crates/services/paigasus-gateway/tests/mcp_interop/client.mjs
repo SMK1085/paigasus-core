@@ -7,7 +7,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 const [url, key, mode] = process.argv.slice(2);
 const client = new Client({ name: 'paigasus-interop-client', version: '0.0.0' }, mode === 'auto' ? { versionNegotiation: { mode: 'auto' } } : {});
 // Every HTTP exchange of the SDK: the HTTP method, the JSON-RPC method of a JSON body, the
-// `mcp-protocol-version` request header and the response status (and its error, if JSON).
+// `mcp-protocol-version` request header and the response status (and, if JSON, its error and
+// whether the body has a top-level `jsonrpc` key).
 const exchanges = [];
 const recordingFetch = async (input, init) => {
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -20,7 +21,9 @@ const recordingFetch = async (input, init) => {
   // Read the body only when it is JSON. An SSE body can stay open, and a read would block.
   if ((response.headers.get('content-type') ?? '').includes('application/json')) {
     try {
-      entry.error = (await response.clone().json()).error ?? null;
+      const body = await response.clone().json();
+      entry.error = body?.error ?? null;
+      entry.jsonrpc = body !== null && typeof body === 'object' && Object.hasOwn(body, 'jsonrpc');
     } catch {}
   }
   exchanges.push(entry);
@@ -46,5 +49,6 @@ try {
 } catch (e) {
   out.error = String(e?.stack ?? e);
 }
-console.log(JSON.stringify(out));
-process.exit(0);
+// Exit only after the line is written: a pipe write is asynchronous, and an open SDK handle can
+// keep Node alive, so the exit waits for the write callback.
+process.stdout.write(`${JSON.stringify(out)}\n`, () => process.exit(0));

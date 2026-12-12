@@ -51,6 +51,8 @@ pub struct Reply {
     pub parts: Vec<(Duration, String)>,
     /// After the body and the parts, keep the connection open this long (an open SSE stream).
     pub hold_open: Duration,
+    /// When set, the parts wait for this signal after the body (`notify_one` from the test).
+    pub gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Reply {
@@ -63,6 +65,7 @@ impl Reply {
             delay: Duration::ZERO,
             parts: Vec::new(),
             hold_open: Duration::ZERO,
+            gate: None,
         }
     }
 
@@ -75,6 +78,7 @@ impl Reply {
             delay: Duration::ZERO,
             parts: Vec::new(),
             hold_open: Duration::ZERO,
+            gate: None,
         }
     }
 
@@ -87,6 +91,7 @@ impl Reply {
             delay: Duration::ZERO,
             parts: Vec::new(),
             hold_open: Duration::ZERO,
+            gate: None,
         }
     }
 
@@ -108,6 +113,12 @@ impl Reply {
     /// After a pause of `pause`, send `chunk`.
     pub fn then(mut self, pause: Duration, chunk: impl Into<String>) -> Self {
         self.parts.push((pause, chunk.into()));
+        self
+    }
+
+    /// Send the parts only after the test signals `gate`.
+    pub fn gated(mut self, gate: Arc<tokio::sync::Notify>) -> Self {
+        self.gate = Some(gate);
         self
     }
 
@@ -187,6 +198,13 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     } else {
         let hold = reply.hold_open;
         let first = futures::stream::once(async move { Ok::<_, std::convert::Infallible>(Bytes::from(reply.body)) });
+        let gate = reply.gate;
+        let wait = futures::stream::once(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            Ok::<_, std::convert::Infallible>(Bytes::new())
+        });
         let parts = futures::stream::iter(reply.parts).then(|(pause, chunk)| async move {
             tokio::time::sleep(pause).await;
             Ok::<_, std::convert::Infallible>(Bytes::from(chunk))
@@ -195,7 +213,7 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
             tokio::time::sleep(hold).await;
             Ok::<_, std::convert::Infallible>(Bytes::new())
         });
-        Body::from_stream(first.chain(parts).chain(tail))
+        Body::from_stream(first.chain(wait).chain(parts).chain(tail))
     };
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::from_u16(reply.status).expect("a valid status");

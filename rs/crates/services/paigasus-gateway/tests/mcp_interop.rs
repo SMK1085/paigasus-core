@@ -297,7 +297,7 @@ async fn an_sdk_client_asking_2026_07_28_is_lowered() {
     assert_eq!(first["http"], "POST", "{out}");
     assert_eq!(first["status"], 400, "{out}");
     assert_eq!(first["error"]["code"], "mcp-protocol-unsupported", "the gateway envelope: {out}");
-    assert!(first["error"].get("jsonrpc").is_none(), "{out}");
+    assert_eq!(first["jsonrpc"], false, "the envelope has no top-level jsonrpc key: {out}");
     let init = ex.iter().position(|e| e["rpc"] == "initialize").unwrap_or_else(|| panic!("no initialize: {out}"));
     assert!(init > 0, "initialize follows the modern request: {out}");
     assert_ne!(ex[init]["version"], "2026-07-28", "initialize is not at 2026-07-28: {out}");
