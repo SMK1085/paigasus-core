@@ -160,6 +160,14 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.DECISION_EXPORT_KEY_SCOPE]: 'from-transport',
   [ErrorReason.DECISION_EXPORT_TOO_LARGE]: 'from-transport',
   [ErrorReason.DECISION_EXPORT_UNAVAILABLE]: 'from-transport',
+  // SMA-756. The MCP proxy reasons. Each status (404, 503, 502, 400) already has a row in the
+  // transport status table, so the transport answer applies. The 502 reasons name an upstream
+  // MCP server, but the transport 502 copy fits, so no override.
+  [ErrorReason.MCP_SERVER_NOT_FOUND]: 'from-transport',
+  [ErrorReason.MCP_REGISTRY_UNAVAILABLE]: 'from-transport',
+  [ErrorReason.MCP_UPSTREAM_UNAVAILABLE]: 'from-transport',
+  [ErrorReason.MCP_UPSTREAM_UNAUTHORIZED]: 'from-transport',
+  [ErrorReason.MCP_PROTOCOL_UNSUPPORTED]: 'from-transport',
 };
 
 /**
