@@ -36,6 +36,8 @@ fileGroups:
     - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-nats-creds/src/**/*'
     - '/rs/crates/libs/paigasus-nats-creds/Cargo.toml'
+    - '/rs/crates/libs/paigasus-net-guard/src/**/*'
+    - '/rs/crates/libs/paigasus-net-guard/Cargo.toml'
     - '/rs/crates/libs/paigasus-proto-derive/src/**/*'
     - '/rs/crates/libs/paigasus-proto-derive/Cargo.toml'
     - '/rs/crates/libs/paigasus-proto/src/**/*'
