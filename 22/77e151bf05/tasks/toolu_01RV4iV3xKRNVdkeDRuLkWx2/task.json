@@ -1,0 +1,16 @@
+{
+  "tool_use_id": "toolu_01RV4iV3xKRNVdkeDRuLkWx2",
+  "agent_id": "a6789e3d00a36d27a",
+  "subagent_type": "Explore",
+  "task_description": "Map gateway tool-policy code",
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 185670,
+    "cache_read_tokens": 2247690,
+    "output_tokens": 20946,
+    "api_call_count": 22
+  },
+  "started_at": "2026-12-10T17:19:45.943269+01:00",
+  "completed_at": "2026-12-10T17:22:27.894944+01:00",
+  "transcript_unavailable_reason": "transcript unreadable"
+}

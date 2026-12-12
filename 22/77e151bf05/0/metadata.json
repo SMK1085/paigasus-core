@@ -1,0 +1,38 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "2277e151bf05",
+  "session_id": "9ac731ce-6a1a-4191-b54d-ded1ad5c0a99",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-12T15:41:25.729453Z",
+  "branch": "main",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "agent": "Claude Code",
+  "model": "",
+  "turn_id": "d5d38418df4f",
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-feature-pipeline-2026-12-10T16:19:26.994638Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "feature-pipeline"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "d5d38418df4f",
+      "timestamp": "2026-12-10T16:19:26.994638Z",
+      "native": {
+        "command": "/feature-pipeline"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/feature-pipeline",
+        "default_collapsed": true
+      }
+    }
+  ]
+}
