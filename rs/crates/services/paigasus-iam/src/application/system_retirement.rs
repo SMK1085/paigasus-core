@@ -108,8 +108,7 @@ pub struct SystemRetirementService {
 /// The wire string for a [`PolicyKind`], used only for the audit entry's `destroyed_content`
 /// JSON. A small, deliberate duplication of `policies.rs::policy_kind_wire` — that helper is
 /// private to an unrelated module, and a five-line pure match isn't worth a visibility change
-/// on it (mirrors `application::roles::parse_principal_prn`'s own duplication-over-coupling
-/// precedent).
+/// on it.
 fn policy_kind_wire(kind: PolicyKind) -> &'static str {
     match kind {
         PolicyKind::Static => "static",
