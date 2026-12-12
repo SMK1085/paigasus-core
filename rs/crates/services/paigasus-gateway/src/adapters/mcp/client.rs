@@ -198,7 +198,7 @@ impl McpClients {
             })?;
             Ok(Guarded { client, policy })
         };
-        let denied_nets: Vec<Cidr> = if deps.iter().any(|ip| canonical(*ip).is_loopback()) {
+        let denied_nets: Vec<Cidr> = if deps.iter().any(|ip| ip.is_loopback() || canonical(*ip).is_loopback()) {
             vec![LOOPBACK_V4.parse().expect("a built-in CIDR"), LOOPBACK_V6.parse().expect("a built-in CIDR")]
         } else {
             Vec::new()

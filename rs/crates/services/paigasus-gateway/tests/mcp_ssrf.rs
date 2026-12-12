@@ -335,6 +335,18 @@ async fn a_loopback_dependency_denies_the_whole_loopback_range() {
     assert_eq!(v4.accepts() + v6.accepts(), 0);
 }
 
+/// A dependency on native `::1` also denies the whole loopback range: `canonical(::1)` is `0.0.0.1`, which is not
+/// loopback, so the check reads the address as it is as well.
+#[tokio::test]
+async fn an_ipv6_loopback_dependency_denies_the_whole_loopback_range() {
+    let v4 = FakeServer::on("127.0.0.1:0", 200).await;
+    let lookup = MapLookup::with(&[]);
+    let mcp = clients(&[(ORG_A, &["127.0.0.0/8", "::1/128"])], &["::1"], lookup);
+    let target = format!("http://127.0.0.2:{}/", v4.port);
+    assert_eq!(mcp.send(ORG_A, &url(&target), request()).await.unwrap_err(), Refusal::Address, "{target}");
+    assert_eq!(v4.accepts(), 0);
+}
+
 /// The resolver of each client keeps exactly the addresses of its policy: global for the shared
 /// `https` client, global plus the org's CIDRs for the org's `https` client, the org's CIDRs only
 /// for its `http` client. A dependency inside a CIDR is dropped everywhere.
