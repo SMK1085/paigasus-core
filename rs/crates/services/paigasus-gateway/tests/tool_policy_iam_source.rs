@@ -1051,8 +1051,23 @@ async fn a_floor_outage_does_not_hide_the_registry() {
         Lookup::Ready(f) => f,
         Lookup::Unavailable => panic!("the floor loads"),
     };
-    assert!(
-        matches!(cache.tenant(org(), &floor, OnUnavailable::Closed).await, Lookup::Ready(_)),
-        "the stored tenant data compiles on the real floor"
+    let Lookup::Ready(set) = cache.tenant(org(), &floor, OnUnavailable::Closed).await else {
+        panic!("the stored tenant data compiles on the real floor");
+    };
+    // M2: the served set binds the floor that came back: `FLOOR_RM` denies `rm`.
+    let principal = paigasus_kernel::CedarUid {
+        entity_type: "Pgs::Iam::Principal".into(),
+        entity_id: "u".into(),
+    };
+    let facts = paigasus_kernel::tool_policy::Facts::new(
+        principal,
+        org(),
+        paigasus_kernel::tool_policy::RequestInfo::new(ORG_PRN, "mcp", "", ""),
+        paigasus_kernel::tool_policy::SessionInfo::new("", 0),
+    );
+    assert_eq!(
+        paigasus_kernel::tool_policy::decide_tool("rm", &facts, &paigasus_kernel::tool_policy::Findings::new(), &set.policies),
+        paigasus_kernel::tool_policy::ToolVerdict::DeniedForAllInputs { by_floor: true },
+        "the floor binds the served set"
     );
 }
