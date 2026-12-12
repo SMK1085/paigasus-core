@@ -512,14 +512,12 @@ impl GatewayError {
     /// status-class guess this replaces.
     pub fn retryable(self) -> Retryable {
         match self {
-            Self::IamUnavailable
-            | Self::UpstreamUnavailable
-            | Self::UpstreamTimeout
-            | Self::RateLimited { .. }
-            | Self::DecisionExportUnavailable
-            | Self::McpRegistryUnavailable
-            | Self::McpUpstreamUnavailable => Retryable::Yes,
+            Self::IamUnavailable | Self::UpstreamUnavailable | Self::UpstreamTimeout | Self::RateLimited { .. } | Self::DecisionExportUnavailable | Self::McpRegistryUnavailable => Retryable::Yes,
             Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse => Retryable::Unknown,
+            // A timed-out `tools/call` may already have run the tool upstream, so a retry is not
+            // known to be safe. The reason has one value for every cause and method, so the
+            // client cannot use the gateway to scan ports (spec section 5.2.5).
+            Self::McpUpstreamUnavailable => Retryable::Unknown,
             Self::MissingBearer
             | Self::InvalidCredential
             | Self::InvalidDpopProof
@@ -916,9 +914,8 @@ mod tests {
                 | GatewayError::UpstreamTimeout
                 | GatewayError::RateLimited { .. }
                 | GatewayError::DecisionExportUnavailable
-                | GatewayError::McpRegistryUnavailable
-                | GatewayError::McpUpstreamUnavailable => Retryable::Yes,
-                GatewayError::Internal | GatewayError::MissingScope | GatewayError::ToolInterceptionMalformedResponse => Retryable::Unknown,
+                | GatewayError::McpRegistryUnavailable => Retryable::Yes,
+                GatewayError::Internal | GatewayError::MissingScope | GatewayError::ToolInterceptionMalformedResponse | GatewayError::McpUpstreamUnavailable => Retryable::Unknown,
                 GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge => Retryable::No,
                 _ => Retryable::No,
             };
@@ -944,7 +941,7 @@ mod tests {
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{err:?} emits {code:?}");
         }
         assert_eq!(GatewayError::McpRegistryUnavailable.retryable(), paigasus_observability::Retryable::Yes);
-        assert_eq!(GatewayError::McpUpstreamUnavailable.retryable(), paigasus_observability::Retryable::Yes);
+        assert_eq!(GatewayError::McpUpstreamUnavailable.retryable(), paigasus_observability::Retryable::Unknown);
         assert_eq!(GatewayError::McpServerNotFound.retryable(), paigasus_observability::Retryable::No);
     }
 

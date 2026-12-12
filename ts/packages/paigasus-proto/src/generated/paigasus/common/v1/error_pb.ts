@@ -807,7 +807,7 @@ export enum ErrorReason {
   MCP_REGISTRY_UNAVAILABLE = 326,
 
   /**
-   * "mcp-upstream-unavailable" — the gateway could not reach the MCP server, or the address check refused it (SMA-756). HTTP 502, retryable.
+   * "mcp-upstream-unavailable" — the gateway could not reach the MCP server, or the address check refused it (SMA-756). HTTP 502. The retry value is unknown for every cause, because a timed-out tool call may already have run.
    *
    * @generated from enum value: ERROR_REASON_MCP_UPSTREAM_UNAVAILABLE = 327;
    */

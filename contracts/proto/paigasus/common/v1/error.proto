@@ -367,7 +367,7 @@ enum ErrorReason {
   ERROR_REASON_MCP_SERVER_NOT_FOUND = 325;
   // "mcp-registry-unavailable" — the gateway could not read the MCP server registry (SMA-756). HTTP 503, retryable.
   ERROR_REASON_MCP_REGISTRY_UNAVAILABLE = 326;
-  // "mcp-upstream-unavailable" — the gateway could not reach the MCP server, or the address check refused it (SMA-756). HTTP 502, retryable.
+  // "mcp-upstream-unavailable" — the gateway could not reach the MCP server, or the address check refused it (SMA-756). HTTP 502. The retry value is unknown for every cause, because a timed-out tool call may already have run.
   ERROR_REASON_MCP_UPSTREAM_UNAVAILABLE = 327;
   // "mcp-upstream-unauthorized" — the MCP server refused the upstream credential (SMA-756). HTTP 502.
   ERROR_REASON_MCP_UPSTREAM_UNAUTHORIZED = 328;
