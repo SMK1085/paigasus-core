@@ -1693,7 +1693,7 @@ cidrs = ["10.20.0.0/16", "fd00:20::/32"]
 | `connect_timeout_ms` | `5000` | `GATEWAY_MCP__CONNECT_TIMEOUT_MS` | The time limit to open a connection to a server. |
 | `json_timeout_ms` | `60000` | `GATEWAY_MCP__JSON_TIMEOUT_MS` | The total time of a JSON answer, and of an SSE answer to `initialize` or to an export request. |
 | `sse_idle_timeout_ms` | `60000` | `GATEWAY_MCP__SSE_IDLE_TIMEOUT_MS` | The longest time between two events of an SSE answer. |
-| `sse_max_stream_secs` | `3600` | `GATEWAY_MCP__SSE_MAX_STREAM_SECS` | The longest time of one SSE stream. This is a hard bound: the gateway ends a stream at this time, also when events still arrive. A tool result that arrives just before this time still passes the screen, so the answer can reach the client after this time by up to the detector timeout. |
+| `sse_max_stream_secs` | `3600` | `GATEWAY_MCP__SSE_MAX_STREAM_SECS` | The longest time of one SSE stream. This is a hard bound: the gateway ends a stream at this time, also when events still arrive. A tool result that arrives just before this time still goes through the screen. The answer can then reach the client after this time, by up to the detector timeout. |
 | `max_response_bytes` | `4194304` | `GATEWAY_MCP__MAX_RESPONSE_BYTES` | The cap of a JSON answer. It applies while the gateway reads the body. |
 | `max_event_bytes` | `4194304` | `GATEWAY_MCP__MAX_EVENT_BYTES` | The cap of one SSE event. |
 | `max_streams_per_org` | `100` | `GATEWAY_MCP__MAX_STREAMS_PER_ORG` | The open streams of one organization. |
