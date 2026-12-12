@@ -45,6 +45,23 @@ pub struct TenantSettings {
     pub judge: bool,
 }
 
+/// One enabled MCP server of an organization (SMA-756 § 5.1.2), as the gateway routes to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpRoute {
+    /// The label as the organization wrote it.
+    pub label: String,
+    /// The label in its normal form (`name_key`). A request label is matched against it.
+    pub label_key: String,
+    /// The upstream URL. It has the scheme `http` or `https` and no user info.
+    pub url: reqwest::Url,
+}
+
+/// The registry of an organization could not be read now (SMA-756). The gateway answers 503
+/// `mcp-registry-unavailable`. The error holds no detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the MCP server registry is unavailable")]
+pub struct RegistryUnavailable;
+
 /// The policy text, the tool catalog and the version of one tenant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TenantPolicies {
@@ -61,6 +78,9 @@ pub struct TenantPolicies {
     pub conditions: Vec<pb::HistoryCondition>,
     /// The window limit that the tenant set was compiled with.
     pub max_window_ms: u64,
+    /// The enabled MCP servers of the tenant, sorted by `label_key`. Empty from the file source and
+    /// from an IAM that does not send the field. A change of the list changes `version`.
+    pub mcp_servers: Vec<McpRoute>,
 }
 
 /// Why a source could not supply a policy set. The messages hold no policy text and no tool name.

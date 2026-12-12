@@ -16,6 +16,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }
 croner = { workspace = true }
+# `outbox::address` is a re-export of the shared address rules (SMA-756).
+paigasus-net-guard = { workspace = true }
 
 [features]
 test-support = []

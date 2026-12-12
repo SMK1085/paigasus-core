@@ -16,8 +16,9 @@ pub use history::{FieldPlan, HistoryPolicy, MAX_PREDICATE_DEPTH, MalformedCondit
 
 #[cfg(test)]
 pub(crate) use mapping::test_plan;
-pub use mapping::{call_fields, call_findings, call_schema, ingress, invocation, name_collisions};
+pub use mapping::{INGRESS_MCP, call_fields, call_findings, call_schema, ingress, invocation, name_collisions};
 pub use plan::{ChoiceRewrite, PlanItem, RefusalCause, RequestPlan, ResultTarget, ScreenRecord, plan_request};
+pub(crate) use plan::{floor_only, real_result_pair};
 pub use rewrite::{result_notice, rewrite_request};
 pub use snapshot::{OnUnavailable, PolicySet, PolicySnapshot, SeenHosts, TenantMode, TenantPart};
 

@@ -2,7 +2,7 @@
 
 //! Outbox domain types and the dispatcher ports.
 
-pub mod address;
+pub use paigasus_net_guard::address;
 pub mod pacing;
 mod ports;
 pub mod recent;

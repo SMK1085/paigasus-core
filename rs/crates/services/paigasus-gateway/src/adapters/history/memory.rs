@@ -75,6 +75,8 @@ struct Body {
     verdict: EventVerdict,
     fields: Fields,
     key: Option<KeyId>,
+    /// The gateway observed this result (`"o":1`).
+    observed: bool,
     /// The result guard of a call event: true once its result event is written. It lives on the
     /// event, not on the `c:` link, so both aliases of a local shell call share it.
     result_written: bool,
@@ -106,6 +108,7 @@ struct NewEvent {
     verdict: EventVerdict,
     fields: Fields,
     key: Option<KeyId>,
+    observed: bool,
 }
 
 /// How `add_events` treats an event whose body is live.
@@ -202,6 +205,7 @@ impl State {
                     verdict: e.verdict,
                     fields: e.fields.clone(),
                     key: e.key,
+                    observed: e.observed,
                     result_written,
                 },
                 now_ms,
@@ -441,6 +445,7 @@ impl MemorySessionStore {
                     verdict: body.value.verdict,
                     fields: m.fields.clone(),
                     key: m.key,
+                    observed: body.value.observed,
                 })
             })
             .collect()
@@ -465,6 +470,7 @@ impl MemorySessionStore {
                     verdict: EventVerdict::Pending,
                     fields: Fields::Unparsed,
                     key: None,
+                    observed: false,
                     result_written: false,
                 },
                 clock,
@@ -474,6 +480,7 @@ impl MemorySessionStore {
         entry.value.tool = decoded.tool.clone();
         entry.value.fields = decoded.fields.clone();
         entry.value.key = decoded.key;
+        entry.value.observed = decoded.observed;
         // The member carries the body: the list entries of this id follow it, in every list of the org.
         for ((hk, _), list) in &mut st.lists {
             if hk.org != org {
@@ -565,6 +572,7 @@ impl SessionStore for MemorySessionStore {
                 verdict: EventVerdict::Allow,
                 fields: call.value.fields.clone(),
                 key: call.value.key,
+                observed: r.observed,
             });
         }
         let reply = if events.is_empty() {
@@ -592,6 +600,7 @@ impl SessionStore for MemorySessionStore {
                 verdict: EventVerdict::Pending,
                 fields: c.fields.clone(),
                 key: c.key,
+                observed: false,
             })
             .collect();
         // A late reserve after a deny append writes no `c:` link (spec SMA-867 § 6.2).
@@ -686,6 +695,7 @@ impl SessionStore for MemorySessionStore {
                 verdict: c.verdict,
                 fields: c.fields.clone(),
                 key: c.key,
+                observed: false,
             })
             .collect();
         let reply = st.add_events(h, &events, req.now_ms, None, WriteMode::Replace);

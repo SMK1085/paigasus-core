@@ -203,6 +203,8 @@ macro_rules! contract_cases {
 }
 
 contract_cases!(
+    an_observed_result_is_linked_by_event_id_without_a_call_id,
+    an_old_body_without_o_reads_as_not_observed,
     a_reserve_appends_one_pending_event_per_history,
     a_caller_without_a_key_writes_the_principal_history_once,
     the_split_by_tool_keeps_other_tools,
@@ -907,6 +909,7 @@ fn guard_write(n: u128) -> GuardOp {
         call_id: call_id.into(),
         tool: "send".into(),
         event_id: guard_id(n, call),
+        observed: false,
     };
     GuardOp::Write(WriteRequest {
         histories: guard_histories(n),

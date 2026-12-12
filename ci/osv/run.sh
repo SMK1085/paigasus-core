@@ -56,6 +56,9 @@ LOCKFILES=(
   # SMA-693 — repo:wasm-lockstep resolves pyyaml through its own Python project, so its lockfile is a
   # fifth pip-ecosystem manifest. moon.yml's repo:osv inputs carry the same path.
   'ci/wasm-lockstep/uv.lock'
+  # SMA-756 Task 17 (P-9) — the gateway's MCP interop test pins the real MCP TypeScript SDK in a
+  # package-lock.json. moon.yml's repo:osv inputs carry the same path.
+  'rs/crates/services/paigasus-gateway/tests/mcp_interop/package-lock.json'
 )
 
 args=(scan source --config osv-scanner.toml --format json)

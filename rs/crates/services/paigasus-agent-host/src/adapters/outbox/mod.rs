@@ -4,6 +4,5 @@
 
 pub mod email;
 pub mod event;
-pub mod resolver;
 pub mod secret_box;
 pub mod webhook;

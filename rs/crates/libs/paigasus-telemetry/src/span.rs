@@ -6,7 +6,9 @@
 //! Content goes only through the OpenTelemetry path. It is never a `tracing` field, so the JSON
 //! log never sees it.
 
-use opentelemetry::KeyValue;
+use std::sync::{Arc, OnceLock};
+
+use opentelemetry::{Context, KeyValue};
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use crate::filter::{MAX_ATTRIBUTE_VALUE_BYTES, is_content_key, truncate_utf8};
@@ -19,7 +21,24 @@ pub const OUTPUT_KEY: &str = "langfuse.observation.output";
 /// The span attribute that is `"true"` when `set_content` cut a value.
 pub const CONTENT_TRUNCATED_KEY: &str = "paigasus.content.truncated";
 
+/// The span attribute for the Langfuse session.
+pub const SESSION_ID_KEY: &str = "langfuse.session.id";
+/// The span attribute for the Langfuse user.
+pub const USER_ID_KEY: &str = "langfuse.user.id";
+
 const STATUS_FIELD: &str = "otel.status_description";
+
+/// The Langfuse ids of one trace.
+pub(crate) struct Ids {
+    pub(crate) session: String,
+    pub(crate) user: String,
+}
+
+/// The shared cell for the ids of one trace. A child span inherits the OpenTelemetry context of
+/// its parent, so it reads the same cell. It is a typed context value and not baggage: no
+/// propagator sends it.
+#[derive(Clone, Default)]
+pub(crate) struct TraceIds(pub(crate) Arc<OnceLock<Ids>>);
 
 fn key_values(attributes: &[(&'static str, String)]) -> Vec<KeyValue> {
     attributes.iter().map(|(k, v)| KeyValue::new(*k, v.clone())).collect()
@@ -65,6 +84,34 @@ pub fn set_content(span: &tracing::Span, key: &'static str, value: &str) {
 /// still stripped for an exporter that does not opt in.
 pub fn set_metadata(span: &tracing::Span, key: &'static str, value: &str) {
     span.set_attribute(key, value.to_string());
+}
+
+/// Prepare the root span `span` to share its ids with its descendants. Call it right after the
+/// span is made, before the first enter, link or event. The call removes any parent of `span`, so
+/// use it on a root only.
+///
+/// Returns `false` when the span has already started, when it is disabled, or when no trace layer
+/// is installed. Then `set_trace_ids` does nothing for this span.
+pub fn prepare_trace_ids(span: &tracing::Span) -> bool {
+    span.set_parent(Context::new().with_value(TraceIds::default())).is_ok()
+}
+
+/// Set the Langfuse ids on `span` and on each descendant that starts later. `span` is a root that
+/// `prepare_trace_ids` prepared, or a descendant of it that started before the ids were known. The
+/// first call wins. The ids reach the exporters only, not the log.
+pub fn set_trace_ids(span: &tracing::Span, session: &str, user: &str) {
+    let cx = span.context();
+    let Some(cell) = cx.get::<TraceIds>() else {
+        return;
+    };
+    let ids = Ids {
+        session: session.to_owned(),
+        user: user.to_owned(),
+    };
+    if cell.0.set(ids).is_ok() {
+        set_metadata(span, SESSION_ID_KEY, session);
+        set_metadata(span, USER_ID_KEY, user);
+    }
 }
 
 /// Add a span event to `span`. The event reaches the exporters only, not the log.
@@ -206,6 +253,104 @@ mod tests {
         assert!(b.events[0].attributes.is_empty(), "{b:?}");
         assert!(b.links[0].attributes.is_empty(), "{b:?}");
         assert_eq!(b.attributes["paigasus.x"], "1");
+    }
+
+    fn named<'a>(spans: &'a [FinishedSpan], name: &str) -> &'a FinishedSpan {
+        let found: Vec<_> = spans.iter().filter(|s| s.name == name).collect();
+        assert_eq!(found.len(), 1, "{name}: {spans:?}");
+        found[0]
+    }
+
+    fn ids(span: &FinishedSpan) -> (Option<&str>, Option<&str>) {
+        (span.attributes.get(SESSION_ID_KEY).map(String::as_str), span.attributes.get(USER_ID_KEY).map(String::as_str))
+    }
+
+    /// The root `r`, the child `early` from before the ids, then the child `c` and the grandchild
+    /// `g`.
+    fn trace_with_ids() {
+        let root = tracing::info_span!(target: T, parent: None, "r");
+        assert!(prepare_trace_ids(&root));
+        root.in_scope(|| {
+            tracing::info_span!(target: T, "early").in_scope(|| {});
+            set_trace_ids(&tracing::Span::current(), "s1", "u1");
+            // The first call wins.
+            set_trace_ids(&tracing::Span::current(), "s2", "u2");
+            tracing::info_span!(target: T, "c").in_scope(|| tracing::info_span!(target: T, "g").in_scope(|| {}));
+        });
+    }
+
+    #[test]
+    fn the_ids_reach_every_later_descendant() {
+        let (cap, _guard) = capture(&traces_config(&[("a", &["r"], true), ("b", &["r"], false)]));
+        trace_with_ids();
+        for exporter in ["a", "b"] {
+            let spans = cap.spans(exporter);
+            assert_eq!(spans.len(), 4, "{spans:?}");
+            let root = named(&spans, "r");
+            assert_eq!(root.parent_span_id, "0000000000000000", "still a root: {root:?}");
+            assert!(spans.iter().all(|s| s.trace_id == root.trace_id), "one trace: {spans:?}");
+            for name in ["r", "c", "g"] {
+                assert_eq!(ids(named(&spans, name)), (Some("s1"), Some("u1")), "{exporter} {name}");
+            }
+            assert_eq!(ids(named(&spans, "early")), (None, None), "{exporter}");
+        }
+    }
+
+    #[test]
+    fn an_id_is_written_once_on_each_span() {
+        let (cap, _guard) = capture(&traces_config(&[("a", &["r"], true), ("b", &["r"], false)]));
+        trace_with_ids();
+        for exporter in ["a", "b"] {
+            for key in [SESSION_ID_KEY, USER_ID_KEY] {
+                let counts = cap.attribute_counts(exporter, key);
+                assert_eq!(counts.len(), 4, "{counts:?}");
+                for (name, count) in counts {
+                    assert_eq!(count, usize::from(name != "early"), "{exporter} {name} {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_root_made_inside_the_run_gets_no_ids() {
+        let (cap, _guard) = capture(&traces_config(&[("a", &["r", "other"], true)]));
+        let root = tracing::info_span!(target: T, parent: None, "r");
+        assert!(prepare_trace_ids(&root));
+        root.in_scope(|| {
+            set_trace_ids(&root, "s1", "u1");
+            tracing::info_span!(target: T, parent: None, "other").in_scope(|| {});
+        });
+        assert!(!prepare_trace_ids(&root), "the span has started");
+        drop(root);
+        let spans = cap.spans("a");
+        assert_eq!(ids(named(&spans, "r")), (Some("s1"), Some("u1")), "positive control");
+        let other = named(&spans, "other");
+        assert_ne!(other.trace_id, named(&spans, "r").trace_id);
+        assert_eq!(ids(other), (None, None), "{other:?}");
+    }
+
+    #[test]
+    fn a_prepared_root_keeps_the_sampling_decision() {
+        let mut cfg = root_cfg();
+        cfg.sample_ratio = 0.0;
+        let (cap, _guard) = capture(&cfg);
+        trace_with_ids();
+        assert!(cap.spans("a").is_empty());
+    }
+
+    #[test]
+    fn the_trace_ids_do_not_reach_the_log() {
+        let (cap, layer) = capture_layer(&root_cfg());
+        let (log, _guard) = paigasus_logging::test_support::capture_json("info", Some(layer));
+        let root = tracing::info_span!(target: T, parent: None, "r");
+        assert!(prepare_trace_ids(&root));
+        set_trace_ids(&root, "MARK-SESSION", "MARK-USER");
+        root.in_scope(|| tracing::info_span!(target: T, "c").in_scope(|| tracing::info!(target: T, "in the child")));
+        drop(root);
+        assert_eq!(ids(named(&cap.spans("a"), "c")), (Some("MARK-SESSION"), Some("MARK-USER")), "positive control");
+        let text = log.text();
+        assert!(text.contains("in the child"), "positive control: {text}");
+        assert!(!text.contains("MARK-"), "an id reached the log: {text}");
     }
 
     #[test]

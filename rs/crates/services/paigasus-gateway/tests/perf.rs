@@ -873,6 +873,7 @@ mod history_rig {
                 settings: None,
                 conditions: self.conditions.clone(),
                 max_window_ms: DAY_MS,
+                mcp_servers: Vec::new(),
             })
         }
     }

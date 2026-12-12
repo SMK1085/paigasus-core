@@ -790,6 +790,7 @@ pub fn decode_event(fields: &[(String, String)]) -> Result<StoredEvent, HistoryS
         verdict,
         fields: body.fields,
         key: body.key,
+        observed: body.observed,
     })
 }
 
@@ -915,6 +916,8 @@ impl CallLinkMode {
 struct NewEvent {
     id: Uuid,
     tool: String,
+    /// The `"o":1` mark of a result that the gateway observed.
+    observed: bool,
     verdict: EventVerdict,
     /// The stored fields and their key id. `None` for a result event: the script copies them from
     /// the call body.
@@ -1027,7 +1030,7 @@ impl RedisSessionStore {
                 inv.key(key);
             }
             let index = tools.iter().position(|t| *t == e.tool).map_or(0, |i| i + 1);
-            let body = encode_body(e.id, batch.now_ms, batch.kind, &e.tool, e.stored.as_ref().map(|(f, k)| (f, *k)));
+            let body = encode_body(e.id, batch.now_ms, batch.kind, &e.tool, e.observed, e.stored.as_ref().map(|(f, k)| (f, *k)));
             inv.arg(e.id.to_string()).arg(body).arg(index).arg(e.verdict.as_str()).arg(e.decision_keys.len()).arg(e.call_keys.len());
         }
         if let Some(read) = batch.read {
@@ -1228,6 +1231,7 @@ impl SessionStore for RedisSessionStore {
             .map(|r| NewEvent {
                 id: r.id,
                 tool: r.tool.clone(),
+                observed: r.observed,
                 verdict: EventVerdict::Allow,
                 stored: None,
                 guard: Some(event_key(h.org, r.event_id)),
@@ -1255,6 +1259,7 @@ impl SessionStore for RedisSessionStore {
             .map(|c| NewEvent {
                 id: c.id,
                 tool: c.tool.clone(),
+                observed: false,
                 verdict: EventVerdict::Pending,
                 stored: Some((c.fields.clone(), c.key)),
                 guard: None,
@@ -1303,6 +1308,7 @@ impl SessionStore for RedisSessionStore {
             .map(|c| NewEvent {
                 id: c.id,
                 tool: c.tool.clone(),
+                observed: false,
                 verdict: c.verdict,
                 stored: Some((c.fields.clone(), c.key)),
                 guard: None,
@@ -1385,7 +1391,7 @@ mod tests {
         assert!(window_reply(&req, &[entry(1), entry(1)]).is_err(), "one set twice");
         let flag = |f: &str, replies: Vec<Vec<String>>| ("2".to_string(), f.to_string(), String::new(), replies);
         assert!(window_reply(&req, &[entry(1), flag("2", vec![])]).is_err(), "a bad flag");
-        let member = encode_body(Uuid::from_u128(1), 5, EventKind::Call, "a", Some((&Fields::Unparsed, None)));
+        let member = encode_body(Uuid::from_u128(1), 5, EventKind::Call, "a", false, Some((&Fields::Unparsed, None)));
         assert!(window_reply(&req, &[entry(1), flag("1", vec![vec![member]])]).is_err(), "a truncated entry with a member");
         assert!(window_reply(&req, &[entry(1), flag("1", vec![vec![]])]).is_ok(), "a truncated entry with no member");
     }
@@ -1404,7 +1410,7 @@ mod tests {
     }
 
     fn call_body(id: u128, ts_ms: u64) -> String {
-        encode_body(Uuid::from_u128(id), ts_ms, EventKind::Call, "send", Some((&Fields::Unparsed, None)))
+        encode_body(Uuid::from_u128(id), ts_ms, EventKind::Call, "send", false, Some((&Fields::Unparsed, None)))
     }
 
     /// The member is the body, and the reply holds no score and no verdict. The event takes its id
@@ -1525,10 +1531,11 @@ mod tests {
                 verdict: EventVerdict::Deny,
                 fields: Fields::Values(std::collections::BTreeMap::new()),
                 key: None,
+                observed: false,
             }
         );
         // The encoder and the decoder agree.
-        let own = encode_body(id, 7, EventKind::Call, "read", Some((&Fields::Unparsed, None)));
+        let own = encode_body(id, 7, EventKind::Call, "read", false, Some((&Fields::Unparsed, None)));
         let decoded = decode_event(&fields(&own, "pending")).expect("decodes");
         assert_eq!((decoded.ts_ms, decoded.fields), (7, Fields::Unparsed));
         assert!(decode_event(&fields("not json", "allow")).is_err());

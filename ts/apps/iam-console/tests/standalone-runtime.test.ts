@@ -95,15 +95,16 @@ async function getWith(path: string, zones: Record<string, string>, options: Boo
     for (;;) {
       if (died !== undefined) throw withOutput(died);
       if (Date.now() > deadline) throw withOutput('standalone server did not become ready within 60s');
-      let res: Response | undefined;
+      let answer: { status: number; body: string; headers: Headers } | undefined;
       try {
         // `redirect: 'manual'`: a redirect must reach the assertions, not be followed (SMA-705 T15).
-        res = await fetch(`http://127.0.0.1:${String(port)}${path}`, { redirect: 'manual', signal: AbortSignal.timeout(5_000) });
+        const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, { redirect: 'manual', signal: AbortSignal.timeout(5_000) });
+        // The signal also covers the body read, so the read is inside the `try`: a slow body is retried.
+        answer = { status: res.status, body: await res.text(), headers: res.headers };
       } catch {
         // not listening yet, or this attempt hung and timed out
       }
-      if (res !== undefined) {
-        const answer = { status: res.status, body: await res.text(), headers: res.headers };
+      if (answer !== undefined) {
         const logDeadline = Date.now() + 5_000;
         while (waitForOutput !== undefined && !output.includes(waitForOutput) && Date.now() < logDeadline) {
           await new Promise((r) => setTimeout(r, 100));

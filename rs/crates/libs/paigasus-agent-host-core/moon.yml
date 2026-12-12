@@ -6,6 +6,8 @@ language: 'rust'
 
 dependsOn:
   - 'paigasus-kernel-rs'
+  # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
+  - 'paigasus-net-guard-rs'
 
 # SMA-528 — the transitive dependsOn closure's sources, consumed by build/test/lint via
 # `@group(upstreams)` in .moon/tasks/rust.yml. Moon confers affectedness ONLY through a task's own
@@ -15,6 +17,8 @@ fileGroups:
   upstreams:
     - '/rs/crates/libs/paigasus-kernel/src/**/*'
     - '/rs/crates/libs/paigasus-kernel/Cargo.toml'
+    - '/rs/crates/libs/paigasus-net-guard/src/**/*'
+    - '/rs/crates/libs/paigasus-net-guard/Cargo.toml'
 
 tasks:
   build:

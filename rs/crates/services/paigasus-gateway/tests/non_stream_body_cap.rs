@@ -89,6 +89,7 @@ fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<T
     router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),

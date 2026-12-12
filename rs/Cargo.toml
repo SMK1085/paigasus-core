@@ -30,6 +30,7 @@ members = [
   "crates/libs/paigasus-kernel-parity",
   "crates/libs/paigasus-logging",
   "crates/libs/paigasus-nats-creds",
+  "crates/libs/paigasus-net-guard",
   "crates/libs/paigasus-observability",
   "crates/libs/paigasus-proto",
   "crates/libs/paigasus-proto-derive",
@@ -234,6 +235,7 @@ paigasus-redis = { path = "crates/libs/paigasus-redis", version = "0.0.0" }
 # In-tree path dep: the NATS `.creds` auth callback shared by `paigasus-iam` and `paigasus-gateway`
 # (SMA-752 P-12). `version` is required: `rs/deny.toml` sets `wildcards = "deny"`.
 paigasus-nats-creds = { path = "crates/libs/paigasus-nats-creds", version = "0.0.0" }
+paigasus-net-guard = { path = "crates/libs/paigasus-net-guard", version = "0.0.0" }
 # In-tree path dep: the gateway's sans-IO tool-call interception core (SMA-749). `version` is
 # required: `rs/deny.toml` sets `wildcards = "deny"`.
 paigasus-gateway-core = { path = "crates/libs/paigasus-gateway-core", version = "0.0.0" }

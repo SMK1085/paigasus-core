@@ -16,7 +16,7 @@ use crate::report::sanitize_name;
 
 /// One dispatched SSE record.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Record {
+pub struct Record {
     pub event: Option<String>,
     /// The joined `data` lines, without the final `\n`. Never empty (P-2).
     pub data: Vec<u8>,
@@ -34,7 +34,7 @@ impl std::fmt::Debug for Record {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SseItem {
+pub enum SseItem {
     Record(Record),
     /// A record passed `max_record_bytes`. Its bytes were discarded (P-3).
     Oversized,
@@ -54,7 +54,7 @@ enum BomState {
     Done,
 }
 
-pub(crate) struct SseSplitter {
+pub struct SseSplitter {
     max_record_bytes: usize,
     bom: BomState,
     line: Vec<u8>,
@@ -69,7 +69,8 @@ pub(crate) struct SseSplitter {
 }
 
 impl SseSplitter {
-    pub(crate) fn new(max_record_bytes: usize) -> Self {
+    #[must_use]
+    pub fn new(max_record_bytes: usize) -> Self {
         SseSplitter {
             max_record_bytes,
             bom: BomState::Pending(Vec::with_capacity(BOM.len())),
@@ -84,7 +85,7 @@ impl SseSplitter {
         }
     }
 
-    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<SseItem> {
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<SseItem> {
         let mut out = Vec::new();
         if let BomState::Pending(buf) = &mut self.bom {
             buf.extend_from_slice(chunk);
@@ -102,7 +103,7 @@ impl SseSplitter {
     }
 
     /// The upstream ended: close the pending line, then dispatch the pending record (D4).
-    pub(crate) fn finish(&mut self) -> Vec<SseItem> {
+    pub fn finish(&mut self) -> Vec<SseItem> {
         let mut out = Vec::new();
         if let BomState::Pending(buf) = &mut self.bom {
             let head = std::mem::take(buf);
@@ -246,7 +247,8 @@ impl SseSplitter {
 
 /// Re-frame one record (D3): an optional `event:` line, one `data:` line per payload line, and the
 /// blank line. The payload cannot hold a CR: the splitter ended a line at every CR.
-pub(crate) fn frame(event: Option<&str>, payload: &[u8]) -> Bytes {
+#[must_use]
+pub fn frame(event: Option<&str>, payload: &[u8]) -> Bytes {
     let mut out = Vec::with_capacity(payload.len() + 24);
     if let Some(e) = event {
         out.extend_from_slice(b"event: ");

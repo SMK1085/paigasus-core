@@ -215,6 +215,11 @@ class DecisionBasis(betterproto2.Enum):
 
     ON_FAILURE = 4
 
+    TOO_LARGE = 5
+    """
+    the MCP message was too large to scan
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -223,6 +228,7 @@ class DecisionBasis(betterproto2.Enum):
             2: "DECISION_BASIS_ERRORED_FORBID",
             3: "DECISION_BASIS_UNAVAILABLE",
             4: "DECISION_BASIS_ON_FAILURE",
+            5: "DECISION_BASIS_TOO_LARGE",
         }
 
     @classmethod
@@ -233,6 +239,7 @@ class DecisionBasis(betterproto2.Enum):
             "DECISION_BASIS_ERRORED_FORBID": 2,
             "DECISION_BASIS_UNAVAILABLE": 3,
             "DECISION_BASIS_ON_FAILURE": 4,
+            "DECISION_BASIS_TOO_LARGE": 5,
         }
 
 

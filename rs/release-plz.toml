@@ -257,6 +257,12 @@ publish = false
 git_release_enable = false
 
 [[package]]
+name = "paigasus-net-guard"
+release = false
+publish = false
+git_release_enable = false
+
+[[package]]
 name = "paigasus-redis"
 release = false
 publish = false

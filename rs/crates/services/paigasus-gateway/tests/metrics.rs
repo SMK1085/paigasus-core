@@ -125,6 +125,7 @@ fn unused_state() -> AppState {
     AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: Arc::new(UnusedIam),
         openai: Arc::new(unused_openai()),
@@ -191,6 +192,7 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
     let state = AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: Arc::new(AllowedIam),
         openai: Arc::new(openai),
@@ -288,6 +290,7 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
     let state = AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: Arc::new(UserIam),
         openai: Arc::new(openai),
@@ -350,6 +353,7 @@ async fn the_upstream_counter_carries_the_endpoint() {
     let state = AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: Arc::new(AllowedIam),
         openai: Arc::new(openai),

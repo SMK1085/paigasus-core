@@ -106,6 +106,8 @@ async-nats = { workspace = true }
 # The same creds callback as the gateway and IAM (SMA-493 D8): it re-reads the creds file on every
 # connect attempt. `{ workspace = true }`, so `moon.yml` hand-declares the `dependsOn` edge.
 paigasus-nats-creds = { workspace = true }
+# `adapters::outbox::webhook` — the address rules and the filtering DNS resolver (SMA-756).
+paigasus-net-guard = { workspace = true, features = ["resolver"] }
 # `adapters::nats::consumer` reads the message stream of the pull consumer. The test model of
 # `adapters::helikon` also names the `BoxStream` type of the core `Model` trait.
 futures = { workspace = true }

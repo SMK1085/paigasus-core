@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::record::{AppliedEffect, CedarDetail, DecisionRecord, Prevention, RecordBasis, RecordHeader, RecordedAction, ReportedCall, Side, ToolRef};
 use crate::decider::DecisionContext;
-use crate::policy::{PolicyBasis, PolicySet, ScreenRecord, TenantMode};
+use crate::policy::{INGRESS_MCP, PolicyBasis, PolicySet, ScreenRecord, TenantMode};
 use crate::report::{ReportDecision, RequestAction, RequestEntry, sanitize_name};
 use crate::types::{Basis, BlockCode, ToolCallKind};
 
@@ -101,9 +101,21 @@ fn base(h: RecordHeader, ctx: &DecisionContext, side: Side, mode: Option<TenantM
     }
 }
 
-fn tool_ref(display_name: &str, namespace: Option<&str>, kind: Option<ToolCallKind>, call_id: Option<&str>) -> ToolRef {
-    let mut truncated = display_name.len() > 128;
-    let name = sanitize_name(display_name);
+/// The MCP split of a record's tool (SMA-756 § 5.7): on ingress `mcp` the name is `{label}.{name}`,
+/// and the record holds the bare name in `name` and the label in `namespace`, so the label does not
+/// count against the 128-byte limit of `name`. A label has no dot, so the split is at the first one.
+fn mcp_parts<'a>(ingress: &str, display_name: &'a str) -> Option<(&'a str, &'a str)> {
+    if ingress == INGRESS_MCP { display_name.split_once('.') } else { None }
+}
+
+fn tool_ref(ingress: &str, display_name: &str, namespace: Option<&str>, kind: Option<ToolCallKind>, call_id: Option<&str>) -> ToolRef {
+    let (shown, namespace) = match mcp_parts(ingress, display_name) {
+        Some((label, bare)) => (bare, Some(label)),
+        None => (display_name, namespace),
+    };
+    let mut truncated = shown.len() > 128;
+    let name = sanitize_name(shown);
+    // The action id is the Cedar action: the whole qualified name.
     let action_id = cap_into(&normalise(display_name), &mut truncated);
     let namespace = cap_into(namespace.unwrap_or(""), &mut truncated);
     let call_id = cap_into(call_id.unwrap_or(""), &mut truncated);
@@ -137,7 +149,13 @@ fn prevention(decision: ReportDecision, applied: AppliedEffect, kind: Option<Too
 pub fn build_response(h: RecordHeader, ctx: &DecisionContext, r: &ReportedCall) -> DecisionRecord {
     let e = &r.entry;
     let call = r.call.as_ref();
-    let tool = tool_ref(&e.name, call.and_then(|c| c.namespace.as_deref()), call.map(|c| c.kind), call.and_then(|c| c.id.as_deref()));
+    let tool = tool_ref(
+        &ctx.ingress,
+        &e.name,
+        call.and_then(|c| c.namespace.as_deref()),
+        call.map(|c| c.kind),
+        call.and_then(|c| c.id.as_deref()),
+    );
     let mut rec = base(h, ctx, Side::Response, mode_of(ctx), tool);
     rec.applied = match e.decision {
         ReportDecision::Block => AppliedEffect::Block,
@@ -175,7 +193,7 @@ fn recorded(a: RequestAction) -> RecordedAction {
 /// A of a result that was replaced with findings (SMA-855 § 6.11.2), else `None`.
 #[must_use]
 pub fn build_request(h: RecordHeader, ctx: &DecisionContext, mode: Option<TenantMode>, e: &RequestEntry, basis: PolicyBasis, cedar: Option<&CedarDetail>) -> DecisionRecord {
-    let mut rec = base(h, ctx, Side::Request, mode, tool_ref(&e.tool, None, None, None));
+    let mut rec = base(h, ctx, Side::Request, mode, tool_ref(&ctx.ingress, &e.tool, None, None, None));
     rec.applied = if e.enforced { AppliedEffect::Block } else { AppliedEffect::Observe };
     rec.block_code = Some(BlockCode::Policy);
     rec.basis = basis.into();
@@ -194,7 +212,7 @@ pub fn build_request(h: RecordHeader, ctx: &DecisionContext, mode: Option<Tenant
 /// applied `Allow`, no block code, nothing prevented. It is not a report entry.
 #[must_use]
 pub fn build_screen(h: RecordHeader, ctx: &DecisionContext, mode: Option<TenantMode>, r: &ScreenRecord) -> DecisionRecord {
-    let mut rec = base(h, ctx, Side::Request, mode, tool_ref(&r.tool, None, None, None));
+    let mut rec = base(h, ctx, Side::Request, mode, tool_ref(&ctx.ingress, &r.tool, None, None, None));
     rec.applied = AppliedEffect::Allow;
     rec.block_code = None;
     rec.basis = RecordBasis::Policy;
@@ -498,6 +516,55 @@ mod tests {
         assert_eq!(rec.tool.name.len(), 128);
         assert!(rec.tool.action_id.len() <= MAX_FIELD_BYTES);
         assert!(rec.tool.truncated);
+    }
+
+    #[test]
+    fn an_mcp_label_goes_through_the_namespace_cap() {
+        let run = |label: &str| {
+            let mut e = entry(ReportDecision::Block, Some(Basis::Decider), Some(BlockCode::Policy));
+            e.name = "n".repeat(128);
+            let facts = CallFacts::of(&ToolCall {
+                choice: 0,
+                position: 0,
+                id: None,
+                name: "n".repeat(128),
+                namespace: Some(label.into()),
+                kind: ToolCallKind::Function,
+                arguments: String::new(),
+            });
+            build_response(header(None), &ctx(), &ReportedCall::new(e, Some(facts), None)).tool
+        };
+        let t = run(&"l".repeat(64));
+        assert_eq!((t.name.len(), t.namespace.len(), t.truncated), (128, 64, false));
+        let t = run(&"l".repeat(300));
+        assert_eq!((t.name.len(), t.namespace.len(), t.truncated), (128, MAX_FIELD_BYTES, true));
+    }
+
+    #[test]
+    fn an_mcp_record_holds_the_bare_name_and_the_label() {
+        let c = ctx().with_request(None, crate::INGRESS_MCP, "");
+        let mut e = entry(ReportDecision::Block, Some(Basis::Decider), Some(BlockCode::Policy));
+        e.name = format!("gh.{}", "n".repeat(128));
+        let facts = CallFacts::of(&ToolCall {
+            choice: 0,
+            position: 0,
+            id: None,
+            name: "n".repeat(128),
+            namespace: Some("gh".into()),
+            kind: ToolCallKind::Function,
+            arguments: String::new(),
+        });
+        let rec = build_response(header(None), &c, &ReportedCall::new(e, Some(facts), None));
+        assert_eq!((rec.tool.name.len(), rec.tool.namespace.as_str(), rec.tool.truncated), (128, "gh", false));
+        assert_eq!(rec.tool.action_id, format!("gh.{}", "n".repeat(128)));
+        // The gateway answers the client with the notice and sends nothing to the server.
+        assert_eq!(rec.prevention, Prevention::Prevented);
+        let req = RequestEntry::new("gh.Search".into(), RequestAction::RemoveDefinition, true, crate::report::RequestReason::ToolCallDenied);
+        let rec = build_request(header(None), &c, None, &req, PolicyBasis::Policy, None);
+        assert_eq!((rec.tool.name.as_str(), rec.tool.namespace.as_str(), rec.tool.action_id.as_str()), ("Search", "gh", "gh.search"));
+        // Another ingress keeps the whole name.
+        let rec = build_request(header(None), &ctx(), None, &req, PolicyBasis::Policy, None);
+        assert_eq!((rec.tool.name.as_str(), rec.tool.namespace.as_str()), ("gh.Search", ""));
     }
 
     #[test]

@@ -368,3 +368,13 @@ async fn a_window_read_returns_an_event_whose_body_is_gone() {
 async fn run_all_passes_on_one_shared_store() {
     contract::run_all(&harness()).await;
 }
+
+#[tokio::test]
+async fn an_observed_result_is_linked_by_event_id_without_a_call_id() {
+    contract::an_observed_result_is_linked_by_event_id_without_a_call_id(&harness()).await;
+}
+
+#[tokio::test]
+async fn an_old_body_without_o_reads_as_not_observed() {
+    contract::an_old_body_without_o_reads_as_not_observed(&harness()).await;
+}

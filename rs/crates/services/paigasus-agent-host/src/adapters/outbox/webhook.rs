@@ -19,15 +19,15 @@ use anyhow::Context as _;
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use paigasus_agent_host_core::outbox::address::redact_url;
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, FaultReason, SendResult, WebhookSecret};
+use paigasus_net_guard::redact_url;
 use reqwest::redirect::Policy;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 
 use super::event::outbox_event;
-use super::resolver::{FilteringResolver, Lookup, TargetRefused};
 use crate::application::delivery::{TARGET_NOT_ALLOWED, parse_webhook_target};
+use paigasus_net_guard::{AddressPolicy, FilteringResolver, Lookup, TargetRefused};
 
 /// The settings of the webhook client.
 pub struct WebhookSettings {
@@ -80,6 +80,21 @@ pub struct WebhookChannel {
     digest_item_max_chars: usize,
 }
 
+/// The address policy of the webhook client. With `allow_private` every address is allowed, as
+/// before the policy type existed.
+fn address_policy(allow_private: bool) -> anyhow::Result<AddressPolicy> {
+    if !allow_private {
+        return Ok(AddressPolicy::global());
+    }
+    let all = |text: &str| text.parse().map_err(|e| anyhow::anyhow!("a built-in CIDR block does not parse: {e}"));
+    Ok(AddressPolicy {
+        allow_global: true,
+        allowed: vec![all("0.0.0.0/0")?, all("::/0")?],
+        denied: vec![],
+        denied_nets: vec![],
+    })
+}
+
 impl WebhookChannel {
     /// Build the client.
     ///
@@ -98,7 +113,7 @@ impl WebhookChannel {
             .redirect(Policy::none())
             .connect_timeout(settings.connect_timeout)
             .timeout(settings.total_timeout)
-            .dns_resolver(Arc::new(FilteringResolver::new(settings.lookup, settings.allow_private_targets)))
+            .dns_resolver(Arc::new(FilteringResolver::new(settings.lookup, address_policy(settings.allow_private_targets)?)))
             .https_only(true);
         if !roots.is_empty() {
             builder = builder.tls_certs_merge(roots);

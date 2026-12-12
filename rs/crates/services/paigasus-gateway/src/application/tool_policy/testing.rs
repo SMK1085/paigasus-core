@@ -258,6 +258,7 @@ impl PolicySource for FakeSource {
             settings: t.settings,
             conditions: t.conditions,
             max_window_ms: MAX_WINDOW_MS,
+            mcp_servers: Vec::new(),
         })
     }
 }

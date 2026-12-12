@@ -27,6 +27,7 @@ use paigasus_kernel::tool_policy::history::{Event, EventKind as KernelEventKind,
 use paigasus_kernel::tool_policy::{Findings, normalise};
 use paigasus_observability::names;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -424,6 +425,7 @@ impl ToolHistory {
                 call_id: r.call_id,
                 tool: r.tool,
                 event_id: r.event_id,
+                observed: false,
             })
             .collect();
         let touch = link.joined.then_some(turn_no);
@@ -444,6 +446,14 @@ impl ToolHistory {
             },
         });
         Some(LinkedRequest { session, pending })
+    }
+
+    /// The session of a request whose session id the caller derived itself, with no lookup and no
+    /// write (SMA-756 § 5.4.4: an MCP request has no conversation to link). It has no request-level
+    /// finding and a fresh store budget of this history.
+    #[must_use]
+    pub fn derived_session(&self, org: Uuid, session: Uuid, turn: i64) -> Arc<SessionContext> {
+        Arc::new(SessionContext::new(org, session, turn, Findings::new(), StoreBudget::new(self.deadline)))
     }
 
     /// After the admission. A store error is counted (op `write`); the request continues.
@@ -537,12 +547,55 @@ impl ToolHistory {
         outcome
     }
 
-    /// At the report site. Spawns one task on the tracker for the settle and, when needed, the append.
-    pub fn settle(&self, ctx: &DecisionContext, reported: &[ReportedCall]) {
+    /// SMA-756 § 5.7: the result of an MCP call that the gateway observed itself. One task on the
+    /// tracker writes `ResultEvent::observed` against the call event `event_id` (op `write`), off
+    /// the latency path, as the settle. The store writes it only while that call event lives and
+    /// is not denied, once per event. With no session, nothing is written.
+    ///
+    /// Order: when a failed reserve left the call event to the append of [`Self::settle`], the
+    /// settle task writes that event. `after` is the end of that task. The observe task waits for
+    /// it, so the result never comes before its call event. The wait is inside the task, not on
+    /// the latency path. One MCP call makes one settle or one append, never both. So the settle
+    /// task has one store call, and the write is a second one. Each is bounded by the history
+    /// deadline, so the observe task takes at most two deadlines. The shutdown drain has 5 s
+    /// (`CHARGE_DRAIN_BUDGET`). It can lose the result if the deadline is above 2.5 s.
+    /// If the append itself fails, the call event is missing and the store drops the result. The
+    /// `gateway_tool_history_store_errors_total{op="append"}` counter counts that failure.
+    pub fn observe(&self, ctx: &DecisionContext, event_id: Uuid, tool: &str, after: Option<Settled>) {
         let Some(session) = ctx.session.clone() else { return };
-        // Settle and append are off the latency path: a failed budget does not skip them (T10-a, T10-b).
         if self.tasks.is_closed() {
             return;
+        }
+        let mut request = WriteRequest {
+            histories: Histories {
+                org: session.org,
+                principal: ctx.principal.clone(),
+                key: ctx.api_key_id.clone(),
+                session: session.session_id,
+            },
+            turn: None,
+            results: vec![ResultEvent::observed(self.mint(), normalise(tool), event_id)],
+            now_ms: 0,
+        };
+        let this = self.clone();
+        self.tasks.spawn(async move {
+            if let Some(Settled(done)) = after {
+                done.cancelled().await;
+            }
+            // After the wait, so the result is not older than its call event.
+            request.now_ms = this.now_ms();
+            if let Some(reply) = this.off_path("write", this.store.write(&request)).await {
+                count_trimmed(&reply);
+            }
+        });
+    }
+
+    /// At the report site. Spawns one task on the tracker for the settle and, when needed, the append.
+    pub fn settle(&self, ctx: &DecisionContext, reported: &[ReportedCall]) -> Option<Settled> {
+        let session = ctx.session.clone()?;
+        // Settle and append are off the latency path: a failed budget does not skip them (T10-a, T10-b).
+        if self.tasks.is_closed() {
+            return None;
         }
         let org = session.org;
         let plan = settle_plan(
@@ -553,12 +606,19 @@ impl ToolHistory {
             &mut || self.mint(),
         );
         if plan.settle.is_empty() && plan.append.is_empty() {
-            return;
+            return None;
         }
         let this = self.clone();
         let principal = ctx.principal.clone();
         let key = ctx.api_key_id.clone();
-        self.tasks.spawn(async move { this.run_settle(session, principal, key, plan).await });
+        let settled = Settled(CancellationToken::new());
+        let done = settled.0.clone().drop_guard();
+        self.tasks.spawn(async move {
+            // Moved into the task: it fires at the end, on a panic and on a drop.
+            let _done = done;
+            this.run_settle(session, principal, key, plan).await;
+        });
+        Some(settled)
     }
 
     async fn run_settle(&self, session: Arc<SessionContext>, principal: String, key: Option<String>, plan: SettlePlan) {
@@ -595,6 +655,11 @@ impl ToolHistory {
         }
     }
 }
+
+/// The end of one settle task. `observe` waits for it, so a result never comes before the call
+/// event that a failed reserve left to the append.
+#[derive(Debug, Clone)]
+pub struct Settled(CancellationToken);
 
 /// Charges the time since `start` to the budget when it drops. It drops once, so it charges once.
 struct ChargeOnDrop<'a> {
@@ -666,6 +731,8 @@ mod tests {
         /// Only `reserve` fails.
         FailReserve,
         Sleep(Duration),
+        /// `reserve` fails. `append` sleeps, then passes.
+        FailReserveSlowAppend(Duration),
     }
 
     /// A store that wraps the memory store, counts every call and can fail, sleep or flag a truncation.
@@ -698,7 +765,7 @@ mod tests {
         async fn gate(&self) -> Result<(), HistoryStoreError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             match self.mode {
-                Mode::Pass | Mode::FailSettle | Mode::FailReserve => Ok(()),
+                Mode::Pass | Mode::FailSettle | Mode::FailReserve | Mode::FailReserveSlowAppend(_) => Ok(()),
                 Mode::Fail => Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
                     detail: "store-down-marker".into(),
@@ -724,7 +791,7 @@ mod tests {
         async fn reserve(&self, req: &ReserveRequest) -> Result<AppendReply, HistoryStoreError> {
             self.reads.lock().unwrap().push(req.read.clone());
             self.gate().await?;
-            if matches!(self.mode, Mode::FailReserve) {
+            if matches!(self.mode, Mode::FailReserve | Mode::FailReserveSlowAppend(_)) {
                 return Err(HistoryStoreError::Unavailable {
                     kind: UnavailableKind::Io,
                     detail: "store-down-marker".into(),
@@ -747,6 +814,9 @@ mod tests {
         }
         async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
             self.gate().await?;
+            if let Mode::FailReserveSlowAppend(d) = self.mode {
+                tokio::time::sleep(d).await;
+            }
             if let Some(r) = self.append_reply.lock().unwrap().pop_front() {
                 return Ok(r);
             }
@@ -1315,6 +1385,69 @@ mod tests {
         assert_eq!(b.len(), 1, "the forwarded call without a decision is written");
         assert_eq!(b[0].verdict, EventVerdict::Allow);
         assert!(session.budget.is_failed());
+    }
+
+    /// A5: a failed reserve leaves the call event to the append of the settle task. The observed
+    /// result waits for that task, so the store holds the call event when it gets the result.
+    #[tokio::test]
+    async fn an_observed_result_waits_for_the_append_of_a_failed_reserve() {
+        let store = Fake::new(Mode::FailReserveSlowAppend(Duration::from_millis(50)));
+        let h = history(&store, Duration::from_secs(1));
+        let session = link(&h, &turn(&[], &[])).await.expect("a session").session;
+        h.reserve(&ctx(), &session, &calls(&[("c-1", "a")]), &[u(1)], None).await;
+        let reported = reported_of(&[("c-1", "a")], &[(Decision::Allow, Some(u(1)))]);
+        let context = ctx().with_session(session.clone());
+        let settled = h.settle(&context, &reported);
+        assert!(settled.is_some(), "the settle task starts");
+        h.observe(&context, u(1), "a", settled);
+        h.tasks().close();
+        h.tasks().wait().await;
+        let sid = session.session_id.to_string();
+        let events = store.inner.events(ORG_A, Scope::Session, &sid, "a");
+        assert_eq!(events.iter().filter(|e| !e.observed).count(), 1, "one call event: {events:?}");
+        assert_eq!(events.iter().filter(|e| e.observed).count(), 1, "one result event: {events:?}");
+        assert!(events.iter().any(|e| !e.observed && e.id == u(1)));
+    }
+
+    /// A failed append ends the settle task, so the observe task does not wait for ever.
+    #[tokio::test]
+    async fn an_observe_after_a_failed_append_ends() {
+        let store = Fake::new(Mode::Fail);
+        let h = history(&store, Duration::from_secs(1));
+        let session = Arc::new(SessionContext::new(ORG_A, u(5), 1, Findings::new(), StoreBudget::new(Duration::from_secs(1))));
+        h.reserve(&ctx(), &session, &calls(&[("c-1", "a")]), &[u(1)], None).await;
+        let reported = reported_of(&[("c-1", "a")], &[(Decision::Allow, Some(u(1)))]);
+        let context = ctx().with_session(session);
+        let settled = h.settle(&context, &reported);
+        h.observe(&context, u(1), "a", settled);
+        h.tasks().close();
+        tokio::time::timeout(Duration::from_secs(2), h.tasks().wait()).await.expect("the drain ends");
+    }
+
+    /// The guard fires when its holder drops, also when the holder never ran.
+    #[tokio::test]
+    async fn the_settled_signal_fires_when_the_settle_task_is_dropped() {
+        let settled = Settled(CancellationToken::new());
+        let done = settled.0.clone().drop_guard();
+        let task = async move {
+            let _done = done;
+            std::future::pending::<()>().await;
+        };
+        drop(task);
+        tokio::time::timeout(Duration::from_secs(1), settled.0.cancelled()).await.expect("the signal fires");
+    }
+
+    /// With no settle task, `observe` writes at once.
+    #[tokio::test]
+    async fn an_observe_without_a_settle_task_writes_its_result() {
+        let (store, h) = setup();
+        let session = link(&h, &turn(&[], &[])).await.expect("a session").session;
+        h.reserve(&ctx(), &session, &calls(&[("c-1", "a")]), &[u(1)], None).await;
+        h.observe(&ctx().with_session(session.clone()), u(1), "a", None);
+        h.tasks().close();
+        h.tasks().wait().await;
+        let events = store.inner.events(ORG_A, Scope::Session, &session.session_id.to_string(), "a");
+        assert!(events.iter().any(|e| e.observed), "the result is written: {events:?}");
     }
 
     #[tokio::test]

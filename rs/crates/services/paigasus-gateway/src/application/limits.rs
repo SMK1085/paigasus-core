@@ -133,6 +133,52 @@ impl Limits {
             }
         }
     }
+
+    /// Admit or refuse one request by the request rates only (SMA-756 § 5.10, plan decision P-8).
+    /// The token budget is not checked and nothing is charged: an MCP request uses no tokens, so a
+    /// spent budget does not block it. The principal and org rates, the unscoped rule, the refusal
+    /// metric and the fail-open rule are the rules of [`Limits::admit_for`].
+    ///
+    /// # Errors
+    ///
+    /// The [`LimitRefusal`] of a request rate, or `Unscoped` when the scope names no org and an
+    /// org rate applies.
+    pub(crate) async fn admit_request_only(self: &Arc<Self>, caller: &CallerContext, endpoint: &'static str) -> Result<(), LimitRefusal> {
+        let org = org_of(&caller.scope_prn);
+        let policy = LimitPolicy {
+            budget: None,
+            ..self.rules.policy_for(org)
+        };
+        if org.is_none() {
+            self.report_unscoped(caller, endpoint, tokio::time::Instant::now());
+            if policy.has_org_dimension() {
+                return Err(LimitRefusal::Unscoped);
+            }
+        }
+        if policy.is_empty() {
+            return Ok(());
+        }
+        match self.store.check_and_admit(&caller.principal_prn, org, &policy, self.clock.now()).await {
+            // With no budget in the policy the store issues no ticket, so there is nothing to charge.
+            Ok(LimitDecision::Admit(_)) => Ok(()),
+            Ok(LimitDecision::Refused(failed)) => match choose_refusal(&failed, self.clock.now()) {
+                Some(refusal) => {
+                    if let Some(reason) = refusal.reason() {
+                        counter!(names::GATEWAY_LIMIT_REFUSALS_TOTAL, "reason" => reason.as_label()).increment(1);
+                    }
+                    Err(refusal)
+                }
+                None => {
+                    report_store_unavailable(StoreOp::Check, UnavailableKind::Decode, "the store refused a request with no failed check");
+                    Ok(())
+                }
+            },
+            Err(LimitStoreError::Unavailable { kind, detail }) => {
+                report_store_unavailable(StoreOp::Check, kind, &detail);
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Limits {

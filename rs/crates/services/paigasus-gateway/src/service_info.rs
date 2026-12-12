@@ -161,6 +161,7 @@ mod tests {
                 decision_log: crate::config::DecisionLogConfig::default(),
                 tool_history: None,
                 agent_screen: crate::config::AgentScreenConfig::default(),
+                mcp: crate::config::McpConfig::default(),
             }
         }
 

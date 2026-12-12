@@ -36,16 +36,24 @@ pub struct DecodedBody {
     pub tool: String,
     pub fields: Fields,
     pub key: Option<KeyId>,
+    /// The `"o":1` mark: the gateway observed this result.
+    pub observed: bool,
 }
 
 /// The body of an event. `stored` is `None` for a body whose fields the store copies from another
 /// body (a result event in Redis): then the body ends after `t`.
 ///
+/// `observed` writes `"o":1` right after `t`, BEFORE the stored fields, and nothing otherwise. A
+/// reader ignores the member when it is unknown.
+///
 /// Keep `f`/`b` and then `kid` the LAST members: `copy_fields` in `APPEND_SCRIPT` (`redis.rs`)
 /// copies everything from `,"f":` or `,"b":` up to the closing brace into the result body. A
 /// member added after them would be copied too; `the_stored_fields_are_the_last_members` reds.
-pub fn encode_body(id: Uuid, ts_ms: u64, kind: EventKind, tool: &str, stored: Option<(&Fields, Option<KeyId>)>) -> String {
+pub fn encode_body(id: Uuid, ts_ms: u64, kind: EventKind, tool: &str, observed: bool, stored: Option<(&Fields, Option<KeyId>)>) -> String {
     let mut out = format!(r#"{}{id}","ts":{ts_ms},"k":"{}","t":{}"#, id_prefix(), kind.as_str(), Value::String(tool.to_owned()));
+    if observed {
+        out.push_str(r#","o":1"#);
+    }
     if let Some((fields, key)) = stored {
         match fields {
             Fields::Values(map) => {
@@ -93,6 +101,8 @@ struct Body {
     kid: Option<String>,
     #[serde(default)]
     b: Option<u64>,
+    #[serde(default)]
+    o: Option<u64>,
 }
 
 impl From<DecodedBody> for WindowEvent {
@@ -150,6 +160,7 @@ pub fn decode_body(raw: &str) -> Result<DecodedBody, HistoryStoreError> {
         tool: body.t,
         fields,
         key,
+        observed: body.o.is_some_and(|o| o != 0),
     })
 }
 
@@ -192,14 +203,14 @@ mod tests {
     fn the_encoding_has_the_stated_members() {
         let id = Uuid::from_u128(9);
         let key = KeyId::new([0xab; 8]);
-        let body = encode_body(id, 42, EventKind::Call, "send", Some((&sample(), Some(key))));
+        let body = encode_body(id, 42, EventKind::Call, "send", false, Some((&sample(), Some(key))));
         assert_eq!(
             body,
             format!(r#"{{"v":1,"id":"{id}","ts":42,"k":"request","t":"send","f":{{"a.b":-9223372036854775808,"d":"_____________________w","n":null,"x":{{"x":1}}}},"kid":"abababababababab"}}"#)
         );
-        let unparsed = encode_body(id, 42, EventKind::Call, "send", Some((&Fields::Unparsed, None)));
+        let unparsed = encode_body(id, 42, EventKind::Call, "send", false, Some((&Fields::Unparsed, None)));
         assert!(unparsed.ends_with(r#""t":"send","b":1}"#), "{unparsed}");
-        let head = encode_body(id, 42, EventKind::Result, "send", None);
+        let head = encode_body(id, 42, EventKind::Result, "send", false, None);
         assert!(head.ends_with(r#""t":"send"}"#), "{head}");
     }
 
@@ -208,7 +219,7 @@ mod tests {
         let id = Uuid::from_u128(9);
         let key = Some(KeyId::new([1, 2, 3, 4, 5, 6, 7, 8]));
         for (fields, key) in [(sample(), key), (Fields::Unparsed, None), (Fields::Values(BTreeMap::new()), None)] {
-            let decoded = decode_body(&encode_body(id, 7, EventKind::Call, "a\"b", Some((&fields, key)))).expect("decodes");
+            let decoded = decode_body(&encode_body(id, 7, EventKind::Call, "a\"b", false, Some((&fields, key)))).expect("decodes");
             assert_eq!(
                 decoded,
                 DecodedBody {
@@ -217,7 +228,8 @@ mod tests {
                     kind: EventKind::Call,
                     tool: "a\"b".into(),
                     fields,
-                    key
+                    key,
+                    observed: false
                 }
             );
         }
@@ -226,7 +238,7 @@ mod tests {
     /// The Redis write script finds the stored fields by text. A tool name cannot fake the start.
     #[test]
     fn a_tool_name_cannot_hold_the_text_of_the_fields_member() {
-        let body = encode_body(Uuid::from_u128(9), 7, EventKind::Call, r#"x","f":{"y":1}"#, Some((&Fields::Unparsed, None)));
+        let body = encode_body(Uuid::from_u128(9), 7, EventKind::Call, r#"x","f":{"y":1}"#, false, Some((&Fields::Unparsed, None)));
         assert!(!body.contains(r#","f":"#), "{body}");
         assert_eq!(body.find(r#","b":"#), Some(body.len() - r#","b":1}"#.len()));
     }
@@ -253,14 +265,40 @@ mod tests {
             (Fields::Unparsed, None, r#","b":1"#.to_owned()),
         ];
         for (fields, key, want) in cases {
-            let call = encode_body(id, 7, EventKind::Call, tool, Some((&fields, key)));
+            let call = encode_body(id, 7, EventKind::Call, tool, false, Some((&fields, key)));
             assert_eq!(fragment(&call), want);
             // The result: its head, the fragment, and the closing brace. It decodes to the same fields.
-            let head = encode_body(Uuid::from_u128(10), 8, EventKind::Result, tool, None);
+            let head = encode_body(Uuid::from_u128(10), 8, EventKind::Result, tool, false, None);
             let result = format!("{}{}}}", &head[..head.len() - 1], fragment(&call));
             let decoded = decode_body(&result).expect("decodes");
             assert_eq!((decoded.tool.as_str(), decoded.fields, decoded.key), (tool, fields, key));
         }
+    }
+
+    #[test]
+    fn an_observed_result_writes_o_before_the_fields() {
+        let id = Uuid::from_u128(9);
+        let head = encode_body(id, 42, EventKind::Result, "send", true, None);
+        assert!(head.ends_with(r#""t":"send","o":1}"#), "{head}");
+        assert!(!encode_body(id, 42, EventKind::Result, "send", false, None).contains(r#""o":"#));
+        // With stored fields, `o` comes before `f` and `kid`, which stay the last members.
+        let key = KeyId::new([0xab; 8]);
+        let call = encode_body(id, 42, EventKind::Result, "send", true, Some((&Fields::Unparsed, Some(key))));
+        assert!(call.ends_with(r#""t":"send","o":1,"b":1,"kid":"abababababababab"}"#), "{call}");
+        assert_eq!(fragment(&call), r#","b":1,"kid":"abababababababab""#);
+        // The Lua copy: an observed head, then the fragment of the call body.
+        let result = format!("{}{}}}", &head[..head.len() - 1], fragment(&call));
+        let decoded = decode_body(&result).expect("decodes");
+        assert_eq!((decoded.observed, decoded.fields, decoded.key), (true, Fields::Unparsed, Some(key)));
+    }
+
+    #[test]
+    fn an_old_body_without_o_reads_as_not_observed() {
+        let id = Uuid::from_u128(9);
+        let decoded = decode_body(&format!(r#"{{"v":1,"id":"{id}","ts":42,"k":"response","t":"send"}}"#)).expect("decodes");
+        assert!(!decoded.observed);
+        let marked = decode_body(&format!(r#"{{"v":1,"id":"{id}","ts":42,"k":"response","t":"send","o":1}}"#)).expect("decodes");
+        assert!(marked.observed);
     }
 
     #[test]

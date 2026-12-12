@@ -99,6 +99,7 @@ fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<Request
     router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(support::limits::openai(base_url, Duration::from_secs(30))),

@@ -97,6 +97,13 @@ impl CedarDecider {
         self.detectors.as_ref().map(|d| &d.pipeline)
     }
 
+    /// The detector settings of this decider (`timeout`, `max_scan_bytes`), `None` with the
+    /// detectors off. The MCP result screen uses them as the LLM request screen does (SMA-756).
+    #[must_use]
+    pub fn detector_settings(&self) -> Option<&DetectorSettings> {
+        self.detectors.as_ref().map(|d| &d.settings)
+    }
+
     /// Reserve the calls of each hold in `history` before the decision (SMA-753, spec D8).
     #[must_use]
     pub fn with_history(mut self, history: Arc<ToolHistory>) -> Self {

@@ -129,6 +129,8 @@ pub struct StoredEvent {
     pub fields: Fields,
     /// The id of the key that made the digests of `fields`. `None` when no digest was made.
     pub key: Option<KeyId>,
+    /// The gateway observed this result (`"o":1` in the body). False for every older body.
+    pub observed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +179,23 @@ pub struct ResultEvent {
     /// The call event that the lookup found for `call_id`. `write` guards the result on this
     /// event: one result per event, whatever the link holds at write time.
     pub event_id: Uuid,
+    /// The gateway saw this result itself (the MCP path): the event carries the `"o":1` mark, and
+    /// `call_id` is empty. The link is `event_id`.
+    pub observed: bool,
+}
+
+impl ResultEvent {
+    /// A result that the gateway observed, linked to its call by `event_id`. It has no `call_id`.
+    #[must_use]
+    pub fn observed(id: Uuid, tool: String, event_id: Uuid) -> Self {
+        ResultEvent {
+            id,
+            call_id: String::new(),
+            tool,
+            event_id,
+            observed: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

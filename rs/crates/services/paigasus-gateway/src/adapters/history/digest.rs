@@ -93,6 +93,27 @@ impl HmacHistoryDigester {
         Self { current: None, previous: None }
     }
 
+    /// The history session of an MCP request (SMA-756 § 5.4.4, plan decision P-5): the first 16
+    /// bytes of `HMAC-SHA-256(current key, parts[0] || 0x00 || parts[1] || 0x00 || ...)`, with the
+    /// version and variant bits of a UUIDv8. `None` with no key: the caller then uses a random
+    /// session for the request. The previous key is never used, so a key rotation starts new
+    /// sessions.
+    #[must_use]
+    pub fn session_uuid(&self, parts: &[&[u8]]) -> Option<Uuid> {
+        let key = self.current.as_ref()?;
+        let mut joined: Vec<&[u8]> = Vec::with_capacity(parts.len() * 2);
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                joined.push(&[0]);
+            }
+            joined.push(part);
+        }
+        let full = mac(key.key.expose_secret().as_bytes(), &joined);
+        let mut out = [0u8; 16];
+        out.copy_from_slice(&full[..16]);
+        Some(uuid::Builder::from_custom_bytes(out).into_uuid())
+    }
+
     /// # Errors
     /// A message that names the key of the first invalid value.
     pub fn from_config(c: &ToolHistoryConfig) -> Result<Self, String> {
@@ -137,6 +158,32 @@ mod tests {
 
     fn single() -> HmacHistoryDigester {
         HmacHistoryDigester::new(Some(key(K1)), None).unwrap()
+    }
+
+    #[test]
+    fn the_session_uuid_is_a_keyed_v8_of_the_joined_parts() {
+        let d = single();
+        let a = d.session_uuid(&[b"org", b"alice", b"gh", b"s-1"]).expect("a keyed digester");
+        assert_eq!(a.get_version_num(), 8);
+        assert_eq!(a.get_variant(), uuid::Variant::RFC4122);
+        assert_eq!(d.session_uuid(&[b"org", b"alice", b"gh", b"s-1"]), Some(a), "stable");
+        // Every part counts, and the separator keeps `ab|c` apart from `a|bc`.
+        for other in [
+            &[&b"org"[..], b"bob", b"gh", b"s-1"][..],
+            &[b"org", b"alice", b"gl", b"s-1"],
+            &[b"org", b"alice", b"gh", b"s-2"],
+            &[b"org", b"alic", b"egh", b"s-1"],
+        ] {
+            assert_ne!(d.session_uuid(other), Some(a), "{other:?}");
+        }
+        let expected = mac(K1.as_bytes(), &[b"org", &[0], b"alice", &[0], b"gh", &[0], b"s-1"]);
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&expected[..16]);
+        assert_eq!(a, uuid::Builder::from_custom_bytes(bytes).into_uuid());
+        // Another key gives another session; no key gives none.
+        let rotated = HmacHistoryDigester::new(Some(key(K2)), Some(key(K1))).unwrap();
+        assert_ne!(rotated.session_uuid(&[b"org", b"alice", b"gh", b"s-1"]), Some(a));
+        assert_eq!(HmacHistoryDigester::keyless().session_uuid(&[b"x"]), None);
     }
 
     #[test]

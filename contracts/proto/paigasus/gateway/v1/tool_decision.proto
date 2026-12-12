@@ -107,6 +107,7 @@ enum DecisionBasis {
   DECISION_BASIS_ERRORED_FORBID = 2;
   DECISION_BASIS_UNAVAILABLE = 3;
   DECISION_BASIS_ON_FAILURE = 4;
+  DECISION_BASIS_TOO_LARGE = 5; // the MCP message was too large to scan
 }
 
 enum Prevention {

@@ -66,7 +66,13 @@ use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResp
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
 /// gateway cannot import iam-core's `Action` enum across the gRPC boundary — it sends the literal
 /// wire form (`Action::InvokeModel.as_wire() == "InvokeModel"`, verified in the integration facts).
-const INVOKE_MODEL_ACTION: &str = "InvokeModel";
+pub(crate) const INVOKE_MODEL_ACTION: &str = "InvokeModel";
+
+/// The wire action of the MCP routes (SMA-756 § 5.2.2): `/mcp/{label}` asks it instead of
+/// `InvokeModel`, with the same self-query.
+pub(crate) const INVOKE_MCP_TOOL_ACTION: &str = "InvokeMcpTool";
+/// The action of the MCP tool export (SMA-756 § 5.1.4): a catalog manager reads the tools of a server.
+pub(crate) const MANAGE_TOOL_CATALOG_ACTION: &str = "ManageToolCatalog";
 
 /// The request header an OIDC caller names its organization with (SMA-635 D2): one organization
 /// UUID in the 36-character form.
@@ -84,6 +90,22 @@ pub struct AuthState {
     /// SMA-750 D6: read the credential from `x-api-key` (the Anthropic route group). `false` on
     /// the OpenAI routes, which ignore the header.
     pub accept_x_api_key: bool,
+    /// The action of the self-query of [`require_iam_auth`]: `InvokeModel` on the model routes,
+    /// `InvokeMcpTool` on the MCP routes (SMA-756 § 5.2.2).
+    pub action: &'static str,
+}
+
+impl AuthState {
+    /// The auth state of the model routes: the self-query asks `InvokeModel`.
+    #[must_use]
+    pub fn invoke_model(iam: Arc<dyn Iam>, dpop_enabled: bool) -> Self {
+        AuthState {
+            iam,
+            dpop_enabled,
+            accept_x_api_key: false,
+            action: INVOKE_MODEL_ACTION,
+        }
+    }
 }
 
 /// Which `Authorization` scheme the client used, for the challenge (SMA-700 § 4.10).
@@ -167,16 +189,16 @@ fn dpop_context(req: &Request, proof: &str) -> DpopContext {
 pub async fn require_iam_auth(State(auth): State<AuthState>, req: Request, next: Next) -> Response {
     let credentials = credentials(req.headers(), auth.dpop_enabled, auth.accept_x_api_key);
     let scheme = SchemeUsed::of(credentials.as_ref());
-    match iam_auth(auth.iam.as_ref(), credentials, req, next).await {
+    match iam_auth(auth.iam.as_ref(), auth.action, credentials, req, next).await {
         Ok(response) => response,
         Err(err) => reject(auth.dpop_enabled, scheme, err),
     }
 }
 
-async fn iam_auth(iam: &dyn Iam, credentials: Option<Credentials>, req: Request, next: Next) -> Result<Response, GatewayError> {
+async fn iam_auth(iam: &dyn Iam, action: &'static str, credentials: Option<Credentials>, req: Request, next: Next) -> Result<Response, GatewayError> {
     match credentials {
         None => Err(GatewayError::MissingBearer),
-        Some(Credentials::Bearer(token)) => bearer_iam_auth(iam, token, req, next).await,
+        Some(Credentials::Bearer(token)) => bearer_iam_auth(iam, action, token, req, next).await,
         Some(Credentials::Dpop { token, proof }) => {
             // D15: no API-key leg on the DPoP scheme; API keys are not bound to a key, and the
             // proof goes to IAM on the token leg only.
@@ -198,23 +220,23 @@ async fn iam_auth(iam: &dyn Iam, credentials: Option<Credentials>, req: Request,
                 }
             };
             // IAM's IsAuthorized follow-up: the same token and the same proof bytes (§ 4.8).
-            oidc_caller(iam, CallerCredential::Dpop { token, proof }, user, req, next).await
+            oidc_caller(iam, action, CallerCredential::Dpop { token, proof }, user, req, next).await
         }
     }
 }
 
 /// The Bearer scheme: the API-key leg, then the OIDC leg (SMA-635), unchanged.
-async fn bearer_iam_auth(iam: &dyn Iam, token: String, req: Request, next: Next) -> Result<Response, GatewayError> {
+async fn bearer_iam_auth(iam: &dyn Iam, action: &'static str, token: String, req: Request, next: Next) -> Result<Response, GatewayError> {
     // 2. The API-key leg. An `active` key continues on the unchanged API-key path. Anything else
     //    falls through to the OIDC leg; `api_key_inconclusive` records whether this leg failed to
     //    reach a VERDICT, with the same rule `require_authenticated` uses.
     let (key, api_key_inconclusive) = key_leg(iam, &token).await;
     if let Some(resp) = key {
-        return api_key_caller(iam, &token, resp, req, next).await;
+        return api_key_caller(iam, action, &token, resp, req, next).await;
     }
     // 3. The OIDC leg.
     let user = oidc_leg(iam, &token, api_key_inconclusive).await?;
-    oidc_caller(iam, CallerCredential::Bearer(token), user, req, next).await
+    oidc_caller(iam, action, CallerCredential::Bearer(token), user, req, next).await
 }
 
 /// The API-key leg of the Bearer scheme, shared with the export route (SMA-802 P7): the introspection
@@ -329,14 +351,14 @@ pub fn export_rejection(dpop_enabled: bool, headers: &HeaderMap, err: GatewayErr
 
 /// Steps 4-6 of the OIDC leg, shared by the Bearer and the DPoP scheme: the organization, the
 /// self-query, the caller context.
-async fn oidc_caller(iam: &dyn Iam, caller: CallerCredential, user: IntrospectResponse, mut req: Request, next: Next) -> Result<Response, GatewayError> {
+async fn oidc_caller(iam: &dyn Iam, action: &'static str, caller: CallerCredential, user: IntrospectResponse, mut req: Request, next: Next) -> Result<Response, GatewayError> {
     // 4. The organization (spec §4.2).
     let org_prn = oidc_org_prn(req.headers(), &user)?;
     let principal_prn = user.principal_prn;
 
     // 5. The self-query against the ORG (D4): an org UUID that does not exist is a Deny, not an
     //    error, so the answer does not show whether the org exists.
-    authorize_self(iam, &caller, &principal_prn, &org_prn, None).await?;
+    authorize_self_for(iam, &caller, &principal_prn, action, &org_prn, None).await?;
 
     // 6. Attach the resolved caller and proceed.
     req.extensions_mut().insert(CallerContext {
@@ -349,7 +371,7 @@ async fn oidc_caller(iam: &dyn Iam, caller: CallerCredential, user: IntrospectRe
 
 /// The API-key path, unchanged since SMA-446 apart from the D5 warning: the key's own
 /// `scope_prn` is the scope, and a `paigasus-org` header is never read for it.
-async fn api_key_caller(iam: &dyn Iam, token: &str, resp: IntrospectApiKeyResponse, mut req: Request, next: Next) -> Result<Response, GatewayError> {
+async fn api_key_caller(iam: &dyn Iam, action: &'static str, token: &str, resp: IntrospectApiKeyResponse, mut req: Request, next: Next) -> Result<Response, GatewayError> {
     if resp.scope_prn.is_empty() {
         // A missing scope is a plumbing bug (introspect should always return one), surfaced as a
         // distinct 500 diagnostic rather than a silent deny. The response body stays generic.
@@ -364,19 +386,26 @@ async fn api_key_caller(iam: &dyn Iam, token: &str, resp: IntrospectApiKeyRespon
         // D5. The header VALUE is never logged: it is caller input.
         tracing::warn!(key_id = %resp.key_id, "paigasus-org ignored for an API key");
     }
-    authorize_self(iam, &CallerCredential::ApiKey(token.to_owned()), &resp.principal_prn, &resp.scope_prn, Some(&resp.key_id)).await?;
+    // The tool export reads a whole org (§ 5.1.4), so it asks on the ORG PRN, as `ImportTools` does in IAM.
+    // IAM decides on (principal, action, resource) only: it never reads the scope of the key, and the
+    // gateway sends no key id. So the gateway refuses a team- or project-scoped key itself, before any
+    // IAM call, as the decision export does. A key with no org keeps the scope PRN: the route then gives 404.
+    let resource = if action == MANAGE_TOOL_CATALOG_ACTION {
+        match key_scope_of(&resp.scope_prn) {
+            KeyScope::Narrower => return Err(GatewayError::AuthzDenied),
+            KeyScope::Org(org) => format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
+            KeyScope::NoOrg => resp.scope_prn.clone(),
+        }
+    } else {
+        resp.scope_prn.clone()
+    };
+    authorize_self_for(iam, &CallerCredential::ApiKey(token.to_owned()), &resp.principal_prn, action, &resource, Some(&resp.key_id)).await?;
     req.extensions_mut().insert(CallerContext {
         principal_prn: resp.principal_prn,
         scope_prn: resp.scope_prn,
         credential: Credential::ApiKey { key_id: resp.key_id },
     });
     Ok(next.run(req).await)
-}
-
-/// The D9 self-query, shared by every credential: the caller's OWN credential, the caller's OWN
-/// introspected principal, `InvokeModel`, and the resolved scope.
-async fn authorize_self(iam: &dyn Iam, caller: &CallerCredential, principal_prn: &str, scope_prn: &str, key_id: Option<&str>) -> Result<(), GatewayError> {
-    authorize_self_for(iam, caller, principal_prn, INVOKE_MODEL_ACTION, scope_prn, key_id).await
 }
 
 /// The self-query of `action` on `scope_prn`, with the metric, the error map and the error log of
@@ -1017,6 +1046,7 @@ mod tests {
             iam: Arc::new(fake),
             dpop_enabled,
             accept_x_api_key: false,
+            action: INVOKE_MODEL_ACTION,
         };
         Router::new().route("/x", get(probe)).layer(from_fn_with_state(state, require_iam_auth))
     }
@@ -1079,6 +1109,7 @@ mod tests {
             iam: Arc::new(fake),
             dpop_enabled,
             accept_x_api_key: false,
+            action: INVOKE_MODEL_ACTION,
         };
         Router::new().route("/x", get(discovery_probe)).layer(from_fn_with_state(state, require_authenticated))
     }
@@ -1571,6 +1602,7 @@ mod tests {
             iam: Arc::new(fake),
             dpop_enabled: true,
             accept_x_api_key: true,
+            action: INVOKE_MODEL_ACTION,
         };
         let app = Router::new().route("/x", get(discovery_probe)).layer(from_fn_with_state(state, require_iam_auth));
         let req = HttpRequest::builder().uri("/x").header("x-api-key", USER_TOKEN).header(DPOP_HEADER, PROOF).body(Body::empty()).unwrap();

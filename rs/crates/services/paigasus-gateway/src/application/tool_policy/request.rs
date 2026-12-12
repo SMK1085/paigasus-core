@@ -43,7 +43,7 @@ fn carried(history: Arc<HistoryPolicy>) -> Option<Arc<HistoryPolicy>> {
 /// The policies, the tenant part and the history policy of a request whose floor is available.
 /// An evaluated tenant set brings its own history policy. Mode `off` and an unavailable tenant
 /// set get the floor conditions alone (spec P7).
-fn policies_of(cache: &PolicyCache, org: Uuid, floor: &FloorEntry, tenant: Option<Lookup<CompiledTenant>>) -> (Arc<ToolPolicies>, TenantPart, Option<Arc<HistoryPolicy>>) {
+pub(crate) fn policies_of(cache: &PolicyCache, org: Uuid, floor: &FloorEntry, tenant: Option<Lookup<CompiledTenant>>) -> (Arc<ToolPolicies>, TenantPart, Option<Arc<HistoryPolicy>>) {
     let (policies, part, history) = match tenant {
         None => (Arc::clone(&floor.floor_only), TenantPart::Off, cache.floor_history(org, floor)),
         Some(Lookup::Ready(t)) => (t.policies, TenantPart::Evaluated, Some(t.history)),

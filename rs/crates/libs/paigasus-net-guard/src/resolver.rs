@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The DNS resolver of the webhook client (spec §5.7, A4). It resolves a host name and drops every
-//! address that fails the address rules of §5.4. The client connects only to an address that this
-//! resolver returned, so a DNS rebinding cannot reach a private address. An IP literal does not
-//! reach a resolver: the webhook channel checks it before the send.
+//! The DNS resolver of an outbound client. It resolves a host name and drops every address that
+//! the [`AddressPolicy`] refuses. The client connects only to an address that this resolver
+//! returned, so a DNS rebinding cannot reach a private address. An IP literal does not reach a
+//! resolver: the caller checks it before the send.
 
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use paigasus_agent_host_core::outbox::address::is_global;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+
+use crate::policy::AddressPolicy;
 
 /// A name lookup. The production lookup is [`SystemLookup`]; a test maps a name to a loopback
 /// address.
@@ -44,26 +45,25 @@ impl fmt::Display for TargetRefused {
 
 impl std::error::Error for TargetRefused {}
 
-/// A `reqwest` resolver that keeps only the addresses that pass [`is_global`], unless
-/// `allow_private` is set.
+/// A `reqwest` resolver that keeps only the addresses that the [`AddressPolicy`] permits.
 pub struct FilteringResolver {
     lookup: Arc<dyn Lookup>,
-    allow_private: bool,
+    policy: AddressPolicy,
 }
 
 impl FilteringResolver {
     #[must_use]
-    pub fn new(lookup: Arc<dyn Lookup>, allow_private: bool) -> Self {
-        FilteringResolver { lookup, allow_private }
+    pub fn new(lookup: Arc<dyn Lookup>, policy: AddressPolicy) -> Self {
+        FilteringResolver { lookup, policy }
     }
 }
 
 impl Resolve for FilteringResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let lookup = self.lookup.lookup(name.as_str(), 0);
-        let allow_private = self.allow_private;
+        let policy = self.policy.clone();
         Box::pin(async move {
-            let addrs: Vec<SocketAddr> = lookup.await?.into_iter().filter(|a| allow_private || is_global(a.ip())).collect();
+            let addrs: Vec<SocketAddr> = lookup.await?.into_iter().filter(|a| policy.permits(a.ip())).collect();
             if addrs.is_empty() {
                 return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, TargetRefused).into());
             }
@@ -86,11 +86,20 @@ mod tests {
         }
     }
 
-    async fn resolve(addrs: Vec<IpAddr>, allow_private: bool) -> Result<Vec<IpAddr>, String> {
-        let r = FilteringResolver::new(Arc::new(Fixed(addrs)), allow_private);
+    async fn resolve(addrs: Vec<IpAddr>, policy: AddressPolicy) -> Result<Vec<IpAddr>, String> {
+        let r = FilteringResolver::new(Arc::new(Fixed(addrs)), policy);
         match r.resolve("hooks.example.test".parse().unwrap()).await {
             Ok(a) => Ok(a.map(|a| a.ip()).collect()),
             Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn allow_everything() -> AddressPolicy {
+        AddressPolicy {
+            allow_global: true,
+            allowed: vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()],
+            denied: vec![],
+            denied_nets: vec![],
         }
     }
 
@@ -99,13 +108,21 @@ mod tests {
     #[tokio::test]
     async fn private_addresses_are_dropped() {
         let mixed = vec![IpAddr::V4(Ipv4Addr::LOCALHOST), PUBLIC, IpAddr::V6(Ipv6Addr::LOCALHOST), "10.1.2.3".parse().unwrap()];
-        assert_eq!(resolve(mixed.clone(), false).await, Ok(vec![PUBLIC]));
-        assert_eq!(resolve(mixed.clone(), true).await, Ok(mixed));
+        assert_eq!(resolve(mixed.clone(), AddressPolicy::global()).await, Ok(vec![PUBLIC]));
+        assert_eq!(resolve(mixed.clone(), allow_everything()).await, Ok(mixed));
     }
 
     #[tokio::test]
     async fn no_allowed_address_is_an_error_that_names_no_address() {
-        let err = resolve(vec!["169.254.169.254".parse().unwrap(), "::ffff:127.0.0.1".parse().unwrap()], false).await.unwrap_err();
+        let err = resolve(vec!["169.254.169.254".parse().unwrap(), "::ffff:127.0.0.1".parse().unwrap()], AddressPolicy::global())
+            .await
+            .unwrap_err();
         assert_eq!(err, "no allowed address");
+    }
+
+    #[tokio::test]
+    async fn a_mixed_answer_keeps_only_permitted_addresses() {
+        let one_one: IpAddr = "1.1.1.1".parse().unwrap();
+        assert_eq!(resolve(vec![one_one, "10.0.0.1".parse().unwrap()], AddressPolicy::global()).await, Ok(vec![one_one]));
     }
 }

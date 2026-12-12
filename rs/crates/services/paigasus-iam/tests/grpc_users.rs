@@ -22,7 +22,8 @@ use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::user_service_client::UserServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
-    ChangeUserEmailRequest, CreateUserRequest, FindUserByEmailRequest, LinkExternalIdentityRequest, LookupUserForMembershipRequest, SearchUsersRequest, UnlinkExternalIdentityRequest, UserSummary,
+    BatchGetUsersRequest, ChangeUserEmailRequest, CreateUserRequest, FindUserByEmailRequest, LinkExternalIdentityRequest, LookupUserForMembershipRequest, SearchUsersRequest,
+    UnlinkExternalIdentityRequest, UserSummary,
 };
 use sea_orm::{EntityTrait, PaginatorTrait};
 use tokio::net::TcpListener;
@@ -787,7 +788,7 @@ async fn search_users_is_root_only_without_a_scope() {
 
 /// R2: the caller is NOT Root. It holds `org_admin` on org A only. Its scoped search works, the
 /// same caller is denied an unscoped search and a search scoped to org B, and a member of org B is
-/// not in its result.
+/// not in its result. The caller itself is in the result, because a node grant counts as scope.
 #[tokio::test]
 async fn search_users_with_an_org_scope_works_for_the_org_admin() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
@@ -811,8 +812,11 @@ async fn search_users_with_an_org_scope_works_for_the_org_admin() {
     support::seed_member(&db, &in_b, &org_b).await;
 
     let page = client.search_users(authed(search_request("", &org_a.canonical(), ""), &actor)).await.unwrap().into_inner();
-    let prns: Vec<&str> = page.users.iter().map(|u| u.prn.as_str()).collect();
-    assert_eq!(prns, vec![in_a.as_str()], "only the member of org A, never the member of org B");
+    let mut prns: Vec<&str> = page.users.iter().map(|u| u.prn.as_str()).collect();
+    prns.sort_unstable();
+    let mut expected = vec![actor_prn.as_str(), in_a.as_str()];
+    expected.sort_unstable();
+    assert_eq!(prns, expected, "the member of org A and the org_admin grantee, never the member of org B");
 
     let err = client.search_users(authed(search_request("", "", ""), &actor)).await.unwrap_err();
     assert_eq!(err.code(), Code::PermissionDenied, "an org admin cannot search the whole directory: {err:?}");
@@ -933,6 +937,198 @@ async fn the_lookup_response_has_only_the_four_summary_fields() {
             display_name: "Test User".to_string(),
             status: "active".to_string(),
         }
+    );
+
+    server.abort();
+}
+
+// --- SMA-933: BatchGetUsers ------------------------------------------------------------------
+
+fn batch_request(scope_prn: &str, prns: &[&str]) -> BatchGetUsersRequest {
+    BatchGetUsersRequest {
+        scope_prn: scope_prn.to_string(),
+        principal_prns: prns.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+fn sorted_prns(users: &[UserSummary]) -> Vec<String> {
+    let mut prns: Vec<String> = users.iter().map(|u| u.prn.clone()).collect();
+    prns.sort();
+    prns
+}
+
+/// Unscoped: Root only. platform_admin gets both users; a provisioned principal with no grant
+/// gets PermissionDenied; no bearer is Unauthenticated.
+#[tokio::test]
+async fn batch_get_users_is_root_only_without_a_scope() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let plain = idp.bearer("grpc-batch-plain", Some("grpc-batch-plain@example.com"), "paigasus", 3600);
+    let plain_prn = support::provision(&state, &plain).await;
+    let admin = idp.bearer("grpc-batch-admin", Some("grpc-batch-admin@example.com"), "paigasus", 3600);
+    let admin_prn = support::provision_platform_admin(&state, &admin).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+
+    let err = client.batch_get_users(authed(batch_request("", &[&plain_prn]), &plain)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+    let err = client.batch_get_users(tonic::Request::new(batch_request("", &[&plain_prn]))).await.unwrap_err();
+    assert_eq!(err.code(), Code::Unauthenticated, "{err:?}");
+
+    let found = client.batch_get_users(authed(batch_request("", &[&plain_prn, &admin_prn]), &admin)).await.unwrap().into_inner();
+    let mut expected = vec![plain_prn.clone(), admin_prn.clone()];
+    expected.sort();
+    assert_eq!(sorted_prns(&found.users), expected);
+
+    server.abort();
+}
+
+/// R2 for BatchGetUsers: the org admin of org A (a grant, no membership). Scoped to A, the answer
+/// holds in_a, the admin itself and a user with only a team_admin grant on a team of A. It never
+/// holds in_b (member of B), an unknown PRN, or a service account that is a member of A.
+/// Unscoped and scoped to B: PermissionDenied.
+#[tokio::test]
+async fn batch_get_users_with_an_org_scope_returns_members_and_grant_holders() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-batch-root", Some("grpc-batch-root@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let team_a = support::seed_team_ref(&state.db, &org_a).await;
+    let actor = idp.bearer("grpc-batch-actor", Some("grpc-batch-actor@example.com"), "paigasus", 3600);
+    let actor_prn = support::provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+    let (addr, server) = spawn_server(state.clone()).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+
+    let in_a = client
+        .create_user(authed(create_user_request("batch-in-a@example.com"), &admin))
+        .await
+        .unwrap()
+        .into_inner()
+        .principal_prn;
+    let in_b = client
+        .create_user(authed(create_user_request("batch-in-b@example.com"), &admin))
+        .await
+        .unwrap()
+        .into_inner()
+        .principal_prn;
+    let team_grantee = client
+        .create_user(authed(create_user_request("batch-team-grantee@example.com"), &admin))
+        .await
+        .unwrap()
+        .into_inner()
+        .principal_prn;
+    support::seed_member(&db, &in_a, &org_a).await;
+    support::seed_member(&db, &in_b, &org_b).await;
+    support::seed_org_role(&state, &team_grantee, &team_a.canonical(), "team_admin").await;
+
+    // A service account that is a member of org A.
+    let sa = PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(0x5a_5a)).unwrap());
+    let now = chrono::Utc::now();
+    sea_orm::ActiveModelTrait::insert(
+        principal::ActiveModel {
+            id: sea_orm::Set(sa.uuid()),
+            prn: sea_orm::Set(sa.canonical()),
+            kind: sea_orm::Set("service_account".to_string()),
+            status: sea_orm::Set("active".to_string()),
+            created_at: sea_orm::Set(now),
+            updated_at: sea_orm::Set(now),
+        },
+        &db,
+    )
+    .await
+    .unwrap();
+    let sa_prn = sa.canonical();
+    support::seed_member(&db, &sa_prn, &org_a).await;
+    let unknown = missing_user_prn();
+
+    let asked = [in_a.as_str(), in_b.as_str(), actor_prn.as_str(), team_grantee.as_str(), sa_prn.as_str(), unknown.as_str()];
+    let found = client.batch_get_users(authed(batch_request(&org_a.canonical(), &asked), &actor)).await.unwrap().into_inner();
+    let mut expected = vec![in_a.clone(), actor_prn.clone(), team_grantee.clone()];
+    expected.sort();
+    assert_eq!(sorted_prns(&found.users), expected, "never in_b, the service account or the unknown PRN");
+
+    let err = client.batch_get_users(authed(batch_request("", &[&in_a]), &actor)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "an org admin cannot batch-read the whole directory: {err:?}");
+    let err = client.batch_get_users(authed(batch_request(&org_b.canonical(), &[&in_b]), &actor)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "an org admin cannot batch-read another org: {err:?}");
+
+    server.abort();
+}
+
+/// Authorization comes first: the org admin of A, scoped to B, with 0 PRNs and with 201 PRNs ->
+/// PermissionDenied both times. The platform admin with 0 and 201 PRNs -> InvalidArgument,
+/// reason "invalid-pagination"; with ["nope"] -> InvalidArgument, reason "invalid-prn".
+#[tokio::test]
+async fn batch_get_users_authorizes_before_it_checks_the_input() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-batchord-root", Some("grpc-batchord-root@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let actor = idp.bearer("grpc-batchord-actor", Some("grpc-batchord-actor@example.com"), "paigasus", 3600);
+    let actor_prn = support::provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+
+    let many: Vec<String> = (0..201u128).map(|n| format!("prn:pgs:iam:::principal/{}", Uuid::from_u128(n + 1))).collect();
+    let many_refs: Vec<&str> = many.iter().map(String::as_str).collect();
+
+    for prns in [&[][..], &many_refs[..]] {
+        let err = client.batch_get_users(authed(batch_request(&org_b.canonical(), prns), &actor)).await.unwrap_err();
+        assert_eq!(err.code(), Code::PermissionDenied, "{} PRNs: {err:?}", prns.len());
+        let err = client.batch_get_users(authed(batch_request("", prns), &admin)).await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument, "{} PRNs: {err:?}", prns.len());
+        assert_eq!(reason_of(&err), "invalid-pagination");
+    }
+    let err = client.batch_get_users(authed(batch_request("", &["nope"]), &admin)).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
+    assert_eq!(reason_of(&err), "invalid-prn");
+
+    server.abort();
+}
+
+/// The response holds only the four summary fields.
+#[tokio::test]
+async fn batch_get_users_returns_user_summaries() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-batchfour-admin", Some("grpc-batchfour-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+    let target = client
+        .create_user(authed(create_user_request("batch-four@example.com"), &admin))
+        .await
+        .unwrap()
+        .into_inner()
+        .principal_prn;
+
+    let found = client.batch_get_users(authed(batch_request("", &[&target]), &admin)).await.unwrap().into_inner();
+    assert_eq!(
+        found.users,
+        vec![UserSummary {
+            prn: target,
+            email: "batch-four@example.com".to_string(),
+            display_name: "Test User".to_string(),
+            status: "active".to_string(),
+        }]
     );
 
     server.abort();

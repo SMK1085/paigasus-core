@@ -797,6 +797,31 @@ class ErrorReason(betterproto2.Enum):
     "decision-export-unavailable" — the decision trace store could not answer (SMA-802). HTTP 503.
     """
 
+    MCP_SERVER_NOT_FOUND = 325
+    """
+    "mcp-server-not-found" — the MCP route names a server that the organization has not registered, or has disabled (SMA-756). HTTP 404.
+    """
+
+    MCP_REGISTRY_UNAVAILABLE = 326
+    """
+    "mcp-registry-unavailable" — the gateway could not read the MCP server registry (SMA-756). HTTP 503, retryable.
+    """
+
+    MCP_UPSTREAM_UNAVAILABLE = 327
+    """
+    "mcp-upstream-unavailable" — the gateway could not reach the MCP server, or the address check refused it (SMA-756). HTTP 502. The retry value is unknown for every cause, because a timed-out tool call may already have run.
+    """
+
+    MCP_UPSTREAM_UNAUTHORIZED = 328
+    """
+    "mcp-upstream-unauthorized" — the MCP server refused the upstream credential (SMA-756). HTTP 502.
+    """
+
+    MCP_PROTOCOL_UNSUPPORTED = 329
+    """
+    "mcp-protocol-unsupported" — the MCP request uses a protocol version or an era that the gateway does not support (SMA-756). HTTP 400.
+    """
+
     INTERNAL = 900
     """
     ---- Shared (900-999) ----------------------------------------------------
@@ -1093,6 +1118,11 @@ class ErrorReason(betterproto2.Enum):
             322: "ERROR_REASON_DECISION_EXPORT_KEY_SCOPE",
             323: "ERROR_REASON_DECISION_EXPORT_TOO_LARGE",
             324: "ERROR_REASON_DECISION_EXPORT_UNAVAILABLE",
+            325: "ERROR_REASON_MCP_SERVER_NOT_FOUND",
+            326: "ERROR_REASON_MCP_REGISTRY_UNAVAILABLE",
+            327: "ERROR_REASON_MCP_UPSTREAM_UNAVAILABLE",
+            328: "ERROR_REASON_MCP_UPSTREAM_UNAUTHORIZED",
+            329: "ERROR_REASON_MCP_PROTOCOL_UNSUPPORTED",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -1219,6 +1249,11 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_DECISION_EXPORT_KEY_SCOPE": 322,
             "ERROR_REASON_DECISION_EXPORT_TOO_LARGE": 323,
             "ERROR_REASON_DECISION_EXPORT_UNAVAILABLE": 324,
+            "ERROR_REASON_MCP_SERVER_NOT_FOUND": 325,
+            "ERROR_REASON_MCP_REGISTRY_UNAVAILABLE": 326,
+            "ERROR_REASON_MCP_UPSTREAM_UNAVAILABLE": 327,
+            "ERROR_REASON_MCP_UPSTREAM_UNAUTHORIZED": 328,
+            "ERROR_REASON_MCP_PROTOCOL_UNSUPPORTED": 329,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,

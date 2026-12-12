@@ -43,12 +43,16 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         GatewayError::MissingBearer | GatewayError::InvalidCredential | GatewayError::InvalidDpopProof | GatewayError::DecisionExportDpopUnsupported => "authentication_error",
         GatewayError::AuthzDenied | GatewayError::DecisionExportKeyScope => "permission_error",
         GatewayError::RequestTooLarge | GatewayError::DecisionExportTooLarge { .. } => "request_too_large",
+        GatewayError::McpServerNotFound => "not_found_error",
         GatewayError::RateLimited { .. } => "rate_limit_error",
         GatewayError::BudgetExhausted { .. } => "billing_error",
         GatewayError::UpstreamTimeout => "timeout_error",
         GatewayError::MissingScope
         | GatewayError::IamUnavailable
         | GatewayError::DecisionExportUnavailable
+        | GatewayError::McpRegistryUnavailable
+        | GatewayError::McpUpstreamUnavailable
+        | GatewayError::McpUpstreamUnauthorized
         | GatewayError::Internal
         | GatewayError::UpstreamUnavailable
         | GatewayError::UpstreamRedirected
@@ -62,7 +66,8 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::ResponsesStatefulNotSupported { .. }
         | GatewayError::ToolResultUnreplaceable
         | GatewayError::DecisionRangeInvalid { .. }
-        | GatewayError::DecisionExportRootKey => "invalid_request_error",
+        | GatewayError::DecisionExportRootKey
+        | GatewayError::McpProtocolUnsupported => "invalid_request_error",
     }
 }
 
@@ -193,6 +198,7 @@ mod tests {
             (400, _) => "invalid_request_error",
             (401, _) => "authentication_error",
             (403, _) => "permission_error",
+            (404, _) => "not_found_error",
             (413, _) => "request_too_large",
             (429, GatewayError::RateLimited { .. }) => "rate_limit_error",
             (429, GatewayError::BudgetExhausted { .. }) => "billing_error",

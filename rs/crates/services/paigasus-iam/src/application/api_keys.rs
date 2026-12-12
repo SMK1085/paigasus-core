@@ -104,8 +104,8 @@ use std::sync::Arc;
 
 /// The `Prn` a service account's owner node represents as an authorization *resource* —
 /// identical in shape to `service_accounts.rs::owner_resource_prn` (duplicated rather than
-/// made `pub(crate)` across an unrelated module, mirroring `roles.rs::parse_principal_prn`'s
-/// own "not worth a visibility change" doc rationale for a five-line pure helper). A service
+/// made `pub(crate)` across an unrelated module, because a five-line pure helper is not worth a
+/// visibility change). A service
 /// account's owner is always a concrete node (`ck_service_account_owner`), so there is no
 /// `Root` arm.
 fn owner_resource_prn(owner: &TenancyNodeRef) -> Prn {

@@ -198,6 +198,7 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
     router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, scope),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),
@@ -3104,6 +3105,7 @@ mod detectors {
             let app = router(AppState {
                 decision_trace: None,
                 agent_export: None,
+                mcp: None,
                 agent_screen: None,
                 iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
                 openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
@@ -3670,6 +3672,7 @@ async fn the_anthropic_route_applies_the_request_policy() {
     let app = router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
