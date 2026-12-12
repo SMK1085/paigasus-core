@@ -896,7 +896,11 @@ mod tests {
     async fn a_silently_lost_connection_is_replaced_after_the_keep_alive_timeout() {
         let server = delayed_answer_server(Duration::ZERO).await;
         let proxy = BlackholeProxy::start(server).await;
-        let client = IamClient::connect(&loopback(proxy.addr)).await.expect("lazy connect");
+        // More than `SHORT_MS`, because a slow CI host must still answer in time. One retry window
+        // plus one call must stay below `KEEP_ALIVE_TIMEOUT` (see the window below).
+        let mut cfg = loopback(proxy.addr);
+        cfg.call_timeout_ms = 1000;
+        let client = IamClient::connect(&cfg).await.expect("lazy connect");
 
         client.introspect_api_key("tok").await.expect("the first call must succeed");
         assert_eq!(proxy.accepted(), 1, "one connection so far");

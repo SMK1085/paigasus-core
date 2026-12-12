@@ -352,9 +352,10 @@ async fn healthz() -> impl IntoResponse {
 /// Classification: the probe is NOT ready (`503`) exactly when `auth::introspect_error` maps the
 /// error to `GatewayError::IamUnavailable`. That is `Connect` and every `Rpc` code except
 /// `Unauthenticated`, `PermissionDenied` and a `ResourceExhausted` with the DPoP quota reason.
-/// So `/readyz` reports not-ready during the same IAM failures that give a `503` on a real request,
-/// for example `Cancelled`, `Unknown` and `Unimplemented`. Any other outcome (an application-level
-/// verdict, or an `Ok`) proves IAM answered → ready (`200`).
+/// So the probe and a real request read the same IAM error in the same way, for example `Cancelled`,
+/// `Unknown` and `Unimplemented`. Any other outcome (an application-level verdict, or an `Ok`)
+/// proves IAM answered → ready (`200`). The probe token fails IAM's parse step, before any database
+/// read. So the probe does not see an IAM whose database is down.
 ///
 /// ## Upstreams — config-presence only for M0 (a live probe is a follow-up)
 /// Both upstreams are checked by config presence only. `upstream.openai.{base_url,api_key}` are
@@ -365,8 +366,8 @@ async fn healthz() -> impl IntoResponse {
 /// follow-up; deliberately NOT added here.
 async fn readyz(State(state): State<AppState>) -> Response {
     match state.iam.introspect_api_key(READYZ_PROBE_TOKEN).await {
-        // One mapping for the request path and the probe: not ready exactly when a real request
-        // would get `IamUnavailable` (503).
+        // One mapping for the request path and the probe: not ready exactly when this error would
+        // give a real request `IamUnavailable` (503).
         Err(err) => match auth::introspect_error(err) {
             GatewayError::IamUnavailable => iam_not_ready(),
             _ => ready(),

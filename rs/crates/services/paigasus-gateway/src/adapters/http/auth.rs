@@ -683,8 +683,10 @@ fn record_iam_call(operation: &'static str, result: &'static str, started: Insta
 }
 
 /// Map an [`IamError`] to a bounded `result` label for [`record_iam_call`] — never the raw gRPC
-/// status/message text. `Unavailable`, `DeadlineExceeded` and `Cancelled` map to `"unavailable"`:
-/// `Cancelled` is what a dropped call gives, and the critical alert reads only that label.
+/// status/message text. `Unavailable`, `DeadlineExceeded`, `Cancelled` and `Unknown` map to
+/// `"unavailable"`, and the critical alert reads only that label. tonic gives `Unknown` or
+/// `Cancelled` when the peer closes or resets the connection during a call. IAM itself returns
+/// neither code.
 /// `Unauthenticated` is the one code that maps to `"denied"` here (a
 /// rejected credential); every other application-level `Status` (including `PermissionDenied`,
 /// which has case-specific meaning per call site — see [`introspect_error`]/[`authz_error`])
@@ -692,7 +694,7 @@ fn record_iam_call(operation: &'static str, result: &'static str, started: Insta
 fn iam_result(err: &IamError) -> &'static str {
     match err {
         IamError::Connect(_) => "unavailable",
-        IamError::Rpc(status) if matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled) => "unavailable",
+        IamError::Rpc(status) if matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled | Code::Unknown) => "unavailable",
         IamError::Rpc(status) if status.code() == Code::Unauthenticated => "denied",
         // SMA-700 D10: a quota hit is a verdict about one client, not an outage.
         IamError::Rpc(status) if is_dpop_quota(status) => "denied",
@@ -1222,6 +1224,7 @@ mod tests {
             (IamError::Rpc(tonic::Status::new(Code::Unavailable, "")), "unavailable"),
             (IamError::Rpc(tonic::Status::new(Code::DeadlineExceeded, "")), "unavailable"),
             (IamError::Rpc(tonic::Status::new(Code::Cancelled, "")), "unavailable"),
+            (IamError::Rpc(tonic::Status::new(Code::Unknown, "")), "unavailable"),
             (IamError::Rpc(tonic::Status::new(Code::Unauthenticated, "")), "denied"),
             (
                 IamError::Rpc(tonic::Status::with_error_details(Code::ResourceExhausted, "", quota_details(std::time::Duration::from_secs(1)))),
@@ -1234,6 +1237,34 @@ mod tests {
         ];
         for (err, want) in cases {
             assert_eq!(iam_result(err), *want, "iam_result({err:?}) should map to {want:?}");
+        }
+    }
+
+    /// A peer that accepts, reads and then closes (for example a tunnel with a dead IAM behind it)
+    /// is an outage. The code comes from tonic (`Unknown` or `Cancelled`), so a real client runs here.
+    #[tokio::test]
+    async fn a_connection_that_the_peer_closes_counts_as_unavailable() {
+        use crate::adapters::iam::IamClient;
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+            }
+        });
+        let cfg = crate::config::IamClientConfig {
+            grpc_addr: format!("http://{addr}"),
+            tls: crate::config::IamTlsConfig::LoopbackInsecure,
+            service_credential_file: None,
+            call_timeout_ms: 5000,
+        };
+        let client = IamClient::connect(&cfg).await.expect("lazy connect");
+        for _ in 0..6 {
+            let err = client.introspect_api_key("tok").await.expect_err("a closed connection is an error");
+            assert_eq!(iam_result(&err), "unavailable", "{err:?}");
         }
     }
 

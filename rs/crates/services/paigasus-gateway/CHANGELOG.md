@@ -78,11 +78,13 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   PING is on because the call limit drops the stream before a PING is due. There is no config key.
   A proxy between the gateway and IAM must allow one PING in 10 s. The policy fetches share the
   channel and gain the same recovery.
-- `/readyz` now reports not ready exactly when a real request gets a `503` for an IAM failure. Before,
+- `/readyz` now reads the result of its IAM call with the error mapping of the real requests. Before,
   an IAM call that ended with `Cancelled`, `Unknown`, `Unimplemented` or a `ResourceExhausted` that
   is not a DPoP quota refusal gave `200` on `/readyz`. A `PermissionDenied` and a DPoP quota
-  refusal still give `200`, because IAM answered.
-- The metric `gateway_iam_calls_total` now uses `result="unavailable"` for the code `Cancelled`.
+  refusal still give `200`, because IAM answered. The probe does not detect a failure of the IAM
+  database.
+- The metric `gateway_iam_calls_total` now uses `result="unavailable"` for the codes `Cancelled` and
+  `Unknown`. A call gets one of them when the peer closes the connection during the call.
   The alert `GatewayIamDependencyUnavailable` reads only this label. Before, such a call counted as
   `error` and did not raise the alert.
 
