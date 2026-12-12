@@ -3,6 +3,7 @@
 //! Shared model of the credential egress proxy: host patterns and the Public Suffix List checks,
 //! the credential model, the seal format, the vault ports and the sidecar control messages.
 
+pub mod address;
 pub mod control;
 mod credential;
 pub mod host;
