@@ -524,6 +524,24 @@ async fn an_unsupported_negotiated_version_gives_502_and_a_delete() {
     assert_eq!(delete.header("authorization"), Some(CRED));
 }
 
+/// An invalid `initialize` reply that came with a session id still ends that session.
+#[tokio::test]
+async fn an_invalid_initialize_reply_still_deletes_the_session() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        if r.rpc_method().as_deref() == Some("initialize") {
+            let id = r.json()["id"].clone();
+            return Reply::json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "no"}}).to_string()).header("mcp-session-id", "s-bad");
+        }
+        three_pages(r)
+    })
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(sequence(&h), ["initialize", "DELETE"]);
+    let delete = h.mock.recorded().pop().unwrap();
+    assert_eq!(delete.header("mcp-session-id"), Some("s-bad"));
+}
+
 /// A client that gives up drops the handler; the session still ends.
 #[tokio::test]
 async fn an_aborting_client_still_ends_the_session() {

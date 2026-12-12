@@ -500,7 +500,13 @@ impl McpProxy {
                 ctx.max_stream = self.clients.json_timeout();
                 return match first_response(response.into_stream(), expected.clone(), ctx).await {
                     Some(bytes) => self.json_answer(call, headers, sent_class, expected, session, None, bytes, None).await,
-                    None => Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))),
+                    None => {
+                        // The upstream may have issued a session: end it, the client never gets its id.
+                        if let Some(session) = session {
+                            self.close_session(call, headers, session).await;
+                        }
+                        Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE)))
+                    }
                 };
             }
             let pending = match held {
@@ -591,6 +597,9 @@ impl McpProxy {
         };
         let Ok(reply) = parse_message(&bytes) else {
             count(Direction::ToClient, MALFORMED, "dropped");
+            if let (Class::Initialize, Some(session)) = (sent_class, session) {
+                self.close_session(call, headers, session).await;
+            }
             // § 5.4.1: a malformed answer to a call is never forwarded.
             if let Some(Held::Call(held)) = &held {
                 let answer = self.decisions.result_failure(held, Failure::Malformed);
@@ -606,6 +615,9 @@ impl McpProxy {
         // is not a response, is not the answer to this request (P-4: compared as JSON values).
         if reply.kind != Kind::Response || reply.id.as_ref() != Some(expected) {
             count(Direction::ToClient, class.as_str(), "dropped");
+            if let (Class::Initialize, Some(session)) = (sent_class, session) {
+                self.close_session(call, headers, session).await;
+            }
             return Ok(unavailable());
         }
         match route {

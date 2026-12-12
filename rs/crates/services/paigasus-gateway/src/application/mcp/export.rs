@@ -65,7 +65,16 @@ impl Upstream {
     /// the route URL only.
     async fn close(&mut self) {
         if let Some(session) = self.session.take() {
-            close_session(Arc::clone(&self.clients), self.org, self.url.clone(), self.credential.clone(), self.version.clone(), session).await;
+            // The DELETE runs on its own task: a caller that drops this future does not cancel it.
+            let task = tokio::spawn(close_session(
+                Arc::clone(&self.clients),
+                self.org,
+                self.url.clone(),
+                self.credential.clone(),
+                self.version.clone(),
+                session,
+            ));
+            let _ = task.await;
         }
     }
 }
@@ -153,9 +162,8 @@ impl McpProxy {
                 "clientInfo": {"name": "paigasus-gateway", "version": env!("CARGO_PKG_VERSION")},
             },
         });
-        let (reply, session, _) = self.call(up, &init, &Value::from(1)).await?;
-        // The session is known from here: a later failure closes it.
-        up.session = session;
+        // `call` stores the session before it checks the reply, so a bad reply still closes it.
+        let (reply, _, _) = self.call(up, &init, &Value::from(1)).await?;
         let version = reply["result"]["protocolVersion"]
             .as_str()
             .filter(|v| SUPPORTED_VERSIONS.contains(v))
@@ -207,7 +215,7 @@ impl McpProxy {
     /// One JSON-RPC request. The answer is one JSON body or an SSE answer that holds the response.
     /// Returns the response object and the session of the answer. An error response, a response
     /// with another id and a message that is not a response give `McpUpstreamUnavailable`.
-    async fn call(&self, up: &Upstream, body: &Value, id: &Value) -> Result<(Value, Option<HeaderValue>, usize), Failed> {
+    async fn call(&self, up: &mut Upstream, body: &Value, id: &Value) -> Result<(Value, Option<HeaderValue>, usize), Failed> {
         let request = self.request(up, Some(Bytes::from(body.to_string())), Method::POST);
         let response = self.clients.send(up.org, &up.url, request).await.map_err(refusal_error)?;
         match response.outcome {
@@ -220,6 +228,10 @@ impl McpProxy {
             _ => return Err(GatewayError::McpUpstreamUnavailable.into()),
         }
         let session = response.head.session.clone();
+        // The session is known from here: a later failure closes it, also a bad `initialize` reply.
+        if up.session.is_none() {
+            up.session = session.clone();
+        }
         let content_type = response.head.content_type.clone();
         let bytes = if is_event_stream(content_type.as_ref()) {
             let ctx = RelayCtx {
