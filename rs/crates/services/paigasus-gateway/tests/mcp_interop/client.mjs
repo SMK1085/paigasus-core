@@ -6,8 +6,25 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 
 const [url, key, mode] = process.argv.slice(2);
 const client = new Client({ name: 'paigasus-interop-client', version: '0.0.0' }, mode === 'auto' ? { versionNegotiation: { mode: 'auto' } } : {});
-const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization: `Bearer ${key}` } } });
-const out = { ok: false };
+// Every HTTP exchange of the SDK: the HTTP method, the JSON-RPC method of a JSON body, the
+// `mcp-protocol-version` request header and the response status (and its error, if JSON).
+const exchanges = [];
+const recordingFetch = async (input, init) => {
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  let rpc = null;
+  try {
+    rpc = JSON.parse(typeof init?.body === 'string' ? init.body : '').method ?? null;
+  } catch {}
+  const response = await fetch(input, init);
+  const entry = { http: init?.method ?? 'GET', rpc, version: headers.get('mcp-protocol-version'), status: response.status };
+  try {
+    entry.error = (await response.clone().json()).error ?? null;
+  } catch {}
+  exchanges.push(entry);
+  return response;
+};
+const transport = new StreamableHTTPClientTransport(new URL(url), { fetch: recordingFetch, requestInit: { headers: { authorization: `Bearer ${key}` } } });
+const out = { ok: false, exchanges };
 try {
   await client.connect(transport);
   out.protocolVersion = client.getNegotiatedProtocolVersion?.() ?? transport.protocolVersion ?? null;

@@ -9,9 +9,7 @@
 //! gateway through `host.docker.internal` (`Host::HostGateway`). Both containers run
 //! `npm ci --ignore-scripts` on a copy of `tests/mcp_interop`, never on the host.
 //!
-//! The dependency addresses of the clients are empty here, as in `tests/mcp_proxy.rs`. The address
-//! rule works by IP, so a real `[::1]` dependency (the fake IAM of other tests) would not deny
-//! `127.0.0.1/32` either: the two addresses differ.
+//! The clients get no dependency address here, as in `tests/mcp_proxy.rs`.
 
 mod support;
 
@@ -280,10 +278,11 @@ async fn the_sdk_server_answers_through_the_gateway() {
     assert_eq!(out["calls"]["secret"], serde_json::json!({"isError": false, "text": "the secret value"}), "{out}");
 }
 
-/// The SDK client in `auto` mode asks for 2026-07-28 first (a modern POST with no `initialize`).
-/// The gateway answers 400 with its envelope, and the client falls back to `initialize` with
-/// 2025-11-25 (§ 5.3). The SDK can offer 2026-07-28 (`versionNegotiation: { mode: 'auto' }`). It
-/// cannot pin it for a server that does not speak it: `{ pin }` has no fallback by design.
+/// The SDK client in `auto` mode (`versionNegotiation: { mode: 'auto' }`) offers 2026-07-28 first:
+/// a modern POST with no `initialize`. The test reads the exchanges that the client recorded. The
+/// gateway answers that POST with 400 and its envelope (not JSON-RPC, § 5.3), and the client then
+/// sends `initialize` at 2025-11-25 and ends the session on that version. `{ pin }` is not used: it
+/// has no fallback by design.
 #[tokio::test]
 async fn an_sdk_client_asking_2026_07_28_is_lowered() {
     let Some((_server, url)) = start_sdk_server().await else { return };
@@ -292,6 +291,17 @@ async fn an_sdk_client_asking_2026_07_28_is_lowered() {
     if out.is_null() {
         return;
     }
+    let ex = out["exchanges"].as_array().expect("the client records its exchanges");
+    let first = ex.first().expect("one exchange at least");
+    assert_eq!(first["version"], "2026-07-28", "the first request offers 2026-07-28: {out}");
+    assert_eq!(first["http"], "POST", "{out}");
+    assert_eq!(first["status"], 400, "{out}");
+    assert_eq!(first["error"]["code"], "mcp-protocol-unsupported", "the gateway envelope: {out}");
+    assert!(first["error"].get("jsonrpc").is_none(), "{out}");
+    let init = ex.iter().position(|e| e["rpc"] == "initialize").unwrap_or_else(|| panic!("no initialize: {out}"));
+    assert!(init > 0, "initialize follows the modern request: {out}");
+    assert_ne!(ex[init]["version"], "2026-07-28", "initialize is not at 2026-07-28: {out}");
+    assert_eq!(ex[init]["status"], 200, "{out}");
     assert_eq!(out["protocolVersion"], "2025-11-25", "{out}");
     assert_eq!(out["tools"], serde_json::json!(["echo", "secret"]), "{out}");
     assert_eq!(out["calls"]["echo"]["text"], "echo: hi", "{out}");
