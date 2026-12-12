@@ -60,7 +60,7 @@ testcontainers = { version = "0.27", default-features = false }
 testcontainers-modules = { version = "0.15", default-features = false, features = ["postgres"] }
 tempfile = "3"
 # `tests/support` applies the real agent-host migrations (decision D1).
-paigasus-agent-host = { path = "../paigasus-agent-host", version = "0.5.0" }
+paigasus-agent-host = { workspace = true }
 
 [lints]
 workspace = true

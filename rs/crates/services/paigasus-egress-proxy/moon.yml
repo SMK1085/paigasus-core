@@ -4,14 +4,18 @@ id: 'paigasus-egress-proxy-rs'
 # SMA-921: not 'application'. Moon 2.6.6 refuses an application that `dependsOn` another application
 # in every scope (production, development, build, peer: measured), and the Postgres tests need the
 # agent host.
-layer: 'automation'
+layer: 'application'
 language: 'rust'
 
 # Every in-tree dependency, hand-written: Moon does not resolve a `workspace = true` dependency.
 dependsOn:
   # SMA-921: the Postgres tests apply the real agent-host migrations (a dev-dependency).
-  # `path` in Cargo.toml, but Moon does not resolve it, so this edge is hand-written.
-  - 'paigasus-agent-host-rs'
+  # The dev-dependency is `{ workspace = true }`, which Moon does not resolve, so the edge is
+  # hand-written. A plain `path` dev-dependency would make Moon infer a `development` edge, and
+  # the layer rule refuses an application that depends on an application in that scope. Moon
+  # keeps the `build` scope here, and `^:build` still schedules the upstream build.
+  - id: 'paigasus-agent-host-rs'
+    scope: 'build'
   - 'paigasus-egress-core-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-observability-rs'
