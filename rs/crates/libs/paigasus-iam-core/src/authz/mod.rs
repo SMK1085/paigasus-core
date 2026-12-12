@@ -11,5 +11,5 @@ pub mod schema;
 
 pub use action::Action;
 pub use model::{AccessRequest, AuthzError, Decision, Effect, GrantScope, PolicyDocument, PutOutcome, RequestContext, Role, RoleGrant, RoleGrantFilter, RoleGrantRef};
-pub use ports::{AuditSink, Authorizer, DecisionCache, EntitySliceLoader, PolicyStore, RoleGrantQuery, RoleGrantStore, SystemPolicyReconciler, SystemRoleReconciler};
+pub use ports::{AuditSink, Authorizer, DecisionCache, EntitySliceLoader, LastAdminGuard, PolicyStore, RoleGrantQuery, RoleGrantStore, SystemPolicyReconciler, SystemRoleReconciler};
 pub use reconcile::{PolicyContent, RoleOutcome, StarterPolicyOutcome, StoredPolicyRow, StoredRoleRow};

@@ -282,6 +282,18 @@ const AGENT_ADMIN_ACTIONS: &[Action] = &[Action::ManageAgents, Action::ReadAgent
 /// A dedicated role, so `org_admin` never gains the right to screen tool calls.
 const AGENT_HOST_ACTIONS: &[Action] = &[Action::CheckAgentPrincipals, Action::ScreenToolCalls, Action::ReadCompiledToolPolicies];
 
+/// Whether `role_key` is the admin role of a node of `kind`: `org_admin` at an organization,
+/// `team_admin` at a team, `project_admin` at a project. The store accepts an admin role at
+/// Root too, so the kind matters. Only these grants are guarded against the removal of the last
+/// admin (SMA-932).
+#[must_use]
+pub fn is_admin_role_at(role_key: &str, kind: NodeKind) -> bool {
+    matches!(
+        (role_key, kind),
+        ("org_admin", NodeKind::Organization) | ("team_admin", NodeKind::Team) | ("project_admin", NodeKind::Project)
+    )
+}
+
 /// The thirteen system roles (design §3.2), each `system = true` and immutable via the policy/role
 /// CRUD API. Every `template_id` equals the role's own `key` (see module docs).
 #[must_use]
@@ -474,6 +486,20 @@ mod tests {
     use paigasus_kernel::{Prn, to_cedar_uid};
     use std::collections::BTreeMap;
     use uuid::Uuid;
+
+    #[test]
+    fn each_admin_role_is_an_admin_role_at_its_own_node_kind_only() {
+        let kinds = [NodeKind::Root, NodeKind::Organization, NodeKind::Team, NodeKind::Project];
+        for role in system_roles() {
+            for kind in kinds {
+                let expected = matches!(
+                    (role.key.as_str(), kind),
+                    ("org_admin", NodeKind::Organization) | ("team_admin", NodeKind::Team) | ("project_admin", NodeKind::Project)
+                );
+                assert_eq!(is_admin_role_at(&role.key, kind), expected, "{} at {kind:?}", role.key);
+            }
+        }
+    }
 
     fn u(n: u128) -> Uuid {
         Uuid::from_u128(n)
