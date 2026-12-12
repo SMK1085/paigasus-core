@@ -61,7 +61,11 @@ async fn reseal(db: &DatabaseConnection, s: &Seed, id: u128, generation: i64, ho
 }
 
 fn route(entry: &RunEntry, host: &str) -> String {
-    match entry.current_bindings().route(host, 443) {
+    route_at(entry, host, 443)
+}
+
+fn route_at(entry: &RunEntry, host: &str, port: u16) -> String {
+    match entry.current_bindings().route(host, port) {
         Route::Inject(c) => format!("inject {} gen {}", c.id.as_u128(), c.generation),
         Route::Ambiguous => "ambiguous".into(),
         Route::Unusable => "unusable".into(),
@@ -119,11 +123,72 @@ async fn a_replaced_binding_with_other_hosts_moves_the_route() {
     assert_eq!(route(&entry, "cred.test"), "deny");
     // The new host: the run CA does not permit it, so the credential does not inject there.
     assert_eq!(route(&entry, "other.test"), "unusable");
-    // Positive control: a replace back to a host that the CA permits injects the new generation.
+    // A replace back to the registered host does not bring it back in this run (sticky rule).
     reseal(&db, &s, 100, 3, &["cred.test:443"]).await;
     assert_eq!(registry.recheck_all().await, RELOADED_ONE);
-    assert_eq!(route(&entry, "cred.test"), "inject 100 gen 3");
+    assert_eq!(route(&entry, "cred.test"), "unusable");
     assert_eq!(route(&entry, "other.test"), "deny");
+    // The next run uses the new binding.
+    registry.unregister(s.run).await;
+    assert_eq!(route(&*register(&registry, &s).await, "cred.test"), "inject 100 gen 3");
+}
+
+#[tokio::test]
+async fn a_binding_moved_to_an_egress_domain_stops_at_once() {
+    let Some((_node, db)) = support::migrated_postgres().await else { return };
+    let s = seed(&db).await;
+    seed_good(&db, &s, 100, "active", &["cred.test:443"]).await;
+    let (_dir, registry) = registry(&db);
+    let entry = register(&registry, &s).await;
+    assert_eq!(route(&entry, "a.cdn.test"), "pass");
+    // The run CA permits `a.cdn.test` (an egress domain), but the host set changed.
+    reseal(&db, &s, 100, 2, &["a.cdn.test:443"]).await;
+    assert_eq!(registry.recheck_all().await, RELOADED_ONE);
+    assert_eq!(route(&entry, "cred.test"), "deny");
+    assert_eq!(route(&entry, "a.cdn.test"), "unusable");
+}
+
+#[tokio::test]
+async fn a_binding_moved_to_another_port_stops_at_once() {
+    let Some((_node, db)) = support::migrated_postgres().await else { return };
+    let s = seed(&db).await;
+    seed_good(&db, &s, 100, "active", &["cred.test:443"]).await;
+    let (_dir, registry) = registry(&db);
+    let entry = register(&registry, &s).await;
+    // The same host on another allowed port: the CA permits the host, the host set changed.
+    reseal(&db, &s, 100, 2, &["cred.test:8443"]).await;
+    assert_eq!(registry.recheck_all().await, RELOADED_ONE);
+    assert_eq!(route_at(&entry, "cred.test", 8443), "unusable");
+    assert_eq!(route_at(&entry, "cred.test", 443), "deny");
+}
+
+#[tokio::test]
+async fn a_same_host_replace_keeps_injecting_the_new_generation() {
+    let Some((_node, db)) = support::migrated_postgres().await else { return };
+    let s = seed(&db).await;
+    seed_good(&db, &s, 100, "active", &["cred.test:443"]).await;
+    let (_dir, registry) = registry(&db);
+    let entry = register(&registry, &s).await;
+    reseal(&db, &s, 100, 2, &["cred.test:443"]).await;
+    assert_eq!(registry.recheck_all().await, RELOADED_ONE);
+    assert_eq!(route(&entry, "cred.test"), "inject 100 gen 2");
+}
+
+#[tokio::test]
+async fn a_credential_disabled_and_turned_on_again_stays_off_for_the_run() {
+    let Some((_node, db)) = support::migrated_postgres().await else { return };
+    let s = seed(&db).await;
+    seed_good(&db, &s, 100, "active", &["cred.test:443"]).await;
+    let (_dir, registry) = registry(&db);
+    let entry = register(&registry, &s).await;
+    sql(&db, "UPDATE credential SET state = 'disabled'").await;
+    assert_eq!(registry.recheck_all().await, RELOADED_ONE);
+    assert_eq!(route(&entry, "cred.test"), "unusable");
+    sql(&db, "UPDATE credential SET state = 'active'").await;
+    assert_eq!(registry.recheck_all().await, RELOADED_ONE);
+    assert_eq!(route(&entry, "cred.test"), "unusable", "turned on during the run: from the next run");
+    registry.unregister(s.run).await;
+    assert_eq!(route(&*register(&registry, &s).await, "cred.test"), "inject 100 gen 1");
 }
 
 #[tokio::test]

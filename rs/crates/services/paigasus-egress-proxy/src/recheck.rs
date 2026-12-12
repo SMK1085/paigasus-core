@@ -4,6 +4,7 @@
 //! The work is [`RunRegistry::recheck_all`]; this module only times it.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::time::{Instant, MissedTickBehavior};
@@ -15,8 +16,9 @@ use crate::registry::RunRegistry;
 pub const RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Re-check every run each `interval` until `cancel`. The first check is one `interval` after the
-/// start. The ticks are absolute deadlines: a check that takes long does not move the next one,
-/// and a missed tick is not made up in a burst.
+/// start. The ticks are absolute deadlines, so the `select!` does not restart the timer. A check
+/// shorter than the interval does not move the next one; after a longer check the next one comes
+/// one interval later, with no burst (`MissedTickBehavior::Delay`).
 pub async fn recheck_loop(registry: Arc<RunRegistry>, interval: Duration, cancel: CancellationToken) {
     let mut ticks = tokio::time::interval_at(Instant::now() + interval, interval);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -31,6 +33,20 @@ pub async fn recheck_loop(registry: Arc<RunRegistry>, interval: Duration, cancel
         };
         tracing::debug!(removed = report.removed, reloaded = report.reloaded, store_failed = report.store_failed, "egress re-check done");
     }
+}
+
+/// Run [`recheck_loop`] in its own task and wait for it. When the task ends before `cancel` (a
+/// panic, for example in a generation hook), no run is checked any more. That would fail open, so
+/// this sets the shared `suspended` flag: every run then answers 503 until the process restarts.
+pub async fn supervise_recheck(registry: Arc<RunRegistry>, interval: Duration, cancel: CancellationToken) {
+    let result = tokio::spawn(recheck_loop(Arc::clone(&registry), interval, cancel.clone())).await;
+    if cancel.is_cancelled() {
+        return;
+    }
+    registry.deps().suspended.store(true, Ordering::Release);
+    // The panic message is not logged: it could hold any value of the failing code.
+    let panicked = result.as_ref().err().is_some_and(tokio::task::JoinError::is_panic);
+    tracing::error!(panicked, "the egress re-check stopped; every run is suspended");
 }
 
 #[cfg(test)]
@@ -49,16 +65,19 @@ mod tests {
     use crate::registry::{RegisterRunArgs, RegistryDeps};
     use crate::store::{CredentialRow, CredentialVersion, EgressStore, RunContext, RunQuery, StoreError};
 
-    /// A store that passes every run, has no credential and counts `check_run`.
+    /// A store that passes every run, has no credential and counts `check_run`. While `panic` is
+    /// set, `check_run` panics.
     #[derive(Default)]
     struct CountingStore {
         checks: AtomicUsize,
+        panic: AtomicBool,
     }
 
     #[async_trait]
     impl EgressStore for CountingStore {
         async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
             self.checks.fetch_add(1, Ordering::SeqCst);
+            assert!(!self.panic.load(Ordering::SeqCst), "a scripted panic in the re-check");
             Ok(Some(RunContext {
                 org: Uuid::from_u128(1),
                 principal: Uuid::from_u128(2),
@@ -131,5 +150,31 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), task).await.expect("the loop ends on cancel").unwrap();
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(store.checks.load(Ordering::SeqCst), 3, "no check after the cancel");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_re_check_that_stops_early_suspends_every_run() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let store = Arc::new(CountingStore::default());
+        let registry = registry_with_one_run(Arc::clone(&store), dir.path()).await;
+        store.panic.store(true, Ordering::SeqCst);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(supervise_recheck(Arc::clone(&registry), RECHECK_INTERVAL, cancel.clone()));
+        tokio::time::timeout(Duration::from_secs(31), task).await.expect("the supervisor ends after the panic").unwrap();
+        assert!(registry.is_suspended(), "a dead re-check fails closed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_re_check_does_not_suspend() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let store = Arc::new(CountingStore::default());
+        let registry = registry_with_one_run(Arc::clone(&store), dir.path()).await;
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(supervise_recheck(Arc::clone(&registry), RECHECK_INTERVAL, cancel.clone()));
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), task).await.expect("the supervisor ends on cancel").unwrap();
+        assert_eq!(store.checks.load(Ordering::SeqCst), 2, "one check ran");
+        assert!(!registry.is_suspended(), "a shutdown is not an outage");
     }
 }

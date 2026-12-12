@@ -79,10 +79,14 @@ pub struct RunEntry {
     ca: RunCa,
     pub socket_path: PathBuf,
     pub bindings: RwLock<Arc<RunBindings>>,
-    /// The credentials that were usable at registration (ruling F9). The run CA permits only their
-    /// hosts and the egress domains, so a reload keeps in `usable` only these ids: a credential
-    /// that is created or turned on during the run applies from the next run (spec §7.3).
-    pub usable_at_registration: HashSet<Uuid>,
+    /// The credentials that were usable at registration (ruling F9), each with its sorted
+    /// `host:port` set. A reload keeps a credential in `usable` only when it is in this map with
+    /// the same host set (spec §7.3: a credential that is created or turned on during the run
+    /// applies from the next run; one whose new binding has other hosts stops at once).
+    hosts_at_registration: HashMap<Uuid, Vec<String>>,
+    /// The credentials of the registration that a reload dropped. A dropped credential stays out
+    /// for the rest of the run, even when it is turned on again or moved back.
+    dropped: Mutex<HashSet<Uuid>>,
     /// Cancelled when the run is removed.
     pub cancel: CancellationToken,
     listener: Mutex<Option<UnixListener>>,
@@ -101,6 +105,26 @@ impl RunEntry {
     /// The listener of the run socket, once. The proxy of the run serves it.
     pub fn take_listener(&self) -> Option<UnixListener> {
         self.listener.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
+    }
+
+    /// The credentials of a reload that the run may still use (spec §7.3, the sticky rule). A
+    /// credential stays only when (a) it was usable at registration, (b) no earlier reload of
+    /// this run dropped it, (c) its `host:port` set equals the set at registration, and (d) the
+    /// run CA permits each of its hosts. (d) follows from (a) and (c); it stays as a second
+    /// guard. Every credential of the registration that is not kept is dropped for the rest of
+    /// the run. The hosts of a dropped credential are in `blocked`, so its route is `Unusable`.
+    fn keep_usable(&self, loaded: Vec<Arc<BoundCredential>>) -> Vec<Arc<BoundCredential>> {
+        let mut dropped = self.dropped.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let usable: Vec<Arc<BoundCredential>> = loaded
+            .into_iter()
+            .filter(|c| !dropped.contains(&c.id) && self.hosts_at_registration.get(&c.id).is_some_and(|hosts| *hosts == host_keys(c)) && c.binding.hosts.iter().all(|h| self.ca.permits(h)))
+            .collect();
+        for id in self.hosts_at_registration.keys() {
+            if !usable.iter().any(|c| c.id == *id) {
+                dropped.insert(*id);
+            }
+        }
+        usable
     }
 
     /// The leaf certificate for the host of a `CONNECT`. The `Authority` is already normalized
@@ -304,7 +328,8 @@ impl RunRegistry {
             ctx,
             ca,
             socket_path,
-            usable_at_registration: bound.usable.iter().map(|c| c.id).collect(),
+            hosts_at_registration: bound.usable.iter().map(|c| (c.id, host_keys(c))).collect(),
+            dropped: Mutex::new(HashSet::new()),
             bindings: RwLock::new(Arc::new(RunBindings {
                 usable: bound.usable,
                 blocked: bound.blocked,
@@ -344,7 +369,13 @@ impl RunRegistry {
             m::credential_skipped(skip);
             if skip == Skip::AuthFailed && active.contains(&id) {
                 // A failed write leaves the row as it is; the credential stays out of the run.
-                let _ = self.deps.store.mark_state(id, generation, CredentialState::Unreadable).await;
+                if let Ok(true) = self.deps.store.mark_state(id, generation, CredentialState::Unreadable).await
+                    && let Some(v) = seen.iter_mut().find(|v| v.id == id && v.generation == generation)
+                {
+                    // The row now reads `unreadable`; record it, so the next check does not
+                    // reload for the write of this sidecar.
+                    v.state = CredentialState::Unreadable;
+                }
             }
         }
         Ok((bound, seen))
@@ -437,13 +468,7 @@ impl RunRegistry {
             // Unregistered during the load: nothing to swap.
             return Ok(RunCheck::Unchanged);
         }
-        // Spec §7.3: only a credential that was usable at registration (ruling F9), and only when
-        // the run CA permits each of its hosts. A dropped credential's hosts are in `blocked`.
-        let usable: Vec<Arc<BoundCredential>> = bound
-            .usable
-            .into_iter()
-            .filter(|c| entry.usable_at_registration.contains(&c.id) && c.binding.hosts.iter().all(|h| entry.ca.permits(h)))
-            .collect();
+        let usable = entry.keep_usable(bound.usable);
         {
             let mut bindings = entry.bindings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
             // A change of the agent's egress domains applies from the next run (spec §7.3).
@@ -479,6 +504,14 @@ impl RunRegistry {
         tracing::info!(run_id = %entry.run_id, "the run predicate failed; run removed");
         true
     }
+}
+
+/// The sorted, deduplicated `host:port` set of a credential's binding.
+fn host_keys(c: &BoundCredential) -> Vec<String> {
+    let mut keys: Vec<String> = c.binding.hosts.iter().map(ToString::to_string).collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// Cancel the work of a removed run, close its listener and delete its socket file. The caller

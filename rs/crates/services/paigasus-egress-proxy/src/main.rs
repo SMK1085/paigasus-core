@@ -23,7 +23,7 @@ use paigasus_egress_proxy::http::router;
 use paigasus_egress_proxy::keys::load_keyring;
 use paigasus_egress_proxy::metrics::prime_all;
 use paigasus_egress_proxy::migrations::wait_for_migrations;
-use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, recheck_loop};
+use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, supervise_recheck};
 use paigasus_egress_proxy::registry::{RegistryDeps, RunRegistry};
 use paigasus_egress_proxy::store::PgEgressStore;
 use tokio::sync::watch;
@@ -89,7 +89,8 @@ async fn main() -> anyhow::Result<()> {
         on_generation_change: Vec::new(),
     });
     let recheck_cancel = CancellationToken::new();
-    let recheck = tokio::spawn(recheck_loop(Arc::clone(&registry), RECHECK_INTERVAL, recheck_cancel.clone()));
+    // A re-check task that ends early sets `suspended` (fail closed).
+    let recheck = tokio::spawn(supervise_recheck(Arc::clone(&registry), RECHECK_INTERVAL, recheck_cancel.clone()));
     let listener = bind_control_socket(&config.control_socket).with_context(|| format!("bind the control socket {}", config.control_socket.display()))?;
     ready.store(true, Ordering::Release);
     tracing::info!(control_socket = %config.control_socket.display(), "ready");
