@@ -34,8 +34,10 @@ use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::authz::roles::FORBID_ARCHIVED_WRITES_ID;
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
+use paigasus_proto::paigasus::iam::v1::tenancy_service_client::TenancyServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
-    DeletePolicyRequest, GrantRoleRequest, IsAuthorizedRequest, ListPoliciesRequest, ListRoleGrantsRequest, Policy, PrincipalKind as ProtoPrincipalKind, PutPolicyRequest, RevokeRoleRequest,
+    CreateOrganizationRequest, DeletePolicyRequest, GrantRoleRequest, IsAuthorizedRequest, ListPoliciesRequest, ListRoleGrantsRequest, Policy, PrincipalKind as ProtoPrincipalKind, PutPolicyRequest,
+    RevokeRoleRequest,
 };
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use tokio::net::TcpListener;
@@ -256,6 +258,56 @@ async fn grant_list_revoke_role_grant_lifecycle_over_grpc() {
         .into_inner()
         .grants;
     assert!(listed_after.is_empty());
+
+    server.abort();
+}
+
+/// SMA-932: the creator of an organization holds its only `org_admin` grant and cannot revoke it.
+#[tokio::test]
+async fn revoke_of_the_last_org_admin_over_grpc_is_failed_precondition() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("grpc-last-admin", Some("grpc-last-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &token).await;
+    let (addr, server) = spawn_server(state).await;
+    let ch = channel(addr).await;
+
+    let org = TenancyServiceClient::new(ch.clone())
+        .create_organization(authed(
+            CreateOrganizationRequest {
+                slug: "last-admin".to_string(),
+                name: "Last Admin".to_string(),
+            },
+            &token,
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .organization
+        .expect("organization");
+    let mut authz = AuthorizationServiceClient::new(ch);
+    let grants = authz
+        .list_role_grants(authed(
+            ListRoleGrantsRequest {
+                scope_prn: org.prn,
+                ..Default::default()
+            },
+            &token,
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .grants;
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0].role_key, "org_admin");
+
+    let err = authz.revoke_role(authed(RevokeRoleRequest { id: grants[0].id.clone() }, &token)).await.unwrap_err();
+
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err:?}");
+    assert_eq!(reason_of(&err), "last-admin");
 
     server.abort();
 }

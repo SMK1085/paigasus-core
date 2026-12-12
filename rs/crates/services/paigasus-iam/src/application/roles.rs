@@ -38,6 +38,11 @@
 //! NOTHING: no event, no audit entry, no bump — a no-op stays a true no-op. The application
 //! layer never imports `crate::adapters::authz::Generations` directly; it depends only on the
 //! [`PolicyGenBumper`] port (ADR-0005).
+//!
+//! **SMA-932 — the last admin of a node stays.** `revoke` refuses to remove the last active
+//! holder of an admin role at its node (`LastAdmin`). The check is the [`LastAdminGuard`] port.
+//! It runs on the transaction of the delete, so two concurrent revokes cannot both pass. Nobody
+//! bypasses it, also not a platform admin: grant the role to another principal first.
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
@@ -46,8 +51,8 @@ use crate::application::principal_kind::PrincipalKindFilter;
 use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::authz::roles as authz_roles;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, GrantScope, IdGenerator, OrganizationRepository, Outbox, PolicyGenBumper, PrincipalId, PrincipalRepository,
-    ProjectRepository, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamRepository, TenancyNodeRef, UnitOfWork,
+    Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, GrantScope, IdGenerator, LastAdminGuard, OrganizationRepository, Outbox, PolicyGenBumper, PrincipalId,
+    PrincipalRepository, ProjectRepository, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamRepository, TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use std::sync::Arc;
@@ -153,7 +158,8 @@ pub struct ListRoleGrantsInput {
 /// outbox event + its audit entry through `uow` atomically, then run `gen_bumper`'s awaited,
 /// best-effort post-commit bump. `ids`/`clock` stay generic-DI, mirroring `MembershipService`. `query` is the
 /// SMA-676 read port (`RoleGrantQuery`): the list query path and `grant`'s idempotency
-/// pre-check read through it.
+/// pre-check read through it. `last_admin` is the SMA-932 guard that `revoke` asks on its own
+/// transaction.
 #[derive(Clone)]
 pub struct RoleService<I, C> {
     grants: Arc<dyn RoleGrantStore>,
@@ -167,6 +173,7 @@ pub struct RoleService<I, C> {
     outbox: Arc<dyn Outbox>,
     audit: Arc<dyn AuditLog>,
     gen_bumper: Arc<dyn PolicyGenBumper>,
+    last_admin: Arc<dyn LastAdminGuard>,
     ids: I,
     clock: C,
 }
@@ -188,6 +195,7 @@ pub struct RoleServiceDeps<I, C> {
     pub outbox: Arc<dyn Outbox>,
     pub audit: Arc<dyn AuditLog>,
     pub gen_bumper: Arc<dyn PolicyGenBumper>,
+    pub last_admin: Arc<dyn LastAdminGuard>,
     pub ids: I,
     pub clock: C,
 }
@@ -210,6 +218,7 @@ where
             outbox: deps.outbox,
             audit: deps.audit,
             gen_bumper: deps.gen_bumper,
+            last_admin: deps.last_admin,
             ids: deps.ids,
             clock: deps.clock,
         }
@@ -365,7 +374,13 @@ where
     /// Revokes a grant by id. `NotFound` if it doesn't exist (or was already revoked) at the
     /// initial lookup. Authorizes `actor` for `Action::RevokeRole` against the EXISTING
     /// grant's own scope — mirrors `grant`'s anti-escalation posture: revoking requires the
-    /// same authority granting there would. The delete, its `DomainEvent`, and its
+    /// same authority granting there would.
+    ///
+    /// `LastAdmin` if the grant is the last active admin of its node (SMA-932). This check runs
+    /// after the authorization, so an unauthorized caller gets `Forbidden` and learns nothing
+    /// about the admins of the node. A refusal rolls back: no event, no audit entry, no bump.
+    ///
+    /// The delete, its `DomainEvent`, and its
     /// `AuditEntry` then commit atomically (module docs). `grants.revoke_in` returning `false`
     /// (a benign TOCTOU race: the grant vanished between the lookup above and this txn — e.g.
     /// a concurrent revoke of the same id) is treated as an idempotent no-op: nothing is
@@ -400,6 +415,11 @@ where
         };
 
         let tx = self.uow.begin().await?;
+        // SMA-932. The guard locks the node until `tx` ends, so it must run on this transaction and
+        // before the delete. The early return drops `tx`, which is a rollback.
+        if authz_roles::is_admin_role_at(&grant.role_key, grant.scope.kind()) && self.last_admin.removes_last_admin_in(&*tx, &grant).await? {
+            return Err(TenancyError::LastAdmin);
+        }
         let existed = self.grants.revoke_in(&*tx, id).await?;
         if existed {
             self.outbox.enqueue(&*tx, &event).await?;
@@ -465,6 +485,7 @@ mod tests {
     use async_trait::async_trait;
     use chrono::{TimeZone, Utc};
     use paigasus_iam_core::{AuthzError, Organization, OrganizationId, PrincipalKind, Slug, Team, TeamId, Transaction};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use uuid::Uuid;
 
     fn principal_prn(n: u128) -> Prn {
@@ -527,7 +548,13 @@ mod tests {
     /// Like `new_service_with_store`, but over a caller-supplied `grants` store (so a test can
     /// inject one that errors mid-txn) and returning the outbox/audit/gen-bumper fakes
     /// alongside the service for direct assertion.
+    /// The last-admin guard always passes here (see `new_service_with_guard`).
     fn new_service_with_fakes(fake: FakeAuthorizer, grants: Arc<dyn RoleGrantStore>, query: Arc<dyn RoleGrantQuery>, store: TenancyStore) -> ServiceWithFakes {
+        new_service_with_guard(fake, grants, query, store, FakeLastAdminGuard::answering(Ok(false)))
+    }
+
+    /// Like `new_service_with_fakes`, but over a caller-supplied last-admin guard (SMA-932).
+    fn new_service_with_guard(fake: FakeAuthorizer, grants: Arc<dyn RoleGrantStore>, query: Arc<dyn RoleGrantQuery>, store: TenancyStore, last_admin: FakeLastAdminGuard) -> ServiceWithFakes {
         seed_grant_target(&store);
         // SMA-649 §4.8: `list` confirms a principal filter against storage, also on the self
         // path, and the list tests filter on the actor `principal_prn(1)`. `principal_prn(3)`
@@ -548,10 +575,40 @@ mod tests {
             outbox: Arc::new(outbox.clone()),
             audit: Arc::new(audit.clone()),
             gen_bumper: Arc::new(bumper.clone()),
+            last_admin: Arc::new(last_admin),
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         });
         ServiceWithFakes { svc, outbox, audit, bumper }
+    }
+
+    /// A `LastAdminGuard` with one scripted answer (SMA-932). It counts its calls, so a test can
+    /// prove that `revoke` did not ask it. `Err` becomes an `AuthzError::Backend`.
+    #[derive(Clone)]
+    struct FakeLastAdminGuard {
+        answer: Result<bool, &'static str>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl FakeLastAdminGuard {
+        fn answering(answer: Result<bool, &'static str>) -> Self {
+            Self {
+                answer,
+                calls: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl LastAdminGuard for FakeLastAdminGuard {
+        async fn removes_last_admin_in(&self, _tx: &dyn Transaction, _grant: &RoleGrant) -> Result<bool, AuthzError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.answer.map_err(|e| AuthzError::Backend(Box::new(std::io::Error::other(e))))
+        }
     }
 
     /// A `RoleGrantStore` whose `grant_in` always fails — simulates a store error mid-txn
@@ -912,6 +969,87 @@ mod tests {
         assert!(outbox.0.lock().unwrap().is_empty(), "an idempotent no-op revoke must not enqueue an event");
         assert!(audit.0.lock().unwrap().is_empty(), "an idempotent no-op revoke must not record an audit entry");
         assert_eq!(bumper.calls(), 0, "an idempotent no-op revoke must never bump policy_gen");
+    }
+
+    /// A service with one stored grant of `role_key` at org 100, over the given guard.
+    fn revoke_harness(fake: FakeAuthorizer, role_key: &str, guard: &FakeLastAdminGuard) -> (ServiceWithFakes, InMemoryRoleGrants, Uuid) {
+        let id = Uuid::from_u128(42);
+        let grants = InMemoryRoleGrants::default();
+        grants.0.lock().unwrap().insert(
+            id,
+            RoleGrant {
+                id,
+                principal: PrincipalId::from_prn(principal_prn(2)),
+                role_key: role_key.to_string(),
+                scope: org_scope(100),
+                linked_policy_id: format!("grant:{id}"),
+                created_at: Utc.timestamp_opt(0, 0).unwrap(),
+            },
+        );
+        let harness = new_service_with_guard(fake, Arc::new(grants.clone()), Arc::new(InMemoryRoleGrantQuery::default()), TenancyStore::default(), guard.clone());
+        (harness, grants, id)
+    }
+
+    /// Asserts that `revoke` changed nothing: the grant stays, no event, no audit entry, no bump.
+    fn assert_nothing_revoked(h: &ServiceWithFakes, grants: &InMemoryRoleGrants, id: Uuid) {
+        assert!(grants.0.lock().unwrap().contains_key(&id), "the grant must stay in the store");
+        assert!(h.outbox.0.lock().unwrap().is_empty(), "a refused revoke enqueues no event");
+        assert!(h.audit.0.lock().unwrap().is_empty(), "a refused revoke records no audit entry");
+        assert_eq!(h.bumper.calls(), 0, "a refused revoke never bumps policy_gen");
+    }
+
+    #[tokio::test]
+    async fn revoke_of_the_last_admin_is_refused_and_emits_nothing() {
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::RevokeRole, &org_prn(100));
+        let guard = FakeLastAdminGuard::answering(Ok(true));
+        let (h, grants, id) = revoke_harness(fake, "org_admin", &guard);
+
+        assert_eq!(h.svc.revoke(&principal_prn(1), id).await.unwrap_err(), TenancyError::LastAdmin);
+
+        assert_eq!(guard.calls(), 1);
+        assert_nothing_revoked(&h, &grants, id);
+    }
+
+    /// The refusal tells how many admins a node has. A caller without `RevokeRole` must not learn
+    /// it, so the guard must not run before the authorization.
+    #[tokio::test]
+    async fn an_unauthorized_revoke_never_reaches_the_guard() {
+        let guard = FakeLastAdminGuard::answering(Ok(true));
+        let (h, grants, id) = revoke_harness(FakeAuthorizer::default(), "org_admin", &guard);
+
+        assert_eq!(h.svc.revoke(&principal_prn(1), id).await.unwrap_err(), TenancyError::Forbidden);
+
+        assert_eq!(guard.calls(), 0);
+        assert_nothing_revoked(&h, &grants, id);
+    }
+
+    #[tokio::test]
+    async fn a_failing_guard_stops_the_revoke() {
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::RevokeRole, &org_prn(100));
+        let guard = FakeLastAdminGuard::answering(Err("simulated guard failure"));
+        let (h, grants, id) = revoke_harness(fake, "org_admin", &guard);
+
+        assert_eq!(h.svc.revoke(&principal_prn(1), id).await.unwrap_err(), TenancyError::Internal);
+
+        assert_eq!(guard.calls(), 1);
+        assert_nothing_revoked(&h, &grants, id);
+    }
+
+    /// The scripted answer is `true`, so a revoke that asks the guard by mistake fails here.
+    #[tokio::test]
+    async fn a_role_that_is_not_an_admin_role_does_not_take_the_guard() {
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::RevokeRole, &org_prn(100));
+        let guard = FakeLastAdminGuard::answering(Ok(true));
+        let (h, grants, id) = revoke_harness(fake, "org_member", &guard);
+
+        h.svc.revoke(&principal_prn(1), id).await.unwrap();
+
+        assert_eq!(guard.calls(), 0);
+        assert!(grants.0.lock().unwrap().is_empty(), "the grant is revoked");
+        assert_eq!(h.outbox.0.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
