@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The webhook address rules: which IP addresses an outbound connection may reach, and how
-//! a target shows in logs.
+//! The shared outbound address rules: which IP addresses an outbound connection may reach, and
+//! how a target shows in logs. The agent host uses them for webhooks, and the gateway uses them
+//! for MCP servers.
 //!
 //! The deny lists follow the IANA IPv4 and IPv6 special-purpose address
 //! registries. An entry is denied when its "Globally Reachable" value is not
