@@ -62,7 +62,8 @@ const IDLE_TIMEOUT_SQL: &str = "SET LOCAL idle_in_transaction_session_timeout = 
 /// The row lock. No expiry check here: the token row is read in the next statement.
 const LOCK_SQL: &str = "SELECT org_id, principal_id, generation, state, sealed FROM credential WHERE id = $1 FOR UPDATE";
 const TOKEN_SQL: &str = "SELECT generation, sealed, expires_at, refreshed_at, \
-     expires_at > clock_timestamp() + interval '60 seconds' AS fresh \
+     expires_at > clock_timestamp() + interval '60 seconds' AS fresh, \
+     expires_at > clock_timestamp() AS live \
      FROM credential_token WHERE credential_id = $1";
 const ROTATE_SQL: &str = "UPDATE credential SET sealed = $2, key_id = $3, generation = $4, updated_at = now(), updated_by = $5 \
      WHERE id = $1 AND generation = $6";
@@ -257,6 +258,15 @@ impl RefreshService {
             Err(e) => Err(Fail::Token(e)),
         };
         match result {
+            Ok((token, _)) if token.expires_at <= Utc::now() => {
+                // The token is dead before it serves (`expires_in: 0`, or the write took the whole
+                // lifetime). A committed rotation stays: it is in the database already.
+                m::refresh("error");
+                tracing::warn!(credential_id = %cred.id, "the token endpoint gave a token that is already expired; back-off");
+                st.cached = None;
+                st.backoff_until = Some(Instant::now() + BACKOFF);
+                Err(RefreshError::Failed)
+            }
             Ok((token, reused)) => {
                 m::refresh(if reused { "reused" } else { "ok" });
                 let hit = (Arc::clone(&token.injection), token.stamp);
@@ -386,7 +396,12 @@ impl RefreshService {
             let refreshed_at: DateTime<Utc> = token.try_get("", "refreshed_at").map_err(read)?;
             *observed = Some(refreshed_at);
             let refused = force.is_some_and(|used| used.refreshed_at == refreshed_at);
-            if token_generation == generation && fresh && !refused {
+            // A refresh after a 401 also takes a replacement that another sidecar stored for the
+            // refused token and that is still live, whatever the margin: the row lock only
+            // serializes the calls, so without this each sidecar would call the endpoint.
+            let live: bool = token.try_get("", "live").map_err(read)?;
+            let replaced = force.is_some() && live;
+            if token_generation == generation && (fresh || replaced) && !refused {
                 let expires_at: DateTime<Utc> = token.try_get("", "expires_at").map_err(read)?;
                 let blob = Zeroizing::new(token.try_get::<Vec<u8>>("", "sealed").map_err(read)?);
                 if let Some(injection) = self.open_token(id, generation, expires_at, &blob) {

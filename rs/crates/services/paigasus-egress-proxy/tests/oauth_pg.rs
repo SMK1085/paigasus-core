@@ -466,7 +466,8 @@ async fn a_token_with_a_short_lifetime_serves_the_waiting_requests() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
     h.server.set_token_expires_in(Some(30));
-    h.server.set_token_mode(TokenMode::Slow(Duration::from_millis(500)));
+    // The token answer waits for the gate, so no waiter can come after the refresh has ended.
+    let gate = h.server.gate_token();
     let a = h.sidecar(true).await;
     let cred = a.credential();
     let mut tasks = Vec::new();
@@ -474,6 +475,14 @@ async fn a_token_with_a_short_lifetime_serves_the_waiting_requests() {
         let (r, c) = (Arc::clone(&a.refresh), Arc::clone(&cred));
         tasks.push(tokio::spawn(async move { r.access_token(&c).await }));
     }
+    // The runtime of this test has one thread. The call to the token endpoint needs it, so each
+    // caller has run up to its wait for the credential lock when the call starts. The yields
+    // give the callers behind the first one their turn before the answer is released.
+    wait_for_token_call_start(&h, 1).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    gate.notify_one();
     let mut stamps = Vec::new();
     for task in tasks {
         let (_, stamp) = task.await.unwrap().expect("every waiter gets a token");
@@ -481,9 +490,54 @@ async fn a_token_with_a_short_lifetime_serves_the_waiting_requests() {
     }
     assert_eq!(h.server.token_calls(), 1, "one call for the burst");
     assert!(stamps.windows(2).all(|w| w[0] == w[1]), "the waiters use the token of the refresh they waited for");
-    // The next request refreshes again: 30 s is under the 60 s margin.
+    // The next request refreshes again: 30 s is under the 60 s margin. The gate lets it through.
+    gate.notify_one();
     a.refresh.access_token(&cred).await.expect("a token");
     assert_eq!(h.server.token_calls(), 2);
+}
+
+#[tokio::test]
+async fn a_token_that_is_expired_when_it_arrives_is_not_returned() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_expires_in(Some(30));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    // The control: a token with a life of 30 s is returned.
+    a.refresh.access_token(&cred).await.expect("a live token");
+    // A new service has no memory, and the stored token is under the margin.
+    h.server.set_token_expires_in(Some(0));
+    let b = h.refresh_service();
+    let cred = a.credential();
+    let got = b.access_token(&cred).await;
+    assert_eq!(got.err(), Some(RefreshError::Failed), "a dead token is not injected");
+    assert_eq!(h.server.token_calls(), 2);
+    // The back-off holds: no second call at once.
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    assert_eq!(h.server.token_calls(), 2);
+}
+
+#[tokio::test]
+async fn a_401_refresh_reuses_a_live_replacement_under_the_margin() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_expires_in(Some(30));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    // Another sidecar already replaced the refused token with one that has 30 s left.
+    let (_, replacement) = a.refresh.access_token(&cred).await.expect("a token");
+    assert_eq!(h.server.token_calls(), 1);
+    // This sidecar has no memory. Its request used an older token and got a 401.
+    let b = h.refresh_service();
+    let refused = paigasus_egress_core::TokenStamp {
+        refreshed_at: replacement.refreshed_at - chrono::Duration::minutes(10),
+    };
+    b.on_unauthorized(Arc::clone(&cred), refused, true);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(h.server.token_calls(), 1, "the live replacement is reused, not fetched again");
+    // The control: when the stored token is the refused one, the endpoint is called.
+    b.on_unauthorized(Arc::clone(&cred), replacement, true);
+    h.wait_for_token_calls(2).await;
 }
 
 #[tokio::test]

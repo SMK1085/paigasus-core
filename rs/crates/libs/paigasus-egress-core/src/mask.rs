@@ -154,7 +154,9 @@ fn mask_trailers(trailers: &HeaderMap, forms: &[Zeroizing<Vec<u8>>]) -> HeaderMa
 /// A response body whose data and trailers pass through a `Masker`.
 pub struct MaskedBody<B> {
     inner: Pin<Box<B>>,
-    forms: Arc<[Zeroizing<Vec<u8>>]>,
+    /// The forms for trailers. They can differ from the data forms: a compressed body is not
+    /// masked, but its trailers still are.
+    trailer_forms: Arc<[Zeroizing<Vec<u8>>]>,
     masker: Masker,
     /// Trailers that wait for the held-back data to go out first.
     pending: Option<Frame<Bytes>>,
@@ -163,10 +165,15 @@ pub struct MaskedBody<B> {
 
 impl<B> MaskedBody<B> {
     pub fn new(inner: B, forms: Arc<[Zeroizing<Vec<u8>>]>) -> Self {
-        let masker = Masker::new(&forms);
+        Self::with_trailer_forms(inner, Arc::clone(&forms), forms)
+    }
+
+    /// Mask the data with `data_forms` and the trailers with `trailer_forms`.
+    pub fn with_trailer_forms(inner: B, data_forms: Arc<[Zeroizing<Vec<u8>>]>, trailer_forms: Arc<[Zeroizing<Vec<u8>>]>) -> Self {
+        let masker = Masker::new(&data_forms);
         MaskedBody {
             inner: Box::pin(inner),
-            forms,
+            trailer_forms,
             masker,
             pending: None,
             done: false,
@@ -207,7 +214,7 @@ impl<B: Body<Data = Bytes>> Body for MaskedBody<B> {
                     Err(frame) => match frame.into_trailers() {
                         Ok(trailers) => {
                             this.done = true;
-                            this.pending = Some(Frame::trailers(mask_trailers(&trailers, &this.forms)));
+                            this.pending = Some(Frame::trailers(mask_trailers(&trailers, &this.trailer_forms)));
                             let rest = this.masker.finish();
                             if !rest.is_empty() {
                                 return Poll::Ready(Some(Ok(Frame::data(rest))));
@@ -225,7 +232,15 @@ impl<B: Body<Data = Bytes>> Body for MaskedBody<B> {
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
+        // The held bytes are still to come out, so they count in the remaining size.
+        let held = self.masker.carry.len() as u64;
+        let inner = self.inner.size_hint();
+        let mut hint = SizeHint::new();
+        hint.set_lower(inner.lower().saturating_add(held));
+        if let Some(upper) = inner.upper().and_then(|u| u.checked_add(held)) {
+            hint.set_upper(upper);
+        }
+        hint
     }
 }
 
@@ -466,6 +481,48 @@ mod tests {
         });
         assert_eq!(data, b"hello ********** bye");
         assert_eq!(got_trailers.unwrap()["x-echo"], "**********");
+    }
+
+    #[test]
+    fn trailers_are_masked_when_the_data_forms_are_empty() {
+        let forms: Arc<[Zeroizing<Vec<u8>>]> = mask_forms(b"tok-123456", None).into();
+        let none: Arc<[Zeroizing<Vec<u8>>]> = Arc::from(Vec::new());
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-echo", HeaderValue::from_static("tok-123456"));
+        let inner = body_of(vec![Frame::data(Bytes::from_static(b"tok-123456")), Frame::trailers(trailers)]);
+        let mut body = MaskedBody::with_trailer_forms(inner, none, forms);
+        let mut data = Vec::new();
+        let mut got = None;
+        block_on(async {
+            while let Some(frame) = body.frame().await {
+                match frame.unwrap().into_data() {
+                    Ok(d) => data.extend_from_slice(&d),
+                    Err(f) => got = Some(f.into_trailers().unwrap()),
+                }
+            }
+        });
+        assert_eq!(data, b"tok-123456", "the data is not masked");
+        assert_eq!(got.unwrap()["x-echo"], "**********");
+    }
+
+    #[test]
+    fn the_size_hint_counts_the_held_bytes() {
+        let forms: Arc<[Zeroizing<Vec<u8>>]> = zs(&[b"secret"]).into();
+        let inner = body_of(vec![Frame::data(Bytes::from_static(b"head sec"))]);
+        let mut body = MaskedBody::new(inner, forms);
+        // The inner stream has no hint here, so the lower bound is the held bytes alone.
+        let first = block_on(body.frame()).unwrap().unwrap().into_data().unwrap();
+        assert_eq!(&first[..], b"head ");
+        let hint = body.size_hint();
+        assert_eq!(hint.lower(), 3, "the held bytes are still to come");
+        assert_eq!(hint.upper(), None, "an unknown upper bound stays unknown");
+
+        let forms: Arc<[Zeroizing<Vec<u8>>]> = zs(&[b"secret"]).into();
+        let mut body = MaskedBody::new(http_body_util::Full::new(Bytes::from_static(b"head sec")), forms);
+        assert_eq!(body.size_hint().exact(), Some(8));
+        let first = block_on(body.frame()).unwrap().unwrap().into_data().unwrap();
+        assert_eq!(&first[..], b"head ");
+        assert_eq!(body.size_hint().exact(), Some(3));
     }
 
     #[test]

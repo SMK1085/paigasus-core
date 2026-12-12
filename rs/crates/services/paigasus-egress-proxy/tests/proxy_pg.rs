@@ -424,6 +424,18 @@ async fn an_ip_literal_connect_gets_400() {
 }
 
 #[tokio::test]
+async fn a_connect_target_that_is_not_in_authority_form_gets_400() {
+    let Some(mut h) = harness(Case::default()).await else { return };
+    h.credential(100, "active", Plain::bearer(&["api.test:443"])).await;
+    h.register().await;
+    // The control: the authority form of the same host is accepted.
+    assert_eq!(h.connect_status("api.test:443").await, Some(200), "positive control");
+    for target in ["https://api.test:443/path", "https://api.test:443", "/path"] {
+        assert_eq!(h.connect_status(target).await, Some(400), "CONNECT {target}");
+    }
+}
+
+#[tokio::test]
 async fn an_egress_domain_passes_without_injection() {
     let Some(mut h) = harness(Case::default()).await else { return };
     h.credential(100, "active", Plain::bearer(&["api.test:443"])).await;

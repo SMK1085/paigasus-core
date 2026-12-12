@@ -161,7 +161,14 @@ fn outer(mut req: Request<Incoming>, entry: &RunEntry, deps: &ProxyDeps, pending
     if req.method() != Method::CONNECT {
         return refuse(run, None, UNPARSED_TARGET, StatusCode::METHOD_NOT_ALLOWED, Outcome::DeniedMethod);
     }
-    let target = req.uri().authority().map(|a| a.as_str()).unwrap_or_default();
+    // The target of a `CONNECT` is in authority form: a host and a port. A scheme or a path
+    // makes it another form, and the proxy refuses it instead of cutting the authority out.
+    let uri = req.uri();
+    let target = if uri.scheme().is_none() && uri.path_and_query().is_none() {
+        uri.authority().map(|a| a.as_str()).unwrap_or_default()
+    } else {
+        ""
+    };
     let Ok(connect) = parse_connect(target) else {
         return refuse(run, None, UNPARSED_TARGET, StatusCode::BAD_REQUEST, Outcome::DeniedHost);
     };

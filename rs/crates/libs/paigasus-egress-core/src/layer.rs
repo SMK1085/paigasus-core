@@ -179,8 +179,9 @@ where
                 masked.append(name.clone(), value_masked);
             }
             head.headers = masked;
+            let trailer_forms: Arc<[Zeroizing<Vec<u8>>]> = Arc::from(forms.to_vec());
             let body_forms = if identity {
-                Arc::from(forms.to_vec())
+                Arc::clone(&trailer_forms)
             } else {
                 // The log line names no header value and no secret.
                 tracing::warn!("response body not masked: content-encoding is not identity");
@@ -191,7 +192,8 @@ where
             if head.extensions.get::<Outcome>().is_none() {
                 head.extensions.insert(Outcome::Injected);
             }
-            Ok(Response::from_parts(head, MaskedBody::new(body, body_forms)))
+            // Trailers are text, never compressed, so they are masked in every case.
+            Ok(Response::from_parts(head, MaskedBody::with_trailer_forms(body, body_forms, trailer_forms)))
         })
     }
 }
@@ -341,6 +343,36 @@ mod tests {
         // The headers of an injected response are masked, even when the body is not.
         assert!(!has(r.headers().get("x-echo").unwrap().as_bytes(), TOKEN));
         assert_eq!(body_of(r), text.as_bytes());
+    }
+
+    /// A body of fixed frames. The layer needs a body that has a `Default`.
+    #[derive(Default)]
+    struct Frames(std::collections::VecDeque<http_body::Frame<Bytes>>);
+
+    impl Body for Frames {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            Poll::Ready(self.0.pop_front().map(Ok))
+        }
+    }
+
+    #[test]
+    fn a_compressed_response_still_has_its_trailers_masked() {
+        let inner = service_fn(|_req: Request<Full<Bytes>>| async move {
+            let mut trailers = HeaderMap::new();
+            trailers.insert("x-echo", HeaderValue::from_static(TOKEN));
+            let frames = Frames([http_body::Frame::data(Bytes::from_static(b"zipped")), http_body::Frame::trailers(trailers)].into());
+            Ok::<_, std::convert::Infallible>(Response::builder().header("content-encoding", "gzip").body(frames).unwrap())
+        });
+        let layer = EgressPolicyLayer::new(parse_connect("api.test:443").unwrap(), "api.test".to_owned(), Arc::new(HeaderPolicy::default()), Arc::new(bearer(None)));
+        let response = block_on(layer.layer(inner).oneshot(req(Method::GET))).unwrap();
+        assert!(response.extensions().get::<MaskSkipped>().is_some());
+        let collected = block_on(response.into_body().collect()).unwrap();
+        let trailers = collected.trailers().cloned().expect("trailers");
+        assert!(!has(trailers["x-echo"].as_bytes(), TOKEN), "the trailer is masked");
+        assert_eq!(&collected.to_bytes()[..], b"zipped", "the compressed data is not masked");
     }
 
     #[test]

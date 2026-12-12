@@ -156,19 +156,20 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
         let store = Arc::new(CountingStore::default());
         let registry = registry_with_one_run(Arc::clone(&store), dir.path()).await;
-        assert_eq!(store.checks.load(Ordering::SeqCst), 1, "the registration checked once");
+        // The registration checks the lease twice: before the load and after it.
+        assert_eq!(store.checks.load(Ordering::SeqCst), 2, "the registration checked twice");
         let cancel = CancellationToken::new();
         let task = tokio::spawn(recheck_loop(registry, RECHECK_INTERVAL, cancel.clone()));
         tokio::time::sleep(Duration::from_secs(29)).await;
-        assert_eq!(store.checks.load(Ordering::SeqCst), 1, "no check before the first interval");
+        assert_eq!(store.checks.load(Ordering::SeqCst), 2, "no check before the first interval");
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(store.checks.load(Ordering::SeqCst), 2, "one check at 30 s");
+        assert_eq!(store.checks.load(Ordering::SeqCst), 3, "one check at 30 s");
         tokio::time::sleep(Duration::from_secs(30)).await;
-        assert_eq!(store.checks.load(Ordering::SeqCst), 3, "one more at 60 s");
+        assert_eq!(store.checks.load(Ordering::SeqCst), 4, "one more at 60 s");
         cancel.cancel();
         tokio::time::timeout(Duration::from_secs(1), task).await.expect("the loop ends on cancel").unwrap();
         tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(store.checks.load(Ordering::SeqCst), 3, "no check after the cancel");
+        assert_eq!(store.checks.load(Ordering::SeqCst), 4, "no check after the cancel");
     }
 
     #[tokio::test(start_paused = true)]
@@ -201,7 +202,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(31)).await;
         cancel.cancel();
         tokio::time::timeout(Duration::from_secs(1), task).await.expect("the supervisor ends on cancel").unwrap();
-        assert_eq!(store.checks.load(Ordering::SeqCst), 2, "one check ran");
+        assert_eq!(store.checks.load(Ordering::SeqCst), 3, "one check ran after the registration's two");
         assert!(!registry.is_suspended(), "a shutdown is not an outage");
     }
 
@@ -228,12 +229,12 @@ mod tests {
         let task = tokio::spawn(recheck_loop(Arc::clone(&registry), RECHECK_INTERVAL, cancel.clone()));
         // The first check starts at 30 s and times out at 50 s.
         tokio::time::sleep(Duration::from_secs(51)).await;
-        assert_eq!(store.checks.load(Ordering::SeqCst), 2, "the first re-check ran");
+        assert_eq!(store.checks.load(Ordering::SeqCst), 3, "the first re-check ran");
         assert!(!registry.is_suspended(), "one timed-out check does not suspend");
         assert_eq!(suspended_gauge(&snapshotter), None, "no gauge after one failed check");
         // The second check starts at 60 s and times out at 80 s.
         tokio::time::sleep(Duration::from_secs(30)).await;
-        assert_eq!(store.checks.load(Ordering::SeqCst), 3, "the second re-check ran");
+        assert_eq!(store.checks.load(Ordering::SeqCst), 4, "the second re-check ran");
         assert!(registry.is_suspended(), "two timed-out checks in a row suspend");
         assert_eq!(suspended_gauge(&snapshotter), Some(1.0), "the gauge says suspended");
         // Positive control: the store answers again, and the next good check lifts it.

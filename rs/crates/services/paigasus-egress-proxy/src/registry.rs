@@ -322,6 +322,14 @@ impl RunRegistry {
         }
 
         let (bound, seen) = self.load_bound(&ctx).await.map_err(|StoreError::Unavailable| ControlErrorCode::StoreUnavailable)?;
+        // The lease can end while the credentials load. Look at the run again before a socket is
+        // bound. The window that is left (between this call and the insert) is bounded by the
+        // next re-check.
+        match self.deps.store.check_run(&query).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(ControlErrorCode::Refused),
+            Err(StoreError::Unavailable) => return Err(ControlErrorCode::StoreUnavailable),
+        }
         let egress = egress_intersection(&ctx.egress_domains, &self.deps.limits.allow_domains, &self.deps.limits.allowed_ports);
         let mut permitted: Vec<HostPattern> = bound.usable.iter().flat_map(|c| c.binding.hosts.iter().cloned()).collect();
         permitted.extend(egress.iter().cloned());
@@ -333,50 +341,59 @@ impl RunRegistry {
 
         // The socket is bound under the write lock, so a concurrent `unregister` of the same run
         // cannot delete the file of this registration.
-        let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // An `UnregisterRun` arrived while this registration read the store: it wins, also over
-        // an entry that a later registration of the run installed.
-        if pending.token.is_cancelled() {
-            return Err(ControlErrorCode::Refused);
-        }
-        if let Some(entry) = runs.get(&args.run_id) {
-            // A concurrent call registered the run first.
-            return entry.reply();
-        }
-        // The credentials took time to load. A deadline that passed meanwhile gives no socket.
-        if deadline <= Utc::now() {
-            return Err(ControlErrorCode::BadRequest);
-        }
-        self.check_capacity(&runs, args.run_id)?;
-        let listener = bind_control_socket(&socket_path).map_err(|e: io::Error| {
-            tracing::warn!(run_id = %args.run_id, error = %e, "register_run: the run socket cannot be bound");
-            ControlErrorCode::Internal
-        })?;
-        let entry = Arc::new(RunEntry {
-            run_id: args.run_id,
-            ctx,
-            ca,
-            socket_path,
-            hosts_at_registration: bound.usable.iter().map(|c| (c.id, host_keys(c))).collect(),
-            blocked_at_registration: bound.blocked.clone(),
-            dropped: Mutex::new(HashSet::new()),
-            bindings: RwLock::new(Arc::new(RunBindings {
-                usable: bound.usable,
-                blocked: bound.blocked,
-                egress,
-            })),
-            cancel: CancellationToken::new(),
-            listener: Mutex::new(Some(listener)),
-            query,
-            seen: Mutex::new(seen),
-        });
-        let reply = entry.reply();
-        runs.insert(args.run_id, Arc::clone(&entry));
-        let count = runs.len();
-        drop(runs);
+        let (entry, reply) = {
+            let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            // An `UnregisterRun` arrived while this registration read the store: it wins, also over
+            // an entry that a later registration of the run installed.
+            if pending.token.is_cancelled() {
+                return Err(ControlErrorCode::Refused);
+            }
+            if let Some(entry) = runs.get(&args.run_id) {
+                // A concurrent call registered the run first.
+                return entry.reply();
+            }
+            // The credentials took time to load. A deadline that passed meanwhile gives no socket.
+            if deadline <= Utc::now() {
+                return Err(ControlErrorCode::BadRequest);
+            }
+            self.check_capacity(&runs, args.run_id)?;
+            let listener = bind_control_socket(&socket_path).map_err(|e: io::Error| {
+                tracing::warn!(run_id = %args.run_id, error = %e, "register_run: the run socket cannot be bound");
+                ControlErrorCode::Internal
+            })?;
+            let entry = Arc::new(RunEntry {
+                run_id: args.run_id,
+                ctx,
+                ca,
+                socket_path,
+                hosts_at_registration: bound.usable.iter().map(|c| (c.id, host_keys(c))).collect(),
+                blocked_at_registration: bound.blocked.clone(),
+                dropped: Mutex::new(HashSet::new()),
+                bindings: RwLock::new(Arc::new(RunBindings {
+                    usable: bound.usable,
+                    blocked: bound.blocked,
+                    egress,
+                })),
+                cancel: CancellationToken::new(),
+                listener: Mutex::new(Some(listener)),
+                query,
+                seen: Mutex::new(seen),
+            });
+            let reply = entry.reply();
+            runs.insert(args.run_id, Arc::clone(&entry));
+            // The gauge is set under the lock, so the order of the values is the order of the changes.
+            m::runs_registered(runs.len());
+            // The guard ends here, before the awaits below.
+            (entry, reply)
+        };
         // The proxy ends with `entry.cancel`.
-        tokio::spawn(serve_run(entry, Arc::clone(&self.deps.proxy)));
-        m::runs_registered(count);
+        tokio::spawn(serve_run(Arc::clone(&entry), Arc::clone(&self.deps.proxy)));
+        // A credential can change between the load and the insert. A pass of the re-check that
+        // took its list of runs before the insert did not see this run, so the versions are read
+        // once more now that the run is published. A failure is left to the next pass.
+        if self.reload_if_changed(&entry, false).await.is_err() {
+            tracing::warn!(run_id = %args.run_id, "register_run: the credential versions could not be read after the insert");
+        }
         tracing::info!(run_id = %args.run_id, "run registered");
         reply
     }
@@ -429,9 +446,8 @@ impl RunRegistry {
         if let Some(entry) = runs.remove(&run_id) {
             // Under the lock: a new registration of this run cannot bind its socket meanwhile.
             close_entry(&entry);
-            let count = runs.len();
+            m::runs_registered(runs.len());
             drop(runs);
-            m::runs_registered(count);
         } else {
             drop(runs);
         }
@@ -499,6 +515,12 @@ impl RunRegistry {
         if self.deps.store.check_run(&entry.query).await?.is_none() {
             return Ok(if self.remove_if_current(entry) { RunCheck::Removed } else { RunCheck::Unchanged });
         }
+        self.reload_if_changed(entry, force).await
+    }
+
+    /// The credential half of a re-check: read the versions, and load and bind the credentials
+    /// again when they changed (or when `force`).
+    async fn reload_if_changed(&self, entry: &Arc<RunEntry>, force: bool) -> Result<RunCheck, StoreError> {
         let mut versions = self.deps.store.credential_versions(entry.ctx.org, entry.ctx.principal).await?;
         versions.sort_by_key(|v| v.id);
         let changed = *entry.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) != versions;
@@ -543,9 +565,8 @@ impl RunRegistry {
         }
         runs.remove(&entry.run_id);
         close_entry(entry);
-        let count = runs.len();
+        m::runs_registered(runs.len());
         drop(runs);
-        m::runs_registered(count);
         tracing::info!(run_id = %entry.run_id, "the run predicate failed; run removed");
         true
     }
@@ -663,7 +684,24 @@ mod tests {
             Ok(vec![self.row(10, CredentialState::Active), self.row(11, CredentialState::Disabled)])
         }
         async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
-            Ok(Vec::new())
+            // What the table holds: the first row reads `unreadable` once it was marked.
+            let first = if self.marks.lock().unwrap().is_empty() {
+                CredentialState::Active
+            } else {
+                CredentialState::Unreadable
+            };
+            Ok(vec![
+                CredentialVersion {
+                    id: uuid(10),
+                    generation: 2,
+                    state: first,
+                },
+                CredentialVersion {
+                    id: uuid(11),
+                    generation: 2,
+                    state: CredentialState::Disabled,
+                },
+            ])
         }
         async fn mark_state(&self, id: Uuid, seen_generation: i64, to: CredentialState) -> Result<bool, StoreError> {
             assert_eq!((seen_generation, to), (2, CredentialState::Unreadable));
@@ -753,9 +791,11 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "one socket file");
     }
 
-    /// A store whose `check_run` signals `started` and then waits for `release`.
+    /// A store whose first `check_run` signals `started` and then waits for `release`. The later
+    /// calls (the registration checks the lease again after the load) pass at once.
     #[derive(Default)]
     struct BlockingStore {
+        calls: std::sync::atomic::AtomicUsize,
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
     }
@@ -763,8 +803,10 @@ mod tests {
     #[async_trait]
     impl EgressStore for BlockingStore {
         async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
-            self.started.notify_one();
-            self.release.notified().await;
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
             Ok(Some(RunContext {
                 org: uuid(1),
                 principal: uuid(2),
@@ -1002,6 +1044,10 @@ mod tests {
         generation: std::sync::atomic::AtomicI64,
         /// While set, the credential row is deleted: no row and no version.
         deleted: AtomicBool,
+        /// When set, the next `load_credentials` deletes the row after it answers.
+        delete_after_load: AtomicBool,
+        /// When set, the next `load_credentials` ends the predicate after it answers.
+        expire_after_load: AtomicBool,
         hold: AtomicBool,
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
@@ -1015,6 +1061,8 @@ mod tests {
                 predicate: AtomicBool::new(true),
                 generation: std::sync::atomic::AtomicI64::new(1),
                 deleted: AtomicBool::new(false),
+                delete_after_load: AtomicBool::new(false),
+                expire_after_load: AtomicBool::new(false),
                 hold: AtomicBool::new(false),
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
@@ -1048,7 +1096,14 @@ mod tests {
             if self.deleted.load(Ordering::SeqCst) {
                 return Ok(Vec::new());
             }
-            Ok(vec![good_row(&self.ring, 10, self.generation.load(Ordering::SeqCst), CredentialState::Active, "api.test:443")])
+            let rows = vec![good_row(&self.ring, 10, self.generation.load(Ordering::SeqCst), CredentialState::Active, "api.test:443")];
+            if self.delete_after_load.swap(false, Ordering::SeqCst) {
+                self.deleted.store(true, Ordering::SeqCst);
+            }
+            if self.expire_after_load.swap(false, Ordering::SeqCst) {
+                self.predicate.store(false, Ordering::SeqCst);
+            }
+            Ok(rows)
         }
         async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
             self.failing()?;
@@ -1085,6 +1140,36 @@ mod tests {
             crate::bindings::Route::Inject(c) => Some((c.id.as_u128(), c.generation)),
             _ => None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_lease_that_ends_while_the_credentials_load_gives_no_socket() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let ring = ring();
+        let store = ScriptedStore::new(Arc::clone(&ring));
+        let registry = RunRegistry::new(deps(store.clone(), ring, dir.path(), 8));
+        store.expire_after_load.store(true, Ordering::SeqCst);
+        assert_eq!(registry.register(args(6)).await, Err(ControlErrorCode::Refused));
+        assert!(registry.get(uuid(6)).is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no socket file");
+        // The positive control: with the lease intact the same registration succeeds.
+        store.predicate.store(true, Ordering::SeqCst);
+        registry.register(args(6)).await.expect("registered");
+    }
+
+    #[tokio::test]
+    async fn a_credential_deleted_between_the_load_and_the_insert_is_not_served() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let ring = ring();
+        let store = ScriptedStore::new(Arc::clone(&ring));
+        let registry = RunRegistry::new(deps(store.clone(), ring, dir.path(), 8));
+        store.delete_after_load.store(true, Ordering::SeqCst);
+        registry.register(args(6)).await.expect("registered");
+        // No pass of the re-check ran. The registration itself read the versions again.
+        assert!(
+            matches!(registry.get(uuid(6)).unwrap().current_bindings().route("api.test", 443), crate::bindings::Route::Unusable),
+            "the deleted credential does not inject"
+        );
     }
 
     #[tokio::test]

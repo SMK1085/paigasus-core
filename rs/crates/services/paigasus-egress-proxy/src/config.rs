@@ -104,6 +104,8 @@ pub enum ConfigError {
     SocketInRunsDir,
     #[error("{0} must not hold a `..` component")]
     ParentComponent(&'static str),
+    #[error("{0} must not hold a NUL byte")]
+    NulInPath(&'static str),
     #[error("allow_domains entry {0} is not a valid domain pattern")]
     InvalidAllowDomain(usize),
     #[error("allowed_ports must not be empty")]
@@ -173,6 +175,12 @@ impl Config {
         }
         if !self.runs_dir.is_absolute() {
             return Err(ConfigError::NotAbsolute("runs_dir"));
+        }
+        // A Unix socket path is a C string. A NUL byte would cut it short, or the bind would fail.
+        for (name, path) in [("control_socket", &self.control_socket), ("runs_dir", &self.runs_dir)] {
+            if path.as_os_str().as_encoded_bytes().contains(&0) {
+                return Err(ConfigError::NulInPath(name));
+            }
         }
         // `starts_with` is lexical. A `..` component could hide the control socket inside
         // `runs_dir`, so both paths must be free of it.
@@ -322,6 +330,21 @@ mod tests {
             set_required(jail);
             jail.set_env("EGRESS_PROXY_RUNS_DIR", "runs");
             assert_eq!(Config::load()?.validate(), Err(ConfigError::NotAbsolute("runs_dir")));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_nul_byte_in_a_path_is_refused() {
+        figment::Jail::expect_with(|jail| {
+            set_required(jail);
+            let mut cfg = Config::load()?;
+            assert_eq!(cfg.validate(), Ok(()), "positive control");
+            cfg.runs_dir = PathBuf::from("/run/egress\0/runs");
+            assert_eq!(cfg.validate(), Err(ConfigError::NulInPath("runs_dir")));
+            let mut cfg = Config::load()?;
+            cfg.control_socket = PathBuf::from("/run/egress/con\0trol.sock");
+            assert_eq!(cfg.validate(), Err(ConfigError::NulInPath("control_socket")));
             Ok(())
         });
     }
