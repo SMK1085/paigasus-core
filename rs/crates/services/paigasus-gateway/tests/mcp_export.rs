@@ -12,6 +12,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
@@ -582,6 +583,64 @@ async fn an_aborting_client_still_ends_the_session() {
     assert_eq!(delete.header("mcp-session-id"), Some("s-1"));
     assert_eq!(delete.header("mcp-protocol-version"), Some(NEWEST));
     assert_eq!(delete.header("authorization"), Some(CRED));
+}
+
+/// The number of upstream samples since the last read. The recorder drains a histogram when it is
+/// read. An upstream request that ran to the end records one sample; a cancelled one records none.
+fn upstream_samples(snapshotter: &Snapshotter) -> usize {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS)
+        .map(|(_, _, _, value)| match value {
+            DebugValue::Histogram(samples) => samples.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Wait until `want` upstream requests ran to the end, at most 3 s. Returns the count at the end.
+async fn wait_for_samples(snapshotter: &Snapshotter, want: usize) -> usize {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut got = 0;
+    loop {
+        got += upstream_samples(snapshotter);
+        if got >= want || tokio::time::Instant::now() >= deadline {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// A client that leaves while the export waits for the answer of the `DELETE` does not cancel it.
+#[tokio::test]
+async fn a_client_that_leaves_during_the_close_does_not_cancel_the_delete() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        if r.method == "DELETE" {
+            return Reply::status(200).delayed(Duration::from_millis(500));
+        }
+        three_pages(r)
+    })
+    .await;
+    let mut req = Box::pin(h.app.clone().oneshot(export_request("github", "GET")));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::select! {
+            _ = req.as_mut() => panic!("the export ended before the DELETE arrived"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        if h.mock.recorded().iter().any(|r| r.method == "DELETE") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no DELETE arrived");
+    }
+    drop(req);
+    // The DELETE ran to its answer: the client of the gateway records one sample for it.
+    assert_eq!(wait_for_samples(&snapshotter, 6).await, 6, "the DELETE was cancelled with the request");
 }
 
 /// The byte limit counts the bytes of the answers, not a second serialisation.

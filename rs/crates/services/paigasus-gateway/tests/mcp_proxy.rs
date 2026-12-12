@@ -22,6 +22,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::StreamExt;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
@@ -36,6 +37,7 @@ use paigasus_gateway::domain::limits::{BudgetPeriod, FailedCheck, LimitDecision,
 use paigasus_gateway::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::OnUnavailable;
+use paigasus_observability::names;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::{Value, json};
 use support::limits::{Sent, limits, openai, rules};
@@ -539,6 +541,125 @@ async fn an_initialize_answer_with_no_response_closes_the_session() {
         assert_eq!(deletes.len(), 1, "{name}: {recorded:?}");
         assert_eq!(deletes[0].header("mcp-session-id"), Some("s-lost"), "{name}");
     }
+}
+
+/// The number of upstream samples since the last read. The recorder drains a histogram when it is
+/// read. An upstream request that ran to the end records one sample; a cancelled one records none.
+fn upstream_samples(snapshotter: &Snapshotter) -> usize {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS)
+        .map(|(_, _, _, value)| match value {
+            DebugValue::Histogram(samples) => samples.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Wait until `want` upstream requests ran to the end, at most 3 s. Returns the count at the end.
+async fn wait_for_samples(snapshotter: &Snapshotter, want: usize) -> usize {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut got = 0;
+    loop {
+        got += upstream_samples(snapshotter);
+        if got >= want || tokio::time::Instant::now() >= deadline {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The mock `DELETE` of the session `session`, within `within`, or `None`.
+async fn wait_for_delete(h: &Harness, session: &str, within: Duration) -> Option<McpRecorded> {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(d) = h.mock.recorded().into_iter().find(|r| r.method == "DELETE" && r.header("mcp-session-id") == Some(session)) {
+            return Some(d);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A client that goes away while the server holds the body of the `initialize` answer back: the
+/// session that the answer head gave still ends, with one `DELETE`.
+#[tokio::test]
+async fn a_client_that_leaves_during_the_initialize_body_ends_the_session() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let held = init_result("2025-11-25");
+    let (first, rest) = held.split_at(10);
+    let (first, rest) = (first.to_owned(), rest.to_owned());
+    let sse_first = format!("data: {PROGRESS}\n\n");
+    let sse_rest = format!("data: {held}\n\n");
+    let cases: Vec<(&str, Reply)> = vec![
+        ("JSON", Reply::json(first).then(Duration::ZERO, rest).gated(gate.clone())),
+        ("SSE", Reply::sse(sse_first).then(Duration::ZERO, sse_rest).gated(gate.clone())),
+    ];
+    for (name, reply) in cases {
+        let reply = reply.header("mcp-session-id", "s-gone");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let aborted = tokio::time::timeout(Duration::from_millis(600), send(&h.app, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE))).await;
+        assert!(aborted.is_err(), "{name}: the request was still waiting for the body when the client left");
+        let delete = wait_for_delete(&h, "s-gone", Duration::from_secs(5)).await;
+        let delete = delete.unwrap_or_else(|| panic!("{name}: no DELETE for the session: {:?}", h.mock.recorded()));
+        assert_eq!(delete.header("authorization"), Some(CRED), "{name}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(h.mock.recorded().iter().filter(|r| r.method == "DELETE").count(), 1, "{name}: one DELETE");
+    }
+}
+
+/// A successful `initialize` hands the session to the client: no `DELETE` arrives, neither at once
+/// nor later. The check runs for 400 ms after the answer, longer than the close of a refused one.
+#[tokio::test]
+async fn a_successful_initialize_sends_no_delete() {
+    let init = init_result("2025-11-25");
+    let cases: Vec<(&str, Reply)> = vec![("JSON", Reply::json(init.clone())), ("SSE", Reply::sse(format!("data: {init}\n\n")))];
+    for (name, reply) in cases {
+        let reply = reply.header("mcp-session-id", "s-kept");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE)).await;
+        assert_eq!(sent.status, StatusCode::OK, "{name}: {}", sent.text());
+        assert_eq!(sent.header("mcp-session-id"), "s-kept", "{name}: the client gets its session");
+        assert!(wait_for_delete(&h, "s-kept", Duration::from_millis(400)).await.is_none(), "{name}: {:?}", h.mock.recorded());
+        assert_eq!(h.mock.recorded().len(), 1, "{name}");
+    }
+}
+
+/// A client that goes away while the gateway waits for the `DELETE` of a refused session does not
+/// cancel it: the `DELETE` runs to its answer.
+#[tokio::test]
+async fn a_request_dropped_during_the_close_still_ends_the_session() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let h = harness(Opts::default(), |r| {
+        if r.method == "DELETE" {
+            Reply::status(200).delayed(Duration::from_millis(500))
+        } else {
+            Reply::json(init_result("2025-03-26")).header("mcp-session-id", "s-closing")
+        }
+    })
+    .await;
+    let mut req = Box::pin(h.app.clone().oneshot(request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE)));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::select! {
+            _ = req.as_mut() => panic!("the request ended before the DELETE arrived"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        if h.mock.recorded().iter().any(|r| r.method == "DELETE") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no DELETE arrived");
+    }
+    // The client leaves while the DELETE waits for its answer.
+    drop(req);
+    // The DELETE ran to its answer: the client of the gateway records one sample for it.
+    assert_eq!(wait_for_samples(&snapshotter, 2).await, 2, "the DELETE was cancelled with the request");
 }
 
 /// The `DELETE` of a refused session is bounded: a slow server does not hold the client's answer

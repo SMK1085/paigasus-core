@@ -467,12 +467,55 @@ impl McpProxy {
         }
     }
 
-    /// The 200 answer to a `POST`. `slot` is the stream slot of the request: an SSE answer moves it
+    /// The 200 answer to a `POST`: [`Self::answer_of`] under a guard for the session of `initialize`.
+    /// From the answer head until the answer goes to the client, a dropped request future still
+    /// ends the session. The guard is disarmed only when the answer carries the session to the
+    /// client. In every other case (a refusal, an error, an answer that is dropped) it sends the
+    /// one `DELETE`, and the client never gets the id.
+    #[allow(clippy::too_many_arguments)]
+    async fn answer(
+        &self,
+        call: &McpCall,
+        headers: &ClientHeaders,
+        sent: &Message,
+        sent_class: Class,
+        response: UpstreamResponse,
+        slot: Option<StreamGuard>,
+        held: Option<Held>,
+    ) -> Result<McpAnswer, GatewayError> {
+        let mut guard = response.head.session.clone().filter(|_| sent_class == Class::Initialize).map(|session| {
+            // The version of the client when it is supported, else `NEWEST_VERSION`.
+            let version = headers
+                .version
+                .clone()
+                .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
+                .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
+            SessionGuard {
+                clients: Arc::clone(&self.clients),
+                org: call.org,
+                url: call.route.url.clone(),
+                credential: headers.authorization.clone(),
+                version,
+                session: Some(session),
+            }
+        });
+        let result = self.answer_of(call, headers, sent, sent_class, response, slot, held).await;
+        if let Some(guard) = guard.as_mut() {
+            if matches!(&result, Ok(McpAnswer::Body { session: Some(_), .. } | McpAnswer::Stream { session: Some(_), .. })) {
+                guard.disarm();
+            } else {
+                guard.close().await;
+            }
+        }
+        result
+    }
+
+    /// The work of [`Self::answer`]. `slot` is the stream slot of the request: an SSE answer moves it
     /// into the relay, every other answer frees it on return. `held` is the decision context of a
     /// `tools/list` request (its result is filtered) or of a forwarded `tools/call` (its result is
     /// decided), on both answer types.
     #[allow(clippy::too_many_arguments)]
-    async fn answer(
+    async fn answer_of(
         &self,
         call: &McpCall,
         headers: &ClientHeaders,
@@ -500,12 +543,9 @@ impl McpProxy {
                 // The answer is JSON to the client, so the JSON time limit bounds the read.
                 ctx.max_stream = self.clients.json_timeout();
                 return match first_response(response.into_stream(), expected.clone(), ctx).await {
-                    Some(bytes) => self.json_answer(call, headers, sent_class, expected, session, None, bytes, None).await,
+                    Some(bytes) => self.json_answer(sent_class, expected, session, None, bytes, None).await,
                     None => {
-                        // The upstream may have issued a session: end it, the client never gets its id.
-                        if let Some(session) = session {
-                            self.close_session(call, headers, session).await;
-                        }
+                        // The guard of `answer` ends the session: the client never gets its id.
                         Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE)))
                     }
                 };
@@ -538,21 +578,14 @@ impl McpProxy {
             let body = relay_stream(response.into_stream(), Some(pending), ctx);
             return Ok(McpAnswer::Stream { session, body: Box::pin(body) });
         }
-        // A refused `initialize` answer may carry a session: end it, the client never gets its id.
-        let refused_session = session.clone().filter(|_| sent_class == Class::Initialize);
+        // A refused `initialize` answer may carry a session: the guard of `answer` ends it.
         if !is_json(content_type.as_ref()) {
             tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP answer is neither application/json nor text/event-stream");
-            if let Some(session) = refused_session {
-                self.close_session(call, headers, session).await;
-            }
             return Err(GatewayError::McpUpstreamUnavailable);
         }
         let bytes = match response.read_capped(self.settings.max_response_bytes).await {
             Ok(bytes) => bytes,
             Err(refusal) => {
-                if let Some(session) = refused_session {
-                    self.close_session(call, headers, session).await;
-                }
                 // § 5.5.4: a call result over the cap cannot be scanned; it gets the notice.
                 if let (Refusal::Cap, Some(Held::Call(held))) = (&refusal, &held) {
                     count(Direction::ToClient, Class::Response.as_str(), "rewritten");
@@ -565,7 +598,7 @@ impl McpProxy {
             count(Direction::ToClient, sent_class.as_str(), "dropped");
             return Ok(McpAnswer::Empty { status: 202, session });
         };
-        self.json_answer(call, headers, sent_class, expected, session, content_type, bytes, held).await
+        self.json_answer(sent_class, expected, session, content_type, bytes, held).await
     }
 
     /// The context of an SSE relay on the route of `call`.
@@ -589,8 +622,6 @@ impl McpProxy {
     #[allow(clippy::too_many_arguments)]
     async fn json_answer(
         &self,
-        call: &McpCall,
-        headers: &ClientHeaders,
         sent_class: Class,
         expected: &Value,
         session: Option<HeaderValue>,
@@ -606,9 +637,6 @@ impl McpProxy {
         };
         let Ok(reply) = parse_message(&bytes) else {
             count(Direction::ToClient, MALFORMED, "dropped");
-            if let (Class::Initialize, Some(session)) = (sent_class, session) {
-                self.close_session(call, headers, session).await;
-            }
             // § 5.4.1: a malformed answer to a call is never forwarded.
             if let Some(Held::Call(held)) = &held {
                 let answer = self.decisions.result_failure(held, Failure::Malformed);
@@ -624,19 +652,13 @@ impl McpProxy {
         // is not a response, is not the answer to this request (P-4: compared as JSON values).
         if reply.kind != Kind::Response || reply.id.as_ref() != Some(expected) {
             count(Direction::ToClient, class.as_str(), "dropped");
-            if let (Class::Initialize, Some(session)) = (sent_class, session) {
-                self.close_session(call, headers, session).await;
-            }
             return Ok(unavailable());
         }
         match route {
             Route::Rewrite if reply.value.get("error").is_some() => {
                 // A server error to `initialize` is not a result: it passes unchanged. A session id
-                // that came with it has no use, so the gateway ends that session.
+                // that came with it has no use, so the guard of `answer` ends that session.
                 count(Direction::ToClient, class.as_str(), "forwarded");
-                if let Some(session) = session {
-                    self.close_session(call, headers, session).await;
-                }
                 Ok(McpAnswer::Body {
                     status: 200,
                     content_type: content_type.unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON)),
@@ -657,9 +679,6 @@ impl McpProxy {
                 Err(_) => {
                     // § 5.3: the server chose a version that the gateway does not support.
                     count(Direction::ToClient, class.as_str(), "refused");
-                    if let Some(session) = session {
-                        self.close_session(call, headers, session).await;
-                    }
                     Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::PROTOCOL_UNSUPPORTED)))
                 }
             },
@@ -695,18 +714,46 @@ impl McpProxy {
             }
         }
     }
+}
 
-    /// Send `DELETE` for a session that the client never gets, with the version of the client when
-    /// it is supported, else `NEWEST_VERSION`. The `DELETE` runs on its own task, so a client that
-    /// goes away does not cancel it. The wait is at most [`CLOSE_SESSION_TIMEOUT`]. A failure is
-    /// logged only. The credential goes to the route URL only.
-    async fn close_session(&self, call: &McpCall, headers: &ClientHeaders, session: HeaderValue) {
-        let version = headers
-            .version
-            .clone()
-            .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
-            .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
-        close_session_detached(Arc::clone(&self.clients), call.org, call.route.url.clone(), headers.authorization.clone(), Some(version), session).await;
+/// The session that an `initialize` answer opened, until the answer goes to the client. A drop
+/// that finds it armed (the client went away) sends the `DELETE` on its own task. The credential
+/// goes to the route URL only.
+struct SessionGuard {
+    clients: Arc<McpClients>,
+    org: Uuid,
+    url: reqwest::Url,
+    credential: Option<SecretString>,
+    version: HeaderValue,
+    session: Option<HeaderValue>,
+}
+
+impl SessionGuard {
+    /// The client gets the session: nothing to close.
+    fn disarm(&mut self) {
+        self.session = None;
+    }
+
+    /// Send the `DELETE` on its own task and wait for it. One `DELETE` at most.
+    async fn close(&mut self) {
+        if let Some(session) = self.session.take() {
+            close_session_detached(Arc::clone(&self.clients), self.org, self.url.clone(), self.credential.clone(), Some(self.version.clone()), session).await;
+        }
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        let Some(session) = self.session.take() else { return };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(close_session_detached(
+            Arc::clone(&self.clients),
+            self.org,
+            self.url.clone(),
+            self.credential.clone(),
+            Some(self.version.clone()),
+            session,
+        ));
     }
 }
 
