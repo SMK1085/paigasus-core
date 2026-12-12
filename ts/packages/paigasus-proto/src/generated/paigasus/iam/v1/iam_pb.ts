@@ -6351,6 +6351,8 @@ export const AuthorizationService: GenService<{
     output: typeof GrantRoleResponseSchema;
   },
   /**
+   * Refuses with last-admin when the grant is the last active admin of its node (SMA-932).
+   *
    * @generated from rpc paigasus.iam.v1.AuthorizationService.RevokeRole
    */
   revokeRole: {

@@ -233,6 +233,7 @@ mod tests {
         "mcp-server-url-invalid",
         "mcp-server-limit-exceeded",
         "mcp-server-duplicate-label",
+        "last-admin",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -310,7 +311,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 125, "the registry should hold 125 reasons");
+        assert_eq!(actual.len(), 126, "the registry should hold 126 reasons");
     }
 
     #[test]

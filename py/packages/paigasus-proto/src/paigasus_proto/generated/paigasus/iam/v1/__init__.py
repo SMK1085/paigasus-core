@@ -4731,6 +4731,9 @@ class AuthorizationServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "RevokeRoleResponse":
+        """
+        Refuses with last-admin when the grant is the last active admin of its node (SMA-932).
+        """
 
         return await self._unary_unary(
             "/paigasus.iam.v1.AuthorizationService/RevokeRole",

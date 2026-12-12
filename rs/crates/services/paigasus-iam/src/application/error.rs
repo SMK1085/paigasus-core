@@ -240,6 +240,9 @@ pub enum TenancyError {
     /// with another spelling of the label.
     #[error("an MCP server with this label exists in the organization")]
     McpServerDuplicateLabel,
+    /// SMA-932. The revoke would remove the last active admin of a node.
+    #[error("this grant is the last admin of the node; grant the role to another principal first")]
+    LastAdmin,
     #[error("internal server error")]
     Internal,
 }
@@ -301,6 +304,7 @@ impl TenancyError {
             Self::McpServerUrlInvalid { .. } => "mcp-server-url-invalid",
             Self::McpServerLimitExceeded => "mcp-server-limit-exceeded",
             Self::McpServerDuplicateLabel => "mcp-server-duplicate-label",
+            Self::LastAdmin => "last-admin",
             Self::Internal => "internal",
         }
     }
@@ -354,7 +358,8 @@ impl TenancyError {
             | Self::ToolPolicyRecompilePending
             | Self::ToolPolicyHeldNotAcceptable
             | Self::ToolPolicyModeTransitionInvalid
-            | Self::McpServerLimitExceeded => ErrorClass::Precondition,
+            | Self::McpServerLimitExceeded
+            | Self::LastAdmin => ErrorClass::Precondition,
             Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
             Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
@@ -435,6 +440,7 @@ impl TenancyError {
             | Self::ToolPolicyHeldNotAcceptable
             | Self::McpServerLimitExceeded
             | Self::McpServerDuplicateLabel
+            | Self::LastAdmin
             | Self::Internal => None,
         }
     }
@@ -594,6 +600,15 @@ mod tests {
             assert_eq!(err.class(), class, "{code}");
             assert_eq!(err.field(), field, "{code}");
         }
+    }
+
+    #[test]
+    fn the_last_admin_error_is_a_precondition_with_its_own_code() {
+        let err = TenancyError::LastAdmin;
+        assert_eq!(err.code(), "last-admin");
+        assert_eq!(err.class(), ErrorClass::Precondition);
+        assert_eq!(err.field(), None);
+        assert_eq!(err.to_string(), "this grant is the last admin of the node; grant the role to another principal first");
     }
 
     /// SMA-774: the compare-and-set conflict of the version write is the version conflict, not

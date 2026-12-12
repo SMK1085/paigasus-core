@@ -154,6 +154,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MCP_SERVER_URL_INVALID]: 'from-transport',
   [ErrorReason.MCP_SERVER_LIMIT_EXCEEDED]: 'from-transport',
   [ErrorReason.MCP_SERVER_DUPLICATE_LABEL]: 'from-transport',
+  [ErrorReason.LAST_ADMIN]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',
