@@ -36,8 +36,11 @@ use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, Po
 use paigasus_gateway::config::{DETECTOR_MARGIN_MS, DetectorSettings, McpConfig, PrivateTarget};
 use paigasus_gateway::domain::decision_log::{DecisionLog, OsEntropy};
 use paigasus_gateway::domain::detectors::{DetectBatch, Detector, DetectorError};
-use paigasus_gateway::domain::limits::SystemClock;
-use paigasus_gateway::domain::tool_history::{EventKind, EventVerdict, Histories, ResultEvent, Scope, SessionStore, WriteRequest};
+use paigasus_gateway::domain::limits::{SystemClock, UnavailableKind};
+use paigasus_gateway::domain::tool_history::{
+    AppendReply, AppendRequest, EventKind, EventVerdict, Histories, HistoryStoreError, LookupReply, LookupRequest, ReserveRequest, ResultEvent, Scope, SessionStore, SettleReply, SettleRequest,
+    WriteRequest,
+};
 use paigasus_gateway::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::decision_log::{AppliedEffect, DecisionRecord, Prevention, RecordBasis, RecordedAction, Side};
@@ -205,6 +208,8 @@ struct Opts {
     /// Configure a webhook and a judge, with the org opted in to both: each one sets this flag
     /// when it is called (§ 5.5.5).
     tripwire: Option<Arc<AtomicBool>>,
+    /// The history store fails every `reserve`, and its `append` waits this long first.
+    slow_append: Option<Duration>,
 }
 
 impl Default for Opts {
@@ -221,7 +226,38 @@ impl Default for Opts {
             max_event_bytes: 4_194_304,
             max_scan_bytes: 1 << 20,
             tripwire: None,
+            slow_append: None,
         }
+    }
+}
+
+/// The memory store with a `reserve` that fails and an `append` that waits first. A failed
+/// reserve leaves the call event to the append of the settle task (SMA-756 § 5.7).
+struct SlowAppend {
+    inner: Arc<MemorySessionStore>,
+    delay: Duration,
+}
+
+#[async_trait::async_trait]
+impl SessionStore for SlowAppend {
+    async fn lookup(&self, req: &LookupRequest) -> Result<LookupReply, HistoryStoreError> {
+        self.inner.lookup(req).await
+    }
+    async fn write(&self, req: &WriteRequest) -> Result<AppendReply, HistoryStoreError> {
+        self.inner.write(req).await
+    }
+    async fn reserve(&self, _: &ReserveRequest) -> Result<AppendReply, HistoryStoreError> {
+        Err(HistoryStoreError::Unavailable {
+            kind: UnavailableKind::Io,
+            detail: "reserve-down".into(),
+        })
+    }
+    async fn settle(&self, req: &SettleRequest) -> Result<SettleReply, HistoryStoreError> {
+        self.inner.settle(req).await
+    }
+    async fn append(&self, req: &AppendRequest) -> Result<AppendReply, HistoryStoreError> {
+        tokio::time::sleep(self.delay).await;
+        self.inner.append(req).await
     }
 }
 
@@ -286,7 +322,11 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         digester.clone(),
     );
     let store = Arc::new(MemorySessionStore::new());
-    let history = Arc::new(ToolHistory::new(store.clone(), Arc::new(SystemClock), Arc::new(OsEntropy), Duration::from_secs(5), digester.clone()));
+    let dyn_store: Arc<dyn SessionStore> = match opts.slow_append {
+        Some(delay) => Arc::new(SlowAppend { inner: store.clone(), delay }),
+        None => store.clone(),
+    };
+    let history = Arc::new(ToolHistory::new(dyn_store, Arc::new(SystemClock), Arc::new(OsEntropy), Duration::from_secs(5), digester.clone()));
     let records = Arc::new(Records::default());
     let recorder = Arc::new(DecisionRecorder::new(records.clone(), Arc::new(SystemClock), Arc::new(OsEntropy), None));
     let detectors = DetectorSettings {
@@ -763,6 +803,27 @@ async fn two_principals_with_one_server_session_get_two_history_sessions() {
     // The event id is the decision id of the record, never a client value.
     let ids: Vec<Uuid> = h.records.side(Side::Response).iter().map(|r| r.decision_id).collect();
     assert!(alice.iter().all(|e| ids.contains(&e.id)), "{alice:?} {ids:?}");
+}
+
+/// A5: a failed reserve leaves the call event to the append of the settle task. The append is
+/// slower than the server answer, so the observed result must wait for it. The history then holds
+/// one call event and one observed result event.
+#[tokio::test]
+async fn an_observed_result_waits_for_the_append_of_a_failed_reserve_on_the_mcp_path() {
+    let h = harness(
+        Opts {
+            slow_append: Some(Duration::from_millis(400)),
+            ..Opts::default()
+        },
+        server(tools(&[])),
+    )
+    .await;
+    assert_forwarded(&h.post(&call("search")).await);
+    let s = sessions(&h);
+    assert_eq!(s.len(), 1);
+    let events = h.store.events(ORG_A, Scope::Session, &s[0], "github.search");
+    assert_eq!(events.iter().filter(|e| e.kind == EventKind::Call).count(), 1, "{events:?}");
+    assert_eq!(events.iter().filter(|e| e.kind == EventKind::Result && e.observed).count(), 1, "{events:?}");
 }
 
 #[tokio::test]

@@ -48,6 +48,7 @@ use super::proxy::McpCall;
 use super::session::history_session;
 use super::sse::{Failure, ResultDecision};
 use crate::adapters::history::HmacHistoryDigester;
+use crate::application::tool_history::Settled;
 use crate::application::tool_policy::decider::{FindingLabels, count_finding};
 use crate::application::tool_policy::request::policies_of;
 use crate::application::tool_policy::{CedarDecider, Lookup, PolicyCache};
@@ -102,6 +103,8 @@ pub struct PendingCallEvent {
     /// The `{label}.{name}` of the call.
     pub tool: String,
     pub decision: Arc<DecisionContext>,
+    /// The end of the settle task of this call. The observed result waits for it.
+    pub settled: Option<Settled>,
 }
 
 /// A forwarded `tools/call` whose result is held for the result decision (§ 5.5.4): the decision
@@ -266,11 +269,10 @@ impl McpDecisions {
         let plan = ctx.snapshot.history.as_ref().map(|h| Arc::clone(h.fields()));
         let reported = call_reported(&tool_call, &decided, plan.as_deref());
         self.policy.decider.recorder().record_response(&ctx.decision, &reported);
-        if let Some(history) = self.policy.decider.history()
-            && ctx.decision.session.is_some()
-        {
-            history.settle(&ctx.decision, std::slice::from_ref(&reported));
-        }
+        let settled = match self.policy.decider.history() {
+            Some(history) if ctx.decision.session.is_some() => history.settle(&ctx.decision, std::slice::from_ref(&reported)),
+            _ => None,
+        };
         let tool = qualified(&ctx.label, &call.name);
         match decided.decision {
             Decision::Block { code } => CallOutcome::Notice(notice_result(&call.id, &notice_line(&tool, code, decided.decision_id))),
@@ -279,6 +281,7 @@ impl McpDecisions {
                     event_id: decided.decision_id,
                     tool,
                     decision: Arc::clone(&ctx.decision),
+                    settled,
                 },
             },
         }
@@ -350,7 +353,7 @@ impl McpDecisions {
     /// decision id, never a server or client value). No event id (no decision was made), no event.
     fn observe(&self, held: &HeldCall) {
         if let (Some(history), Some(event_id)) = (self.policy.decider.history(), held.pending.event_id) {
-            history.observe(&held.pending.decision, event_id, &held.pending.tool);
+            history.observe(&held.pending.decision, event_id, &held.pending.tool, held.pending.settled.clone());
         }
     }
 

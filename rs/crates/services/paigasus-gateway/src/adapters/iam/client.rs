@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use paigasus_proto::paigasus::iam::v1::{AuthorizeAuditedRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest};
 
@@ -114,13 +115,17 @@ pub trait Iam: Send + Sync {
 pub struct IamClient {
     authn: AuthnServiceClient<Channel>,
     authz: AuthorizationServiceClient<Channel>,
+    /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
+    call_timeout: Duration,
 }
 
 impl IamClient {
     /// Build the IAM channel from config and return a client over it. Uses `connect_lazy` so IAM
     /// being unreachable at gateway boot does NOT block startup — the first RPC then surfaces
     /// `Status::Unavailable` (→ 503) and G8's `/readyz` probes reachability. TLS (D8) is derived
-    /// from `cfg.tls`; see [`build_channel`].
+    /// from `cfg.tls`; see [`build_channel`]. `cfg.call_timeout_ms` bounds each whole call: the wait
+    /// for a connection, the response headers, the response message and the trailers ([`bounded`]).
+    /// It also bounds the TCP connect and the TLS handshake one by one.
     ///
     /// `async` even though `connect_lazy` performs no I/O: the signature is what G7 awaits, and a
     /// future eager-connect variant would slot in without a call-site change.
@@ -129,6 +134,7 @@ impl IamClient {
         Ok(Self {
             authn: AuthnServiceClient::new(channel.clone()),
             authz: AuthorizationServiceClient::new(channel),
+            call_timeout: Duration::from_millis(cfg.call_timeout_ms),
         })
     }
 }
@@ -136,25 +142,63 @@ impl IamClient {
 #[async_trait]
 impl Iam for IamClient {
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
-        let resp = self.authn.clone().introspect_api_key(introspect_request(token)).await?;
+        let mut authn = self.authn.clone();
+        let resp = bounded(self.call_timeout, Duration::ZERO, authn.introspect_api_key(introspect_request(token))).await?;
         Ok(resp.into_inner())
     }
 
     async fn is_authorized_self(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
         let req = self_authorize_request(caller, principal_prn, action, resource_prn)?;
-        let resp = self.authz.clone().is_authorized(req).await?;
+        let mut authz = self.authz.clone();
+        let resp = bounded(self.call_timeout, Duration::ZERO, authz.is_authorized(req)).await?;
         Ok(resp.into_inner().allowed)
     }
 
     async fn introspect_token(&self, token: &str, dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
-        let resp = self.authn.clone().introspect(token_introspect_request(token, dpop)).await?;
+        let mut authn = self.authn.clone();
+        let resp = bounded(self.call_timeout, Duration::ZERO, authn.introspect(token_introspect_request(token, dpop))).await?;
         Ok(resp.into_inner())
     }
 
     async fn authorize_audited(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str, detail: &BTreeMap<String, String>) -> Result<bool, IamError> {
         let req = audited_request(caller, principal_prn, action, resource_prn, detail)?;
-        let resp = self.authz.clone().authorize_audited(req).await?;
+        let mut authz = self.authz.clone();
+        let resp = bounded(self.call_timeout, AUDIT_WRITE_ALLOWANCE, authz.authorize_audited(req)).await?;
         Ok(resp.into_inner().allowed)
+    }
+}
+
+/// The extra time of `authorize_audited`: IAM waits up to this long for its audit insert AFTER it
+/// has decided (`AUDIT_WRITE_TIMEOUT` in `paigasus-iam/src/adapters/grpc/authz.rs`, 2 s). A limit of
+/// `iam.call_timeout_ms` alone could give a 503 after IAM committed an `Allowed` row, and a retry
+/// would add a second row. Keep it equal to the IAM constant. The export route has its own
+/// deadline (`decision_log.export.timeout_secs`), which wraps this call and stays the upper limit.
+const AUDIT_WRITE_ALLOWANCE: Duration = Duration::from_secs(2);
+
+/// Bound one whole unary call by `limit`. This is the only timer of a call. The endpoint has no
+/// `timeout`, and it must not get one. The `GrpcTimeout` of tonic stops when the response HEADERS
+/// arrive, so the generated client could then decode the message and read the trailers with no
+/// bound. A second timer of the same length also races this one: when a poll is late, both timers
+/// are due, and the endpoint timer can win with `Cancelled`, which the callers do not treat as an
+/// IAM outage. The limit is `call_timeout` plus `allowance`. The allowance is zero, except for the
+/// audited call ([`AUDIT_WRITE_ALLOWANCE`]). On expiry the call is dropped, and the result is
+/// `Status::deadline_exceeded`. The text names the key, its value and the allowance that applied.
+/// It holds no secret.
+async fn bounded<T>(call_timeout: Duration, allowance: Duration, call: impl std::future::Future<Output = Result<T, tonic::Status>>) -> Result<T, IamError> {
+    match tokio::time::timeout(call_timeout + allowance, call).await {
+        Ok(result) => result.map_err(IamError::from),
+        Err(_) => {
+            let text = if allowance.is_zero() {
+                format!("the IAM call did not end within iam.call_timeout_ms ({} ms)", call_timeout.as_millis())
+            } else {
+                format!(
+                    "the IAM call did not end within iam.call_timeout_ms ({} ms) plus {} ms for the audit write",
+                    call_timeout.as_millis(),
+                    allowance.as_millis()
+                )
+            };
+            Err(IamError::Rpc(tonic::Status::deadline_exceeded(text)))
+        }
     }
 }
 
@@ -244,6 +288,14 @@ fn attach_credential<T>(req: &mut Request<T>, caller: &CallerCredential) -> Resu
 /// request.
 pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> {
     let endpoint = Channel::from_shared(cfg.grpc_addr.clone()).map_err(|e| IamError::Connect(format!("invalid iam.grpc_addr {:?}: {e}", cfg.grpc_addr)))?;
+    // `bounded` is the only timer of a call. Do not add `Endpoint::timeout` here: it has the same
+    // length, and under load it wins the race with `Cancelled` instead of `DeadlineExceeded`.
+    // `connect_timeout` ends the background connect attempt of the channel. `bounded` already ends
+    // each request. Without this limit the attempt would run until the TCP connect timeout of the
+    // OS (about 75 s on macOS, about 2 min on Linux). It is also the only connect bound of
+    // `IamPolicySource`, which shares this channel and has no `bounded` call.
+    let call_timeout = Duration::from_millis(cfg.call_timeout_ms);
+    let endpoint = endpoint.connect_timeout(call_timeout);
 
     let endpoint = match &cfg.tls {
         // Explicit loopback opt-out (G3's `validate` already proved the host is loopback): plain
@@ -254,7 +306,7 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
             client_cert_path,
             client_key_path,
         } => {
-            let tls = build_tls_config(ca_cert_path, client_cert_path, client_key_path)?;
+            let tls = build_tls_config(ca_cert_path, client_cert_path, client_key_path, call_timeout)?;
             endpoint.tls_config(tls).map_err(|e| IamError::Connect(format!("invalid IAM TLS config: {e}")))?
         }
     };
@@ -274,7 +326,9 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
 /// exactly one of the two is a misconfiguration and is rejected as [`IamError::Connect`]
 /// (both-or-neither). The pairing is checked BEFORE any file I/O so a mismatched config fails the
 /// same way whether or not the referenced files exist.
-fn build_tls_config(ca_cert_path: &Option<String>, client_cert_path: &Option<String>, client_key_path: &Option<String>) -> Result<ClientTlsConfig, IamError> {
+///
+/// `handshake_timeout` bounds the TLS handshake.
+fn build_tls_config(ca_cert_path: &Option<String>, client_cert_path: &Option<String>, client_key_path: &Option<String>, handshake_timeout: Duration) -> Result<ClientTlsConfig, IamError> {
     // Both-or-neither client cert/key pairing — validated first (fail fast, before file I/O).
     let identity = match (client_cert_path, client_key_path) {
         (Some(cert_path), Some(key_path)) => {
@@ -304,7 +358,32 @@ fn build_tls_config(ca_cert_path: &Option<String>, client_cert_path: &Option<Str
         tls = tls.identity(identity);
     }
 
-    Ok(tls)
+    // `connect_timeout` bounds the TCP connect only. This bounds the TLS handshake, so a server
+    // that accepts TCP and then sends nothing cannot hold a request.
+    Ok(tls.timeout(handshake_timeout))
+}
+
+/// Test helper, shared with the HTTP tests: an h2c server that answers every gRPC call with `200`
+/// and `application/grpc` headers, and then sends no message and no trailers. Only the whole-call
+/// bound can end such a call.
+#[cfg(test)]
+pub(crate) async fn headers_then_stall_server() -> std::net::SocketAddr {
+    use axum::body::Body;
+    use axum::http::{Response, header};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = axum::Router::new().fallback(|| async {
+        Response::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .body(Body::from_stream(futures::stream::pending::<Result<axum::body::Bytes, std::io::Error>>()))
+            .expect("a valid response")
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
 }
 
 #[cfg(test)]
@@ -467,6 +546,7 @@ mod tests {
             grpc_addr: "http://127.0.0.1:9090".to_string(),
             tls: IamTlsConfig::LoopbackInsecure,
             service_credential_file: None,
+            call_timeout_ms: 2000,
         };
         assert!(IamClient::connect(&cfg).await.is_ok(), "loopback-insecure connect is lazy and must not fail without a live server");
     }
@@ -496,9 +576,298 @@ mod tests {
                 client_key_path: None,
             },
             service_credential_file: None,
+            call_timeout_ms: 2000,
         };
         let err = IamClient::connect(&cfg).await.expect_err("a client cert without a key must be rejected");
         assert!(matches!(err, IamError::Connect(_)), "expected IamError::Connect for the mTLS pairing violation, got {err:?}");
+    }
+
+    // ---- the time bounds of one call (`iam.call_timeout_ms`) -------------------------------------
+
+    /// `call_timeout_ms` in the bound tests. It is far below the TCP connect timeout of the OS.
+    const SHORT_MS: u64 = 200;
+    /// The time a bounded call may take. It is a limit for a hang, not a measure of speed.
+    const BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn loopback(addr: impl std::fmt::Display) -> IamClientConfig {
+        IamClientConfig {
+            grpc_addr: format!("http://{addr}"),
+            tls: IamTlsConfig::LoopbackInsecure,
+            service_credential_file: None,
+            call_timeout_ms: SHORT_MS,
+        }
+    }
+
+    /// A TCP address whose connect hangs. The guards keep the listener and its queue alive.
+    struct HangingTarget {
+        addr: std::net::SocketAddr,
+        _listener: Option<tokio::net::TcpListener>,
+        _queued: Vec<std::net::TcpStream>,
+    }
+
+    /// Linux drops the SYN of a connect when the accept queue of a listener is full, so the
+    /// connect hangs. This needs no network. (macOS answers a full queue with a reset instead.)
+    #[cfg(target_os = "linux")]
+    fn hanging_tcp_target() -> HangingTarget {
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+        let listener = socket.listen(0).expect("listen");
+        let addr = listener.local_addr().expect("addr");
+        // Fill the accept queue. Nothing accepts, so the first connect that hangs marks it full.
+        let mut queued = Vec::new();
+        for _ in 0..16 {
+            match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)) {
+                Ok(stream) => queued.push(stream),
+                Err(_) => break,
+            }
+        }
+        HangingTarget {
+            addr,
+            _listener: Some(listener),
+            _queued: queued,
+        }
+    }
+
+    /// Other hosts: TEST-NET-1 (RFC 5737). It is never routed, so with a network the SYN gets
+    /// no answer and the connect hangs.
+    #[cfg(not(target_os = "linux"))]
+    fn hanging_tcp_target() -> HangingTarget {
+        HangingTarget {
+            addr: "192.0.2.1:1".parse().unwrap(),
+            _listener: None,
+            _queued: Vec::new(),
+        }
+    }
+
+    /// A local listener that accepts each connection and then sends nothing.
+    async fn silent_server() -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        addr
+    }
+
+    /// Run one IAM call with `call_timeout_ms = SHORT_MS`. It must end within `BUDGET`, with an error.
+    async fn bounded_call(cfg: IamClientConfig) -> tonic::Code {
+        let client = IamClient::connect(&cfg).await.expect("lazy connect");
+        let outcome = tokio::time::timeout(BUDGET, client.introspect_api_key("tok")).await;
+        let result = outcome.unwrap_or_else(|_| panic!("the IAM call to {} did not end within {BUDGET:?}", cfg.grpc_addr));
+        match result {
+            Err(IamError::Rpc(status)) => status.code(),
+            other => panic!("expected an IAM Rpc error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_call_timeout_bounds_a_tcp_connect_that_hangs() {
+        let target = hanging_tcp_target();
+        // Precondition: a plain TCP connect to the target hangs on this host. Without it, this
+        // test would pass with no bound at all. Where it does not hang, the test cannot prove
+        // the bound, so it ends here.
+        let probe = tokio::time::timeout(std::time::Duration::from_millis(500), tokio::net::TcpStream::connect(target.addr)).await;
+        if probe.is_ok() {
+            eprintln!("skipped: a TCP connect to {} does not hang on this host ({probe:?})", target.addr);
+            return;
+        }
+        let code = bounded_call(loopback(target.addr)).await;
+        assert!(matches!(code, tonic::Code::Unavailable | tonic::Code::DeadlineExceeded), "{code:?}");
+    }
+
+    #[tokio::test]
+    async fn the_call_timeout_bounds_a_tls_handshake_that_hangs() {
+        let addr = silent_server().await;
+        let mut cfg = loopback(addr);
+        cfg.grpc_addr = format!("https://{addr}");
+        cfg.tls = IamTlsConfig::Tls {
+            ca_cert_path: None,
+            client_cert_path: None,
+            client_key_path: None,
+        };
+        let code = bounded_call(cfg).await;
+        assert!(matches!(code, tonic::Code::Unavailable | tonic::Code::DeadlineExceeded), "{code:?}");
+    }
+
+    #[tokio::test]
+    async fn the_call_timeout_bounds_a_silent_h2c_server() {
+        let addr = silent_server().await;
+        assert_eq!(bounded_call(loopback(addr)).await, tonic::Code::DeadlineExceeded);
+    }
+
+    /// The whole-call bound is the only timer of a call. The thread is blocked past the bound, so
+    /// every timer of the call is due at the next poll. A second timer in the endpoint would win
+    /// with `Cancelled`.
+    #[tokio::test]
+    async fn a_late_poll_still_gives_deadline_exceeded() {
+        let addr = silent_server().await;
+        let call = tokio::spawn(bounded_call(loopback(addr)));
+        tokio::time::sleep(std::time::Duration::from_millis(SHORT_MS / 2)).await;
+        std::thread::sleep(std::time::Duration::from_millis(2 * SHORT_MS));
+        assert_eq!(call.await.expect("the call task"), tonic::Code::DeadlineExceeded);
+    }
+
+    /// The error text names the key and the limit, and no secret.
+    #[tokio::test]
+    async fn the_deadline_text_names_the_key_and_the_limit_and_no_secret() {
+        let addr = headers_then_stall_server().await;
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let caller = CallerCredential::Bearer("tok-secret".into());
+        let err = tokio::time::timeout(BUDGET, client.is_authorized_self(&caller, "p", "a", "r"))
+            .await
+            .expect("must end within the budget")
+            .expect_err("a stalled call is an error");
+        let IamError::Rpc(status) = err else { panic!("expected Rpc") };
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        assert!(status.message().contains("iam.call_timeout_ms") && status.message().contains("200"), "{status:?}");
+        assert!(!status.message().contains("secret"), "{status:?}");
+    }
+
+    /// Each of the four `Iam` methods has its own `bounded` call. The server answers with the
+    /// headers and then stalls, so only the whole-call bound can end a call. A method with no
+    /// bound runs into `BUDGET` and fails its own test.
+    async fn stalled_client() -> IamClient {
+        let addr = headers_then_stall_server().await;
+        IamClient::connect(&loopback(addr)).await.expect("lazy connect")
+    }
+
+    fn expect_deadline<T: std::fmt::Debug>(name: &str, outcome: Result<Result<T, IamError>, tokio::time::error::Elapsed>) {
+        let result = outcome.unwrap_or_else(|_| panic!("{name} did not end within {BUDGET:?}: it has no bound"));
+        match result {
+            Err(IamError::Rpc(status)) => assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{name}: {status:?}"),
+            other => panic!("{name}: expected a DeadlineExceeded Rpc error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn introspect_api_key_is_bounded() {
+        let client = stalled_client().await;
+        expect_deadline("introspect_api_key", tokio::time::timeout(BUDGET, client.introspect_api_key("tok")).await);
+    }
+
+    #[tokio::test]
+    async fn introspect_token_is_bounded() {
+        let client = stalled_client().await;
+        expect_deadline("introspect_token", tokio::time::timeout(BUDGET, client.introspect_token("tok", None)).await);
+    }
+
+    #[tokio::test]
+    async fn is_authorized_self_is_bounded() {
+        let client = stalled_client().await;
+        let caller = CallerCredential::ApiKey("k".into());
+        expect_deadline("is_authorized_self", tokio::time::timeout(BUDGET, client.is_authorized_self(&caller, "p", "a", "r")).await);
+    }
+
+    #[tokio::test]
+    async fn authorize_audited_is_bounded() {
+        let client = stalled_client().await;
+        let caller = CallerCredential::ApiKey("k".into());
+        expect_deadline(
+            "authorize_audited",
+            tokio::time::timeout(BUDGET, client.authorize_audited(&caller, "p", "a", "r", &BTreeMap::new())).await,
+        );
+    }
+
+    /// An h2c gRPC server that answers every call after `delay` with one empty message (every
+    /// field at its default, so `allowed = false`) and `grpc-status: 0`.
+    async fn delayed_answer_server(delay: Duration) -> std::net::SocketAddr {
+        use axum::body::Body;
+        use axum::http::{Response, header};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let app = axum::Router::new().fallback(move || async move {
+            tokio::time::sleep(delay).await;
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("grpc-status", "0")
+                .body(Body::from(vec![0u8; 5]))
+                .expect("a valid response")
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        addr
+    }
+
+    /// IAM can wait up to `AUDIT_WRITE_ALLOWANCE` for its audit insert after the decision. A
+    /// gateway limit of `call_timeout` alone would give a 503 after IAM committed the row.
+    #[tokio::test]
+    async fn authorize_audited_waits_for_the_audit_write_allowance() {
+        let addr = delayed_answer_server(Duration::from_millis(3 * SHORT_MS)).await;
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let caller = CallerCredential::ApiKey("k".into());
+        let answer = tokio::time::timeout(BUDGET, client.authorize_audited(&caller, "p", "a", "r", &BTreeMap::new()))
+            .await
+            .expect("must end within the budget");
+        assert!(matches!(answer, Ok(false)), "an answer after call_timeout but within the allowance must succeed: {answer:?}");
+    }
+
+    /// The same delay on a call without an audit write is a `DeadlineExceeded`.
+    #[tokio::test]
+    async fn is_authorized_self_gets_no_audit_write_allowance() {
+        let addr = delayed_answer_server(Duration::from_millis(3 * SHORT_MS)).await;
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let caller = CallerCredential::ApiKey("k".into());
+        expect_deadline("is_authorized_self", tokio::time::timeout(BUDGET, client.is_authorized_self(&caller, "p", "a", "r")).await);
+    }
+
+    /// The text of an audited call names the real limit that applied: the key, its value and the allowance.
+    #[tokio::test]
+    async fn the_audited_deadline_text_names_the_real_limit() {
+        let client = stalled_client().await;
+        let caller = CallerCredential::ApiKey("k".into());
+        let err = tokio::time::timeout(BUDGET, client.authorize_audited(&caller, "p", "a", "r", &BTreeMap::new()))
+            .await
+            .expect("must end within the budget")
+            .expect_err("a stalled call is an error");
+        let IamError::Rpc(status) = err else { panic!("expected Rpc") };
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        let allowance = AUDIT_WRITE_ALLOWANCE.as_millis().to_string();
+        assert!(status.message().contains("iam.call_timeout_ms (200 ms)") && status.message().contains(&allowance), "{status:?}");
+    }
+
+    // ---- the connect limit and the handshake limit, with no `bounded` -----------------------
+
+    /// One raw generated call on the channel of `build_channel`, with no `bounded` around it. The
+    /// stop is a limit for a hang, not a measure of speed.
+    async fn raw_call(cfg: &IamClientConfig) -> Result<(), tonic::Status> {
+        let channel = build_channel(cfg).expect("lazy channel");
+        let mut authn = AuthnServiceClient::new(channel);
+        let outcome = tokio::time::timeout(BUDGET, authn.introspect_api_key(introspect_request("tok"))).await;
+        outcome
+            .unwrap_or_else(|_| panic!("the raw call to {} did not end within {BUDGET:?}: the channel has no bound", cfg.grpc_addr))
+            .map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn the_channel_connect_limit_ends_a_connect_that_hangs() {
+        let target = hanging_tcp_target();
+        let probe = tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(target.addr)).await;
+        if probe.is_ok() {
+            eprintln!("skipped: a TCP connect to {} does not hang on this host ({probe:?})", target.addr);
+            return;
+        }
+        let status = raw_call(&loopback(target.addr)).await.expect_err("a hanging connect is an error");
+        assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
+    }
+
+    #[tokio::test]
+    async fn the_channel_handshake_limit_ends_a_tls_handshake_that_hangs() {
+        let addr = silent_server().await;
+        let mut cfg = loopback(addr);
+        cfg.grpc_addr = format!("https://{addr}");
+        cfg.tls = IamTlsConfig::Tls {
+            ca_cert_path: None,
+            client_cert_path: None,
+            client_key_path: None,
+        };
+        let status = raw_call(&cfg).await.expect_err("a hanging handshake is an error");
+        assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
     }
 
     #[test]

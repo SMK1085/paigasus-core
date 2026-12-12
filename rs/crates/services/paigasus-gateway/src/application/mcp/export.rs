@@ -65,16 +65,7 @@ impl Upstream {
     /// the route URL only.
     async fn close(&mut self) {
         if let Some(session) = self.session.take() {
-            // The DELETE runs on its own task: a caller that drops this future does not cancel it.
-            let task = tokio::spawn(close_session(
-                Arc::clone(&self.clients),
-                self.org,
-                self.url.clone(),
-                self.credential.clone(),
-                self.version.clone(),
-                session,
-            ));
-            let _ = task.await;
+            close_session_detached(Arc::clone(&self.clients), self.org, self.url.clone(), self.credential.clone(), self.version.clone(), session).await;
         }
     }
 }
@@ -90,6 +81,13 @@ impl Drop for Upstream {
     }
 }
 
+/// Run [`close_session`] on its own task and wait for it: a caller that drops this future does not
+/// cancel the `DELETE`. The wait is at most [`CLOSE_SESSION_TIMEOUT`].
+pub(super) async fn close_session_detached(clients: Arc<McpClients>, org: Uuid, url: reqwest::Url, credential: Option<SecretString>, version: Option<HeaderValue>, session: HeaderValue) {
+    let _ = tokio::spawn(close_session(clients, org, url, credential, version, session)).await;
+}
+
+/// Send `DELETE` for `session`. The credential goes to `url` only. A failure is logged only.
 async fn close_session(clients: Arc<McpClients>, org: Uuid, url: reqwest::Url, credential: Option<SecretString>, version: Option<HeaderValue>, session: HeaderValue) {
     let request = UpstreamRequest {
         method: Method::DELETE,
@@ -103,8 +101,8 @@ async fn close_session(clients: Arc<McpClients>, org: Uuid, url: reqwest::Url, c
     };
     match tokio::time::timeout(CLOSE_SESSION_TIMEOUT, clients.send(org, &url, request)).await {
         Ok(Ok(_)) => {}
-        Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(url.as_str()), refusal = ?refusal, "MCP export session DELETE failed"),
-        Err(_) => tracing::debug!(target_url = %redact_url(url.as_str()), "MCP export session DELETE timed out"),
+        Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(url.as_str()), refusal = ?refusal, "MCP session DELETE failed"),
+        Err(_) => tracing::debug!(target_url = %redact_url(url.as_str()), "MCP session DELETE timed out"),
     }
 }
 
@@ -272,4 +270,42 @@ impl McpProxy {
 fn too_many(retry_after: Option<&HeaderValue>) -> Failed {
     let secs = retry_after.and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1);
     GatewayError::RateLimited { retry_after_secs: secs }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use futures::FutureExt;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::config::{McpConfig, PrivateTarget};
+
+    /// A caller that drops the close future after one poll does not cancel the `DELETE`.
+    #[tokio::test]
+    async fn a_dropped_close_still_sends_the_delete() {
+        let listener = TcpListener::bind("[::1]:0").await.expect("bind a loopback listener");
+        let url = reqwest::Url::parse(&format!("http://{}/mcp", listener.local_addr().unwrap())).unwrap();
+        let org = Uuid::from_u128(7);
+        let cfg = McpConfig {
+            enabled: true,
+            private_target: vec![PrivateTarget {
+                org,
+                cidrs: vec!["::1/128".to_owned()],
+            }],
+            ..McpConfig::default()
+        };
+        let clients = Arc::new(McpClients::build(&cfg, Vec::new(), Arc::new(paigasus_net_guard::SystemLookup)).expect("the MCP clients build"));
+        let mut close = Box::pin(close_session_detached(clients, org, url, None, None, HeaderValue::from_static("s-dropped")));
+        assert!(close.as_mut().now_or_never().is_none(), "the close waits for the answer");
+        drop(close);
+        let (mut conn, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await.expect("a connection in 2 s").expect("accept");
+        let mut buf = vec![0u8; 2048];
+        let n = tokio::time::timeout(Duration::from_secs(2), conn.read(&mut buf)).await.expect("bytes in 2 s").expect("read");
+        let text = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+        assert!(text.starts_with("delete "), "{text}");
+        assert!(text.contains("s-dropped"), "{text}");
+    }
 }

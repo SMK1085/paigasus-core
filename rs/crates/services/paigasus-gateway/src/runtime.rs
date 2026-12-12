@@ -76,9 +76,10 @@ pub const DECISION_LOG_DRAIN_BUDGET: Duration = Duration::from_secs(2);
 ///   first `changed().await` correctly waits.
 /// - `charges`: the Redis limit store's spawned charges (SMA-677 D16). After the servers drain,
 ///   they get at most [`CHARGE_DRAIN_BUDGET`]; the rest are counted as dropped.
-/// - `history`: the settle and append tasks of the tool history (SMA-753). They drain together with the charges, for at
-///   most [`CHARGE_DRAIN_BUDGET`] in all. A settle that still runs is lost and logged. It leaves its events `pending`,
-///   and `pending` events still count.
+/// - `history`: the settle, append and observe tasks of the tool history (SMA-753). They drain together with the
+///   charges, for at most [`CHARGE_DRAIN_BUDGET`] in all. A settle that still runs is lost and logged. It leaves its
+///   events `pending`, and `pending` events still count. An observe task can wait for a settle, so one slow MCP call
+///   can count as two lost tasks. A lost observe task loses the observed result event.
 /// - `decision_log`: the writer and the relay run outside `servers`, on a shutdown watch of their own (P-18).
 ///   They drain last, after the servers and after the charges, because a server that stops can still
 ///   record a decision. They get at most [`DECISION_LOG_DRAIN_BUDGET`]. They never end the gateway.
@@ -275,7 +276,7 @@ async fn drain_history(history: &TaskTracker, budget: Duration) -> usize {
     let lost = history.len();
     tracing::warn!(
         lost,
-        "shutdown: tool history tasks still running after the drain budget were lost (a lost settle leaves its events pending)"
+        "shutdown: tool history tasks still running after the drain budget were lost (a lost settle leaves its events pending, and a lost observe task loses the observed result)"
     );
     lost
 }

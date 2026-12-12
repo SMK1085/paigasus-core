@@ -48,6 +48,9 @@ organization archives the account.
 ```toml
 [iam]
 service_credential_file = "/run/secrets/paigasus-gateway-iam-key"
+# call_timeout_ms = 2000   # Optional. 100 to 30000. The time limit of one authentication or
+                           # authorization call. The policy fetches use tool_policy.load_timeout_ms
+                           # and take only the connect and handshake limits from this key.
 
 [tool_interception]
 enabled = true   # Tool policies need tool interception.
@@ -1778,7 +1781,8 @@ shows the target through `redact_url`, with the path removed.
 ### Streams and limits
 
 - The request rate limit applies to each `POST`, `GET` and `DELETE` on `/mcp/{label}`, with the same
-  key as on the LLM path. A spent token budget does not block MCP. MCP calls charge no tokens.
+  key as on the LLM path. A request for an unknown label also uses the request rate. A spent token
+  budget does not block MCP. MCP calls charge no tokens.
 - **The stream caps.** Each client `POST` that carries a JSON-RPC id, except `initialize`, takes a
   stream slot before the gateway sends it. So an open JSON call counts too, not only an SSE stream.
   A `GET` stream takes a slot for its whole life. With `max_streams_per_principal` open slots, the

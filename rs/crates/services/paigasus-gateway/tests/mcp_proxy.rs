@@ -22,6 +22,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::StreamExt;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
@@ -36,6 +37,7 @@ use paigasus_gateway::domain::limits::{BudgetPeriod, FailedCheck, LimitDecision,
 use paigasus_gateway::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::OnUnavailable;
+use paigasus_observability::names;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::{Value, json};
 use support::limits::{Sent, limits, openai, rules};
@@ -48,6 +50,7 @@ const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
 const ORG_B: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000b2);
 const ROOT_PRN: &str = "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000";
+const TEAM_PRN: &str = "prn:pgs:iam::0190a100-0000-7000-8000-0000000000a1:team/0190a1c3-0000-7000-8000-0000000000d4";
 const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000001";
 const CALLER_KEY: &str = "pgs_sk_caller-key-9c1d";
 const CRED: &str = "Bearer cred-7f3a";
@@ -63,6 +66,8 @@ struct McpIam {
     scope: String,
     allowed: Vec<&'static str>,
     asked: Mutex<Vec<String>>,
+    /// The (action, resource PRN) pair of every self-query.
+    resources: Mutex<Vec<(String, String)>>,
 }
 
 #[async_trait::async_trait]
@@ -83,8 +88,9 @@ impl Iam for McpIam {
         unreachable!("the MCP routes never export")
     }
 
-    async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, _resource_prn: &str) -> Result<bool, IamError> {
+    async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
         self.asked.lock().unwrap().push(action.to_owned());
+        self.resources.lock().unwrap().push((action.to_owned(), resource_prn.to_owned()));
         Ok(self.allowed.contains(&action))
     }
 
@@ -189,6 +195,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         scope: opts.scope.to_owned(),
         allowed: opts.allowed.clone(),
         asked: Mutex::new(Vec::new()),
+        resources: Mutex::new(Vec::new()),
     });
     let mcp = opts.mcp_enabled.then(|| {
         let cfg = McpConfig {
@@ -521,6 +528,220 @@ async fn a_refused_initialize_answer_closes_the_session() {
         assert_eq!(recorded.len(), 2, "{recorded:?}");
         assert_eq!((recorded[1].method.as_str(), recorded[1].header("mcp-session-id")), ("DELETE", Some("s-refused")));
     }
+}
+
+/// An `initialize` answer that holds no response (not JSON, or an SSE stream that ends with no
+/// response) still closes the session that came with it. The client gets no session id.
+#[tokio::test]
+async fn an_initialize_answer_with_no_response_closes_the_session() {
+    let cases: Vec<(&str, Reply)> = vec![("malformed JSON", Reply::json("{not json")), ("SSE with no response", Reply::sse(format!("data: {PROGRESS}\n\n")))];
+    for (name, reply) in cases {
+        let reply = reply.header("mcp-session-id", "s-lost");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE)).await;
+        assert_eq!(sent.json()["error"]["data"]["reason"], UNAVAILABLE_REASON, "{name}: {}", sent.text());
+        assert_eq!(sent.header("mcp-session-id"), "", "{name}: the client never gets the closed session");
+        let recorded = h.mock.recorded();
+        let deletes: Vec<_> = recorded.iter().filter(|r| r.method == "DELETE").collect();
+        assert_eq!(deletes.len(), 1, "{name}: {recorded:?}");
+        assert_eq!(deletes[0].header("mcp-session-id"), Some("s-lost"), "{name}");
+    }
+}
+
+/// The number of upstream samples since the last read. The recorder drains a histogram when it is
+/// read. An upstream request that ran to the end records one sample; a cancelled one records none.
+fn upstream_samples(snapshotter: &Snapshotter) -> usize {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS)
+        .map(|(_, _, _, value)| match value {
+            DebugValue::Histogram(samples) => samples.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Wait until `want` upstream requests ran to the end, at most 3 s. Returns the count at the end.
+async fn wait_for_samples(snapshotter: &Snapshotter, want: usize) -> usize {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut got = 0;
+    loop {
+        got += upstream_samples(snapshotter);
+        if got >= want || tokio::time::Instant::now() >= deadline {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The mock `DELETE` of the session `session`, within `within`, or `None`.
+async fn wait_for_delete(h: &Harness, session: &str, within: Duration) -> Option<McpRecorded> {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(d) = h.mock.recorded().into_iter().find(|r| r.method == "DELETE" && r.header("mcp-session-id") == Some(session)) {
+            return Some(d);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Poll `req` until the gateway has the answer head of the server (one upstream sample), then drop
+/// it: the client leaves. The gateway records the sample when the head arrives, and the guard of the
+/// session is set in the same poll, so the drop never comes before the guard.
+async fn leave_after_the_head(h: &Harness, snapshotter: &Snapshotter, req: Request<Body>, name: &str) {
+    let mut req = Box::pin(h.app.clone().oneshot(req));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut got = 0;
+    while got < 1 {
+        tokio::select! {
+            _ = req.as_mut() => panic!("{name}: the request ended before the client left"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        got += upstream_samples(snapshotter);
+        assert!(tokio::time::Instant::now() < deadline, "{name}: the answer head never arrived");
+    }
+    drop(req);
+}
+
+/// A client that goes away while the server holds the body of the `initialize` answer back: the
+/// session that the answer head gave still ends, with one `DELETE`.
+#[tokio::test]
+async fn a_client_that_leaves_during_the_initialize_body_ends_the_session() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let held = init_result("2025-11-25");
+    let (first, rest) = held.split_at(10);
+    let (first, rest) = (first.to_owned(), rest.to_owned());
+    let sse_first = format!("data: {PROGRESS}\n\n");
+    let sse_rest = format!("data: {held}\n\n");
+    let cases: Vec<(&str, Reply)> = vec![
+        ("JSON", Reply::json(first).then(Duration::ZERO, rest).gated(gate.clone())),
+        ("SSE", Reply::sse(sse_first).then(Duration::ZERO, sse_rest).gated(gate.clone())),
+    ];
+    for (name, reply) in cases {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let reply = reply.header("mcp-session-id", "s-gone");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        leave_after_the_head(&h, &snapshotter, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE), name).await;
+        let delete = wait_for_delete(&h, "s-gone", Duration::from_secs(5)).await;
+        let delete = delete.unwrap_or_else(|| panic!("{name}: no DELETE for the session: {:?}", h.mock.recorded()));
+        assert_eq!(delete.header("authorization"), Some(CRED), "{name}");
+        assert_eq!(delete.header("mcp-protocol-version"), Some(VERSION), "{name}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(h.mock.recorded().iter().filter(|r| r.method == "DELETE").count(), 1, "{name}: one DELETE");
+    }
+}
+
+/// A client that sends `initialize` with its live session `s-live`, and a server that repeats `s-live`:
+/// the gateway never closes a session that the client already had. The client leaves during the
+/// body, or the answer is refused: no `DELETE`. The check waits 400 ms after the last event.
+#[tokio::test]
+async fn a_repeated_session_id_is_never_closed() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let held = init_result("2025-11-25");
+    let (first, rest) = held.split_at(10);
+    let (first, rest) = (first.to_owned(), rest.to_owned());
+    // (name, the server reply, does the client leave during the body)
+    let cases: Vec<(&str, Reply, bool)> = vec![
+        ("leaves during the JSON body", Reply::json(first).then(Duration::ZERO, rest).gated(gate.clone()), true),
+        ("refused version", Reply::json(init_result("2025-03-26")), false),
+        ("malformed answer", Reply::json("{not json"), false),
+    ];
+    let mut closed: Vec<&str> = Vec::new();
+    for (name, reply, leaves) in cases {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let reply = reply.header("mcp-session-id", "s-live");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let req = request("POST", "github", &[("mcp-protocol-version", ""), ("mcp-session-id", "s-live")], INITIALIZE);
+        if leaves {
+            leave_after_the_head(&h, &snapshotter, req, name).await;
+        } else {
+            let sent = send(&h.app, req).await;
+            assert_eq!(sent.status, StatusCode::OK, "{name}: {}", sent.text());
+        }
+        if wait_for_delete(&h, "s-live", Duration::from_millis(400)).await.is_some() {
+            closed.push(name);
+        }
+    }
+    assert!(closed.is_empty(), "the live session was closed in these cases: {closed:?}");
+}
+
+/// A client with an old session `s-old` and a server that gives a new one: the new session is not
+/// the client's, so a refused answer ends it with one `DELETE`.
+#[tokio::test]
+async fn a_new_session_id_is_closed_when_the_answer_is_refused() {
+    let h = harness(Opts::default(), |r| {
+        if r.method == "DELETE" {
+            Reply::status(200)
+        } else {
+            Reply::json(init_result("2025-03-26")).header("mcp-session-id", "s-new")
+        }
+    })
+    .await;
+    let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", ""), ("mcp-session-id", "s-old")], INITIALIZE)).await;
+    assert_eq!(sent.json()["error"]["data"]["reason"], "mcp-protocol-unsupported", "{}", sent.text());
+    let recorded = h.mock.recorded();
+    let deletes: Vec<_> = recorded.iter().filter(|r| r.method == "DELETE").collect();
+    assert_eq!(deletes.len(), 1, "{recorded:?}");
+    assert_eq!(deletes[0].header("mcp-session-id"), Some("s-new"));
+}
+
+/// A successful `initialize` hands the session to the client: no `DELETE` arrives, neither at once
+/// nor later. The check runs for 400 ms after the answer, longer than the close of a refused one.
+#[tokio::test]
+async fn a_successful_initialize_sends_no_delete() {
+    let init = init_result("2025-11-25");
+    let cases: Vec<(&str, Reply)> = vec![("JSON", Reply::json(init.clone())), ("SSE", Reply::sse(format!("data: {init}\n\n")))];
+    for (name, reply) in cases {
+        let reply = reply.header("mcp-session-id", "s-kept");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE)).await;
+        assert_eq!(sent.status, StatusCode::OK, "{name}: {}", sent.text());
+        assert_eq!(sent.header("mcp-session-id"), "s-kept", "{name}: the client gets its session");
+        assert!(wait_for_delete(&h, "s-kept", Duration::from_millis(400)).await.is_none(), "{name}: {:?}", h.mock.recorded());
+        assert_eq!(h.mock.recorded().len(), 1, "{name}");
+    }
+}
+
+/// A client that goes away while the gateway waits for the `DELETE` of a refused session does not
+/// cancel it: the `DELETE` runs to its answer.
+#[tokio::test]
+async fn a_request_dropped_during_the_close_still_ends_the_session() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let h = harness(Opts::default(), |r| {
+        if r.method == "DELETE" {
+            Reply::status(200).delayed(Duration::from_millis(500))
+        } else {
+            Reply::json(init_result("2025-03-26")).header("mcp-session-id", "s-closing")
+        }
+    })
+    .await;
+    let mut req = Box::pin(h.app.clone().oneshot(request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE)));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::select! {
+            _ = req.as_mut() => panic!("the request ended before the DELETE arrived"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        if h.mock.recorded().iter().any(|r| r.method == "DELETE") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no DELETE arrived");
+    }
+    // The client leaves while the DELETE waits for its answer.
+    drop(req);
+    // The DELETE ran to its answer: the client of the gateway records one sample for it.
+    assert_eq!(wait_for_samples(&snapshotter, 2).await, 2, "the DELETE was cancelled with the request");
 }
 
 /// The `DELETE` of a refused session is bounded: a slow server does not hold the client's answer
@@ -1539,6 +1760,104 @@ async fn the_request_rate_limit_applies_to_get_and_delete() {
         assert_eq!(code(&sent), "rate-limited");
     }
     assert_eq!(h.mock.count(), 2);
+}
+
+#[tokio::test]
+async fn an_unknown_label_uses_the_request_rate() {
+    let h = harness(
+        Opts {
+            limits: Some(limits(rules(Some(2), None, None), Arc::new(MemoryLimitStore::new()))),
+            ..Opts::default()
+        },
+        list_ok,
+    )
+    .await;
+    for _ in 0..2 {
+        let sent = send(&h.app, request("POST", "nope", &[], LIST)).await;
+        assert_eq!(sent.status, StatusCode::NOT_FOUND, "{}", sent.text());
+    }
+    let third = send(&h.app, request("POST", "nope", &[], LIST)).await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS, "{}", third.text());
+    assert_eq!(code(&third), "rate-limited");
+    // The 429 shows nothing about the label: a known label gets the same answer.
+    let known = send(&h.app, request("POST", "github", &[], LIST)).await;
+    assert_eq!(known.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(known.body, third.body, "the 429 body does not depend on the label");
+    // Only the ids of the request differ.
+    let stable = |sent: &Sent| {
+        let mut pairs: Vec<(String, String)> = sent
+            .headers
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "paigasus-request-id" | "paigasus-correlation-id" | "date"))
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap_or_default().to_owned()))
+            .collect();
+        pairs.sort();
+        pairs
+    };
+    assert_eq!(stable(&known), stable(&third), "the 429 headers do not depend on the label");
+    assert_eq!(h.mock.count(), 0);
+}
+
+/// The org check comes before the limiter. A scope with no org gets 404 and uses no rate, so the
+/// counter of unscoped requests stays at zero.
+#[tokio::test]
+async fn a_scope_with_no_org_gets_404_and_uses_no_request_rate() {
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let h = harness(
+        Opts {
+            scope: ROOT_PRN,
+            limits: Some(limits(rules(Some(1), None, None), Arc::new(MemoryLimitStore::new()))),
+            ..Opts::default()
+        },
+        list_ok,
+    )
+    .await;
+    for _ in 0..3 {
+        let sent = post(&h, LIST).await;
+        assert_eq!(sent.status, StatusCode::NOT_FOUND, "{}", sent.text());
+        assert_eq!(code(&sent), "mcp-server-not-found");
+    }
+    let unscoped: Vec<_> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(k, ..)| k.key().name() == "gateway_limit_unscoped_requests_total")
+        .collect();
+    assert!(unscoped.is_empty(), "no unscoped request is counted: {unscoped:?}");
+    assert_eq!(h.mock.count(), 0);
+}
+
+/// A 503 from the registry also uses one unit of the request rate.
+#[tokio::test]
+async fn a_registry_failure_uses_the_request_rate() {
+    let h = harness(
+        Opts {
+            registry_fails: true,
+            limits: Some(limits(rules(Some(2), None, None), Arc::new(MemoryLimitStore::new()))),
+            ..Opts::default()
+        },
+        list_ok,
+    )
+    .await;
+    for _ in 0..2 {
+        let sent = post(&h, LIST).await;
+        assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{}", sent.text());
+        assert_eq!(code(&sent), "mcp-registry-unavailable");
+    }
+    let third = post(&h, LIST).await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS, "{}", third.text());
+    assert_eq!(code(&third), "rate-limited");
+}
+
+#[tokio::test]
+async fn a_team_key_asks_invoke_mcp_tool_on_its_own_scope() {
+    for method in ["POST", "GET", "DELETE"] {
+        let h = harness(Opts { scope: TEAM_PRN, ..Opts::default() }, |_| Reply::status(405)).await;
+        let _ = send(&h.app, request(method, "github", &[], LIST)).await;
+        assert_eq!(*h.iam.resources.lock().unwrap(), vec![("InvokeMcpTool".to_owned(), TEAM_PRN.to_owned())], "{method}");
+    }
 }
 
 #[tokio::test]
