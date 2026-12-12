@@ -149,6 +149,10 @@ impl UserDirectoryService {
     /// Trims `scope_prn`, parses it as a tenancy node (syntax only), and authorizes: an empty
     /// scope needs `SearchUsers` at the root, a set scope needs `ListMemberships` on the STORED
     /// node. `operation` is the RPC name for the mismatch warning line.
+    ///
+    /// Limit: the pin test `every_role_that_lists_memberships_also_lists_role_grants` covers only the
+    /// `system_roles()` templates. A static policy written with `PutPolicy` that permits
+    /// `ListMemberships` without `ListRoleGrants` lets its holder see users who hold only a node grant.
     async fn authorize_scope(&self, actor: &Prn, scope_prn: &str, operation: &'static str) -> Result<Option<TenancyNodeRef>, TenancyError> {
         let scope_prn = scope_prn.trim();
         let claimed = if scope_prn.is_empty() {
@@ -168,6 +172,10 @@ impl UserDirectoryService {
 
     /// Returns the users among `principal_prns` that are users in scope. The order is not
     /// defined. Module docs give the order of the steps.
+    ///
+    /// The scope check needs `ListMemberships`, but the result also shows users who hold only a node
+    /// grant. The pin test in `paigasus-iam-core` covers only the `system_roles()` templates. A static
+    /// policy from `PutPolicy` that permits `ListMemberships` without `ListRoleGrants` shows those users too.
     pub async fn batch_get(&self, actor: &Prn, scope_prn: &str, principal_prns: &[String]) -> Result<Vec<UserSummary>, TenancyError> {
         let scope = self.authorize_scope(actor, scope_prn, "BatchGetUsers").await?;
         if principal_prns.is_empty() || principal_prns.len() > MAX_BATCH_PRNS {

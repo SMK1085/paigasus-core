@@ -2742,11 +2742,6 @@ export const ChangeUserEmailResponseSchema: GenMessage<ChangeUserEmailResponse> 
  * audit record. An empty scope_prn means unset (the sentinel rule of this
  * file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
  * is set only when the page came back full.
- * BatchGetUsers returns the users for 1 to 200 principal PRNs. Authorization is
- * the same as SearchUsers (empty scope_prn = Root). IAM leaves out every PRN
- * that is not a user in scope, with no error. The order of users is not
- * defined. In scope means a membership or a role grant on the scope node or on
- * a node below it. This rule also applies to the scoped SearchUsers.
  *
  * @generated from message paigasus.iam.v1.UserSummary
  */
@@ -2873,6 +2868,10 @@ export const LookupUserForMembershipResponseSchema: GenMessage<LookupUserForMemb
   messageDesc(file_paigasus_iam_v1_iam, 112);
 
 /**
+ * Request for BatchGetUsers. Authorization is the same as SearchUsers (empty
+ * scope_prn = Root). principal_prns must hold 1 to 200 entries, counted before
+ * duplicates are removed.
+ *
  * @generated from message paigasus.iam.v1.BatchGetUsersRequest
  */
 export type BatchGetUsersRequest = Message<"paigasus.iam.v1.BatchGetUsersRequest"> & {
@@ -6583,6 +6582,12 @@ export const UserService: GenService<{
     output: typeof LookupUserForMembershipResponseSchema;
   },
   /**
+   * Returns the users among the given principal PRNs that are users in scope. IAM
+   * leaves out every PRN that is not a user in scope, with no error. The order
+   * of users is not defined. In scope means a membership or a role grant on the
+   * scope node or on a node below it. This rule also applies to the scoped
+   * SearchUsers.
+   *
    * @generated from rpc paigasus.iam.v1.UserService.BatchGetUsers
    */
   batchGetUsers: {

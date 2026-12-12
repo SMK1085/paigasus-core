@@ -1330,6 +1330,10 @@ mod tests {
     /// SMA-933 spec 6.2: BatchGetUsers and the scoped SearchUsers show grant-only principals to a
     /// holder of ListMemberships. That shows nothing new only while every such role also holds
     /// ListRoleGrants at the same node.
+    ///
+    /// Limit: this test covers only the `system_roles()` templates. A static policy written with
+    /// `PutPolicy` that permits `ListMemberships` without `ListRoleGrants` lets its holder see users
+    /// who hold only a node grant.
     #[test]
     fn every_role_that_lists_memberships_also_lists_role_grants() {
         for r in system_roles() {

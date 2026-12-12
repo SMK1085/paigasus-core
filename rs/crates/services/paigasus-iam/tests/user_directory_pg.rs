@@ -565,7 +565,7 @@ async fn get_many_returns_each_user_once() {
 }
 
 #[tokio::test]
-async fn get_many_with_two_hundred_prns_binds_every_placeholder() {
+async fn get_many_with_two_hundred_prns_returns_every_match() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
     };

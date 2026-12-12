@@ -7,8 +7,8 @@
 //! - The scope predicate is `EXISTS` over `"membership"` OR `EXISTS` over `"role_grant"`, not a
 //!   join. A user with three memberships and two grants in scope is still one row. A Root grant
 //!   never matches a node scope, because its scope id columns are NULL.
-//! - `get_many` reads the same rows by PRN (`p.prn IN (…)`) with the same scope predicate. Each
-//!   PRN binds as a text value, so a PRN with a region slot does not match a stored PRN.
+//! - `get_many` reads the same rows by PRN (`p.prn = ANY($1)`) with the same scope predicate. The
+//!   PRNs bind as one text array, so the parameter count does not grow with the input, and a PRN with a region slot does not match a stored PRN.
 //! - The order and the keyset cursor use `COLLATE "C"`, so they compare in byte order. The
 //!   in-memory fake sorts by bytes too.
 //! - Only the `"user"` table is read, so a service account never matches.
@@ -64,6 +64,10 @@ fn search_sql(scope_predicate: &str) -> String {
 
 /// The scope filter for `u.principal_id`, with `$<param>` as the node uuid. It is
 /// `AND (EXISTS membership … OR EXISTS role_grant …)` over the same node set for both tables.
+///
+/// Limit: the pin test `every_role_that_lists_memberships_also_lists_role_grants` covers only the
+/// `system_roles()` templates. A static policy written with `PutPolicy` that permits
+/// `ListMemberships` without `ListRoleGrants` lets its holder see users who hold only a node grant.
 fn scope_predicate(node: &TenancyNodeRef, param: usize) -> String {
     let n = format!("${param}");
     let node_set = |org: &str, team: &str, project: &str| match node {
@@ -81,13 +85,13 @@ fn scope_predicate(node: &TenancyNodeRef, param: usize) -> String {
     )
 }
 
-/// The batch statement: `p.prn IN ($1, …, $n)`, then the scope predicate on `$n+1`.
-fn batch_sql(n_prns: usize, scope_predicate: &str) -> String {
-    let placeholders = (1..=n_prns).map(|i| format!("${i}")).collect::<Vec<_>>().join(", ");
+/// The batch statement: `p.prn = ANY($1)`, where `$1` is one text array. The scope predicate, if
+/// any, binds its node uuid at `$2`. The parameter count does not depend on the number of PRNs.
+fn batch_sql(scope_predicate: &str) -> String {
     format!(
         r#"SELECT p.prn AS prn, u.email AS email, u.display_name AS display_name, p.status AS status
   FROM "user" u JOIN "principal" p ON p.id = u.principal_id
- WHERE p.prn IN ({placeholders})
+ WHERE p.prn = ANY($1::text[])
    {scope_predicate}"#
     )
 }
@@ -142,15 +146,16 @@ impl UserDirectory for PgUserDirectory {
         if query.prns.is_empty() {
             return Ok(Vec::new());
         }
-        let mut values: Vec<Value> = query.prns.iter().map(|p| p.canonical().into()).collect();
+        let prns: Vec<String> = query.prns.iter().map(PrincipalId::canonical).collect();
+        let mut values: Vec<Value> = vec![prns.into()];
         let predicate = match &query.scope {
             None => String::new(),
             Some(node) => {
                 values.push(node.resource_uuid().into());
-                scope_predicate(node, query.prns.len() + 1)
+                scope_predicate(node, 2)
             }
         };
-        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, batch_sql(query.prns.len(), &predicate), values);
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, batch_sql(&predicate), values);
         let rows = self.db.query_all_raw(stmt).await.map_err(map_err)?;
         rows.iter().map(summary_from_row).collect()
     }
@@ -181,8 +186,9 @@ mod tests {
     }
 
     #[test]
-    fn batch_sql_numbers_one_placeholder_for_each_prn() {
-        let sql = batch_sql(3, "");
-        assert!(sql.contains("p.prn IN ($1, $2, $3)"), "{sql}");
+    fn batch_sql_binds_all_prns_as_one_array() {
+        let sql = batch_sql("");
+        assert!(sql.contains("p.prn = ANY($1::text[])"), "{sql}");
+        assert!(!sql.contains("$2"), "{sql}");
     }
 }
