@@ -537,13 +537,21 @@ impl McpProxy {
             let body = relay_stream(response.into_stream(), Some(pending), ctx);
             return Ok(McpAnswer::Stream { session, body: Box::pin(body) });
         }
+        // A refused `initialize` answer may carry a session: end it, the client never gets its id.
+        let refused_session = session.clone().filter(|_| sent_class == Class::Initialize);
         if !is_json(content_type.as_ref()) {
             tracing::warn!(target_url = %redact_url(call.route.url.as_str()), "MCP answer is neither application/json nor text/event-stream");
+            if let Some(session) = refused_session {
+                self.close_session(call, headers, session).await;
+            }
             return Err(GatewayError::McpUpstreamUnavailable);
         }
         let bytes = match response.read_capped(self.settings.max_response_bytes).await {
             Ok(bytes) => bytes,
             Err(refusal) => {
+                if let Some(session) = refused_session {
+                    self.close_session(call, headers, session).await;
+                }
                 // § 5.5.4: a call result over the cap cannot be scanned; it gets the notice.
                 if let (Refusal::Cap, Some(Held::Call(held))) = (&refusal, &held) {
                     count(Direction::ToClient, Class::Response.as_str(), "rewritten");

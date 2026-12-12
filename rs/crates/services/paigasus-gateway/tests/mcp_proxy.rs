@@ -497,6 +497,32 @@ async fn an_initialize_answer_with_another_id_closes_the_session() {
     assert_eq!((recorded[1].method.as_str(), recorded[1].header("mcp-session-id")), ("DELETE", Some("s-mis")));
 }
 
+/// An `initialize` answer that the gateway refuses (over the body cap, or neither JSON nor SSE)
+/// still closes the session that came with it: the client never gets its id.
+#[tokio::test]
+async fn a_refused_initialize_answer_closes_the_session() {
+    let big = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"pad\":\"{}\"}}}}", "x".repeat(2048));
+    let cases: Vec<(Opts, Reply)> = vec![
+        (
+            Opts {
+                max_response_bytes: 1024,
+                ..Opts::default()
+            },
+            Reply::json(big),
+        ),
+        (Opts::default(), Reply::with_body(200, "text/plain", init_result("2025-11-25"))),
+    ];
+    for (opts, reply) in cases {
+        let reply = reply.header("mcp-session-id", "s-refused");
+        let h = harness(opts, move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE)).await;
+        assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+        let recorded = h.mock.recorded();
+        assert_eq!(recorded.len(), 2, "{recorded:?}");
+        assert_eq!((recorded[1].method.as_str(), recorded[1].header("mcp-session-id")), ("DELETE", Some("s-refused")));
+    }
+}
+
 /// The `DELETE` of a refused session is bounded: a slow server does not hold the client's answer
 /// for `json_timeout_ms`.
 #[tokio::test]
