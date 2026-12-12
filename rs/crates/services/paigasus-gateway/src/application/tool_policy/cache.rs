@@ -839,19 +839,18 @@ impl PolicyCache {
             };
             (floor, inner.tenants.keys().copied().collect::<Vec<_>>())
         };
-        // Tenant sets compile against the floor, so with no floor there is nothing to reload.
-        if let Some(floor) = floor {
-            futures::stream::iter(orgs)
-                .for_each_concurrent(REFRESH_CONCURRENCY, |org| {
-                    let floor = floor.clone();
-                    async move {
-                        if !self.refresh_entry(Key::Tenant(org), Some(floor)).await {
-                            counter!(names::GATEWAY_TOOL_POLICY_REFRESH_ERRORS_TOTAL).increment(1);
-                        }
+        // Tenant sets compile against the floor. With no floor the source data is still reloaded
+        // with no compiled set (`build`), because the MCP registry read needs no floor (SMA-756).
+        futures::stream::iter(orgs)
+            .for_each_concurrent(REFRESH_CONCURRENCY, |org| {
+                let floor = floor.clone();
+                async move {
+                    if !self.refresh_entry(Key::Tenant(org), floor).await {
+                        counter!(names::GATEWAY_TOOL_POLICY_REFRESH_ERRORS_TOTAL).increment(1);
                     }
-                })
-                .await;
-        }
+                }
+            })
+            .await;
 
         let stale = {
             let inner = self.lock();
@@ -1161,6 +1160,23 @@ mod tests {
         tokio::time::sleep(secs(2)).await;
         assert!(matches!(cache.floor(OnUnavailable::Closed).await, Lookup::Ready(_)));
         assert_eq!(src.floor_calls(), 1);
+    }
+
+    /// SMA-756: the registry read needs no floor, so a tenant entry can live with no floor. The
+    /// refresh pass still reloads it on `refresh`, so an IAM change reaches the MCP routes without
+    /// waiting for `max_stale`.
+    #[tokio::test(start_paused = true)]
+    async fn a_tenant_entry_is_refreshed_when_no_floor_is_held() {
+        let src = FakeSource::new();
+        src.set_floor("this is not cedar", "f-bad");
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        let deadline = Instant::now() + secs(1);
+        assert!(cache.mcp_route_until(ORG, "github", deadline).await.is_ok(), "the registry read needs no floor");
+        assert_eq!(src.tenant_calls(), 1);
+        tokio::time::advance(secs(30)).await;
+        cache.refresh_once().await;
+        assert!(matches!(cache.floor(OnUnavailable::Open).await, Lookup::Unavailable), "still no floor");
+        assert_eq!(src.tenant_calls(), 2, "the refresh reloads the tenant data with no floor");
     }
 
     #[tokio::test(start_paused = true)]
