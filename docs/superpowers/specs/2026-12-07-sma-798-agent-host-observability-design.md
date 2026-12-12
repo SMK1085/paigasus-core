@@ -787,20 +787,30 @@ capture_content = true
 **Langfuse metadata (R6, R11).**
 
 - `HelikonAgentRunner::run` (`runner.rs:133-155`) builds a `TracerHandle` with
-  `TracerHandle::builder()`: `with_session_id` (the thread id), `with_user_id` (the principal)
-  and `with_tag("agent-host")`.
+  `TracerHandle::builder()` with `with_tag("agent-host")` only. It sets no session id and no user
+  id (changed on 2026-12-12): the trace pipeline puts them on each span, and a second write adds a
+  duplicate attribute.
   `run_context` in `adapters/helikon/permissions.rs` (about line 224) gets a new parameter for it.
   Today it passes `TracerHandle::default()`.
-- The user id is the inbox principal `spec.principal`, as canonical PRN text. It is not the
-  `source` of an event: the HTTP ingress sets `source` to `urn:paigasus:agents:http:<prn>`
+- The session id is the thread id. The user id is the inbox principal, as canonical PRN text. It
+  is not the `source` of an event: the HTTP ingress sets `source` to `urn:paigasus:agents:http:<prn>`
   (`ingress.rs:37,104`), and a timer event has a host `source`. A principal identifier is metadata
   (Q2), so it goes to every exporter.
 - Phase 2 adds no `actorprn` attribute.
-- Helikon core 0.9 then records the `langfuse.*` fields on its `agent.run` span (`invoke_agent`)
-  and on each `agent.turn` span (`agent.rs:992-1019`, `1444-1464`).
-- The runner also sets `langfuse.session.id` and `langfuse.user.id` on `agent_host.run` with
-  `set_metadata`, so the trace root carries them too. `HelikonAgentRunner::flush` does the same
-  on the compaction root.
+- Helikon core 0.9 then records the tag on its `agent.run` span (`invoke_agent`) and on each
+  `agent.turn` span (`agent.rs:992-1019`, `1444-1464`).
+- `langfuse.session.id` and `langfuse.user.id` are on each span of a run and of a compaction
+  (2026-12-12). The host calls `prepare_trace_ids` on the root, right after it makes the span. This
+  puts an empty cell in the OpenTelemetry context of the root, and each descendant inherits it.
+  `set_trace_ids` fills the cell and sets the ids on the root. `run_claim` calls it when the
+  resolver has returned the agent. The compaction calls it at once. One span processor in
+  `paigasus-telemetry` then sets the two ids on each descendant at its start.
+- A span that starts before the ids are known does not get them. A run whose resolve fails has no
+  ids. A run that ends before the model call (screened, or a principal that is not allowed) has
+  them.
+- The cell is a typed context value. It is not baggage and not a `tracing` field, so no propagator
+  sends it and the JSON log does not show it. `agent_host.timer.fire` and
+  `agent_host.outbox.deliver` are separate roots, and they get no ids.
 - Known gap: Helikon records `langfuse.trace.tags` as a JSON string, and Langfuse expects a
   string array. The host does not work around this. Follow-up in the Helikon repo (section 9).
 
@@ -941,12 +951,9 @@ Each new test must be proven to bite: delete the hook and see the test fail.
 - The chart: a mount for `headers_file`, and a termination grace period that holds `drain_for`
   plus `shutdown_timeout_secs`, after SMA-911 merges (R15).
 - Content on the compaction root (`agent_host.compaction`) (R15).
-- Langfuse user id and session id on every span of a run. Langfuse filters and aggregates by
-  these ids only when each span has them, not only the root (Langfuse docs, 2026-12-10). Phase 2
-  sets them on `agent_host.run` and each `agent.turn`, so the `chat` and `execute_tool` spans and
-  the host spans under the root do not have them. One fix: copy the two ids from the parent
-  context onto each new span at span start in `paigasus-telemetry`, for every exporter. Sven asked
-  for this follow-up on 2026-12-10.
+- ~~Langfuse user id and session id on every span of a run.~~ Done on 2026-12-12: see 7.3. Langfuse
+  filters and aggregates by these ids only when each span has them, not only the root (Langfuse
+  docs, 2026-12-10). Sven asked for this follow-up on 2026-12-10.
 - A TLS gRPC listener for the chart's IAM backend (SMA-911 spec 5.8). The agent host accepts plain
   text only for a loopback host, so its worker cannot use the chart's own IAM backend today.
 

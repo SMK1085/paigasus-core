@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::trace::{Span as _, TracerProvider as _};
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_otlp::{Protocol, RetryPolicy, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::Resource;
@@ -25,6 +25,7 @@ use crate::filter::FilteringProcessor;
 use crate::http::{TokioHttpClient, read_extra_roots};
 use crate::observer::{ObservedExporter, TraceExportObserver, error_class};
 use crate::sampler::RootSampler;
+use crate::span::{SESSION_ID_KEY, TraceIds, USER_ID_KEY};
 
 /// The `tracing` layer that exports spans. It holds its own target filter.
 pub type BoxedLayer = Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync>;
@@ -148,6 +149,31 @@ impl SpanProcessor for Delegate {
     fn set_resource(&mut self, _resource: &Resource) {}
 }
 
+/// Sets the Langfuse ids of the trace on each span that starts after `set_trace_ids`. The provider
+/// holds one for all the exporters: a second one adds duplicate attributes.
+#[derive(Debug)]
+struct TraceIdsProcessor;
+
+impl SpanProcessor for TraceIdsProcessor {
+    fn on_start(&self, span: &mut Span, cx: &Context) {
+        // `cx` is the context of the parent. The cell of a root is still empty here.
+        if let Some(ids) = cx.get::<TraceIds>().and_then(|cell| cell.0.get()) {
+            span.set_attribute(KeyValue::new(SESSION_ID_KEY, ids.session.clone()));
+            span.set_attribute(KeyValue::new(USER_ID_KEY, ids.user.clone()));
+        }
+    }
+
+    fn on_end(&self, _span: SpanData) {}
+
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+}
+
 /// Build the trace pipeline. Returns `Ok(None)` when no exporter is configured: then there is no
 /// layer and no provider. The function reads no `OTEL_*` variable and installs no global.
 pub fn init(cfg: &TracesConfig, service: ServiceInfo, runtime: tokio::runtime::Handle, observer: Arc<dyn TraceExportObserver>) -> Result<Option<Installed>, InitError> {
@@ -220,7 +246,8 @@ where
     let mut builder = SdkTracerProvider::builder()
         .with_sampler(RootSampler::new(lists, cfg.sample_ratio))
         .with_span_limits(SPAN_LIMITS)
-        .with_resource(resource);
+        .with_resource(resource)
+        .with_span_processor(TraceIdsProcessor);
     for processor in &processors {
         builder = builder.with_span_processor(Delegate(processor.clone()));
     }

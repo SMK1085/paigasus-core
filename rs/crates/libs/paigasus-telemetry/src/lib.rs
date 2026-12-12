@@ -28,4 +28,7 @@ pub use error::InitError;
 
 pub use provider::{BoxedLayer, Installed, ServiceInfo, Telemetry, init};
 
-pub use span::{CONTENT_TRUNCATED_KEY, INPUT_KEY, OUTPUT_KEY, add_event, link_traceparent, set_content, set_error_status, set_metadata, traceparent_of};
+pub use span::{
+    CONTENT_TRUNCATED_KEY, INPUT_KEY, OUTPUT_KEY, SESSION_ID_KEY, USER_ID_KEY, add_event, link_traceparent, prepare_trace_ids, set_content, set_error_status, set_metadata, set_trace_ids,
+    traceparent_of,
+};

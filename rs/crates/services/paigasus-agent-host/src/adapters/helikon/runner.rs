@@ -13,7 +13,7 @@ use paigasus_agent_host_core::permission::ScreenMessages;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow, replace_nul};
 use paigasus_helikon::core::{AgentInput, ContentPart, Item, RunConfig, Runner, Session, SessionError, SessionEvent, ToolDef, TracerHandle};
 use paigasus_helikon::runtime_tokio::TokioRunner;
-use paigasus_telemetry::{INPUT_KEY, OUTPUT_KEY, set_content, set_metadata};
+use paigasus_telemetry::{INPUT_KEY, OUTPUT_KEY, set_content};
 use sea_orm::DatabaseConnection;
 use tokio_util::sync::CancellationToken;
 
@@ -61,16 +61,10 @@ impl HelikonAgentRunner {
     }
 }
 
-/// The Langfuse metadata of a run or a flush turn (spec §7.3, R6): the thread id is the session,
-/// and the inbox principal is the user. It is set on the current span, and the handle carries it
-/// to the Helikon spans. A principal id is metadata, not content, so it goes to every exporter.
-fn langfuse_tracer(thread: ThreadId, principal: &PrincipalId) -> TracerHandle {
-    let span = tracing::Span::current();
-    let session = thread.uuid().to_string();
-    let user = principal.as_prn().canonical();
-    set_metadata(&span, "langfuse.session.id", &session);
-    set_metadata(&span, "langfuse.user.id", &user);
-    TracerHandle::builder().with_session_id(session).with_user_id(user).with_tag("agent-host").build()
+/// The Langfuse metadata of a run or a flush turn (spec §7.3): the tag only. The worker sets the
+/// session id and the user id for the whole trace, so a second write here gives duplicates.
+fn langfuse_tracer() -> TracerHandle {
+    TracerHandle::builder().with_tag("agent-host").build()
 }
 
 /// The identity of a turn for its tool calls.
@@ -111,7 +105,7 @@ fn user_message(turn: UserTurn) -> Item {
 impl AgentRunner for HelikonAgentRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
         let span = tracing::Span::current();
-        let tracer = langfuse_tracer(spec.thread, &spec.principal);
+        let tracer = langfuse_tracer();
         let Some(model) = self.models.model(&spec.agent.model_id) else {
             return RunOutput::of_end(RunEnd::Transient {
                 error: MODEL_NOT_REGISTERED.to_owned(),
@@ -190,7 +184,7 @@ impl AgentRunner for HelikonAgentRunner {
     }
 
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
-        let tracer = langfuse_tracer(spec.thread, &spec.principal);
+        let tracer = langfuse_tracer();
         let Some(model) = self.models.model(&spec.agent.model_id) else {
             return FlushEnd::Failed {
                 error: MODEL_NOT_REGISTERED.to_owned(),

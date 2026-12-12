@@ -27,7 +27,7 @@ use paigasus_agent_host_core::ports::{RunCommitter, Scheduler};
 use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
 use paigasus_agent_host_core::timer::{BundledTzResolver, WALK_BOUND};
 use paigasus_telemetry::testing::{Capture, FinishedSpan, capture, traces_config};
-use paigasus_telemetry::{DEFAULT_ROOT_SPANS, INPUT_KEY, OUTPUT_KEY};
+use paigasus_telemetry::{DEFAULT_ROOT_SPANS, INPUT_KEY, OUTPUT_KEY, SESSION_ID_KEY, USER_ID_KEY};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::json;
 use support::cache_sim::{CallKind, CallRecord, Script, SimReply};
@@ -156,6 +156,19 @@ fn child_of(child: &FinishedSpan, parent: &FinishedSpan) -> bool {
     child.parent_span_id == parent.span_id && child.trace_id == parent.trace_id
 }
 
+/// Every span in `spans` holds both Langfuse ids.
+fn assert_ids<'a>(spans: impl IntoIterator<Item = &'a FinishedSpan>, user: &str, session: &str) {
+    for span in spans {
+        assert_eq!(span.attributes.get(USER_ID_KEY).map(String::as_str), Some(user), "the user id on {}: {span:?}", span.name);
+        assert_eq!(span.attributes.get(SESSION_ID_KEY).map(String::as_str), Some(session), "the session id on {}: {span:?}", span.name);
+    }
+}
+
+/// `span` holds no Langfuse id.
+fn assert_no_ids(span: &FinishedSpan) {
+    assert!(!span.attributes.contains_key(USER_ID_KEY) && !span.attributes.contains_key(SESSION_ID_KEY), "{span:?}");
+}
+
 /// True when `span` is below `ancestor` in `spans`.
 fn descends(spans: &[FinishedSpan], span: &FinishedSpan, ancestor: &FinishedSpan) -> bool {
     let by_id: BTreeMap<&str, &FinishedSpan> = spans.iter().map(|s| (s.span_id.as_str(), s)).collect();
@@ -211,17 +224,17 @@ async fn a_run_with_a_tool_call_and_a_message_exports_the_span_tree() {
     assert_eq!(root.links[0].trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
 
     let user = PrincipalId::from_uuid(principal(&rig).await).as_prn().canonical();
-    for span in [root, invoke] {
-        assert_eq!(span.attributes["langfuse.user.id"], user, "{}", span.name);
-        assert_eq!(span.attributes["langfuse.session.id"], rig.thread.to_string(), "{}", span.name);
-    }
+    let session = rig.thread.to_string();
+    // `spans` is the whole run trace: the chat, the tool, the commit, the attempt and the write too.
+    assert_ids(&spans, &user, &session);
     assert!(a[INPUT_KEY].contains(EVENT_TEXT), "{a:?}");
     assert!(a.contains_key(OUTPUT_KEY), "{a:?}");
 
     let b = cap.spans("b");
     let b_root = named(&b, "agent_host.run");
     assert!(!b_root.attributes.contains_key(INPUT_KEY) && !b_root.attributes.contains_key(OUTPUT_KEY), "{b_root:?}");
-    assert_eq!(b_root.attributes["langfuse.user.id"], user, "metadata goes to every exporter");
+    // The ids are metadata, so they go to every exporter.
+    assert_ids(&b, &user, &session);
     let mut names_a: Vec<_> = spans.iter().map(|s| s.name.clone()).collect();
     let mut names_b: Vec<_> = b.iter().map(|s| s.name.clone()).collect();
     names_a.sort();
@@ -438,8 +451,7 @@ async fn the_compaction_root_links_to_the_run() {
         "a flush model call under the compaction: {spans:#?}"
     );
     let user = PrincipalId::from_uuid(principal(&rig).await).as_prn().canonical();
-    assert_eq!(compaction.attributes["langfuse.user.id"], user, "{compaction:?}");
-    assert_eq!(compaction.attributes["langfuse.session.id"], rig.thread.to_string(), "{compaction:?}");
+    assert_ids(spans.iter().filter(|s| s.trace_id == compaction.trace_id), &user, &rig.thread.to_string());
     assert_eq!(spans.iter().filter(|s| s.name == "agent_host.compaction").count(), 1, "runs 1 to 8 open no compaction root");
 }
 
@@ -484,6 +496,7 @@ async fn the_fire_event_carries_the_traceparent_of_the_fire_span() {
     assert_eq!(fire.parent_span_id, ROOT_PARENT, "{fire:?}");
     assert_eq!(fire.attributes["paigasus.timer.id"], timer.to_string());
     assert_eq!(fire.attributes["paigasus.inbox.id"], rig.inbox.to_string());
+    assert_no_ids(fire);
     assert!(!fire.status_error, "{fire:?}");
     let envelope = timer_envelope(&rig).await;
     assert_eq!(envelope["traceparent"], format!("00-{}-{}-01", fire.trace_id, fire.span_id), "{envelope}");
