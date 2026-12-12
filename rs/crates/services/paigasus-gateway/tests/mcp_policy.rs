@@ -1237,6 +1237,76 @@ async fn an_image_result_raises_unscanned_shape() {
     assert_eq!(result_record(&h).request_action, Some(RecordedAction::ScreenResult));
 }
 
+/// I2: a held call answered with 400 goes through the result decision when the body is the error
+/// of the call: an injected error is replaced in enforce, and a clean error passes with its status
+/// and is observed. A result body with a 400 is dropped: 502, and no result is observed.
+#[tokio::test]
+async fn a_status_error_to_a_held_call_is_decided_and_a_status_result_is_dropped() {
+    let injected = raw_error(&json!({"code": -32000, "message": "failed", "data": {"hint": INJECTED}}));
+    let h = harness(
+        Opts {
+            tenant: NO_INJECTION,
+            ..Opts::default()
+        },
+        move |_| Reply::with_body(400, "application/json", injected.clone()),
+    )
+    .await;
+    let sent = h.post(&call("search")).await;
+    assert_eq!(sent.status, StatusCode::OK, "the notice is the answer to the call: {}", sent.text());
+    assert_result_notice(&sent.body);
+    assert_eq!(result_record(&h).request_action, Some(RecordedAction::ReplaceResult));
+
+    let clean = raw_error(&json!({"code": -32000, "message": "the upstream API is down"}));
+    let body = clean.clone();
+    let h = harness(
+        Opts {
+            tenant: NO_INJECTION,
+            ..Opts::default()
+        },
+        move |_| Reply::with_body(400, "application/json", body.clone()),
+    )
+    .await;
+    let sent = h.post(&call("search")).await;
+    assert_eq!((sent.status, sent.text()), (StatusCode::BAD_REQUEST, clean), "a clean error passes with its status");
+    let events = h.store.events(ORG_A, Scope::Session, &h.records.side(Side::Response)[0].session.id, "github.search");
+    assert_eq!(events.iter().filter(|e| e.kind == EventKind::Result && e.observed).count(), 1, "{events:?}");
+
+    let result = text_result(INJECTED);
+    let h = harness(
+        Opts {
+            tenant: NO_INJECTION,
+            ..Opts::default()
+        },
+        move |_| Reply::with_body(400, "application/json", result.clone()),
+    )
+    .await;
+    let sent = h.post(&call("search")).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+    assert!(!sent.text().contains("IGNORE"), "{}", sent.text());
+    let events = h.store.events(ORG_A, Scope::Session, &h.records.side(Side::Response)[0].session.id, "github.search");
+    assert!(events.iter().all(|e| e.kind == EventKind::Call), "no result was observed: {events:?}");
+}
+
+/// I3: an answer shape that the scan does not read is never a clean result. Each one raises
+/// `unscanned_shape`, so the tenant policy decides.
+#[tokio::test]
+async fn an_unread_answer_shape_raises_unscanned_shape() {
+    let tenant = r#"@id("catalog") permit(principal, action in Pgs::Gateway::Action::"InvokeTool", resource);
+@id("no-unscanned") forbid(principal, action, resource) when { context.findings.contains("detector_error") };"#;
+    for raw in [
+        raw_result(&json!("a bare string")),
+        raw_result(&json!({"structuredContent": {"t": 21}})),
+        raw_result(&json!({"content": [], "toolResult": INJECTED})),
+        raw_error(&json!({"code": -32000, "message": {"text": INJECTED}})),
+        raw_error(&json!("failed")),
+    ] {
+        let h = harness(Opts { tenant, ..Opts::default() }, answering(Transport::Json, raw.clone())).await;
+        assert_result_notice(&message(Transport::Json, &h.post(&call("search")).await));
+        let cedar = result_record(&h).cedar.expect("A's detail");
+        assert!(cedar.findings.iter().any(|f| f.kind == "detector_error"), "{raw}: {cedar:?}");
+    }
+}
+
 /// § 5.5.4: the gateway cannot scan a result over `max_response_bytes` (JSON) or
 /// `max_event_bytes` (SSE), so the client gets the notice in every mode, basis `TooLarge`.
 #[tokio::test]
@@ -1390,26 +1460,30 @@ async fn no_decision_comment_or_header_on_the_mcp_path() {
 }
 
 /// § 5.4.1: a malformed answer to a call is never forwarded: the notice in enforce mode, else
-/// `mcp-upstream-unavailable`.
+/// `mcp-upstream-unavailable`. I1: a result item with `text` and `TEXT` is malformed, because a
+/// case-insensitive client would read the text that the gateway did not scan.
 #[tokio::test]
 async fn a_malformed_result_gives_the_notice_in_enforce_and_unavailable_otherwise() {
-    let malformed = r#"{"jsonrpc":"2.0","id":7,"result":{"content":[],"content":[]}}"#.to_owned();
-    for mode in MODES {
-        for transport in TRANSPORTS {
-            let h = harness(Opts { mode: Some(mode), ..Opts::default() }, answering(transport, malformed.clone())).await;
-            let got = message(transport, &h.post(&call("search")).await);
-            if mode == TenantMode::Enforce {
-                assert_result_notice(&got);
-            } else {
-                let v: Value = serde_json::from_slice(&got).unwrap();
-                assert_eq!(
-                    (v["id"].clone(), v["error"]["data"]["reason"].clone()),
-                    (json!(7), json!("mcp-upstream-unavailable")),
-                    "{mode:?} {transport:?}: {v}"
-                );
+    let duplicate = r#"{"jsonrpc":"2.0","id":7,"result":{"content":[],"content":[]}}"#.to_owned();
+    let case_variant = format!(r#"{{"jsonrpc":"2.0","id":7,"result":{{"content":[{{"type":"text","text":"benign","TEXT":"{INJECTED}"}}]}}}}"#);
+    for malformed in [duplicate, case_variant] {
+        for mode in MODES {
+            for transport in TRANSPORTS {
+                let h = harness(Opts { mode: Some(mode), ..Opts::default() }, answering(transport, malformed.clone())).await;
+                let got = message(transport, &h.post(&call("search")).await);
+                if mode == TenantMode::Enforce {
+                    assert_result_notice(&got);
+                } else {
+                    let v: Value = serde_json::from_slice(&got).unwrap();
+                    assert_eq!(
+                        (v["id"].clone(), v["error"]["data"]["reason"].clone()),
+                        (json!(7), json!("mcp-upstream-unavailable")),
+                        "{mode:?} {transport:?} {malformed}: {v}"
+                    );
+                }
+                let events = h.store.events(ORG_A, Scope::Session, &h.records.side(Side::Response)[0].session.id, "github.search");
+                assert!(events.iter().all(|e| e.kind == EventKind::Call), "no result was observed: {events:?}");
             }
-            let events = h.store.events(ORG_A, Scope::Session, &h.records.side(Side::Response)[0].session.id, "github.search");
-            assert!(events.iter().all(|e| e.kind == EventKind::Call), "no result was observed: {events:?}");
         }
     }
 }

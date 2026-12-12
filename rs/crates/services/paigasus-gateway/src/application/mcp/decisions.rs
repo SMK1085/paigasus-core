@@ -383,7 +383,9 @@ impl McpDecisions {
                 findings.extend(out.findings.into_iter().flatten());
             }
         }
-        // O5: an image, audio or unknown item, or a text that is not a string.
+        // O5 and I3: an image, audio or unknown item, a text that is not a string, or an answer shape
+        // that the scan does not read (no `content`, an unknown result member, an error message that
+        // is not a string). An absent `content` is not a clean result.
         if scan.unscanned {
             findings.push(detector_error(DETECTOR_BUILT_IN).with_evidence(Evidence::result(UNSCANNED_SHAPE, 0)));
         }

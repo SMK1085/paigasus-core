@@ -27,7 +27,7 @@ use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{
     Class, Direction, JsonRpcError, Kind, Message, NEWEST_VERSION, Route, SUPPORTED_VERSIONS, call_request, check_version_header, classify, error_response, filter_list, parse_message,
-    rewrite_initialize_request, rewrite_initialize_result,
+    parse_null_id_error, rewrite_initialize_request, rewrite_initialize_result,
 };
 use paigasus_net_guard::redact_url;
 use paigasus_observability::names;
@@ -326,7 +326,14 @@ impl McpProxy {
             let response = self.send(call, request).await?;
             match response.outcome {
                 StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot, held).await,
-                other => self.other_status(other, response).await,
+                other => {
+                    let expected = message.id.as_ref().filter(|_| message.kind == Kind::Request);
+                    let held_call = match &held {
+                        Some(Held::Call(held)) => Some(held.as_ref()),
+                        _ => None,
+                    };
+                    self.other_status(other, response, expected, held_call).await
+                }
             }
         }
         .await;
@@ -375,7 +382,7 @@ impl McpProxy {
                     body: Box::pin(relay_stream(response.into_stream(), None, ctx)),
                 })
             }
-            other => self.other_status(other, response).await,
+            other => self.other_status(other, response, None, None).await,
         }
     }
 
@@ -400,7 +407,7 @@ impl McpProxy {
         let response = self.send(call, request).await?;
         match response.outcome {
             StatusOutcome::Handle => Ok(McpAnswer::Empty { status: 200, session: None }),
-            other => self.other_status(other, response).await,
+            other => self.other_status(other, response, None, None).await,
         }
     }
 
@@ -409,8 +416,17 @@ impl McpProxy {
         self.clients.send(call.org, &call.route.url, request).await.map_err(refusal_error)
     }
 
-    /// The answer to a status other than 200 (§ 5.2.5).
-    async fn other_status(&self, outcome: StatusOutcome, response: UpstreamResponse) -> Result<McpAnswer, GatewayError> {
+    /// The answer to a status other than 200 (§ 5.2.5). `expected` is the id of the request (`None`
+    /// for a `GET`, a `DELETE`, a notification or a response), and `held` the decision context of a
+    /// forwarded `tools/call`.
+    ///
+    /// A 400, 404 or 405 keeps its status. Its body goes with it only when it is a JSON-RPC error
+    /// response with the id of the request or a `null` id (I2, P-4: compared as JSON values). For
+    /// a held `tools/call`, that error goes through the result decision first, as a 200 error does:
+    /// on a replace, the client gets the notice result with 200. A body that is not a JSON-RPC
+    /// message is not sent. Any other JSON-RPC message (a result, a request, a notification, an
+    /// error with another id) is dropped and counted, and the client gets `mcp-upstream-unavailable`.
+    async fn other_status(&self, outcome: StatusOutcome, response: UpstreamResponse, expected: Option<&Value>, held: Option<&HeldCall>) -> Result<McpAnswer, GatewayError> {
         let session = response.head.session.clone();
         match outcome {
             StatusOutcome::Accepted202 => Ok(McpAnswer::Empty { status: 202, session }),
@@ -419,11 +435,30 @@ impl McpProxy {
             }),
             StatusOutcome::PassThrough(status) => {
                 let content_type = response.head.content_type.clone().unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON));
-                // The body goes with the status only when it is a strict JSON-RPC message.
-                match response.read_capped(self.settings.max_response_bytes).await {
-                    Ok(body) if parse_message(&body).is_ok() => Ok(McpAnswer::Body { status, content_type, body, session }),
-                    _ => Ok(McpAnswer::Empty { status, session }),
+                let Ok(body) = response.read_capped(self.settings.max_response_bytes).await else {
+                    return Ok(McpAnswer::Empty { status, session });
+                };
+                let Ok(reply) = parse_message(&body).or_else(|_| parse_null_id_error(&body)) else {
+                    return Ok(McpAnswer::Empty { status, session });
+                };
+                let (class, _) = classify(Direction::ToClient, &reply, false);
+                let is_error_of_request = reply.kind == Kind::Response
+                    && reply.value.get("error").is_some()
+                    && match &reply.id {
+                        Some(Value::Null) => true,
+                        id => id.is_some() && id.as_ref() == expected,
+                    };
+                if !is_error_of_request {
+                    count(Direction::ToClient, class.as_str(), "dropped");
+                    return Err(GatewayError::McpUpstreamUnavailable);
                 }
+                if let Some(held) = held
+                    && let ResultDecision::Replace(notice) = self.decisions.decide_result(held, &reply).await
+                {
+                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    return Ok(McpAnswer::json_rpc(200, &notice));
+                }
+                Ok(McpAnswer::Body { status, content_type, body, session })
             }
             // `send` returns these as a `Refusal`; a 200 is handled by the caller.
             StatusOutcome::Handle | StatusOutcome::Unauthorized | StatusOutcome::Unavailable => Err(GatewayError::McpUpstreamUnavailable),

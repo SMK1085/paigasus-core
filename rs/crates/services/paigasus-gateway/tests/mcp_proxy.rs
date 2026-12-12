@@ -577,6 +577,8 @@ async fn a_batch_and_a_malformed_message_get_32600_and_are_not_forwarded() {
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"ping"}"#.to_owned(),
         // An escaped key decodes to `method`, so it is a duplicate of the plain key.
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","\u006dethod":"tools/call"}"#.to_owned(),
+        // I1: argument keys that differ only in case. Cedar would see `/safe`, the server can read `Path`.
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"path":"/safe","Path":"/etc/passwd"}}}"#.to_owned(),
         "not json".to_owned(),
         r#"{"id":1,"method":"tools/list"}"#.to_owned(),
     ] {
@@ -702,6 +704,49 @@ async fn each_upstream_status_maps_per_the_table() {
     let sent = send(&h.app, request("POST", "closed", &[], LIST)).await;
     assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
     assert_eq!(code(&sent), "mcp-upstream-unavailable");
+}
+
+/// I2: a 400, 404 or 405 passes its body only when it is a JSON-RPC error with the id of the request
+/// (or `null`). A result, a server request, a notification or an error with another id is dropped:
+/// the client gets 502 `mcp-upstream-unavailable`, and the drop is counted.
+#[tokio::test]
+async fn a_status_body_passes_only_as_the_error_of_the_request() {
+    const MATCHING: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"bad session"}}"#;
+    const NULL_ID: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"bad session"}}"#;
+    let h = harness(Opts::default(), list_ok).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let dropped = [
+        (400, LIST_RESULT),
+        (400, r#"{"jsonrpc":"2.0","id":5,"method":"sampling/createMessage","params":{}}"#),
+        (404, r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#),
+        (405, r#"{"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"another id"}}"#),
+    ];
+    for (status, body) in dropped {
+        h.mock.script(move |_| Reply::with_body(status, "application/json", body));
+        let sent = post(&h, LIST).await;
+        assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{status} {body}: {}", sent.text());
+        assert_eq!(code(&sent), "mcp-upstream-unavailable", "{body}");
+        assert!(!sent.text().contains("sampling") && !sent.text().contains("tools"), "{}", sent.text());
+    }
+    let passing = [(404, MATCHING), (400, NULL_ID), (405, MATCHING)];
+    for (status, body) in passing {
+        h.mock.script(move |_| Reply::with_body(status, "application/json", body));
+        let sent = post(&h, LIST).await;
+        assert_eq!(sent.status.as_u16(), status, "{body}");
+        assert_eq!(sent.text(), body);
+    }
+    let counts = messages(&snapshotter);
+    let dropped_total: u64 = counts.iter().filter(|((d, _, o), _)| d == "to_client" && o == "dropped").map(|(_, v)| v).sum();
+    assert_eq!(dropped_total, 4, "{counts:?}");
+    // A GET has no request id: only a `null` id error passes.
+    h.mock.script(|_| Reply::with_body(405, "application/json", MATCHING));
+    let sent = send(&h.app, request("GET", "github", &[], "")).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+    h.mock.script(|_| Reply::with_body(405, "application/json", NULL_ID));
+    let sent = send(&h.app, request("GET", "github", &[], "")).await;
+    assert_eq!((sent.status.as_u16(), sent.text()), (405, NULL_ID.to_owned()));
 }
 
 #[tokio::test]
