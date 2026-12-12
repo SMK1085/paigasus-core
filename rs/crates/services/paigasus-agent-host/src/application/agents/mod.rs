@@ -30,11 +30,15 @@ use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
 use paigasus_agent_host_core::registry::{
     AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, AgentWrite, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest, RegistryError,
 };
+use paigasus_egress_core::{HostPattern, covered_by, parse_domain_pattern};
 use uuid::Uuid;
 
 pub use self::error::AdminError;
 use crate::adapters::iam::Iam;
 use crate::application::auth::{Caller, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION, authorize_org, check_bind, deny_unknown};
+
+/// The most egress domains of one agent.
+const EGRESS_DOMAINS_MAX: usize = 64;
 
 /// The id of a row that a call names. `org` is the org of the PRN over gRPC, and `None` over
 /// REST (a bare uuid). A row of another org is handled exactly as an unknown id.
@@ -52,6 +56,8 @@ pub struct AgentAdmin {
     iam: Arc<dyn Iam>,
     ids: Arc<dyn IdSource>,
     gateway: GatewayModels,
+    /// The `[egress].allow_domains` limit. `None` when the host has no `[egress]` section.
+    egress: Option<Vec<HostPattern>>,
 }
 
 impl AgentAdmin {
@@ -65,7 +71,16 @@ impl AgentAdmin {
             iam,
             ids,
             gateway,
+            egress: None,
         }
+    }
+
+    /// Sets the `[egress].allow_domains` limit. Without it, a write that names an egress domain
+    /// is refused.
+    #[must_use]
+    pub fn with_egress_limit(mut self, limit: Vec<HostPattern>) -> Self {
+        self.egress = Some(limit);
+        self
     }
 
     /// The IAM link. The transports authenticate the caller through it.
@@ -77,8 +92,9 @@ impl AgentAdmin {
     /// Create an agent in `org`.
     pub async fn create(&self, caller: &Caller, org: Uuid, write: AgentWrite) -> Result<AgentRecord, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
-        let fields = write.resolve(&ContextPolicy::default());
+        let fields = write.resolve(&ContextPolicy::default(), &[]);
         self.check_fields(&fields)?;
+        self.check_egress(&fields.egress_domains)?;
         let id = AgentId::new(org, self.ids.new_uuid());
         let record = self.registry.create(&id, &fields, self.gateway.rule_for(&fields.model_id)).await?;
         log_agent_write("CreateAgent", caller, &record);
@@ -108,6 +124,9 @@ impl AgentAdmin {
     pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, write: AgentWrite) -> Result<AgentRecord, AdminError> {
         let row = self.authorized_agent(caller, agent, MANAGE_AGENTS_ACTION).await?;
         self.check_text_fields(&write.name, &write.model_id, &write.instructions, &write.tool_names)?;
+        if let Some(domains) = &write.egress_domains {
+            self.check_egress(domains)?;
+        }
         let policy_rule = |fields: &AgentFields| self.check_policy(fields).map_err(RegistryError::Invalid);
         let record = self.registry.update(&row.definition.id, version, &write, self.gateway.rule_for(&write.model_id), &policy_rule).await?;
         log_agent_write("UpdateAgent", caller, &record);
@@ -199,6 +218,26 @@ impl AgentAdmin {
         }
         if let Some(tool) = tool_names.iter().find(|t| !self.capabilities.has_tool(t)) {
             return Err(AdminError::UnknownTool(tool.clone()));
+        }
+        Ok(())
+    }
+
+    /// The egress domains: at most 64, no repeat, each a valid domain pattern that the
+    /// `[egress].allow_domains` limit covers. With no limit, any entry is refused.
+    fn check_egress(&self, domains: &[String]) -> Result<(), AdminError> {
+        const INVALID: AdminError = AdminError::InvalidField("egress_domains");
+        if domains.is_empty() {
+            return Ok(());
+        }
+        let (true, Some(limit)) = (domains.len() <= EGRESS_DOMAINS_MAX, &self.egress) else {
+            return Err(INVALID);
+        };
+        let mut seen = HashSet::with_capacity(domains.len());
+        for entry in domains {
+            let pattern = parse_domain_pattern(entry).map_err(|_| INVALID)?;
+            if !seen.insert(entry.as_str()) || !covered_by(&pattern, limit) {
+                return Err(INVALID);
+            }
         }
         Ok(())
     }

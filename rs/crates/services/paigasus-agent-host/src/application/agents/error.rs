@@ -60,6 +60,17 @@ pub enum AdminError {
     /// A webhook target breaks the target rules. The answer has the one generic text
     /// (`TARGET_NOT_ALLOWED`) and never says which rule.
     TargetNotAllowed,
+    /// A credential breaks a uniqueness rule of its principal (SMA-919). The value is the field
+    /// name only: `name`, `hosts` or `placeholder_env`.
+    CredentialConflict(&'static str),
+    /// The principal has the maximum number of credentials.
+    CredentialLimit,
+    /// A field of a credential breaks a rule. The value is the field name only, never a value.
+    InvalidCredentialField(&'static str),
+    /// The credential changed after the service read it: its generation or its state.
+    CredentialChanged,
+    /// The sealer cannot be reached. The client can retry.
+    VaultUnavailable,
 }
 
 impl From<AuthError> for AdminError {

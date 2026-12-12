@@ -294,6 +294,11 @@ mod tests {
         "gateway-org-taken",
         "delivery-precondition-failed",
         "target-not-allowed",
+        "credential-conflict",
+        "credential-limit-reached",
+        "invalid-credential-field",
+        "credential-changed",
+        "vault-unavailable",
     ];
 
     #[test]
@@ -305,7 +310,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 120, "the registry should hold 120 reasons");
+        assert_eq!(actual.len(), 125, "the registry should hold 125 reasons");
     }
 
     #[test]

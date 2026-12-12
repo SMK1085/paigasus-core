@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod agent_registry;
+pub mod credential_store;
 pub mod delivery_queue;
 pub mod delivery_store;
 pub mod inbox_repository;

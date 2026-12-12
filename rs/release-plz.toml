@@ -281,6 +281,18 @@ publish = false
 git_release_enable = false
 
 [[package]]
+name = "paigasus-egress-core"
+release = false
+publish = false
+git_release_enable = false
+
+[[package]]
+name = "paigasus-egress-proxy"
+release = false
+publish = false
+git_release_enable = false
+
+[[package]]
 name = "paigasus-gateway-core"
 release = false
 publish = false

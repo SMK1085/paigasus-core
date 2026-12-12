@@ -101,6 +101,12 @@ service AgentService {
   rpc ListInboxes(ListInboxesRequest) returns (ListInboxesResponse);
 }
 
+// A list of egress domains. A message (not a repeated field) lets a request tell an absent value
+// from an empty list.
+message EgressDomains {
+  repeated string domains = 1;
+}
+
 // An agent definition.
 message Agent {
   string agent_prn = 1;
@@ -117,6 +123,8 @@ message Agent {
   google.protobuf.Timestamp archive_time = 10;
   // The context policy. Every field is set.
   ContextPolicy context = 11;
+  // The egress domains that the agent may reach through the egress proxy. Empty means none.
+  repeated string egress_domains = 12;
 }
 
 // The prompt cache setting of an agent.
@@ -168,6 +176,8 @@ message CreateAgentRequest {
   repeated string tools = 5;
   // An absent field gets the default.
   ContextPolicy context = 6;
+  // An absent message means no egress domains.
+  EgressDomains egress_domains = 7;
 }
 
 message CreateAgentResponse {
@@ -204,6 +214,8 @@ message UpdateAgentRequest {
   repeated string tools = 6;
   // An absent field keeps the stored value.
   ContextPolicy context = 7;
+  // An absent message keeps the stored value. A present message with no domains clears them.
+  EgressDomains egress_domains = 8;
 }
 
 message UpdateAgentResponse {
@@ -388,3 +400,175 @@ message RedriveDeliveryRequest {
 }
 
 message RedriveDeliveryResponse {}
+
+// The credential vault. A credential is a secret that the egress proxy injects into the
+// requests of a sandbox for the hosts of its binding. The secret never leaves the host.
+service CredentialService {
+  rpc CreateCredential(CreateCredentialRequest) returns (CreateCredentialResponse);
+  rpc GetCredential(GetCredentialRequest) returns (GetCredentialResponse);
+  rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
+  // Moves a credential only between ACTIVE and DISABLED, and renames it.
+  rpc UpdateCredential(UpdateCredentialRequest) returns (UpdateCredentialResponse);
+  rpc ReplaceCredentialSecret(ReplaceCredentialSecretRequest) returns (ReplaceCredentialSecretResponse);
+  rpc DeleteCredential(DeleteCredentialRequest) returns (DeleteCredentialResponse);
+}
+
+// The secret of a credential. A request carries it. No response returns it. For OAuthRefresh,
+// `value` is the refresh token and `client_secret` is the optional client secret, at most 4096
+// bytes. For OAuthClientCredentials, `value` is the client secret. For every other kind,
+// `client_secret` must be empty, and the host refuses a request that sets it. `value` has 16 to
+// 65536 bytes. The host must convert this message at once into its redacting domain type, and
+// must never log it or print it with Debug.
+message CredentialSecret {
+  bytes value = 1;
+  bytes client_secret = 2;
+}
+
+message HostPattern {
+  string host = 1;
+  uint32 port = 2;
+}
+
+message CredentialBinding {
+  repeated HostPattern hosts = 1;
+  bool allow_wildcard = 2;
+  repeated string allow_private_cidrs = 3;
+  string upstream_ca_pem = 4;
+  string placeholder_env = 5;
+}
+
+enum HeaderFormat {
+  HEADER_FORMAT_UNSPECIFIED = 0;
+  HEADER_FORMAT_BEARER = 1;
+  HEADER_FORMAT_RAW = 2;
+}
+
+enum ClientAuth {
+  CLIENT_AUTH_UNSPECIFIED = 0;
+  CLIENT_AUTH_CLIENT_SECRET_BASIC = 1;
+  CLIENT_AUTH_CLIENT_SECRET_POST = 2;
+}
+
+message StaticHeaderKind {
+  string header = 1;
+  HeaderFormat format = 2;
+}
+
+message BasicKind {
+  string username = 1;
+}
+
+message OAuthRefreshKind {
+  string token_url = 1;
+  string client_id = 2;
+  repeated string scopes = 3;
+  ClientAuth client_auth = 4;
+}
+
+message OAuthClientCredentialsKind {
+  string token_url = 1;
+  string client_id = 2;
+  repeated string scopes = 3;
+  ClientAuth client_auth = 4;
+  optional string audience = 5;
+}
+
+message CredentialKind {
+  oneof kind {
+    StaticHeaderKind static_header = 1;
+    BasicKind basic = 2;
+    OAuthRefreshKind oauth_refresh = 3;
+    OAuthClientCredentialsKind oauth_client_credentials = 4;
+  }
+}
+
+enum CredentialState {
+  CREDENTIAL_STATE_UNSPECIFIED = 0;
+  CREDENTIAL_STATE_ACTIVE = 1;
+  CREDENTIAL_STATE_DISABLED = 2;
+  CREDENTIAL_STATE_NEEDS_REAUTHORIZATION = 3;
+  CREDENTIAL_STATE_UNREADABLE = 4;
+}
+
+// The public view of a credential. It never holds the secret.
+message Credential {
+  string credential_id = 1;
+  string org_prn = 2;
+  string principal_prn = 3;
+  string name = 4;
+  // Display only. A response sets the kind and, for the OAuth kinds, `token_url` and `scopes`.
+  // The other fields of the kind (header, format, username, client_id, audience, client_auth)
+  // are always empty or UNSPECIFIED. They do not show the stored value.
+  CredentialKind kind = 5;
+  // Display only. A response always leaves `upstream_ca_pem` empty. It does not show the stored
+  // value.
+  CredentialBinding binding = 6;
+  CredentialState state = 7;
+  // The generation increases when the secret is replaced.
+  int64 generation = 8;
+  google.protobuf.Timestamp create_time = 9;
+  string created_by = 10;
+  google.protobuf.Timestamp update_time = 11;
+  string updated_by = 12;
+}
+
+message CreateCredentialRequest {
+  string org_prn = 1;
+  string principal_prn = 2;
+  string name = 3;
+  CredentialKind kind = 4;
+  CredentialBinding binding = 5;
+  CredentialSecret secret = 6;
+}
+
+message CreateCredentialResponse {
+  Credential credential = 1;
+}
+
+message GetCredentialRequest {
+  string credential_id = 1;
+}
+
+message GetCredentialResponse {
+  Credential credential = 1;
+}
+
+message ListCredentialsRequest {
+  string org_prn = 1;
+  optional string principal_prn = 2;
+  uint32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListCredentialsResponse {
+  repeated Credential credentials = 1;
+  string next_page_token = 2;
+}
+
+message UpdateCredentialRequest {
+  string credential_id = 1;
+  optional string name = 2;
+  // Only ACTIVE and DISABLED are accepted.
+  optional CredentialState state = 3;
+}
+
+message UpdateCredentialResponse {
+  Credential credential = 1;
+}
+
+message ReplaceCredentialSecretRequest {
+  string credential_id = 1;
+  CredentialKind kind = 2;
+  CredentialBinding binding = 3;
+  CredentialSecret secret = 4;
+}
+
+message ReplaceCredentialSecretResponse {
+  Credential credential = 1;
+}
+
+message DeleteCredentialRequest {
+  string credential_id = 1;
+}
+
+message DeleteCredentialResponse {}

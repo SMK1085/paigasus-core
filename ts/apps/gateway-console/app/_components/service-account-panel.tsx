@@ -11,7 +11,8 @@ import { EmptyState, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHea
 import { EXPIRY_CHOICES, EXPIRY_LABEL, KEY_STATUS_LABEL, type KeysView, type ModelCallState, type SelectedView } from '../(console)/service-accounts/view';
 import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
-import { Pager } from './pager';
+import { Pager } from '@paigasus/ui';
+import { offsetPagerHrefs } from '../../lib/paging';
 
 export type ServiceAccountPanelProps = {
   readonly selected: SelectedView;
@@ -173,7 +174,7 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
           </TableBody>
         </Table>
       )}
-      <Pager label="API key pages" path={path} param="keyOffset" offset={keys.page.offset} nextOffset={keys.page.nextOffset} keep={{ saOffset, sa }} />
+      <Pager label="API key pages" prefetch={false} {...offsetPagerHrefs(path, 'keyOffset', keys.page.offset, keys.page.nextOffset, { saOffset, sa })} />
     </div>
   );
 }

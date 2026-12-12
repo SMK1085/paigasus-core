@@ -245,8 +245,10 @@ impl RedisGenerations {
             // repair returns, so it is already beyond everything this process has observed and
             // is safe to key on. The cost is that this call may use a different generation than
             // the in-flight repair lands on — transient key-space fragmentation, which is
-            // exactly what D4 already accepts as safe. Mirrors `PolicySnapshot::reload_if_stale`,
-            // which `try_lock`s the same gate shape for the same reason.
+            // exactly what D4 already accepts as safe. `PolicySnapshot::reload_if_stale` differs on
+            // purpose: its decision needs the fresh grant or revoke, so it waits for the gate.
+            // That wait is bounded, and a waiter does not repeat an attempt that failed. A repair
+            // waiter needs neither, because `delta` is already safe to use.
             return delta;
         };
 

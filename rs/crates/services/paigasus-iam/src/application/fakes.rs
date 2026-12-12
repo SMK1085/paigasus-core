@@ -22,7 +22,7 @@ use paigasus_iam_core::{
     PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher,
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
-use paigasus_iam_core::{Email, EmailChange, ExternalIdentity, IdentityLinkStore, Issuer, UserWithIdentities};
+use paigasus_iam_core::{Email, EmailChange, ExternalIdentity, IdentityLinkStore, Issuer, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities};
 use paigasus_kernel::Prn;
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1449,6 +1449,25 @@ impl AuditLog for FakeAuditLog {
     }
 }
 
+/// An `AuditLog` whose in-transaction write always fails, to prove that a failed audit write
+/// fails the call and never commits (SMA-712, SMA-928).
+pub(crate) struct FailingRecord;
+
+#[async_trait]
+impl AuditLog for FailingRecord {
+    async fn record_out_of_band(&self, _e: &AuditEntry) -> Result<(), RepositoryError> {
+        unimplemented!("the callers audit inside the transaction")
+    }
+
+    async fn record(&self, _tx: &dyn Transaction, _e: &AuditEntry) -> Result<(), RepositoryError> {
+        Err(RepositoryError::Backend(Box::new(std::io::Error::other("audit sink down"))))
+    }
+
+    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+        unimplemented!("the callers never query")
+    }
+}
+
 /// An `AuditLog` whose out-of-band writes always fail — proves boot survives a failed audit
 /// write (SMA-477 D9). `record`/`query` are unreachable for this fake's only caller.
 #[derive(Clone, Default)]
@@ -1783,6 +1802,78 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
     }
 }
 
+/// In-memory `UserDirectory` (SMA-928). Users are seeded here. Memberships and the node tree
+/// come from the shared `store`. A principal seeded as a service account never matches.
+///
+/// It lowercases with Rust `to_lowercase`. Postgres `lower()` differs outside ASCII, so a
+/// parity test between the two uses ASCII names only.
+#[derive(Clone, Default)]
+pub struct InMemoryUserDirectory {
+    pub store: TenancyStore,
+    users: Arc<Mutex<Vec<(User, PrincipalStatus)>>>,
+    service_accounts: Arc<Mutex<HashSet<Uuid>>>,
+}
+
+impl InMemoryUserDirectory {
+    pub fn seed_user(&self, user: User, status: PrincipalStatus) {
+        self.users.lock().unwrap().push((user, status));
+    }
+
+    pub fn seed_service_account(&self, id: PrincipalId) {
+        self.service_accounts.lock().unwrap().insert(id.uuid());
+    }
+
+    /// True when the membership node is the scope or lies below it.
+    fn covers(&self, scope: &TenancyNodeRef, node: &TenancyNodeRef) -> bool {
+        match (scope, node) {
+            (s, n) if s == n => true,
+            (TenancyNodeRef::Organization(o), TenancyNodeRef::Team(t)) => t.org_uuid() == o.uuid(),
+            (TenancyNodeRef::Organization(o), TenancyNodeRef::Project(p)) => p.org_uuid() == o.uuid(),
+            (TenancyNodeRef::Team(t), TenancyNodeRef::Project(p)) => self.store.projects.lock().unwrap().get(&p.uuid()).is_some_and(|project| project.team_id.uuid() == t.uuid()),
+            _ => false,
+        }
+    }
+}
+
+#[async_trait]
+impl UserDirectory for InMemoryUserDirectory {
+    async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError> {
+        let needle = query.text.to_lowercase();
+        let service_accounts = self.service_accounts.lock().unwrap().clone();
+        let memberships: Vec<Membership> = self.store.memberships.lock().unwrap().values().cloned().collect();
+        let mut hits: Vec<UserSearchHit> = self
+            .users
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(u, _)| !service_accounts.contains(&u.principal_id.uuid()))
+            .filter(|(u, _)| u.email.as_str().to_lowercase().contains(&needle) || u.display_name.to_lowercase().contains(&needle))
+            .filter(|(u, _)| match &query.scope {
+                None => true,
+                Some(scope) => memberships.iter().any(|m| m.principal_id.uuid() == u.principal_id.uuid() && self.covers(scope, &m.node)),
+            })
+            .map(|(u, status)| UserSearchHit {
+                user: UserSummary {
+                    principal_id: u.principal_id.clone(),
+                    email: u.email.as_str().to_string(),
+                    display_name: u.display_name.clone(),
+                    status: *status,
+                },
+                key: UserSortKey {
+                    name_key: u.display_name.to_lowercase(),
+                    prn: u.principal_id.canonical(),
+                },
+            })
+            .collect();
+        hits.sort_by(|a, b| (a.key.name_key.as_bytes(), a.key.prn.as_bytes()).cmp(&(b.key.name_key.as_bytes(), b.key.prn.as_bytes())));
+        if let Some(after) = &query.after {
+            hits.retain(|h| (h.key.name_key.as_bytes(), h.key.prn.as_bytes()) > (after.name_key.as_bytes(), after.prn.as_bytes()));
+        }
+        hits.truncate(usize::try_from(query.limit).unwrap_or(usize::MAX));
+        Ok(hits)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1865,6 +1956,107 @@ mod tests {
             repo.create(&project, &stamp).await.unwrap_err(),
             RepositoryError::Precondition(PreconditionKind::ParentArchived)
         ));
+    }
+
+    fn directory_user(n: u128, email: &str, name: &str) -> User {
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        User::new(principal(n), Email::parse(email).unwrap(), name.to_string(), None, None, now, now)
+    }
+
+    fn query(text: &str, scope: Option<TenancyNodeRef>, after: Option<UserSortKey>, limit: u64) -> UserSearchQuery {
+        UserSearchQuery {
+            text: text.to_string(),
+            scope,
+            after,
+            limit,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fake_orders_by_name_key_then_prn_in_byte_order() {
+        let dir = InMemoryUserDirectory::default();
+        dir.seed_user(directory_user(3, "c@x.io", "Zed"), PrincipalStatus::Active);
+        dir.seed_user(directory_user(2, "b@x.io", "amy"), PrincipalStatus::Active);
+        dir.seed_user(directory_user(1, "a@x.io", "Amy"), PrincipalStatus::Active);
+        let all = dir.search(&query("", None, None, 10)).await.unwrap();
+        let order: Vec<(String, String)> = all.iter().map(|h| (h.key.name_key.clone(), h.key.prn.clone())).collect();
+        let mut expected = order.clone();
+        expected.sort();
+        assert_eq!(order, expected);
+        assert_eq!(all[0].key.name_key, "amy");
+        assert_eq!(all[0].user.principal_id, principal(1), "equal name keys fall back to the smaller prn");
+        assert_eq!(all[2].user.principal_id, principal(3));
+
+        let page = dir.search(&query("", None, Some(all[0].key.clone()), 1)).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].user.principal_id, principal(2), "the cursor skips up to and including `after`");
+    }
+
+    #[tokio::test]
+    async fn the_fake_scope_covers_child_nodes() {
+        // The same tree as `tests/user_directory_pg.rs`: O1 has T1 (P1) and T1b (P1b). O2 has T2 (P2).
+        let dir = InMemoryUserDirectory::default();
+        let store = &dir.store;
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        let stamp = test_stamp(now, 1);
+        let org = |n: u128, slug: &str| {
+            let id = OrganizationId::from_uuid(Uuid::from_u128(n));
+            store
+                .orgs
+                .lock()
+                .unwrap()
+                .insert(id.uuid(), Organization::new(id.clone(), Slug::parse(slug).unwrap(), "O", &stamp).unwrap());
+            id
+        };
+        let team = |org: &OrganizationId, n: u128, slug: &str| {
+            let id = TeamId::from_parts(org.uuid(), Uuid::from_u128(n));
+            store.teams.lock().unwrap().insert(id.uuid(), Team::new(id.clone(), Slug::parse(slug).unwrap(), "T", &stamp).unwrap());
+            id
+        };
+        let project = |team: &TeamId, n: u128, slug: &str| {
+            let id = ProjectId::from_parts(team.org_uuid(), Uuid::from_u128(n));
+            store
+                .projects
+                .lock()
+                .unwrap()
+                .insert(id.uuid(), Project::new(id.clone(), team.clone(), Slug::parse(slug).unwrap(), "P", &stamp).unwrap());
+            id
+        };
+        let (o1, o2) = (org(100, "o1"), org(200, "o2"));
+        let t1 = team(&o1, 101, "t1");
+        let p1 = project(&t1, 102, "p1");
+        let t1b = team(&o1, 103, "t1b");
+        let p1b = project(&t1b, 104, "p1b");
+        let t2 = team(&o2, 201, "t1");
+        let p2 = project(&t2, 202, "p1");
+        // One member per node, in the order O1, T1, P1, O2, T1b, P1b, T2, P2.
+        let nodes = [
+            TenancyNodeRef::Organization(o1),
+            TenancyNodeRef::Team(t1),
+            TenancyNodeRef::Project(p1),
+            TenancyNodeRef::Organization(o2),
+            TenancyNodeRef::Team(t1b),
+            TenancyNodeRef::Project(p1b),
+            TenancyNodeRef::Team(t2),
+            TenancyNodeRef::Project(p2),
+        ];
+        for (i, node) in nodes.iter().enumerate() {
+            let n = 10 + i as u128;
+            dir.seed_user(directory_user(n, &format!("u{n}@x.io"), &format!("User {n}")), PrincipalStatus::Active);
+            let membership = Membership::new(Uuid::from_u128(500 + n), principal(n), node.clone(), &stamp);
+            store.memberships.lock().unwrap().insert(membership.id, membership);
+        }
+        let members = |hits: Vec<UserSearchHit>| hits.into_iter().map(|h| h.user.principal_id).collect::<Vec<_>>();
+        let of = |idx: &[u128]| idx.iter().map(|i| principal(10 + i)).collect::<Vec<_>>();
+        let scoped = |i: usize| query("", Some(nodes[i].clone()), None, 10);
+        assert_eq!(members(dir.search(&scoped(0)).await.unwrap()), of(&[0, 1, 2, 4, 5]), "O1 excludes the O2, T2 and P2 members");
+        assert_eq!(members(dir.search(&scoped(3)).await.unwrap()), of(&[3, 6, 7]));
+        assert_eq!(members(dir.search(&scoped(1)).await.unwrap()), of(&[1, 2]), "T1 excludes the other O1 team's project member");
+        assert_eq!(members(dir.search(&scoped(4)).await.unwrap()), of(&[4, 5]));
+        assert_eq!(members(dir.search(&scoped(6)).await.unwrap()), of(&[6, 7]));
+        assert_eq!(members(dir.search(&scoped(2)).await.unwrap()), of(&[2]));
+        assert_eq!(members(dir.search(&scoped(5)).await.unwrap()), of(&[5]));
+        assert_eq!(members(dir.search(&scoped(7)).await.unwrap()), of(&[7]));
     }
 }
 

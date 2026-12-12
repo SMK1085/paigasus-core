@@ -72,6 +72,23 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "id": "7d0f5a3e-9b1c-4c52-8a4e-5f2b6c1d9e07",
+      "username": "paigasus-kind-root",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "paigasus-kind-root@paigasus.test",
+      "firstName": "Root",
+      "lastName": "Kind",
+      "realmRoles": ["offline_access"],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__PAIGASUS_KIND_USER_PASSWORD__",
+          "temporary": false
+        }
+      ]
     }
   ]
 }

@@ -29,12 +29,15 @@ pub struct CreateBody {
     pub tools: Vec<String>,
     #[serde(default)]
     pub context: ContextBody,
+    /// Absent keeps the stored list on an update. `[]` clears it.
+    #[serde(default)]
+    pub egress_domains: Option<Vec<String>>,
 }
 
 impl CreateBody {
     /// The fields that the caller sets.
     pub fn write(&self) -> Result<AgentWrite, AdminError> {
-        write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
+        write(&self.name, &self.model, &self.instructions, &self.tools, &self.context, self.egress_domains.as_ref())
     }
 }
 
@@ -49,12 +52,15 @@ pub struct UpdateBody {
     pub tools: Vec<String>,
     #[serde(default)]
     pub context: ContextBody,
+    /// Absent keeps the stored list on an update. `[]` clears it.
+    #[serde(default)]
+    pub egress_domains: Option<Vec<String>>,
 }
 
 impl UpdateBody {
     /// The fields that the caller sets.
     pub fn write(&self) -> Result<AgentWrite, AdminError> {
-        write(&self.name, &self.model, &self.instructions, &self.tools, &self.context)
+        write(&self.name, &self.model, &self.instructions, &self.tools, &self.context, self.egress_domains.as_ref())
     }
 }
 
@@ -109,7 +115,7 @@ pub struct PageQuery {
     pub page_token: Option<String>,
 }
 
-fn write(name: &str, model: &str, instructions: &str, tools: &[String], context: &ContextBody) -> Result<AgentWrite, AdminError> {
+fn write(name: &str, model: &str, instructions: &str, tools: &[String], context: &ContextBody, egress_domains: Option<&Vec<String>>) -> Result<AgentWrite, AdminError> {
     let prompt_cache = match &context.prompt_cache {
         None => None,
         Some(value) => Some(value.as_str().and_then(PromptCache::parse).ok_or(AdminError::InvalidField("context.prompt_cache"))?),
@@ -131,6 +137,7 @@ fn write(name: &str, model: &str, instructions: &str, tools: &[String], context:
             verbatim_runs: context.verbatim_runs,
             summary_max_tokens: context.summary_max_tokens,
         },
+        egress_domains: egress_domains.cloned(),
     })
 }
 
@@ -204,6 +211,7 @@ pub fn agent_json(record: &AgentRecord) -> Value {
             "verbatim_runs": def.context.verbatim_runs,
             "summary_max_tokens": def.context.summary_max_tokens,
         },
+        "egress_domains": record.egress_domains,
         "version": record.version,
         "created_at": record.created_at.to_string(),
         "updated_at": record.updated_at.to_string(),
@@ -379,6 +387,7 @@ mod tests {
                     ..ContextPolicy::default()
                 },
             },
+            egress_domains: Vec::new(),
             version: 1,
             created_at: jiff::Timestamp::UNIX_EPOCH,
             updated_at: jiff::Timestamp::UNIX_EPOCH,
@@ -410,6 +419,7 @@ mod tests {
                     ..ContextPolicy::default()
                 },
             },
+            egress_domains: Vec::new(),
             version: 1,
             created_at: jiff::Timestamp::UNIX_EPOCH,
             updated_at: jiff::Timestamp::UNIX_EPOCH,

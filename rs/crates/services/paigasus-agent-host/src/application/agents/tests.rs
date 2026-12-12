@@ -192,6 +192,7 @@ impl MemRegistry {
                 tool_names: vec![],
                 context: ContextPolicy::default(),
             },
+            egress_domains: Vec::new(),
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
@@ -252,6 +253,7 @@ impl AgentRegistry for MemRegistry {
                 tool_names: fields.tool_names.clone(),
                 context: fields.context,
             },
+            egress_domains: fields.egress_domains.clone(),
             version: 1,
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
@@ -290,7 +292,7 @@ impl AgentRegistry for MemRegistry {
             return Err(RegistryError::VersionMismatch { current: row.version });
         }
         // The merge and the check run under the lock, as the Postgres registry runs them under a row lock.
-        let fields = write.clone().resolve(&row.definition.context);
+        let fields = write.clone().resolve(&row.definition.context, &row.egress_domains);
         check(&fields)?;
         let me = row.definition.id.clone();
         if agents
@@ -310,6 +312,7 @@ impl AgentRegistry for MemRegistry {
         row.definition.instructions = fields.instructions.clone();
         row.definition.tool_names = fields.tool_names.clone();
         row.definition.context = fields.context;
+        row.egress_domains = fields.egress_domains.clone();
         row.version += 1;
         Ok(row.clone())
     }
@@ -462,6 +465,7 @@ fn fields() -> AgentWrite {
         instructions: "Be brief.".to_owned(),
         tool_names: vec!["memory".to_owned()],
         context: ContextPolicyPatch::default(),
+        egress_domains: None,
     }
 }
 

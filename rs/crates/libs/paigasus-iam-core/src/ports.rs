@@ -173,6 +173,49 @@ pub trait IdentityLinkStore: Send + Sync {
     async fn user_view_in(&self, tx: &dyn Transaction, id: &PrincipalId) -> Result<Option<UserWithIdentities>, RepositoryError>;
 }
 
+/// The sort key of a user search hit: the lowercased display name, then the stored PRN. Both
+/// compare in byte order, so the keyset cursor is stable (SMA-928).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSortKey {
+    pub name_key: String,
+    pub prn: String,
+}
+
+/// One user in a search result. `email` is a `String`, not an [`Email`]: a hand-edited row with an
+/// email that does not parse must not break the list (the SMA-712 F6 rule).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSummary {
+    pub principal_id: PrincipalId,
+    pub email: String,
+    pub display_name: String,
+    pub status: PrincipalStatus,
+}
+
+/// A user and the key the next page continues after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSearchHit {
+    pub user: UserSummary,
+    pub key: UserSortKey,
+}
+
+/// A user search. `scope` is a node the caller already resolved to its STORED form. `text` is
+/// trimmed, not escaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSearchQuery {
+    pub text: String,
+    pub scope: Option<TenancyNodeRef>,
+    pub after: Option<UserSortKey>,
+    pub limit: u64,
+}
+
+/// Read port for the user directory (SMA-928). A hit is a USER; service accounts never match.
+/// With a scope, a user matches when it holds a membership on the node or on any node below it.
+/// A user appears once, however many memberships it has. Order: `(name_key, prn)` in byte order.
+#[async_trait]
+pub trait UserDirectory: Send + Sync {
+    async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError>;
+}
+
 /// Persistence port for organizations.
 #[async_trait]
 pub trait OrganizationRepository: Send + Sync {
@@ -679,6 +722,9 @@ mod tests {
     // object into `UserIdentityService`).
     #[allow(dead_code)]
     fn identity_link_store_is_object_safe(_: &dyn IdentityLinkStore) {}
+
+    #[allow(dead_code)]
+    fn user_directory_is_object_safe(_: &dyn UserDirectory) {}
 
     // Compile-time proof the new UoW/outbox/event-publisher/gen-bumper ports are object-safe
     // (SMA-446, Slice B).

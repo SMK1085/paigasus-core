@@ -3,16 +3,19 @@
 //! Layered configuration: defaults, then `agent-host.toml`, then `AGENT_HOST_*` variables.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, error::Error as FigmentError};
+use ipnet::IpNet;
 use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::mid_run::MidRunPolicy;
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::timer::{TimerCaps, WALK_BOUND};
+use paigasus_egress_core::{HostPattern, OperatorLimits, parse_domain_pattern};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -114,6 +117,10 @@ pub struct Config {
     /// `[gateway]` and `[nats]`.
     #[serde(default)]
     pub permissions: Option<PermissionsConfig>,
+    /// The egress proxy and the credential vault (SMA-919). No `[egress]` section means no
+    /// credential API.
+    #[serde(default)]
+    pub egress: Option<EgressConfig>,
     /// The trace export (SMA-798 phase 2). No exporter means no trace layer.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
@@ -613,6 +620,89 @@ fn default_decision_timeout_ms() -> u64 {
     DEFAULT_DECISION_TIMEOUT_MS
 }
 
+fn default_egress_ports() -> Vec<u16> {
+    vec![443]
+}
+
+fn default_egress_max_credentials() -> u32 {
+    32
+}
+
+fn default_egress_seal_timeout_secs() -> u64 {
+    10
+}
+
+/// The `[egress]` section (SMA-919). No key holds a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EgressConfig {
+    /// The control socket of the sidecar. An absolute path.
+    pub control_socket: PathBuf,
+    /// The host patterns that an agent may name in `egress_domains`. Exact hosts and `*.base`.
+    /// This does not limit the hosts of a credential.
+    #[serde(default)]
+    pub allow_domains: Vec<String>,
+    /// The ports that a credential host may use.
+    #[serde(default = "default_egress_ports")]
+    pub allowed_ports: Vec<u16>,
+    /// The private ranges that a credential may allow, as CIDR text.
+    #[serde(default)]
+    pub allow_private_cidrs: Vec<String>,
+    /// The most credentials of one principal. Range 1 to 1024.
+    #[serde(default = "default_egress_max_credentials")]
+    pub max_credentials_per_principal: u32,
+    /// The time limit of one seal call. Range 1 to 60.
+    #[serde(default = "default_egress_seal_timeout_secs")]
+    pub seal_timeout_secs: u64,
+}
+
+impl EgressConfig {
+    /// The operator limits of the credential validation. Call it after `Config::validate`: an
+    /// entry that does not parse is left out.
+    #[must_use]
+    pub fn limits(&self) -> OperatorLimits {
+        OperatorLimits {
+            allowed_ports: self.allowed_ports.clone(),
+            allow_private_cidrs: self.allow_private_cidrs.iter().filter_map(|c| c.parse::<IpNet>().ok()).collect(),
+            max_credentials_per_principal: self.max_credentials_per_principal,
+        }
+    }
+
+    /// The parsed `allow_domains`. Call it after `Config::validate`: an entry that does not
+    /// parse is left out.
+    #[must_use]
+    pub fn domain_limit(&self) -> Vec<HostPattern> {
+        self.allow_domains.iter().filter_map(|d| parse_domain_pattern(d).ok()).collect()
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !self.control_socket.is_absolute() {
+            return Err(ConfigError::EgressControlSocketRelative);
+        }
+        for (i, entry) in self.allow_domains.iter().enumerate() {
+            if parse_domain_pattern(entry).is_err() {
+                return Err(ConfigError::EgressDomain(i));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        if self.allowed_ports.is_empty() || self.allowed_ports.iter().any(|p| *p == 0 || !seen.insert(*p)) {
+            return Err(ConfigError::EgressPorts);
+        }
+        for (i, cidr) in self.allow_private_cidrs.iter().enumerate() {
+            if cidr.parse::<IpNet>().is_err() {
+                return Err(ConfigError::EgressPrivateCidr(i));
+            }
+        }
+        if !(1..=1024).contains(&self.max_credentials_per_principal) {
+            return Err(ConfigError::EgressMaxCredentials);
+        }
+        if !(1..=60).contains(&self.seal_timeout_secs) {
+            return Err(ConfigError::EgressSealTimeout);
+        }
+        Ok(())
+    }
+}
+
 /// The `[permissions]` section (SMA-793 spec §5.7, §5.8). No key holds a secret: each `*_file`
 /// key names a file that the boot reads once.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -1105,12 +1195,26 @@ pub enum ConfigError {
     PermissionsNeedNats,
     #[error("{0} must not be blank")]
     PermissionsBlank(&'static str),
+    #[error("egress.control_socket must be an absolute path")]
+    EgressControlSocketRelative,
+    #[error("egress.allow_domains entry {0} is not a valid host pattern (the index counts from 0)")]
+    EgressDomain(usize),
+    #[error("egress.allowed_ports must hold at least one port, each from 1 to 65535, with no repeat")]
+    EgressPorts,
+    #[error("egress.allow_private_cidrs entry {0} is not a CIDR range (the index counts from 0)")]
+    EgressPrivateCidr(usize),
+    #[error("egress.max_credentials_per_principal must be between 1 and 1024")]
+    EgressMaxCredentials,
+    #[error("egress.seal_timeout_secs must be between 1 and 60")]
+    EgressSealTimeout,
     /// Ruling RF3: a hung IAM call must end before the decision deadline, so the stale policy
     /// entry can still be used.
     #[error("iam.call_timeout_ms ({iam}) must be less than permissions.decision_timeout_ms ({decision}): a hung IAM call must end before the decision deadline, so the stale policy can still be used")]
     IamCallTimeoutNotBelowDecisionTimeout { iam: u64, decision: u64 },
     #[error("`[[agents]]` is removed; use the agent API (SMA-852)")]
     AgentsRemoved,
+    #[error("[egress] needs an [iam] section")]
+    EgressNeedsIam,
     #[error("grpc_addr needs an [iam] section")]
     GrpcNeedsIam,
     #[error("grpc_addr must use a different port than http_addr and metrics.addr")]
@@ -1623,6 +1727,13 @@ impl Config {
         // does not start.
         if matches!(self.memory.backend, MemoryBackend::S3) && self.worker.enabled {
             return Err(ConfigError::WorkerNeedsPostgresMemory);
+        }
+        if let Some(egress) = &self.egress {
+            egress.validate()?;
+            // The credential API authenticates through the IAM link.
+            if self.iam.is_none() {
+                return Err(ConfigError::EgressNeedsIam);
+            }
         }
         self.validate_permissions()
     }
@@ -3909,10 +4020,86 @@ mod tests {
         });
     }
 
+    fn egress_cfg(section: &str) -> Config {
+        egress_cfg_with(section, true)
+    }
+
+    fn egress_cfg_with(section: &str, with_iam: bool) -> Config {
+        let mut cfg = None;
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            if with_iam {
+                jail.set_env("AGENT_HOST_IAM__GRPC_ADDR", "http://127.0.0.1:50051");
+                jail.set_env("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure");
+            }
+            jail.create_file("agent-host.toml", section)?;
+            cfg = Some(with_url());
+            Ok(())
+        });
+        cfg.expect("config")
+    }
+
+    #[test]
+    fn egress_section_loads_with_defaults() {
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/egress/control.sock\"\nallow_domains = [\"api.example.com\", \"*.example.org\"]\nallow_private_cidrs = [\"10.0.0.0/8\"]\n");
+        assert_eq!(cfg.validate(), Ok(()));
+        let egress = cfg.egress.expect("the section is set");
+        assert_eq!(egress.allowed_ports, vec![443]);
+        assert_eq!(egress.max_credentials_per_principal, 32);
+        assert_eq!(egress.seal_timeout_secs, 10);
+        let limits = egress.limits();
+        assert_eq!(limits.allowed_ports, vec![443]);
+        assert_eq!(limits.allow_private_cidrs, vec!["10.0.0.0/8".parse::<IpNet>().unwrap()]);
+        assert_eq!(limits.max_credentials_per_principal, 32);
+        let domains: Vec<String> = egress.domain_limit().iter().map(|d| d.host().to_owned()).collect();
+        assert_eq!(domains, ["api.example.com", "*.example.org"]);
+        assert!(egress_cfg("").egress.is_none());
+    }
+
+    #[test]
+    fn egress_without_iam_is_refused() {
+        let cfg = egress_cfg_with("[egress]\ncontrol_socket = \"/run/c.sock\"\n", false);
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressNeedsIam));
+        assert!(ConfigError::EgressNeedsIam.to_string().contains("[egress]"));
+    }
+
+    #[test]
+    fn egress_public_suffix_wildcard_in_allow_domains_is_refused() {
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallow_domains = [\"ok.example.com\", \"*.com\"]\n");
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressDomain(1)));
+    }
+
+    #[test]
+    fn egress_empty_port_list_is_refused() {
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallowed_ports = []\n");
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressPorts));
+    }
+
+    #[test]
+    fn egress_bad_private_cidr_is_refused() {
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallow_private_cidrs = [\"10.0.0.0/8\", \"not a cidr\"]\n");
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressPrivateCidr(1)));
+    }
+
+    #[test]
+    fn egress_relative_socket_and_out_of_range_numbers_are_refused() {
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"control.sock\"\n");
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressControlSocketRelative));
+        for (line, want) in [
+            ("max_credentials_per_principal = 0", ConfigError::EgressMaxCredentials),
+            ("max_credentials_per_principal = 1025", ConfigError::EgressMaxCredentials),
+            ("seal_timeout_secs = 0", ConfigError::EgressSealTimeout),
+            ("seal_timeout_secs = 61", ConfigError::EgressSealTimeout),
+        ] {
+            let cfg = egress_cfg(&format!("[egress]\ncontrol_socket = \"/run/c.sock\"\n{line}\n"));
+            assert_eq!(cfg.validate(), Err(want), "{line}");
+        }
+    }
+
     /// Uncomments the sections of the example file that a worker host needs, then loads it.
     #[test]
     fn the_example_file_parses_and_validates() {
-        const OPEN: [&str; 11] = [
+        const OPEN: [&str; 12] = [
             "[telemetry.traces]",
             "[[telemetry.traces.exporters]]",
             "[gateway]",
@@ -3924,6 +4111,7 @@ mod tests {
             "[outbox]",
             "[outbox.webhook]",
             "[outbox.smtp]",
+            "[egress]",
         ];
         let text = include_str!("../agent-host.toml.example");
         let mut on = false;
@@ -3953,6 +4141,7 @@ mod tests {
             assert!(cfg.outbox.secret_key_file.is_some() && cfg.outbox.webhook.extra_ca_bundle_path.is_some());
             let smtp = cfg.outbox.smtp.as_ref().expect("the example holds an [outbox.smtp] section");
             assert!(smtp.password_file.is_some() && smtp.extra_ca_bundle_path.is_some(), "{smtp:?}");
+            assert!(cfg.egress.is_some(), "the example holds an [egress] section");
             // The two exporters of spec 7.2 (SMA-798).
             assert_eq!(cfg.telemetry.traces.exporter_names(), ["tempo", "langfuse"]);
             assert!(cfg.telemetry.traces.content_capture());

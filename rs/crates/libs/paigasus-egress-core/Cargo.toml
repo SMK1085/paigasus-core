@@ -1,0 +1,29 @@
+[package]
+name = "paigasus-egress-core"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+idna = { workspace = true }
+http = { workspace = true }
+ipnet = { workspace = true }
+zeroize = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
+base64 = { workspace = true }
+# AES-256-GCM, SHA-256 and the random generator of the seal (ADR-0029). Only
+# `src/seal/aead.rs` names this crate.
+aws-lc-rs = { workspace = true }
+# The agent host holds the sealer as `dyn Sealer`, so its async method needs async-trait.
+async-trait = { workspace = true }
+# `ports` — the created and updated times of a `CredentialRecord`.
+chrono = { workspace = true }
+
+[lints]
+workspace = true

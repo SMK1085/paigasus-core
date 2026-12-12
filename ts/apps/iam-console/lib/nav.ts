@@ -18,10 +18,14 @@ import type { ServiceState } from '@paigasus/discovery/types';
  */
 export const IAM_BASE_PATH = '/iam';
 
-export function buildNavEntries(input: { iam: ServiceState; auditAllowed: boolean; deadLettersAllowed: boolean }): NavEntry[] {
+export function buildNavEntries(input: { iam: ServiceState; auditAllowed: boolean; deadLettersAllowed: boolean; usersAllowed: boolean }): NavEntry[] {
   // Since SMA-783 the Primary nav lists this console's pages only, in groups; the Gateway is
   // reached through the console switcher (buildConsoleEntries, below).
   const entries: NavEntry[] = [{ zone: 'iam', href: `${IAM_BASE_PATH}/orgs`, label: 'Organizations', state: navStateOf(input.iam), group: 'Directory' }];
+  // SearchUsers is Root-only, so the layout asks mayI('SearchUsers', ROOT_PRN) and omits the entry on a clear "no".
+  if (input.usersAllowed) {
+    entries.push({ zone: 'iam', href: `${IAM_BASE_PATH}/users`, label: 'Users', state: navStateOf(input.iam), group: 'Directory' });
+  }
   // ListAuditEntries is Root-only (rs/crates/services/paigasus-iam/src/application/audit.rs:36-38),
   // so the layout asks mayI('ListAuditLog', ROOT_PRN) and omits the entry on a clear "no". The
   // capability decides the rest: absent without `iam.audit`, disabled when IAM is degraded.

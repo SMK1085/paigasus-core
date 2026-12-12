@@ -10,6 +10,39 @@ manifest sets `publish = false`.
 
 ## [Unreleased]
 
+### Added
+
+- The credential vault (SMA-919). The gRPC service `CredentialService` makes, reads, lists,
+  updates, re-seals and deletes credentials. It needs `[iam]` and the new `[egress]` section. The
+  migration `m0012_create_credential` adds the tables `credential` and `credential_token` and the
+  column `agent.egress_domains`. An older binary does not start on a database that has m0012. See
+  "Credentials" and "Rollback" in the README.
+- The agent API field `egress_domains`, on REST and gRPC.
+- The IAM actions `ManageCredentials` and `ReadCredentials`. The starter policy revision is 13.
+
+## [0.5.0] - 2026-12-11
+
+### Added
+
+- Trace export over OTLP/HTTP to one or more named exporters, for example Tempo and Langfuse
+  (SMA-798). Config: `[telemetry.traces]` with `exporters[]`. Each exporter has its own sampling,
+  `capture_content`, headers file and `extra_ca_bundle_path`. With no exporter, the host exports
+  no traces. `OTEL_*` environment variables do not change this config.
+- Spans: `agent_host.run` for each run, with the Helikon `invoke_agent`, `chat` and
+  `execute_tool` spans below it, and spans for the commit and the outbox write. Root spans for the
+  timer fire, compaction and outbox delivery. A timer fire carries its `traceparent` to the run.
+  Each run root carries `langfuse.user.id` and `langfuse.session.id`.
+- The run span status comes from the run class. ERROR log events do not reach the exporters.
+- The counters `agent_host_trace_spans_dropped_total{exporter,reason}` and
+  `agent_host_trace_export_failures_total{exporter}`.
+- Shutdown waits for the trace flush within the shutdown deadline. See section 5 of
+  `docs/ops/RUNBOOK-agent-host.md`.
+
+### Changed
+
+- rustls uses the aws-lc-rs provider, with post-quantum key exchange (SMA-912).
+- `RUST_LOG` filters only the JSON log, not the trace export.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

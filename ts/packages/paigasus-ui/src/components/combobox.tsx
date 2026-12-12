@@ -38,6 +38,24 @@ export interface ComboboxProps {
    * against its own base classes, exactly like every other component in this package.
    */
   className?: string;
+  /** Called with every typed draft. A server-side search listens here. */
+  onSearchChange?: (search: string) => void;
+  /** Default true. `false` shows `items` as given, for a list that a server already filtered. */
+  filter?: boolean;
+  /**
+   * The accessible name of the input. There is no `inputId` prop: cmdk owns the input's id and
+   * re-focuses the input by it, so a changed id moves focus to the list after the first key
+   * (MEASURED on cmdk 1.1.1). cmdk points `aria-labelledby` at its own label element, and
+   * that overrides a `<label htmlFor>`, so a caller that has a visible label passes its text here too.
+   */
+  label?: string;
+  /**
+   * Optional. The text of the input, held by the parent. When it is set, the input shows exactly
+   * this text, whatever `value` is, and the parent updates it from `onSearchChange`. Use it when
+   * the parent clears or changes `value` while the user types and the typed text must stay visible.
+   * When it is not set, the input behaves as before.
+   */
+  search?: string;
 }
 
 /**
@@ -62,7 +80,18 @@ export interface ComboboxProps {
  * Uncontrolled use is unchanged: `internalValue` holds the selection, so selecting an item still
  * paints its label and the component remains usable with no `value`/`onValueChange` at all.
  */
-export function Combobox({ items, value, onValueChange, placeholder, emptyMessage = 'No results found.', className }: ComboboxProps): ReactElement {
+export function Combobox({
+  items,
+  value,
+  onValueChange,
+  placeholder,
+  emptyMessage = 'No results found.',
+  className,
+  onSearchChange,
+  filter = true,
+  label,
+  search: controlledSearch,
+}: ComboboxProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [internalValue, setInternalValue] = useState(value);
   const currentValue = value === undefined ? internalValue : value;
@@ -77,7 +106,7 @@ export function Combobox({ items, value, onValueChange, placeholder, emptyMessag
     setDraft(null);
   }
 
-  const search = draft ?? selectedLabel;
+  const inputText = controlledSearch ?? draft ?? selectedLabel;
 
   return (
     <Popover
@@ -94,20 +123,28 @@ export function Combobox({ items, value, onValueChange, placeholder, emptyMessag
       }}
     >
       {/*
-       * B (SMA-503 local review): filter ONLY while the user is typing. `search` falls back to
+       * B (SMA-503 local review): filter ONLY while the user is typing. The input falls back to
        * `selectedLabel` when there is no draft, so an unconditional `shouldFilter` would make
        * cmdk score every item against the CURRENT selection's label on reopen and narrow the
        * list to the one item already chosen — the user could not change their mind without
-       * clearing the box first. `draft !== null` is exactly "the user is typing".
+       * clearing the box first. Without `search`, `draft !== null` is exactly "the user is
+       * typing". With a controlled `search`, the draft is not the visible text (and a value
+       * change resets it while the user types), so the rule follows the VISIBLE text: filter
+       * unless it is empty or only the label of the selected item.
        */}
-      <Command shouldFilter={draft !== null} className={className}>
+      <Command
+        shouldFilter={filter && (controlledSearch === undefined ? draft !== null : controlledSearch !== '' && controlledSearch !== selectedLabel)}
+        className={className}
+        {...(label === undefined ? {} : { label })}
+      >
         <PopoverAnchor asChild>
           <CommandInput
-            value={search}
+            value={inputText}
             placeholder={placeholder}
             onValueChange={(next) => {
               setDraft(next);
               setOpen(true);
+              onSearchChange?.(next);
             }}
             onFocus={() => {
               setOpen(true);

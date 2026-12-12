@@ -13,11 +13,13 @@ export const PAGE_SIZE = 50;
 const MAX_OFFSET_DIGITS = 9;
 
 /**
- * The longest cursor the console forwards to IAM, in characters. IAM's own cursors are far shorter;
- * this bounds an attacker-controlled query string, nothing else. A longer value is REPORTED as
- * invalid (see `parseCursor`), never quietly replaced.
+ * The longest cursor the console forwards to IAM, in characters. A user-search cursor holds the
+ * lowercased display name, so it can be long. The limit is 16 KiB because the default maximum HTTP
+ * header size of Node is 16 KiB: a longer URL never reaches the page. So the limit equals what the
+ * transport can carry, and it does not refuse a cursor that IAM issued. A longer value is REPORTED
+ * as invalid (see `parseCursor`), never quietly replaced.
  */
-export const MAX_CURSOR_LENGTH = 1024;
+export const MAX_CURSOR_LENGTH = 16384;
 
 function first(raw: string | readonly string[] | undefined): string | undefined {
   return typeof raw === 'string' ? raw : raw?.[0];
@@ -45,6 +47,24 @@ export function pageHref(path: string, param: string, offset: number, keep: Read
   }
   query.set(param, String(offset));
   return `${path}?${query.toString()}`;
+}
+
+/**
+ * The two hrefs of an offset pager, for the shared `Pager` of `@paigasus/ui`. There is no previous
+ * link on the first page and no next link when `nextOffset` is null. The previous offset never goes
+ * below 0. The links come from `pageHref`, so `keep` works as it does there.
+ */
+export function offsetPagerHrefs(
+  path: string,
+  param: string,
+  offset: number,
+  nextOffset: number | null,
+  keep: Readonly<Record<string, number>> = {},
+): { previousHref: string | null; nextHref: string | null } {
+  return {
+    previousHref: offset > 0 ? pageHref(path, param, Math.max(0, offset - PAGE_SIZE), keep) : null,
+    nextHref: nextOffset === null ? null : pageHref(path, param, nextOffset, keep),
+  };
 }
 
 /** What `parseCursor` answers: the cursor to send to IAM, or the error the page renders instead. */
@@ -87,6 +107,38 @@ export function parseCursor(raw: string | readonly string[] | undefined): Parsed
   const value = first(raw);
   if (value === undefined) return { ok: true, cursor: '' };
   return value.length > MAX_CURSOR_LENGTH ? { ok: false, error: cursorTooLong() } : { ok: true, cursor: value };
+}
+
+/** The longest user-search text the console forwards to IAM, in characters. */
+export const MAX_SEARCH_TEXT = 200;
+
+/** What `parseSearchText` answers: the text to send to IAM ('' for none), or the error the page renders. */
+export type ParsedSearchText = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: PaigasusError };
+
+/** A search text longer than the console forwards. Like `cursorTooLong`, it never reached IAM. */
+function searchTextTooLong(): PaigasusError {
+  return {
+    presentation: 'invalid-input',
+    domain: null,
+    reason: null,
+    rawReason: null,
+    rawDomain: null,
+    message: 'The search text is too long.',
+    correlationId: null,
+    requestId: null,
+    retryable: false,
+    metadata: {},
+    transport: { kind: 'http', status: 400 },
+  };
+}
+
+/**
+ * The user-search text: the first value, trimmed. A value past MAX_SEARCH_TEXT is REPORTED as
+ * invalid, never cut, for the same reason as `parseCursor`.
+ */
+export function parseSearchText(raw: string | readonly string[] | undefined): ParsedSearchText {
+  const text = (first(raw) ?? '').trim();
+  return text.length > MAX_SEARCH_TEXT ? { ok: false, error: searchTextTooLong() } : { ok: true, text };
 }
 
 /**

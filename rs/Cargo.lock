@@ -2402,6 +2402,9 @@ name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "itertools"
@@ -3497,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-agent-host"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -3505,9 +3508,11 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
+ "chrono",
  "figment",
  "futures",
  "hmac",
+ "ipnet",
  "jiff 1.1.0",
  "lettre",
  "metrics",
@@ -3515,6 +3520,7 @@ dependencies = [
  "object_store",
  "paigasus-agent-host-core",
  "paigasus-cloudevents",
+ "paigasus-egress-core",
  "paigasus-gateway-core",
  "paigasus-helikon",
  "paigasus-helikon-providers-anthropic",
@@ -3558,6 +3564,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3585,6 +3592,52 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "paigasus-egress-core"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "chrono",
+ "http",
+ "idna",
+ "ipnet",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "paigasus-egress-proxy"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "figment",
+ "futures",
+ "metrics-exporter-prometheus",
+ "nix",
+ "paigasus-egress-core",
+ "paigasus-logging",
+ "paigasus-observability",
+ "paigasus-test-docker",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "testcontainers",
+ "testcontainers-modules",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3750,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-iam"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-nats",

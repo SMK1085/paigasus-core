@@ -69,7 +69,7 @@ use crate::adapters::oidc::validator::OidcAuthenticator;
 use crate::adapters::persistence::{
     PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgMcpServerRepository, PgMembershipRepository,
     PgOrganizationRepository, PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository, PgSystemRoleReconciler,
-    PgSystemRowRetirer, PgTeamRepository, PgToolPolicies, SeaOrmUnitOfWork,
+    PgSystemRowRetirer, PgTeamRepository, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
 use crate::application::agent_principals::{AgentPrincipalService, AgentPrincipalServiceDeps};
@@ -93,6 +93,7 @@ use crate::application::system_retirement::{SystemRetirementDeps, SystemRetireme
 use crate::application::teams::{TeamService, TeamServiceDeps};
 use crate::application::tenancy_nodes::TenancyNodes;
 use crate::application::tool_policies::{ToolPolicyLimits, ToolPolicyService, ToolPolicyServiceDeps};
+use crate::application::user_directory::{UserDirectoryDeps, UserDirectoryService};
 use crate::application::user_identities::{UserIdentityDeps, UserIdentityService};
 use crate::config::{ApiKeyCacheBackend, AuthnConfig, AuthzCacheBackend, IamConfig, JwksCacheBackend, RedactedUrl, ToolPoliciesConfig};
 use paigasus_iam_core::tool_policy::{CatalogLimits, PolicyCompiler};
@@ -278,6 +279,10 @@ pub struct AppState {
     /// `UserService` RPCs call through this. It authorizes each call itself, at Root, with no
     /// `enforce_tenancy` gate.
     pub user_identities: UserIdentityService,
+    /// The user search and the audited member-picker lookup (SMA-928) — `POST /v1/users/search`,
+    /// `POST /v1/users/lookup-for-membership` and the two matching `UserService` RPCs call through
+    /// this. It authorizes each call itself, with no `enforce_tenancy` gate.
+    pub user_directory: UserDirectoryService,
     /// Retirement of orphaned system-owned rows (SMA-481) — the `/v1/authz/system-policies/
     /// {id}/retire` route calls through this. Deliberately its own service rather than a
     /// `PolicySvc` method: it drives the privileged `SystemRowRetirer` port, which bypasses
@@ -822,7 +827,7 @@ impl AppState {
         // SMA-793: the two principal checks of an agent run. The bind check takes the D15 guard
         // of `api_keys` itself, so a bind and a key issue run the same checks (spec §5.11).
         let agent_principals = AgentPrincipalService::new(AgentPrincipalServiceDeps {
-            nodes: tenancy_nodes,
+            nodes: tenancy_nodes.clone(),
             principals: Arc::new(PgPrincipalRepository::new(db.clone())),
             service_accounts: Arc::new(PgServiceAccountRepository::new(db.clone())),
             memberships: Arc::new(PgMembershipRepository::new(db.clone())),
@@ -920,6 +925,20 @@ impl AppState {
             clock: Arc::new(SystemClock),
         });
 
+        // SMA-928: the user search and the member-picker lookup. It shares the one `TenancyNodes`,
+        // so its stored-PRN check is the same as the other services'. Its own `SeaOrmUnitOfWork`
+        // writes the lookup audit record on the shared `audit_log` handle.
+        let user_directory = UserDirectoryService::new(UserDirectoryDeps {
+            authorize: authorize.clone(),
+            nodes: tenancy_nodes,
+            directory: Arc::new(PgUserDirectory::new(db.clone())),
+            links: Arc::new(PgIdentityLinkStore::new(db.clone())),
+            uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+            audit: audit_log.clone(),
+            ids: Arc::new(KernelIdGenerator),
+            clock: Arc::new(SystemClock),
+        });
+
         if !authz_cfg.enforce_tenancy {
             tracing::warn!(
                 "enforce_tenancy is disabled: the tenancy-adapter authorization guards are bypassed — org/team/project/membership CRUD, and Action::CreateUser on POST /v1/users and UserService.CreateUser. Application-layer authorization (policies, role grants, service accounts, API keys, audit, outbox dead letters, system retirement, user identity links) still applies. Test-only configuration, never use in production"
@@ -953,6 +972,7 @@ impl AppState {
             audit_query,
             dead_letters,
             user_identities,
+            user_directory,
             retirement,
             capabilities: crate::service_info::Capabilities::from_config(cfg),
             tool_policies: None,

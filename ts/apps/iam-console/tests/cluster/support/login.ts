@@ -24,10 +24,10 @@ export function credential(name: 'PAIGASUS_KIND_USERNAME' | 'PAIGASUS_KIND_PASSW
  * hydrated (spec § 6.2). It never re-uses and never closes a Keycloak page (SMA-652): the page it
  * leaves behind is the console page, not the Keycloak one.
  */
-export async function loginAt(page: Page, path: string): Promise<void> {
+export async function loginAt(page: Page, path: string, username: string = credential('PAIGASUS_KIND_USERNAME')): Promise<void> {
   await page.goto(path);
   await expect(page).toHaveURL((url) => url.hostname === IDP_HOST);
-  await page.locator('#username').fill(credential('PAIGASUS_KIND_USERNAME'));
+  await page.locator('#username').fill(username);
   await page.locator('#password').fill(credential('PAIGASUS_KIND_PASSWORD'));
   await page.locator('#kc-login').click();
   await page.waitForURL((url) => url.hostname === CONSOLE_HOST && url.pathname === path);

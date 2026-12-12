@@ -367,6 +367,7 @@ async fn an_agent_created_while_the_pool_runs_is_served_without_a_restart() {
         instructions: "Be brief.".to_owned(),
         tool_names: Vec::new(),
         context: ContextPolicyPatch::default(),
+        egress_domains: None,
     };
     let agent = admin.create(&caller, org, fields).await.expect("create the agent");
     let inbox = admin

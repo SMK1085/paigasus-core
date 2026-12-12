@@ -25,7 +25,9 @@ use std::time::Duration;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
-use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, DeliveryGrpcSlot};
+use paigasus_agent_host::adapters::egress::SidecarSealer;
+use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
+use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
@@ -51,6 +53,7 @@ use paigasus_agent_host::adapters::permissions::probe::probe_permissions;
 use paigasus_agent_host::adapters::permissions::recorder::NatsDecisionRecorder;
 use paigasus_agent_host::adapters::permissions::screen_client::GatewayToolCallScreen;
 use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
+use paigasus_agent_host::adapters::persistence::credential_store::PgCredentialStore;
 use paigasus_agent_host::adapters::persistence::delivery_queue::PgDeliveryQueue;
 use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
@@ -64,6 +67,7 @@ use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::adapters::telemetry::{MetricsTraceObserver, prime_trace_metrics};
 use paigasus_agent_host::application::agents::AgentAdmin;
+use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
@@ -263,16 +267,19 @@ async fn run(config: Config) -> anyhow::Result<()> {
     }
     let grpc_slot = AgentGrpcSlot::default();
     let delivery_slot = DeliveryGrpcSlot::default();
+    let credential_slot = CredentialGrpcSlot::default();
     if let Some((listener, grpc_addr)) = grpc_listener {
         let mut rx = rx.clone();
         let service = AgentServiceServer::new(grpc_slot.clone());
         let delivery_service = DeliverySettingsServiceServer::new(delivery_slot.clone());
+        let credential_service = mount_credential_service(config.egress.as_ref(), &credential_slot);
         servers.spawn(async move {
             tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
             tonic::transport::Server::builder()
                 .layer(paigasus_observability::CorrelationLayer)
                 .add_service(service)
                 .add_service(delivery_service)
+                .add_optional_service(credential_service)
                 .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
                     let _ = rx.changed().await;
                 })
@@ -322,7 +329,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot), models) => r,
+        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot), models) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -676,7 +683,7 @@ async fn boot(
     lease_db: Option<DatabaseConnection>,
     config: &Config,
     slot: &BootSlot,
-    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot),
+    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot),
     models: Arc<ModelRegistry>,
 ) -> anyhow::Result<BootTasks> {
     let migration = migrate_under_lock(db, config.migration.lock_wait()).await?;
@@ -730,8 +737,8 @@ async fn boot(
             None
         }
     };
-    let (grpc_slot, delivery_slot) = grpc_slots;
-    let (ingress, agents, delivery) = match &iam {
+    let (grpc_slot, delivery_slot, credential_slot) = grpc_slots;
+    let (ingress, agents, delivery, credentials) = match &iam {
         Some(iam) => {
             let iam = Arc::clone(iam);
             let iam_for_delivery = Arc::clone(&iam);
@@ -740,14 +747,29 @@ async fn boot(
                 max_body_bytes: config.ingress.max_body_bytes,
             });
             // SMA-852: the agent API shares the IAM link with the ingress.
-            let admin = Arc::new(AgentAdmin::new(
+            let admin = AgentAdmin::new(
                 Arc::new(PgAgentRegistry::new(db.clone())),
                 Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
-                iam,
+                Arc::clone(&iam),
                 Arc::new(MintIds),
                 // SMA-851 D3: the API refuses a write that breaks the one-organization rule.
                 GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
-            ));
+            );
+            // SMA-919: the egress domains of an agent must be inside `[egress].allow_domains`.
+            // The credential API shares the IAM link and exists only with `[egress]`.
+            let admin = match &config.egress {
+                Some(egress) => admin.with_egress_limit(egress.domain_limit()),
+                None => admin,
+            };
+            let credentials = config.egress.as_ref().map(|egress| {
+                Arc::new(CredentialAdmin::new(
+                    Arc::clone(&iam),
+                    Arc::new(PgCredentialStore::new(db.clone())),
+                    Arc::new(SidecarSealer::new(egress.control_socket.clone(), Duration::from_secs(egress.seal_timeout_secs))),
+                    egress.limits(),
+                ))
+            });
+            let admin = Arc::new(admin);
             // SMA-792: the delivery settings API shares the IAM link too. A host with no secret key
             // file refuses a webhook write, and a host with no `outbox.smtp` refuses an email write.
             let delivery = Arc::new(DeliveryAdmin::new(
@@ -758,11 +780,11 @@ async fn boot(
                 Arc::new(MintIds),
                 delivery_admin_settings(&config.outbox),
             ));
-            (Some(ingress), Some(admin), Some(delivery))
+            (Some(ingress), Some(admin), Some(delivery), credentials)
         }
         None => {
             tracing::info!("no [iam] section is set; the event ingress, the service-info route and the agent API are off");
-            (None, None, None)
+            (None, None, None, None)
         }
     };
     // Only the resolver and the scheduler: the timer store has no caller in this binary yet.
@@ -798,6 +820,9 @@ async fn boot(
     }
     if let Some(admin) = &delivery {
         delivery_slot.install(Arc::clone(admin))?;
+    }
+    if let Some(admin) = &credentials {
+        credential_slot.install(Arc::clone(admin))?;
     }
     let state = AppState {
         db: db.clone(),

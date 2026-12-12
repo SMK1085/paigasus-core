@@ -32,6 +32,7 @@ fn fields(name: &str) -> AgentFields {
         instructions: "be brief".to_string(),
         tool_names: vec!["a".to_string(), "b".to_string()],
         context: ContextPolicy::default(),
+        egress_domains: Vec::new(),
     }
 }
 
@@ -47,6 +48,7 @@ fn write(name: &str) -> AgentWrite {
         instructions: f.instructions,
         tool_names: f.tool_names,
         context: ContextPolicyPatch::default(),
+        egress_domains: None,
     }
 }
 
@@ -78,6 +80,57 @@ async fn create_then_get_returns_version_1_and_no_archived_at() {
     let got = reg.get(u(10)).await.expect("get").expect("some");
     assert_eq!(got, created);
     assert!(reg.get(u(99)).await.expect("get").is_none());
+}
+
+/// SMA-919: a new agent has no egress domains. An update with `None` keeps the stored list, a
+/// list replaces it, and an empty list clears it. The column round-trips through `get` and `list`.
+#[tokio::test]
+async fn egress_domains_default_to_empty_and_an_absent_update_keeps_them() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    // A row written without the column (as before m0012) reads the default.
+    support::inbox::insert_agent(&db, u(1), u(20), "scripted", "be brief", &[]).await;
+    let reg = PgAgentRegistry::new(db);
+    assert_eq!(reg.get(u(20)).await.expect("get").expect("some").egress_domains, Vec::<String>::new());
+
+    let created = reg.create(&agent_id(10), &fields("one"), None).await.expect("create");
+    assert_eq!(created.egress_domains, Vec::<String>::new());
+
+    let domains = vec!["api.example.com".to_owned(), "*.example.org".to_owned()];
+    let set = AgentWrite {
+        egress_domains: Some(domains.clone()),
+        ..write("one")
+    };
+    let v2 = reg.update(&agent_id(10), 1, &set, None, NO_CHECK).await.expect("set the domains");
+    assert_eq!(v2.egress_domains, domains);
+
+    let keep = reg.update(&agent_id(10), 2, &write("renamed"), None, NO_CHECK).await.expect("an update with no domains");
+    assert_eq!(keep.definition.name, "renamed");
+    assert_eq!(keep.egress_domains, domains, "an absent list keeps the stored list");
+    assert_eq!(reg.get(u(10)).await.expect("get").expect("some").egress_domains, domains);
+    assert_eq!(
+        reg.list(u(1), false, page(10, None))
+            .await
+            .expect("list")
+            .items
+            .iter()
+            .find(|a| a.definition.id == agent_id(10))
+            .expect("listed")
+            .egress_domains,
+        domains
+    );
+
+    let clear = AgentWrite {
+        egress_domains: Some(Vec::new()),
+        ..write("renamed")
+    };
+    let v4 = reg.update(&agent_id(10), 3, &clear, None, NO_CHECK).await.expect("clear the domains");
+    assert_eq!(v4.egress_domains, Vec::<String>::new());
+
+    let with = AgentFields {
+        egress_domains: domains.clone(),
+        ..fields("two")
+    };
+    assert_eq!(reg.create(&agent_id(11), &with, None).await.expect("create with domains").egress_domains, domains);
 }
 
 #[tokio::test]

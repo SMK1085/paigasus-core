@@ -28,6 +28,8 @@ pub struct AgentFields {
     pub tool_names: Vec<String>,
     /// The full context policy that the registry stores. A write replaces the stored policy.
     pub context: ContextPolicy,
+    /// The domain patterns that the agent may reach through the egress proxy.
+    pub egress_domains: Vec<String>,
 }
 
 /// The fields that a caller sends. `context` holds only the fields that the caller set.
@@ -38,14 +40,18 @@ pub struct AgentWrite {
     pub instructions: String,
     pub tool_names: Vec<String>,
     pub context: ContextPolicyPatch,
+    /// `None` keeps the stored list. `Some(vec![])` clears it.
+    pub egress_domains: Option<Vec<String>>,
 }
 
 impl AgentWrite {
-    /// The stored fields: `context` applied to `base`.
+    /// The stored fields: `context` applied to `base_context`, and `egress_domains` or, when the
+    /// caller sent none, `base_egress`.
     #[must_use]
-    pub fn resolve(self, base: &ContextPolicy) -> AgentFields {
+    pub fn resolve(self, base_context: &ContextPolicy, base_egress: &[String]) -> AgentFields {
         AgentFields {
-            context: self.context.apply_to(base),
+            context: self.context.apply_to(base_context),
+            egress_domains: self.egress_domains.unwrap_or_else(|| base_egress.to_vec()),
             name: self.name,
             model_id: self.model_id,
             instructions: self.instructions,
@@ -62,6 +68,8 @@ pub type FieldsCheck<'a> = &'a (dyn Fn(&AgentFields) -> Result<(), RegistryError
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentRecord {
     pub definition: AgentDefinition,
+    /// The stored domain patterns of the egress proxy.
+    pub egress_domains: Vec<String>,
     pub version: u64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -174,6 +182,26 @@ mod tests {
 
     fn u(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    fn write(egress_domains: Option<Vec<String>>) -> AgentWrite {
+        AgentWrite {
+            name: "a".to_owned(),
+            model_id: "m".to_owned(),
+            instructions: "i".to_owned(),
+            tool_names: Vec::new(),
+            context: ContextPolicyPatch::default(),
+            egress_domains,
+        }
+    }
+
+    #[test]
+    fn resolve_keeps_the_stored_egress_domains_when_the_write_has_none() {
+        let stored = vec!["api.example.com".to_owned()];
+        assert_eq!(write(None).resolve(&ContextPolicy::default(), &stored).egress_domains, stored);
+        assert_eq!(write(Some(Vec::new())).resolve(&ContextPolicy::default(), &stored).egress_domains, Vec::<String>::new());
+        let new = vec!["*.example.org".to_owned()];
+        assert_eq!(write(Some(new.clone())).resolve(&ContextPolicy::default(), &stored).egress_domains, new);
     }
 
     #[test]

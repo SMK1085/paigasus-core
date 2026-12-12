@@ -719,6 +719,13 @@ works at once, with no restart.
 | 409 | `inbox-exists` | The agent has an inbox for this principal. The metadata key `inbox` holds its PRN. |
 | 409 | `gateway-org-taken` | The model is a gateway model, and an active agent of another organization is on a gateway model. The gateway serves one organization. There is no metadata. |
 
+**`egress_domains`.** An agent has the list `egress_domains`. It holds the host patterns that the
+agent may reach through the egress proxy. An empty list means none. On a create, a missing value
+means none. On an update, a missing value keeps the stored list, and an empty list clears it. The
+list has at most 64 entries and no repeat. Each entry is a valid host pattern. The `[egress]`
+key `allow_domains` must cover each entry. With no `[egress]` section, any entry is refused with
+`invalid-agent-field` for the field `egress_domains`. See "Credentials".
+
 The shared codes `invalid-token` (401), `forbidden` (403), `iam-unavailable` (503),
 `store-unavailable` (503) and `internal` (500) also apply. The error envelope has the optional key
 `metadata` when the error has metadata.
@@ -729,6 +736,37 @@ A binary does not start on a database that holds a migration that the binary doe
 boot runs the migrations first. The migrator reads `agent_host_migrations` before it applies
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
+
+#### m0012: the credential vault
+
+Migration `m0012_create_credential` makes the tables `credential` and `credential_token`. It also
+adds the column `agent.egress_domains`. See "Credentials".
+
+An old pod that already runs continues to work, because the new column has a default. An old pod
+that RESTARTS after m0012 does not start. It stops with exit code 1, and the message says that the
+file of the migration `m0012_create_credential` is missing. So do not restart an old pod after the
+first new pod migrated.
+
+**Rollback.** The old binary does not run `down`. Stop every pod of the new version and the
+egress-proxy sidecar first. Then do one of these steps:
+
+- Restore a backup that was made before the upgrade.
+- Or run these statements, and then start the old image. They DELETE every credential, every
+  sealed token and the egress domains of every agent. Do this only when you accept that loss. If
+  you also roll back m0011 or an older migration, do their steps after these.
+
+```sql
+BEGIN;
+ALTER TABLE agent DROP COLUMN egress_domains;
+DROP TABLE credential_token;
+DROP TABLE credential;
+DELETE FROM agent_host_migrations WHERE version = 'm0012_create_credential';
+COMMIT;
+```
+
+The test `m0012_down_drops_the_tables_and_the_column` in `tests/schema_pg.rs` runs the same `down`
+statements against Postgres. The test `the_manual_rollback_of_m0012_in_the_readme_works` runs the
+SQL block above.
 
 #### m0011: the lease release flags
 
@@ -971,6 +1009,99 @@ manual steps are not measured. The old binary has no code that inserts a row int
 `inbox`. Rows reach it only by SQL. With `inbox_agent_fk` in place, such an insert for an agent
 with no `agent` row fails with `violates foreign key constraint "inbox_agent_fk"`. The old binary
 does not read `agent`, so it serves no agent that was made through the API.
+
+## Credentials
+
+The credential vault holds the secrets that the egress proxy injects into the requests of a
+sandbox. A credential belongs to a principal in an organization. The agent host stores the secret
+sealed. It never holds a key. The sidecar `paigasus-egress-proxy` holds the keys, and the agent
+host seals a secret through the control socket of the sidecar. See
+`rs/crates/services/paigasus-egress-proxy/README.md`.
+
+PR 1 of this feature gives the vault and its API. It does not give the proxy. No request goes
+through the sidecar yet.
+
+### The API
+
+`CredentialService` is a gRPC service on `grpc_addr`. It has no REST routes. It needs `[iam]` and
+`[egress]`.
+
+| RPC | Action |
+|---|---|
+| `CreateCredential` | Make a credential. |
+| `GetCredential` | Read one credential. |
+| `ListCredentials` | List the credentials of a principal. The admin path also lists a whole organization. |
+| `UpdateCredential` | Rename a credential, or move it between `active` and `disabled`. |
+| `ReplaceCredentialSecret` | Seal a new secret. A `needs_reauthorization` or `unreadable` credential becomes `active`. A `disabled` credential stays `disabled`. |
+| `DeleteCredential` | Delete the credential and its sealed token. |
+
+An answer shows the display columns only: the name, the kind, the hosts, the state and the
+audit fields. No answer holds the secret, a sealed blob or a key. The binding is sealed, and the
+API cannot open a seal. `UpdateCredential` never moves a credential out of `needs_reauthorization`
+or `unreadable`. Only `ReplaceCredentialSecret` does. An unknown credential id and a credential
+that the caller may not use give the same answer, `PermissionDenied`.
+
+A request that holds a secret must reach the agent host over TLS. The service does not terminate
+TLS. Put a mesh or an ingress with TLS in front of `CredentialService` before you expose it outside
+the pod.
+
+### The two access paths
+
+Each call uses one of two paths.
+
+- **The owner path.** The caller is the target principal and may act in the organization. The
+  principal has an inbox in the organization. The caller is not a Root-scoped key. The call does
+  not set `allow_private_cidrs`. The path needs no IAM action and allows every method.
+- **The admin path.** All other calls. A read needs the action `ReadCredentials`. A write needs
+  `ManageCredentials`. A create, a replace, a delete and an update to `active` also need the bind
+  check for the target principal. So an admin cannot plant a credential on another user. A rename
+  and an update to `disabled` need `ManageCredentials` only, so an admin can stop any credential
+  of the organization.
+
+The role `agent_admin` has both actions. The role `org_admin` has `ReadCredentials`. The starter
+policy revision is 12. Only the admin path may set `allow_private_cidrs`.
+
+### The binding rules
+
+- A name matches `^[a-z0-9][a-z0-9-]{0,62}$`. It is unique for each organization and principal.
+- A credential has at most 16 host patterns. A pattern is lower case and has no trailing dot. It is
+  never an IP literal.
+- A wildcard pattern `*.base` is valid only when `allow_wildcard` is set. It covers one label. The
+  API refuses the base when it is a public suffix, in the ICANN or the PRIVATE section, or when the
+  public suffix list has a rule below the base.
+- **Every name under a wildcard base must belong to the credential issuer.** The API cannot check
+  this. If a third party can register a name under the base, the third party can receive the
+  credential. Use a wildcard only for a base that the issuer controls.
+- Each port must be in `allowed_ports`. `allow_domains` does not limit credential hosts: it limits only the
+  `egress_domains` of an agent. The hosts of a credential are limited by the public suffix rules and by
+  the overlap rule, and the admin or the owner binds each credential to its hosts.
+- A secret has at least 16 bytes and at most 64 KiB.
+- A `client_secret` is valid only for an `OAuthRefresh` credential. It has 1 to 4096 bytes.
+- A `Bearer` credential must use the header `authorization`. The check ignores case.
+- A principal has at most `max_credentials_per_principal` credentials.
+
+A validation error names the field only. It never holds a value.
+
+### The `[egress]` keys
+
+No `[egress]` section means no credential API. A configuration that has `[egress]` and no `[iam]`
+fails the boot.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `control_socket` | none, required | The absolute path of the sidecar control socket. |
+| `allow_domains` | `[]` | The host patterns that an agent may name in `egress_domains`: exact hosts and `*.base`. It does not limit credential hosts. |
+| `allowed_ports` | `[443]` | The ports that a credential host may use. |
+| `allow_private_cidrs` | `[]` | The private ranges that a credential may allow. |
+| `max_credentials_per_principal` | 32 | The most credentials of one principal (1 to 1024). |
+| `seal_timeout_secs` | 10 | The time limit of one seal call (1 to 60). |
+
+Keep `allow_domains`, `allowed_ports` and `allow_private_cidrs` the same as the sidecar values after the sidecar accepts these keys (PR 2). The sidecar of PR 1 does not read them, and its configuration refuses unknown keys.
+
+### The rule for every future HTTP tool
+
+Every future HTTP tool and every MCP client uses the sidecar. It never reads a credential. The
+sandbox holds a placeholder value only. The sidecar injects the real value on the wire.
 
 ## Storage
 
