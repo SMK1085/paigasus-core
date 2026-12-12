@@ -9,8 +9,7 @@ import { PrincipalKind } from '@paigasus/sdk/iam/types';
 import { ROOT_PRN, callIam, cedarCapabilityOf, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
 import { readBounded } from '../../../../lib/bounded-read';
 import { PAGE_SIZE } from '../../../../lib/paging';
-import type { UserRow } from '../../../../lib/users';
-import { toUserRow } from '../../../../lib/users';
+import { toUserRow, type UserRow } from '../../../../lib/users';
 import { adminCount, filterMembers, mergeMembers, roleChoices, rowAffordances, sortMembers, withUsers, type MemberRow, type MergeInput, type RoleFilter, type RowAffordances } from './model';
 import type { NodeLevel } from './roles';
 
@@ -27,39 +26,27 @@ export type MemberRowsDeps = {
 
 export type MemberRows = { readonly rows: readonly MemberRow[]; readonly truncated: boolean; readonly rolesKnown: boolean; readonly grantApi: boolean };
 
-const KINDS = [
-  ['user', PrincipalKind.USER],
-  ['service-account', PrincipalKind.SERVICE_ACCOUNT],
-] as const;
-
 /** Steps 1-3: memberships (a failure is the result), grants (a failure is only `rolesKnown = false`), merge. */
 export async function loadMemberRows(deps: MemberRowsDeps, nodePrn: string): Promise<IamResult<MemberRows>> {
   const grantApi = cedarCapabilityOf(deps.iam);
-  const [memberships, grants] = await Promise.all([
-    Promise.all(
-      KINDS.map(([, principalKind]) =>
-        readBounded((limit, offset) => callIam(async () => (await deps.tenancy.listMemberships({ filter: { case: 'nodePrn', value: nodePrn }, principalKind, limit, offset })).memberships)),
-      ),
-    ),
-    grantApi
-      ? Promise.all(
-          KINDS.map(([, principalKind]) => readBounded((limit, offset) => callIam(async () => (await deps.authz.listRoleGrants({ scopePrn: nodePrn, principalKind, limit, offset })).grants))),
-        )
-      : Promise.resolve(null),
+  const readMemberships = (principalKind: PrincipalKind) =>
+    readBounded((limit, offset) => callIam(async () => (await deps.tenancy.listMemberships({ filter: { case: 'nodePrn', value: nodePrn }, principalKind, limit, offset })).memberships));
+  const readGrants = (principalKind: PrincipalKind) =>
+    readBounded((limit, offset) => callIam(async () => (await deps.authz.listRoleGrants({ scopePrn: nodePrn, principalKind, limit, offset })).grants));
+  const [userMemberships, saMemberships, userGrants, saGrants] = await Promise.all([
+    readMemberships(PrincipalKind.USER),
+    readMemberships(PrincipalKind.SERVICE_ACCOUNT),
+    grantApi ? readGrants(PrincipalKind.USER) : Promise.resolve(null),
+    grantApi ? readGrants(PrincipalKind.SERVICE_ACCOUNT) : Promise.resolve(null),
   ]);
-  const [userMemberships, saMemberships] = memberships;
-  if (userMemberships === undefined || saMemberships === undefined) throw new Error('unreachable: two kinds');
   if (!userMemberships.ok) return userMemberships;
   if (!saMemberships.ok) return saMemberships;
 
   let grantLists: MergeInput['grants'] = null;
   let grantsTruncated = false;
-  if (grants !== null) {
-    const [userGrants, saGrants] = grants;
-    if (userGrants?.ok === true && saGrants?.ok === true) {
-      grantLists = { user: [...userGrants.value.rows], 'service-account': [...saGrants.value.rows] };
-      grantsTruncated = userGrants.value.truncated || saGrants.value.truncated;
-    }
+  if (userGrants?.ok === true && saGrants?.ok === true) {
+    grantLists = { user: [...userGrants.value.rows], 'service-account': [...saGrants.value.rows] };
+    grantsTruncated = userGrants.value.truncated || saGrants.value.truncated;
   }
   const rows = mergeMembers({
     memberships: { user: [...userMemberships.value.rows], 'service-account': [...saMemberships.value.rows] },
@@ -164,7 +151,7 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
       nextOffset: filtered.length > query.offset + PAGE_SIZE ? query.offset + PAGE_SIZE : null,
       total: merged.length,
       roleChoices: roleChoices(named),
-      notices: { truncated, rolesUnavailable: grantApi && !rolesKnown, namesUnavailable },
+      notices: { truncated, rolesUnavailable: !rolesKnown, namesUnavailable },
       add: { allowed: canAttach, withRole: grantApi && rolesKnown && canGrant },
       canSearchAll,
       level: node.level,

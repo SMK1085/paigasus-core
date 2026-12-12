@@ -120,6 +120,30 @@ describe('loadMemberRows', () => {
     if (!result.ok) return failed();
     expect(result.value).toMatchObject({ rolesKnown: false, grantApi: true });
     expect(result.value.rows[0]?.grants).toEqual([]);
+
+    const page = await loadMembersPage(deps(), NODE, QUERY);
+    if (!page.ok) return failed();
+    expect(page.value.notices.rolesUnavailable).toBe(true);
+  });
+
+  it('with_no_cedar_capability_the_page_says_roles_are_unavailable', async () => {
+    iam.setHandlers(world({ users: [membership(userPrn(1))] }));
+
+    const page = await loadMembersPage(deps(NO_CEDAR), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.notices.rolesUnavailable).toBe(true);
+  });
+
+  it('a_truncated_grant_list_sets_truncated', async () => {
+    const userGrants = Array.from({ length: 1001 }, (_, n) => grant(userPrn(n)));
+    iam.setHandlers(world({ users: [membership(userPrn(1))], userGrants }));
+
+    const result = await loadMemberRows(deps(), ORG);
+
+    if (!result.ok) return failed();
+    expect(result.value.truncated).toBe(true);
+    expect(result.value.rolesKnown).toBe(true);
   });
 
   it('a_failed_membership_read_is_the_result_error', async () => {
@@ -220,19 +244,28 @@ describe('loadMembersPage', () => {
 
   it('filters_sorts_and_pages_50_rows', async () => {
     const users = Array.from({ length: 120 }, (_, n) => membership(userPrn(n)));
-    const names = Object.fromEntries(users.map((m, n) => [m.principalPrn, `User ${String(n).padStart(3, '0')}`]));
+    // The names run against the PRN order, so only the sort puts row 50 first.
+    const names = Object.fromEntries(users.map((m, n) => [m.principalPrn, `User ${String(119 - n).padStart(3, '0')}`]));
     iam.setHandlers(world({ users, names }));
 
     const result = await loadMembersPage(deps(NO_CEDAR), NODE, { ...QUERY, offset: 50 });
 
     if (!result.ok) return failed();
     expect(result.value.rows).toHaveLength(PAGE_SIZE);
-    expect(result.value.rows[0]?.principalPrn).toBe(userPrn(50));
+    expect(result.value.rows[0]?.principalPrn).toBe(userPrn(69));
+    expect(result.value.rows[1]?.principalPrn).toBe(userPrn(68));
     expect(result.value).toMatchObject({ offset: 50, nextOffset: 100, total: 120 });
     const last = await loadMembersPage(deps(NO_CEDAR), NODE, { ...QUERY, offset: 100 });
     if (!last.ok) return failed();
     expect(last.value.rows).toHaveLength(20);
     expect(last.value.nextOffset).toBeNull();
+
+    // The filter keeps names 010 to 019 only.
+    const filtered = await loadMembersPage(deps(NO_CEDAR), NODE, { ...QUERY, q: 'user 01' });
+    if (!filtered.ok) return failed();
+    expect(filtered.value.rows).toHaveLength(10);
+    expect(filtered.value.total).toBe(120);
+    expect(filtered.value.nextOffset).toBeNull();
   });
 
   it('asks_mayI_and_sets_the_add_and_search_flags', async () => {

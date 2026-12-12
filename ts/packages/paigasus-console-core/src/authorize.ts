@@ -34,8 +34,8 @@ import type { ConsoleLogger } from './logger';
  * deliberately ABSENT: mayI() asks about the current user. The gateway zone asks InvokeModel about a
  * service account through its own fail-closed modelCallState. ListRoleGrants is allowed for self and,
  * since SMA-676 D4, at a scope node where the actor administers roles. SMA-931 reverses the old
- * record "no page shows a control that depends on it": ListRoleGrants is now present for the members
- * pages, and they ask it. SMA-931 also added ListMemberships for the node overview.
+ * record "no page shows a control that depends on it": ListRoleGrants is now present so that mayI can
+ * ask it (spec 7.1). No page asks it: the members loader calls the RPC. SMA-931 also added ListMemberships for the node overview.
  *
  * SMA-629 added ListOutboxDeadLetters, the Dead letters nav entry's question. SMA-661 added
  * ReplayOutboxDeadLetter: the dead-letters page asks it at Root to show the bulk-replay form and
@@ -63,7 +63,7 @@ export const IAM_ACTIONS = [
   'DetachMembership',
   // SMA-931: the node overview asks ListMemberships to show the Members row.
   'ListMemberships',
-  // SMA-931: the members pages ask ListRoleGrants at the node.
+  // SMA-931: present so that mayI can ask it. No page asks it.
   'ListRoleGrants',
   'ListAuditLog',
   // SMA-928: the Users nav entry asks this at Root.
