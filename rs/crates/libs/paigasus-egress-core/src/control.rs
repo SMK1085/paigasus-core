@@ -10,7 +10,9 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::seal::{CredentialAad, SealedBlob};
@@ -26,7 +28,25 @@ pub const REQUIRED_MIGRATION: &str = "m0012_create_credential";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ControlRequest {
-    Seal { id: String, aad: CredentialAad, plaintext_b64: PlaintextB64 },
+    Seal {
+        id: String,
+        aad: CredentialAad,
+        plaintext_b64: PlaintextB64,
+    },
+    /// Register a run (spec §7.2). The sidecar reads the org, the principal and the agent from
+    /// the database, never from this request.
+    RegisterRun {
+        id: String,
+        run_id: Uuid,
+        inbox_id: Uuid,
+        lease_token: i64,
+        deadline: DateTime<Utc>,
+    },
+    /// Remove a run at once. An unknown run is not an error.
+    UnregisterRun {
+        id: String,
+        run_id: Uuid,
+    },
 }
 
 /// The base64 of a plaintext to seal. The string is zeroized on drop, and `Debug` hides it.
@@ -73,8 +93,24 @@ pub struct ControlResponse {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlResult {
-    Ok { sealed: SealedReply },
+    Ok(ControlOk),
     Error { code: ControlErrorCode },
+}
+
+/// A successful answer. A seal answer is `{"sealed": {…}}`, as in PR 1.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlOk {
+    Sealed(SealedReply),
+    Registered(RegisteredReply),
+    Unregistered {},
+}
+
+/// The answer to `RegisterRun`: the proxy socket of the run and its CA certificate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisteredReply {
+    pub socket_path: String,
+    pub ca_pem: String,
 }
 
 /// A sealed blob on the wire.
@@ -111,12 +147,34 @@ pub enum ControlErrorCode {
     BadRequest,
     SealFailed,
     Internal,
+    /// The sidecar holds `max_runs` runs.
+    Capacity,
+    /// The registration predicate failed. One code for every failed part, so the answer tells a
+    /// caller nothing about which part (decision D4).
+    Refused,
+    /// The database cannot be reached (decision D5).
+    StoreUnavailable,
+}
+
+impl ControlErrorCode {
+    pub const ALL: [ControlErrorCode; 6] = [Self::BadRequest, Self::SealFailed, Self::Internal, Self::Capacity, Self::Refused, Self::StoreUnavailable];
+
+    /// The wire name. A log line and a metric label use it too.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BadRequest => "bad_request",
+            Self::SealFailed => "seal_failed",
+            Self::Internal => "internal",
+            Self::Capacity => "capacity",
+            Self::Refused => "refused",
+            Self::StoreUnavailable => "store_unavailable",
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use uuid::Uuid;
 
     use super::*;
 
@@ -147,18 +205,18 @@ mod tests {
         };
         let want = json!({"op": "seal", "id": "r1", "aad": aad_json(), "plaintext_b64": "aGVsbG8="});
         assert_eq!(serde_json::to_value(&req).unwrap(), want);
-        let ControlRequest::Seal { id, aad: a, plaintext_b64 } = serde_json::from_value(want).unwrap();
+        let ControlRequest::Seal { id, aad: a, plaintext_b64 } = serde_json::from_value(want).unwrap() else {
+            panic!("not a seal request");
+        };
         assert_eq!((id.as_str(), a), ("r1", aad()));
         assert_eq!(&plaintext_b64.decode().unwrap()[..], b"hello");
 
         let ok = ControlResponse {
             id: "r1".into(),
-            result: ControlResult::Ok {
-                sealed: SealedReply {
-                    key_id: "66687aadf862bd77".into(),
-                    sealed_b64: "AQID".into(),
-                },
-            },
+            result: ControlResult::Ok(ControlOk::Sealed(SealedReply {
+                key_id: "66687aadf862bd77".into(),
+                sealed_b64: "AQID".into(),
+            })),
         };
         let want = json!({"id": "r1", "ok": {"sealed": {"key_id": "66687aadf862bd77", "sealed_b64": "AQID"}}});
         assert_eq!(serde_json::to_value(&ok).unwrap(), want);
@@ -168,6 +226,9 @@ mod tests {
             (ControlErrorCode::BadRequest, "bad_request"),
             (ControlErrorCode::SealFailed, "seal_failed"),
             (ControlErrorCode::Internal, "internal"),
+            (ControlErrorCode::Capacity, "capacity"),
+            (ControlErrorCode::Refused, "refused"),
+            (ControlErrorCode::StoreUnavailable, "store_unavailable"),
         ] {
             let err = ControlResponse {
                 id: "r1".into(),
@@ -180,11 +241,81 @@ mod tests {
     }
 
     #[test]
+    fn the_run_messages_have_the_documented_json_shape() {
+        let run_id = Uuid::from_u128(0x10);
+        let inbox_id = Uuid::from_u128(0x11);
+        let deadline: DateTime<Utc> = "2026-12-12T10:00:00Z".parse().unwrap();
+        let req = ControlRequest::RegisterRun {
+            id: "r2".into(),
+            run_id,
+            inbox_id,
+            lease_token: 7,
+            deadline,
+        };
+        let want = json!({
+            "op": "register_run",
+            "id": "r2",
+            "run_id": "00000000-0000-0000-0000-000000000010",
+            "inbox_id": "00000000-0000-0000-0000-000000000011",
+            "lease_token": 7,
+            "deadline": "2026-12-12T10:00:00Z",
+        });
+        assert_eq!(serde_json::to_value(&req).unwrap(), want);
+        let ControlRequest::RegisterRun {
+            id,
+            run_id: r,
+            inbox_id: i,
+            lease_token,
+            deadline: d,
+        } = serde_json::from_value(want).unwrap()
+        else {
+            panic!("not a register_run request");
+        };
+        assert_eq!((id.as_str(), r, i, lease_token, d), ("r2", run_id, inbox_id, 7, deadline));
+
+        let req = ControlRequest::UnregisterRun { id: "r3".into(), run_id };
+        let want = json!({"op": "unregister_run", "id": "r3", "run_id": "00000000-0000-0000-0000-000000000010"});
+        assert_eq!(serde_json::to_value(&req).unwrap(), want);
+        let ControlRequest::UnregisterRun { id, run_id: r } = serde_json::from_value(want).unwrap() else {
+            panic!("not an unregister_run request");
+        };
+        assert_eq!((id.as_str(), r), ("r3", run_id));
+
+        let registered = ControlResponse {
+            id: "r2".into(),
+            result: ControlResult::Ok(ControlOk::Registered(RegisteredReply {
+                socket_path: "/r/x.sock".into(),
+                ca_pem: "-----BEGIN CERTIFICATE-----".into(),
+            })),
+        };
+        let want = json!({"id": "r2", "ok": {"registered": {"socket_path": "/r/x.sock", "ca_pem": "-----BEGIN CERTIFICATE-----"}}});
+        assert_eq!(serde_json::to_value(&registered).unwrap(), want);
+        assert_eq!(serde_json::from_value::<ControlResponse>(want).unwrap(), registered);
+
+        let unregistered = ControlResponse {
+            id: "r3".into(),
+            result: ControlResult::Ok(ControlOk::Unregistered {}),
+        };
+        let want = json!({"id": "r3", "ok": {"unregistered": {}}});
+        assert_eq!(serde_json::to_value(&unregistered).unwrap(), want);
+        assert_eq!(serde_json::from_value::<ControlResponse>(want).unwrap(), unregistered);
+    }
+
+    #[test]
+    fn as_str_is_the_wire_name() {
+        for code in ControlErrorCode::ALL {
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
+        }
+    }
+
+    #[test]
     fn an_unknown_op_or_a_bad_base64_is_refused() {
         let unknown = json!({"op": "unseal", "id": "r1", "aad": aad_json(), "plaintext_b64": "aGVsbG8="});
         assert!(serde_json::from_value::<ControlRequest>(unknown).is_err());
         let req: ControlRequest = serde_json::from_value(json!({"op": "seal", "id": "r1", "aad": aad_json(), "plaintext_b64": "not base64!"})).unwrap();
-        let ControlRequest::Seal { plaintext_b64, .. } = req;
+        let ControlRequest::Seal { plaintext_b64, .. } = req else {
+            panic!("not a seal request");
+        };
         assert!(plaintext_b64.decode().is_none());
     }
 

@@ -178,6 +178,16 @@ jobs:
           ci/images/run.sh smoke iam
           ci/images/run.sh smoke agent-host
 
+      # SMA-921: the egress-proxy sidecar. It is not a release key (no row in chains.toml), so it
+      # has no OCI archive, no SBOM floor and no rehearse. `build` makes paigasus-egress-proxy:dev
+      # with RUN_UID=65533. The smoke needs the agent-host image that the step above loaded: it
+      # applies the migration that the sidecar waits for. This step stays after the agent-host
+      # smoke. The step name is not pinned by W1: the smoke key egress-proxy is a cargo key.
+      - name: Build and smoke the egress-proxy sidecar
+        run: |
+          ci/images/run.sh build egress-proxy
+          ci/images/run.sh smoke egress-proxy
+
       - name: Rehearse the publish steps against local registries
         run: ci/images/run.sh rehearse "out/paigasus-gateway-${ARCH}.oci.tar"
 

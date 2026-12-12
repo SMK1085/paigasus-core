@@ -5,8 +5,9 @@
 //! 1. load the configuration, 2. start logging, 3. validate the configuration, 4. refuse uid 0,
 //!    the worker uid and an empty `HOSTNAME`, 5. harden the process, 6. load the key ring,
 //!    7. serve HTTP (health and metrics), 8. connect to the database, 9. wait for the agent-host
-//!    migration, 10. clear `runs_dir`, 11. bind the control socket, 12. report ready, 13. serve
-//!    the control socket until SIGTERM or Ctrl-C.
+//!    migration, 10. clear `runs_dir`, 11. build the OAuth refresh service, the run proxy deps
+//!    and the run registry (each registered run gets its proxy) and start its 30 s re-check, 12. bind the control socket,
+//!    13. report ready, 14. serve the control socket until SIGTERM or Ctrl-C.
 //!
 //! The configuration loads before logging, because the log level comes from it.
 
@@ -15,20 +16,69 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use paigasus_egress_core::HeaderPolicy;
 use paigasus_egress_proxy::config::Config;
 use paigasus_egress_proxy::control::{bind_control_socket, clear_runs_dir, serve_control};
+use paigasus_egress_proxy::forward::UPSTREAM_ALPN;
 use paigasus_egress_proxy::hardening::{check_identity, harden_process};
 use paigasus_egress_proxy::http::router;
 use paigasus_egress_proxy::keys::load_keyring;
+use paigasus_egress_proxy::metrics::prime_all;
 use paigasus_egress_proxy::migrations::wait_for_migrations;
+use paigasus_egress_proxy::net::{IanaAddressPolicy, SystemResolver};
+use paigasus_egress_proxy::oauth::refresh::RefreshService;
+use paigasus_egress_proxy::proxy::ProxyDeps;
+use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, supervise_recheck};
+use paigasus_egress_proxy::registry::{GenerationHook, RegistryDeps, RunRegistry};
+use paigasus_egress_proxy::sampler::sample_credentials;
+use paigasus_egress_proxy::store::PgEgressStore;
+use paigasus_egress_proxy::upstream::client_tls;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 const SERVICE: &str = "paigasus-egress-proxy";
+/// The time between two reads of the credentials gauge.
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 /// The poll interval of the migration wait.
 const MIGRATION_POLL: Duration = Duration::from_secs(2);
 
+/// Dispatch before any runtime is built. `healthcheck` is what the image `HEALTHCHECK` runs: the
+/// image has no shell, so the binary probes itself (the agent-host pattern).
+///
+/// Exit codes: 0 healthy, 1 unhealthy, 2 usage error.
+fn main() -> std::process::ExitCode {
+    match paigasus_observability::health::dispatch(std::env::args().skip(1)) {
+        Ok(paigasus_observability::health::Mode::Serve) => match serve() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Error: {error:?}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+        Ok(paigasus_observability::health::Mode::Healthcheck { path }) => healthcheck(&path),
+        Err(usage) => {
+            eprintln!("{usage}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
+/// Loads the configuration but does not validate it: the probe needs only `http_addr`. The error
+/// text is never printed, because Docker keeps the last health outputs and a configuration error
+/// can name values from the environment.
+fn healthcheck(path: &str) -> std::process::ExitCode {
+    let Ok(config) = Config::load() else {
+        eprintln!("healthcheck: config load failed");
+        return std::process::ExitCode::FAILURE;
+    };
+    match paigasus_observability::health::probe(config.http_addr, path, Duration::from_secs(2)) {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) | Err(_) => std::process::ExitCode::FAILURE,
+    }
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
     paigasus_logging::init(SERVICE, &config.log_level);
     config.validate()?;
@@ -41,6 +91,7 @@ async fn main() -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let ready = Arc::new(AtomicBool::new(false));
     let metrics = paigasus_observability::init(SERVICE);
+    prime_all();
     let http_listener = tokio::net::TcpListener::bind(config.http_addr)
         .await
         .with_context(|| format!("bind the HTTP listener on {}", config.http_addr))?;
@@ -70,12 +121,56 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     clear_runs_dir(&config.runs_dir).with_context(|| format!("clear runs_dir {}", config.runs_dir.display()))?;
+    let limits = Arc::new(config.limits());
+    // One flag for the registry and the proxy (ruling F11).
+    let suspended = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::new(SystemResolver);
+    let addresses = Arc::new(IanaAddressPolicy { deny: limits.deny_cidrs.clone() });
+    let refresh = RefreshService::new(db.clone(), Arc::clone(&ring), Arc::clone(&limits), resolver.clone(), addresses.clone());
+    let proxy = Arc::new(ProxyDeps {
+        resolver,
+        addresses,
+        limits: Arc::clone(&limits),
+        worker_uid: config.worker_uid,
+        policy: Arc::new(HeaderPolicy::new(limits.strip_headers.clone())),
+        suspended: Arc::clone(&suspended),
+        egress_tls: client_tls(None, &UPSTREAM_ALPN).context("the TLS config of the egress-domain path")?,
+        refresh: Arc::clone(&refresh),
+    });
+    // A changed or deleted credential drops its token memory. The cache keys on the generation
+    // too, so this only frees the memory early.
+    let forget: GenerationHook = Box::new(move |id| refresh.forget(id));
+    // `check_identity` refused an empty `HOSTNAME`; the registry refuses an empty prefix too.
+    let store = Arc::new(PgEgressStore::new(db));
+    let registry = RunRegistry::new(RegistryDeps {
+        store: store.clone(),
+        ring,
+        limits,
+        runs_dir: config.runs_dir.clone(),
+        worker_uid: config.worker_uid,
+        holder_prefix: format!("{}/", hostname.unwrap_or_default()),
+        suspended,
+        on_generation_change: vec![forget],
+        proxy,
+    });
+    let recheck_cancel = CancellationToken::new();
+    // The credentials gauge for `AgentHostEgressCredentialsNeedAttention`. It stops with the re-check.
+    let sampler = tokio::spawn(sample_credentials(store, SAMPLE_INTERVAL, recheck_cancel.clone()));
+    // A re-check task that ends early sets `suspended` (fail closed).
+    let recheck = tokio::spawn(supervise_recheck(Arc::clone(&registry), RECHECK_INTERVAL, recheck_cancel.clone()));
     let listener = bind_control_socket(&config.control_socket).with_context(|| format!("bind the control socket {}", config.control_socket.display()))?;
     ready.store(true, Ordering::Release);
     tracing::info!(control_socket = %config.control_socket.display(), "ready");
 
-    serve_control(listener, config.worker_uid, ring, shutdown_rx).await;
+    serve_control(listener, registry, shutdown_rx).await;
     ready.store(false, Ordering::Release);
+    recheck_cancel.cancel();
+    if let Err(e) = recheck.await {
+        tracing::warn!(error = %e, "the re-check task failed");
+    }
+    if let Err(e) = sampler.await {
+        tracing::warn!(error = %e, "the credentials sampler task failed");
+    }
     let _ = std::fs::remove_file(&config.control_socket);
     signal.abort();
     match http.await {

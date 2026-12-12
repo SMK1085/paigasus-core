@@ -118,7 +118,10 @@ COPY --from=builder /out/extra/ /usr/local/bin/
 # reliably, so a Kubernetes exec probe using a bare command name would fail there without this.
 ENV PATH=/usr/local/bin
 # Numeric: the chiseled rootfs has no /etc/passwd, so a named user cannot resolve.
-USER 65532:65532
+# SMA-921: the egress-proxy sidecar runs as 65533, never as the worker uid 65532 (it refuses
+# that uid at start). `ci/images/run.sh` passes `--build-arg RUN_UID=65533` for that key only.
+ARG RUN_UID=65532
+USER ${RUN_UID}:${RUN_UID}
 # Both binaries install SIGTERM handlers and drain (IAM a JoinSet of relays and maintainers).
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/paigasus-service"]

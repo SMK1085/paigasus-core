@@ -368,6 +368,15 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   The console images (SMA-513) use the same script: `build-console [iam|gateway]` and
   `all-consoles`. The workflow is **not a required check**. So a broken image build makes
   `main` red, not the PR.
+- The egress-proxy sidecar (SMA-921) is the fourth service image, but it is **not a release key**:
+  `chains.toml` has no row for it. `ci/images/run.sh build egress-proxy` and
+  `ci/images/run.sh smoke egress-proxy` take it; `build-oci` refuses it, and the SBOM floor skips
+  it. It runs as uid **65533** (`--build-arg RUN_UID=65533`, set for that key only in `build_one`),
+  because it refuses the worker uid 65532. `smoke_kind_for_key` routes it to the cargo smoke before
+  `kind_for_key`, which must stay unaware of it. The smoke starts the agent-host image to migrate
+  the database and mounts the key from a named volume that uid 65533 owns. `assert_uid` takes the
+  expected uid. The `images.yml` path filter does not list the sidecar crate: start the workflow by
+  hand for a sidecar-only change.
 - The `pull_request` filter of `images.yml` lists the image build inputs. For `rs/` these are
   `rs/Dockerfile`, `rs/docker/**` (the chisel dpkg status generator, its self-test and its
   fixtures, SMA-665), `rs/Cargo.{lock,toml}`, `rs/rust-toolchain.toml` and `rs/.dockerignore`. For
