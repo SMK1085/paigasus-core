@@ -48,6 +48,7 @@ organization archives the account.
 ```toml
 [iam]
 service_credential_file = "/run/secrets/paigasus-gateway-iam-key"
+# call_timeout_ms = 2000   # Optional. 100 to 30000. The time limit of one IAM call.
 
 [tool_interception]
 enabled = true   # Tool policies need tool interception.

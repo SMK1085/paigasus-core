@@ -297,6 +297,7 @@ async fn the_service_credential_is_not_sent_on_the_is_authorized_self_query() {
         grpc_addr: format!("http://{}", s.addr),
         tls: IamTlsConfig::LoopbackInsecure,
         service_credential_file: Some(path.to_string_lossy().into_owned()),
+        call_timeout_ms: 2000,
     })
     .await
     .expect("connect");
