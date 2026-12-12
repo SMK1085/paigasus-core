@@ -752,7 +752,9 @@ same label on both paths, one set of catalog names applies to both.
   Your policy on `detector_error` decides.
 - **Keys that differ only in letter case.** A server answer with two such keys in one object is
   malformed, at every depth. The gateway does not forward it. In `enforce` mode the client gets
-  the result notice, and in the other modes `mcp-upstream-unavailable`.
+  the result notice, and in the other modes `mcp-upstream-unavailable`. This rule has no key list.
+  So a `tools/list` page is malformed when the `properties` of an `inputSchema` or `outputSchema`
+  hold two keys that differ only in case. The client gets `mcp-upstream-unavailable` for that page.
 - **A result over the size cap.** The gateway cannot scan it. The client gets the result notice in
   every mode. The record is `REPLACE_RESULT` with the basis `too_large`.
 
@@ -814,8 +816,9 @@ session expired: the client must send `initialize` again. The body goes with the
 it is a JSON-RPC error with the id of the request, or with the id `null`. The gateway screens the
 error of a `tools/call` as it screens a result. In `enforce` mode a blocked error becomes the result
 notice, with the status 200. The gateway does not send any other body, for example a result, a
-server request or an error with another id. The client then gets the status with an empty body. A server answer of 429 goes to the client
-as 429 with `Retry-After`. A JSON-RPC error of the gateway has the reason in `error.data.reason`.
+server request or an error with another id. The client then gets the status with an empty body.
+A server answer of 429 goes to the client as 429 with `Retry-After`. A JSON-RPC error of the
+gateway has the reason in `error.data.reason`.
 
 The registry calls of IAM can give these rejections:
 

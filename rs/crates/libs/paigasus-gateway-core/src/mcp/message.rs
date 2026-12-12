@@ -206,6 +206,18 @@ mod tests {
         assert!(parse_null_id_error(br#"{"jsonrpc":"2.0","id":null,"error":{"message":"a","MESSAGE":"b"}}"#).is_err());
     }
 
+    /// Final re-review: the sibling rule folds as a case-insensitive Go client matches (lower, upper,
+    /// lower per char), so the final and the medial sigma, and the micro sign and mu, are one key.
+    #[test]
+    fn sibling_keys_that_match_through_upper_case_are_refused() {
+        for (a, b) in [("\u{3C3}", "\u{3C2}"), ("\u{B5}", "\u{3BC}"), ("a\u{3C3}", "A\u{3A3}")] {
+            let raw = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"t","arguments":{{"{a}":1,"{b}":2}}}}}}"#);
+            assert!(parse_message(raw.as_bytes()).is_err(), "{raw}");
+            let raw = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[],"_meta":{{"{a}":1,"{b}":2}}}}}}"#);
+            assert!(parse_message(raw.as_bytes()).is_err(), "{raw}");
+        }
+    }
+
     /// M1: a message is a request, a notification or a response, never two of them.
     #[test]
     fn a_method_with_a_result_or_an_error_is_refused() {

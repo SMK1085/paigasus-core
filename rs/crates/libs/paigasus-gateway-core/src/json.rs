@@ -113,6 +113,21 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
+/// The fold of the MCP sibling rule (I1). Per char: lower, then upper, then lower case, as a
+/// case-insensitive Go client matches (`unicode.ToUpper(unicode.ToLower(r))`), plus the special
+/// cases of [`fold`]. So `σ` and `ς`, and `µ` (U+00B5) and `μ`, are one key. [`fold`] stays as it
+/// is: the LLM formats must keep refusing exactly what they refuse today.
+fn fold_sibling(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| match c {
+            '\u{0130}' | '\u{0131}' => 'i'.to_lowercase().collect::<Vec<_>>(),
+            '\u{017F}' => 's'.to_lowercase().collect(),
+            '\u{212A}' => 'k'.to_lowercase().collect(),
+            c => c.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect(),
+        })
+        .collect()
+}
+
 fn check_key(k: &str) -> Result<(), &'static str> {
     check_key_in(k, CLASSIFIER_KEYS)
 }
@@ -300,7 +315,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
         let mut folded = matches!(self.0, Mode::Mcp | Mode::McpData).then(std::collections::HashSet::new);
         while let Some(k) = map.next_key::<String>()? {
             if let Some(seen) = folded.as_mut()
-                && !seen.insert(fold(&k))
+                && !seen.insert(fold_sibling(&k))
             {
                 return Err(de::Error::custom("case_folded_sibling"));
             }
