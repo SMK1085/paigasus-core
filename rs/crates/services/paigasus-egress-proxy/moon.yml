@@ -16,6 +16,7 @@ dependsOn:
   - 'paigasus-egress-core-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-observability-rs'
+  - 'paigasus-tls-rs'
   - 'paigasus-test-docker-rs'
 
 # The transitive dependsOn closure's sources, consumed by build/test/lint via

@@ -48,6 +48,13 @@ http = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+# `ca` — the per-run CA and its leaf certificates. The one rustls provider (aws-lc-rs, ADR-0029)
+# comes from `paigasus-tls`. rcgen has no default features: they would pull `ring`.
+paigasus-tls = { workspace = true }
+rustls = { workspace = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+# `ca` — rcgen takes its validity dates as `time::OffsetDateTime`.
+time = "0.3"
 
 [dev-dependencies]
 # figment's `Jail` test helper is feature-gated. It is a dev-dependency only.
