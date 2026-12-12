@@ -2117,8 +2117,8 @@ the caller in the logs and revoke its key.
 `mcp-upstream-unavailable` (SMA-756). The cause can be a connect failure, a time limit, a 5xx
 status, a redirect, a refused address, a malformed answer in mode `off` or `log_only`, or a call
 stream that ended before its response. A `tools/call` answer over `max_response_bytes` or
-`max_event_bytes` is not a cause: the client gets the notice result, and the call is not counted
-as unavailable. The ratio has no value when no `tools/call` arrives, so the alert stays quiet then.
+`max_event_bytes` is not a cause: the client gets the notice result, and the gateway does not
+count the call as unavailable. The ratio has no value when no `tools/call` arrives, so the alert stays quiet then.
 
 **Confirm.** Read `gateway_mcp_upstream_duration_seconds` by `outcome` (`connect`, `timeout`,
 `status`, `redirect`, `address`) and `gateway_mcp_upstream_refusals_total` by `reason`. The

@@ -1662,8 +1662,9 @@ argument. Use the field `rule` to find the cause when the alert
 
 ## 14. MCP gateway (SMA-756)
 
-The gateway can proxy the MCP streamable HTTP transport of a tenant's MCP servers. It applies the
-tenant's tool policies to `tools/list`, `tools/call` and the call results. The routes are
+The gateway can forward MCP streamable HTTP traffic between the MCP clients and the MCP servers of
+a tenant. It applies the tool policies of the tenant to `tools/list`, `tools/call` and the call
+results. The routes are
 `POST`, `GET` and `DELETE` on `/mcp/{label}`, and `GET /mcp/{label}/tools` for the tool export.
 The tenant side is in section 7 of the tenant guide. The design is in
 `docs/superpowers/specs/2026-12-10-sma-756-mcp-gateway-design.md`.
@@ -1720,21 +1721,29 @@ variables above.
 
 ### The address check
 
-The gateway connects only to global addresses. It refuses loopback, private, link-local
-(including `169.254.169.254`), CGNAT, multicast, unspecified, IPv4-mapped and IPv4-compatible IPv6,
-NAT64 `64:ff9b::/96`, `0.0.0.0/8`, 6to4, Teredo, `198.18.0.0/15` and `240.0.0.0/4`. The check
-covers a DNS name in the resolver, and an IP literal before the send. Decimal and other legacy
-IPv4 forms are made canonical first. The gateway follows no redirect and uses no proxy.
+The gateway connects only to global addresses. It refuses these addresses:
+
+- loopback, private and link-local addresses (including `169.254.169.254`);
+- CGNAT, multicast and unspecified addresses;
+- IPv4-mapped and IPv4-compatible IPv6 addresses, and NAT64 `64:ff9b::/96`;
+- `0.0.0.0/8`, 6to4, Teredo, `198.18.0.0/15` and `240.0.0.0/4`.
+
+The resolver checks a DNS name. The gateway checks an IP literal before the send. It first makes
+decimal and other legacy IPv4 forms canonical. The gateway follows no redirect and uses no proxy.
 
 - **Private targets.** A `[[mcp.private_target]]` entry lets one organization reach the listed
   ranges. Plain `http` works only to an address in a private target of the caller's organization.
-  An `http` URL of an organization with no private target is refused before the send.
+  The gateway refuses an `http` URL of an organization with no private target before the send.
 - **The dependency rule (by IP).** The gateway always refuses the addresses of its own
-  dependencies, also inside a private target. The dependencies are the hosts of `iam.grpc_addr`,
-  the OpenAI and Anthropic base URLs, the judge `base_url`, every Redis URL (limits, tool history,
-  decision log), every NATS URL (tool policy, decision log) and the decision log export URL. The
-  check is by IP address, not by port. reqwest gives the resolver the host name only. So an MCP
-  server on the same IP as a dependency is refused, also on another port.
+  dependencies, also inside a private target. The dependencies are the hosts of these settings:
+  - `iam.grpc_addr`;
+  - the OpenAI and Anthropic base URLs, and the judge `base_url`;
+  - every Redis URL (limits, tool history, decision log);
+  - every NATS URL (tool policy, decision log);
+  - the decision log export URL.
+
+  The check is by IP address, not by port. reqwest gives the resolver the host name only. So the
+  gateway refuses an MCP server on the same IP as a dependency, also on another port.
 - **Loopback.** When any dependency IP is a loopback address, the gateway refuses the whole
   loopback range (`127.0.0.0/8` and `::1`) for every MCP client. A private target that covers
   loopback does not change this.
@@ -1744,8 +1753,8 @@ IPv4 forms are made canonical first. The gateway follows no redirect and uses no
   host that does not resolve after the third attempt stops the boot. The error names the host and
   the port only. Make sure that DNS works for every dependency before you turn on `[mcp]`.
 
-A refusal gives the client 502 `mcp-upstream-unavailable`, the same answer as a connect failure,
-so a caller cannot use the gateway to scan ports. The log line `MCP upstream request refused`
+A refusal gives the client 502 `mcp-upstream-unavailable`. A connect failure gives the same
+answer, so a caller cannot use the gateway to scan ports. The log line `MCP upstream request refused`
 shows the target through `redact_url`, with the path removed.
 
 ### Streams and limits
@@ -1817,11 +1826,10 @@ It also checks the logs at `TRACE`, the metrics, the decision events and the his
 
 ### MCP `2026-07-28` (a follow-up)
 
-The gateway supports `2025-06-18` and `2025-11-25` only. MCP `2026-07-28` is a new era. It has no
-sessions and no `initialize`. It adds `server/discover` and the `Mcp-Method` and `Mcp-Name`
-headers. It uses results with several round trips, it has no SSE resume, and it renumbers the
-errors. It is
-not compatible with the phase 1 design, so its support is a follow-up issue. Until then, a client of
-that version that sends its own request first gets 400 with the gateway envelope. The MCP clients
-then fall back to `initialize` with `2025-11-25`. A client that `initialize`s with `2026-07-28` gets
-the version lowered to `2025-11-25`.
+The gateway supports `2025-06-18` and `2025-11-25` only. MCP `2026-07-28` changes the protocol
+model. It has no sessions and no `initialize`. It adds `server/discover` and the `Mcp-Method` and
+`Mcp-Name` headers. It uses results with several round trips, it has no SSE resume, and it
+renumbers the errors. It is not compatible with the phase 1 design, so its support is a follow-up
+issue. Until then, a client of that version that sends its own request first gets 400 with the
+gateway envelope. The MCP clients then fall back to `initialize` with `2025-11-25`. When a client
+sends `initialize` with `2026-07-28`, the gateway lowers the version to `2025-11-25`.

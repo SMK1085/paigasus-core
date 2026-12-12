@@ -599,7 +599,7 @@ A rejection is a successful response with the rejected list. An error uses the s
 
 ## 7. MCP servers (SMA-756)
 
-The AI Gateway can sit between your MCP clients and your MCP servers. The gateway then applies
+Your MCP clients can connect to your MCP servers through the AI Gateway. The gateway then applies
 your tool policies to the tools of each server. It hides a tool that your set does not permit, and
 it blocks a call that your set does not permit. It also screens each tool result. The gateway
 supports the MCP streamable HTTP transport and the tools of a server only. It does not forward
@@ -686,8 +686,8 @@ IAM:
 
 The export route needs the action `ManageToolCatalog`. It does not need `InvokeMcpTool`. Use an
 OIDC user, or an API key with the organization as its scope. A key with a team or a project scope
-gets 403 `insufficient-permissions` from the gateway. Reason: IAM does not apply the scope of an API key to this
-check, so the gateway refuses a narrower key itself.
+gets 403 `insufficient-permissions` from the gateway. Reason: IAM does not apply the scope of an
+API key to this check, so the gateway refuses a narrower key itself.
 
 The gateway opens its own session with the server for the export, and it closes the session at
 the end. The export has limits: at most 20 pages and at most 4 MiB. Over a limit, the answer is
@@ -707,9 +707,10 @@ the end. The export has limits: at most 20 pages and at most 4 MiB. Over a limit
 
 **The case rule.** The catalog compares names in lower case. MCP says that tool names are case
 sensitive. So `Search` and `search` on one server are one Cedar action. When a `tools/list` page
-has both, each one gets the finding `name_collision`. The finding goes to the metrics only. A `forbid` that reads `name_collision` has no effect on MCP tools. The list decision drops each
-`forbid` that reads findings, and a `tools/call` has no list. So both tools stay visible, and a
-call to either one is decided as the same action.
+has both, each one gets the finding `name_collision`. The finding goes to the metrics only. A
+`forbid` that reads `name_collision` has no effect on MCP tools. The list decision drops each
+`forbid` that reads findings, and a `tools/call` has no list. So both tools stay visible. The
+gateway decides a call to either one as the same action.
 
 **One namespace with Responses.** The label shares the namespace of the OpenAI Responses
 `server_label`. The LLM path decides a hosted MCP approval as `server_label.name`. If you use the
@@ -726,11 +727,15 @@ same label on both paths, one set of catalog names applies to both.
   `isError: true` and one text item:
   `[paigasus] tool call "github.search" was blocked (policy). ref=<decision id>`. The model can read
   the notice and continue.
-- **The result.** The built-in detectors screen every text that a model can see: each `text` item,
-  the text of an embedded `resource`, the `uri`, `name`, `title` and `description` of a
-  `resource_link`, `structuredContent` as JSON text, and the `message` and `data` of an error from
-  the server. The result decision uses the two evaluations of "How a tool result is decided" in
-  section 4. A blocked result is replaced as a whole:
+- **The result.** The built-in detectors screen every text that a model can see. These texts are:
+  - each `text` item;
+  - the text of an embedded `resource`;
+  - the `uri`, `name`, `title` and `description` of a `resource_link`;
+  - `structuredContent`, as JSON text;
+  - the `message` and `data` of an error from the server.
+
+  The result decision uses the two evaluations of "How a tool result is decided" in section 4. The
+  gateway replaces a blocked result as a whole, with this text:
   `[paigasus] tool result for "github.search" was replaced (tool-result-blocked).` The gateway never
   edits the text of a result.
 - **Images and audio.** The detectors cannot read an `image` item, an `audio` item or an item of an
@@ -744,8 +749,8 @@ The modes apply as on the LLM path:
 | Mode | `tools/list` | `tools/call` | The result |
 |---|---|---|---|
 | `off` | Hides nothing for your set. Records nothing. | Forwards. | Not screened for your set. |
-| `log_only` | Hides nothing for your set. Records each tool that `enforce` would hide. | Forwards, and records a deny. | Passes. A result that `enforce` would replace is recorded as `REPLACE_RESULT` with `enforced = false`. |
-| `enforce` | Hides each denied tool. | Sends the notice for a deny. | Replaces a blocked result, recorded as `REPLACE_RESULT`. |
+| `log_only` | Hides nothing for your set. Records each tool that `enforce` would hide. | Forwards, and records a deny. | Passes. The record of a result that `enforce` would replace is `REPLACE_RESULT` with `enforced = false`. |
+| `enforce` | Hides each denied tool. | Sends the notice for a deny. | Replaces a blocked result. The record is `REPLACE_RESULT`. |
 
 A `SCREEN_RESULT` record means that the result had findings, but the findings changed nothing. A
 platform floor deny applies in every mode, also in `off`. When the gateway cannot load your set,
@@ -776,8 +781,8 @@ finding.
 - **A stateless server.** A server that issues no session id makes each request its own session.
   Then a session rule never sees an earlier call.
 - **Two paths.** A session rule sees only the events of its own path. A call on the MCP path is not
-  in the session of an LLM conversation, and the opposite is also true. The principal history and
-  the key history are shared by the two paths.
+  in the session of an LLM conversation, and the opposite is also true. The two paths share the
+  principal history and the key history.
 - A server can give one session id to two callers. The server must bind its session to the
   credential. The gateway sends the upstream credential with each request.
 
@@ -787,7 +792,7 @@ finding.
 |---|---|---|
 | `mcp-server-not-found` | 404 | The label is unknown, disabled or of a different organization, or the key has the root scope. All give the same answer. |
 | `mcp-registry-unavailable` | 503 | The gateway cannot read the registry of your organization now. Try again. |
-| `mcp-upstream-unavailable` | 502, or a JSON-RPC error | The gateway cannot reach the server, the address check refused it, the server answered 3xx or 5xx, or a time limit or a cap stopped the answer. One reason covers all of these. |
+| `mcp-upstream-unavailable` | 502, or a JSON-RPC error | The gateway cannot reach the server, or the address check refused it. Or the server answered 3xx, 5xx or another status that the gateway does not handle. Or a time limit or a cap stopped the answer. One reason covers all of these. |
 | `mcp-upstream-unauthorized` | 502 | The server answered 401 or 403. Check the value of `paigasus-upstream-authorization`. |
 | `mcp-protocol-unsupported` | 400, or a JSON-RPC error | The version is missing or not supported, or a `GET` has `Last-Event-ID`. |
 | `rate-limited` | 429 | The request rate, or the cap of open streams. The answer has `Retry-After`. |
