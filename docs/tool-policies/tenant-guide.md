@@ -596,3 +596,211 @@ A rejection is a successful response with the rejected list. An error uses the s
 | `tool-policy-mode-transition-invalid` | error | 409 `FAILED_PRECONDITION` | The first enable must go to `log_only` (reason 61). |
 | `tool-policy-history-unsupported` | rejection | - | The set has a history rule (reason 62). Not yet available. |
 | `invalid-webhook-opt-in` | error | 400 `INVALID_ARGUMENT` | A webhook name is not `[a-z0-9_]{1,64}`, or the list has more than 16 distinct names (reason 64). The field is `webhooks`. |
+
+## 7. MCP servers (SMA-756)
+
+The AI Gateway can sit between your MCP clients and your MCP servers. The gateway then applies
+your tool policies to the tools of each server. It hides a tool that your set does not permit, and
+it blocks a call that your set does not permit. It also screens each tool result. The gateway
+supports the MCP streamable HTTP transport and the tools of a server only. It does not forward
+resources, prompts, sampling, elicitation, roots or tasks.
+
+The platform operator must turn on the MCP routes. The operator steps are in section 14 of the
+runbook.
+
+### Register a server
+
+You register each server with a label and a URL. The label is the namespace of the tools of the
+server. The `ManageMcpServers` action writes the registry, and the `ReadMcpServers` action reads
+it. The `org_admin` role has both.
+
+| Step | HTTP | gRPC |
+|---|---|---|
+| Add or change a server | `PUT /v1/organizations/{id}/mcp-servers/{label}` with `{"url": "...", "enabled": true}` | `PutMcpServer` |
+| Remove a server | `DELETE /v1/organizations/{id}/mcp-servers/{label}` | `DeleteMcpServer` |
+| List the servers | `GET /v1/organizations/{id}/mcp-servers` | `ListMcpServers` |
+
+- A label has 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `_` and `-`.
+- A `PUT` with the same spelling of a label changes the server. A label that differs from an
+  existing label only in letter case gets `mcp-server-duplicate-label`.
+- The URL uses `https` or `http`. It has a host. It has no user information, no query and no
+  fragment. It has at most 2048 bytes. Do not put a secret in the URL.
+- IAM stores the normalised form of the URL and returns that form.
+- An organization can have at most 50 servers. The platform operator can change this limit.
+- A disabled server is the same as an unknown label for the gateway.
+
+IAM checks the syntax of the URL only. The gateway checks the address of the server when it
+connects. The gateway refuses private, loopback and link-local addresses, unless the platform
+operator allows a private range for your organization. Plain `http` works only to such a private
+range. Ask the platform operator for a private range for an in-cluster server.
+
+**Warning: a URL change moves your permits to a different server.** A `PUT` can change the URL of
+an existing label. Each policy that names a tool of the label then applies to the new server. A
+`permit` on `github.create_issue` then permits `create_issue` on the new server. Do not change a
+URL unless the new server is the same service. The audit event of the change has
+`url_changed = true`.
+
+### Give a caller access
+
+The system role `mcp_user` holds the action `InvokeMcpTool`. A caller needs this action to use the
+MCP routes of the gateway. Grant the role at the organization, at a team or at a project. The role
+`gateway_user` does not hold the action, so a key for the LLM routes does not get MCP access. The
+gateway checks the action on each request, with the credential of the caller.
+
+### Connect a client
+
+The MCP endpoint of a server is `https://<gateway host>/mcp/{label}`. A client sends these headers:
+
+- `Authorization` holds the Paigasus credential: an API key, or an OIDC bearer token with the
+  `paigasus-org` header. The gateway never sends this credential to the MCP server.
+- `paigasus-upstream-authorization` holds the credential for the MCP server, for example
+  `Bearer <token>`. The gateway sends its value as `Authorization` to the server of the label. It
+  sends it to no other host. The gateway does not log, store, hash or measure the value.
+
+The gateway forwards only `Content-Type`, `Accept`, `Mcp-Session-Id` and `MCP-Protocol-Version`
+from the client. The gateway supports the MCP versions `2025-06-18` and `2025-11-25`. It lowers a
+newer version in `initialize` to `2025-11-25`. Every request after `initialize` must have the
+`MCP-Protocol-Version` header with a supported version. A request without it gets 400
+`mcp-protocol-unsupported`. The gateway does not support MCP `2026-07-28` yet. A client of that
+version that sends a request with no `initialize` first gets the 400. An MCP client then falls
+back to `initialize` and to `2025-11-25`.
+
+The gateway does not support a stream resume. A `GET` with `Last-Event-ID` gets 400
+`mcp-protocol-unsupported`.
+
+### Put the tools of a server in your catalog
+
+In `enforce` mode, the gateway hides each tool that is not in your catalog. So the MCP endpoint
+cannot show you the full list. Use the export route of the gateway, and then import the list into
+IAM:
+
+1. Read the tools of the server:
+   `GET https://<gateway host>/mcp/{label}/tools`, with your Paigasus credential in
+   `Authorization` and the server credential in `paigasus-upstream-authorization`. The answer is
+   `{"tools": [...]}`, with every tool of the server. The gateway applies no policy and no
+   detector to this list.
+2. Import the list:
+   `POST /v1/organizations/{id}/tool-imports` with
+   `{"format": "mcp_tools_list", "document": <the answer of step 1>, "namespace": "{label}",
+   "expected_catalog_revision": N}` (gRPC `ImportTools`).
+
+The export route needs the action `ManageToolCatalog`. It does not need `InvokeMcpTool`. Use an
+OIDC user, or an API key with the organization as its scope. A key with a team or a project scope
+gets 403 `insufficient-permissions` from the gateway. Reason: IAM does not apply the scope of an API key to this
+check, so the gateway refuses a narrower key itself.
+
+The gateway opens its own session with the server for the export, and it closes the session at
+the end. The export has limits: at most 20 pages and at most 4 MiB. Over a limit, the answer is
+502 `mcp-upstream-unavailable`. The export writes no decision record and no history.
+
+### Tool names
+
+- The name of an MCP tool in your policies is `{label}.{name}`. A call to `create_issue` on the
+  server `github` is `Pgs::Gateway::Action::"github.create_issue"`.
+- The name part accepts the MCP grammar: `A-Z`, `a-z`, `0-9`, `_`, `-` and `.`, 1 to 128
+  characters. A qualified name splits at the first dot only. So `github.repos.list` is the tool
+  `repos.list` on the server `github`.
+- `ImportTools` puts a name outside the grammar in `skipped` with the type `invalid_name`.
+- The gateway always hides a tool with a name outside the grammar. It also refuses a call to such
+  a name in every mode. That call gets the notice result. The gateway counts it, but it writes no
+  decision record.
+
+**The case rule.** The catalog compares names in lower case. MCP says that tool names are case
+sensitive. So `Search` and `search` on one server are one Cedar action. When a `tools/list` page
+has both, each one gets the finding `name_collision`. The finding goes to the metrics only. A `forbid` that reads `name_collision` has no effect on MCP tools. The list decision drops each
+`forbid` that reads findings, and a `tools/call` has no list. So both tools stay visible, and a
+call to either one is decided as the same action.
+
+**One namespace with Responses.** The label shares the namespace of the OpenAI Responses
+`server_label`. The LLM path decides a hosted MCP approval as `server_label.name`. If you use the
+same label on both paths, one set of catalog names applies to both.
+
+### What the gateway decides
+
+- **`tools/list`.** The gateway decides each tool with the optimistic evaluation, as for a tool
+  definition on the LLM path. It hides a tool only when no input can make the call allowed. A tool
+  that is not in your catalog has the parent `Unregistered`, so the starter policy hides it. Each
+  hidden tool gives one decision record with the action "remove definition".
+- **`tools/call`.** The gateway decides the call with `context.input` equal to `params.arguments`.
+  A denied call does not go to the server. The client gets a normal MCP result with
+  `isError: true` and one text item:
+  `[paigasus] tool call "github.search" was blocked (policy). ref=<decision id>`. The model can read
+  the notice and continue.
+- **The result.** The built-in detectors screen every text that a model can see: each `text` item,
+  the text of an embedded `resource`, the `uri`, `name`, `title` and `description` of a
+  `resource_link`, `structuredContent` as JSON text, and the `message` and `data` of an error from
+  the server. The result decision uses the two evaluations of "How a tool result is decided" in
+  section 4. A blocked result is replaced as a whole:
+  `[paigasus] tool result for "github.search" was replaced (tool-result-blocked).` The gateway never
+  edits the text of a result.
+- **Images and audio.** The detectors cannot read an `image` item, an `audio` item or an item of an
+  unknown type. Such an item gives a `detector_error` finding with the rule `unscanned_shape`. The
+  detectors still scan the text items of the same result. Your policy on `detector_error` decides.
+- **A result over the size cap.** The gateway cannot scan it. The client gets the result notice in
+  every mode. The record is `REPLACE_RESULT` with the basis `too_large`.
+
+The modes apply as on the LLM path:
+
+| Mode | `tools/list` | `tools/call` | The result |
+|---|---|---|---|
+| `off` | Hides nothing for your set. Records nothing. | Forwards. | Not screened for your set. |
+| `log_only` | Hides nothing for your set. Records each tool that `enforce` would hide. | Forwards, and records a deny. | Passes. A result that `enforce` would replace is recorded as `REPLACE_RESULT` with `enforced = false`. |
+| `enforce` | Hides each denied tool. | Sends the notice for a deny. | Replaces a blocked result, recorded as `REPLACE_RESULT`. |
+
+A `SCREEN_RESULT` record means that the result had findings, but the findings changed nothing. A
+platform floor deny applies in every mode, also in `off`. When the gateway cannot load your set,
+your fail mode decides, as on the LLM path.
+
+The webhook providers and the judge model do not run on the MCP path. Detectors that read the
+conversation, for example `unseen_host`, have no conversation on the MCP path. They give no
+finding.
+
+### The request facts on the MCP path
+
+- `context.request.model` is the empty string `""`.
+- `context.session.turn` is `0`. The MCP path has no conversation turns.
+- `context.request.scope` and `context.request.key` are the same as on the LLM path. See "Narrow by
+  team or key" in section 3. The match is a string match with no hierarchy. For an OIDC caller,
+  the scope is the organization PRN and the key is `""`. The two examples in section 3 use the
+  action `github.delete_repo`. They apply to the tool `delete_repo` of the server with the label
+  `github`.
+- The decision records have the ingress `mcp`. The namespace of the tool is the label, and the
+  name is the bare tool name.
+
+### Sessions
+
+- The server issues `Mcp-Session-Id`. The gateway passes it to the client with no change.
+- The history session is a keyed hash of your organization, the principal, the label and the
+  session id. So two principals never share a history session, also when the server gives the same
+  session id to both.
+- **A stateless server.** A server that issues no session id makes each request its own session.
+  Then a session rule never sees an earlier call.
+- **Two paths.** A session rule sees only the events of its own path. A call on the MCP path is not
+  in the session of an LLM conversation, and the opposite is also true. The principal history and
+  the key history are shared by the two paths.
+- A server can give one session id to two callers. The server must bind its session to the
+  credential. The gateway sends the upstream credential with each request.
+
+### Error codes of the MCP routes
+
+| Reason | Status | Meaning |
+|---|---|---|
+| `mcp-server-not-found` | 404 | The label is unknown, disabled or of a different organization, or the key has the root scope. All give the same answer. |
+| `mcp-registry-unavailable` | 503 | The gateway cannot read the registry of your organization now. Try again. |
+| `mcp-upstream-unavailable` | 502, or a JSON-RPC error | The gateway cannot reach the server, the address check refused it, the server answered 3xx or 5xx, or a time limit or a cap stopped the answer. One reason covers all of these. |
+| `mcp-upstream-unauthorized` | 502 | The server answered 401 or 403. Check the value of `paigasus-upstream-authorization`. |
+| `mcp-protocol-unsupported` | 400, or a JSON-RPC error | The version is missing or not supported, or a `GET` has `Last-Event-ID`. |
+| `rate-limited` | 429 | The request rate, or the cap of open streams. The answer has `Retry-After`. |
+
+A server answer of 400, 404 or 405 goes to the client with the same status. A 404 means that the
+session expired: the client must send `initialize` again. A server answer of 429 goes to the client
+as 429 with `Retry-After`. A JSON-RPC error of the gateway has the reason in `error.data.reason`.
+
+The registry calls of IAM can give these rejections:
+
+| Reason | Status | Meaning |
+|---|---|---|
+| `mcp-server-label-invalid` | 400 `INVALID_ARGUMENT` | The label breaks the label rules (reason 66). |
+| `mcp-server-url-invalid` | 400 `INVALID_ARGUMENT` | The URL breaks the URL rules (reason 67). |
+| `mcp-server-limit-exceeded` | 409 `FAILED_PRECONDITION` | The organization has the maximum number of servers (reason 68). |
+| `mcp-server-duplicate-label` | 409 `ALREADY_EXISTS` | The label differs from an existing label only in letter case (reason 69). |

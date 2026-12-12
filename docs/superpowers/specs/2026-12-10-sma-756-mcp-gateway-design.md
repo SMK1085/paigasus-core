@@ -225,6 +225,8 @@ show the full list. A separate export route gives it to a catalog manager:
 - **Auth.** The caller authenticates as in § 5.2.2. The gateway checks the IAM action
   `ManageToolCatalog` against the org PRN, with the caller's own credential. The caller does not
   need `InvokeMcpTool`. An unknown, disabled or foreign label gives the same 404 as § 5.2.2.
+  IAM does not apply the scope of an API key to this check. So the gateway refuses an API key
+  with a team or project scope itself, with 403 `insufficient-permissions`, before it asks IAM.
 - **The upstream credential** comes in `paigasus-upstream-authorization`, as in § 5.2.3.
 - **Steps.** The gateway sends `initialize` (with no client capabilities and the newest supported
   version), then `notifications/initialized`, then `tools/list` until `nextCursor` is absent, then

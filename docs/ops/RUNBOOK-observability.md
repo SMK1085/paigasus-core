@@ -172,7 +172,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_decision_log_publish_seconds` | histogram | — | SMA-755. Seconds from the publish of one event to its JetStream PubAck. |
 | `gateway_decision_log_backlog` | gauge | — | SMA-755. `XLEN` of the Redis decision stream, sampled every 15 s by each relay. It is not set until the first sample. |
 | `gateway_mcp_messages_total` | counter | `direction`, `class`, `outcome` | SMA-756. MCP messages that the gateway classified. `direction` ∈ `to_server` / `to_client`. `class` is a row of the spec table 5.4.2 (`initialize`, `initialize_result`, `initialized`, `ping`, `cancelled`, `progress`, `tools_list`, `tools_call`, `tools_list_changed`, `client_refused`, `server_request_refused`, `other_notification`, `response`) or `malformed`. `outcome` ∈ `forwarded` / `dropped` / `answered` / `refused` / `rewritten` / `accepted` / `upstream_unavailable`. `upstream_unavailable` (with `to_client` and `tools_call`) counts a `tools/call` that the gateway answered with `mcp-upstream-unavailable`, as an HTTP 502 or as a JSON-RPC error. No label holds a server label, a tool, an org or a principal. Primed at 0 for every combination with `[mcp] enabled = true`. `GatewayMcpUpstreamUnavailableHigh` reads it. |
-| `gateway_mcp_upstream_duration_seconds` | histogram | `outcome` | SMA-756. Seconds from the start of one MCP upstream request to its response headers, or to its failure. The body read is not in it. `outcome` ∈ `ok` (the server answered a status that the gateway handles, 404 and 429 included) / `address` / `redirect` / `status` (401, 403, 5xx and other statuses that map to an error) / `connect` / `timeout`. Not primed: a histogram has no zero sample. |
+| `gateway_mcp_upstream_duration_seconds` | histogram | `outcome` | SMA-756. Seconds from the start of one MCP upstream request to its response headers, or to its failure. The body read is not in it. `outcome` ∈ `ok` (the server answered a status that the gateway handles, 404 and 429 included) / `address` / `redirect` / `status` (401, 403, 5xx and other statuses that map to an error) / `connect` / `timeout`. A cap applies only to the body read, which is after the sample, so no sample has a `cap` outcome. A request that the gateway cancels before the response headers (the client went away) records no sample. Not primed: a histogram has no zero sample. |
 | `gateway_mcp_upstream_refusals_total` | counter | `reason` | SMA-756. MCP upstream requests that the gateway refused or did not forward. `reason` ∈ `address` / `redirect` / `cap` / `status`. A connect failure and a time limit count only in the duration histogram. Primed at 0 for all four values. `GatewayMcpAddressRefusals` reads `address`. |
 | `gateway_mcp_tools_hidden_total` | counter | `mode`, `reason` | SMA-756. MCP tools that the gateway removed from a `tools/list` page. `mode` ∈ `off` / `log_only` / `enforce` (the tenant mode). `reason` ∈ `policy` / `invalid_name`. Primed at 0 for the six pairs. |
 | `gateway_mcp_streams_open` | gauge | — | SMA-756. The MCP streams that are open now, over every org and principal. Primed at 0. |
@@ -2115,15 +2115,19 @@ the caller in the logs and revoke its key.
 
 **Meaning.** For 10 minutes, more than 5 % of the MCP `tools/call` requests got the answer
 `mcp-upstream-unavailable` (SMA-756). The cause can be a connect failure, a time limit, a 5xx
-status, a redirect, an answer over `max_response_bytes`, or a call stream that ended before its
-response. The ratio has no value when no `tools/call` arrives, so the alert stays quiet then.
+status, a redirect, a refused address, a malformed answer in mode `off` or `log_only`, or a call
+stream that ended before its response. A `tools/call` answer over `max_response_bytes` or
+`max_event_bytes` is not a cause: the client gets the notice result, and the call is not counted
+as unavailable. The ratio has no value when no `tools/call` arrives, so the alert stays quiet then.
 
 **Confirm.** Read `gateway_mcp_upstream_duration_seconds` by `outcome` (`connect`, `timeout`,
-`status`, `redirect`) and `gateway_mcp_upstream_refusals_total` by `reason`. The metrics have no
-server label, so use the `MCP upstream request refused` log lines to find the server.
+`status`, `redirect`, `address`) and `gateway_mcp_upstream_refusals_total` by `reason`. The
+metrics have no server label, so use the `MCP upstream request refused` log lines to find the
+server.
 
 **Remediation.** Fix or restart the MCP server. For `timeout`, check `json_timeout_ms` and
-`sse_idle_timeout_ms`. For `cap`, check `max_response_bytes` and `max_event_bytes`.
+`sse_idle_timeout_ms`. A rise of `gateway_mcp_upstream_refusals_total{reason="cap"}` does not
+fire this alert, but it shows answers over `max_response_bytes` or `max_event_bytes`.
 
 ### `GatewayJudgeFailing` — judge calls are failing (warning)
 
