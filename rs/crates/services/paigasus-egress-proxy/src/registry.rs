@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -114,9 +115,35 @@ impl RunEntry {
 /// No lock is held across a database call: `register` reads the store first, then takes the
 /// write lock of `runs` only to check `max_runs` again, bind the socket and insert. So a slow query
 /// never delays `UnregisterRun`.
+///
+/// A registration in flight has a token in `pending`. `unregister` cancels the tokens of its run,
+/// and the insert refuses a cancelled registration, so an `UnregisterRun` that overlaps a
+/// `RegisterRun` of the same run is not lost. Lock order: `runs`, then `pending`.
 pub struct RunRegistry {
     deps: RegistryDeps,
     runs: RwLock<HashMap<Uuid, Arc<RunEntry>>>,
+    pending: Mutex<HashMap<Uuid, Vec<(u64, CancellationToken)>>>,
+    next_pending: AtomicU64,
+}
+
+/// One registration in flight. Dropping it removes its token from `pending`.
+struct PendingRegistration<'a> {
+    registry: &'a RunRegistry,
+    run_id: Uuid,
+    seq: u64,
+    token: CancellationToken,
+}
+
+impl Drop for PendingRegistration<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.registry.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(list) = pending.get_mut(&self.run_id) {
+            list.retain(|(seq, _)| *seq != self.seq);
+            if list.is_empty() {
+                pending.remove(&self.run_id);
+            }
+        }
+    }
 }
 
 impl RunRegistry {
@@ -124,6 +151,8 @@ impl RunRegistry {
         Arc::new(RunRegistry {
             deps,
             runs: RwLock::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+            next_pending: AtomicU64::new(0),
         })
     }
 
@@ -154,6 +183,19 @@ impl RunRegistry {
         result
     }
 
+    /// Record a registration of `run_id` in flight.
+    fn start_pending(&self, run_id: Uuid) -> PendingRegistration<'_> {
+        let seq = self.next_pending.fetch_add(1, Ordering::Relaxed);
+        let token = CancellationToken::new();
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(run_id)
+            .or_default()
+            .push((seq, token.clone()));
+        PendingRegistration { registry: self, run_id, seq, token }
+    }
+
     /// `Capacity` when `runs` is full and does not hold `run_id`.
     fn check_capacity(&self, runs: &HashMap<Uuid, Arc<RunEntry>>, run_id: Uuid) -> Result<(), ControlErrorCode> {
         if !runs.contains_key(&run_id) && runs.len() >= self.deps.limits.max_runs {
@@ -171,6 +213,7 @@ impl RunRegistry {
         }
         // A first check before the database work; the insert checks again under the lock.
         self.check_capacity(&self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner()), args.run_id)?;
+        let pending = self.start_pending(args.run_id);
         let query = RunQuery {
             run_id: args.run_id,
             inbox_id: args.inbox_id,
@@ -221,6 +264,10 @@ impl RunRegistry {
             // A concurrent call registered the run first.
             return entry.reply();
         }
+        // An `UnregisterRun` arrived while this registration read the store: it wins.
+        if pending.token.is_cancelled() {
+            return Err(ControlErrorCode::Refused);
+        }
         self.check_capacity(&runs, args.run_id)?;
         let listener = bind_control_socket(&socket_path).map_err(|e: io::Error| {
             tracing::warn!(run_id = %args.run_id, error = %e, "register_run: the run socket cannot be bound");
@@ -253,6 +300,12 @@ impl RunRegistry {
     /// is not an error.
     pub async fn unregister(&self, run_id: Uuid) {
         let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A registration of this run in flight must not insert after this removal.
+        if let Some(list) = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&run_id) {
+            for (_, token) in list {
+                token.cancel();
+            }
+        }
         if let Some(entry) = runs.remove(&run_id) {
             entry.cancel.cancel();
             drop(entry.take_listener());
@@ -440,23 +493,86 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "one socket file");
     }
 
+    /// A store whose `check_run` signals `started` and then waits for `release`.
+    #[derive(Default)]
+    struct BlockingStore {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl EgressStore for BlockingStore {
+        async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(Some(RunContext {
+                org: uuid(1),
+                principal: uuid(2),
+                agent: uuid(3),
+                started_at: Utc::now(),
+                egress_domains: Vec::new(),
+            }))
+        }
+        async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+        async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A registration of run 6 that is blocked in `check_run`, and its registry.
+    async fn blocked_registration(dir: &std::path::Path) -> (Arc<BlockingStore>, Arc<RunRegistry>, tokio::task::JoinHandle<Result<RegisteredReply, ControlErrorCode>>) {
+        let store = Arc::new(BlockingStore::default());
+        let registry = RunRegistry::new(deps(store.clone(), ring(), dir, 2));
+        let task = tokio::spawn({
+            let registry = Arc::clone(&registry);
+            async move { registry.register(args(6)).await }
+        });
+        store.started.notified().await;
+        (store, registry, task)
+    }
+
     #[tokio::test]
     async fn unregister_is_not_delayed_by_a_slow_registration() {
         let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
-        let registry = RunRegistry::new(deps(Arc::new(SlowStore), ring(), dir.path(), 2));
-        registry.register(args(6)).await.expect("registered");
-        let slow = registry.register(args(7));
-        let quick = async {
-            // Start the removal while the other registration waits for the store.
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            let start = std::time::Instant::now();
-            registry.unregister(uuid(6)).await;
-            start.elapsed()
-        };
-        let (registered, elapsed) = tokio::join!(slow, quick);
-        registered.expect("registered");
-        assert!(elapsed < std::time::Duration::from_millis(100), "unregister waited {elapsed:?}");
+        let (store, registry, task) = blocked_registration(dir.path()).await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), registry.unregister(uuid(6)))
+            .await
+            .expect("unregister does not wait for the store call of a registration");
+        assert!(!task.is_finished(), "the registration still waits for the store");
         assert!(registry.get(uuid(6)).is_none());
+        store.release.notify_one();
+        let _ = task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unregister_during_a_registration_is_not_lost() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry, task) = blocked_registration(dir.path()).await;
+        // Bounded: an `unregister` that waits for the registration would otherwise hang here.
+        tokio::time::timeout(std::time::Duration::from_secs(1), registry.unregister(uuid(6)))
+            .await
+            .expect("unregister ends while the registration waits");
+        store.release.notify_one();
+        assert_eq!(task.await.unwrap(), Err(ControlErrorCode::Refused));
+        assert!(registry.get(uuid(6)).is_none());
+        assert!(registry.is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no socket file");
+        assert!(registry.pending.lock().unwrap().is_empty(), "no token is left behind");
+        // Positive control: a registration after the removal registers.
+        let store = Arc::new(BlockingStore::default());
+        let registry = RunRegistry::new(deps(store.clone(), ring(), dir.path(), 2));
+        store.release.notify_one();
+        registry.register(args(6)).await.expect("registered");
+        assert_eq!(registry.len(), 1);
+        assert!(registry.pending.lock().unwrap().is_empty(), "the finished registration removed its token");
     }
 
     #[tokio::test]
