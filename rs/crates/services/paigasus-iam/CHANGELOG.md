@@ -10,13 +10,49 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Added
 
+- Two gRPC calls in `UserService`: `SearchUsers` and `LookupUserForMembership` (SMA-928, #608).
+  `SearchUsers` finds users by a part of the email or the display name. It takes an optional
+  tenancy scope and a keyset cursor. IAM refuses a trimmed query over 200 characters. A caller
+  needs the new `SearchUsers` action. The same calls are available over HTTP.
+  `LookupUserForMembership` finds one user by exact email and writes an audit row.
 - Two IAM actions, `ManageCredentials` (a write) and `ReadCredentials` (a read), for the
   credential vault of the agent host. The `agent_admin` role holds both. The `org_admin` role
   holds `ReadCredentials`. `ManageCredentials` is a non-restore write, so the
   `forbid-archived-writes` policy covers it. `STARTER_POLICY_REVISION` moves from 11 to 12
-  (SMA-919).
+  (SMA-919, #609).
+- The MCP server registry (SMA-926, #610). Migration m0020 adds the table `mcp_server`. The tool
+  policy service gets the calls `PutMcpServer`, `DeleteMcpServer` and `ListMcpServers`. The
+  new actions are `ManageMcpServers` and `ReadMcpServers`. A new setting,
+  `[tool_policies] max_mcp_servers` (`IAM_TOOL_POLICIES__MAX_MCP_SERVERS`), sets the most servers
+  for one organization. The default is 50. The range is 1 to 1000. A put of a new label over the
+  limit fails with `mcp-server-limit-exceeded`.
+- Agent tool-call permissions (SMA-793, #580). Migration m0019 stores the agent policy set. The
+  tool policy service serves it. IAM gets the agent principal check and the principal bind
+  check. A new `agent_host` role exists. Only a platform admin can grant it, also for the API key
+  issue and bind.
+- `WhoAmIResponse` has the new field `email`. It holds the email of the caller. It is empty for a
+  service account (SMA-792, #597).
+
+### Changed
+
+- rustls uses the aws-lc-rs provider, with post-quantum key exchange (SMA-912, #606).
+- The membership listing port has a new name. IAM no longer has the unused `list_by_node`
+  (SMA-719, #603).
+
+### Fixed
+
+- A stale policy snapshot no longer lets parallel decisions run on the old snapshot. A stale
+  caller now waits for the reload that runs, so a new grant applies and a revoked grant stops
+  (SMA-928, #608).
+- The wait for a policy reload ends after 2 seconds, and the decision then uses the current
+  snapshot. A caller that waited for a failed reload does not repeat it. After one wait times out,
+  later decisions do not wait again for the same hung reload. The counter
+  `iam_authz_policy_snapshot_reloads_total` gets the outcomes `wait_timed_out` and
+  `wait_skipped` (SMA-928, #608).
 
 ## [0.4.0] - 2026-12-04
 

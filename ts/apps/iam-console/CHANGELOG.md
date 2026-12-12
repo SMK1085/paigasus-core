@@ -10,6 +10,29 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- A Users page for Root users, with a nav entry. It searches users by a part of the email or the
+  display name and pages with a cursor (SMA-928, #608).
+- A user picker in the Add member form. It replaces the free PRN field. It searches users and
+  finds one user by exact email. The `Enter a PRN` toggle stays for service accounts. The form
+  still posts `principalPrn` (SMA-928, #608).
+
+### Changed
+
+- The pager moves into `@paigasus/ui`. It takes finished hrefs and serves offset and cursor
+  paging. Both consoles use it (SMA-928, #608).
+
+### Fixed
+
+- The user picker offers `Find <email>` for a valid email unless a result has that email. It
+  ignores a late lookup answer after a new search text, a selection or a mode change, so the form
+  cannot submit the wrong user (SMA-928, #608).
+- The user picker keeps the text that you type, also after a lookup finds no user. Choosing a user
+  stops a pending search. `Add member` stays disabled until you choose a user (SMA-928, #608).
+
 ## [0.4.0] - 2026-12-04
 
 ### Fixed
