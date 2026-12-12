@@ -7,6 +7,9 @@
 //! `denied_host`), the suspension (503 `suspended`), the route of the normalized host (403
 //! `denied_host` with no DNS query, `ambiguous_binding` or `credential_unusable`), the leaf of
 //! the run CA (503 `limited` at the cap). Only then `200` and the tunnel.
+//!
+//! The 405 and 400 lines log the host `-`: a raw target can hold userinfo (a token). Only the
+//! host of a target that `parse_connect` accepted is logged, and it accepts no userinfo.
 
 use std::convert::Infallible;
 use std::io;
@@ -40,6 +43,10 @@ use crate::upstream::UpstreamPool;
 
 /// The time for the head of the `CONNECT` request.
 pub const CONNECT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The host of the audit line of a target that is not a parsed `CONNECT` target. A raw target
+/// can hold userinfo, for example a token, so it is never logged (spec §8.10).
+pub const UNPARSED_TARGET: &str = "-";
 
 /// What the proxy of every run needs.
 pub struct ProxyDeps {
@@ -147,12 +154,13 @@ async fn serve_connection(stream: UnixStream, permit: OwnedSemaphorePermit, entr
 /// The answer to one request of the outer server.
 fn outer(mut req: Request<Incoming>, entry: &RunEntry, deps: &ProxyDeps, pending: &Mutex<Option<PendingTunnel>>) -> Response<Empty<Bytes>> {
     let run = entry.run_id;
-    let target = req.uri().authority().map(|a| a.as_str().to_owned()).unwrap_or_default();
+    // The raw target can hold userinfo (`user:<token>@host`): it is never logged.
     if req.method() != Method::CONNECT {
-        return refuse(run, None, &target, StatusCode::METHOD_NOT_ALLOWED, Outcome::DeniedMethod);
+        return refuse(run, None, UNPARSED_TARGET, StatusCode::METHOD_NOT_ALLOWED, Outcome::DeniedMethod);
     }
-    let Ok(connect) = parse_connect(&target) else {
-        return refuse(run, None, &target, StatusCode::BAD_REQUEST, Outcome::DeniedHost);
+    let target = req.uri().authority().map(|a| a.as_str()).unwrap_or_default();
+    let Ok(connect) = parse_connect(target) else {
+        return refuse(run, None, UNPARSED_TARGET, StatusCode::BAD_REQUEST, Outcome::DeniedHost);
     };
     if deps.suspended.load(Ordering::Acquire) {
         return refuse(run, None, connect.host(), StatusCode::SERVICE_UNAVAILABLE, Outcome::Suspended);

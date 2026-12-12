@@ -386,6 +386,25 @@ mod tests {
     }
 
     #[test]
+    fn userinfo_is_refused_in_every_authority_source() {
+        // A `CONNECT` target with userinfo.
+        assert_eq!(parse_connect("user:tok@api.test:443"), Err(AuthorityError::IpLiteral));
+        assert_eq!(parse_connect("tok@api.test:443"), Err(AuthorityError::Invalid));
+        // The absolute form of a request in the tunnel, and a `Host` value.
+        for uri in ["https://user:tok@api.test/x", "https://tok@api.test/x", "https://tok@api.test:443/x"] {
+            let p = parts(Request::get(uri).header(HOST, "api.test"));
+            assert_eq!(check_request(&api(), "api.test", &p), Err(Denial::Fronting), "{uri}");
+        }
+        for host in ["user:tok@api.test", "tok@api.test", "tok@api.test:443"] {
+            let p = parts(Request::get("/x").header(HOST, host));
+            assert_eq!(check_request(&api(), "api.test", &p), Err(Denial::Fronting), "{host}");
+        }
+        // The control: the same requests without userinfo pass.
+        let p = parts(Request::get("https://api.test/x").header(HOST, "api.test:443"));
+        assert_eq!(check_request(&api(), "api.test", &p), Ok(()));
+    }
+
+    #[test]
     fn parse_connect_normalizes() {
         let a = parse_connect("API.Test.:443").unwrap();
         assert_eq!((a.host(), a.port()), ("api.test", 443));

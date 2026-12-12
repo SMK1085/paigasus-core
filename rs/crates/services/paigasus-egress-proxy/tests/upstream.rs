@@ -175,6 +175,55 @@ async fn an_operator_deny_range_is_refused_for_a_global_address() {
     assert_eq!(err, ConnectError::AddressDenied);
 }
 
+/// Answers every name with loopback and a fixed port, not the asked one.
+struct OtherPortResolver {
+    port: u16,
+    opt_in: bool,
+}
+
+#[async_trait::async_trait]
+impl Resolver for OtherPortResolver {
+    async fn resolve(&self, _host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok(vec![SocketAddr::new(LOOPBACK, self.port)])
+    }
+
+    fn honours_answer_port(&self) -> bool {
+        self.opt_in
+    }
+}
+
+#[tokio::test]
+async fn a_resolver_cannot_redirect_the_port() {
+    let server = HttpsServer::start(&["api.test"]).await;
+    // A trap on another port: the resolver answers with that port.
+    let trap = tokio::net::TcpListener::bind((LOOPBACK, 0)).await.expect("bind the trap");
+    let trap_port = trap.local_addr().unwrap().port();
+    let trapped = Arc::new(AtomicUsize::new(0));
+    let trap_count = Arc::clone(&trapped);
+    let trap_task = tokio::spawn(async move {
+        // Accept and drop: the TLS handshake of a trapped connection fails.
+        while trap.accept().await.is_ok() {
+            trap_count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let uri = format!("https://api.test:{}/whoami", server.port());
+
+    // Without the opt-in the connector dials the URI port, which the route checked.
+    let resolver = Arc::new(OtherPortResolver { port: trap_port, opt_in: false });
+    let client = UpstreamPool::default().client(PoolKey::Egress, || connector(resolver, AllowOnly::new(&[LOOPBACK]), &[], Some(&server.ca_pem), H1));
+    let ok = get(&client, &uri).await.expect("the URI port");
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(trapped.load(Ordering::SeqCst), 0, "the port of the answer was dialled");
+
+    // The control: with the opt-in the same answer reaches the trap.
+    let resolver = Arc::new(OtherPortResolver { port: trap_port, opt_in: true });
+    let client = UpstreamPool::default().client(PoolKey::Egress, || connector(resolver, AllowOnly::new(&[LOOPBACK]), &[], Some(&server.ca_pem), H1));
+    let _ = get(&client, &uri).await.expect_err("the trap speaks no TLS");
+    assert_eq!(trapped.load(Ordering::SeqCst), 1, "the control: the opt-in dials the port of the answer");
+    assert_eq!(server.accepts(), 1);
+    trap_task.abort();
+}
+
 #[tokio::test]
 async fn only_a_passing_address_is_used() {
     let server = HttpsServer::start(&["api.test"]).await;

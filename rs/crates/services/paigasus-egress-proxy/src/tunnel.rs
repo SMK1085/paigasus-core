@@ -5,6 +5,12 @@
 //!
 //! A ClientHello with no SNI, or with an SNI that is not the `CONNECT` host after normalization,
 //! closes the tunnel (`denied_fronting`). The h2 server has explicit limits (spec §8.9).
+//!
+//! Known behaviour: an idle HTTP/1.1 tunnel closes after 30 s (`HEADER_READ_TIMEOUT`). hyper
+//! starts the header-read timer when it starts to wait for a request head, so the timer also
+//! covers the idle time between two requests. An HTTP/2 tunnel does not close when it is idle.
+//! A client sees a normal close of an idle keep-alive connection and dials again. A
+//! non-idempotent request sent at the moment of the close can fail, and a client does not retry it.
 
 use std::convert::Infallible;
 use std::future::Future;

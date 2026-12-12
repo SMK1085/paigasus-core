@@ -62,6 +62,11 @@ impl Resolver for TestResolver {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.names.lock().unwrap().get(host).cloned().unwrap_or_else(|| vec![self.default]))
     }
+
+    /// The answers carry the port of a test server, not the fixed 443 of an egress domain.
+    fn honours_answer_port(&self) -> bool {
+        true
+    }
 }
 
 /// The real policy, except that 127.0.0.1 passes when `loopback` is set. It records the private
@@ -751,6 +756,35 @@ async fn an_open_tunnel_stops_injecting_when_the_credential_is_disabled() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN, "the keep-alive tunnel no longer injects");
     assert_eq!(h.server.requests().len(), 1);
     assert!(h.logged("credential_unusable"));
+}
+
+#[tokio::test]
+async fn a_refused_target_with_userinfo_is_not_logged() {
+    let Some(mut h) = harness(Case::default()).await else { return };
+    h.credential(100, "active", Plain::bearer(&["api.test:443"])).await;
+    h.register().await;
+    let secret = "userinfo-secret-5c2e8d";
+    // The userinfo forms and a target that does not parse: each is refused, and none is logged.
+    for (target, expected) in [
+        (format!("user:{secret}@api.test:443"), 400),
+        (format!("{secret}@api.test:443"), 400),
+        (format!("unparsable-{secret}"), 400),
+    ] {
+        let (status, _) = sandbox::connect(&h.socket, &target).await;
+        assert_eq!(status, Some(expected), "CONNECT {target}");
+    }
+    let mut stream = sandbox::dial(&h.socket).await;
+    let request = format!("GET http://user:{secret}@api.test/ HTTP/1.1\r\nHost: api.test\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    assert_eq!(sandbox::read_head(&mut stream).await, Some(405));
+    let logs = h.logs();
+    for form in mask_forms(secret.as_bytes(), None) {
+        let form = String::from_utf8(form.to_vec()).unwrap();
+        assert!(!logs.contains(&form), "a form of the secret in the logs: {form}");
+    }
+    // The control: the four lines are there, with the fixed host.
+    assert_eq!(logs.matches("host=\"-\"").count(), 4, "{logs}");
+    assert!(h.logged("denied_host") && h.logged("denied_method"));
 }
 
 #[tokio::test]

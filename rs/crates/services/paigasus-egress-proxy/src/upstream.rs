@@ -4,14 +4,16 @@
 //! the checked connector, the upstream pool and the websocket handshake.
 //!
 //! The connector resolves the name once, checks every address with the `AddressPolicy`, and
-//! connects only to an address (and the port of that answer) that passed, so DNS rebinding cannot change the address after the
-//! check. TLS uses the platform verifier plus the extra roots of a credential, with the URI host as
+//! connects only to an address that passed, so DNS rebinding cannot change the address after
+//! the check. It dials the URI port, which the route checked, so a resolver cannot redirect the
+//! port (only a test resolver opts out, `Resolver::honours_answer_port`). TLS uses the platform verifier plus the extra roots of a credential, with the URI host as
 //! SNI and as the name to verify. The pool follows no redirect and uses no proxy.
 
 use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -156,13 +158,14 @@ impl CheckedConnector {
         }
 
         let mut last = ConnectError::AddressDenied;
-        for target in addrs {
-            if self.policy.check(target.ip(), &self.private_allow).is_err() {
+        let answer_port = self.resolver.honours_answer_port();
+        for answer in addrs {
+            if self.policy.check(answer.ip(), &self.private_allow).is_err() {
                 continue;
             }
-            // The resolver is asked for the URI port, and `SystemResolver` answers with it. The
-            // resolver is a port that a test injects (spec §8.3), so a test can map the fixed
-            // port 443 of an egress domain to its HTTPS test server.
+            // The URI port, which the route checked. Only a test resolver that opts in moves it
+            // (the fixed port 443 of an egress domain to an HTTPS test server).
+            let target = if answer_port { answer } else { SocketAddr::new(answer.ip(), port) };
             match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(target)).await {
                 Ok(Ok(tcp)) => {
                     // Best effort: a failure only costs latency.

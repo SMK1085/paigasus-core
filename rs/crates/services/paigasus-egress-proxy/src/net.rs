@@ -14,6 +14,14 @@ use paigasus_egress_core::address::{AddressDenial, check_address};
 #[async_trait]
 pub trait Resolver: Send + Sync {
     async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>>;
+
+    /// True when the connector dials the port of each answer. The default `false`: the
+    /// connector dials the URI port, which the route checked, and ignores the port of the
+    /// answer. Only a test resolver opts in, to map the fixed port 443 of an egress domain to
+    /// its test server. A production resolver must not.
+    fn honours_answer_port(&self) -> bool {
+        false
+    }
 }
 
 /// The system resolver. It asks for the absolute name (`host.`), so the search domains of the pod
