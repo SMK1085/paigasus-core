@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { revalidatedPaths } from '../support/next-cache';
 
-const { tenancy, outbox, failNext } = vi.hoisted(() => {
+const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
   let failure: Code | null = null;
   const call = (): Promise<Record<string, never>> => {
     if (failure === null) return Promise.resolve({});
@@ -43,6 +43,14 @@ const { tenancy, outbox, failNext } = vi.hoisted(() => {
       archiveProject: call,
       restoreProject: call,
     },
+    // SMA-931: the member actions. grantRole fails when `failNext` is armed for it, so a second step can fail
+    // after the attach succeeded. listRoleGrants answers no grants.
+    authz: {
+      grantRole: vi.fn<(request: unknown) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      revokeRole: vi.fn<(request: unknown) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      listRoleGrants: vi.fn<(request: unknown) => Promise<{ grants: never[] }>>(() => Promise.resolve({ grants: [] })),
+    },
+    users: {},
     // SMA-629: recording mocks, so a test can count the calls an invalid id must NOT make. SMA-661
     // added bulk replay, which answers a count.
     outbox: {
@@ -55,9 +63,9 @@ const { tenancy, outbox, failNext } = vi.hoisted(() => {
 
 // The session read is the one thing an action does before its command, and it needs a Next request
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
-vi.mock('../../lib/console', () => ({ iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, outbox } }) }));
+vi.mock('../../lib/console', () => ({ iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, authz, users, outbox } }) }));
 
-const { attachMembershipAction, createOrganizationAction, detachMembershipAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, attachMembershipAction, changeRoleAction, createOrganizationAction, detachMembershipAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
@@ -140,6 +148,63 @@ describe('every Server Action revalidates /orgs with the layout scope', () => {
 
     expect(result).toMatchObject({ ok: false });
     expect(revalidatedPaths).toEqual([]);
+  });
+});
+
+// SMA-931 plan D7. The three member actions revalidate after every run of a command, success or
+// failure, because a failed second step leaves a write behind. A refused form revalidates nothing.
+const MEMBER_FIELDS = { principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN };
+const MEMBERSHIP_ID = '0190a1d4-0000-7000-8000-0000000000c1';
+
+describe('the three member actions', () => {
+  it('the member actions revalidate the tenancy layout on success', async () => {
+    expect(await addMemberAction(null, form({ ...MEMBER_FIELDS, role: 'member' }))).toEqual({ ok: true });
+    expect(await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'admin' }))).toEqual({ ok: true });
+    expect(await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID }))).toEqual({ ok: true });
+    expect(revalidatedPaths).toEqual([...LAYOUT_REFRESH, ...LAYOUT_REFRESH, ...LAYOUT_REFRESH]);
+  });
+
+  it('the member actions also revalidate after a failed second step', async () => {
+    authz.grantRole.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
+
+    const result = await addMemberAction(null, form({ ...MEMBER_FIELDS, role: 'admin' }));
+
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('the member actions also revalidate when the first step fails', async () => {
+    failNext(Code.PermissionDenied);
+
+    const result = await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID }));
+
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('the member actions revalidate nothing after a refused form', async () => {
+    const before = authz.grantRole.mock.calls.length;
+    const results = [
+      await addMemberAction(null, form({ ...MEMBER_FIELDS, nodePrn: '', role: 'member' })),
+      await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'owner' })),
+      await removeMemberAction(null, form({ ...MEMBER_FIELDS, principalPrn: '', membershipId: '' })),
+    ];
+
+    for (const result of results) expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(authz.grantRole.mock.calls.length).toBe(before);
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  // R4: a grant-only row posts an empty membershipId. The grants are revoked, and no detach is sent.
+  it('Remove of a grant-only principal (membershipId empty) makes no DetachMembership call', async () => {
+    const detach = vi.spyOn(tenancy, 'detachMembership');
+
+    const result = await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: '' }));
+
+    expect(result).toEqual({ ok: true });
+    expect(detach).not.toHaveBeenCalled();
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+    detach.mockRestore();
   });
 });
 
