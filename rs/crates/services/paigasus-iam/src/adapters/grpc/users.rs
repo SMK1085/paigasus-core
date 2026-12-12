@@ -31,6 +31,10 @@
 //! not `forbidden`. That reveals only the syntax of the id. It never reveals whether a row
 //! exists (code review F4; `tests/grpc_users.rs` pins the order).
 //!
+//! **The two directory RPCs (SMA-928)** — `SearchUsers` and `LookupUserForMembership` — also
+//! authorize INSIDE `UserDirectoryService`, with no `enforce_tenancy` gate. This adapter only
+//! forwards the wire values and the bearer-resolved actor.
+//!
 //! **The stored-PRN rule (SMA-649, code review F1).** This adapter keeps the caller's parsed
 //! `user_prn`. It checks only the service and the resource type here (`invalid-prn`). The store
 //! then compares that PRN byte for byte with the stored `principal.prn`: a region or an
@@ -44,7 +48,7 @@ use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::user_service_server::UserService;
 use paigasus_proto::paigasus::iam::v1::{
     ChangeUserEmailRequest, ChangeUserEmailResponse, CreateUserRequest, CreateUserResponse, FindUserByEmailRequest, FindUserByEmailResponse, LinkExternalIdentityRequest, LinkExternalIdentityResponse,
-    UnlinkExternalIdentityRequest, UnlinkExternalIdentityResponse,
+    LookupUserForMembershipRequest, LookupUserForMembershipResponse, SearchUsersRequest, SearchUsersResponse, UnlinkExternalIdentityRequest, UnlinkExternalIdentityResponse,
 };
 use tonic::{Request, Response, Status};
 
@@ -218,6 +222,51 @@ impl UserService for UserGrpc {
         }
         .await;
         record_grpc("User", "ChangeUserEmail", started, &result);
+        result
+    }
+
+    /// `SearchUsers` (SMA-928): authorized in `UserDirectoryService`. With no scope it needs
+    /// `SearchUsers` at Root. With a scope it needs `ListMemberships` on the stored node.
+    async fn search_users(&self, request: Request<SearchUsersRequest>) -> Result<Response<SearchUsersResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<SearchUsersResponse>, Status> = async {
+            let actor = actor_context(&request)?.principal_id.prn().clone();
+            let req = request.into_inner();
+            let page = self
+                .state
+                .user_directory
+                .search(&actor, &req.query, &req.scope_prn, &req.cursor, req.limit)
+                .await
+                .map_err(convert::status_to_grpc)?;
+            Ok(Response::new(SearchUsersResponse {
+                users: page.users.iter().map(convert::to_proto_user_summary).collect(),
+                next_cursor: page.next_cursor.unwrap_or_default(),
+            }))
+        }
+        .await;
+        record_grpc("User", "SearchUsers", started, &result);
+        result
+    }
+
+    /// `LookupUserForMembership` (SMA-928): `AttachMembership` on the stored node, then an audited
+    /// exact-email read.
+    async fn lookup_user_for_membership(&self, request: Request<LookupUserForMembershipRequest>) -> Result<Response<LookupUserForMembershipResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<LookupUserForMembershipResponse>, Status> = async {
+            let actor = actor_context(&request)?.principal_id.prn().clone();
+            let req = request.into_inner();
+            let user = self
+                .state
+                .user_directory
+                .lookup_for_membership(&actor, &req.node_prn, &req.email)
+                .await
+                .map_err(convert::status_to_grpc)?;
+            Ok(Response::new(LookupUserForMembershipResponse {
+                user: Some(convert::to_proto_user_summary(&user)),
+            }))
+        }
+        .await;
+        record_grpc("User", "LookupUserForMembership", started, &result);
         result
     }
 }

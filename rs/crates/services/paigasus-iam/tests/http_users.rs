@@ -577,3 +577,123 @@ async fn c4_an_email_that_moved_to_another_person_makes_a_new_user() {
     assert_ne!(new_prn, old_prn);
     assert_eq!(login(&app, &old_person).await, Ok(old_prn));
 }
+
+// --- SMA-928: POST /v1/users/search and POST /v1/users/lookup-for-membership ---------------
+
+/// An unscoped search is Root-only: 200 for a `platform_admin`, 403 for a principal with no grant.
+#[tokio::test]
+async fn search_is_root_only_without_a_scope_over_http() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db).await;
+    let plain = idp.bearer("http-search-plain", Some("http-search-plain@example.com"), "paigasus", 3600);
+    provision(&state, &plain).await;
+    let admin = idp.bearer("http-search-admin", Some("http-search-admin@example.com"), "paigasus", 3600);
+    provision_platform_admin(&state, &admin).await;
+
+    let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({"query": "http-search"})), Some(plain.as_str())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({"query": "http-search"})), Some(admin.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let emails: Vec<&str> = body["users"].as_array().unwrap().iter().map(|u| u["email"].as_str().unwrap()).collect();
+    assert_eq!(emails, vec!["http-search-admin@example.com", "http-search-plain@example.com"]);
+    assert!(body.get("next_cursor").is_none(), "a short page has no next_cursor key: {body}");
+    assert_eq!(body["users"][0]["status"], "active");
+}
+
+/// R2: the caller is NOT Root. It holds `org_admin` on org A only. Its scoped search works, the
+/// same caller gets 403 for an unscoped search, and a member of org B is not in its result.
+#[tokio::test]
+async fn search_with_an_org_scope_works_for_the_org_admin_over_http() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let member_db = db.clone();
+    let (app, state, idp) = app_with_state(db).await;
+    let admin = idp.bearer("http-scope-root", Some("http-scope-root@example.com"), "paigasus", 3600);
+    provision_platform_admin(&state, &admin).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let actor = idp.bearer("http-scope-actor", Some("http-scope-actor@example.com"), "paigasus", 3600);
+    let actor_prn = provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+
+    let mut prns = Vec::new();
+    for email in ["http-in-a@example.com", "http-in-b@example.com"] {
+        let (status, body) = send(&app, "POST", "/v1/users", Some(json!({"email": email, "display_name": "U"})), Some(admin.as_str())).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        prns.push(body["principal_prn"].as_str().unwrap().to_string());
+    }
+    support::seed_member(&member_db, &prns[0], &org_a).await;
+    support::seed_member(&member_db, &prns[1], &org_b).await;
+
+    let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({"scope_prn": org_a.canonical()})), Some(actor.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found: Vec<&str> = body["users"].as_array().unwrap().iter().map(|u| u["prn"].as_str().unwrap()).collect();
+    assert_eq!(found, vec![prns[0].as_str()], "only the member of org A");
+
+    let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({})), Some(actor.as_str())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "an org admin cannot search the whole directory: {body}");
+    let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({"scope_prn": org_b.canonical()})), Some(actor.as_str())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "an org admin cannot search another org: {body}");
+
+    let (status, body) = send(&app, "POST", "/v1/users/search", Some(json!({"cursor": "!!bad!!"})), Some(admin.as_str())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "invalid-cursor", "{body}");
+}
+
+/// The org admin finds a user by exact email (200 with the four summary fields), a miss is 404,
+/// and a node the caller holds no grant on is 403.
+#[tokio::test]
+async fn lookup_for_membership_finds_by_exact_email_for_the_org_admin_over_http() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db).await;
+    let admin = idp.bearer("http-lookup-root", Some("http-lookup-root@example.com"), "paigasus", 3600);
+    provision_platform_admin(&state, &admin).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let actor = idp.bearer("http-lookup-actor", Some("http-lookup-actor@example.com"), "paigasus", 3600);
+    let actor_prn = provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+
+    let (status, created) = send(
+        &app,
+        "POST",
+        "/v1/users",
+        Some(json!({"email": "http-lookup-target@example.com", "display_name": "Target"})),
+        Some(admin.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let uri = "/v1/users/lookup-for-membership";
+    let (status, body) = send(
+        &app,
+        "POST",
+        uri,
+        Some(json!({"node_prn": org_a.canonical(), "email": "http-lookup-target@example.com"})),
+        Some(actor.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"prn": created["principal_prn"], "email": "http-lookup-target@example.com", "display_name": "Target", "status": "active"})
+    );
+
+    let (status, body) = send(&app, "POST", uri, Some(json!({"node_prn": org_a.canonical(), "email": "nobody@example.com"})), Some(actor.as_str())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = send(
+        &app,
+        "POST",
+        uri,
+        Some(json!({"node_prn": org_b.canonical(), "email": "http-lookup-target@example.com"})),
+        Some(actor.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}

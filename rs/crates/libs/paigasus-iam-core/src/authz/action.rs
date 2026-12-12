@@ -88,6 +88,9 @@ pub enum Action {
     UnlinkExternalIdentity,
     /// Change a user's email (SMA-712).
     ChangeUserEmail,
+    /// Search every user (directory search, spec §5.1). Authorized at Root only, by
+    /// `UserDirectoryService`. A scoped search checks `ListMemberships` instead.
+    SearchUsers,
     /// Write the tool catalog (SMA-774).
     ManageToolCatalog,
     /// Read the tool catalog (SMA-774).
@@ -178,6 +181,7 @@ impl Action {
         Action::LinkExternalIdentity,
         Action::UnlinkExternalIdentity,
         Action::ChangeUserEmail,
+        Action::SearchUsers,
         Action::ManageToolCatalog,
         Action::ReadToolCatalog,
         Action::ManageToolPolicies,
@@ -250,6 +254,7 @@ impl Action {
             Action::LinkExternalIdentity => "LinkExternalIdentity",
             Action::UnlinkExternalIdentity => "UnlinkExternalIdentity",
             Action::ChangeUserEmail => "ChangeUserEmail",
+            Action::SearchUsers => "SearchUsers",
             Action::ManageToolCatalog => "ManageToolCatalog",
             Action::ReadToolCatalog => "ReadToolCatalog",
             Action::ManageToolPolicies => "ManageToolPolicies",
@@ -307,6 +312,7 @@ impl Action {
             | Action::ListAuditLog
             | Action::ListOutboxDeadLetters
             | Action::GetUser
+            | Action::SearchUsers
             | Action::ReadToolCatalog
             | Action::ReadToolPolicies
             | Action::ReadToolPolicyFloor
@@ -452,6 +458,7 @@ mod tests {
                 | Action::LinkExternalIdentity
                 | Action::UnlinkExternalIdentity
                 | Action::ChangeUserEmail
+                | Action::SearchUsers
                 | Action::ManageToolCatalog
                 | Action::ReadToolCatalog
                 | Action::ManageToolPolicies
@@ -478,8 +485,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            65,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials"
+            66,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
@@ -545,6 +552,13 @@ mod tests {
         assert!(Action::RetireSystemPolicy.is_write(), "retirement deletes policy and role rows");
         assert!(!Action::RetireSystemPolicy.is_restore());
         assert!(Action::ALL.contains(&Action::RetireSystemPolicy), "must be in the catalog or the forbid list misses it");
+    }
+    #[test]
+    fn search_users_is_a_read_and_round_trips() {
+        assert!(!Action::SearchUsers.is_write());
+        assert!(!Action::SearchUsers.is_restore());
+        assert_eq!(Action::parse("SearchUsers"), Some(Action::SearchUsers));
+        assert_eq!(Action::SearchUsers.as_wire(), "SearchUsers");
     }
     /// SMA-712: `GetUser` is a read; the three identity writes are writes, not restores, so
     /// they reach the generated `forbid-archived-writes` list.

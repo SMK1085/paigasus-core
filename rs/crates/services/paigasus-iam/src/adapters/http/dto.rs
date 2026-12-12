@@ -11,7 +11,7 @@ use paigasus_iam_core::{
     ApiKey, AuditEntry, Credential, DeadLetterEntry, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization, OrganizationId, PolicyDocument, PrincipalContext, PrincipalId, Project,
     RoleGrant, RoleGrantRef, ServiceAccountRecord, Team,
 };
-use paigasus_iam_core::{ExternalIdentity, UserWithIdentities};
+use paigasus_iam_core::{ExternalIdentity, UserSummary, UserWithIdentities};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -228,6 +228,53 @@ pub struct CreateUserResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct FindUserByEmailBody {
     pub email: Option<String>,
+}
+
+/// Body of `POST /v1/users/search` (SMA-928). The query and the cursor are in the body, not the
+/// URL, so no request line or access log records them. An absent field is the same as an empty one.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SearchUsersBody {
+    pub query: Option<String>,
+    pub scope_prn: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Body of `POST /v1/users/lookup-for-membership` (SMA-928). The email is in the body for the same
+/// reason as `FindUserByEmailBody`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LookupUserForMembershipBody {
+    pub node_prn: Option<String>,
+    pub email: Option<String>,
+}
+
+/// One user in a search page or a lookup answer: the four summary fields, the twin of proto
+/// `UserSummary`. `status` is the principal status string.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserSummaryDto {
+    pub prn: String,
+    pub email: String,
+    pub display_name: String,
+    pub status: String,
+}
+
+impl From<UserSummary> for UserSummaryDto {
+    fn from(u: UserSummary) -> Self {
+        UserSummaryDto {
+            prn: u.principal_id.canonical(),
+            email: u.email,
+            display_name: u.display_name,
+            status: u.status.as_str().to_string(),
+        }
+    }
+}
+
+/// `next_cursor` is present only when the page came back FULL, mirroring `AuditListResponseDto`.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserSearchPageDto {
+    pub users: Vec<UserSummaryDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// Body of `POST /v1/users/{id}/external-identities`.

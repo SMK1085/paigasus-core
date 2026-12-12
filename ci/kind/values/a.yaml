@@ -19,6 +19,11 @@ zones:
         repository: paigasus-iam
         tag: dev
       apiKeysPepperSecret: paigasus-iam-pepper
+      # The kind realm's second user is the Root caller of the user search journeys (SMA-928).
+      # The subject is the fixed "id" of that user in ci/kind/realm/paigasus-realm.json.
+      bootstrapAdmins:
+        - issuer: https://idp.paigasus.test/realms/paigasus
+          subject: 7d0f5a3e-9b1c-4c52-8a4e-5f2b6c1d9e07
   gateway:
     enabled: true
     console:

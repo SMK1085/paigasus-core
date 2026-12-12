@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `UserDirectoryService`: the user search of the console member picker (SMA-928).
+//!
+//! `search` does its steps in this order:
+//!
+//! 1. Trim `scope_prn`. A non-empty value is parsed as a PRN and as a tenancy node (syntax only).
+//!    A value that is not a tenancy node is `InvalidPrn`, and no check is made.
+//! 2. Authorize. With no scope, the caller needs `SearchUsers` at the root. With a scope, the
+//!    caller needs `ListMemberships` on the STORED node (`TenancyNodes::resolve_and_authorize`:
+//!    load the node, then check the stored PRN). So a holder of `ListMemberships` on one org
+//!    cannot search the whole directory.
+//! 3. Decode the cursor.
+//! 4. Clamp the limit: 0 means 50, and a value above 200 means 200.
+//! 5. Ask the directory port with the trimmed query.
+//! 6. Set `next_cursor` from the last hit only when the page is full.
+//!
+//! **Authorization runs before the cursor and the query are read.** A denied caller learns
+//! nothing about them, and a bad cursor cannot tell a denied caller anything.
+//!
+//! A cursor holds a sort key only. It never holds a scope, so a cursor taken from one search
+//! cannot widen another search: the scope is always the one the caller passes and the service
+//! authorizes in the same call.
+//!
+//! `lookup_for_membership` finds one user by exact email for a member picker (spec 5.3). Its order:
+//! parse the node PRN (syntax only), load the node and check `AttachMembership` on the STORED PRN,
+//! parse the email, read the user, write one audit record in its own unit of work, return. A hit
+//! and a miss both write one record. A call that stops before the user read writes none. If the
+//! audit write fails, the call fails with `AuditStoreUnavailable` and returns no user. The audit
+//! `detail` holds the email, which is personal data. No log line of this service contains it.
+//!
+//! An archived scope node is searchable. `resolve_and_authorize` adds no status gate (spec 5.1).
+
+use crate::application::authorize::Authorize;
+use crate::application::error::TenancyError;
+use crate::application::pagination::{DEFAULT_LIMIT, MAX_LIMIT};
+use crate::application::tenancy_nodes::TenancyNodes;
+use crate::application::user_identities::parse_email;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use paigasus_iam_core::authz::model::root_prn;
+use paigasus_iam_core::{
+    Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, IdentityLinkStore, RepositoryError, TenancyNodeRef, UnitOfWork, UserDirectory, UserSearchQuery, UserSortKey, UserSummary,
+};
+use paigasus_kernel::Prn;
+use std::sync::Arc;
+
+/// The audit action name of a lookup. It is a wire string only: the permission check is
+/// `AttachMembership`.
+pub const LOOKUP_AUDIT_ACTION: &str = "LookupUserForMembership";
+
+/// The ports `UserDirectoryService` uses.
+pub struct UserDirectoryDeps {
+    pub authorize: Authorize,
+    pub nodes: TenancyNodes,
+    pub directory: Arc<dyn UserDirectory>,
+    pub links: Arc<dyn IdentityLinkStore>,
+    pub uow: Arc<dyn UnitOfWork>,
+    pub audit: Arc<dyn AuditLog>,
+    pub ids: Arc<dyn IdGenerator>,
+    pub clock: Arc<dyn Clock>,
+}
+
+#[derive(Clone)]
+pub struct UserDirectoryService {
+    authorize: Authorize,
+    nodes: TenancyNodes,
+    directory: Arc<dyn UserDirectory>,
+    links: Arc<dyn IdentityLinkStore>,
+    uow: Arc<dyn UnitOfWork>,
+    audit: Arc<dyn AuditLog>,
+    ids: Arc<dyn IdGenerator>,
+    clock: Arc<dyn Clock>,
+}
+
+/// The longest search text IAM accepts, in characters. The console uses the same value.
+const MAX_QUERY_CHARS: usize = 200;
+
+/// One page of a user search. `next_cursor` is `None` on the last page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSearchPage {
+    pub users: Vec<UserSummary>,
+    pub next_cursor: Option<String>,
+}
+
+/// Encodes a sort key as base64url (no padding) of the JSON `{"n": name_key, "p": prn}`.
+pub(crate) fn encode_cursor(key: &UserSortKey) -> String {
+    let json = serde_json::json!({ "n": key.name_key, "p": key.prn });
+    URL_SAFE_NO_PAD.encode(json.to_string())
+}
+
+/// Decodes a cursor. An empty string is the first page (`Ok(None)`). Any decode or JSON error is
+/// `InvalidCursor("cursor")`.
+pub(crate) fn decode_cursor(raw: &str) -> Result<Option<UserSortKey>, TenancyError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let bad = || TenancyError::InvalidCursor("cursor");
+    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| bad())?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let name_key = value.get("n").and_then(|v| v.as_str()).ok_or_else(bad)?;
+    let prn = value.get("p").and_then(|v| v.as_str()).ok_or_else(bad)?;
+    // Postgres refuses a zero byte in text, so a NUL would become a server error.
+    if name_key.contains('\0') || prn.contains('\0') {
+        return Err(bad());
+    }
+    Ok(Some(UserSortKey {
+        name_key: name_key.to_string(),
+        prn: prn.to_string(),
+    }))
+}
+
+impl UserDirectoryService {
+    pub fn new(deps: UserDirectoryDeps) -> Self {
+        UserDirectoryService {
+            authorize: deps.authorize,
+            nodes: deps.nodes,
+            directory: deps.directory,
+            links: deps.links,
+            uow: deps.uow,
+            audit: deps.audit,
+            ids: deps.ids,
+            clock: deps.clock,
+        }
+    }
+
+    /// Searches users by name or email. Module docs give the order of the steps.
+    pub async fn search(&self, actor: &Prn, query: &str, scope_prn: &str, cursor: &str, limit: u32) -> Result<UserSearchPage, TenancyError> {
+        let scope_prn = scope_prn.trim();
+        let claimed = if scope_prn.is_empty() {
+            None
+        } else {
+            let prn = Prn::parse(scope_prn).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
+            Some(TenancyNodeRef::from_prn(prn)?)
+        };
+        let scope = match &claimed {
+            None => {
+                self.authorize.check(actor, Action::SearchUsers, &root_prn()).await?;
+                None
+            }
+            Some(node) => Some(self.nodes.resolve_and_authorize(&self.authorize, actor, Action::ListMemberships, node, "SearchUsers").await?),
+        };
+        // Bound the input after authorization, so a denied caller still gets `Forbidden`.
+        // The query length drives the ILIKE cost. The cursor has no length limit: IAM issues a
+        // cursor that holds a long display name, and it must accept that cursor again.
+        // A NUL in the text is refused too: Postgres rejects a zero byte in text.
+        if query.trim().chars().count() > MAX_QUERY_CHARS || query.contains('\0') {
+            return Err(TenancyError::InvalidPagination);
+        }
+        let after = decode_cursor(cursor)?;
+        let limit = match u64::from(limit) {
+            0 => DEFAULT_LIMIT,
+            n => n.min(MAX_LIMIT),
+        };
+        let hits = self
+            .directory
+            .search(&UserSearchQuery {
+                text: query.trim().to_string(),
+                scope,
+                after,
+                limit,
+            })
+            .await?;
+        let next_cursor = match hits.last() {
+            Some(last) if hits.len() as u64 == limit => Some(encode_cursor(&last.key)),
+            _ => None,
+        };
+        Ok(UserSearchPage {
+            users: hits.into_iter().map(|h| h.user).collect(),
+            next_cursor,
+        })
+    }
+
+    /// Finds one user by exact email for the member picker, and audits the lookup. Module docs
+    /// give the order of the steps.
+    pub async fn lookup_for_membership(&self, actor: &Prn, node_prn: &str, email: &str) -> Result<UserSummary, TenancyError> {
+        let prn = Prn::parse(node_prn.trim()).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
+        let claimed = TenancyNodeRef::from_prn(prn)?;
+        let stored = self
+            .nodes
+            .resolve_and_authorize(&self.authorize, actor, Action::AttachMembership, &claimed, LOOKUP_AUDIT_ACTION)
+            .await?;
+        let email = parse_email(email)?;
+        let found = self.links.find_user_by_email(&email).await?;
+        let mut detail = serde_json::json!({ "email": email.as_str(), "found": found.is_some() });
+        if let Some(view) = &found {
+            detail["user_prn"] = serde_json::Value::String(view.user.principal_id.canonical());
+        }
+        let entry = AuditEntry {
+            id: self.ids.new_audit_id(),
+            occurred_at: self.clock.now(),
+            actor_prn: Some(actor.canonical()),
+            action: LOOKUP_AUDIT_ACTION.to_string(),
+            resource_prn: Some(stored.canonical()),
+            outcome: AuditOutcome::Committed,
+            determining_policies: Vec::new(),
+            detail,
+            correlation_id: Some(self.ids.new_correlation_id()),
+        };
+        self.write_audit(&entry).await.map_err(|e| {
+            // The cause is logged because the 503 hides it. The entry (which holds the email) is
+            // never logged, only the store error and the action name.
+            tracing::error!(error = %e, action = LOOKUP_AUDIT_ACTION, "the lookup audit write failed; no user is returned");
+            TenancyError::AuditStoreUnavailable
+        })?;
+        let view = found.ok_or(TenancyError::NotFound)?;
+        Ok(UserSummary {
+            principal_id: view.user.principal_id,
+            email: view.user.email.as_str().to_string(),
+            display_name: view.user.display_name,
+            status: view.status,
+        })
+    }
+
+    /// Writes one audit entry in its own unit of work.
+    async fn write_audit(&self, entry: &AuditEntry) -> Result<(), RepositoryError> {
+        let tx = self.uow.begin().await?;
+        self.audit.record(&*tx, entry).await?;
+        tx.commit().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::fakes::{
+        FailingRecord, FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryIdentityLinks, InMemoryUserDirectory, SeqIds, seed_org, seed_project, seed_team, tenancy_nodes, test_stamp,
+    };
+    use chrono::{TimeZone, Utc};
+    use paigasus_iam_core::{AuditLog, Email, Membership, OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, User};
+    use uuid::Uuid;
+
+    fn pid(n: u128) -> PrincipalId {
+        PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(n)).unwrap())
+    }
+
+    fn actor() -> Prn {
+        pid(1).prn().clone()
+    }
+
+    struct Tree {
+        o1: OrganizationId,
+        o2: OrganizationId,
+        t1: TeamId,
+        p1: ProjectId,
+        t2: TeamId,
+    }
+
+    struct Fixture {
+        svc: UserDirectoryService,
+        authz: FakeAuthorizer,
+        dir: InMemoryUserDirectory,
+        links: InMemoryIdentityLinks,
+        audit: FakeAuditLog,
+        uow: FakeUnitOfWork,
+        tree: Tree,
+    }
+
+    /// O1 has T1 (P1). O2 has T2. No user and no membership yet.
+    fn fixture() -> Fixture {
+        fixture_with(None)
+    }
+
+    fn fixture_with(audit_port: Option<Arc<dyn AuditLog>>) -> Fixture {
+        let dir = InMemoryUserDirectory::default();
+        let store = dir.store.clone();
+        let o1 = seed_org(&store, 100);
+        let t1 = seed_team(&store, &o1, 101);
+        let p1 = seed_project(&store, &t1, 102);
+        let o2 = seed_org(&store, 200);
+        let t2 = seed_team(&store, &o2, 201);
+        let authz = FakeAuthorizer::default();
+        let links = InMemoryIdentityLinks::default();
+        let audit = FakeAuditLog::default();
+        let uow = FakeUnitOfWork::default();
+        let clock = FixedClock::default();
+        clock.set(Utc.timestamp_opt(1_700_000_000, 0).unwrap());
+        let svc = UserDirectoryService::new(UserDirectoryDeps {
+            authorize: Authorize::new(Arc::new(authz.clone())),
+            nodes: tenancy_nodes(&store),
+            directory: Arc::new(dir.clone()),
+            links: Arc::new(links.clone()),
+            uow: Arc::new(uow.clone()),
+            audit: audit_port.unwrap_or_else(|| Arc::new(audit.clone()) as Arc<dyn AuditLog>),
+            ids: Arc::new(SeqIds::default()),
+            clock: Arc::new(clock),
+        });
+        Fixture {
+            svc,
+            authz,
+            dir,
+            links,
+            audit,
+            uow,
+            tree: Tree { o1, o2, t1, p1, t2 },
+        }
+    }
+
+    impl Fixture {
+        fn user(&self, n: u128, email: &str, name: &str) {
+            let now = Utc.timestamp_opt(0, 0).unwrap();
+            self.dir
+                .seed_user(User::new(pid(n), Email::parse(email).unwrap(), name.to_string(), None, None, now, now), PrincipalStatus::Active);
+        }
+
+        fn member(&self, n: u128, node: TenancyNodeRef) {
+            let stamp = test_stamp(Utc.timestamp_opt(0, 0).unwrap(), 1);
+            let m = Membership::new(Uuid::from_u128(900 + n), pid(n), node, &stamp);
+            self.dir.store.memberships.lock().unwrap().insert(m.id, m);
+        }
+
+        fn allow_root(&self) {
+            self.authz.allow(Action::SearchUsers, &root_prn());
+        }
+    }
+
+    fn ids(page: &UserSearchPage) -> Vec<PrincipalId> {
+        page.users.iter().map(|u| u.principal_id.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn an_unscoped_search_needs_search_users_at_root() {
+        let f = fixture();
+        f.user(10, "a@x.io", "Amy");
+        let err = f.svc.search(&actor(), "", "", "", 10).await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert_eq!(f.authz.checks(), vec![(Action::SearchUsers, root_prn().canonical())]);
+        // The denial came from the check, not from an empty directory: with the grant it finds the user.
+        f.allow_root();
+        assert_eq!(f.svc.search(&actor(), "", "", "", 10).await.unwrap().users.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_denied_caller_with_a_bad_cursor_gets_forbidden_not_invalid_cursor() {
+        let f = fixture();
+        assert_eq!(f.svc.search(&actor(), "", "", "!!", 10).await.unwrap_err(), TenancyError::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn a_scoped_search_needs_list_memberships_on_the_stored_node() {
+        let f = fixture();
+        let o1 = TenancyNodeRef::Organization(f.tree.o1.clone());
+        f.user(10, "a@x.io", "Amy");
+        f.member(10, o1.clone());
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        let page = f.svc.search(&actor(), "", &o1.canonical(), "", 10).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(10)]);
+        assert_eq!(f.authz.checks(), vec![(Action::ListMemberships, o1.canonical())]);
+    }
+
+    #[tokio::test]
+    async fn holding_list_memberships_does_not_open_the_directory_search() {
+        let f = fixture();
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        assert_eq!(f.svc.search(&actor(), "", "", "", 10).await.unwrap_err(), TenancyError::Forbidden);
+    }
+
+    /// Spec 7 scope filter, with child nodes: O1 holds a member on O1, on its team T1 and on its
+    /// project P1. A member of O2 and of O2's team T2 must not appear.
+    #[tokio::test]
+    async fn a_scoped_search_returns_child_node_members_and_not_another_org() {
+        let f = fixture();
+        f.user(10, "a@x.io", "Amy");
+        f.user(11, "b@x.io", "Ben");
+        f.user(12, "c@x.io", "Cat");
+        f.user(13, "d@x.io", "Dan");
+        f.user(14, "e@x.io", "Eve");
+        f.member(10, TenancyNodeRef::Organization(f.tree.o1.clone()));
+        f.member(11, TenancyNodeRef::Team(f.tree.t1.clone()));
+        f.member(12, TenancyNodeRef::Project(f.tree.p1.clone()));
+        f.member(13, TenancyNodeRef::Organization(f.tree.o2.clone()));
+        f.member(14, TenancyNodeRef::Team(f.tree.t2.clone()));
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        let page = f.svc.search(&actor(), "", &f.tree.o1.prn().canonical(), "", 50).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(10), pid(11), pid(12)]);
+    }
+
+    #[tokio::test]
+    async fn a_scope_that_is_not_a_tenancy_node_is_invalid_argument() {
+        let f = fixture();
+        let err = f.svc.search(&actor(), "", &pid(10).prn().canonical(), "", 10).await.unwrap_err();
+        assert!(matches!(err, TenancyError::InvalidPrn(_)), "{err:?}");
+        assert!(f.authz.checks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_scope_node_is_not_found() {
+        let f = fixture();
+        let unknown = OrganizationId::from_uuid(Uuid::from_u128(999));
+        let err = f.svc.search(&actor(), "", &unknown.prn().canonical(), "", 10).await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_blank_query_lists_every_user_in_scope_and_the_query_is_trimmed() {
+        let f = fixture();
+        f.allow_root();
+        f.user(10, "a@x.io", "Amy");
+        f.user(11, "b@x.io", "Ben");
+        assert_eq!(f.svc.search(&actor(), "   ", "", "", 10).await.unwrap().users.len(), 2);
+        let page = f.svc.search(&actor(), "  amy  ", "  ", "", 10).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(10)]);
+    }
+
+    #[tokio::test]
+    async fn percent_and_underscore_in_the_query_are_literal() {
+        let f = fixture();
+        f.allow_root();
+        f.user(10, "a@x.io", "100% Amy");
+        f.user(11, "b@x.io", "Ben_x");
+        f.user(12, "c@x.io", "Benzx");
+        assert_eq!(ids(&f.svc.search(&actor(), "%", "", "", 10).await.unwrap()), vec![pid(10)]);
+        assert_eq!(ids(&f.svc.search(&actor(), "_", "", "", 10).await.unwrap()), vec![pid(11)]);
+    }
+
+    #[tokio::test]
+    async fn limit_zero_means_fifty_and_a_large_limit_is_clamped_to_two_hundred() {
+        let f = fixture();
+        f.allow_root();
+        for n in 0..210u128 {
+            f.user(1000 + n, &format!("u{n}@x.io"), &format!("User {n:03}"));
+        }
+        assert_eq!(f.svc.search(&actor(), "", "", "", 0).await.unwrap().users.len(), 50);
+        assert_eq!(f.svc.search(&actor(), "", "", "", 500).await.unwrap().users.len(), 200);
+    }
+
+    #[tokio::test]
+    async fn next_cursor_is_set_only_on_a_full_page_and_pages_in_order() {
+        let f = fixture();
+        f.allow_root();
+        for n in 1..=5u128 {
+            f.user(10 + n, &format!("u{n}@x.io"), &format!("User {n}"));
+        }
+        let p1 = f.svc.search(&actor(), "", "", "", 2).await.unwrap();
+        assert_eq!(ids(&p1), vec![pid(11), pid(12)]);
+        let c1 = p1.next_cursor.expect("a full page has a cursor");
+        let p2 = f.svc.search(&actor(), "", "", &c1, 2).await.unwrap();
+        assert_eq!(ids(&p2), vec![pid(13), pid(14)]);
+        let p3 = f.svc.search(&actor(), "", "", &p2.next_cursor.unwrap(), 2).await.unwrap();
+        assert_eq!(ids(&p3), vec![pid(15)]);
+        assert_eq!(p3.next_cursor, None, "a short page has no cursor");
+    }
+
+    #[tokio::test]
+    async fn a_query_over_200_characters_is_refused_and_200_is_accepted() {
+        let f = fixture();
+        f.allow_root();
+        assert!(f.svc.search(&actor(), &"é".repeat(200), "", "", 10).await.is_ok(), "200 chars (400 bytes) pass");
+        assert_eq!(f.svc.search(&actor(), &"a".repeat(201), "", "", 10).await.unwrap_err(), TenancyError::InvalidPagination);
+    }
+
+    #[tokio::test]
+    async fn a_cursor_for_a_very_long_display_name_is_accepted_on_the_next_page() {
+        let f = fixture();
+        f.allow_root();
+        // User 11 sorts first. Its name is 400 characters: "A" and 399 four-byte characters.
+        // Its cursor is far over 1024 bytes, and IAM issued it, so IAM must accept it.
+        f.user(11, "a@x.io", &format!("A{}", "\u{1F600}".repeat(399)));
+        f.user(12, "b@x.io", "Zed");
+        f.user(13, "c@x.io", "Zoe");
+        let p1 = f.svc.search(&actor(), "", "", "", 1).await.unwrap();
+        assert_eq!(ids(&p1), vec![pid(11)]);
+        let cursor = p1.next_cursor.expect("a full page has a cursor");
+        assert!(cursor.len() > 1024, "the cursor is {} bytes", cursor.len());
+        let p2 = f.svc.search(&actor(), "", "", &cursor, 2).await.unwrap();
+        assert_eq!(ids(&p2), vec![pid(12), pid(13)]);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_cursor_is_invalid_cursor() {
+        let f = fixture();
+        f.allow_root();
+        let empty_object = URL_SAFE_NO_PAD.encode("{}");
+        for bad in ["!!", empty_object.as_str()] {
+            assert_eq!(f.svc.search(&actor(), "", "", bad, 10).await.unwrap_err(), TenancyError::InvalidCursor("cursor"), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cursor_does_not_widen_the_scope() {
+        let f = fixture();
+        f.allow_root();
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        f.user(10, "a@x.io", "Amy");
+        f.user(11, "b@x.io", "Ben");
+        f.user(12, "c@x.io", "Cat");
+        f.member(10, TenancyNodeRef::Organization(f.tree.o1.clone()));
+        f.member(11, TenancyNodeRef::Organization(f.tree.o2.clone()));
+        f.member(12, TenancyNodeRef::Team(f.tree.t1.clone()));
+        let root_page = f.svc.search(&actor(), "", "", "", 1).await.unwrap();
+        let cursor = root_page.next_cursor.unwrap();
+        let page = f.svc.search(&actor(), "", &f.tree.o1.prn().canonical(), &cursor, 10).await.unwrap();
+        assert_eq!(ids(&page), vec![pid(12)], "after Amy, only the O1 member Cat remains; Ben of O2 stays out");
+    }
+
+    #[tokio::test]
+    async fn a_nul_in_the_cursor_is_invalid_cursor() {
+        let f = fixture();
+        f.allow_root();
+        for json in [r#"{"n":"\u0000","p":"x"}"#, r#"{"n":"a","p":"x\u0000y"}"#] {
+            let cursor = URL_SAFE_NO_PAD.encode(json);
+            assert_eq!(f.svc.search(&actor(), "", "", &cursor, 10).await.unwrap_err(), TenancyError::InvalidCursor("cursor"), "{json}");
+        }
+        let ok = URL_SAFE_NO_PAD.encode(r#"{"n":"a","p":"x"}"#);
+        assert!(f.svc.search(&actor(), "", "", &ok, 10).await.is_ok(), "an ordinary cursor still decodes");
+    }
+
+    #[tokio::test]
+    async fn a_nul_in_the_query_is_refused_like_a_long_query() {
+        let f = fixture();
+        f.allow_root();
+        assert_eq!(f.svc.search(&actor(), "a\0b", "", "", 10).await.unwrap_err(), TenancyError::InvalidPagination);
+    }
+
+    #[test]
+    fn cursor_round_trip() {
+        let key = UserSortKey {
+            name_key: "zoë \"q\" ünï".to_string(),
+            prn: "prn:pgs:iam:::principal/x".to_string(),
+        };
+        assert_eq!(decode_cursor(&encode_cursor(&key)), Ok(Some(key)));
+        assert_eq!(decode_cursor(""), Ok(None));
+    }
+
+    fn lookup_user(f: &Fixture, n: u128, email: &str) {
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        f.links.seed_user(User::new(pid(n), Email::parse(email).unwrap(), "Anna".to_string(), None, None, now, now));
+    }
+
+    fn allow_attach(f: &Fixture) {
+        f.authz.allow(Action::AttachMembership, f.tree.o1.prn());
+    }
+
+    fn o1(f: &Fixture) -> String {
+        f.tree.o1.prn().canonical()
+    }
+
+    #[tokio::test]
+    async fn a_lookup_needs_attach_membership_on_the_node() {
+        let f = fixture();
+        lookup_user(&f, 10, "anna@x.io");
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+        assert_eq!(f.authz.checks(), vec![(Action::AttachMembership, o1(&f))]);
+        assert_eq!(f.links.calls(), 0);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_memberships_alone_does_not_open_the_lookup() {
+        let f = fixture();
+        lookup_user(&f, 10, "anna@x.io");
+        f.authz.allow(Action::ListMemberships, f.tree.o1.prn());
+        assert_eq!(f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err(), TenancyError::Forbidden);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_lookup_hit_returns_the_summary_and_writes_one_record() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        let got = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap();
+        assert_eq!(got.principal_id, pid(10));
+        assert_eq!(got.email, "anna@x.io");
+        assert_eq!(got.display_name, "Anna");
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert_eq!(e.action, LOOKUP_AUDIT_ACTION);
+        assert_eq!(e.resource_prn, Some(o1(&f)));
+        assert_eq!(e.actor_prn, Some(actor().canonical()));
+        assert_eq!(e.outcome, AuditOutcome::Committed);
+        assert!(e.determining_policies.is_empty());
+        assert_eq!(e.detail, serde_json::json!({"email": "anna@x.io", "found": true, "user_prn": pid(10).canonical()}));
+        assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_miss_is_not_found_and_still_writes_one_record() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "nobody@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].action, LOOKUP_AUDIT_ACTION);
+        assert_eq!(entries[0].detail, serde_json::json!({"email": "nobody@x.io", "found": false}));
+        assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_email_is_invalid_and_writes_no_record() {
+        let f = fixture();
+        allow_attach(&f);
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "not-an-email").await.unwrap_err();
+        assert!(matches!(err, TenancyError::InvalidEmail(_)), "{err:?}");
+        assert!(f.audit.0.lock().unwrap().is_empty());
+        assert_eq!(f.uow.commits(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_node_is_not_found_and_writes_no_record() {
+        let f = fixture();
+        let unknown = OrganizationId::from_uuid(Uuid::from_u128(999));
+        let err = f.svc.lookup_for_membership(&actor(), &unknown.prn().canonical(), "anna@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+        assert_eq!(f.links.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_audit_write_fails_the_lookup_and_returns_no_user() {
+        let f = fixture_with(Some(Arc::new(FailingRecord)));
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::AuditStoreUnavailable);
+        assert_eq!(f.uow.commits(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_audit_write_is_logged_at_error_without_the_email() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let f = fixture_with(Some(Arc::new(FailingRecord)));
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
+        let text = logs.text();
+        let errors: Vec<&str> = text.lines().filter(|l| l.contains("ERROR") && l.contains(LOOKUP_AUDIT_ACTION)).collect();
+        assert_eq!(errors.len(), 1, "{text}");
+        assert!(errors[0].contains("backend error"), "{text}");
+        assert!(!text.contains("anna@x.io"), "no log line holds the email: {text}");
+    }
+}

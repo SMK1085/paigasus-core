@@ -33,7 +33,7 @@ pub use ports::{
     ApiKeyRepository, AuditLog, Authenticator, Clock, ConflictKind, DpopProofChecker, EmailChange, EntityGenBumper, EventPublisher, ExternalIdentityRepository, FollowUpClaims, IdGenerator,
     IdentityLinkStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox, PolicyGenBumper,
     PreconditionKind, PrincipalRepository, ProjectRepository, ProofClaims, ProofKey, PublishError, RecordOutcome, RedeemOutcome, ReplayStore, RepositoryError, Savepoint, SecretHasher,
-    ServiceAccountRepository, TeamRepository, Transaction, UnitOfWork, UserWithIdentities,
+    ServiceAccountRepository, TeamRepository, Transaction, UnitOfWork, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 pub use principal::{Principal, PrincipalKind, PrincipalStatus};
 pub use service_account::{ServiceAccount, ServiceAccountRecord};

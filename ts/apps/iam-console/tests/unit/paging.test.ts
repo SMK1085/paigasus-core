@@ -9,11 +9,13 @@ import {
   canonicalParkedBound,
   listHref,
   nextOffset,
+  offsetPagerHrefs,
   pageHref,
   parseCursor,
   parseEventType,
   parseOffset,
   parseParkedBound,
+  parseSearchText,
   standardInstant,
 } from '../../lib/paging';
 
@@ -80,6 +82,40 @@ describe('pageHref', () => {
 
   it('lets the parameter override a kept entry of the same name', () => {
     expect(pageHref('/iam/orgs', 'offset', 50, { offset: 100 })).toBe('/iam/orgs?offset=50');
+  });
+});
+
+describe('offsetPagerHrefs', () => {
+  it('has no previous link on the first page', () => {
+    expect(offsetPagerHrefs('/iam/orgs/x', 'moffset', 0, 50)).toEqual({ previousHref: null, nextHref: '/iam/orgs/x?moffset=50' });
+  });
+
+  it('has no next link on the last page, and the previous offset never goes below 0', () => {
+    expect(offsetPagerHrefs('/iam/orgs', 'offset', 20, null)).toEqual({ previousHref: '/iam/orgs?offset=0', nextHref: null });
+  });
+
+  it('keeps the other offsets in both links', () => {
+    expect(offsetPagerHrefs('/iam/orgs/x', 'moffset', 100, 150, { offset: 50 })).toEqual({
+      previousHref: '/iam/orgs/x?offset=50&moffset=50',
+      nextHref: '/iam/orgs/x?offset=50&moffset=150',
+    });
+  });
+});
+
+describe('offsetPagerHrefs', () => {
+  it('has no previous link on the first page', () => {
+    expect(offsetPagerHrefs('/iam/orgs/x', 'moffset', 0, 50)).toEqual({ previousHref: null, nextHref: '/iam/orgs/x?moffset=50' });
+  });
+
+  it('has no next link on the last page, and the previous offset never goes below 0', () => {
+    expect(offsetPagerHrefs('/iam/orgs', 'offset', 20, null)).toEqual({ previousHref: '/iam/orgs?offset=0', nextHref: null });
+  });
+
+  it('keeps the other offsets in both links', () => {
+    expect(offsetPagerHrefs('/iam/orgs/x', 'moffset', 100, 150, { offset: 50 })).toEqual({
+      previousHref: '/iam/orgs/x?offset=50&moffset=50',
+      nextHref: '/iam/orgs/x?offset=50&moffset=150',
+    });
   });
 });
 
@@ -223,5 +259,17 @@ describe('listHref', () => {
     expect(listHref('/iam/dead-letters', { eventType: 'a', parkedFrom: '', parkedTo: '2026-09-20T00:00:00.000Z', cursor: 'c2' })).toBe(
       '/iam/dead-letters?eventType=a&parkedTo=2026-09-20T00%3A00%3A00.000Z&cursor=c2',
     );
+  });
+});
+
+describe('parseSearchText', () => {
+  it('trims, takes the first array value, accepts 200 chars and refuses 201', () => {
+    expect(parseSearchText(undefined)).toEqual({ ok: true, text: '' });
+    expect(parseSearchText('  ada  ')).toEqual({ ok: true, text: 'ada' });
+    expect(parseSearchText([' a ', 'b'])).toEqual({ ok: true, text: 'a' });
+    expect(parseSearchText('x'.repeat(200))).toEqual({ ok: true, text: 'x'.repeat(200) });
+    const refused = parseSearchText('x'.repeat(201));
+    if (refused.ok) throw new Error('expected a refusal');
+    expect(refused.error.presentation).toBe('invalid-input');
   });
 });

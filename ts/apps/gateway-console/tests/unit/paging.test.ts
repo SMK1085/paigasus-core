@@ -3,7 +3,7 @@
 // The gateway settings paging (SMA-636 D15). A list asks IAM for PAGE_SIZE + 1 rows and shows
 // PAGE_SIZE, so a page of EXACTLY PAGE_SIZE rows shows no "Next" and no "more exist" note.
 import { describe, expect, it } from 'vitest';
-import { PAGE_SIZE, REQUEST_LIMIT, linkHref, pageOf, parseOffset } from '../../lib/paging';
+import { PAGE_SIZE, REQUEST_LIMIT, linkHref, offsetPagerHrefs, pageOf, parseOffset } from '../../lib/paging';
 
 const items = (count: number): number[] => Array.from({ length: count }, (_, index) => index);
 
@@ -59,5 +59,39 @@ describe('linkHref', () => {
     const keep = { saOffset: 50, sa: 'abc' };
     const param: string = 'saOffset';
     expect(linkHref('/p', { ...keep, [param]: 100 })).toBe('/p?saOffset=100&sa=abc');
+  });
+});
+
+describe('offsetPagerHrefs', () => {
+  it('has no previous link on the first page', () => {
+    expect(offsetPagerHrefs('/gateway/orgs/o', 'saOffset', 0, 50)).toEqual({ previousHref: null, nextHref: '/gateway/orgs/o?saOffset=50' });
+  });
+
+  it('has no links on a single page', () => {
+    expect(offsetPagerHrefs('/gateway/orgs/o', 'saOffset', 0, null)).toEqual({ previousHref: null, nextHref: null });
+  });
+
+  it('keeps the other parameters, and leaves a previous offset of 0 out of the link', () => {
+    expect(offsetPagerHrefs('/gateway/orgs/o', 'saOffset', 50, 100, { sa: 'id-1', keyOffset: 0 })).toEqual({
+      previousHref: '/gateway/orgs/o?sa=id-1',
+      nextHref: '/gateway/orgs/o?sa=id-1&saOffset=100',
+    });
+  });
+});
+
+describe('offsetPagerHrefs', () => {
+  it('has no previous link on the first page', () => {
+    expect(offsetPagerHrefs('/gateway/orgs/o', 'saOffset', 0, 50)).toEqual({ previousHref: null, nextHref: '/gateway/orgs/o?saOffset=50' });
+  });
+
+  it('has no links on a single page', () => {
+    expect(offsetPagerHrefs('/gateway/orgs/o', 'saOffset', 0, null)).toEqual({ previousHref: null, nextHref: null });
+  });
+
+  it('keeps the other parameters, and leaves a previous offset of 0 out of the link', () => {
+    expect(offsetPagerHrefs('/gateway/orgs/o', 'saOffset', 50, 100, { sa: 'id-1', keyOffset: 0 })).toEqual({
+      previousHref: '/gateway/orgs/o?sa=id-1',
+      nextHref: '/gateway/orgs/o?sa=id-1&saOffset=100',
+    });
   });
 });
