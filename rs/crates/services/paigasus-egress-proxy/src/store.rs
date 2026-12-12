@@ -105,12 +105,9 @@ const CHECK_RUN_SQL: &str = "SELECT i.org_id, i.principal_id, i.agent_id, r.star
 const LOAD_SQL: &str = "SELECT id, generation, state, key_id, sealed, hosts FROM credential WHERE org_id = $1 AND principal_id = $2";
 const VERSIONS_SQL: &str = "SELECT id, generation, state FROM credential WHERE org_id = $1 AND principal_id = $2";
 /// `state = 'active'`: a credential that an operator disabled in the meantime stays disabled.
-const MARK_SQL: &str = "UPDATE credential SET state = $3, updated_at = now(), updated_by = 'paigasus-egress-proxy' \
+const MARK_SQL: &str = "UPDATE credential SET state = $3, updated_at = now(), updated_by = $4 \
      WHERE id = $1 AND generation = $2 AND state = 'active'";
 const COUNT_SQL: &str = "SELECT state, count(*)::bigint AS n FROM credential GROUP BY state";
-
-// The writer name is literal in `MARK_SQL`. Keep the constant for the tests of the audit column.
-const _: () = assert!(UPDATED_BY.len() == 21);
 
 /// True for the two states that the sidecar may write.
 fn writable_state(to: CredentialState) -> bool {
@@ -203,7 +200,11 @@ impl EgressStore for PgEgressStore {
             debug_assert!(false, "the sidecar writes only `unreadable` and `needs_reauthorization`");
             return Ok(false);
         }
-        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, MARK_SQL, [id.into(), seen_generation.into(), Value::from(to.as_str())]);
+        let stmt = Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            MARK_SQL,
+            [id.into(), seen_generation.into(), Value::from(to.as_str()), Value::from(UPDATED_BY)],
+        );
         let done = self.db.execute_raw(stmt).await.map_err(|e| unavailable("mark_state", &e))?;
         Ok(done.rows_affected() == 1)
     }

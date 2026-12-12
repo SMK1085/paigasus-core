@@ -40,6 +40,28 @@ async fn the_context_comes_from_inbox_and_agent() {
 }
 
 #[tokio::test]
+async fn a_wrong_inbox_id_is_refused() {
+    let Some((_node, db)) = support::migrated_postgres().await else { return };
+    let s = seed_run(&db, &[], "podA/1/0", 7, 60, "running", 7).await;
+    let store = PgEgressStore::new(db);
+    let mut q = query(&s, 7, "podA/");
+    q.inbox_id = Uuid::from_u128(77);
+    assert!(store.check_run(&q).await.unwrap().is_none());
+    assert!(store.check_run(&query(&s, 7, "podA/")).await.unwrap().is_some(), "positive control");
+}
+
+#[tokio::test]
+async fn a_wrong_run_id_is_refused() {
+    let Some((_node, db)) = support::migrated_postgres().await else { return };
+    let s = seed_run(&db, &[], "podA/1/0", 7, 60, "running", 7).await;
+    let store = PgEgressStore::new(db);
+    let mut q = query(&s, 7, "podA/");
+    q.run_id = Uuid::from_u128(78);
+    assert!(store.check_run(&q).await.unwrap().is_none());
+    assert!(store.check_run(&query(&s, 7, "podA/")).await.unwrap().is_some(), "positive control");
+}
+
+#[tokio::test]
 async fn a_finished_run_is_refused() {
     let Some((_node, db)) = support::migrated_postgres().await else { return };
     let s = seed_run(&db, &[], "podA/1/0", 7, 60, "succeeded", 7).await;
