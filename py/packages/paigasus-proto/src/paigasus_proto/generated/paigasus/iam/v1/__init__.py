@@ -25,6 +25,8 @@ __all__ = (
     "AuthorizationServiceStub",
     "AuthorizeAuditedRequest",
     "AuthorizeAuditedResponse",
+    "BatchGetUsersRequest",
+    "BatchGetUsersResponse",
     "BulkReplayDeadLettersRequest",
     "BulkReplayDeadLettersResponse",
     "CatalogWriteAccepted",
@@ -1059,6 +1061,32 @@ class AuthorizeAuditedResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "AuthorizeAuditedResponse", AuthorizeAuditedResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class BatchGetUsersRequest(betterproto2.Message):
+    scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    principal_prns: "list[str]" = betterproto2.field(
+        2, betterproto2.TYPE_STRING, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "BatchGetUsersRequest", BatchGetUsersRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class BatchGetUsersResponse(betterproto2.Message):
+    users: "list[UserSummary]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "BatchGetUsersResponse", BatchGetUsersResponse
 )
 
 
@@ -4415,6 +4443,11 @@ class UserSummary(betterproto2.Message):
     audit record. An empty scope_prn means unset (the sentinel rule of this
     file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
     is set only when the page came back full.
+    BatchGetUsers returns the users for 1 to 200 principal PRNs. Authorization is
+    the same as SearchUsers (empty scope_prn = Root). IAM leaves out every PRN
+    that is not a user in scope, with no error. The order of users is not
+    defined. In scope means a membership or a role grant on the scope node or on
+    a node below it. This rule also applies to the scoped SearchUsers.
     """
 
     prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
@@ -5939,6 +5972,24 @@ class UserServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.UserService/LookupUserForMembership",
             message,
             LookupUserForMembershipResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def batch_get_users(
+        self,
+        message: "BatchGetUsersRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "BatchGetUsersResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.UserService/BatchGetUsers",
+            message,
+            BatchGetUsersResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

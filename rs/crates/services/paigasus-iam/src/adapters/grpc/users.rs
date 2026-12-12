@@ -47,8 +47,9 @@ use std::time::Instant;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::user_service_server::UserService;
 use paigasus_proto::paigasus::iam::v1::{
-    ChangeUserEmailRequest, ChangeUserEmailResponse, CreateUserRequest, CreateUserResponse, FindUserByEmailRequest, FindUserByEmailResponse, LinkExternalIdentityRequest, LinkExternalIdentityResponse,
-    LookupUserForMembershipRequest, LookupUserForMembershipResponse, SearchUsersRequest, SearchUsersResponse, UnlinkExternalIdentityRequest, UnlinkExternalIdentityResponse,
+    BatchGetUsersRequest, BatchGetUsersResponse, ChangeUserEmailRequest, ChangeUserEmailResponse, CreateUserRequest, CreateUserResponse, FindUserByEmailRequest, FindUserByEmailResponse,
+    LinkExternalIdentityRequest, LinkExternalIdentityResponse, LookupUserForMembershipRequest, LookupUserForMembershipResponse, SearchUsersRequest, SearchUsersResponse, UnlinkExternalIdentityRequest,
+    UnlinkExternalIdentityResponse,
 };
 use tonic::{Request, Response, Status};
 
@@ -268,6 +269,12 @@ impl UserService for UserGrpc {
         .await;
         record_grpc("User", "LookupUserForMembership", started, &result);
         result
+    }
+
+    /// `BatchGetUsers` (SMA-933). Task 5 replaces this stub.
+    async fn batch_get_users(&self, _request: Request<BatchGetUsersRequest>) -> Result<Response<BatchGetUsersResponse>, Status> {
+        // Task 5 replaces this stub.
+        Err(Status::unimplemented("BatchGetUsers"))
     }
 }
 

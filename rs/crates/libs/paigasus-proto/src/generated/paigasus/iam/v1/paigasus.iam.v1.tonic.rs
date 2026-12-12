@@ -4801,7 +4801,6 @@ pub mod user_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn search_users(
             &mut self,
             request: impl tonic::IntoRequest<super::SearchUsersRequest>,
@@ -4826,7 +4825,6 @@ pub mod user_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.UserService", "SearchUsers"));
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn lookup_user_for_membership(
             &mut self,
             request: impl tonic::IntoRequest<super::LookupUserForMembershipRequest>,
@@ -4854,6 +4852,30 @@ pub mod user_service_client {
                         "LookupUserForMembership",
                     ),
                 );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn batch_get_users(
+            &mut self,
+            request: impl tonic::IntoRequest<super::BatchGetUsersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BatchGetUsersResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.UserService/BatchGetUsers",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("paigasus.iam.v1.UserService", "BatchGetUsers"));
             self.inner.unary(req, path, codec).await
         }
     }
@@ -4911,7 +4933,6 @@ pub mod user_service_server {
             tonic::Response<super::ChangeUserEmailResponse>,
             tonic::Status,
         >;
-        ///
         async fn search_users(
             &self,
             request: tonic::Request<super::SearchUsersRequest>,
@@ -4919,12 +4940,18 @@ pub mod user_service_server {
             tonic::Response<super::SearchUsersResponse>,
             tonic::Status,
         >;
-        ///
         async fn lookup_user_for_membership(
             &self,
             request: tonic::Request<super::LookupUserForMembershipRequest>,
         ) -> std::result::Result<
             tonic::Response<super::LookupUserForMembershipResponse>,
+            tonic::Status,
+        >;
+        async fn batch_get_users(
+            &self,
+            request: tonic::Request<super::BatchGetUsersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BatchGetUsersResponse>,
             tonic::Status,
         >;
     }
@@ -5317,6 +5344,51 @@ pub mod user_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = LookupUserForMembershipSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.UserService/BatchGetUsers" => {
+                    #[allow(non_camel_case_types)]
+                    struct BatchGetUsersSvc<T: UserService>(pub Arc<T>);
+                    impl<
+                        T: UserService,
+                    > tonic::server::UnaryService<super::BatchGetUsersRequest>
+                    for BatchGetUsersSvc<T> {
+                        type Response = super::BatchGetUsersResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::BatchGetUsersRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as UserService>::batch_get_users(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = BatchGetUsersSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -6533,7 +6605,6 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn run_tool_policy_recompile(
             &mut self,
             request: impl tonic::IntoRequest<super::RunToolPolicyRecompileRequest>,
@@ -6807,7 +6878,6 @@ pub mod tool_policy_service_server {
             tonic::Response<super::DiscardHeldToolPolicyVersionResponse>,
             tonic::Status,
         >;
-        ///
         async fn run_tool_policy_recompile(
             &self,
             request: tonic::Request<super::RunToolPolicyRecompileRequest>,
