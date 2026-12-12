@@ -523,6 +523,24 @@ async fn a_refused_initialize_answer_closes_the_session() {
     }
 }
 
+/// An `initialize` answer that holds no response (not JSON, or an SSE stream that ends with no
+/// response) still closes the session that came with it. The client gets no session id.
+#[tokio::test]
+async fn an_initialize_answer_with_no_response_closes_the_session() {
+    let cases: Vec<(&str, Reply)> = vec![("malformed JSON", Reply::json("{not json")), ("SSE with no response", Reply::sse(format!("data: {PROGRESS}\n\n")))];
+    for (name, reply) in cases {
+        let reply = reply.header("mcp-session-id", "s-lost");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE)).await;
+        assert_eq!(sent.json()["error"]["data"]["reason"], UNAVAILABLE_REASON, "{name}: {}", sent.text());
+        assert_eq!(sent.header("mcp-session-id"), "", "{name}: the client never gets the closed session");
+        let recorded = h.mock.recorded();
+        let deletes: Vec<_> = recorded.iter().filter(|r| r.method == "DELETE").collect();
+        assert_eq!(deletes.len(), 1, "{name}: {recorded:?}");
+        assert_eq!(deletes[0].header("mcp-session-id"), Some("s-lost"), "{name}");
+    }
+}
+
 /// The `DELETE` of a refused session is bounded: a slow server does not hold the client's answer
 /// for `json_timeout_ms`.
 #[tokio::test]

@@ -38,6 +38,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::decisions::{CallOutcome, HeldCall, McpCtx, McpDecisions, McpPolicy};
+use super::export::close_session_detached;
 use super::sse::{Failure, PendingCall, RelayCtx, ResultDecision, first_response, relay_stream};
 use super::streams::{StreamCounter, StreamGuard};
 use crate::adapters::http::error::GatewayError;
@@ -696,29 +697,16 @@ impl McpProxy {
     }
 
     /// Send `DELETE` for a session that the client never gets, with the version of the client when
-    /// it is supported, else `NEWEST_VERSION`. The wait is at most [`CLOSE_SESSION_TIMEOUT`]. A
-    /// failure is logged only.
+    /// it is supported, else `NEWEST_VERSION`. The `DELETE` runs on its own task, so a client that
+    /// goes away does not cancel it. The wait is at most [`CLOSE_SESSION_TIMEOUT`]. A failure is
+    /// logged only. The credential goes to the route URL only.
     async fn close_session(&self, call: &McpCall, headers: &ClientHeaders, session: HeaderValue) {
         let version = headers
             .version
             .clone()
             .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
             .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
-        let request = UpstreamRequest {
-            method: Method::DELETE,
-            body: None,
-            accept: None,
-            content_type: None,
-            session: Some(session),
-            version: Some(version),
-            authorization: headers.authorization.clone(),
-            request_id: request_id(),
-        };
-        match tokio::time::timeout(CLOSE_SESSION_TIMEOUT, self.clients.send(call.org, &call.route.url, request)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(refusal)) => tracing::debug!(target_url = %redact_url(call.route.url.as_str()), refusal = ?refusal, "MCP session DELETE failed"),
-            Err(_) => tracing::debug!(target_url = %redact_url(call.route.url.as_str()), "MCP session DELETE timed out"),
-        }
+        close_session_detached(Arc::clone(&self.clients), call.org, call.route.url.clone(), headers.authorization.clone(), Some(version), session).await;
     }
 }
 
