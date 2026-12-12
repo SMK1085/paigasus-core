@@ -299,8 +299,17 @@ impl RunRegistry {
             Ok(None) => return Err(ControlErrorCode::Refused),
             Err(StoreError::Unavailable) => return Err(ControlErrorCode::StoreUnavailable),
         };
-        if let Some(entry) = self.get(args.run_id) {
-            return entry.reply();
+        {
+            // The lookup and the cancellation check are under one read lock. `unregister` cancels
+            // the tokens under the write lock, so a cancelled registration never returns the
+            // entry of a later registration of the same run.
+            let runs = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if pending.token.is_cancelled() {
+                return Err(ControlErrorCode::Refused);
+            }
+            if let Some(entry) = runs.get(&args.run_id) {
+                return entry.reply();
+            }
         }
         let deadline = args.deadline.min(ctx.started_at + Duration::seconds(MAX_RUN_SECONDS));
         if deadline <= Utc::now() {
@@ -320,13 +329,18 @@ impl RunRegistry {
         // The socket is bound under the write lock, so a concurrent `unregister` of the same run
         // cannot delete the file of this registration.
         let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // An `UnregisterRun` arrived while this registration read the store: it wins, also over
+        // an entry that a later registration of the run installed.
+        if pending.token.is_cancelled() {
+            return Err(ControlErrorCode::Refused);
+        }
         if let Some(entry) = runs.get(&args.run_id) {
             // A concurrent call registered the run first.
             return entry.reply();
         }
-        // An `UnregisterRun` arrived while this registration read the store: it wins.
-        if pending.token.is_cancelled() {
-            return Err(ControlErrorCode::Refused);
+        // The credentials took time to load. A deadline that passed meanwhile gives no socket.
+        if deadline <= Utc::now() {
+            return Err(ControlErrorCode::BadRequest);
         }
         self.check_capacity(&runs, args.run_id)?;
         let listener = bind_control_socket(&socket_path).map_err(|e: io::Error| {
@@ -791,6 +805,86 @@ mod tests {
         assert!(registry.get(uuid(6)).is_none());
         store.release.notify_one();
         let _ = task.await.unwrap();
+    }
+
+    /// A store whose first `check_run` blocks until `release`; later calls pass at once. The first
+    /// call is the registration that the test cancels.
+    #[derive(Default)]
+    struct FirstCallBlocks {
+        calls: std::sync::atomic::AtomicUsize,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        /// How long `load_credentials` takes.
+        load_delay: Option<std::time::Duration>,
+    }
+
+    #[async_trait]
+    impl EgressStore for FirstCallBlocks {
+        async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 && self.load_delay.is_none() {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            Ok(Some(RunContext {
+                org: uuid(1),
+                principal: uuid(2),
+                agent: uuid(3),
+                started_at: Utc::now(),
+                egress_domains: Vec::new(),
+            }))
+        }
+        async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            if let Some(delay) = self.load_delay {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(Vec::new())
+        }
+        async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+        async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_registration_does_not_return_a_later_registration_of_the_run() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let store = Arc::new(FirstCallBlocks::default());
+        let registry = RunRegistry::new(deps(store.clone(), ring(), dir.path(), 2));
+        let a = tokio::spawn({
+            let registry = Arc::clone(&registry);
+            async move { registry.register(args(6)).await }
+        });
+        store.started.notified().await;
+        // A is cancelled; B registers the run while A waits.
+        registry.unregister(uuid(6)).await;
+        registry.register(args(6)).await.expect("B registers");
+        store.release.notify_one();
+        assert_eq!(a.await.unwrap(), Err(ControlErrorCode::Refused), "A never returns the socket of B");
+        assert!(registry.get(uuid(6)).is_some(), "B stays registered");
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_while_the_credentials_load_gives_no_socket() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let slow = Arc::new(FirstCallBlocks {
+            load_delay: Some(std::time::Duration::from_millis(400)),
+            ..FirstCallBlocks::default()
+        });
+        let registry = RunRegistry::new(deps(slow, ring(), dir.path(), 2));
+        let mut late = args(6);
+        late.deadline = Utc::now() + Duration::milliseconds(150);
+        assert_eq!(registry.register(late).await, Err(ControlErrorCode::BadRequest));
+        assert!(registry.get(uuid(6)).is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no socket file");
+        // The positive control: a deadline that outlasts the load registers.
+        let mut ok = args(7);
+        ok.deadline = Utc::now() + Duration::seconds(30);
+        registry.register(ok).await.expect("registered");
     }
 
     #[tokio::test]

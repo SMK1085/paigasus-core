@@ -67,12 +67,14 @@ const TOKEN_SQL: &str = "SELECT generation, sealed, expires_at, refreshed_at, \
 const ROTATE_SQL: &str = "UPDATE credential SET sealed = $2, key_id = $3, generation = $4, updated_at = now(), updated_by = $5 \
      WHERE id = $1 AND generation = $6";
 const UPSERT_TOKEN_SQL: &str = "INSERT INTO credential_token (credential_id, generation, sealed, key_id, expires_at, refreshed_at, last_error) \
-     VALUES ($1, $2, $3, $4, $5, now(), NULL) \
+     VALUES ($1, $2, $3, $4, $5, clock_timestamp(), NULL) \
      ON CONFLICT (credential_id) DO UPDATE SET generation = EXCLUDED.generation, sealed = EXCLUDED.sealed, \
      key_id = EXCLUDED.key_id, expires_at = EXCLUDED.expires_at, refreshed_at = EXCLUDED.refreshed_at, last_error = NULL \
      RETURNING refreshed_at";
-/// No token row: nothing is written (spec delta 5).
-const LAST_ERROR_SQL: &str = "UPDATE credential_token SET last_error = $2 WHERE credential_id = $1";
+/// No token row: nothing is written (spec delta 5). The write applies only to the token row that
+/// the failing refresh read (`$3` is its `refreshed_at`): another sidecar may have replaced the
+/// token after the rollback, and its row must not get this error.
+pub const LAST_ERROR_SQL: &str = "UPDATE credential_token SET last_error = $2 WHERE credential_id = $1 AND refreshed_at = $3";
 
 /// Why no token was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -116,7 +118,7 @@ impl TokenState {
     fn usable(&self, generation: i64, started: Instant) -> Option<(Arc<Injection>, TokenStamp)> {
         let cached = self.cached.as_ref().filter(|c| c.generation == generation)?;
         let left = (cached.expires_at - Utc::now()).to_std().unwrap_or_default();
-        (left >= REUSE_MARGIN || cached.fetched > started).then(|| (Arc::clone(&cached.injection), cached.stamp))
+        (left >= REUSE_MARGIN || (cached.fetched > started && !left.is_zero())).then(|| (Arc::clone(&cached.injection), cached.stamp))
     }
 }
 
@@ -248,8 +250,10 @@ impl RefreshService {
 
     /// One refresh under the credential lock `st`. `force`: the stamp of a token that got a 401.
     async fn refresh(&self, cred: &BoundCredential, force: Option<TokenStamp>, st: &mut TokenState) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
+        // The `refreshed_at` of the token row that the transaction read, if it read one.
+        let mut observed = None;
         let result = match self.client(cred, st) {
-            Ok(client) => self.run_refresh(cred, &client, force).await,
+            Ok(client) => self.run_refresh(cred, &client, force, &mut observed).await,
             Err(e) => Err(Fail::Token(e)),
         };
         match result {
@@ -280,7 +284,7 @@ impl RefreshService {
             Err(Fail::Token(e)) => {
                 m::refresh("error");
                 tracing::warn!(credential_id = %cred.id, code = e.code(), "the token refresh failed; back-off");
-                self.write_last_error(cred.id, e).await;
+                self.write_last_error(cred.id, e, observed).await;
                 st.backoff_until = Some(Instant::now() + BACKOFF);
                 Err(RefreshError::Failed)
             }
@@ -305,9 +309,9 @@ impl RefreshService {
     }
 
     /// The transaction of one refresh; `true` with the token when a stored token was reused.
-    async fn run_refresh(&self, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>) -> Result<(Token, bool), Fail> {
+    async fn run_refresh(&self, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>, observed: &mut Option<DateTime<Utc>>) -> Result<(Token, bool), Fail> {
         let txn = self.db.begin().await.map_err(|e| store_failed("begin", &e))?;
-        match self.in_transaction(&txn, cred, client, force).await {
+        match self.in_transaction(&txn, cred, client, force, observed).await {
             Ok(Plan::Reuse(token)) => match txn.commit().await {
                 Ok(()) => Ok((token, true)),
                 Err(e) => {
@@ -342,7 +346,7 @@ impl RefreshService {
         }
     }
 
-    async fn in_transaction(&self, txn: &DatabaseTransaction, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>) -> Result<Plan, Fail> {
+    async fn in_transaction(&self, txn: &DatabaseTransaction, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>, observed: &mut Option<DateTime<Utc>>) -> Result<Plan, Fail> {
         let id = cred.id;
         txn.execute_raw(Statement::from_string(DatabaseBackend::Postgres, IDLE_TIMEOUT_SQL))
             .await
@@ -380,6 +384,7 @@ impl RefreshService {
             let token_generation: i64 = token.try_get("", "generation").map_err(read)?;
             let fresh: bool = token.try_get("", "fresh").map_err(read)?;
             let refreshed_at: DateTime<Utc> = token.try_get("", "refreshed_at").map_err(read)?;
+            *observed = Some(refreshed_at);
             let refused = force.is_some_and(|used| used.refreshed_at == refreshed_at);
             if token_generation == generation && fresh && !refused {
                 let expires_at: DateTime<Utc> = token.try_get("", "expires_at").map_err(read)?;
@@ -498,8 +503,10 @@ impl RefreshService {
         let _ = self.store.mark_state(id, seen, CredentialState::NeedsReauthorization).await;
     }
 
-    async fn write_last_error(&self, id: Uuid, e: TokenError) {
-        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LAST_ERROR_SQL, [id.into(), Value::from(e.code())]);
+    async fn write_last_error(&self, id: Uuid, e: TokenError, observed: Option<DateTime<Utc>>) {
+        // No token row was read: there is nothing to mark (spec delta 5).
+        let Some(observed) = observed else { return };
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LAST_ERROR_SQL, [id.into(), Value::from(e.code()), observed.into()]);
         if let Err(e) = self.db.execute_raw(stmt).await {
             store_failed("last_error", &e);
         }
@@ -649,6 +656,8 @@ mod tests {
         assert!(state(30, later).usable(1, started).is_some(), "fetched after the waiter started (F16)");
         assert!(state(30, started).usable(1, later).is_none(), "an old short-lived token is refreshed");
         assert!(state(120, started).usable(1, later).is_some(), "60 s or more left");
+        assert!(state(0, later).usable(1, started).is_none(), "a waiter never gets an expired token");
+        assert!(state(-5, later).usable(1, started).is_none(), "a waiter never gets an expired token");
         assert!(state(120, later).usable(2, started).is_none(), "another generation never matches");
     }
 }

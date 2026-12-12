@@ -90,7 +90,13 @@ impl Injector for RouteInjector {
                 Some(injection) => Ok(Some((Arc::clone(injection), None))),
                 // An OAuth kind: the access token and its stamp, never an un-injected pass.
                 None => match self.refresh.access_token(&c).await {
-                    Ok((injection, stamp)) => Ok(Some((injection, Some(stamp)))),
+                    // A re-check may have disabled or replaced the credential while the refresh
+                    // ran. The refresh itself is not cancelled (it may store a rotation). A
+                    // rotation to a later generation of the same credential still passes.
+                    Ok((injection, stamp)) => match self.entry.current_bindings().route(self.connect.host(), self.connect.port()) {
+                        Route::Inject(live) if same_credential(&live, bound) => Ok(Some((injection, Some(stamp)))),
+                        _ => Err(InjectError::Unusable),
+                    },
                     Err(RefreshError::Unusable) => Err(InjectError::Unusable),
                     Err(RefreshError::Failed) => Err(InjectError::RefreshFailed),
                 },
@@ -162,6 +168,11 @@ impl Forward {
     }
 
     async fn forward(self, mut req: Request<Incoming>) -> Response<BoxBody> {
+        // The tunnel checked the flag when the request started. The request may have waited since
+        // (an OAuth refresh, a host lookup), so the flag is read again right before dispatch.
+        if self.deps.suspended.load(std::sync::atomic::Ordering::Acquire) {
+            return answer(StatusCode::SERVICE_UNAVAILABLE, Outcome::Suspended);
+        }
         let Ok((connector, client)) = self.upstream() else {
             return answer(StatusCode::BAD_GATEWAY, Outcome::UpstreamError);
         };
@@ -236,12 +247,11 @@ impl Forward {
 fn says_invalid_token(headers: &HeaderMap) -> bool {
     headers.get_all(WWW_AUTHENTICATE).iter().filter_map(|v| v.to_str().ok()).any(|v| {
         v.split(',').any(|param| {
-            // The first parameter follows the scheme: `Bearer error="invalid_token"`.
-            let param = param.trim();
-            let param = param.rsplit_once(' ').map_or(param, |(_, p)| p);
+            // The first parameter follows the scheme (`Bearer error="invalid_token"`), so the
+            // name is the last word before the `=`. Spaces around the `=` are allowed.
             param
                 .split_once('=')
-                .is_some_and(|(name, value)| name.trim().eq_ignore_ascii_case("error") && value.trim().trim_matches('"') == "invalid_token")
+                .is_some_and(|(name, value)| name.split_whitespace().next_back().is_some_and(|name| name.eq_ignore_ascii_case("error")) && value.trim().trim_matches('"') == "invalid_token")
         })
     })
 }
@@ -344,6 +354,10 @@ mod tests {
         assert!(says(&[r#"Bearer error="invalid_token""#]));
         assert!(says(&[r#"Bearer realm="api", error="invalid_token", error_description="expired""#]));
         assert!(says(&["Bearer realm=api,Error=invalid_token"]));
+        assert!(says(&[r#"Bearer error= "invalid_token""#]), "a space after the equals sign");
+        assert!(says(&[r#"Bearer error ="invalid_token""#]), "a space before the equals sign");
+        assert!(says(&[r#"Bearer realm="api", error = "invalid_token""#]));
+        assert!(!says(&[r#"Bearer xerror= "invalid_token""#]), "another name");
         assert!(says(&[r#"Basic realm="x""#, r#"Bearer error="invalid_token""#]), "any of the values");
         assert!(!says(&[]));
         assert!(!says(&[r#"Bearer realm="api""#]));

@@ -81,6 +81,8 @@ struct State {
     token_expires_in: Mutex<Option<u64>>,
     /// The `WWW-Authenticate` value of a 401 from `/whoami`.
     challenge: Mutex<Option<HeaderValue>>,
+    /// A 401 from `/whoami` waits until this many requests to `/whoami` were recorded.
+    unauthorized_barrier: Mutex<Option<usize>>,
 }
 
 /// A running HTTPS test server. It stops when dropped.
@@ -125,6 +127,7 @@ impl HttpsServer {
             token_mode: Mutex::new(TokenMode::Rotate),
             token_expires_in: Mutex::new(Some(3600)),
             challenge: Mutex::new(None),
+            unauthorized_barrier: Mutex::new(None),
         });
         let task = tokio::spawn(accept_loop(listener, acceptor, Arc::clone(&state)));
         HttpsServer { addr, ca_pem, state, task }
@@ -149,6 +152,12 @@ impl HttpsServer {
         let name = HeaderName::from_bytes(name.as_bytes()).expect("a header name");
         let value = HeaderValue::from_str(value).expect("a header value");
         *self.state.required_header.lock().expect("required header") = Some((name, value));
+    }
+
+    /// A 401 from `/whoami` is held until `n` requests to `/whoami` reached the server, so
+    /// concurrent requests all carry the token that was valid when they were sent.
+    pub fn hold_unauthorized_until(&self, n: usize) {
+        *self.state.unauthorized_barrier.lock().expect("barrier") = Some(n);
     }
 
     pub fn set_token_mode(&self, mode: TokenMode) {
@@ -245,6 +254,13 @@ async fn route(parts: &http::request::Parts, body: Bytes, state: &State, on_upgr
             let required = state.required_header.lock().expect("required header").clone();
             match required {
                 Some((name, value)) if parts.headers.get(&name) != Some(&value) => {
+                    let barrier = *state.unauthorized_barrier.lock().expect("barrier");
+                    if let Some(n) = barrier {
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                        while state.requests.lock().expect("requests").iter().filter(|r| r.path == "/whoami").count() < n && tokio::time::Instant::now() < deadline {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    }
                     let mut response = answer(StatusCode::UNAUTHORIZED, "unauthorized");
                     if let Some(challenge) = state.challenge.lock().expect("challenge").clone() {
                         response.headers_mut().insert(http::header::WWW_AUTHENTICATE, challenge);

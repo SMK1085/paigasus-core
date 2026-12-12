@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use http::header::CONTENT_ENCODING;
+use http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
 use http::{HeaderMap, Request, Response, StatusCode};
 use http_body::Body;
 use tower::{Layer, Service};
@@ -160,12 +160,21 @@ where
             };
             // Every header value of an injected response is masked, whatever the body does.
             let forms = injection.mask_forms();
+            // The encoding is read from the original headers: a secret such as `identity` would
+            // otherwise change the header value before the check.
+            let identity = is_identity(&head.headers);
             let mut masked = HeaderMap::with_capacity(head.headers.len());
             for (name, value) in &head.headers {
-                masked.append(name.clone(), mask_header_value(value, forms));
+                let value_masked = mask_header_value(value, forms);
+                // A masked `Content-Length` is not a number. The body length does not change, so
+                // the header is dropped and the transport sets the framing.
+                if name == CONTENT_LENGTH && value_masked != *value {
+                    continue;
+                }
+                masked.append(name.clone(), value_masked);
             }
             head.headers = masked;
-            let body_forms = if is_identity(&head.headers) {
+            let body_forms = if identity {
                 Arc::from(forms.to_vec())
             } else {
                 // The log line names no header value and no secret.
@@ -327,6 +336,36 @@ mod tests {
         // The headers of an injected response are masked, even when the body is not.
         assert!(!has(r.headers().get("x-echo").unwrap().as_bytes(), TOKEN));
         assert_eq!(body_of(r), text.as_bytes());
+    }
+
+    #[test]
+    fn a_secret_named_identity_does_not_switch_off_the_body_mask() {
+        let injector = Fake(Ok(Some((Arc::new(Injection::bearer(b"identity").unwrap()), None))));
+        let answer = || Response::builder().header("content-encoding", "identity").body(Full::new(Bytes::from("echo identity tail"))).unwrap();
+        let (_, r) = run(injector, "api.test", req(Method::GET), answer);
+        assert!(r.extensions().get::<MaskSkipped>().is_none());
+        let body = body_of(r);
+        assert!(!has(&body, "identity"));
+    }
+
+    #[test]
+    fn a_content_length_that_equals_the_secret_is_not_returned_masked() {
+        let injector = Fake(Ok(Some((Arc::new(Injection::bearer(b"123456789").unwrap()), None))));
+        let answer = || {
+            Response::builder()
+                .header("content-length", "123456789")
+                .header("x-echo", "123456789")
+                .body(Full::new(Bytes::new()))
+                .unwrap()
+        };
+        let (_, r) = run(injector, "api.test", req(Method::GET), answer);
+        assert!(r.headers().get("content-length").is_none());
+        assert!(!has(r.headers().get("x-echo").unwrap().as_bytes(), "123456789"));
+
+        // An unchanged, valid length stays.
+        let answer = || Response::builder().header("content-length", "5").body(Full::new(Bytes::from("hello"))).unwrap();
+        let (_, r) = run(bearer(None), "api.test", req(Method::GET), answer);
+        assert_eq!(r.headers().get("content-length").unwrap(), "5");
     }
 
     #[test]

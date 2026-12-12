@@ -23,7 +23,7 @@ use ipnet::IpNet;
 use paigasus_egress_core::address::AddressDenial;
 use paigasus_egress_core::seal::{self, SealedCredential};
 use paigasus_egress_core::{ClientAuth, CredentialAad, CredentialKind, CredentialSecret, HeaderPolicy};
-use paigasus_egress_proxy::bindings::BoundCredential;
+use paigasus_egress_proxy::bindings::{BoundCredential, RunBindings};
 use paigasus_egress_proxy::config::EgressLimits;
 use paigasus_egress_proxy::forward::UPSTREAM_ALPN;
 use paigasus_egress_proxy::net::{AddressPolicy, IanaAddressPolicy, Resolver};
@@ -99,6 +99,8 @@ struct Sidecar {
     run: Uuid,
     socket: PathBuf,
     ca_pem: String,
+    /// The suspension flag of the sidecar.
+    suspended: Arc<AtomicBool>,
     _dir: tempfile::TempDir,
 }
 
@@ -221,7 +223,7 @@ impl Harness {
         });
         let mut deps = support::test_deps(Arc::new(PgEgressStore::new(self.db.clone())), runs_dir);
         deps.limits = limits;
-        deps.suspended = suspended;
+        deps.suspended = Arc::clone(&suspended);
         deps.proxy = proxy;
         if hook {
             let r = Arc::clone(&refresh);
@@ -243,6 +245,7 @@ impl Harness {
             run: self.seed.run,
             socket: PathBuf::from(reply.socket_path),
             ca_pem: reply.ca_pem,
+            suspended,
             _dir: dir,
         }
     }
@@ -501,6 +504,9 @@ async fn a_401_with_invalid_token_refreshes_once_without_replay() {
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
     h.server.require_header("authorization", "Bearer not-the-token");
     h.server.set_unauthorized_challenge(Some(r#"Bearer realm="api", error="invalid_token", error_description="expired""#));
+    // All three requests reach the upstream with token 1 before any 401 goes out, so the first
+    // 401 cannot start a refresh before the third request picks its token.
+    h.server.hold_unauthorized_until(3);
     let a = Arc::new(h.sidecar(true).await);
     // Three requests with the first token, each refused.
     let mut tasks = Vec::new();
@@ -559,15 +565,21 @@ async fn a_long_token_call_holds_the_row_lock_for_less_than_the_idle_timeout() {
     let (refresh, cred) = (Arc::clone(&a.refresh), a.credential());
     let started = Instant::now();
     let call = tokio::spawn(async move { refresh.access_token(&cred).await });
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The probe runs while the token endpoint holds its answer, not after a fixed sleep.
+    wait_for_token_call_start(&h, 1).await;
     let nowait = "SELECT id FROM credential WHERE id = $1 FOR UPDATE NOWAIT";
+    // `true`: the probe got the lock. `false`: Postgres refused with its lock-conflict error. Any
+    // other error fails the test.
     let try_lock = || async {
         let txn = h.db.begin().await.unwrap();
-        let locked = txn
-            .query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, nowait, [Uuid::from_u128(ID).into()]))
-            .await
-            .is_ok();
-        txn.rollback().await.unwrap();
+        let locked = match txn.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, nowait, [Uuid::from_u128(ID).into()])).await {
+            Ok(_) => true,
+            Err(e) => {
+                assert!(e.to_string().contains("could not obtain lock"), "not a lock conflict: {e}");
+                false
+            }
+        };
+        let _ = txn.rollback().await;
         locked
     };
     assert!(!try_lock().await, "the row is locked during the token call");
@@ -727,4 +739,113 @@ async fn a_failed_commit_after_a_rotation_needs_reauthorization() {
         hit.then_some(value)
     });
     assert_eq!(commit_failed, Some(metrics_util::debugging::DebugValue::Counter(1)));
+}
+
+/// Wait up to 5 s until the token endpoint has been called `n` times, with its answer still pending.
+async fn wait_for_token_call_start(h: &Harness, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.server.token_calls() < n && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(h.server.token_calls() >= n, "the token call started");
+}
+
+#[tokio::test]
+async fn a_credential_dropped_while_the_token_is_refreshing_is_not_injected() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_mode(TokenMode::Slow(Duration::from_secs(2)));
+    let a = Arc::new(h.sidecar(true).await);
+    let hosts = a.credential().binding.hosts.clone();
+    let s = Arc::clone(&a);
+    let request = tokio::spawn(async move { s.get("/whoami").await });
+    wait_for_token_call_start(&h, 1).await;
+    // A re-check drops the credential, as it does for a disabled one (sticky, host blocked).
+    let entry = a.registry.get(a.run).expect("the run");
+    *entry.bindings.write().unwrap() = Arc::new(RunBindings {
+        usable: Vec::new(),
+        blocked: hosts,
+        egress: Vec::new(),
+    });
+    assert_eq!(request.await.unwrap(), StatusCode::FORBIDDEN, "the token of the refresh is not injected");
+    assert!(h.requests_to("/whoami").is_empty(), "the request never reached the upstream");
+    // The refresh itself ran to its end: the rotated refresh token is stored.
+    assert_eq!(h.generation().await, 2);
+}
+
+#[tokio::test]
+async fn a_request_that_waited_through_a_suspension_is_not_dispatched() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_mode(TokenMode::Slow(Duration::from_secs(2)));
+    let a = Arc::new(h.sidecar(true).await);
+    let s = Arc::clone(&a);
+    let request = tokio::spawn(async move { s.get("/whoami").await });
+    wait_for_token_call_start(&h, 1).await;
+    a.suspended.store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(request.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(h.requests_to("/whoami").is_empty(), "the request never reached the upstream");
+    assert_eq!(h.generation().await, 2, "the refresh ran to its end and stored the rotation");
+}
+
+#[tokio::test]
+async fn the_token_age_does_not_count_the_wait_for_the_row_lock() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    // Another transaction holds the credential row, so the refresh waits for the lock.
+    let holder = h.db.begin().await.unwrap();
+    holder
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT id FROM credential WHERE id = $1 FOR UPDATE",
+            [Uuid::from_u128(ID).into()],
+        ))
+        .await
+        .unwrap();
+    let (refresh, cred) = (Arc::clone(&a.refresh), a.credential());
+    let call = tokio::spawn(async move { refresh.access_token(&cred).await });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // The database clock, so a skew between this host and the container does not matter.
+    let released: chrono::DateTime<Utc> = holder
+        .query_one_raw(Statement::from_string(DatabaseBackend::Postgres, "SELECT clock_timestamp() AS t".to_owned()))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "t")
+        .unwrap();
+    holder.commit().await.unwrap();
+    let (_, stamp) = call.await.unwrap().expect("a token");
+    assert!(stamp.refreshed_at >= released, "refreshed_at {} is before the lock was released at {released}", stamp.refreshed_at);
+}
+
+#[tokio::test]
+async fn a_failure_marks_only_the_token_row_that_it_read() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    assert_eq!(a.get("/whoami").await, StatusCode::OK);
+    let read: chrono::DateTime<Utc> = h
+        .one("SELECT refreshed_at FROM credential_token WHERE credential_id = $1")
+        .await
+        .expect("the token row")
+        .try_get("", "refreshed_at")
+        .unwrap();
+    let db = h.db.clone();
+    let write = |at: chrono::DateTime<Utc>| {
+        let db = db.clone();
+        async move {
+            let stmt = Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                paigasus_egress_proxy::oauth::refresh::LAST_ERROR_SQL,
+                [Uuid::from_u128(ID).into(), "token_endpoint_status".into(), at.into()],
+            );
+            db.execute_raw(stmt).await.unwrap().rows_affected()
+        }
+    };
+    // Another sidecar replaced the token: the row has another `refreshed_at`.
+    assert_eq!(write(read - chrono::Duration::seconds(1)).await, 0, "a replaced token row gets no error");
+    assert_eq!(h.token_row().await.unwrap().1, None);
+    assert_eq!(write(read).await, 1, "the row that the refresh read gets the error");
+    assert_eq!(h.token_row().await.unwrap().1.as_deref(), Some("token_endpoint_status"));
 }

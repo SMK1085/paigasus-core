@@ -224,6 +224,53 @@ async fn a_resolver_cannot_redirect_the_port() {
     trap_task.abort();
 }
 
+/// Answers with fixed socket addresses (ports included).
+struct FixedAnswers(Vec<SocketAddr>);
+
+#[async_trait::async_trait]
+impl Resolver for FixedAnswers {
+    async fn resolve(&self, _host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok(self.0.clone())
+    }
+
+    fn honours_answer_port(&self) -> bool {
+        true
+    }
+}
+
+/// A loopback listener that accepts and drops every connection: the TLS handshake fails.
+async fn trap() -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind((LOOPBACK, 0)).await.expect("bind the trap");
+    let addr = listener.local_addr().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    let task = tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    (addr, count, task)
+}
+
+#[tokio::test]
+async fn a_failed_handshake_goes_on_to_the_next_address() {
+    let server = HttpsServer::start(&["api.test"]).await;
+    let (bad, bad_count, bad_task) = trap().await;
+    let good = SocketAddr::new(LOOPBACK, server.port());
+    let make = |answers: Vec<SocketAddr>| connector(Arc::new(FixedAnswers(answers)), AllowOnly::new(&[LOOPBACK]), &[], Some(&server.ca_pem), H1);
+    let client = UpstreamPool::default().client(PoolKey::Egress, || make(vec![bad, good]));
+    let ok = get(&client, &format!("https://api.test:{}/whoami", server.port())).await.expect("the second address");
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(bad_count.load(Ordering::SeqCst), 1, "the first address was tried");
+    assert_eq!(server.accepts(), 1);
+
+    // The control: when every address fails the handshake, the error is the TLS error.
+    let client = UpstreamPool::default().client(PoolKey::Egress, || make(vec![bad, bad]));
+    let err = get(&client, &format!("https://api.test:{}/whoami", server.port())).await.expect_err("both fail");
+    assert_eq!(connect_error_of(&err), ConnectError::Tls);
+    bad_task.abort();
+}
+
 #[tokio::test]
 async fn only_a_passing_address_is_used() {
     let server = HttpsServer::start(&["api.test"]).await;
@@ -267,12 +314,17 @@ async fn the_connector_gives_its_private_ranges_to_the_policy() {
 #[tokio::test]
 async fn a_redirect_is_returned_not_followed() {
     let server = HttpsServer::start(&["api.test"]).await;
-    let client = UpstreamPool::default().client(PoolKey::Egress, || loopback_connector(&server, H1));
+    let resolver = TestResolver::with(&[("api.test", &[LOOPBACK]), ("other.test", &[LOOPBACK])]);
+    let conn = connector(Arc::clone(&resolver) as Arc<dyn Resolver>, AllowOnly::new(&[LOOPBACK]), &[], Some(&server.ca_pem), H1);
+    let client = UpstreamPool::default().client(PoolKey::Egress, || conn);
 
     let response = get(&client, &format!("https://api.test:{}/redirect", server.port())).await.expect("redirect");
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(response.headers()["location"], "https://elsewhere.test/");
     assert_eq!(server.requests().len(), 1, "the client did not follow the redirect");
+    // A client that tried the target would look it up first; a failed lookup would still leave
+    // the request count at one, so the resolver is the witness.
+    assert_eq!(resolver.lookups(), vec!["api.test".to_owned()], "the redirect target was not resolved");
 }
 
 #[tokio::test]

@@ -171,7 +171,12 @@ impl CheckedConnector {
                 Ok(Ok(tcp)) => {
                     // Best effort: a failure only costs latency.
                     let _ = tcp.set_nodelay(true);
-                    return handshake(tcp, server_name, tls).await;
+                    // A failed handshake goes on to the next address of the same checked
+                    // answer: the name, the verifier and the deadlines stay the same.
+                    match handshake(tcp, server_name.clone(), Arc::clone(&tls)).await {
+                        Ok(io) => return Ok(io),
+                        Err(e) => last = e,
+                    }
                 }
                 Ok(Err(_)) => last = ConnectError::Connect,
                 Err(_) => last = ConnectError::Timeout,

@@ -281,6 +281,14 @@ enum ExpiresIn {
     Text(String),
 }
 
+/// Only the refresh token of an answer. It is read before the access token is decoded, so a
+/// bad access token still leaves the rotation.
+#[derive(Deserialize)]
+struct RotationOnly {
+    #[serde(default)]
+    refresh_token: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct RawToken {
     access_token: String,
@@ -301,8 +309,17 @@ fn parse_token_response(status: StatusCode, body: &[u8]) -> Result<TokenResponse
         }
         return Err(TokenError::Status.into());
     }
-    let raw: RawToken = serde_json::from_slice(body).map_err(|_| TokenError::Invalid)?;
-    let refresh_token = raw.refresh_token.filter(|t| !t.is_empty()).map(|t| Zeroizing::new(t.into_bytes()));
+    let rotated = |refresh_token: Option<String>| refresh_token.filter(|t| !t.is_empty()).map(|t| Zeroizing::new(t.into_bytes()));
+    let Ok(raw) = serde_json::from_slice::<RawToken>(body) else {
+        // The access token does not decode (a number, a missing field): the refresh token of the
+        // answer may still be a rotation, and the old one may be spent.
+        let refresh_token = serde_json::from_slice::<RotationOnly>(body).ok().and_then(|r| rotated(r.refresh_token));
+        return Err(TokenFailure {
+            error: TokenError::Invalid,
+            rotated: refresh_token,
+        });
+    };
+    let refresh_token = rotated(raw.refresh_token);
     match check_access(Zeroizing::new(raw.access_token.into_bytes()), raw.token_type.as_deref(), raw.expires_in) {
         Ok((access_token, lifetime)) => Ok(TokenResponse {
             access_token,
@@ -494,6 +511,14 @@ mod tests {
         let failure = parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("refused");
         assert_eq!(failure.error, TokenError::UnsupportedTokenType);
         assert!(failure.rotated.is_some());
+        // The access token does not decode at all: the rotation is still kept.
+        let body = serde_json::json!({"access_token": 42, "refresh_token": "rt-new"}).to_string();
+        let failure = parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("refused");
+        assert_eq!(failure.error, TokenError::Invalid);
+        assert_eq!(failure.rotated.as_deref().map(Vec::as_slice), Some(b"rt-new".as_slice()));
+        let body = serde_json::json!({"refresh_token": "rt-new"}).to_string();
+        assert!(parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("no access token").rotated.is_some());
+        assert!(parse_token_response(StatusCode::OK, b"not json").expect_err("not json").rotated.is_none());
         // No rotation in the answer: nothing to keep.
         let body = serde_json::json!({"access_token": "short"}).to_string();
         assert!(parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("refused").rotated.is_none());

@@ -90,8 +90,9 @@ ALPN `h2` and `http/1.1`. For each request in the tunnel the sidecar does these 
 - It checks that the SNI, the `Host` header and the `:authority` equal the `CONNECT` host. A
   mismatch gives 421 (`denied_fronting`). A missing SNI closes the tunnel.
 - It refuses `TRACE`, `TRACK`, `CONNECT` and every `Upgrade` except `websocket` with 405.
-- It removes the credential headers of the agent, the hop-by-hop headers, and the names in
-  `strip_headers`. It builds the upstream URI from the `CONNECT` target only.
+- It removes the hop-by-hop headers. When it injects a credential, it also removes the credential
+  headers of the agent and the names in `strip_headers`. A request to an egress domain keeps the
+  other headers of the agent. It builds the upstream URI from the `CONNECT` target only.
 - It injects the credential. The injected value overwrites a header of the agent. It does not
   merge the two values.
 - It sets `Accept-Encoding: identity` and masks the injected value in the response.
@@ -221,7 +222,7 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 | `allowed_ports` | `[443]` | The upstream ports that a request may reach. Not empty, 1 to 65535, no repeat. |
 | `allow_private_cidrs` | `[]` | The private ranges that a credential may reach. A sealed range must be inside one of these. |
 | `deny_cidrs` | `[]` | The ranges that no request may reach, whatever a credential says. |
-| `strip_headers` | `[]` | More header names that the sidecar removes from every request. The fixed list stays. |
+| `strip_headers` | `[]` | More header names that the sidecar removes from a request that carries an injected credential. The fixed list stays. A request to an egress domain keeps the agent headers, except the hop-by-hop headers. |
 | `max_runs` | `256` | The runs that the sidecar serves at one time (1 to 4096). |
 | `max_connections_per_run` | `64` | The open `CONNECT` tunnels of one run (1 to 1024). |
 
