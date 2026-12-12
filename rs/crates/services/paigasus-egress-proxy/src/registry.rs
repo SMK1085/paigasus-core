@@ -8,11 +8,14 @@
 //! is already registered does not count), the predicate, the idempotent return, the deadline
 //! clamp, the credentials, the CA, then under the lock `max_runs` again and the socket. A log
 //! line holds the run id (and the code of a refusal) only.
+//!
+//! [`RunRegistry::recheck_all`] is the re-check of spec §7.3; `recheck::recheck_loop` calls it
+//! every 30 seconds.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -23,17 +26,23 @@ use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::bindings::{RunBindings, Skip, bind_credentials, egress_intersection};
+use crate::bindings::{BindResult, BoundCredential, RunBindings, Skip, bind_credentials, egress_intersection};
 use crate::ca::{CaError, RunCa};
 use crate::config::EgressLimits;
 use crate::control::bind_control_socket;
 use crate::metrics as m;
-use crate::store::{EgressStore, RunContext, RunQuery, StoreError};
+use crate::store::{CredentialVersion, EgressStore, RunContext, RunQuery, StoreError};
 
 /// The longest run: a deadline is clamped to `run.started_at` plus this (spec §7.2).
 pub const MAX_RUN_SECONDS: i64 = 3600;
 /// The CA stays valid this long after the deadline.
 pub const CA_GRACE_SECONDS: i64 = 300;
+/// Failed re-checks in a row that suspend every run (spec §7.3).
+pub const FAILED_CHECKS_TO_SUSPEND: u32 = 2;
+
+/// A hook that the re-check calls with the id of a credential whose generation or state changed,
+/// or that was deleted.
+pub type GenerationHook = Box<dyn Fn(Uuid) + Send + Sync>;
 
 /// What the registry needs.
 pub struct RegistryDeps {
@@ -45,6 +54,12 @@ pub struct RegistryDeps {
     pub worker_uid: u32,
     /// `"<HOSTNAME>/"`. The lease holder of a run of this pod starts with it.
     pub holder_prefix: String,
+    /// Set after two failed re-checks in a row; cleared by the first good one. While it is set,
+    /// every new `CONNECT` and every inner request gets 503 (outcome `suspended`). The proxy holds
+    /// a clone of this `Arc` (ruling F11).
+    pub suspended: Arc<AtomicBool>,
+    /// Called by a re-check reload for each credential whose generation or state changed.
+    pub on_generation_change: Vec<GenerationHook>,
 }
 
 /// The arguments of `RegisterRun`.
@@ -71,6 +86,10 @@ pub struct RunEntry {
     /// Cancelled when the run is removed.
     pub cancel: CancellationToken,
     listener: Mutex<Option<UnixListener>>,
+    /// The predicate of the run, for the re-check.
+    query: RunQuery,
+    /// The `(id, generation, state)` of the credentials of the last load, sorted by id.
+    seen: Mutex<Vec<CredentialVersion>>,
 }
 
 impl RunEntry {
@@ -110,6 +129,24 @@ impl RunEntry {
     }
 }
 
+/// What one [`RunRegistry::recheck_all`] did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RecheckReport {
+    /// Runs whose predicate failed.
+    pub removed: usize,
+    /// Runs whose bindings were loaded again.
+    pub reloaded: usize,
+    /// A store call failed: the check counts as failed.
+    pub store_failed: bool,
+}
+
+/// What the re-check did with one run.
+enum RunCheck {
+    Unchanged,
+    Reloaded,
+    Removed,
+}
+
 /// The runs of this sidecar.
 ///
 /// No lock is held across a database call: `register` reads the store first, then takes the
@@ -124,6 +161,8 @@ pub struct RunRegistry {
     runs: RwLock<HashMap<Uuid, Arc<RunEntry>>>,
     pending: Mutex<HashMap<Uuid, Vec<(u64, CancellationToken)>>>,
     next_pending: AtomicU64,
+    /// Failed re-checks in a row.
+    failed_checks: AtomicU32,
 }
 
 /// One registration in flight. Dropping it removes its token from `pending`.
@@ -153,6 +192,7 @@ impl RunRegistry {
             runs: RwLock::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             next_pending: AtomicU64::new(0),
+            failed_checks: AtomicU32::new(0),
         })
     }
 
@@ -233,21 +273,7 @@ impl RunRegistry {
             return Err(ControlErrorCode::BadRequest);
         }
 
-        let rows = self
-            .deps
-            .store
-            .load_credentials(ctx.org, ctx.principal)
-            .await
-            .map_err(|StoreError::Unavailable| ControlErrorCode::StoreUnavailable)?;
-        let active: HashSet<Uuid> = rows.iter().filter(|r| r.state == CredentialState::Active).map(|r| r.id).collect();
-        let bound = bind_credentials(&ctx, rows, &self.deps.ring, &self.deps.limits);
-        for &(id, generation, skip) in &bound.skipped {
-            m::credential_skipped(skip);
-            if skip == Skip::AuthFailed && active.contains(&id) {
-                // A failed write leaves the row as it is; the credential stays out of the run.
-                let _ = self.deps.store.mark_state(id, generation, CredentialState::Unreadable).await;
-            }
-        }
+        let (bound, seen) = self.load_bound(&ctx).await.map_err(|StoreError::Unavailable| ControlErrorCode::StoreUnavailable)?;
         let egress = egress_intersection(&ctx.egress_domains, &self.deps.limits.allow_domains);
         let mut permitted: Vec<HostPattern> = bound.usable.iter().flat_map(|c| c.binding.hosts.iter().cloned()).collect();
         permitted.extend(egress.iter().cloned());
@@ -286,6 +312,8 @@ impl RunRegistry {
             })),
             cancel: CancellationToken::new(),
             listener: Mutex::new(Some(listener)),
+            query,
+            seen: Mutex::new(seen),
         });
         let reply = entry.reply();
         runs.insert(args.run_id, entry);
@@ -294,6 +322,32 @@ impl RunRegistry {
         m::runs_registered(count);
         tracing::info!(run_id = %args.run_id, "run registered");
         reply
+    }
+
+    /// Load the credentials of a run and bind them: the one path of a registration and of a
+    /// re-check reload. An `active` row whose seal does not authenticate is marked `unreadable`.
+    /// Returns the bind result and the sorted versions of the rows that were bound.
+    async fn load_bound(&self, ctx: &RunContext) -> Result<(BindResult, Vec<CredentialVersion>), StoreError> {
+        let rows = self.deps.store.load_credentials(ctx.org, ctx.principal).await?;
+        let mut seen: Vec<CredentialVersion> = rows
+            .iter()
+            .map(|r| CredentialVersion {
+                id: r.id,
+                generation: r.generation,
+                state: r.state,
+            })
+            .collect();
+        seen.sort_by_key(|v| v.id);
+        let active: HashSet<Uuid> = rows.iter().filter(|r| r.state == CredentialState::Active).map(|r| r.id).collect();
+        let bound = bind_credentials(ctx, rows, &self.deps.ring, &self.deps.limits);
+        for &(id, generation, skip) in &bound.skipped {
+            m::credential_skipped(skip);
+            if skip == Skip::AuthFailed && active.contains(&id) {
+                // A failed write leaves the row as it is; the credential stays out of the run.
+                let _ = self.deps.store.mark_state(id, generation, CredentialState::Unreadable).await;
+            }
+        }
+        Ok((bound, seen))
     }
 
     /// Remove a run: cancel its work, close its socket and delete the socket file. An unknown run
@@ -307,10 +361,8 @@ impl RunRegistry {
             }
         }
         if let Some(entry) = runs.remove(&run_id) {
-            entry.cancel.cancel();
-            drop(entry.take_listener());
             // Under the lock: a new registration of this run cannot bind its socket meanwhile.
-            remove_socket(&entry.socket_path);
+            close_entry(&entry);
             let count = runs.len();
             drop(runs);
             m::runs_registered(count);
@@ -319,6 +371,133 @@ impl RunRegistry {
         }
         tracing::info!(run_id = %run_id, "run unregistered");
     }
+
+    /// True while every run is suspended (two failed re-checks in a row).
+    pub fn is_suspended(&self) -> bool {
+        self.deps.suspended.load(Ordering::Acquire)
+    }
+
+    /// The re-check of spec §7.3. For each run: the predicate again (a failure removes the run),
+    /// then the credential versions; when they changed, the credentials are loaded and bound
+    /// again and the bindings are swapped. The first store failure ends the pass and counts one
+    /// failed check. The first good check after a suspension reloads every run (ruling F24).
+    ///
+    /// No lock is held across a store call, so an `UnregisterRun` is never delayed.
+    pub async fn recheck_all(&self) -> RecheckReport {
+        let force = self.is_suspended();
+        let entries: Vec<Arc<RunEntry>> = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner()).values().cloned().collect();
+        let mut report = RecheckReport::default();
+        for entry in entries {
+            match self.recheck_run(&entry, force).await {
+                Ok(RunCheck::Unchanged) => {}
+                Ok(RunCheck::Reloaded) => report.reloaded += 1,
+                Ok(RunCheck::Removed) => report.removed += 1,
+                Err(StoreError::Unavailable) => {
+                    report.store_failed = true;
+                    break;
+                }
+            }
+        }
+        self.record_check(report.store_failed);
+        report
+    }
+
+    /// Count a failed check, or clear the count and the suspension after a good one.
+    fn record_check(&self, failed: bool) {
+        if failed {
+            let in_a_row = self.failed_checks.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+            if in_a_row >= FAILED_CHECKS_TO_SUSPEND && !self.deps.suspended.swap(true, Ordering::AcqRel) {
+                tracing::warn!(failed_checks = in_a_row, "the egress store failed in a row; every run is suspended");
+            } else {
+                tracing::warn!(failed_checks = in_a_row, "an egress re-check failed");
+            }
+        } else {
+            self.failed_checks.store(0, Ordering::Release);
+            if self.deps.suspended.swap(false, Ordering::AcqRel) {
+                tracing::info!("the egress store answers again; the suspension is lifted");
+            }
+        }
+    }
+
+    async fn recheck_run(&self, entry: &Arc<RunEntry>, force: bool) -> Result<RunCheck, StoreError> {
+        if entry.cancel.is_cancelled() {
+            return Ok(RunCheck::Unchanged);
+        }
+        if self.deps.store.check_run(&entry.query).await?.is_none() {
+            return Ok(if self.remove_if_current(entry) { RunCheck::Removed } else { RunCheck::Unchanged });
+        }
+        let mut versions = self.deps.store.credential_versions(entry.ctx.org, entry.ctx.principal).await?;
+        versions.sort_by_key(|v| v.id);
+        let changed = *entry.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) != versions;
+        if !changed && !force {
+            return Ok(RunCheck::Unchanged);
+        }
+        let (bound, seen) = self.load_bound(&entry.ctx).await?;
+        if entry.cancel.is_cancelled() {
+            // Unregistered during the load: nothing to swap.
+            return Ok(RunCheck::Unchanged);
+        }
+        // Spec §7.3: only a credential that was usable at registration (ruling F9), and only when
+        // the run CA permits each of its hosts. A dropped credential's hosts are in `blocked`.
+        let usable: Vec<Arc<BoundCredential>> = bound
+            .usable
+            .into_iter()
+            .filter(|c| entry.usable_at_registration.contains(&c.id) && c.binding.hosts.iter().all(|h| entry.ca.permits(h)))
+            .collect();
+        {
+            let mut bindings = entry.bindings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            // A change of the agent's egress domains applies from the next run (spec §7.3).
+            let egress = bindings.egress.clone();
+            *bindings = Arc::new(RunBindings {
+                usable,
+                blocked: bound.blocked,
+                egress,
+            });
+        }
+        let before = std::mem::replace(&mut *entry.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), seen.clone());
+        for id in changed_ids(&before, &seen) {
+            for hook in &self.deps.on_generation_change {
+                hook(id);
+            }
+        }
+        tracing::info!(run_id = %entry.run_id, "the credentials of a run were loaded again");
+        Ok(RunCheck::Reloaded)
+    }
+
+    /// Remove `entry` if it is still the registered entry of its run. A newer registration of
+    /// the same run stays.
+    fn remove_if_current(&self, entry: &Arc<RunEntry>) -> bool {
+        let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !runs.get(&entry.run_id).is_some_and(|current| Arc::ptr_eq(current, entry)) {
+            return false;
+        }
+        runs.remove(&entry.run_id);
+        close_entry(entry);
+        let count = runs.len();
+        drop(runs);
+        m::runs_registered(count);
+        tracing::info!(run_id = %entry.run_id, "the run predicate failed; run removed");
+        true
+    }
+}
+
+/// Cancel the work of a removed run, close its listener and delete its socket file. The caller
+/// holds the write lock of `runs`.
+fn close_entry(entry: &RunEntry) {
+    entry.cancel.cancel();
+    drop(entry.take_listener());
+    remove_socket(&entry.socket_path);
+}
+
+/// The ids whose version differs between two lists, or that are in one list only.
+fn changed_ids(before: &[CredentialVersion], after: &[CredentialVersion]) -> Vec<Uuid> {
+    let mut ids: Vec<Uuid> = before.iter().filter(|v| !after.contains(v)).map(|v| v.id).collect();
+    for v in after {
+        if !before.contains(v) && !ids.contains(&v.id) {
+            ids.push(v.id);
+        }
+    }
+    ids
 }
 
 fn remove_socket(path: &std::path::Path) {
@@ -463,6 +642,8 @@ mod tests {
             runs_dir: runs_dir.to_path_buf(),
             worker_uid: 1,
             holder_prefix: "podA/".to_owned(),
+            suspended: Arc::new(AtomicBool::new(false)),
+            on_generation_change: Vec::new(),
         }
     }
 
@@ -599,6 +780,8 @@ mod tests {
             runs_dir: dir.path().to_path_buf(),
             worker_uid: 1,
             holder_prefix: "podA/".to_owned(),
+            suspended: Arc::new(AtomicBool::new(false)),
+            on_generation_change: Vec::new(),
         });
         let args = RegisterRunArgs {
             run_id: uuid(6),
@@ -608,5 +791,279 @@ mod tests {
         };
         registry.register(args).await.expect("registered");
         assert_eq!(*store.marks.lock().unwrap(), vec![uuid(10)]);
+    }
+
+    /// A correctly sealed static credential `id` of generation `generation` for `host`.
+    fn good_row(ring: &KeyRing, id: u128, generation: i64, state: CredentialState, host: &str) -> CredentialRow {
+        let plain = SealedCredential {
+            v: 1,
+            kind: CredentialKind::StaticHeader {
+                header: "authorization".into(),
+                format: HeaderFormat::Bearer,
+            },
+            binding: Binding {
+                hosts: vec![host.parse().unwrap()],
+                allow_wildcard: false,
+                allow_private_cidrs: Vec::new(),
+                upstream_ca_pem: None,
+                placeholder_env: None,
+            },
+            secret: CredentialSecret {
+                value: Zeroizing::new(b"a-secret-value-of-24-byte".to_vec()),
+                client_secret: None,
+            },
+        }
+        .to_plaintext();
+        let aad = CredentialAad {
+            id: uuid(id),
+            org: uuid(1),
+            principal: uuid(2),
+            generation,
+        };
+        let blob = seal::seal(ring, &aad.encode(), &plain).unwrap();
+        CredentialRow {
+            id: uuid(id),
+            generation,
+            state,
+            key_id: blob.key_id,
+            sealed: Zeroizing::new(blob.bytes),
+            display_hosts: vec![host.to_owned()],
+        }
+    }
+
+    /// A store whose answers the test scripts: one credential 10 for `api.test:443` of
+    /// `generation`, a predicate that passes while `predicate` is set, and every call failing
+    /// while `fail` is set. While `hold` is set, the next `check_run` signals `started` and waits
+    /// for `release` before it reads `predicate`.
+    struct ScriptedStore {
+        ring: Arc<KeyRing>,
+        fail: AtomicBool,
+        predicate: AtomicBool,
+        generation: std::sync::atomic::AtomicI64,
+        hold: AtomicBool,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    impl ScriptedStore {
+        fn new(ring: Arc<KeyRing>) -> Arc<ScriptedStore> {
+            Arc::new(ScriptedStore {
+                ring,
+                fail: AtomicBool::new(false),
+                predicate: AtomicBool::new(true),
+                generation: std::sync::atomic::AtomicI64::new(1),
+                hold: AtomicBool::new(false),
+                started: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+            })
+        }
+
+        fn failing(&self) -> Result<(), StoreError> {
+            if self.fail.load(Ordering::SeqCst) { Err(StoreError::Unavailable) } else { Ok(()) }
+        }
+    }
+
+    #[async_trait]
+    impl EgressStore for ScriptedStore {
+        async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+            if self.hold.swap(false, Ordering::SeqCst) {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            self.failing()?;
+            Ok(self.predicate.load(Ordering::SeqCst).then(|| RunContext {
+                org: uuid(1),
+                principal: uuid(2),
+                agent: uuid(3),
+                started_at: Utc::now(),
+                egress_domains: Vec::new(),
+            }))
+        }
+        async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            self.failing()?;
+            Ok(vec![good_row(&self.ring, 10, self.generation.load(Ordering::SeqCst), CredentialState::Active, "api.test:443")])
+        }
+        async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            self.failing()?;
+            Ok(vec![CredentialVersion {
+                id: uuid(10),
+                generation: self.generation.load(Ordering::SeqCst),
+                state: CredentialState::Active,
+            }])
+        }
+        async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+        async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A registry over a scripted store with runs `runs` registered.
+    async fn scripted(dir: &std::path::Path, runs: &[u128]) -> (Arc<ScriptedStore>, Arc<RunRegistry>) {
+        let ring = ring();
+        let store = ScriptedStore::new(Arc::clone(&ring));
+        let registry = RunRegistry::new(deps(store.clone(), ring, dir, 8));
+        for &run in runs {
+            registry.register(args(run)).await.expect("registered");
+        }
+        (store, registry)
+    }
+
+    fn injects(registry: &RunRegistry, run: u128) -> Option<(u128, i64)> {
+        match registry.get(uuid(run))?.current_bindings().route("api.test", 443) {
+            crate::bindings::Route::Inject(c) => Some((c.id.as_u128(), c.generation)),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn one_failed_check_keeps_the_bindings() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        store.fail.store(true, Ordering::SeqCst);
+        let report = registry.recheck_all().await;
+        assert_eq!(
+            report,
+            RecheckReport {
+                removed: 0,
+                reloaded: 0,
+                store_failed: true
+            }
+        );
+        assert!(!registry.is_suspended(), "one failed check does not suspend");
+        assert_eq!(injects(&registry, 6), Some((10, 1)), "the bindings stay");
+    }
+
+    #[tokio::test]
+    async fn two_failed_checks_suspend_every_run() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6, 7]).await;
+        let flag = Arc::clone(&registry.deps().suspended);
+        store.fail.store(true, Ordering::SeqCst);
+        registry.recheck_all().await;
+        assert!(!registry.is_suspended());
+        assert!(registry.recheck_all().await.store_failed);
+        assert!(registry.is_suspended(), "two failed checks in a row suspend");
+        assert!(flag.load(Ordering::SeqCst), "the shared flag of the proxy sees it");
+        assert_eq!(registry.len(), 2, "a failed check removes no run");
+    }
+
+    #[tokio::test]
+    async fn failed_checks_that_are_not_in_a_row_do_not_suspend() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        for fail in [true, false, true] {
+            store.fail.store(fail, Ordering::SeqCst);
+            assert_eq!(registry.recheck_all().await.store_failed, fail);
+        }
+        assert!(!registry.is_suspended(), "a good check resets the count");
+    }
+
+    #[tokio::test]
+    async fn a_good_check_lifts_the_suspension() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6, 7]).await;
+        store.fail.store(true, Ordering::SeqCst);
+        registry.recheck_all().await;
+        registry.recheck_all().await;
+        assert!(registry.is_suspended());
+        let before = registry.get(uuid(6)).unwrap().current_bindings();
+        store.fail.store(false, Ordering::SeqCst);
+        let report = registry.recheck_all().await;
+        assert!(!registry.is_suspended(), "the first good check lifts the suspension");
+        // Ruling F24: every run is loaded again, although no credential changed.
+        assert_eq!(
+            report,
+            RecheckReport {
+                removed: 0,
+                reloaded: 2,
+                store_failed: false
+            }
+        );
+        assert!(!Arc::ptr_eq(&before, &registry.get(uuid(6)).unwrap().current_bindings()), "new bindings");
+        assert_eq!(injects(&registry, 6), Some((10, 1)));
+        // The next good check has nothing to load.
+        assert_eq!(registry.recheck_all().await.reloaded, 0);
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_predicate_fails_is_removed() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        let entry = registry.get(uuid(6)).unwrap();
+        assert!(entry.socket_path.exists());
+        // Positive control: a passing predicate keeps the run.
+        assert_eq!(registry.recheck_all().await, RecheckReport::default());
+        assert_eq!(registry.len(), 1);
+        store.predicate.store(false, Ordering::SeqCst);
+        assert_eq!(registry.recheck_all().await.removed, 1);
+        assert!(registry.get(uuid(6)).is_none());
+        assert!(entry.cancel.is_cancelled(), "the work of the run is cancelled");
+        assert!(!entry.socket_path.exists(), "the socket file is deleted");
+    }
+
+    #[tokio::test]
+    async fn a_generation_change_reloads_and_calls_the_hook() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let ring = ring();
+        let store = ScriptedStore::new(Arc::clone(&ring));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut d = deps(store.clone(), ring, dir.path(), 8);
+        let sink = Arc::clone(&seen);
+        d.on_generation_change.push(Box::new(move |id| sink.lock().unwrap().push(id)));
+        let registry = RunRegistry::new(d);
+        registry.register(args(6)).await.expect("registered");
+        // No change: no reload, no hook.
+        assert_eq!(registry.recheck_all().await.reloaded, 0);
+        assert!(seen.lock().unwrap().is_empty());
+        store.generation.store(2, Ordering::SeqCst);
+        assert_eq!(registry.recheck_all().await.reloaded, 1);
+        assert_eq!(*seen.lock().unwrap(), vec![uuid(10)]);
+        assert_eq!(injects(&registry, 6), Some((10, 2)), "the new generation is bound");
+    }
+
+    #[tokio::test]
+    async fn a_recheck_does_not_delay_an_unregister() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        store.hold.store(true, Ordering::SeqCst);
+        let task = tokio::spawn({
+            let registry = Arc::clone(&registry);
+            async move { registry.recheck_all().await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), store.started.notified())
+            .await
+            .expect("the re-check calls the store");
+        tokio::time::timeout(std::time::Duration::from_secs(1), registry.unregister(uuid(6)))
+            .await
+            .expect("unregister does not wait for the store call of a re-check");
+        store.release.notify_one();
+        assert_eq!(task.await.unwrap(), RecheckReport::default());
+        assert!(registry.is_empty(), "the re-check does not bring the run back");
+    }
+
+    #[tokio::test]
+    async fn a_recheck_does_not_remove_a_newer_registration_of_the_same_run() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        store.hold.store(true, Ordering::SeqCst);
+        let task = tokio::spawn({
+            let registry = Arc::clone(&registry);
+            async move { registry.recheck_all().await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), store.started.notified())
+            .await
+            .expect("the re-check calls the store");
+        // The old entry goes and a new registration of the same run comes in.
+        registry.unregister(uuid(6)).await;
+        registry.register(args(6)).await.expect("registered again");
+        let newer = registry.get(uuid(6)).unwrap();
+        // The held re-check of the old entry now sees a failing predicate.
+        store.predicate.store(false, Ordering::SeqCst);
+        store.release.notify_one();
+        assert_eq!(task.await.unwrap().removed, 0);
+        assert!(Arc::ptr_eq(&registry.get(uuid(6)).expect("the newer run stays"), &newer));
+        assert!(newer.socket_path.exists());
     }
 }

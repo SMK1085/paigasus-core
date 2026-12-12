@@ -120,6 +120,18 @@ pub async fn seed_sealed_credential(db: &DatabaseConnection, id: Uuid, (org, pri
     .await;
 }
 
+/// Replace the sealed blob of a credential as the management API does: a new blob, key id,
+/// display hosts and generation in one statement.
+pub async fn reseal_credential(db: &DatabaseConnection, id: Uuid, generation: i64, hosts: &[&str], (key_id, sealed): (&str, &[u8])) {
+    let hosts: Vec<String> = hosts.iter().map(|h| (*h).to_owned()).collect();
+    exec(
+        db,
+        "UPDATE credential SET generation = $2, hosts = $3, key_id = $4, sealed = $5, updated_at = now(), updated_by = 'api' WHERE id = $1",
+        [id.into(), generation.into(), hosts.into(), key_id.into(), sealed.to_vec().into()],
+    )
+    .await;
+}
+
 /// Run one SQL statement with no parameter.
 pub async fn sql(db: &DatabaseConnection, statement: &str) {
     exec(db, statement, []).await;

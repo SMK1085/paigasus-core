@@ -58,6 +58,8 @@ pub struct RunCa {
     ca_der: CertificateDer<'static>,
     issuer: Issuer<'static, KeyPair>,
     not_after: DateTime<Utc>,
+    /// The permitted DNS subtrees, without the `invalid` placeholder of a run with no host.
+    subtrees: Vec<String>,
     leaves: Mutex<LeafCache>,
 }
 
@@ -77,6 +79,7 @@ impl RunCa {
                 subtrees.push(base);
             }
         }
+        let permitted_subtrees = subtrees.clone();
         if subtrees.is_empty() {
             subtrees.push(NO_HOSTS_SUBTREE.to_owned());
         }
@@ -104,8 +107,20 @@ impl RunCa {
             ca_der: cert.der().clone(),
             issuer: Issuer::new(params, key),
             not_after,
+            subtrees: permitted_subtrees,
             leaves: Mutex::new(LeafCache::default()),
         })
+    }
+
+    /// True when the name constraints of this CA permit every host that `pattern` matches: its
+    /// base (without `*.`) is a permitted subtree or a name below one. The re-check keeps a
+    /// reloaded credential only when the CA permits each of its hosts (spec §7.3).
+    pub fn permits(&self, pattern: &HostPattern) -> bool {
+        let host = pattern.host();
+        let base = host.strip_prefix("*.").unwrap_or(host).to_ascii_lowercase();
+        self.subtrees
+            .iter()
+            .any(|tree| base == *tree || base.strip_suffix(tree.as_str()).is_some_and(|head| head.ends_with('.')))
     }
 
     /// The CA certificate in PEM form, for the trust store of the agent.
@@ -292,6 +307,33 @@ mod tests {
         let just_after = not_after + chrono::Duration::seconds(5);
         let err = verify_at(ca.ca_der(), &leaf.cert, "a.test", just_after).unwrap_err();
         assert!(format!("{err:?}").contains("Expired"), "{err:?}");
+    }
+
+    #[test]
+    fn permits_agrees_with_the_name_constraints() {
+        let ca = RunCa::new(&[pat("api.example.com:443"), pat("*.x.com:443")], far()).unwrap();
+        // (pattern, a host that the pattern matches, permitted)
+        let cases = [
+            ("api.example.com:443", "api.example.com", true),
+            ("a.api.example.com:443", "a.api.example.com", true),
+            ("*.x.com:443", "a.x.com", true),
+            ("x.com:8443", "x.com", true),
+            ("other.example.com:443", "other.example.com", false),
+            ("example.com:443", "example.com", false),
+            ("evilx.com:443", "evilx.com", false),
+            // The pattern also matches `evil.com`, which is outside `x.com`.
+            ("*.com:443", "evil.com", false),
+            ("evil.test:443", "evil.test", false),
+        ];
+        for (pattern, host, permitted) in cases {
+            assert_eq!(ca.permits(&pat(pattern)), permitted, "{pattern}");
+            assert_eq!(verify_leaf(&ca, host).is_ok(), permitted, "{pattern}: the verifier agrees");
+        }
+        // A run with no host permits nothing (`invalid` is only a placeholder subtree, and a
+        // host pattern cannot name it).
+        let none = RunCa::new(&[], far()).unwrap();
+        assert!(!none.permits(&pat("a.test:443")));
+        assert!(!none.permits(&pat("a.invalid:443")));
     }
 
     #[test]

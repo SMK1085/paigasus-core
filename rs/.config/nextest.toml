@@ -245,9 +245,9 @@ test-group = 'docker-containers'
 
 [[profile.default.overrides]]
 # SMA-919: the egress-proxy sidecar's Docker canary and its Postgres-backed binaries (SMA-921
-# adds `registration_pg`), named one by one so the crate's unit tests and `control_socket` keep
-# retries = 0. Same retry budget and container cap as the agent host's suites.
-filter = 'package(=paigasus-egress-proxy) and (binary(docker_preflight) or binary(migration_wait_pg) or binary(store_pg) or binary(registration_pg))'
+# adds `registration_pg` and `recheck_pg`), named one by one so the crate's unit tests and
+# `control_socket` keep retries = 0. Same retry budget and container cap as the agent host's suites.
+filter = 'package(=paigasus-egress-proxy) and (binary(docker_preflight) or binary(migration_wait_pg) or binary(store_pg) or binary(registration_pg) or binary(recheck_pg))'
 retries = { backoff = "exponential", count = 2, delay = "15s", max-delay = "60s", jitter = true }
 test-group = 'docker-containers'
 

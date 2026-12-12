@@ -20,6 +20,9 @@ use zeroize::Zeroizing;
 // Only some test binaries seed the agent-host schema.
 #[allow(dead_code, reason = "used by the binaries that need the agent-host schema")]
 pub mod schema;
+// Only some test binaries seal credentials.
+#[allow(dead_code, reason = "used by the binaries that seed sealed credentials")]
+pub mod credentials;
 // Only some test binaries send control frames.
 #[allow(dead_code, reason = "used by the binaries that talk to the control socket")]
 pub mod control_client;
@@ -57,6 +60,8 @@ pub fn test_deps(store: Arc<dyn EgressStore>, runs_dir: PathBuf) -> RegistryDeps
         runs_dir,
         worker_uid: nix::unistd::getuid().as_raw(),
         holder_prefix: "podA/".to_owned(),
+        suspended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        on_generation_change: Vec::new(),
     }
 }
 

@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use paigasus_egress_core::seal::{self, SealedCredential};
-use paigasus_egress_core::{Binding, ControlErrorCode, ControlOk, ControlResult, CredentialAad, CredentialKind, CredentialSecret, HeaderFormat, KeyRing, RegisteredReply, parse_connect};
+use paigasus_egress_core::{ControlErrorCode, ControlOk, ControlResult, RegisteredReply, parse_connect};
 use paigasus_egress_proxy::bindings::Route;
 use paigasus_egress_proxy::control::{bind_control_socket, clear_runs_dir, serve_control};
 use paigasus_egress_proxy::registry::{RegisterRunArgs, RegistryDeps, RunEntry, RunRegistry};
@@ -22,10 +21,10 @@ use rustls::client::danger::ServerCertVerifier as _;
 use rustls::pki_types::{ServerName, UnixTime};
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement};
 use support::control_client::{register, unregister};
+use support::credentials::{plaintext, sealed_for};
 use support::schema::{Seed, credential_state, seed_run, seed_sealed_credential, sql};
 use tokio::sync::watch;
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 /// A sidecar: the registry, the control socket and the directories.
 struct Sidecar {
@@ -86,41 +85,6 @@ async fn register_err(sc: &Sidecar, s: &Seed, token: i64, deadline: DateTime<Utc
         ControlResult::Error { code } => code,
         other => panic!("not an error: {other:?}"),
     }
-}
-
-/// The plaintext of a static bearer credential bound to `hosts`.
-fn plaintext(hosts: &[&str], allow_wildcard: bool) -> Zeroizing<Vec<u8>> {
-    SealedCredential {
-        v: 1,
-        kind: CredentialKind::StaticHeader {
-            header: "authorization".into(),
-            format: HeaderFormat::Bearer,
-        },
-        binding: Binding {
-            hosts: hosts.iter().map(|h| h.parse().unwrap()).collect(),
-            allow_wildcard,
-            allow_private_cidrs: Vec::new(),
-            upstream_ca_pem: None,
-            placeholder_env: None,
-        },
-        secret: CredentialSecret {
-            value: Zeroizing::new(b"a-secret-value-of-24-byte".to_vec()),
-            client_secret: None,
-        },
-    }
-    .to_plaintext()
-}
-
-/// The blob and key id of `plain`, sealed under `ring` for the row `id` of generation `generation`.
-fn sealed_for(ring: &KeyRing, s: &Seed, id: Uuid, generation: i64, plain: &[u8]) -> (String, Vec<u8>) {
-    let aad = CredentialAad {
-        id,
-        org: s.org,
-        principal: s.principal,
-        generation,
-    };
-    let blob = seal::seal(ring, &aad.encode(), plain).unwrap();
-    (blob.key_id, blob.bytes)
 }
 
 /// A correctly sealed credential row `id` for `hosts`.

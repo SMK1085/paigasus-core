@@ -5,8 +5,9 @@
 //! 1. load the configuration, 2. start logging, 3. validate the configuration, 4. refuse uid 0,
 //!    the worker uid and an empty `HOSTNAME`, 5. harden the process, 6. load the key ring,
 //!    7. serve HTTP (health and metrics), 8. connect to the database, 9. wait for the agent-host
-//!    migration, 10. clear `runs_dir`, 11. build the run registry, 12. bind the control socket,
-//!    13. report ready, 14. serve the control socket until SIGTERM or Ctrl-C.
+//!    migration, 10. clear `runs_dir`, 11. build the run registry and start its 30 s re-check,
+//!    12. bind the control socket, 13. report ready, 14. serve the control socket until SIGTERM
+//!    or Ctrl-C.
 //!
 //! The configuration loads before logging, because the log level comes from it.
 
@@ -22,9 +23,11 @@ use paigasus_egress_proxy::http::router;
 use paigasus_egress_proxy::keys::load_keyring;
 use paigasus_egress_proxy::metrics::prime_all;
 use paigasus_egress_proxy::migrations::wait_for_migrations;
+use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, recheck_loop};
 use paigasus_egress_proxy::registry::{RegistryDeps, RunRegistry};
 use paigasus_egress_proxy::store::PgEgressStore;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 const SERVICE: &str = "paigasus-egress-proxy";
 /// The poll interval of the migration wait.
@@ -82,13 +85,21 @@ async fn main() -> anyhow::Result<()> {
         runs_dir: config.runs_dir.clone(),
         worker_uid: config.worker_uid,
         holder_prefix: format!("{}/", hostname.unwrap_or_default()),
+        suspended: Arc::new(AtomicBool::new(false)),
+        on_generation_change: Vec::new(),
     });
+    let recheck_cancel = CancellationToken::new();
+    let recheck = tokio::spawn(recheck_loop(Arc::clone(&registry), RECHECK_INTERVAL, recheck_cancel.clone()));
     let listener = bind_control_socket(&config.control_socket).with_context(|| format!("bind the control socket {}", config.control_socket.display()))?;
     ready.store(true, Ordering::Release);
     tracing::info!(control_socket = %config.control_socket.display(), "ready");
 
     serve_control(listener, registry, shutdown_rx).await;
     ready.store(false, Ordering::Release);
+    recheck_cancel.cancel();
+    if let Err(e) = recheck.await {
+        tracing::warn!(error = %e, "the re-check task failed");
+    }
     let _ = std::fs::remove_file(&config.control_socket);
     signal.abort();
     match http.await {
