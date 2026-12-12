@@ -28,10 +28,14 @@ chrono = { workspace = true }
 bytes = { workspace = true }
 http-body = "1"
 percent-encoding = "2"
+# `layer` — the policy layer is a `tower::Service`; it logs a skipped mask without a value.
+tower = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 http-body-util = "0.1"
 futures = { workspace = true, features = ["executor"] }
+tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true

@@ -3611,6 +3611,8 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tower",
+ "tracing",
  "uuid",
  "zeroize",
 ]
