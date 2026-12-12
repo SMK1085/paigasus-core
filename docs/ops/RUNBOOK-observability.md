@@ -135,7 +135,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 
 | metric | type | labels | meaning / expected range |
 |---|---|---|---|
-| `gateway_iam_calls_total` | counter | `operation`, `result` | Every call the gateway's auth middleware makes to IAM — from **either** `require_iam_auth` (the chat path: `introspect` + `authorize`) **or** `require_authenticated` (SMA-505's capability-discovery path: `introspect`, then `introspect_token` on failure; never `authorize` — that path performs no authorization). `operation` ∈ `introspect` (`IntrospectApiKey`, either middleware) / `introspect_token` (`Introspect`, `require_authenticated` only) / `authorize` (`IsAuthorized` self-query, `require_iam_auth` only — §4 gateway-M0 design §4.3). `result` ∈ `ok` / `denied` (authz `allowed == false`; `Unauthenticated` from either introspect call; OR, on `introspect_token` only, a VALIDATED OIDC identity IAM reports as unprovisioned — `require_authenticated` deliberately accepts that case, SMA-505 D5) / `unavailable` (IAM transport/connection failure — maps to a `503` to the caller) / `error` (any other IAM-side error, maps to `500` on the chat path or `401`/`503` on the discovery path). **`{operation="introspect", result="denied"}` is expected-non-zero, not a symptom:** `require_authenticated` always tries the API-key introspect first, so every legitimate OIDC discovery call increments it once before its `introspect_token` call succeeds — normal traffic. No alert reads `result="denied"` for either operation (see `GatewayIamDependencyUnavailable` below, `result="unavailable"` only). |
+| `gateway_iam_calls_total` | counter | `operation`, `result` | Every call the gateway's auth middleware makes to IAM — from **either** `require_iam_auth` (the chat path: `introspect` + `authorize`) **or** `require_authenticated` (SMA-505's capability-discovery path: `introspect`, then `introspect_token` on failure; never `authorize` — that path performs no authorization). `operation` ∈ `introspect` (`IntrospectApiKey`, either middleware) / `introspect_token` (`Introspect`, `require_authenticated` only) / `authorize` (`IsAuthorized` self-query, `require_iam_auth` only — §4 gateway-M0 design §4.3). `result` ∈ `ok` / `denied` (authz `allowed == false`; `Unauthenticated` from either introspect call; OR, on `introspect_token` only, a VALIDATED OIDC identity IAM reports as unprovisioned — `require_authenticated` deliberately accepts that case, SMA-505 D5) / `unavailable` (IAM transport/connection failure: a connect error, or the gRPC code `Unavailable`, `DeadlineExceeded`, `Cancelled` or `Unknown` — maps to a `503` to the caller) / `error` (any other IAM-side error: maps to a `503`, except `PermissionDenied`, which maps to `401`, or to `500` when the authorize call is refused for another reason than an inactive or unprovisioned principal). **`{operation="introspect", result="denied"}` is expected-non-zero, not a symptom:** `require_authenticated` always tries the API-key introspect first, so every legitimate OIDC discovery call increments it once before its `introspect_token` call succeeds — normal traffic. No alert reads `result="denied"` for either operation (see `GatewayIamDependencyUnavailable` below, `result="unavailable"` only). |
 | `gateway_iam_call_duration_seconds` | histogram | `operation` | Latency of each IAM call, from the same middleware call sites. |
 | `gateway_upstream_requests_total` | counter | `status_class`, `endpoint` | One increment per upstream call (OpenAI or Anthropic). `endpoint` is `chat_completions` or `responses` (SMA-769), or, for the Anthropic upstream (SMA-750), `messages`, `messages_count_tokens` or `models`. `status_class` derived from the upstream HTTP status (`2xx`/`4xx`/`5xx`). **Streaming caveat (TTFB):** for `stream: true` this only covers the initial POST/headers exchange — `OpenAiClient::chat_completion` returns as soon as the response head arrives, and the SSE body streams lazily afterward. A mid-stream terminal SSE error (emitted as a `data: {"error":…}` event, §5 gateway-m0 spec) happens **past** this measured boundary and is **not** counted here. |
 | `gateway_upstream_request_duration_seconds` | histogram | — | Upstream call latency — same TTFB caveat as above; do not read this as end-to-end stream duration. |
@@ -1786,6 +1786,18 @@ fetches use `tool_policy.load_timeout_ms`. They take only the TCP connect limit 
 handshake limit from this key. One request can make up to three IAM calls in sequence (the API key
 check, the OIDC token check and the authorization). So the total wait of one request can be more
 than one limit.
+
+The gateway also counts the gRPC codes `Cancelled` and `Unknown` as `unavailable`. A call gets one
+of them when the peer closes the connection during the call.
+
+The IAM channel sends an HTTP/2 keep-alive PING after 10 s without traffic, and it closes the
+connection when no answer comes within 5 s. So after a silent connection loss the gateway needs at
+most about 15 s to close the dead connection, and the next call opens a new connection. A proxy
+between the gateway and IAM must allow one PING in 10 s.
+
+The `/readyz` route of the gateway reads its IAM call with the same error mapping as a real
+request. Its probe token fails before IAM reads the database. So `/readyz` can give `200` while
+the IAM database is down and real requests get a `503`.
 
 ### `GatewayUpstreamErrors` — elevated OpenAI upstream 5xx ratio (warning)
 
