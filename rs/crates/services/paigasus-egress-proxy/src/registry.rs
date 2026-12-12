@@ -103,6 +103,10 @@ pub struct RunEntry {
     query: RunQuery,
     /// The `(id, generation, state)` of the credentials of the last load, sorted by id.
     seen: Mutex<Vec<CredentialVersion>>,
+    /// Held by one reload at a time (the re-check pass and the registration both reload). A
+    /// reload that was computed before a revocation cannot publish after a later one. `unregister`
+    /// never takes it, so a removal stays prompt.
+    reload: tokio::sync::Mutex<()>,
 }
 
 impl RunEntry {
@@ -378,6 +382,7 @@ impl RunRegistry {
                 listener: Mutex::new(Some(listener)),
                 query,
                 seen: Mutex::new(seen),
+                reload: tokio::sync::Mutex::new(()),
             });
             let reply = entry.reply();
             runs.insert(args.run_id, Arc::clone(&entry));
@@ -521,6 +526,8 @@ impl RunRegistry {
     /// The credential half of a re-check: read the versions, and load and bind the credentials
     /// again when they changed (or when `force`).
     async fn reload_if_changed(&self, entry: &Arc<RunEntry>, force: bool) -> Result<RunCheck, StoreError> {
+        // One reload at a time for the run, from the version read to the update of `seen`.
+        let _serial = entry.reload.lock().await;
         let mut versions = self.deps.store.credential_versions(entry.ctx.org, entry.ctx.principal).await?;
         versions.sort_by_key(|v| v.id);
         let changed = *entry.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) != versions;
@@ -1048,6 +1055,13 @@ mod tests {
         delete_after_load: AtomicBool,
         /// When set, the next `load_credentials` ends the predicate after it answers.
         expire_after_load: AtomicBool,
+        /// How many times `load_credentials` was called.
+        loads: std::sync::atomic::AtomicUsize,
+        /// While set, the next `load_credentials` signals `load_started` and waits for
+        /// `load_release`.
+        load_hold: AtomicBool,
+        load_started: tokio::sync::Notify,
+        load_release: tokio::sync::Notify,
         hold: AtomicBool,
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
@@ -1063,6 +1077,10 @@ mod tests {
                 deleted: AtomicBool::new(false),
                 delete_after_load: AtomicBool::new(false),
                 expire_after_load: AtomicBool::new(false),
+                loads: std::sync::atomic::AtomicUsize::new(0),
+                load_hold: AtomicBool::new(false),
+                load_started: tokio::sync::Notify::new(),
+                load_release: tokio::sync::Notify::new(),
                 hold: AtomicBool::new(false),
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
@@ -1092,6 +1110,11 @@ mod tests {
             }))
         }
         async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            if self.load_hold.swap(false, Ordering::SeqCst) {
+                self.load_started.notify_one();
+                self.load_release.notified().await;
+            }
             self.failing()?;
             if self.deleted.load(Ordering::SeqCst) {
                 return Ok(Vec::new());
@@ -1140,6 +1163,35 @@ mod tests {
             crate::bindings::Route::Inject(c) => Some((c.id.as_u128(), c.generation)),
             _ => None,
         }
+    }
+
+    #[tokio::test]
+    async fn reloads_of_one_run_do_not_overlap() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        let entry = registry.get(uuid(6)).expect("the run");
+        let loads_after_registration = store.loads.load(Ordering::SeqCst);
+        // The credential changed, so a reload loads the rows again. The first load is held.
+        store.generation.store(2, Ordering::SeqCst);
+        store.load_hold.store(true, Ordering::SeqCst);
+        let first = tokio::spawn({
+            let (registry, entry) = (Arc::clone(&registry), Arc::clone(&entry));
+            async move { registry.reload_if_changed(&entry, false).await }
+        });
+        store.load_started.notified().await;
+        let second = tokio::spawn({
+            let (registry, entry) = (Arc::clone(&registry), Arc::clone(&entry));
+            async move { registry.reload_if_changed(&entry, false).await }
+        });
+        // The second reload has time to run. It must wait for the first one.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!second.is_finished(), "the second reload waits");
+        assert_eq!(store.loads.load(Ordering::SeqCst), loads_after_registration + 1, "no second load while the first runs");
+        store.load_release.notify_one();
+        assert!(matches!(first.await.unwrap(), Ok(RunCheck::Reloaded)));
+        // The first reload updated `seen`, so the second finds nothing to do.
+        assert!(matches!(second.await.unwrap(), Ok(RunCheck::Unchanged)));
+        assert_eq!(store.loads.load(Ordering::SeqCst), loads_after_registration + 1);
     }
 
     #[tokio::test]

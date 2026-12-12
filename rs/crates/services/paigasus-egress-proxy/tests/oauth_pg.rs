@@ -527,13 +527,36 @@ async fn a_401_refresh_reuses_a_live_replacement_under_the_margin() {
     // Another sidecar already replaced the refused token with one that has 30 s left.
     let (_, replacement) = a.refresh.access_token(&cred).await.expect("a token");
     assert_eq!(h.server.token_calls(), 1);
-    // This sidecar has no memory. Its request used an older token and got a 401.
+    // This sidecar has no memory. Its request used an older token and got a 401. The test
+    // runtime has one thread, so the background refresh reports to this recorder.
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
     let b = h.refresh_service();
     let refused = paigasus_egress_core::TokenStamp {
         refreshed_at: replacement.refreshed_at - chrono::Duration::minutes(10),
     };
     b.on_unauthorized(Arc::clone(&cred), refused, true);
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // Wait for the outcome of the background refresh: it ends as `reused`, with no endpoint call.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen_outcomes = Vec::new();
+    while !seen_outcomes.iter().any(|o: &(String, u64)| o.1 > 0) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        seen_outcomes = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _, _, value)| {
+                let key = key.key();
+                let outcome = key.labels().find(|l| l.key() == "outcome")?.value().to_owned();
+                match value {
+                    metrics_util::debugging::DebugValue::Counter(n) if key.name() == paigasus_observability::names::AGENT_HOST_EGRESS_REFRESHES_TOTAL => Some((outcome, n)),
+                    _ => None,
+                }
+            })
+            .collect();
+    }
+    assert_eq!(seen_outcomes, vec![("reused".to_owned(), 1)], "the refresh ended as a reuse");
     assert_eq!(h.server.token_calls(), 1, "the live replacement is reused, not fetched again");
     // The control: when the stored token is the refused one, the endpoint is called.
     b.on_unauthorized(Arc::clone(&cred), replacement, true);
