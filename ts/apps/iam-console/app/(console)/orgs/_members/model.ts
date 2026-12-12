@@ -4,6 +4,7 @@
 // principal, then filter, sort, count and decide the controls of a row. No IO.
 import 'server-only';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
+import { first } from '../../../../lib/paging';
 import type { UserRow } from '../../../../lib/users';
 import { AGENT_HOST_ROLE, LEVEL_ROLE_KEYS, displayName, type NodeLevel } from './roles';
 
@@ -39,14 +40,14 @@ export function mergeMembers(input: MergeInput): MemberRow[] {
     if (entry === undefined) {
       entry = { kind, membershipId: null, grants: [] };
       drafts.set(prn, entry);
-    } else if (kind === 'user') {
-      entry.kind = 'user';
     }
     return entry;
   };
+  // The user list is merged first, so a PRN in both kind lists keeps kind `user`.
   for (const kind of ['user', 'service-account'] as const) {
     for (const membership of input.memberships[kind]) {
       const entry = draft(membership.principalPrn, kind);
+      // IAM has one membership per (node, principal), so the first membership id is kept.
       entry.membershipId ??= membership.id;
     }
     for (const grant of input.grants?.[kind] ?? []) {
@@ -94,7 +95,7 @@ function roleFilterInvalid(): PaigasusError {
 }
 
 export function parseRoleFilter(raw: string | readonly string[] | undefined): { ok: true; filter: RoleFilter } | { ok: false; error: PaigasusError } {
-  const value = typeof raw === 'string' ? raw : raw?.[0];
+  const value = first(raw);
   if (value === undefined || value === '' || value === 'all') return { ok: true, filter: { kind: 'all' } };
   if (value === 'none') return { ok: true, filter: { kind: 'none' } };
   if (ROLE_KEY_PATTERN.test(value)) return { ok: true, filter: { kind: 'role', roleKey: value } };

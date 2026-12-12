@@ -21,7 +21,7 @@ const MAX_OFFSET_DIGITS = 9;
  */
 export const MAX_CURSOR_LENGTH = 16384;
 
-function first(raw: string | readonly string[] | undefined): string | undefined {
+export function first(raw: string | readonly string[] | undefined): string | undefined {
   return typeof raw === 'string' ? raw : raw?.[0];
 }
 

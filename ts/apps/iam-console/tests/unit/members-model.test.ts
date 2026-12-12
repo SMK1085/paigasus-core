@@ -73,7 +73,7 @@ describe('mergeMembers', () => {
     expect(rows.find((r) => r.principalPrn === SA)).toMatchObject({ kind: 'service-account', user: null });
   });
 
-  it('a PRN in both kind lists makes one row and kind user wins', () => {
+  it('a_prn_in_both_kind_lists_is_one_user_row', () => {
     const rows = mergeMembers({
       memberships: { user: [{ id: 'm1', principalPrn: U1 }], 'service-account': [{ id: 'm2', principalPrn: U1 }] },
       grants: {
@@ -89,7 +89,7 @@ describe('mergeMembers', () => {
     expect(rows[0]?.grants.map((g) => g.id)).toEqual(['g1', 'g2']);
   });
 
-  it('a service-account list entry seen first still yields kind user when the user list has it', () => {
+  it('a_prn_in_the_sa_membership_list_and_the_user_grant_list_is_a_user_row', () => {
     const rows = mergeMembers({ memberships: { user: [], 'service-account': [{ id: 'm2', principalPrn: U1 }] }, grants: { ...NO_GRANTS, user: [{ id: 'g', principalPrn: U1, roleKey: 'a' }] } });
     expect(rows[0]?.kind).toBe('user');
   });
@@ -255,5 +255,6 @@ describe('memberCountLabel', () => {
     expect(memberCountLabel(3, false)).toBe('3 members');
     expect(memberCountLabel(0, false)).toBe('0 members');
     expect(memberCountLabel(1000, true)).toBe('1000+ members');
+    expect(memberCountLabel(1734, true)).toBe('1734+ members');
   });
 });
