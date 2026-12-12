@@ -58,9 +58,10 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 time = "0.3"
 # `metrics` — the sidecar counters and gauges (spec §8.10).
 metrics = { workspace = true }
-# `upstream` — the checked upstream connector and the upstream pool (decision D2: hyper-util with
-# one connector, not reqwest). `tower` gives the `Service<Uri>` trait of the connector.
-hyper = { version = "1", features = ["client", "http1", "http2"] }
+# `upstream` and `proxy` — the checked upstream connector, the upstream pool (decision D2: hyper-util with
+# one connector, not reqwest), and the outer and inner servers of each run proxy (`server`). `tower`
+# gives the `Service<Uri>` trait of the connector and the `Layer`/`Service` of the tunnel.
+hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1", "http2"] }
 http-body-util = "0.1"
 bytes = { workspace = true }
@@ -89,6 +90,10 @@ metrics-util = { version = "0.21", default-features = false, features = ["debugg
 # `tests/support/https_server.rs` — the h1 and h2 HTTPS test server.
 hyper = { version = "1", features = ["server"] }
 hyper-util = { version = "0.1", features = ["server-auto"] }
+# `tests/proxy_pg.rs` — an h2 client that sends an extended `CONNECT` and reads the server limits.
+h2 = "0.4"
+# `audit` and `tests/proxy_pg.rs` — the log capture (SMA-689).
+paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -5,9 +5,9 @@
 //! 1. load the configuration, 2. start logging, 3. validate the configuration, 4. refuse uid 0,
 //!    the worker uid and an empty `HOSTNAME`, 5. harden the process, 6. load the key ring,
 //!    7. serve HTTP (health and metrics), 8. connect to the database, 9. wait for the agent-host
-//!    migration, 10. clear `runs_dir`, 11. build the run registry and start its 30 s re-check,
-//!    12. bind the control socket, 13. report ready, 14. serve the control socket until SIGTERM
-//!    or Ctrl-C.
+//!    migration, 10. clear `runs_dir`, 11. build the run proxy deps and the run registry (each
+//!    registered run gets its proxy) and start its 30 s re-check, 12. bind the control socket,
+//!    13. report ready, 14. serve the control socket until SIGTERM or Ctrl-C.
 //!
 //! The configuration loads before logging, because the log level comes from it.
 
@@ -16,16 +16,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use paigasus_egress_core::HeaderPolicy;
 use paigasus_egress_proxy::config::Config;
 use paigasus_egress_proxy::control::{bind_control_socket, clear_runs_dir, serve_control};
+use paigasus_egress_proxy::forward::UPSTREAM_ALPN;
 use paigasus_egress_proxy::hardening::{check_identity, harden_process};
 use paigasus_egress_proxy::http::router;
 use paigasus_egress_proxy::keys::load_keyring;
 use paigasus_egress_proxy::metrics::prime_all;
 use paigasus_egress_proxy::migrations::wait_for_migrations;
+use paigasus_egress_proxy::net::{IanaAddressPolicy, SystemResolver};
+use paigasus_egress_proxy::proxy::ProxyDeps;
 use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, supervise_recheck};
 use paigasus_egress_proxy::registry::{RegistryDeps, RunRegistry};
 use paigasus_egress_proxy::store::PgEgressStore;
+use paigasus_egress_proxy::upstream::client_tls;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -77,16 +82,29 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     clear_runs_dir(&config.runs_dir).with_context(|| format!("clear runs_dir {}", config.runs_dir.display()))?;
+    let limits = Arc::new(config.limits());
+    // One flag for the registry and the proxy (ruling F11).
+    let suspended = Arc::new(AtomicBool::new(false));
+    let proxy = Arc::new(ProxyDeps {
+        resolver: Arc::new(SystemResolver),
+        addresses: Arc::new(IanaAddressPolicy { deny: limits.deny_cidrs.clone() }),
+        limits: Arc::clone(&limits),
+        worker_uid: config.worker_uid,
+        policy: Arc::new(HeaderPolicy::new(limits.strip_headers.clone())),
+        suspended: Arc::clone(&suspended),
+        egress_tls: client_tls(None, &UPSTREAM_ALPN).context("the TLS config of the egress-domain path")?,
+    });
     // `check_identity` refused an empty `HOSTNAME`; the registry refuses an empty prefix too.
     let registry = RunRegistry::new(RegistryDeps {
         store: Arc::new(PgEgressStore::new(db)),
         ring,
-        limits: Arc::new(config.limits()),
+        limits,
         runs_dir: config.runs_dir.clone(),
         worker_uid: config.worker_uid,
         holder_prefix: format!("{}/", hostname.unwrap_or_default()),
-        suspended: Arc::new(AtomicBool::new(false)),
+        suspended,
         on_generation_change: Vec::new(),
+        proxy,
     });
     let recheck_cancel = CancellationToken::new();
     // A re-check task that ends early sets `suspended` (fail closed).

@@ -6,8 +6,9 @@
 //!
 //! The order of the checks in [`RunRegistry::register`]: the holder prefix, `max_runs` (a run that
 //! is already registered does not count), the predicate, the idempotent return, the deadline
-//! clamp, the credentials, the CA, then under the lock `max_runs` again and the socket. A log
-//! line holds the run id (and the code of a refusal) only.
+//! clamp, the credentials, the CA, then under the lock `max_runs` again and the socket. A new
+//! run gets its proxy (`proxy::serve_run`) on that socket. A log line holds the run id (and the
+//! code of a refusal) only.
 //!
 //! [`RunRegistry::recheck_all`] is the re-check of spec §7.3; `recheck::recheck_loop` calls it
 //! every 30 seconds.
@@ -31,6 +32,7 @@ use crate::ca::{CaError, RunCa};
 use crate::config::EgressLimits;
 use crate::control::bind_control_socket;
 use crate::metrics as m;
+use crate::proxy::{ProxyDeps, serve_run};
 use crate::store::{CredentialVersion, EgressStore, RunContext, RunQuery, StoreError};
 
 /// The longest run: a deadline is clamped to `run.started_at` plus this (spec §7.2).
@@ -60,6 +62,8 @@ pub struct RegistryDeps {
     pub suspended: Arc<AtomicBool>,
     /// Called by a re-check reload for each credential whose generation or state changed.
     pub on_generation_change: Vec<GenerationHook>,
+    /// The proxy of each run. `register` starts it for a new run.
+    pub proxy: Arc<ProxyDeps>,
 }
 
 /// The arguments of `RegisterRun`.
@@ -341,9 +345,11 @@ impl RunRegistry {
             seen: Mutex::new(seen),
         });
         let reply = entry.reply();
-        runs.insert(args.run_id, entry);
+        runs.insert(args.run_id, Arc::clone(&entry));
         let count = runs.len();
         drop(runs);
+        // The proxy ends with `entry.cancel`.
+        tokio::spawn(serve_run(entry, Arc::clone(&self.deps.proxy)));
         m::runs_registered(count);
         tracing::info!(run_id = %args.run_id, "run registered");
         reply
@@ -677,6 +683,7 @@ mod tests {
             holder_prefix: "podA/".to_owned(),
             suspended: Arc::new(AtomicBool::new(false)),
             on_generation_change: Vec::new(),
+            proxy: crate::proxy::test_proxy(),
         }
     }
 
@@ -815,6 +822,7 @@ mod tests {
             holder_prefix: "podA/".to_owned(),
             suspended: Arc::new(AtomicBool::new(false)),
             on_generation_change: Vec::new(),
+            proxy: crate::proxy::test_proxy(),
         });
         let args = RegisterRunArgs {
             run_id: uuid(6),

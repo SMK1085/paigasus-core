@@ -8,6 +8,7 @@
 //! - `/whoami`: 200. With a required header set (`require_header`), 401 when the request does not
 //!   carry that exact value.
 //! - `/echo`: 200 with the request body, and the request `content-type`.
+//! - `/gzip-echo`: as `/echo`, with `content-encoding: gzip` (the body is not compressed).
 //! - `/redirect`: 302 to `https://elsewhere.test/`.
 //! - `/token`: an OAuth token endpoint. Its answer follows `TokenMode` and `set_token_expires_in`.
 //! - `/ws`: an HTTP/1.1 `Upgrade: websocket` gets 101, then every byte is echoed back.
@@ -43,6 +44,8 @@ pub const H2_AND_H1: &[&[u8]] = &[b"h2", b"http/1.1"];
 pub struct Recorded {
     pub method: Method,
     pub path: String,
+    /// The URI authority: `:authority` over h2, `None` for an origin-form h1 request.
+    pub authority: Option<String>,
     pub version: Version,
     pub headers: HeaderMap,
     pub body: Bytes,
@@ -212,6 +215,7 @@ async fn handle(mut req: Request<Incoming>, state: Arc<State>, sni: Option<Strin
     state.requests.lock().expect("requests").push(Recorded {
         method: parts.method.clone(),
         path: parts.uri.path().to_owned(),
+        authority: parts.uri.authority().map(|a| a.as_str().to_owned()),
         version: parts.version,
         headers: parts.headers.clone(),
         body: body.clone(),
@@ -234,6 +238,11 @@ async fn route(parts: &http::request::Parts, body: Bytes, state: &State, on_upgr
             if let Some(content_type) = parts.headers.get(CONTENT_TYPE) {
                 response.headers_mut().insert(CONTENT_TYPE, content_type.clone());
             }
+            response
+        }
+        "/gzip-echo" => {
+            let mut response = Response::new(Full::new(body));
+            response.headers_mut().insert(http::header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
             response
         }
         "/redirect" => {

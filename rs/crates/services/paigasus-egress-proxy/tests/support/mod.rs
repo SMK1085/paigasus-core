@@ -8,10 +8,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_egress_core::{HostPattern, KeyId, KeyRing};
+use paigasus_egress_core::{HeaderPolicy, HostPattern, KeyId, KeyRing};
 use paigasus_egress_proxy::config::EgressLimits;
+use paigasus_egress_proxy::forward::UPSTREAM_ALPN;
+use paigasus_egress_proxy::net::{IanaAddressPolicy, SystemResolver};
+use paigasus_egress_proxy::proxy::ProxyDeps;
 use paigasus_egress_proxy::registry::RegistryDeps;
 use paigasus_egress_proxy::store::EgressStore;
+use paigasus_egress_proxy::upstream::client_tls;
 use sea_orm::{Database, DatabaseConnection};
 use testcontainers::{ContainerAsync, ImageExt as _};
 use testcontainers_modules::postgres::Postgres;
@@ -29,6 +33,9 @@ pub mod control_client;
 // Only the upstream test binaries start the HTTPS test server.
 #[allow(dead_code, reason = "used by the binaries that talk to an HTTPS upstream")]
 pub mod https_server;
+// Only the run proxy test binary speaks through a run socket.
+#[allow(dead_code, reason = "used by the binaries that talk to a run socket")]
+pub mod sandbox_client;
 
 /// The key ring of the tests: one key of byte `byte`.
 #[allow(dead_code, reason = "used by the binaries that build a registry")]
@@ -53,18 +60,32 @@ pub fn test_limits() -> EgressLimits {
 }
 
 /// The one builder of `RegistryDeps` for every test binary (ruling F22). The key ring is
-/// `ring_of(9)`, the holder prefix `podA/`, the worker uid the own uid.
+/// `ring_of(9)`, the holder prefix `podA/`, the worker uid the own uid. The proxy uses the
+/// system resolver and the real address policy; `proxy_pg` builds its own [`ProxyDeps`].
 #[allow(dead_code, reason = "used by the binaries that build a registry")]
 pub fn test_deps(store: Arc<dyn EgressStore>, runs_dir: PathBuf) -> RegistryDeps {
+    let limits = Arc::new(test_limits());
+    let suspended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_uid = nix::unistd::getuid().as_raw();
+    let proxy = Arc::new(ProxyDeps {
+        resolver: Arc::new(SystemResolver),
+        addresses: Arc::new(IanaAddressPolicy::default()),
+        limits: Arc::clone(&limits),
+        worker_uid,
+        policy: Arc::new(HeaderPolicy::default()),
+        suspended: Arc::clone(&suspended),
+        egress_tls: client_tls(None, &UPSTREAM_ALPN).expect("the egress TLS config"),
+    });
     RegistryDeps {
         store,
         ring: ring_of(9),
-        limits: Arc::new(test_limits()),
+        limits,
         runs_dir,
-        worker_uid: nix::unistd::getuid().as_raw(),
+        worker_uid,
         holder_prefix: "podA/".to_owned(),
-        suspended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        suspended,
         on_generation_change: Vec::new(),
+        proxy,
     }
 }
 

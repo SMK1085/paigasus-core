@@ -119,6 +119,7 @@ mod tests {
             holder_prefix: "podA/".to_owned(),
             suspended: Arc::new(AtomicBool::new(false)),
             on_generation_change: Vec::new(),
+            proxy: crate::proxy::test_proxy(),
         });
         registry
             .register(RegisterRunArgs {

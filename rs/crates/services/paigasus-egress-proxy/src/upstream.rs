@@ -4,7 +4,7 @@
 //! the checked connector, the upstream pool and the websocket handshake.
 //!
 //! The connector resolves the name once, checks every address with the `AddressPolicy`, and
-//! connects only to an address that passed, so DNS rebinding cannot change the address after the
+//! connects only to an address (and the port of that answer) that passed, so DNS rebinding cannot change the address after the
 //! check. TLS uses the platform verifier plus the extra roots of a credential, with the URI host as
 //! SNI and as the name to verify. The pool follows no redirect and uses no proxy.
 
@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -157,12 +156,13 @@ impl CheckedConnector {
         }
 
         let mut last = ConnectError::AddressDenied;
-        for addr in addrs {
-            if self.policy.check(addr.ip(), &self.private_allow).is_err() {
+        for target in addrs {
+            if self.policy.check(target.ip(), &self.private_allow).is_err() {
                 continue;
             }
-            // The port is the URI port, whatever the resolver put into the address.
-            let target = SocketAddr::new(addr.ip(), port);
+            // The resolver is asked for the URI port, and `SystemResolver` answers with it. The
+            // resolver is a port that a test injects (spec §8.3), so a test can map the fixed
+            // port 443 of an egress domain to its HTTPS test server.
             match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(target)).await {
                 Ok(Ok(tcp)) => {
                     // Best effort: a failure only costs latency.
@@ -253,26 +253,37 @@ pub enum PoolKey {
     Egress,
 }
 
-/// The upstream clients of one run.
+/// The upstream clients of one run, each with the connector it was built on (a websocket
+/// handshake uses the connector, not the pooled client).
 #[derive(Default)]
 pub struct UpstreamPool {
-    clients: Mutex<HashMap<PoolKey, UpstreamClient>>,
+    clients: Mutex<HashMap<PoolKey, (CheckedConnector, UpstreamClient)>>,
 }
 
 impl UpstreamPool {
     /// The client of `key`. `make` builds the connector when the key has no client yet. A new
     /// generation of a credential drops the clients of its older generations.
     pub fn client(&self, key: PoolKey, make: impl FnOnce() -> CheckedConnector) -> UpstreamClient {
+        match self.try_entry(key, || Ok::<_, std::convert::Infallible>(make())) {
+            Ok((_, client)) => client,
+            Err(never) => match never {},
+        }
+    }
+
+    /// The connector and the client of `key`, as [`UpstreamPool::client`]. A `make` error leaves
+    /// the pool unchanged.
+    pub fn try_entry<E>(&self, key: PoolKey, make: impl FnOnce() -> Result<CheckedConnector, E>) -> Result<(CheckedConnector, UpstreamClient), E> {
         let mut clients = self.clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(found) = clients.get(&key) {
-            return found.clone();
+            return Ok(found.clone());
         }
+        let connector = make()?;
         if let PoolKey::Credential(id, _) = key {
             clients.retain(|k, _| !matches!(k, PoolKey::Credential(other, _) if *other == id));
         }
-        let client = build_client(make());
-        clients.insert(key, client.clone());
-        client
+        let client = build_client(connector.clone());
+        clients.insert(key, (connector.clone(), client.clone()));
+        Ok((connector, client))
     }
 }
 

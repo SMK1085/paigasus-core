@@ -3628,6 +3628,7 @@ dependencies = [
  "chrono",
  "figment",
  "futures",
+ "h2",
  "http",
  "http-body-util",
  "hyper",
