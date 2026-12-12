@@ -1,3 +1,4 @@
+<!-- moon-diagnosis:ok -->
 # Follow-up sweep of 2026-12-12: plan
 
 > **For agentic workers:** use superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
