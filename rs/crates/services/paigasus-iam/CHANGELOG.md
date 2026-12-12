@@ -10,6 +10,20 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+### Added
+
+- A gRPC call `UserService.BatchGetUsers` and its HTTP twin `POST /v1/users/batch-get`
+  (SMA-933). It returns the users for 1 to 200 principal PRNs. It is authorized like
+  `SearchUsers`: an empty scope needs `SearchUsers` at Root, and a scope needs
+  `ListMemberships` on the node. IAM leaves out every PRN that is not a user in the scope,
+  with no error. The call adds no action and writes no audit row.
+
+### Changed
+
+- The scoped `SearchUsers` now also finds a user who has a role grant, and no membership, on
+  the scope node or on a node below it (SMA-933). An example is the creator of an
+  organization, who gets `org_admin` and no membership. A grant at Root does not count.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added
