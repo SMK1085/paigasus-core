@@ -33,11 +33,18 @@ serde_json = { workspace = true }
 figment = { workspace = true }
 axum = { workspace = true }
 # `migrations` — the wait for the agent-host migration.
-sea-orm = { workspace = true }
+# `postgres-array`: `store` reads the `text[]` columns as `Vec<String>`.
+sea-orm = { workspace = true, features = ["postgres-array"] }
 # `hardening` — `PR_SET_DUMPABLE`, `RLIMIT_CORE` and the uid.
 nix = { workspace = true }
 # `keys` and `control` — the key bytes and the frames are zeroized on drop.
 zeroize = { workspace = true }
+# `store` and `config` — the run start time, the ids, the CIDR lists, the trait and the header names.
+chrono = { workspace = true }
+uuid = { workspace = true }
+ipnet = { workspace = true }
+async-trait = { workspace = true }
+http = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -52,8 +59,8 @@ paigasus-test-docker = { workspace = true }
 testcontainers = { version = "0.27", default-features = false }
 testcontainers-modules = { version = "0.15", default-features = false, features = ["postgres"] }
 tempfile = "3"
-# `tests/control_socket.rs` builds the row identity of a seal.
-uuid = { workspace = true }
+# `tests/support` applies the real agent-host migrations (decision D1).
+paigasus-agent-host = { path = "../paigasus-agent-host", version = "0.5.0" }
 
 [lints]
 workspace = true

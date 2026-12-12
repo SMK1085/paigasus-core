@@ -298,7 +298,7 @@ run_suite() {
   # + paigasus-iam-core-rs (SMA-753 P15): `tool_policy::proto` maps the history conditions to the
   # proto form, so iam-core now `dependsOn` paigasus-proto-rs.
   run_case "contracts->proto" "contracts/proto/paigasus/gateway/v1/health.proto" \
-    "contracts,paigasus-proto-rs,paigasus-proto-py,paigasus-proto-ts,paigasus-gateway-core-rs,paigasus-iam-core-rs,paigasus-agent-host-rs,paigasus-gateway-rs,paigasus-iam-rs,paigasus-service-info-rs,paigasus-sdk-ts,paigasus-discovery-ts,paigasus-app-shell-ts,iam-console-ts,paigasus-console-core-ts,gateway-console-ts"
+    "contracts,paigasus-proto-rs,paigasus-proto-py,paigasus-proto-ts,paigasus-gateway-core-rs,paigasus-iam-core-rs,paigasus-agent-host-rs,paigasus-egress-proxy-rs,paigasus-gateway-rs,paigasus-iam-rs,paigasus-service-info-rs,paigasus-sdk-ts,paigasus-discovery-ts,paigasus-app-shell-ts,iam-console-ts,paigasus-console-core-ts,gateway-console-ts"
   # derive-crate edit -> the derive crate + paigasus-proto and everything downstream of it
   # (SMA-438). One-directional w.r.t. contracts: the derive crate is strictly UPSTREAM of
   # paigasus-proto, so a proto edit must NOT reach it — enforced implicitly by the strict
@@ -311,7 +311,7 @@ run_suite() {
   # kernel edit selects exactly one gateway-console-ts task, test-e2e.
   # SMA-753: paigasus-iam-core-rs through its new paigasus-proto edge.
   run_case "proto-derive->proto" "rs/crates/libs/paigasus-proto-derive/src/lib.rs" \
-    "paigasus-proto-derive-rs,paigasus-proto-rs,paigasus-gateway-core-rs,paigasus-iam-core-rs,paigasus-agent-host-rs,paigasus-gateway-rs,paigasus-iam-rs,paigasus-service-info-rs,gateway-console-ts"
+    "paigasus-proto-derive-rs,paigasus-proto-rs,paigasus-gateway-core-rs,paigasus-iam-core-rs,paigasus-agent-host-rs,paigasus-egress-proxy-rs,paigasus-gateway-rs,paigasus-iam-rs,paigasus-service-info-rs,gateway-console-ts"
   # service-info edit -> the crate + the three services that serve the descriptor (the gateway, the IAM service and the agent host; SMA-524). Guards the
   # DOWNSTREAM direction, which no case covered before: paigasus-service-info was a graph LEAF, so an
   # edit to ServiceInfoDto — the wire body the three services return — retested nothing.
@@ -320,7 +320,7 @@ run_suite() {
   # SMA-635: gateway-console-ts keys on the gateway's sources and upstreams (its playground project
   # runs the real binary), so it is a legitimate PROJECT-level dependent here too.
   run_case "service-info->services" "rs/crates/libs/paigasus-service-info/src/lib.rs" \
-    "paigasus-service-info-rs,paigasus-agent-host-rs,paigasus-iam-rs,paigasus-gateway-rs,gateway-console-ts"
+    "paigasus-service-info-rs,paigasus-agent-host-rs,paigasus-egress-proxy-rs,paigasus-iam-rs,paigasus-gateway-rs,gateway-console-ts"
   # paigasus-redis edit -> the lib + every service that opens Redis through it (SMA-726): IAM, and
   # the gateway's limit store (SMA-677), plus gateway-console-ts, whose playground project runs the
   # real gateway binary. One-directional: the lib has no in-tree dependency.
@@ -332,7 +332,7 @@ run_suite() {
   # SMA-793 Task 13: + the agent host, whose decision recorder uses the agent record and the digest.
   # SMA-793 Task 18: + paigasus-iam-rs, whose NATS permission test uses `agent_subject`.
   run_case "gateway-core->services" "rs/crates/libs/paigasus-gateway-core/src/lib.rs" \
-    "paigasus-gateway-core-rs,paigasus-agent-host-rs,paigasus-gateway-rs,paigasus-iam-rs,gateway-console-ts"
+    "paigasus-gateway-core-rs,paigasus-agent-host-rs,paigasus-egress-proxy-rs,paigasus-gateway-rs,paigasus-iam-rs,gateway-console-ts"
   # paigasus-test-docker edit -> the dev-only Docker policy crate + the services whose suites use it
   # (SMA-726): IAM, the agent host's Postgres suites (SMA-786), and the gateway's Redis
   # suites (SMA-677 PR 2), plus gateway-console-ts, whose
@@ -377,13 +377,13 @@ run_suite() {
   # SMA-635: gateway-console-ts:test-e2e keys on the gateway's sources and upstreams (its playground project runs the real binary).
   # SMA-753: iam-core's build, test and lint key on paigasus-proto through its new edge.
   run_task_case "proto->svc-info-deep" "rs/crates/libs/paigasus-proto/src/lib.rs" \
-    "paigasus-proto-rs:build,paigasus-proto-rs:test,paigasus-proto-rs:lint,paigasus-service-info-rs:build,paigasus-service-info-rs:test,paigasus-service-info-rs:lint,paigasus-iam-rs:build,paigasus-iam-rs:test,paigasus-iam-rs:lint,paigasus-agent-host-rs:build,paigasus-agent-host-rs:test,paigasus-agent-host-rs:lint,paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-iam-core-rs:build,paigasus-iam-core-rs:test,paigasus-iam-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,gateway-console-ts:test-e2e"
+    "paigasus-proto-rs:build,paigasus-proto-rs:test,paigasus-proto-rs:lint,paigasus-service-info-rs:build,paigasus-service-info-rs:test,paigasus-service-info-rs:lint,paigasus-iam-rs:build,paigasus-iam-rs:test,paigasus-iam-rs:lint,paigasus-agent-host-rs:build,paigasus-agent-host-rs:test,paigasus-agent-host-rs:lint,paigasus-egress-proxy-rs:build,paigasus-egress-proxy-rs:test,paigasus-egress-proxy-rs:lint,paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-iam-core-rs:build,paigasus-iam-core-rs:test,paigasus-iam-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,gateway-console-ts:test-e2e"
   # CI-traversal twin of proto->svc-info-deep: a proto edit must SELECT the consumers under the
   # traversal moon ci uses, not merely cascade in the task graph. Expected to equal the deep set:
   # every consumer reaches paigasus-proto through @group(upstreams) now.
   # SMA-635: gateway-console-ts:test-e2e keys on the gateway's sources and upstreams (its playground project runs the real binary).
   run_task_case_ci "proto->svc-info-ci" "rs/crates/libs/paigasus-proto/src/lib.rs" \
-    "paigasus-proto-rs:build,paigasus-proto-rs:test,paigasus-proto-rs:lint,paigasus-service-info-rs:build,paigasus-service-info-rs:test,paigasus-service-info-rs:lint,paigasus-iam-rs:build,paigasus-iam-rs:test,paigasus-iam-rs:lint,paigasus-agent-host-rs:build,paigasus-agent-host-rs:test,paigasus-agent-host-rs:lint,paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-iam-core-rs:build,paigasus-iam-core-rs:test,paigasus-iam-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,gateway-console-ts:test-e2e"
+    "paigasus-proto-rs:build,paigasus-proto-rs:test,paigasus-proto-rs:lint,paigasus-service-info-rs:build,paigasus-service-info-rs:test,paigasus-service-info-rs:lint,paigasus-iam-rs:build,paigasus-iam-rs:test,paigasus-iam-rs:lint,paigasus-agent-host-rs:build,paigasus-agent-host-rs:test,paigasus-agent-host-rs:lint,paigasus-egress-proxy-rs:build,paigasus-egress-proxy-rs:test,paigasus-egress-proxy-rs:lint,paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-iam-core-rs:build,paigasus-iam-core-rs:test,paigasus-iam-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,gateway-console-ts:test-e2e"
   # A workspace-level change must schedule EVERY crate's lint, AND the three tasks that compile the
   # FFI cdylibs. `rs/` has no Moon project, so these files belong to `repo`; affectedness reaches
   # both sets through task INPUTS, not through `dependsOn` — which is why no project case above
@@ -439,7 +439,7 @@ run_suite() {
   # build/test/lint (its decision recorder uses gateway-core), so ten. SMA-793 Task 18: + paigasus-iam-rs
   # build/test/lint (its NATS permission test uses `agent_subject`), so thirteen.
   run_task_case_ci "gateway-core->consumer-tasks" "rs/crates/libs/paigasus-gateway-core/src/lib.rs" \
-    "paigasus-agent-host-rs:build,paigasus-agent-host-rs:test,paigasus-agent-host-rs:lint,paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,paigasus-iam-rs:build,paigasus-iam-rs:test,paigasus-iam-rs:lint,gateway-console-ts:test-e2e"
+    "paigasus-agent-host-rs:build,paigasus-agent-host-rs:test,paigasus-agent-host-rs:lint,paigasus-egress-proxy-rs:build,paigasus-egress-proxy-rs:test,paigasus-egress-proxy-rs:lint,paigasus-gateway-core-rs:build,paigasus-gateway-core-rs:test,paigasus-gateway-core-rs:lint,paigasus-gateway-rs:build,paigasus-gateway-rs:test,paigasus-gateway-rs:lint,paigasus-iam-rs:build,paigasus-iam-rs:test,paigasus-iam-rs:lint,gateway-console-ts:test-e2e"
   # SMA-503 — a @paigasus/ui SOURCE edit must select the console's build and test.
   # `iam-console-ts:test` runs the Tailwind @source guard against the build's output, and
   # the ONLY thing making that proof real is `/ts/packages/paigasus-ui/src/**/*` sitting in

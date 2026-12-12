@@ -3622,11 +3622,16 @@ name = "paigasus-egress-proxy"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
+ "chrono",
  "figment",
  "futures",
+ "http",
+ "ipnet",
  "metrics-exporter-prometheus",
  "nix",
+ "paigasus-agent-host",
  "paigasus-egress-core",
  "paigasus-logging",
  "paigasus-observability",

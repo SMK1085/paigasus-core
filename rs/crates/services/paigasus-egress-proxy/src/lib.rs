@@ -9,3 +9,4 @@ pub mod hardening;
 pub mod http;
 pub mod keys;
 pub mod migrations;
+pub mod store;
