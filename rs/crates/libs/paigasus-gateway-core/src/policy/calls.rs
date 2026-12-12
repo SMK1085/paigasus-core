@@ -24,6 +24,8 @@ pub enum PolicyBasis {
     ErroredForbid,
     /// The policies (the floor, or the tenant part) were unavailable.
     Unavailable,
+    /// An MCP message was too large to scan (SMA-756).
+    TooLarge,
 }
 
 impl PolicyBasis {
@@ -34,6 +36,7 @@ impl PolicyBasis {
             PolicyBasis::Policy => "policy",
             PolicyBasis::ErroredForbid => "errored_forbid",
             PolicyBasis::Unavailable => "unavailable",
+            PolicyBasis::TooLarge => "too_large",
         }
     }
 }
@@ -775,5 +778,6 @@ mod tests {
         assert_eq!(PolicyBasis::Policy.as_str(), "policy");
         assert_eq!(PolicyBasis::ErroredForbid.as_str(), "errored_forbid");
         assert_eq!(PolicyBasis::Unavailable.as_str(), "unavailable");
+        assert_eq!(PolicyBasis::TooLarge.as_str(), "too_large");
     }
 }

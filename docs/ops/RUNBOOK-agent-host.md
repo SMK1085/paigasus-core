@@ -791,6 +791,9 @@ x-langfuse-ingestion-version: 4
 - The host reads `headers_file` at boot only. A key rotation needs a restart.
 - Boot refuses a header with an empty value, for example `Authorization:` with nothing after it.
 - Boot refuses a file with more than 64 headers.
+- Each span of a run and of a compaction holds `langfuse.user.id` and `langfuse.session.id`. A run
+  whose resolve fails has no ids, because the principal is not known. A filter by user or by session
+  in Langfuse does not show that run.
 - `capture_content = true` is necessary for the input and the output of a run. Without it, Langfuse
   gets no input and no output.
 

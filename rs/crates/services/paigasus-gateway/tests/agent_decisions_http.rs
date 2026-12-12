@@ -158,6 +158,7 @@ fn app(iam: &Arc<FakeIam>) -> Router {
     router(AppState {
         decision_trace: Some(Arc::clone(&trace)),
         agent_export: Some(Arc::new(AgentDecisionExport::new(trace))),
+        mcp: None,
         agent_screen: None,
         iam: iam.clone(),
         openai: Arc::new(openai()),

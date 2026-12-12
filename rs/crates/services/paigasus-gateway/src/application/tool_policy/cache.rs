@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use crate::config::ToolPolicySettings;
 use crate::domain::detectors::{OptIn, WebhookRegistry, valid_name};
-use crate::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
+use crate::domain::tool_policy::{McpRoute, PolicySource, PolicyText, RegistryUnavailable, SourceError, TenantPolicies, TenantSettings};
 
 /// How many tenant reloads one refresh pass runs at the same time.
 const REFRESH_CONCURRENCY: usize = 16;
@@ -476,6 +476,31 @@ impl PolicyCache {
         }
     }
 
+    /// The enabled MCP server of `org` with the label `label` (SMA-756 § 5.1.2). The label is
+    /// matched by its `name_key`, the case-folded form that tool names use. `Ok(None)` means that
+    /// the registry has no such server, and that includes an IAM that sends no registry.
+    ///
+    /// The registry comes from the fetched `TenantPolicies`, not from the compiled set, so a tenant
+    /// set that does not compile does not hide it. It does not need the floor either: a floor
+    /// outage follows the floor fail setting in the caller and never hides the registry (§ 5.5.6).
+    /// The lookup uses the floor that the cache holds now, and it never waits for the floor. With
+    /// no floor held, the entry stores the tenant data with no compiled set, and the next request
+    /// on a floor compiles it from the stored text. The wait ends at `deadline`. `RegistryUnavailable`
+    /// means that the tenant fetch failed or timed out: a registry has no `open` fallback.
+    pub async fn mcp_route_until(self: &Arc<Self>, org: Uuid, label: &str, deadline: Instant) -> Result<Option<McpRoute>, RegistryUnavailable> {
+        let floor = match &self.lock().floor.good {
+            Some(Good { data: Data::Floor(f), .. }) => Some(f.clone()),
+            _ => None,
+        };
+        match self.lookup(Key::Tenant(org), floor, OnUnavailable::Closed, false, deadline).await {
+            Ok(Data::Tenant(data)) => {
+                let key = normalise(label);
+                Ok(data.source.mcp_servers.iter().find(|r| r.label_key == key).cloned())
+            }
+            _ => Err(RegistryUnavailable),
+        }
+    }
+
     /// D16: mark every entry as invalidated. The next request reloads.
     pub fn invalidate_all(&self) {
         self.lock().gen_now += 1;
@@ -645,7 +670,7 @@ impl PolicyCache {
                     match (&good.data, &floor) {
                         (Data::Tenant(t), Some(f)) if !Arc::ptr_eq(&t.floor, &f.floor) => Some(t.clone()),
                         // A remembered tenant set that does not compile is still a compile failure, not a good load.
-                        (Data::Tenant(t), _) if t.compiled.is_none() => {
+                        (Data::Tenant(t), _) if t.compiled.is_none() && floor.is_some() => {
                             good.stale = true;
                             counter!(names::GATEWAY_TOOL_POLICY_CACHE_LOADS_TOTAL, "result" => "compile_error").increment(1);
                             return false;
@@ -780,11 +805,18 @@ impl PolicyCache {
                 })
             }
             Fetched::Tenant(org, t) => {
-                let Some(floor) = floor else {
-                    fail(CompileFailure::Cedar);
-                    return Err(None);
-                };
                 let source = Arc::new(t);
+                let Some(floor) = floor else {
+                    // No floor is held (SMA-756: the registry read needs none). Store the fetched data
+                    // with no compiled set, on an empty floor that no request holds. The next request
+                    // with a real floor sees another floor and compiles from the stored text.
+                    let placeholder = ToolPolicies::compile_floor("").map_err(|_| CompileFailure::Cedar).map_err(fail).map_err(|()| None)?;
+                    return Ok(Data::Tenant(TenantData {
+                        source,
+                        floor: Arc::new(placeholder),
+                        compiled: None,
+                    }));
+                };
                 let compiled = self.compile_tenant(org, &source, &floor).map_err(fail).ok();
                 let data = TenantData { source, floor: floor.floor, compiled };
                 if data.compiled.is_some() { Ok(Data::Tenant(data)) } else { Err(Some(Data::Tenant(data))) }
@@ -807,19 +839,18 @@ impl PolicyCache {
             };
             (floor, inner.tenants.keys().copied().collect::<Vec<_>>())
         };
-        // Tenant sets compile against the floor, so with no floor there is nothing to reload.
-        if let Some(floor) = floor {
-            futures::stream::iter(orgs)
-                .for_each_concurrent(REFRESH_CONCURRENCY, |org| {
-                    let floor = floor.clone();
-                    async move {
-                        if !self.refresh_entry(Key::Tenant(org), Some(floor)).await {
-                            counter!(names::GATEWAY_TOOL_POLICY_REFRESH_ERRORS_TOTAL).increment(1);
-                        }
+        // Tenant sets compile against the floor. With no floor the source data is still reloaded
+        // with no compiled set (`build`), because the MCP registry read needs no floor (SMA-756).
+        futures::stream::iter(orgs)
+            .for_each_concurrent(REFRESH_CONCURRENCY, |org| {
+                let floor = floor.clone();
+                async move {
+                    if !self.refresh_entry(Key::Tenant(org), floor).await {
+                        counter!(names::GATEWAY_TOOL_POLICY_REFRESH_ERRORS_TOTAL).increment(1);
                     }
-                })
-                .await;
-        }
+                }
+            })
+            .await;
 
         let stale = {
             let inner = self.lock();
@@ -1020,6 +1051,7 @@ mod tests {
                 settings: self.tenant_settings.lock().unwrap().clone(),
                 conditions: self.tenant_conditions.lock().unwrap().clone(),
                 max_window_ms: MAX_WINDOW_MS,
+                mcp_servers: Vec::new(),
             };
             self.pause(Duration::ZERO).await?;
             Ok(answer)
@@ -1128,6 +1160,23 @@ mod tests {
         tokio::time::sleep(secs(2)).await;
         assert!(matches!(cache.floor(OnUnavailable::Closed).await, Lookup::Ready(_)));
         assert_eq!(src.floor_calls(), 1);
+    }
+
+    /// SMA-756: the registry read needs no floor, so a tenant entry can live with no floor. The
+    /// refresh pass still reloads it on `refresh`, so an IAM change reaches the MCP routes without
+    /// waiting for `max_stale`.
+    #[tokio::test(start_paused = true)]
+    async fn a_tenant_entry_is_refreshed_when_no_floor_is_held() {
+        let src = FakeSource::new();
+        src.set_floor("this is not cedar", "f-bad");
+        let cache = PolicyCache::new(src.clone(), settings(), keyless());
+        let deadline = Instant::now() + secs(1);
+        assert!(cache.mcp_route_until(ORG, "github", deadline).await.is_ok(), "the registry read needs no floor");
+        assert_eq!(src.tenant_calls(), 1);
+        tokio::time::advance(secs(30)).await;
+        cache.refresh_once().await;
+        assert!(matches!(cache.floor(OnUnavailable::Open).await, Lookup::Unavailable), "still no floor");
+        assert_eq!(src.tenant_calls(), 2, "the refresh reloads the tenant data with no floor");
     }
 
     #[tokio::test(start_paused = true)]

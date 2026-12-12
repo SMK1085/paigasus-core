@@ -914,3 +914,160 @@ async fn a_configured_judge_writes_no_missing_judge_warn() {
         assert_eq!(warns, usize::from(!configured), "configured={configured}: {text}");
     }
 }
+
+// --- SMA-756: the MCP server registry in the tenant fetch --------------------------------------
+
+fn mcp_server(label: &str, url: &str) -> pb::McpServer {
+    pb::McpServer {
+        label: label.to_owned(),
+        url: url.to_owned(),
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+fn tenant_with_servers(version: u64, text: &str, servers: Vec<pb::McpServer>) -> pb::GetCompiledToolPoliciesResponse {
+    let mut r = tenant_response(version, pb::ToolPolicyMode::Enforce, text);
+    r.mcp_servers = servers;
+    r
+}
+
+fn registry_cache(s: &Server_, path: &std::path::Path) -> Arc<PolicyCache> {
+    PolicyCache::new(Arc::new(s.source(path)), CacheSettings::from_settings(&settings()), Arc::new(HmacHistoryDigester::keyless()))
+}
+
+fn soon() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(10)
+}
+
+#[tokio::test]
+async fn the_registry_is_read_from_the_fetch_response() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    s.script_tenant(Ok(tenant_with_servers(
+        1,
+        "@id(\"p\") permit(principal, action, resource);",
+        vec![mcp_server("github", "https://mcp.example.com/gh"), mcp_server("Docs", "http://docs.internal:8080/mcp")],
+    )));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+
+    let route = cache.mcp_route_until(org(), "github", soon()).await.expect("available").expect("a route");
+    assert_eq!(route.label, "github");
+    assert_eq!(route.label_key, "github");
+    assert_eq!(route.url.as_str(), "https://mcp.example.com/gh");
+    let docs = cache.mcp_route_until(org(), "docs", soon()).await.expect("available").expect("a route");
+    assert_eq!((docs.label.as_str(), docs.label_key.as_str()), ("Docs", "docs"));
+    assert!(cache.mcp_route_until(org(), "nope", soon()).await.expect("available").is_none());
+}
+
+#[tokio::test]
+async fn a_tenant_set_that_does_not_compile_keeps_the_registry() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    s.script_tenant(Ok(tenant_with_servers(1, "this is not cedar", vec![mcp_server("github", "https://mcp.example.com/gh")])));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+
+    let route = cache.mcp_route_until(org(), "github", soon()).await.expect("available").expect("the route survives a bad set");
+    assert_eq!(route.url.as_str(), "https://mcp.example.com/gh");
+}
+
+#[tokio::test]
+async fn an_old_iam_gives_an_empty_registry() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    // An old IAM does not send field 4: the decoded list is empty.
+    s.script_tenant(Ok(tenant_response(1, pb::ToolPolicyMode::Enforce, "@id(\"p\") permit(principal, action, resource);")));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+
+    assert!(cache.mcp_route_until(org(), "github", soon()).await.expect("available").is_none());
+}
+
+#[tokio::test]
+async fn the_label_lookup_uses_name_key() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    s.script_tenant(Ok(tenant_with_servers(1, "", vec![mcp_server("GitHub", "https://mcp.example.com/gh")])));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+
+    for asked in ["github", "GitHub", "GITHUB"] {
+        let route = cache
+            .mcp_route_until(org(), asked, soon())
+            .await
+            .expect("available")
+            .unwrap_or_else(|| panic!("{asked} finds the route"));
+        assert_eq!((route.label.as_str(), route.label_key.as_str()), ("GitHub", "github"));
+    }
+}
+
+#[tokio::test]
+async fn an_iam_outage_is_registry_unavailable() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    s.script_tenant(Err(Status::unavailable("down")));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+
+    assert_eq!(cache.mcp_route_until(org(), "github", soon()).await, Err(paigasus_gateway::domain::tool_policy::RegistryUnavailable));
+}
+
+/// A registry change at IAM with the same set version reaches the cache: the version token covers
+/// the registry, so a reload does not keep the stored list.
+#[tokio::test]
+async fn a_registry_change_alone_applies_on_the_next_load() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    s.script_tenant(Ok(tenant_with_servers(3, "", vec![mcp_server("github", "https://mcp.example.com/one")])));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+    let first = cache.mcp_route_until(org(), "github", soon()).await.expect("available").expect("route");
+    assert_eq!(first.url.as_str(), "https://mcp.example.com/one");
+
+    s.script_tenant(Ok(tenant_with_servers(3, "", vec![mcp_server("github", "https://mcp.example.com/two")])));
+    cache.invalidate_all();
+    let second = cache.mcp_route_until(org(), "github", soon()).await.expect("available").expect("route");
+    assert_eq!(second.url.as_str(), "https://mcp.example.com/two");
+}
+
+/// § 5.5.6: a floor outage does not hide the registry. The floor fetch fails, the tenant fetch
+/// works, and the route is found.
+#[tokio::test]
+async fn a_floor_outage_does_not_hide_the_registry() {
+    let s = start().await;
+    s.script_floor(Err(Status::unavailable("down")));
+    s.script_tenant(Ok(tenant_with_servers(1, "", vec![mcp_server("github", "https://mcp.example.com/gh")])));
+    let (_dir, path) = credential("K");
+    let cache = registry_cache(&s, &path);
+
+    let route = cache.mcp_route_until(org(), "github", soon()).await.expect("available").expect("a route");
+    assert_eq!(route.url.as_str(), "https://mcp.example.com/gh");
+    // The same entry serves the next lookup, and the floor coming back compiles it.
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    assert!(cache.mcp_route_until(org(), "github", soon()).await.expect("available").is_some());
+    let floor = match cache.floor(OnUnavailable::Closed).await {
+        Lookup::Ready(f) => f,
+        Lookup::Unavailable => panic!("the floor loads"),
+    };
+    let Lookup::Ready(set) = cache.tenant(org(), &floor, OnUnavailable::Closed).await else {
+        panic!("the stored tenant data compiles on the real floor");
+    };
+    // M2: the served set binds the floor that came back: `FLOOR_RM` denies `rm`.
+    let principal = paigasus_kernel::CedarUid {
+        entity_type: "Pgs::Iam::Principal".into(),
+        entity_id: "u".into(),
+    };
+    let facts = paigasus_kernel::tool_policy::Facts::new(
+        principal,
+        org(),
+        paigasus_kernel::tool_policy::RequestInfo::new(ORG_PRN, "mcp", "", ""),
+        paigasus_kernel::tool_policy::SessionInfo::new("", 0),
+    );
+    assert_eq!(
+        paigasus_kernel::tool_policy::decide_tool("rm", &facts, &paigasus_kernel::tool_policy::Findings::new(), &set.policies),
+        paigasus_kernel::tool_policy::ToolVerdict::DeniedForAllInputs { by_floor: true },
+        "the floor binds the served set"
+    );
+}

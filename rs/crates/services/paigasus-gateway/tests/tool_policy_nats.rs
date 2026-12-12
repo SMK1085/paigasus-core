@@ -260,3 +260,91 @@ async fn nats_down_never_blocks_a_request() {
     let sent = tokio::time::timeout(Duration::from_secs(10), send(&app, NON_STREAM_BODY)).await.expect("the request is answered");
     assert_eq!(sent.status, StatusCode::OK);
 }
+
+/// A source that counts the tenant fetches and holds one registry entry.
+struct CountingSource {
+    tenant_calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl paigasus_gateway::domain::tool_policy::PolicySource for CountingSource {
+    async fn floor(&self) -> Result<paigasus_gateway::domain::tool_policy::PolicyText, paigasus_gateway::domain::tool_policy::SourceError> {
+        Ok(paigasus_gateway::domain::tool_policy::PolicyText {
+            text: String::new(),
+            version: "f1".to_owned(),
+            conditions: Vec::new(),
+            max_window_ms: 0,
+        })
+    }
+
+    async fn tenant(&self, _org: uuid::Uuid) -> Result<paigasus_gateway::domain::tool_policy::TenantPolicies, paigasus_gateway::domain::tool_policy::SourceError> {
+        self.tenant_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(paigasus_gateway::domain::tool_policy::TenantPolicies {
+            text: String::new(),
+            catalog: Vec::new(),
+            version: "t1".to_owned(),
+            settings: None,
+            conditions: Vec::new(),
+            max_window_ms: 0,
+            mcp_servers: vec![paigasus_gateway::domain::tool_policy::McpRoute {
+                label: "github".to_owned(),
+                label_key: "github".to_owned(),
+                url: "https://mcp.example.com/gh".parse().expect("url"),
+            }],
+        })
+    }
+}
+
+/// SMA-756 § 5.1.2: an event on `iam.policy.mcp_servers.changed` clears the whole cache, so the
+/// next registry lookup fetches again.
+#[tokio::test]
+async fn mcp_servers_changed_clears_the_cache() {
+    let Some((_node, url)) = start_nats().await else { return };
+    let source = Arc::new(CountingSource { tenant_calls: AtomicUsize::new(0) });
+    let settings = ToolPolicySettings {
+        enabled: true,
+        default_mode: TenantMode::Enforce,
+        on_policy_unavailable: OnUnavailable::Closed,
+        refresh: Duration::from_secs(30),
+        max_stale: Duration::from_secs(300),
+        idle_evict: Duration::from_secs(3600),
+        load_timeout: Duration::from_secs(60),
+        orgs: std::collections::HashMap::new(),
+        settings_from_source: false,
+    };
+    let cache = PolicyCache::new(Arc::clone(&source) as _, CacheSettings::from_settings(&settings), Arc::new(HmacHistoryDigester::keyless()));
+    let org = uuid::Uuid::try_parse(ORG_A).expect("org");
+    let soon = || tokio::time::Instant::now() + Duration::from_secs(10);
+
+    let (_tx, rx) = watch::channel(());
+    let counting = Arc::new(Counting::default());
+    let events: PolicyEvents = connect(&cfg(&url), Arc::new(Both(Arc::clone(&cache), Arc::clone(&counting))) as Arc<dyn Invalidate>)
+        .await
+        .expect("connect");
+    let client = events.client().clone();
+    let _task = tokio::spawn(events.run(rx));
+    reach(&counting, 1, "the first connect invalidates").await;
+    client.flush().await.expect("flush");
+
+    assert!(cache.mcp_route_until(org, "github", soon()).await.expect("available").is_some());
+    assert!(cache.mcp_route_until(org, "github", soon()).await.expect("available").is_some());
+    let loaded = source.tenant_calls.load(Ordering::SeqCst);
+    assert_eq!(loaded, 1, "a second lookup is served from the cache");
+
+    let base = counting.get();
+    js_publish(&url, "iam.policy.mcp_servers.changed").await;
+    reach(&counting, base + 1, "the event invalidates").await;
+
+    assert!(cache.mcp_route_until(org, "github", soon()).await.expect("available").is_some());
+    assert_eq!(source.tenant_calls.load(Ordering::SeqCst), loaded + 1, "the lookup after the event fetches again");
+}
+
+/// Invalidates the cache and counts the call.
+struct Both(Arc<PolicyCache>, Arc<Counting>);
+
+impl Invalidate for Both {
+    fn invalidate_all(&self) {
+        self.0.invalidate_all();
+        self.1.invalidate_all();
+    }
+}

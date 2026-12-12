@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'paigasus-net-guard-rs'
+layer: 'library'
+language: 'rust'
+
+# SMA-528 — the transitive dependsOn closure's sources, consumed by build/test/lint via
+# `@group(upstreams)` in .moon/tasks/rust.yml. Empty because this crate has no in-tree
+# dependencies. Asserted to strict equality by repo:affected-smoke's A6.
+fileGroups:
+  upstreams: []
+
+tasks:
+  test:
+    # The resolver tests need the `resolver` feature, which is off by default. Deliberately `args:`
+    # so Moon appends it to the inherited `cargo nextest run` command.
+    args: ['--features', 'resolver']
+  lint:
+    # Clippy must see the `resolver` feature. Plain `args:` would append after `-- -D warnings` and
+    # clippy would read `--features` as a lint flag, and a second `command:` is appended to the
+    # inherited one. So the args are replaced whole. Keep `--locked --all-targets` and
+    # `-D warnings` (repo:affected-smoke A8).
+    args: ['clippy', '--locked', '--all-targets', '--features', 'resolver', '--', '-D', 'warnings']
+    options:
+      mergeArgs: 'replace'

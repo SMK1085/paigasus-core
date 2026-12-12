@@ -142,7 +142,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_limit_refusals_total` | counter | `reason` | SMA-677. Chat requests refused by a limit before egress, one per request. `reason` ∈ `principal_rate` / `org_rate` / `org_budget` (the D8 precedence picks one). Primed at 0 when `[limits]` is set; absent without it. |
 | `gateway_tokens_charged_total` | counter | `source` | Tokens the charge guard sent to the limit store. `source` ∈ `reported` (the answer's `usage.total_tokens`) / `estimated` (no usage record) / `judge` (SMA-857: judge model tokens that the gateway charged to the tenant budget of the request, with `judge.billing = "tenant"`; operator-billed judge tokens are not counted here). All three values are primed at 0 when `[limits]` is set. Requests admitted under fail-open are not counted here (see "Gateway limits: fail-open and Redis requirements"). Requests with no budget (outcome `no_budget`) are not counted here either. So this counter is not the total token use. See the `chat completion metered` log line. |
 | `gateway_cache_tokens_total` | counter | `route`, `kind` | Cached input tokens that an upstream reported. `route` is `chat_completions`, `responses` or `messages`. `kind` is `read` or `write`. The OpenAI routes report only `read`. The charge guard records it, so it exists only with `[limits]`. A request that the gateway did not send upstream adds nothing. Every series starts at 0. |
-| `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. The `warn` line `chat request scope names no organization` is rate-limited to one per endpoint per 10 s per replica and carries a `suppressed` count (which can include an earlier incident). It shows the principal and scope of the first request in each window only; use this counter, not the log, for the rate (SMA-729). |
+| `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. The `warn` line `chat request scope names no organization` is rate-limited to one per endpoint per 10 s per replica and carries a `suppressed` count (which can include an earlier incident). It shows the principal and scope of the first request in each window only; use this counter, not the log, for the rate (SMA-729). Alert: `GatewayLimitUnscopedRequests`. |
 | `gateway_limit_store_unavailable_total` | counter | `op`, `kind` | Limit-store calls that failed or met an open breaker. `op` ∈ `check` (the request was admitted with NO limit) / `charge` (the tokens were NOT counted). `kind` ∈ `io` (Redis down or unreachable) / `server` (Redis answered with an error: OOM under `noeviction`, `READONLY`, a script error) / `decode` (a reply of the wrong shape). |
 | `gateway_limit_charges_dropped_total` | counter | `reason` | Charges that were not sent. `reason` ∈ `no_runtime` (a guard dropped outside the async runtime) / `shutdown` (still running after the 5 s shutdown drain) / `period_expired` (more than one day after its budget period ended). |
 | `gateway_redis_breaker_state` | gauge | `role` | The limits Redis circuit breaker (`role="limits"`): 0 closed, 1 half-open, 2 open. Only with `backend = "redis"`. Per replica: aggregate `max by (job, role)`, never `sum`. |
@@ -171,6 +171,12 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_decision_log_lost_estimate_total` | counter | — | SMA-755, SMA-821. An estimate of the events in those losses. It is the last stored sample. For a reset it is the newer of the KV sample and the sample of the relay. It is not a bound: it can be too low or too high. Use `sum()` over the instances. Primed at 0. |
 | `gateway_decision_log_publish_seconds` | histogram | — | SMA-755. Seconds from the publish of one event to its JetStream PubAck. |
 | `gateway_decision_log_backlog` | gauge | — | SMA-755. `XLEN` of the Redis decision stream, sampled every 15 s by each relay. It is not set until the first sample. |
+| `gateway_mcp_messages_total` | counter | `direction`, `class`, `outcome` | SMA-756. MCP messages that the gateway classified. `direction` ∈ `to_server` / `to_client`. `class` is a row of the spec table 5.4.2 (`initialize`, `initialize_result`, `initialized`, `ping`, `cancelled`, `progress`, `tools_list`, `tools_call`, `tools_list_changed`, `client_refused`, `server_request_refused`, `other_notification`, `response`) or `malformed`. `outcome` ∈ `forwarded` / `dropped` / `answered` / `refused` / `rewritten` / `accepted` / `upstream_unavailable`. `upstream_unavailable` (with `to_client` and `tools_call`) counts a `tools/call` that the gateway answered with `mcp-upstream-unavailable`, as an HTTP 502 or as a JSON-RPC error. No label holds a server label, a tool, an org or a principal. Primed at 0 for every combination with `[mcp] enabled = true`. `GatewayMcpUpstreamUnavailableHigh` reads it. |
+| `gateway_mcp_upstream_duration_seconds` | histogram | `outcome` | SMA-756. Seconds from the start of one MCP upstream request to its response headers, or to its failure. The body read is not in it. `outcome` ∈ `ok` (the server answered a status that the gateway handles, 404 and 429 included) / `address` / `redirect` / `status` (401, 403, 5xx and other statuses that map to an error) / `connect` / `timeout`. A cap applies only to the body read, which is after the sample, so no sample has a `cap` outcome. A request that the gateway cancels before the response headers (the client went away) records no sample. Not primed: a histogram has no zero sample. |
+| `gateway_mcp_upstream_refusals_total` | counter | `reason` | SMA-756. MCP upstream requests that the gateway refused or did not forward. `reason` ∈ `address` / `redirect` / `cap` / `status`. A connect failure and a time limit count only in the duration histogram. Primed at 0 for all four values. `GatewayMcpAddressRefusals` reads `address`. |
+| `gateway_mcp_tools_hidden_total` | counter | `mode`, `reason` | SMA-756. MCP tools that the gateway removed from a `tools/list` page. `mode` ∈ `off` / `log_only` / `enforce` (the tenant mode). `reason` ∈ `policy` / `invalid_name`. Primed at 0 for the six pairs. |
+| `gateway_mcp_streams_open` | gauge | — | SMA-756. The MCP streams that are open now, over every org and principal. Primed at 0. |
+| `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
 
@@ -284,6 +290,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayUpstreamErrors` | `sum(rate(gateway_upstream_requests_total{status_class="5xx"}[5m])) / sum(rate(gateway_upstream_requests_total[5m])) > 0.05` for 10m | warning |
 | `GatewayLimitsRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="limits"}) != 0` for 2m | warning |
 | `GatewayLimitStoreUnavailable` | `sum by (job, op, kind) (increase(gateway_limit_store_unavailable_total[10m])) > 0` | warning |
+| `GatewayLimitUnscopedRequests` | `sum by (job) (increase(gateway_limit_unscoped_requests_total[10m])) > 0` | warning |
 | `GatewayDecisionLogDrops` | `sum(increase(gateway_decision_log_dropped_total{reason!="shutdown"}[15m])) > 0` | warning |
 | `GatewayDecisionLogRedisReset` | `sum(increase(gateway_decision_log_redis_resets_total[15m])) > 0 or max(gateway_decision_log_last_reset_timestamp_seconds) > time() - 900` | warning |
 | `GatewayDecisionLogGenerationCheckFailing` | `sum(increase(gateway_decision_log_generation_check_errors_total[15m])) > 0` for 15m | warning |
@@ -292,6 +299,8 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayToolInterceptionMalformedRecords` | `sum(increase(gateway_tool_interception_records_dropped_total{reason="malformed"}[15m])) > 0` | warning |
 | `GatewayDecisionLogTaskRestarts` | `sum(increase(gateway_decision_log_task_restarts_total[15m])) > 0` | warning |
 | `GatewayJudgeFailing` | `sum(rate(gateway_tool_policy_judge_calls_total{outcome=~"timeout\|deadline\|transport\|overloaded\|status\|shape\|refused\|no_text\|not_configured\|too_large\|panicked"}[5m])) / sum(rate(gateway_tool_policy_judge_calls_total[5m])) > 0.2` for 10m | warning |
+| `GatewayMcpAddressRefusals` | `sum(increase(gateway_mcp_upstream_refusals_total{reason="address"}[10m])) > 5` for 5m | warning |
+| `GatewayMcpUpstreamUnavailableHigh` | `sum(rate(gateway_mcp_messages_total{direction="to_client",class="tools_call",outcome="upstream_unavailable"}[5m])) / sum(rate(gateway_mcp_messages_total{direction="to_server",class="tools_call"}[5m])) > 0.05` for 10m | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
 
 ### `IamDenialAuditDrops` — denial-audit rows being dropped
@@ -1807,6 +1816,25 @@ wrong shape; logged at `error`, and a defect. The log lines are rate-limited to 
 
 **Remediation:** see the next section.
 
+### `GatewayLimitUnscopedRequests` — a request scope names no organization (warning)
+
+**Meaning.** In the last 10m the gateway received at least one inference request whose scope PRN names
+no organization. No org limit and no budget can apply to such a request. With an org rate or a
+budget configured, the caller gets `500 internal`. With only a principal rate, the request is
+admitted. The expected value of the counter is 0. The counter exists only when the `[limits]` table
+sets a limit.
+
+**Confirm:** read the `warn` line `chat request scope names no organization`. It gives the
+principal and the scope of the first request in each 10 s window. Use the counter for the number,
+because the log line is rate-limited. These are the causes, in the order to check them:
+
+1. An API key with the root scope is used for inference.
+2. The scope PRN is one that the gateway cannot parse.
+3. An IAM defect.
+
+**Remediation:** give the caller a key with an org, team or project scope. If the scope names an
+org, treat it as a defect.
+
 ### Gateway limits: fail-open and Redis requirements
 
 **Fail-open (SMA-677 D10).** Fail-open means that the gateway admits a request when the limit
@@ -2094,6 +2122,40 @@ that uses the original value of `context.input` can then evaluate differently on
 give an evaluation error, and Cedar skips that policy. Other reads give a different result with no
 error. For a string input, `context.input == "blocked"` is `false` on `{}`. So a `forbid` policy can
 fail to block a call, and no diagnostic shows it.
+
+### `GatewayMcpAddressRefusals` — the address check refuses MCP upstream requests (warning)
+
+**Meaning.** For 5 minutes, the gateway refused more than 5 MCP upstream requests in each 10-minute
+window because the target address is not allowed (SMA-756). The address check refuses private,
+loopback and link-local addresses, the addresses of the gateway's own dependencies,
+and plain `http` for an org with no private target. A tenant that registered an MCP server on an
+internal address causes this. A probe for SSRF causes it too.
+
+**Confirm.** Read `gateway_mcp_upstream_refusals_total{reason="address"}`. The gateway logs each
+refusal as `MCP upstream request refused` with the target URL through `redact_url`. The metric has
+no org label, so use the log to find the org and the label.
+
+**Remediation.** If the server is valid and private, add an `[[mcp.private_target]]` entry for the
+org. If the registration is wrong, ask the tenant to correct it. If the traffic is a probe, find
+the caller in the logs and revoke its key.
+
+### `GatewayMcpUpstreamUnavailableHigh` — MCP tool calls fail upstream (warning)
+
+**Meaning.** For 10 minutes, more than 5 % of the MCP `tools/call` requests got the answer
+`mcp-upstream-unavailable` (SMA-756). The cause can be a connect failure, a time limit, a 5xx
+status, a redirect, a refused address, a malformed answer in mode `off` or `log_only`, or a call
+stream that ended before its response. A `tools/call` answer over `max_response_bytes` or
+`max_event_bytes` is not a cause: the client gets the notice result, and the gateway does not
+count the call as unavailable. The ratio has no value when no `tools/call` arrives, so the alert stays quiet then.
+
+**Confirm.** Read `gateway_mcp_upstream_duration_seconds` by `outcome` (`connect`, `timeout`,
+`status`, `redirect`, `address`) and `gateway_mcp_upstream_refusals_total` by `reason`. The
+metrics have no server label, so use the `MCP upstream request refused` log lines to find the
+server.
+
+**Remediation.** Fix or restart the MCP server. For `timeout`, check `json_timeout_ms` and
+`sse_idle_timeout_ms`. A rise of `gateway_mcp_upstream_refusals_total{reason="cap"}` does not
+fire this alert, but it shows answers over `max_response_bytes` or `max_event_bytes`.
 
 ### `GatewayJudgeFailing` — judge calls are failing (warning)
 

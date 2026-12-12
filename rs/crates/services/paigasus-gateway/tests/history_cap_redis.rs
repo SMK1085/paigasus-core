@@ -88,6 +88,7 @@ impl PolicySource for CapSource {
             settings: None,
             conditions: vec![p_cap()],
             max_window_ms: DAY_MS,
+            mcp_servers: Vec::new(),
         })
     }
 }

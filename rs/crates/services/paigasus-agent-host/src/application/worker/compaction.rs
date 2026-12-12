@@ -20,6 +20,7 @@ use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_conte
 use paigasus_agent_host_core::memory::{MEMORY_TOOL_NAME, MemoryScope, MemoryWorkspace};
 use paigasus_agent_host_core::run::{CloseThread, CommitError, CompactionRecord, FlushRecord, GuardUpdate, GuardWrite, LeaseToken};
 use paigasus_observability::names;
+use paigasus_telemetry::{prepare_trace_ids, set_trace_ids};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
@@ -291,6 +292,9 @@ impl RunWorker {
                     paigasus.run.id = %job.run.uuid(),
                     paigasus.thread.id = %job.thread.uuid(),
                 );
+                // Both ids are known here, so each span of the compaction holds them.
+                prepare_trace_ids(&span);
+                set_trace_ids(&span, &job.thread.uuid().to_string(), &job.principal.as_prn().canonical());
                 span.follows_from(&run_span);
                 drop(run_span);
                 self.compact_thread(keeper, job, mode, threshold, context_tokens, shutdown).instrument(span).await

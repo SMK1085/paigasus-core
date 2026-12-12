@@ -22,7 +22,7 @@ use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
 use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
 use paigasus_observability::names;
-use paigasus_telemetry::{add_event, link_traceparent, set_error_status};
+use paigasus_telemetry::{add_event, link_traceparent, prepare_trace_ids, set_error_status, set_trace_ids};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -216,7 +216,11 @@ impl RunWorker {
             Err(why) => return interrupted_run(why),
         };
         // Ruling P12: the run span declares the field; the id is recorded once it is resolved.
-        tracing::Span::current().record("paigasus.agent.id", agent.definition.id.as_prn().canonical().as_str());
+        let span = tracing::Span::current();
+        span.record("paigasus.agent.id", agent.definition.id.as_prn().canonical().as_str());
+        // The thread is the Langfuse session and the inbox principal is the user (SMA-798 spec
+        // §7.3). A principal id is metadata, not content, so it goes to every exporter.
+        set_trace_ids(&span, &claim.thread.uuid().to_string(), &agent.principal.as_prn().canonical());
 
         let mut passed: Vec<InboxEvent> = Vec::with_capacity(claim.events.len());
         let mut flagged = Vec::new();
@@ -680,6 +684,8 @@ fn run_span(claim: &Claim, inbox: &InboxId, claim_ms: u64) -> tracing::Span {
         paigasus.run.output_tokens = tracing::field::Empty,
         otel.status_description = tracing::field::Empty,
     );
+    // Before anything starts the span. `run_claim` sets the ids when it knows the principal.
+    prepare_trace_ids(&span);
     span.record("paigasus.run.id", tracing::field::display(claim.run.uuid()));
     span.record("paigasus.inbox.id", tracing::field::display(inbox.uuid()));
     span.record("paigasus.thread.id", tracing::field::display(claim.thread.uuid()));
@@ -2189,6 +2195,18 @@ mod tests {
         assert_eq!(run.attributes["paigasus.inbox.id"], inbox().uuid().to_string());
         assert_eq!(run.attributes["paigasus.thread.id"], c.thread.uuid().to_string());
         assert_eq!(run.parent_span_id, "0000000000000000");
+    }
+
+    /// A run that ends before the model call still holds both Langfuse ids on its root.
+    #[tokio::test(start_paused = true)]
+    async fn a_denied_run_holds_the_langfuse_ids() {
+        let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
+        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: true }), false).await;
+        assert_principal_denied(&r);
+        let spans = cap.spans("a");
+        let run = the_run(&spans);
+        assert_eq!(run.attributes.get(paigasus_telemetry::USER_ID_KEY), Some(&principal().as_prn().canonical()), "{run:?}");
+        assert_eq!(run.attributes.get(paigasus_telemetry::SESSION_ID_KEY), Some(&u(300).to_string()), "{run:?}");
     }
 
     #[test]

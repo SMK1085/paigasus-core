@@ -167,6 +167,7 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
     let state = AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: Arc::new(fake),
         openai: Arc::new(unused_openai()),

@@ -204,11 +204,12 @@ impl Iam for IamClient {
     }
 }
 
-/// Bound one whole unary call by `limit`. `Endpoint::timeout` is not enough: tonic's
-/// `GrpcTimeout` stops when the response HEADERS arrive, and the generated client then decodes
-/// the message and reads the trailers with no bound. So an IAM that sends the headers and then
-/// stalls could hold a request with no limit. On expiry the call is dropped, and the result is
-/// `Status::deadline_exceeded`. `http::auth` maps that code to `503 iam-unavailable`.
+/// Bound one whole unary call by `limit`. This is the only timer of a call. The endpoint has no
+/// `timeout`, and it must not get one. The `GrpcTimeout` of tonic stops when the response HEADERS
+/// arrive, so the generated client could then decode the message and read the trailers with no
+/// bound. A second timer of the same length also races this one: when a poll is late, both timers
+/// are due, and the endpoint timer can win with `Cancelled`. On expiry the call is dropped, and
+/// the result is `Status::deadline_exceeded`. `http::auth` maps that code to `503 iam-unavailable`.
 async fn bounded<T>(limit: Duration, call: impl std::future::Future<Output = Result<T, tonic::Status>>) -> Result<T, IamError> {
     match tokio::time::timeout(limit, call).await {
         Ok(result) => result.map_err(IamError::from),
@@ -277,12 +278,13 @@ fn caller_request<T>(caller: &CallerCredential, body: T) -> Result<Request<T>, I
 /// the TLS connector in `tls_config`, so bad TLS material fails here.
 fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> {
     let endpoint = Channel::from_shared(cfg.grpc_addr.clone()).map_err(|e| IamError::Connect(format!("invalid iam.grpc_addr {:?}: {e}", cfg.grpc_addr)))?;
-    // `timeout` starts only when a call starts on a ready connection. It does not bound the
-    // connect, which the channel makes before that. So `connect_timeout` bounds the TCP connect:
-    // without it, a black-holed IAM address holds each request for the TCP connect timeout of the
-    // OS (about 75 s on macOS, about 2 min on Linux) before the 503.
+    // `bounded` is the only timer of a call. Do not add `Endpoint::timeout` here: it has the same
+    // length, and under load it wins the race with `Cancelled` instead of `DeadlineExceeded`.
+    // `connect_timeout` bounds the TCP connect, which the channel makes in its own task: without
+    // it, a black-holed IAM address holds each request for the TCP connect timeout of the OS
+    // (about 75 s on macOS, about 2 min on Linux) before the 503.
     let call_timeout = Duration::from_millis(cfg.call_timeout_ms);
-    let endpoint = endpoint.connect_timeout(call_timeout).timeout(call_timeout);
+    let endpoint = endpoint.connect_timeout(call_timeout);
 
     let endpoint = match &cfg.tls {
         // `Config::validate` proved that the host is a loopback host. Plain h2c, no TLS.
@@ -581,12 +583,22 @@ mod tests {
     async fn the_call_timeout_bounds_a_silent_h2c_server() {
         let addr = silent_server().await;
         let code = bounded_call(cfg(&format!("http://{addr}"), IamTlsConfig::LoopbackInsecure)).await;
-        assert!(matches!(code, tonic::Code::Unavailable | tonic::Code::DeadlineExceeded | tonic::Code::Cancelled), "{code:?}");
+        assert_eq!(code, tonic::Code::DeadlineExceeded);
+    }
+
+    /// The whole-call bound is the only timer of a call. The thread is blocked past the bound, so every
+    /// timer of the call is due at the next poll. A second timer in the endpoint would win with `Cancelled`.
+    #[tokio::test]
+    async fn a_late_poll_still_gives_deadline_exceeded() {
+        let addr = silent_server().await;
+        let call = tokio::spawn(bounded_call(cfg(&format!("http://{addr}"), IamTlsConfig::LoopbackInsecure)));
+        tokio::time::sleep(Duration::from_millis(SHORT_MS / 2)).await;
+        std::thread::sleep(Duration::from_millis(2 * SHORT_MS));
+        assert_eq!(call.await.expect("the call task"), tonic::Code::DeadlineExceeded);
     }
 
     /// An h2c server that answers every gRPC call with `200` and `application/grpc` headers, and
-    /// then sends no message and no trailers. The endpoint timeout stops at the headers, so only
-    /// the whole-call bound can end such a call.
+    /// then sends no message and no trailers. Only the whole-call bound can end such a call.
     async fn headers_then_stall_server() -> std::net::SocketAddr {
         use axum::body::Body;
         use axum::http::{Response, header};
@@ -632,7 +644,8 @@ mod tests {
                 other => panic!("{name}: expected a DeadlineExceeded Rpc error, got {other:?}"),
             }
         }
-        // Each call waited for its bound, so the headers did arrive and the stall was after them.
+        // Each call waited for its bound. Under load the headers can arrive after the bound, so
+        // the elapsed time does not prove that they arrived.
         assert!(started.elapsed() >= Duration::from_millis(3 * SHORT_MS), "{:?}", started.elapsed());
     }
 

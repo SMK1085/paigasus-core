@@ -113,6 +113,7 @@ async fn the_screen_route_answers_the_contract_request() {
     let app = router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: Some(screen),
         iam: Arc::new(FakeIam),
         openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(10))),
