@@ -208,12 +208,25 @@ pub struct UserSearchQuery {
     pub limit: u64,
 }
 
+/// A batch read of users by PRN. `prns` holds 1..=200 distinct principal PRNs. `scope` is a
+/// node the caller already resolved to its STORED form, as in `UserSearchQuery`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserBatchQuery {
+    pub prns: Vec<PrincipalId>,
+    pub scope: Option<TenancyNodeRef>,
+}
+
 /// Read port for the user directory (SMA-928). A hit is a USER; service accounts never match.
-/// With a scope, a user matches when it holds a membership on the node or on any node below it.
+/// With a scope, a user matches when it holds a membership OR a node role grant on the scope node
+/// or on any node below it. A Root grant never matches a node scope.
 /// A user appears once, however many memberships it has. Order: `(name_key, prn)` in byte order.
 #[async_trait]
 pub trait UserDirectory: Send + Sync {
     async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError>;
+    /// One `UserSummary` for each PRN in `query.prns` that is a USER (never a service account)
+    /// in scope and whose stored `principal.prn` equals `PrincipalId::canonical()`. Every other
+    /// PRN is left out with no error. The order is not defined.
+    async fn get_many(&self, query: &UserBatchQuery) -> Result<Vec<UserSummary>, RepositoryError>;
 }
 
 /// Persistence port for organizations.

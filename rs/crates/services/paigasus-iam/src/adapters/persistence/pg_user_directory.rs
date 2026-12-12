@@ -19,7 +19,7 @@
 
 use super::map_err;
 use async_trait::async_trait;
-use paigasus_iam_core::{PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
+use paigasus_iam_core::{PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
 use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, Value};
 
@@ -108,6 +108,10 @@ impl UserDirectory for PgUserDirectory {
                 })
             })
             .collect()
+    }
+
+    async fn get_many(&self, _query: &UserBatchQuery) -> Result<Vec<UserSummary>, RepositoryError> {
+        Ok(Vec::new()) // Task 3 replaces this
     }
 }
 

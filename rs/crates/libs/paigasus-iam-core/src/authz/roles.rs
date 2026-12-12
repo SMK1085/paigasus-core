@@ -1327,6 +1327,19 @@ mod tests {
         }
     }
 
+    /// SMA-933 spec 6.2: BatchGetUsers and the scoped SearchUsers show grant-only principals to a
+    /// holder of ListMemberships. That shows nothing new only while every such role also holds
+    /// ListRoleGrants at the same node.
+    #[test]
+    fn every_role_that_lists_memberships_also_lists_role_grants() {
+        for r in system_roles() {
+            let src = template_source(&r.key);
+            if src.contains(r#"Action::"ListMemberships""#) {
+                assert!(src.contains(r#"Action::"ListRoleGrants""#), "{} holds ListMemberships but not ListRoleGrants", r.key);
+            }
+        }
+    }
+
     #[test]
     fn system_roles_have_matching_key_and_template_id() {
         for role in system_roles() {
