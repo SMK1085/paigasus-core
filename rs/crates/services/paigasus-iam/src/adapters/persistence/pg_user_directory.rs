@@ -131,7 +131,7 @@ impl UserDirectory for PgUserDirectory {
                 let user = summary_from_row(&row)?;
                 let key = UserSortKey {
                     name_key,
-                    prn: user.principal_id.canonical(),
+                    prn: row.try_get("", "prn").map_err(map_err)?,
                 };
                 Ok(UserSearchHit { user, key })
             })
