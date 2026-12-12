@@ -42,8 +42,43 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 /// The poll interval of the migration wait.
 const MIGRATION_POLL: Duration = Duration::from_secs(2);
 
+/// Dispatch before any runtime is built. `healthcheck` is what the image `HEALTHCHECK` runs: the
+/// image has no shell, so the binary probes itself (the agent-host pattern).
+///
+/// Exit codes: 0 healthy, 1 unhealthy, 2 usage error.
+fn main() -> std::process::ExitCode {
+    match paigasus_observability::health::dispatch(std::env::args().skip(1)) {
+        Ok(paigasus_observability::health::Mode::Serve) => match serve() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Error: {error:?}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+        Ok(paigasus_observability::health::Mode::Healthcheck { path }) => healthcheck(&path),
+        Err(usage) => {
+            eprintln!("{usage}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
+/// Loads the configuration but does not validate it: the probe needs only `http_addr`. The error
+/// text is never printed, because Docker keeps the last health outputs and a configuration error
+/// can name values from the environment.
+fn healthcheck(path: &str) -> std::process::ExitCode {
+    let Ok(config) = Config::load() else {
+        eprintln!("healthcheck: config load failed");
+        return std::process::ExitCode::FAILURE;
+    };
+    match paigasus_observability::health::probe(config.http_addr, path, Duration::from_secs(2)) {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) | Err(_) => std::process::ExitCode::FAILURE,
+    }
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
     paigasus_logging::init(SERVICE, &config.log_level);
     config.validate()?;
