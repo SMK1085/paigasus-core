@@ -4,15 +4,68 @@
 //! on its own. The decision to skip or to fail when Docker is missing lives once, in
 //! `paigasus_test_docker::start_or_skip`.
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use paigasus_egress_core::{HostPattern, KeyId, KeyRing};
+use paigasus_egress_proxy::config::EgressLimits;
+use paigasus_egress_proxy::registry::RegistryDeps;
+use paigasus_egress_proxy::store::EgressStore;
 use sea_orm::{Database, DatabaseConnection};
 use testcontainers::{ContainerAsync, ImageExt as _};
 use testcontainers_modules::postgres::Postgres;
+use zeroize::Zeroizing;
 
 // Only some test binaries seed the agent-host schema.
 #[allow(dead_code, reason = "used by the binaries that need the agent-host schema")]
 pub mod schema;
+// Only some test binaries send control frames.
+#[allow(dead_code, reason = "used by the binaries that talk to the control socket")]
+pub mod control_client;
+
+/// The key ring of the tests: one key of byte `byte`.
+#[allow(dead_code, reason = "used by the binaries that build a registry")]
+pub fn ring_of(byte: u8) -> Arc<KeyRing> {
+    let key = [byte; 32];
+    Arc::new(KeyRing::new(vec![Zeroizing::new(key)], &KeyId::of(&key).to_hex()).expect("a key ring"))
+}
+
+/// The limits of the tests: ports 443 and 8443, `10.0.0.0/8`, the operator domains `api.test`
+/// and `*.cdn.test`.
+#[allow(dead_code, reason = "used by the binaries that build a registry")]
+pub fn test_limits() -> EgressLimits {
+    EgressLimits {
+        allow_domains: ["api.test:443", "*.cdn.test:443"].iter().map(|s| s.parse::<HostPattern>().expect("a pattern")).collect(),
+        allowed_ports: vec![443, 8443],
+        allow_private_cidrs: vec!["10.0.0.0/8".parse().expect("a network")],
+        deny_cidrs: Vec::new(),
+        strip_headers: Vec::new(),
+        max_runs: 256,
+        max_connections_per_run: 64,
+    }
+}
+
+/// The one builder of `RegistryDeps` for every test binary (ruling F22). The key ring is
+/// `ring_of(9)`, the holder prefix `podA/`, the worker uid the own uid.
+#[allow(dead_code, reason = "used by the binaries that build a registry")]
+pub fn test_deps(store: Arc<dyn EgressStore>, runs_dir: PathBuf) -> RegistryDeps {
+    RegistryDeps {
+        store,
+        ring: ring_of(9),
+        limits: Arc::new(test_limits()),
+        runs_dir,
+        worker_uid: nix::unistd::getuid().as_raw(),
+        holder_prefix: "podA/".to_owned(),
+    }
+}
+
+/// A temporary directory under `/tmp`. A Unix socket path holds at most 103 bytes on macOS, and
+/// `$TMPDIR` there is already 49 bytes long.
+#[allow(dead_code, reason = "used by the binaries that bind run sockets")]
+pub fn short_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").expect("a temporary directory")
+}
 
 /// How long a fresh Postgres container has to accept connections.
 const PG_READY_BUDGET: Duration = Duration::from_secs(90);
@@ -32,6 +85,7 @@ pub async fn migrated_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseCo
 
 /// An empty Postgres and a connection to it, or `None` when the Docker policy skips. It returns
 /// once the server accepts a connection: the image logs "ready" once before a restart.
+#[allow(dead_code, reason = "used by the Postgres-backed binaries")]
 pub async fn start_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
     let node = paigasus_test_docker::start_or_skip(Postgres::default().with_tag("16-alpine"), "start_postgres").await?;
     let port = paigasus_test_docker::try_mapped_port(&node, 5432, "postgres", PG_PORT_BUDGET).await.expect("postgres port");

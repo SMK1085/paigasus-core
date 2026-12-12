@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::StreamExt as _;
 use paigasus_egress_core::control::{FRAME_LENGTH_BYTES, MAX_FRAME_BYTES};
-use paigasus_egress_core::{ControlErrorCode, ControlRequest, ControlResponse, ControlResult, CredentialAad, PlaintextB64, SealedBlob, Sealer, SealerError};
+use paigasus_egress_core::{ControlErrorCode, ControlOk, ControlRequest, ControlResponse, ControlResult, CredentialAad, PlaintextB64, SealedBlob, Sealer, SealerError};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
@@ -52,11 +52,16 @@ impl SidecarSealer {
             return Err(SealerError::Unavailable);
         }
         match response.result {
-            ControlResult::Ok { sealed } => sealed.to_blob().ok_or(SealerError::Unavailable),
+            ControlResult::Ok(ControlOk::Sealed(sealed)) => sealed.to_blob().ok_or(SealerError::Unavailable),
+            // An answer to another request kind is a broken sidecar, not a refusal.
+            ControlResult::Ok(_) => Err(SealerError::Unavailable),
             ControlResult::Error { code } => Err(SealerError::Refused(match code {
                 ControlErrorCode::BadRequest => "bad_request",
                 ControlErrorCode::SealFailed => "seal_failed",
                 ControlErrorCode::Internal => "internal",
+                ControlErrorCode::Capacity => "capacity",
+                ControlErrorCode::Refused => "refused",
+                ControlErrorCode::StoreUnavailable => "store_unavailable",
             })),
         }
     }
@@ -123,7 +128,7 @@ mod tests {
     use std::time::Instant;
 
     use futures::SinkExt as _;
-    use paigasus_egress_core::SealedReply;
+    use paigasus_egress_core::{RegisteredReply, SealedReply};
     use tokio::net::UnixListener;
     use tokio_util::bytes::Bytes;
     use tokio_util::codec::Framed;
@@ -164,7 +169,9 @@ mod tests {
             let (stream, _) = listener.accept().await.expect("accept");
             let mut framed = Framed::new(stream, codec());
             let frame = framed.next().await.expect("a frame").expect("a good frame");
-            let ControlRequest::Seal { id, plaintext_b64, .. } = serde_json::from_slice(&frame).expect("a request");
+            let ControlRequest::Seal { id, plaintext_b64, .. } = serde_json::from_slice(&frame).expect("a request") else {
+                panic!("not a seal request");
+            };
             assert_eq!(&plaintext_b64.decode().expect("base64")[..], b"0123456789abcdef-secret");
             match reply(id) {
                 Some(response) => {
@@ -181,12 +188,10 @@ mod tests {
     fn ok_reply(id: String) -> ControlResponse {
         ControlResponse {
             id,
-            result: ControlResult::Ok {
-                sealed: SealedReply::from_blob(&SealedBlob {
-                    key_id: "66687aadf862bd77".into(),
-                    bytes: vec![1, 2, 3, 0xff],
-                }),
-            },
+            result: ControlResult::Ok(ControlOk::Sealed(SealedReply::from_blob(&SealedBlob {
+                key_id: "66687aadf862bd77".into(),
+                bytes: vec![1, 2, 3, 0xff],
+            }))),
         }
     }
 
@@ -205,6 +210,9 @@ mod tests {
             (ControlErrorCode::BadRequest, "bad_request"),
             (ControlErrorCode::SealFailed, "seal_failed"),
             (ControlErrorCode::Internal, "internal"),
+            (ControlErrorCode::Capacity, "capacity"),
+            (ControlErrorCode::Refused, "refused"),
+            (ControlErrorCode::StoreUnavailable, "store_unavailable"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let path = sidecar(&dir, move |id| {
@@ -215,6 +223,22 @@ mod tests {
             });
             let err = SidecarSealer::new(path, Duration::from_secs(5)).seal(&aad(), secret()).await.expect_err("a refusal");
             assert_eq!(err, SealerError::Refused(text));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_registered_reply_to_a_seal_is_unavailable() {
+        for ok in [
+            ControlOk::Registered(RegisteredReply {
+                socket_path: "/r/x.sock".into(),
+                ca_pem: "pem".into(),
+            }),
+            ControlOk::Unregistered {},
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = sidecar(&dir, move |id| Some(ControlResponse { id, result: ControlResult::Ok(ok) }));
+            let err = SidecarSealer::new(path, Duration::from_secs(5)).seal(&aad(), secret()).await.expect_err("not a seal answer");
+            assert_eq!(err, SealerError::Unavailable);
         }
     }
 

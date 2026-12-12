@@ -16,7 +16,7 @@ mod psl;
 pub mod seal;
 mod validate;
 
-pub use control::{ControlErrorCode, ControlRequest, ControlResponse, ControlResult, PlaintextB64, SealedReply};
+pub use control::{ControlErrorCode, ControlOk, ControlRequest, ControlResponse, ControlResult, PlaintextB64, RegisteredReply, SealedReply};
 pub use credential::{Binding, ClientAuth, CredentialDraft, CredentialKind, CredentialSecret, CredentialState, HeaderFormat, OperatorLimits};
 pub use host::{HostError, HostPattern, HostRules, check_dns_name, covered_by, overlaps, parse_domain_pattern, parse_host_pattern};
 pub use layer::{EgressPolicy, EgressPolicyLayer, InjectError, Injector, MaskSkipped, TokenStamp};

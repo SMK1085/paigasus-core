@@ -96,3 +96,31 @@ pub async fn credential_state(db: &DatabaseConnection, id: u128) -> (String, Str
         .expect("row");
     (row.try_get("", "state").expect("state"), row.try_get("", "updated_by").expect("updated_by"))
 }
+
+/// A credential row with a real sealed blob and its key id.
+#[allow(clippy::too_many_arguments, reason = "one argument per column of the seed")]
+pub async fn seed_sealed_credential(db: &DatabaseConnection, id: Uuid, (org, principal): (Uuid, Uuid), name: &str, generation: i64, state: &str, hosts: &[&str], (key_id, sealed): (&str, &[u8])) {
+    let hosts: Vec<String> = hosts.iter().map(|h| (*h).to_owned()).collect();
+    exec(
+        db,
+        "INSERT INTO credential (id, org_id, principal_id, name, kind, generation, hosts, allow_wildcard, state, sealed, key_id, created_by, updated_by) \
+         VALUES ($1, $2, $3, $4, 'static_header', $5, $6, false, $7, $8, $9, 'seed', 'seed')",
+        [
+            id.into(),
+            org.into(),
+            principal.into(),
+            name.into(),
+            generation.into(),
+            hosts.into(),
+            state.into(),
+            sealed.to_vec().into(),
+            key_id.into(),
+        ],
+    )
+    .await;
+}
+
+/// Run one SQL statement with no parameter.
+pub async fn sql(db: &DatabaseConnection, statement: &str) {
+    exec(db, statement, []).await;
+}

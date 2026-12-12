@@ -113,6 +113,11 @@ impl RunCa {
         &self.ca_pem
     }
 
+    /// The end of the CA and of every leaf.
+    pub fn not_after(&self) -> DateTime<Utc> {
+        self.not_after
+    }
+
     /// The CA certificate in DER form.
     pub fn ca_der(&self) -> &CertificateDer<'static> {
         &self.ca_der

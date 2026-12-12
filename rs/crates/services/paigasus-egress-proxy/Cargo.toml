@@ -25,6 +25,7 @@ paigasus-observability = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 # `control` — the length-prefixed frames of the control socket.
+# `registry` — the `CancellationToken` of a run (no feature needed).
 tokio-util = { workspace = true, features = ["codec"] }
 futures = { workspace = true }
 serde = { workspace = true }
@@ -55,6 +56,8 @@ rustls = { workspace = true }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 # `ca` — rcgen takes its validity dates as `time::OffsetDateTime`.
 time = "0.3"
+# `metrics` — the sidecar counters and gauges (spec §8.10).
+metrics = { workspace = true }
 
 [dev-dependencies]
 # figment's `Jail` test helper is feature-gated. It is a dev-dependency only.
@@ -68,6 +71,8 @@ testcontainers-modules = { version = "0.15", default-features = false, features 
 tempfile = "3"
 # `tests/support` applies the real agent-host migrations (decision D1).
 paigasus-agent-host = { workspace = true }
+# `debugging`: the `DebuggingRecorder` of the metric tests.
+metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 
 [lints]
 workspace = true

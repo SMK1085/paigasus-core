@@ -5,8 +5,8 @@
 //! 1. load the configuration, 2. start logging, 3. validate the configuration, 4. refuse uid 0,
 //!    the worker uid and an empty `HOSTNAME`, 5. harden the process, 6. load the key ring,
 //!    7. serve HTTP (health and metrics), 8. connect to the database, 9. wait for the agent-host
-//!    migration, 10. clear `runs_dir`, 11. bind the control socket, 12. report ready, 13. serve
-//!    the control socket until SIGTERM or Ctrl-C.
+//!    migration, 10. clear `runs_dir`, 11. build the run registry, 12. bind the control socket,
+//!    13. report ready, 14. serve the control socket until SIGTERM or Ctrl-C.
 //!
 //! The configuration loads before logging, because the log level comes from it.
 
@@ -20,7 +20,10 @@ use paigasus_egress_proxy::control::{bind_control_socket, clear_runs_dir, serve_
 use paigasus_egress_proxy::hardening::{check_identity, harden_process};
 use paigasus_egress_proxy::http::router;
 use paigasus_egress_proxy::keys::load_keyring;
+use paigasus_egress_proxy::metrics::prime_all;
 use paigasus_egress_proxy::migrations::wait_for_migrations;
+use paigasus_egress_proxy::registry::{RegistryDeps, RunRegistry};
+use paigasus_egress_proxy::store::PgEgressStore;
 use tokio::sync::watch;
 
 const SERVICE: &str = "paigasus-egress-proxy";
@@ -41,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let ready = Arc::new(AtomicBool::new(false));
     let metrics = paigasus_observability::init(SERVICE);
+    prime_all();
     let http_listener = tokio::net::TcpListener::bind(config.http_addr)
         .await
         .with_context(|| format!("bind the HTTP listener on {}", config.http_addr))?;
@@ -70,11 +74,20 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     clear_runs_dir(&config.runs_dir).with_context(|| format!("clear runs_dir {}", config.runs_dir.display()))?;
+    // `check_identity` refused an empty `HOSTNAME`; the registry refuses an empty prefix too.
+    let registry = RunRegistry::new(RegistryDeps {
+        store: Arc::new(PgEgressStore::new(db)),
+        ring,
+        limits: Arc::new(config.limits()),
+        runs_dir: config.runs_dir.clone(),
+        worker_uid: config.worker_uid,
+        holder_prefix: format!("{}/", hostname.unwrap_or_default()),
+    });
     let listener = bind_control_socket(&config.control_socket).with_context(|| format!("bind the control socket {}", config.control_socket.display()))?;
     ready.store(true, Ordering::Release);
     tracing::info!(control_socket = %config.control_socket.display(), "ready");
 
-    serve_control(listener, config.worker_uid, ring, shutdown_rx).await;
+    serve_control(listener, registry, shutdown_rx).await;
     ready.store(false, Ordering::Release);
     let _ = std::fs::remove_file(&config.control_socket);
     signal.abort();
