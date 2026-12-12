@@ -467,7 +467,8 @@ impl McpProxy {
         }
     }
 
-    /// The 200 answer to a `POST`: [`Self::answer_of`] under a guard for the session of `initialize`.
+    /// The 200 answer to a `POST`: [`Self::answer_of`] under a guard for the new session of `initialize`.
+    /// A session id that equals the `Mcp-Session-Id` of the client is not new: the guard stays off.
     /// From the answer head until the answer goes to the client, a dropped request future still
     /// ends the session. The guard is disarmed only when the answer carries the session to the
     /// client. In every other case (a refusal, an error, an answer that is dropped) it sends the
@@ -483,22 +484,28 @@ impl McpProxy {
         slot: Option<StreamGuard>,
         held: Option<Held>,
     ) -> Result<McpAnswer, GatewayError> {
-        let mut guard = response.head.session.clone().filter(|_| sent_class == Class::Initialize).map(|session| {
-            // The version of the client when it is supported, else `NEWEST_VERSION`.
-            let version = headers
-                .version
-                .clone()
-                .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
-                .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
-            SessionGuard {
-                clients: Arc::clone(&self.clients),
-                org: call.org,
-                url: call.route.url.clone(),
-                credential: headers.authorization.clone(),
-                version,
-                session: Some(session),
-            }
-        });
+        let mut guard = response
+            .head
+            .session
+            .clone()
+            // A session id that the client sent and the server repeats is the client's: never close it.
+            .filter(|session| sent_class == Class::Initialize && headers.session.as_ref() != Some(session))
+            .map(|session| {
+                // The version of the client when it is supported, else `NEWEST_VERSION`.
+                let version = headers
+                    .version
+                    .clone()
+                    .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
+                    .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
+                SessionGuard {
+                    clients: Arc::clone(&self.clients),
+                    org: call.org,
+                    url: call.route.url.clone(),
+                    credential: headers.authorization.clone(),
+                    version,
+                    session: Some(session),
+                }
+            });
         let result = self.answer_of(call, headers, sent, sent_class, response, slot, held).await;
         if let Some(guard) = guard.as_mut() {
             if matches!(&result, Ok(McpAnswer::Body { session: Some(_), .. } | McpAnswer::Stream { session: Some(_), .. })) {

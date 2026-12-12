@@ -590,6 +590,24 @@ async fn wait_for_delete(h: &Harness, session: &str, within: Duration) -> Option
     }
 }
 
+/// Poll `req` until the gateway has the answer head of the server (one upstream sample), then drop
+/// it: the client leaves. The gateway records the sample when the head arrives, and the guard of the
+/// session is set in the same poll, so the drop never comes before the guard.
+async fn leave_after_the_head(h: &Harness, snapshotter: &Snapshotter, req: Request<Body>, name: &str) {
+    let mut req = Box::pin(h.app.clone().oneshot(req));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut got = 0;
+    while got < 1 {
+        tokio::select! {
+            _ = req.as_mut() => panic!("{name}: the request ended before the client left"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        got += upstream_samples(snapshotter);
+        assert!(tokio::time::Instant::now() < deadline, "{name}: the answer head never arrived");
+    }
+    drop(req);
+}
+
 /// A client that goes away while the server holds the body of the `initialize` answer back: the
 /// session that the answer head gave still ends, with one `DELETE`.
 #[tokio::test]
@@ -605,16 +623,75 @@ async fn a_client_that_leaves_during_the_initialize_body_ends_the_session() {
         ("SSE", Reply::sse(sse_first).then(Duration::ZERO, sse_rest).gated(gate.clone())),
     ];
     for (name, reply) in cases {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
         let reply = reply.header("mcp-session-id", "s-gone");
         let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
-        let aborted = tokio::time::timeout(Duration::from_millis(600), send(&h.app, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE))).await;
-        assert!(aborted.is_err(), "{name}: the request was still waiting for the body when the client left");
+        leave_after_the_head(&h, &snapshotter, request("POST", "github", &[("mcp-protocol-version", "")], INITIALIZE), name).await;
         let delete = wait_for_delete(&h, "s-gone", Duration::from_secs(5)).await;
         let delete = delete.unwrap_or_else(|| panic!("{name}: no DELETE for the session: {:?}", h.mock.recorded()));
         assert_eq!(delete.header("authorization"), Some(CRED), "{name}");
+        assert_eq!(delete.header("mcp-protocol-version"), Some(VERSION), "{name}");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(h.mock.recorded().iter().filter(|r| r.method == "DELETE").count(), 1, "{name}: one DELETE");
     }
+}
+
+/// A client that sends `initialize` with its live session `s-live`, and a server that repeats `s-live`:
+/// the gateway never closes a session that the client already had. The client leaves during the
+/// body, or the answer is refused: no `DELETE`. The check waits 400 ms after the last event.
+#[tokio::test]
+async fn a_repeated_session_id_is_never_closed() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let held = init_result("2025-11-25");
+    let (first, rest) = held.split_at(10);
+    let (first, rest) = (first.to_owned(), rest.to_owned());
+    // (name, the server reply, does the client leave during the body)
+    let cases: Vec<(&str, Reply, bool)> = vec![
+        ("leaves during the JSON body", Reply::json(first).then(Duration::ZERO, rest).gated(gate.clone()), true),
+        ("refused version", Reply::json(init_result("2025-03-26")), false),
+        ("malformed answer", Reply::json("{not json"), false),
+    ];
+    let mut closed: Vec<&str> = Vec::new();
+    for (name, reply, leaves) in cases {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let reply = reply.header("mcp-session-id", "s-live");
+        let h = harness(Opts::default(), move |r| if r.method == "DELETE" { Reply::status(200) } else { reply.clone() }).await;
+        let req = request("POST", "github", &[("mcp-protocol-version", ""), ("mcp-session-id", "s-live")], INITIALIZE);
+        if leaves {
+            leave_after_the_head(&h, &snapshotter, req, name).await;
+        } else {
+            let sent = send(&h.app, req).await;
+            assert_eq!(sent.status, StatusCode::OK, "{name}: {}", sent.text());
+        }
+        if wait_for_delete(&h, "s-live", Duration::from_millis(400)).await.is_some() {
+            closed.push(name);
+        }
+    }
+    assert!(closed.is_empty(), "the live session was closed in these cases: {closed:?}");
+}
+
+/// A client with an old session `s-old` and a server that gives a new one: the new session is not
+/// the client's, so a refused answer ends it with one `DELETE`.
+#[tokio::test]
+async fn a_new_session_id_is_closed_when_the_answer_is_refused() {
+    let h = harness(Opts::default(), |r| {
+        if r.method == "DELETE" {
+            Reply::status(200)
+        } else {
+            Reply::json(init_result("2025-03-26")).header("mcp-session-id", "s-new")
+        }
+    })
+    .await;
+    let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", ""), ("mcp-session-id", "s-old")], INITIALIZE)).await;
+    assert_eq!(sent.json()["error"]["data"]["reason"], "mcp-protocol-unsupported", "{}", sent.text());
+    let recorded = h.mock.recorded();
+    let deletes: Vec<_> = recorded.iter().filter(|r| r.method == "DELETE").collect();
+    assert_eq!(deletes.len(), 1, "{recorded:?}");
+    assert_eq!(deletes[0].header("mcp-session-id"), Some("s-new"));
 }
 
 /// A successful `initialize` hands the session to the client: no `DELETE` arrives, neither at once
