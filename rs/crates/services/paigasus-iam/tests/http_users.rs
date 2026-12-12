@@ -700,3 +700,118 @@ async fn lookup_for_membership_finds_by_exact_email_for_the_org_admin_over_http(
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
+
+// --- SMA-933: POST /v1/users/batch-get -------------------------------------------------------
+
+/// An unscoped batch read is Root-only: 403 for a principal with no grant, 200 for a `platform_admin`.
+#[tokio::test]
+async fn batch_get_is_root_only_without_a_scope_over_http() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db).await;
+    let plain = idp.bearer("http-batch-plain", Some("http-batch-plain@example.com"), "paigasus", 3600);
+    let plain_prn = provision(&state, &plain).await;
+    let admin = idp.bearer("http-batch-admin", Some("http-batch-admin@example.com"), "paigasus", 3600);
+    let admin_prn = provision_platform_admin(&state, &admin).await;
+
+    let body = json!({"principal_prns": [plain_prn, admin_prn]});
+    let (status, resp) = send(&app, "POST", "/v1/users/batch-get", Some(body.clone()), Some(plain.as_str())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{resp}");
+
+    let (status, resp) = send(&app, "POST", "/v1/users/batch-get", Some(body), Some(admin.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let mut found: Vec<&str> = resp["users"].as_array().unwrap().iter().map(|u| u["prn"].as_str().unwrap()).collect();
+    found.sort_unstable();
+    let mut expected = vec![plain_prn.as_str(), admin_prn.as_str()];
+    expected.sort_unstable();
+    assert_eq!(found, expected, "{resp}");
+}
+
+/// The caller holds `org_admin` on org A only. Scope A returns the member and the grant holder,
+/// never the member of org B. Scope B is 403.
+#[tokio::test]
+async fn batch_get_with_an_org_scope_returns_members_and_grant_holders_over_http() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let member_db = db.clone();
+    let (app, state, idp) = app_with_state(db).await;
+    let admin = idp.bearer("http-batch-root", Some("http-batch-root@example.com"), "paigasus", 3600);
+    provision_platform_admin(&state, &admin).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let actor = idp.bearer("http-batch-actor", Some("http-batch-actor@example.com"), "paigasus", 3600);
+    let actor_prn = provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+
+    let mut prns = Vec::new();
+    for email in ["http-batch-in-a@example.com", "http-batch-in-b@example.com"] {
+        let (status, body) = send(&app, "POST", "/v1/users", Some(json!({"email": email, "display_name": "U"})), Some(admin.as_str())).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        prns.push(body["principal_prn"].as_str().unwrap().to_string());
+    }
+    support::seed_member(&member_db, &prns[0], &org_a).await;
+    support::seed_member(&member_db, &prns[1], &org_b).await;
+
+    let asked = json!({"scope_prn": org_a.canonical(), "principal_prns": [prns[0], prns[1], actor_prn]});
+    let (status, body) = send(&app, "POST", "/v1/users/batch-get", Some(asked), Some(actor.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut found: Vec<&str> = body["users"].as_array().unwrap().iter().map(|u| u["prn"].as_str().unwrap()).collect();
+    found.sort_unstable();
+    let mut expected = vec![actor_prn.as_str(), prns[0].as_str()];
+    expected.sort_unstable();
+    assert_eq!(found, expected, "the member of org A and the org_admin grantee, never the member of org B");
+
+    let asked = json!({"scope_prn": org_b.canonical(), "principal_prns": [prns[1]]});
+    let (status, body) = send(&app, "POST", "/v1/users/batch-get", Some(asked), Some(actor.as_str())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "an org admin cannot read another org: {body}");
+}
+
+/// Authorization comes before input checks: a caller with no right gets 403 for every bad input.
+#[tokio::test]
+async fn batch_get_denied_caller_with_bad_input_gets_403_over_http() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db).await;
+    let org_a = support::seed_org_ref(&state.db).await;
+    let org_b = support::seed_org_ref(&state.db).await;
+    let actor = idp.bearer("http-batch-deny", Some("http-batch-deny@example.com"), "paigasus", 3600);
+    let actor_prn = provision(&state, &actor).await;
+    support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+
+    let scope = org_b.canonical();
+    let too_many: Vec<String> = (0..201).map(|_| actor_prn.clone()).collect();
+    for body in [
+        json!({"scope_prn": scope, "principal_prns": []}),
+        json!({"scope_prn": scope, "principal_prns": too_many}),
+        json!({"scope_prn": scope}),
+        json!({}),
+    ] {
+        let (status, resp) = send(&app, "POST", "/v1/users/batch-get", Some(body.clone()), Some(actor.as_str())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body} -> {resp}");
+    }
+}
+
+/// A caller with the right gets 400 and the reason for bad input.
+#[tokio::test]
+async fn batch_get_bad_input_gets_400_with_the_reason_over_http() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db).await;
+    let admin = idp.bearer("http-batch-bad", Some("http-batch-bad@example.com"), "paigasus", 3600);
+    let admin_prn = provision_platform_admin(&state, &admin).await;
+
+    let too_many: Vec<String> = (0..201).map(|_| admin_prn.clone()).collect();
+    for (body, code) in [
+        (json!({}), "invalid-pagination"),
+        (json!({"principal_prns": too_many}), "invalid-pagination"),
+        (json!({"principal_prns": ["nope"]}), "invalid-prn"),
+    ] {
+        let (status, resp) = send(&app, "POST", "/v1/users/batch-get", Some(body.clone()), Some(admin.as_str())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {resp}");
+        assert_eq!(resp["error"]["code"], code, "{body} -> {resp}");
+    }
+}

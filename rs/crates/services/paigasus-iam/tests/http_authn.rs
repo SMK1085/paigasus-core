@@ -465,6 +465,8 @@ async fn every_protected_v1_route_requires_bearer() {
         // users.rs (SMA-928)
         ("POST", "/v1/users/search".to_string()),
         ("POST", "/v1/users/lookup-for-membership".to_string()),
+        // users.rs (SMA-933)
+        ("POST", "/v1/users/batch-get".to_string()),
         ("POST", format!("/v1/users/{id}/external-identities")),
         ("POST", format!("/v1/users/{id}/external-identities/{id}/unlink")),
         ("POST", format!("/v1/users/{id}/email")),
