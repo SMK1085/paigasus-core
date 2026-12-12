@@ -2,16 +2,22 @@
 
 //! The per-run CA and its leaf certificates (SMA-921, spec section on the run CA).
 //!
-//! A run gets its own CA. The CA is limited by X.509 name constraints to the hosts of that run, so
-//! even a stolen CA key cannot sign a certificate for any other host. The CA has `pathLenConstraint`
-//! 0, so it cannot sign a second-level CA. The agent trusts only this CA, and only for this run.
+//! A run gets its own CA. The CA carries X.509 name constraints: the permitted DNS subtrees are
+//! the hosts of the run (`invalid` when there are none), and `0.0.0.0/0` and `::/0` are excluded.
+//! A client that enforces name constraints refuses a leaf outside the subtrees. webpki does this on
+//! the full chain. A stolen CA key can still sign any certificate; a client that does not enforce
+//! the constraints would accept it.
 //!
-//! Residual: `rcgen::KeyPair` keeps a copy of the PKCS#8 key bytes and does not zeroize them on
-//! drop. The `Issuer` of the CA key owns such a `KeyPair` until the `RunCa` drops. The CA PKCS#8
-//! DER that this module creates is held in a `Zeroizing` buffer and is cleared at once. A leaf
-//! `KeyPair` has the same property for the time of one `leaf` call. The patch of rcgen is out of
-//! scope. A core dump is disabled by the hardening of the sidecar, so the residual is in memory
-//! only.
+//! The CA declares `pathLenConstraint` 0 and a validity end. webpki (rustls 0.23.48) does not
+//! enforce the path length or the validity of a trust anchor (measured). These two are
+//! declarations only. The guarantees rest on the key staying in the sidecar, on the name
+//! constraints and on the per-run bundle. The bundle that the agent trusts also holds the WebPKI
+//! roots (spec section 9.2), so the agent does not trust only this CA.
+//!
+//! Residual: `rcgen` 0.14 `KeyPair` keeps its PKCS#8 DER in a plain `Vec` and does not zeroize it
+//! on drop. The CA `Issuer` owns such a `KeyPair` until the `RunCa` drops. A leaf `KeyPair`
+//! and the `PrivatePkcs8KeyDer` that the leaf signing key is loaded from are plain copies too.
+//! The patch of rcgen is out of scope. Core dumps are off (`hardening.rs`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,7 +28,6 @@ use rcgen::{BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::CertifiedKey;
 use time::OffsetDateTime;
-use zeroize::Zeroizing;
 
 /// The most leaf certificates one run may mint (spec limits).
 pub const MAX_LEAVES_PER_RUN: usize = 256;
@@ -141,8 +146,7 @@ impl RunCa {
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let key = KeyPair::generate().map_err(|_| CaError::Build)?;
         let cert = params.signed_by(&key, &self.issuer).map_err(|_| CaError::Build)?;
-        let key_der = Zeroizing::new(key.serialize_der());
-        let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der.to_vec()));
+        let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let signing = paigasus_tls::provider().key_provider.load_private_key(private).map_err(|_| CaError::Build)?;
         Ok(CertifiedKey::new(vec![cert.der().clone()], signing))
     }
