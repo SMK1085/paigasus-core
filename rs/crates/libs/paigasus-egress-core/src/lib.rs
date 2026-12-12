@@ -16,7 +16,7 @@ mod validate;
 pub use control::{ControlErrorCode, ControlRequest, ControlResponse, ControlResult, PlaintextB64, SealedReply};
 pub use credential::{Binding, ClientAuth, CredentialDraft, CredentialKind, CredentialSecret, CredentialState, HeaderFormat, OperatorLimits};
 pub use host::{HostError, HostPattern, HostRules, check_dns_name, covered_by, overlaps, parse_domain_pattern, parse_host_pattern};
-pub use policy::{ALWAYS_STRIPPED, Authority, AuthorityError, Denial, HeaderPolicy, Injection, InjectionError, check_request, parse_connect};
+pub use policy::{ALWAYS_STRIPPED, Authority, AuthorityError, Denial, HeaderPolicy, Injection, InjectionError, UriError, check_request, parse_connect};
 pub use ports::{CredentialRecord, CredentialVault, DisplayColumns, NewCredentialRow, ReplaceCredentialRow, Sealer, SealerError, StateChange, Unsealer, VaultError};
 pub use seal::{AccessTokenAad, CredentialAad, KeyId, KeyRing, KeyRingError, OpenError, SealError, SealedBlob, SealedCredential};
 pub use validate::{DEFAULT_TOKEN_LIFETIME_SECS, FieldError, MAX_HOSTS_PER_CREDENTIAL, MIN_SECRET_LEN, PLACEHOLDER_VALUE, find_overlap, validate_draft, validate_name};

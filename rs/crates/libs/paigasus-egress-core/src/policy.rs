@@ -43,9 +43,9 @@ impl Authority {
     /// authority. A missing port means 443.
     pub fn same_as(&self, value: &str) -> bool {
         let (host, port) = match value.rsplit_once(':') {
-            Some((host, port)) => match port.parse::<u16>() {
-                Ok(port) => (host, port),
-                Err(_) => return false,
+            Some((host, port)) => match parse_port(port) {
+                Some(port) => (host, port),
+                None => return false,
             },
             None => (value, 443),
         };
@@ -64,6 +64,14 @@ impl fmt::Display for Authority {
     }
 }
 
+/// A port of ASCII digits only. `u16::from_str` also accepts a leading `+`.
+fn parse_port(s: &str) -> Option<u16> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 fn normalize_host(host: &str) -> String {
     let host = host.to_ascii_lowercase();
     match host.strip_suffix('.') {
@@ -80,9 +88,9 @@ pub fn parse_connect(target: &str) -> Result<Authority, AuthorityError> {
     if host.contains('[') || host.contains(':') {
         return Err(AuthorityError::IpLiteral);
     }
-    let port = match port.parse::<u16>() {
-        Ok(0) | Err(_) => return Err(AuthorityError::Invalid),
-        Ok(port) => port,
+    let port = match parse_port(port) {
+        Some(0) | None => return Err(AuthorityError::Invalid),
+        Some(port) => port,
     };
     let host = normalize_host(host);
     check_dns_name(&host).map_err(|e| match e {
@@ -139,6 +147,10 @@ pub fn check_request(connect: &Authority, sni: &str, parts: &http::request::Part
 }
 
 fn check_method(parts: &http::request::Parts) -> Result<(), Denial> {
+    // The asterisk form (`OPTIONS *`) has no path to forward.
+    if parts.uri.path_and_query().is_some_and(|p| p.as_str() == "*") {
+        return Err(Denial::Method);
+    }
     let method = parts.method.as_str();
     if ["TRACE", "TRACK", "CONNECT"].iter().any(|m| method.eq_ignore_ascii_case(m)) {
         return Err(Denial::Method);
@@ -271,7 +283,7 @@ const HOP_BY_HOP: [&str; 9] = [
     "upgrade",
 ];
 
-/// The header rules of the proxy. `extra` holds the `strip_headers` of the credential.
+/// The header rules of the proxy. `extra` holds the header names of the sidecar setting `egress.strip_headers`.
 #[derive(Debug, Clone, Default)]
 pub struct HeaderPolicy {
     extra: Vec<HeaderName>,
@@ -284,7 +296,7 @@ impl HeaderPolicy {
 
     /// Rewrite the request for the upstream. Without an injection (an egress domain) the agent
     /// headers stay, except the hop-by-hop ones.
-    pub fn prepare(&self, parts: &mut http::request::Parts, connect: &Authority, injection: Option<&Injection>) {
+    pub fn prepare(&self, parts: &mut http::request::Parts, connect: &Authority, injection: Option<&Injection>) -> Result<(), UriError> {
         let websocket = parts.headers.contains_key(UPGRADE) && is_websocket_upgrade(parts);
         remove_hop_by_hop(&mut parts.headers);
         parts.headers.remove(HOST);
@@ -292,7 +304,7 @@ impl HeaderPolicy {
             parts.headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
             parts.headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
         }
-        parts.uri = https_uri(connect, &parts.uri);
+        parts.uri = https_uri(connect, &parts.uri)?;
         if let Some(injection) = injection {
             for name in ALWAYS_STRIPPED {
                 parts.headers.remove(name);
@@ -304,6 +316,7 @@ impl HeaderPolicy {
             parts.headers.insert(injection.name.clone(), injection.value.clone());
             parts.headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
         }
+        Ok(())
     }
 }
 
@@ -323,12 +336,19 @@ fn remove_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-fn https_uri(connect: &Authority, old: &Uri) -> Uri {
+/// The upstream URI cannot be built. The request must not be forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the upstream URI cannot be built")]
+pub struct UriError;
+
+/// `https://<connect><path-and-query>`, built from parts so that the authority is the `CONNECT`
+/// authority and nothing else. An asterisk-form target is an error.
+fn https_uri(connect: &Authority, old: &Uri) -> Result<Uri, UriError> {
     let path = old.path_and_query().map_or("/", |p| p.as_str());
-    format!("https://{connect}{path}")
-        .parse()
-        .or_else(|_| format!("https://{connect}/").parse())
-        .unwrap_or_else(|_| old.clone())
+    if path == "*" {
+        return Err(UriError);
+    }
+    Uri::builder().scheme("https").authority(connect.to_string()).path_and_query(path).build().map_err(|_| UriError)
 }
 
 #[cfg(test)]
@@ -367,7 +387,7 @@ mod tests {
         let a = parse_connect("API.Test.:443").unwrap();
         assert_eq!((a.host(), a.port()), ("api.test", 443));
         assert_eq!(a.to_string(), "api.test:443");
-        for t in ["api.test", "api.test:0", "api.test:70000", "api.test:x", ":443", "*.x.com:443", "api.test..:443"] {
+        for t in ["api.test", "api.test:+443", "api.test:0", "api.test:70000", "api.test:x", ":443", "*.x.com:443", "api.test..:443"] {
             assert_eq!(parse_connect(t), Err(AuthorityError::Invalid), "{t}");
         }
         for t in ["10.0.0.1:443", "[::1]:443", "::1:443", "0x7f.1:443", "2130706433:443"] {
@@ -384,6 +404,7 @@ mod tests {
         assert!(!a.same_as("api.test:8443"));
         assert!(!a.same_as("evil.test"));
         assert!(!a.same_as("api.test:"));
+        assert!(!a.same_as("api.test:+443"));
         assert!(!a.same_as("u@api.test"));
         assert!(!parse_connect("api.test:8443").unwrap().same_as("api.test"));
     }
@@ -406,6 +427,11 @@ mod tests {
         assert_eq!(check_request(&api(), "API.test", &parts(ok())), Ok(()));
         let h2_ok = parts(Request::builder().version(Version::HTTP_2).uri("https://api.test/"));
         assert_eq!(check_request(&api(), "api.test", &h2_ok), Ok(()));
+        // The asterisk form is refused, and it never reaches `prepare`.
+        let star = parts(Request::builder().method("OPTIONS").uri("*").header("host", "api.test"));
+        assert_eq!(check_request(&api(), "api.test", &star), Err(Denial::Method));
+        let mut star = star;
+        assert_eq!(HeaderPolicy::default().prepare(&mut star, &api(), None), Err(UriError));
         assert_eq!(Denial::Fronting.status().as_u16(), 421);
         assert_eq!(Denial::Method.status().as_u16(), 405);
     }
@@ -455,7 +481,7 @@ mod tests {
     fn prepare_strips_every_copy_in_any_case() {
         let policy = HeaderPolicy::new(vec![HeaderName::from_static("x-extra")]);
         let mut p = agent_request();
-        policy.prepare(&mut p, &api(), Some(&bearer_inj()));
+        policy.prepare(&mut p, &api(), Some(&bearer_inj())).unwrap();
         let mut left = names(&p);
         left.sort();
         assert_eq!(left, ["accept-encoding", "authorization", "x-keep"]);
@@ -470,7 +496,7 @@ mod tests {
         for name in ALWAYS_STRIPPED {
             let mut p = parts(Request::builder().uri("/").header(name.to_ascii_uppercase(), "agent"));
             p.headers.append(HeaderName::from_bytes(name.as_bytes()).unwrap(), HeaderValue::from_static("agent2"));
-            HeaderPolicy::default().prepare(&mut p, &api(), Some(&inj));
+            HeaderPolicy::default().prepare(&mut p, &api(), Some(&inj)).unwrap();
             assert!(!p.headers.contains_key(name), "{name}");
         }
     }
@@ -479,7 +505,7 @@ mod tests {
     fn the_injected_name_and_an_extra_name_are_removed_alone() {
         let inj = Injection::for_static(&raw_kind("x-vendor-key"), &secret("s3cret-value")).unwrap();
         let mut p = parts(Request::builder().uri("/").header("X-Vendor-Key", "agent").header("x-extra", "e"));
-        HeaderPolicy::new(vec![HeaderName::from_static("x-extra")]).prepare(&mut p, &api(), Some(&inj));
+        HeaderPolicy::new(vec![HeaderName::from_static("x-extra")]).prepare(&mut p, &api(), Some(&inj)).unwrap();
         assert_eq!(p.headers.get_all("x-vendor-key").iter().count(), 1);
         assert_eq!(p.headers["x-vendor-key"], "s3cret-value");
         assert!(!p.headers.contains_key("x-extra"));
@@ -488,7 +514,7 @@ mod tests {
     #[test]
     fn prepare_without_an_injection_keeps_the_agent_headers() {
         let mut p = agent_request();
-        HeaderPolicy::new(vec![HeaderName::from_static("x-extra")]).prepare(&mut p, &api(), None);
+        HeaderPolicy::new(vec![HeaderName::from_static("x-extra")]).prepare(&mut p, &api(), None).unwrap();
         assert_eq!(p.headers["authorization"], "Bearer agent-1");
         assert_eq!(p.headers.get_all("authorization").iter().count(), 2);
         assert!(p.headers.contains_key("x-api-key"));
@@ -503,7 +529,7 @@ mod tests {
     fn every_hop_by_hop_name_is_removed() {
         for name in HOP_BY_HOP {
             let mut p = parts(Request::builder().uri("/").header(name, "x"));
-            HeaderPolicy::default().prepare(&mut p, &api(), None);
+            HeaderPolicy::default().prepare(&mut p, &api(), None).unwrap();
             assert!(!p.headers.contains_key(name), "{name}");
         }
     }
@@ -511,7 +537,7 @@ mod tests {
     #[test]
     fn prepare_injects_by_overwrite() {
         let mut p = parts(Request::builder().uri("/").header("Authorization", "Bearer agent"));
-        HeaderPolicy::default().prepare(&mut p, &api(), Some(&bearer_inj()));
+        HeaderPolicy::default().prepare(&mut p, &api(), Some(&bearer_inj())).unwrap();
         let all: Vec<_> = p.headers.get_all("authorization").iter().collect();
         assert_eq!(all, ["Bearer tok-123"]);
         assert!(all[0].is_sensitive());
@@ -521,13 +547,13 @@ mod tests {
     fn prepare_sets_identity_encoding_and_rebuilds_the_uri() {
         let mut p = parts(Request::builder().uri("/p?q=1").header("accept-encoding", "gzip, br"));
         let connect = parse_connect("api.test:8443").unwrap();
-        HeaderPolicy::default().prepare(&mut p, &connect, Some(&bearer_inj()));
+        HeaderPolicy::default().prepare(&mut p, &connect, Some(&bearer_inj())).unwrap();
         assert_eq!(p.uri.to_string(), "https://api.test:8443/p?q=1");
         let enc: Vec<_> = p.headers.get_all("accept-encoding").iter().collect();
         assert_eq!(enc, ["identity"]);
         // An absolute-form target keeps its path and query.
         let mut q = parts(Request::builder().uri("https://api.test/a/b?c=d"));
-        HeaderPolicy::default().prepare(&mut q, &api(), None);
+        HeaderPolicy::default().prepare(&mut q, &api(), None).unwrap();
         assert_eq!(q.uri.to_string(), "https://api.test:443/a/b?c=d");
     }
 
@@ -541,14 +567,14 @@ mod tests {
                 .header("sec-websocket-key", "abc")
                 .header("host", "api.test"),
         );
-        HeaderPolicy::default().prepare(&mut p, &api(), Some(&bearer_inj()));
+        HeaderPolicy::default().prepare(&mut p, &api(), Some(&bearer_inj())).unwrap();
         assert_eq!(p.headers["connection"], "upgrade");
         assert_eq!(p.headers["upgrade"], "websocket");
         assert_eq!(p.headers["sec-websocket-key"], "abc");
         assert!(!p.headers.contains_key("host"));
         // A request without an upgrade gets neither header.
         let mut q = parts(Request::builder().uri("/").header("connection", "keep-alive"));
-        HeaderPolicy::default().prepare(&mut q, &api(), None);
+        HeaderPolicy::default().prepare(&mut q, &api(), None).unwrap();
         assert!(!q.headers.contains_key("connection") && !q.headers.contains_key("upgrade"));
     }
 
