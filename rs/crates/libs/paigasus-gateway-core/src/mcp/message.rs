@@ -120,8 +120,9 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","NAME":"b"}}"#,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{"a":1,"a":2}}}"#,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"__proto__":{}}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call"}"#,
-            r#"{"jsonrpc":"2.0","id":1,"Method":"x","method":"tools/list"}"#,
+            // A Unicode escape decodes to the same key, or to a case variant of it.
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","\u006dethod":"tools/call"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"\u004dethod":"x","method":"tools/list"}"#,
         ] {
             assert!(parse_message(raw.as_bytes()).is_err(), "{raw}");
         }

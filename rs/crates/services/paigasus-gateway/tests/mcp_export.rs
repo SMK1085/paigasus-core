@@ -461,7 +461,8 @@ async fn import_tools_accepts_the_export_unchanged() {
     assert_eq!(imported.skipped, vec![(1, "invalid_name".to_owned())], "the name outside the grammar is skipped");
 }
 
-/// § 5.1.4: the check is against the org PRN, so IAM applies the key's own scope against the org.
+/// § 5.1.4: the check is against the org PRN. IAM does not apply the scope of an API key, so an org-scoped
+/// key is the only key that reaches this check (a narrower key is refused locally, see the next test).
 #[tokio::test]
 async fn an_org_key_asks_the_org_prn() {
     let h = harness(Opts::default(), three_pages).await;
