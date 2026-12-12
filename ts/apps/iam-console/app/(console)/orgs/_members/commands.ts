@@ -78,12 +78,19 @@ export function lastAdminError(level: NodeLevel): PaigasusError {
   return withRule(error, 'last-admin');
 }
 
+/** The read of the grants hit the row cap. Nothing was written. */
+function grantsTooMany(): PaigasusError {
+  return neverReachedIam({ presentation: 'generic', message: 'The principal holds too many roles to read. Nothing was changed.', transport: { kind: 'http', status: 500 } });
+}
+
 type GrantRow = { readonly id: string; readonly roleKey: string; readonly scopePrn: string; readonly principalPrn: string };
 
 /** Every grant of the principal at the node. The rows are checked too, because an old IAM ignores filters. */
 async function readGrants(authz: Pick<Authz, 'listRoleGrants'>, target: Target): Promise<IamResult<readonly GrantRow[]>> {
   const read = await readBounded((limit, offset) => callIam(async () => (await authz.listRoleGrants({ principalPrn: target.principalPrn, scopePrn: target.nodePrn, limit, offset })).grants));
   if (!read.ok) return read;
+  // A cut-off read cannot prove it holds every grant, so no write may rest on it.
+  if (read.value.truncated) return { ok: false, error: grantsTooMany() };
   return { ok: true, value: read.value.rows.filter((grant) => grant.scopePrn === target.nodePrn && grant.principalPrn === target.principalPrn) };
 }
 
@@ -92,7 +99,8 @@ async function checkLastAdmin(authz: Pick<Authz, 'listRoleGrants'>, target: Targ
   const read = await readBounded((limit, offset) => callIam(async () => (await authz.listRoleGrants({ scopePrn: target.nodePrn, roleKey: adminKey, limit, offset })).grants));
   if (!read.ok) return read.error;
   const holders = new Set(read.value.rows.filter((grant) => grant.roleKey === adminKey && grant.scopePrn === target.nodePrn).map((grant) => grant.principalPrn));
-  return holders.size === 1 && holders.has(target.principalPrn) ? lastAdminError(target.level) : null;
+  // Fail closed: refuse unless some OTHER principal holds the admin key. Zero holders refuses too.
+  return [...holders].every((holder) => holder === target.principalPrn) ? lastAdminError(target.level) : null;
 }
 
 /** Revokes the grants in order. A `not-found` is a race with another admin and counts as success. */

@@ -37,10 +37,12 @@ const grant = (principalPrn: string, roleKey: string, scopePrn: string = TEAM): 
 type Overrides = {
   readonly grants?: readonly Grant[];
   readonly handlers?: FakeIamHandlers;
+  /** An old IAM ignores the filters of ListRoleGrants and answers every grant. */
+  readonly ignoreFilters?: boolean;
 };
 
 /** A fake IAM that answers ListRoleGrants by its filters (principal, scope, role), as IAM does. */
-function world({ grants = [], handlers = {} }: Overrides = {}): void {
+function world({ grants = [], handlers = {}, ignoreFilters = false }: Overrides = {}): void {
   iam.setHandlers({
     'tenancy.attachMembership': (req: { principalPrn: string; nodePrn: string }) => ({ membership: { id: IDS.membership, principalPrn: req.principalPrn, nodePrn: req.nodePrn } }),
     'tenancy.detachMembership': () => ({}),
@@ -49,9 +51,10 @@ function world({ grants = [], handlers = {} }: Overrides = {}): void {
     'authz.listRoleGrants': (req: { principalPrn?: string; scopePrn?: string; roleKey?: string }) => ({
       grants: grants.filter(
         (g) =>
-          (req.principalPrn === undefined || req.principalPrn === '' || g.principalPrn === req.principalPrn) &&
-          (req.scopePrn === undefined || req.scopePrn === '' || g.scopePrn === req.scopePrn) &&
-          (req.roleKey === undefined || req.roleKey === '' || g.roleKey === req.roleKey),
+          ignoreFilters ||
+          ((req.principalPrn === undefined || req.principalPrn === '' || g.principalPrn === req.principalPrn) &&
+            (req.scopePrn === undefined || req.scopePrn === '' || g.scopePrn === req.scopePrn) &&
+            (req.roleKey === undefined || req.roleKey === '' || g.roleKey === req.roleKey)),
       ),
     }),
     ...handlers,
@@ -402,6 +405,70 @@ describe('removeMember', () => {
     });
 
     expect(await removeMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, membershipId: IDS.membership })).toEqual({ ok: true });
+  });
+});
+
+describe('the command filters of the grant reads', () => {
+  const noise = [grant(OTHER, 'team_member'), grant(OTHER, 'agent_host'), grant(TARGET, 'team_member', ORG), grant(TARGET, 'org_admin', ORG)];
+
+  it('remove_revokes_only_the_target_grants_at_the_node_when_iam_ignores_its_filters', async () => {
+    const mine = [grant(TARGET, 'team_member'), grant(TARGET, 'gateway_user')];
+    world({ grants: [...noise, ...mine, grant(OTHER, 'team_admin')], ignoreFilters: true });
+    const calls = callsSince(iam);
+
+    expect(await removeMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, membershipId: null })).toEqual({ ok: true });
+
+    expect(bodies(calls('authz.revokeRole'))).toEqual([expect.objectContaining({ id: mine[0]?.id }), expect.objectContaining({ id: mine[1]?.id })]);
+  });
+
+  it('a_member_only_second_principal_does_not_stop_the_last_admin_refusal', async () => {
+    world({ grants: [grant(TARGET, 'team_admin'), grant(OTHER, 'team_member'), grant(SERVICE_ACCOUNT, 'agent_admin')], ignoreFilters: true });
+    const writes = writesSince();
+
+    const result = await removeMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, membershipId: IDS.membership });
+
+    if (result.ok) throw new Error('expected a refusal');
+    expect(consoleRuleOf(result.error)).toBe('last-admin');
+    expect(writes()).toEqual([]);
+  });
+
+  it('an_admin_of_another_scope_does_not_count_as_a_second_admin', async () => {
+    world({ grants: [grant(TARGET, 'team_admin'), grant(OTHER, 'team_admin', ORG)], ignoreFilters: true });
+
+    const result = await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'member' });
+
+    if (result.ok) throw new Error('expected a refusal');
+    expect(consoleRuleOf(result.error)).toBe('last-admin');
+  });
+
+  it('the_guard_fails_closed_when_the_admin_read_shows_no_holder', async () => {
+    world({
+      handlers: {
+        'authz.listRoleGrants': (req: { principalPrn?: string }) => ({ grants: req.principalPrn === undefined || req.principalPrn === '' ? [] : [grant(TARGET, 'team_admin')] }),
+      },
+    });
+    const writes = writesSince();
+
+    const result = await removeMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, membershipId: IDS.membership });
+
+    if (result.ok) throw new Error('expected a refusal');
+    expect(consoleRuleOf(result.error)).toBe('last-admin');
+    expect(writes()).toEqual([]);
+  });
+
+  it('a_truncated_grant_read_writes_nothing', async () => {
+    // Every page is full, so the read hits the cap and the probe finds a row 1001.
+    world({ handlers: { 'authz.listRoleGrants': (req: { limit?: number }) => ({ grants: Array.from({ length: req.limit ?? 200 }, () => grant(TARGET, 'team_member')) }) } });
+    const writes = writesSince();
+
+    for (const result of [
+      await removeMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, membershipId: IDS.membership }),
+      await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'admin' }),
+    ]) {
+      if (result.ok) throw new Error('expected a failure');
+      expect(result.error.presentation).toBe('generic');
+    }
+    expect(writes()).toEqual([]);
   });
 });
 
