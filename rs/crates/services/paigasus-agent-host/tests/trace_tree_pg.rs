@@ -164,6 +164,20 @@ fn assert_ids<'a>(spans: impl IntoIterator<Item = &'a FinishedSpan>, user: &str,
     }
 }
 
+/// Every span of both exporters holds each Langfuse id exactly one time. A second write, for
+/// example by the runner, adds a duplicate entry that `FinishedSpan` does not show.
+fn assert_ids_written_once(cap: &Capture) {
+    for exporter in ["a", "b"] {
+        for key in [USER_ID_KEY, SESSION_ID_KEY] {
+            let counts = cap.attribute_counts(exporter, key);
+            assert!(!counts.is_empty(), "{exporter}: no span");
+            for (name, count) in counts {
+                assert_eq!(count, 1, "the entries of {key} on {name}, exporter {exporter}");
+            }
+        }
+    }
+}
+
 /// `span` holds no Langfuse id.
 fn assert_no_ids(span: &FinishedSpan) {
     assert!(!span.attributes.contains_key(USER_ID_KEY) && !span.attributes.contains_key(SESSION_ID_KEY), "{span:?}");
@@ -235,6 +249,7 @@ async fn a_run_with_a_tool_call_and_a_message_exports_the_span_tree() {
     assert!(!b_root.attributes.contains_key(INPUT_KEY) && !b_root.attributes.contains_key(OUTPUT_KEY), "{b_root:?}");
     // The ids are metadata, so they go to every exporter.
     assert_ids(&b, &user, &session);
+    assert_ids_written_once(&cap);
     let mut names_a: Vec<_> = spans.iter().map(|s| s.name.clone()).collect();
     let mut names_b: Vec<_> = b.iter().map(|s| s.name.clone()).collect();
     names_a.sort();
@@ -452,6 +467,8 @@ async fn the_compaction_root_links_to_the_run() {
     );
     let user = PrincipalId::from_uuid(principal(&rig).await).as_prn().canonical();
     assert_ids(spans.iter().filter(|s| s.trace_id == compaction.trace_id), &user, &rig.thread.to_string());
+    // The compaction trace and the nine run traces.
+    assert_ids_written_once(&cap);
     assert_eq!(spans.iter().filter(|s| s.name == "agent_host.compaction").count(), 1, "runs 1 to 8 open no compaction root");
 }
 

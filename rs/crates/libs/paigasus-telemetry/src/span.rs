@@ -301,14 +301,11 @@ mod tests {
         let (cap, _guard) = capture(&traces_config(&[("a", &["r"], true), ("b", &["r"], false)]));
         trace_with_ids();
         for exporter in ["a", "b"] {
-            assert_eq!(cap.spans(exporter).len(), 4, "the flush filled the store");
-            let store = cap.store(exporter);
-            let raw = store.lock().expect("the store");
-            for span in raw.iter() {
-                let want = usize::from(span.name != "early");
-                for key in [SESSION_ID_KEY, USER_ID_KEY] {
-                    let count = span.attributes.iter().filter(|kv| kv.key.as_str() == key).count();
-                    assert_eq!(count, want, "{exporter} {} {key}: {:?}", span.name, span.attributes);
+            for key in [SESSION_ID_KEY, USER_ID_KEY] {
+                let counts = cap.attribute_counts(exporter, key);
+                assert_eq!(counts.len(), 4, "{counts:?}");
+                for (name, count) in counts {
+                    assert_eq!(count, usize::from(name != "early"), "{exporter} {name} {key}");
                 }
             }
         }

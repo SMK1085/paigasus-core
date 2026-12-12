@@ -123,6 +123,20 @@ impl Capture {
         spans.iter().map(finished).collect()
     }
 
+    /// The name of each span that `exporter` received, with the number of raw attribute entries
+    /// for `key`. The map in `FinishedSpan` hides a duplicate entry. It force-flushes every
+    /// processor first.
+    ///
+    /// # Panics
+    ///
+    /// When no exporter has the name.
+    pub fn attribute_counts(&self, exporter: &str, key: &str) -> Vec<(String, usize)> {
+        self.telemetry.force_flush();
+        let store = self.store(exporter);
+        let spans = store.lock().unwrap_or_else(PoisonError::into_inner);
+        spans.iter().map(|s| (s.name.to_string(), s.attributes.iter().filter(|kv| kv.key.as_str() == key).count())).collect()
+    }
+
     /// The spans of `exporter` that were dropped for `reason`.
     pub fn dropped(&self, exporter: &str, reason: DropReason) -> u64 {
         self.observer.dropped(exporter, reason)
