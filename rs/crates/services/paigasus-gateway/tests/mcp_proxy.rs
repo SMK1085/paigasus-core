@@ -1783,7 +1783,72 @@ async fn an_unknown_label_uses_the_request_rate() {
     let known = send(&h.app, request("POST", "github", &[], LIST)).await;
     assert_eq!(known.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(known.body, third.body, "the 429 body does not depend on the label");
+    // Only the ids of the request differ.
+    let stable = |sent: &Sent| {
+        let mut pairs: Vec<(String, String)> = sent
+            .headers
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "paigasus-request-id" | "paigasus-correlation-id" | "date"))
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap_or_default().to_owned()))
+            .collect();
+        pairs.sort();
+        pairs
+    };
+    assert_eq!(stable(&known), stable(&third), "the 429 headers do not depend on the label");
     assert_eq!(h.mock.count(), 0);
+}
+
+/// The org check comes before the limiter. A scope with no org gets 404 and uses no rate, so the
+/// counter of unscoped requests stays at zero.
+#[tokio::test]
+async fn a_scope_with_no_org_gets_404_and_uses_no_request_rate() {
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let h = harness(
+        Opts {
+            scope: ROOT_PRN,
+            limits: Some(limits(rules(Some(1), None, None), Arc::new(MemoryLimitStore::new()))),
+            ..Opts::default()
+        },
+        list_ok,
+    )
+    .await;
+    for _ in 0..3 {
+        let sent = post(&h, LIST).await;
+        assert_eq!(sent.status, StatusCode::NOT_FOUND, "{}", sent.text());
+        assert_eq!(code(&sent), "mcp-server-not-found");
+    }
+    let unscoped: Vec<_> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(k, ..)| k.key().name() == "gateway_limit_unscoped_requests_total")
+        .collect();
+    assert!(unscoped.is_empty(), "no unscoped request is counted: {unscoped:?}");
+    assert_eq!(h.mock.count(), 0);
+}
+
+/// A 503 from the registry also uses one unit of the request rate.
+#[tokio::test]
+async fn a_registry_failure_uses_the_request_rate() {
+    let h = harness(
+        Opts {
+            registry_fails: true,
+            limits: Some(limits(rules(Some(2), None, None), Arc::new(MemoryLimitStore::new()))),
+            ..Opts::default()
+        },
+        list_ok,
+    )
+    .await;
+    for _ in 0..2 {
+        let sent = post(&h, LIST).await;
+        assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{}", sent.text());
+        assert_eq!(code(&sent), "mcp-registry-unavailable");
+    }
+    let third = post(&h, LIST).await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS, "{}", third.text());
+    assert_eq!(code(&third), "rate-limited");
 }
 
 #[tokio::test]

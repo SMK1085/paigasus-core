@@ -119,7 +119,8 @@ fn fold(s: &str) -> String {
 /// is: the LLM formats must keep refusing exactly what they refuse today.
 ///
 /// Rust maps `ß` to `ss` and `ﬀ` to `ff`, and Go does not. So this fold refuses some pairs that a
-/// Go client keeps apart. It never accepts a pair that a Go client joins through these mappings.
+/// Go client keeps apart. It still joins every pair that a Go client joins. A Go client uses simple
+/// folding: `strings.EqualFold` and `encoding/json` match a key with one rune for one rune.
 fn fold_sibling(s: &str) -> String {
     s.chars()
         .flat_map(|c| match c {
