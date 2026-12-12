@@ -220,11 +220,7 @@ impl McpProxy {
         let response = self.clients.send(up.org, &up.url, request).await.map_err(refusal_error)?;
         match response.outcome {
             StatusOutcome::Handle => {}
-            // § 5.2.5: a 429 passes with the server's `Retry-After` (whole seconds; a date or no value gives 1).
-            StatusOutcome::TooMany => {
-                let secs = response.head.retry_after.as_ref().and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1);
-                return Err(GatewayError::RateLimited { retry_after_secs: secs }.into());
-            }
+            StatusOutcome::TooMany => return Err(too_many(response.head.retry_after.as_ref())),
             _ => return Err(GatewayError::McpUpstreamUnavailable.into()),
         }
         let session = response.head.session.clone();
@@ -266,7 +262,14 @@ impl McpProxy {
         let response = self.clients.send(up.org, &up.url, request).await.map_err(refusal_error)?;
         match response.outcome {
             StatusOutcome::Handle | StatusOutcome::Accepted202 => Ok(()),
+            StatusOutcome::TooMany => Err(too_many(response.head.retry_after.as_ref())),
             _ => Err(GatewayError::McpUpstreamUnavailable.into()),
         }
     }
+}
+
+/// § 5.2.5: a 429 passes with the server's `Retry-After` (whole seconds; a date or no value gives 1).
+fn too_many(retry_after: Option<&HeaderValue>) -> Failed {
+    let secs = retry_after.and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1);
+    GatewayError::RateLimited { retry_after_secs: secs }.into()
 }

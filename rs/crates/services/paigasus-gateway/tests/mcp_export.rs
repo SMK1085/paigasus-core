@@ -505,6 +505,22 @@ async fn an_upstream_429_passes_with_its_retry_after() {
     assert_eq!(export(&h).await.status, StatusCode::BAD_GATEWAY);
 }
 
+/// A 429 to `notifications/initialized` passes with its `Retry-After` too, and the session ends.
+#[tokio::test]
+async fn a_429_to_the_initialized_notification_passes_with_its_retry_after() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        if r.rpc_method().as_deref() == Some("notifications/initialized") {
+            return Reply::status(429).header("retry-after", "30");
+        }
+        three_pages(r)
+    })
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::TOO_MANY_REQUESTS, "{}", sent.text());
+    assert_eq!(sent.header("retry-after"), "30");
+    assert_eq!(sequence(&h), ["initialize", "notifications/initialized", "DELETE"]);
+}
+
 #[tokio::test]
 async fn an_unsupported_negotiated_version_gives_502_and_a_delete() {
     let h = harness(Opts::default(), |r: &McpRecorded| {
