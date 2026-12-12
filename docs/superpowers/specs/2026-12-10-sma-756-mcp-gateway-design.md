@@ -254,7 +254,7 @@ show the full list. A separate export route gives it to a catalog manager:
   `[mcp] enabled = true` unless `[tool_policy]` is enabled with `source = "iam"`. Reason: the
   registry comes from IAM, and the MCP path must never run without a policy.
 - The route group has a request body cap, `[mcp] max_request_bytes` (default 1 MiB).
-- Order of checks: authentication, then authorization, then the label.
+- Order of checks: authentication, then authorization, then the request rate, then the label.
 
 #### 5.2.2 Auth
 
@@ -321,6 +321,13 @@ no trace or correlation id of its own.
 - It reads `protocolVersion` in the `initialize` result. If the server still chose an unsupported
   version, the gateway sends a JSON-RPC error `mcp-protocol-unsupported` to the client. It also
   sends `DELETE` with the new session id to the server.
+- The gateway sends one `DELETE` with the new session id for each 200 answer to `initialize` that
+  it does not give to the client with that id. This covers a refused answer (an unsupported version,
+  a malformed JSON answer, an SSE answer that ends early) and a client that leaves while the gateway
+  reads the answer. A guard holds the id from the answer head until the answer goes to the client,
+  and the `DELETE` runs on its own task, so a client that leaves cannot cancel it. The gateway never
+  sends this `DELETE` for a session id that the client sent in `Mcp-Session-Id` and the server
+  repeats. That id belongs to the client.
 - Every request other than `initialize` must carry `MCP-Protocol-Version` with a supported version.
   Without the header (MCP then means `2025-03-26`) or with another value, the gateway answers 400
   `mcp-protocol-unsupported`. Reason: the gateway keeps no session state, so it checks each
@@ -550,6 +557,9 @@ intent only.
 - A `result` event is written against the reserved `event_id` of its call. It is marked as observed
   by the gateway, not claimed by the client. The builder checks whether the Redis model can hold
   this mark without a schema change (open item O4).
+- The observed result waits for the settle task of the same call (SMA-753). A failed append of the
+  call event also loses the result, because the store writes a result only while its call event
+  exists. The `gateway_tool_history_store_errors_total{op="append"}` counter counts that failure.
 - The gateway never stores result content. It stores only the argument fields that policies use,
   plus the argument hash (ADR-0027 (g)).
 - Decision log: `ToolDecisionEvent` with `ingress = "mcp"`. `ToolRef.namespace` holds the label,

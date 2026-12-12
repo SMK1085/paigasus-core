@@ -124,6 +124,57 @@ tests:
         alertname: GatewayLimitsRedisBreakerOpen
         exp_alerts: []
 
+  # GatewayLimitUnscopedRequests: sum by (job) (increase(...[10m])) > 0, for: 0m. One request after a primed 0.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_limit_unscoped_requests_total{job="gateway",instance="gw-1"}'
+        values: '0 0 1 1 1 1'
+      # Control: a replica that never counts adds no second alert.
+      - series: 'gateway_limit_unscoped_requests_total{job="gateway",instance="gw-2"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GatewayLimitUnscopedRequests
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GatewayLimitUnscopedRequests
+        exp_alerts:
+          - exp_labels: { severity: warning, job: gateway }
+            exp_annotations:
+              summary: "Gateway requests have a scope that names no organization"
+              description: "In the last 10m the gateway received at least one inference request whose scope PRN names no organization. No org limit and no budget can apply to such a request. With an org rate or a budget configured, the caller gets 500 internal. With only a principal rate, the request is admitted. See RUNBOOK-observability.md, section \"GatewayLimitUnscopedRequests\"."
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaylimitunscopedrequests--a-request-scope-names-no-organization-warning"
+
+  # Recovery: one request after a primed 0. The alert fires, then resolves when the 10m window holds no rise.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_limit_unscoped_requests_total{job="gateway",instance="gw-1"}'
+        values: '0 0 1 1x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GatewayLimitUnscopedRequests
+        exp_alerts:
+          - exp_labels: { severity: warning, job: gateway }
+            exp_annotations:
+              summary: "Gateway requests have a scope that names no organization"
+              description: "In the last 10m the gateway received at least one inference request whose scope PRN names no organization. No org limit and no budget can apply to such a request. With an org rate or a budget configured, the caller gets 500 internal. With only a principal rate, the request is admitted. See RUNBOOK-observability.md, section \"GatewayLimitUnscopedRequests\"."
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaylimitunscopedrequests--a-request-scope-names-no-organization-warning"
+      - eval_time: 14m
+        alertname: GatewayLimitUnscopedRequests
+        exp_alerts: []
+
+  # Quiet: a primed series that never moves, and a series that stays at an old value.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_limit_unscoped_requests_total{job="gateway",instance="gw-1"}'
+        values: '0x15'
+      - series: 'gateway_limit_unscoped_requests_total{job="gateway",instance="gw-2"}'
+        values: '7x15'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: GatewayLimitUnscopedRequests
+        exp_alerts: []
+
   # Recovery: the breaker is open for 4 minutes, then closes. The alert has resolved by 5m.
   - interval: 1m
     input_series:

@@ -142,7 +142,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_limit_refusals_total` | counter | `reason` | SMA-677. Chat requests refused by a limit before egress, one per request. `reason` ∈ `principal_rate` / `org_rate` / `org_budget` (the D8 precedence picks one). Primed at 0 when `[limits]` is set; absent without it. |
 | `gateway_tokens_charged_total` | counter | `source` | Tokens the charge guard sent to the limit store. `source` ∈ `reported` (the answer's `usage.total_tokens`) / `estimated` (no usage record) / `judge` (SMA-857: judge model tokens that the gateway charged to the tenant budget of the request, with `judge.billing = "tenant"`; operator-billed judge tokens are not counted here). All three values are primed at 0 when `[limits]` is set. Requests admitted under fail-open are not counted here (see "Gateway limits: fail-open and Redis requirements"). Requests with no budget (outcome `no_budget`) are not counted here either. So this counter is not the total token use. See the `chat completion metered` log line. |
 | `gateway_cache_tokens_total` | counter | `route`, `kind` | Cached input tokens that an upstream reported. `route` is `chat_completions`, `responses` or `messages`. `kind` is `read` or `write`. The OpenAI routes report only `read`. The charge guard records it, so it exists only with `[limits]`. A request that the gateway did not send upstream adds nothing. Every series starts at 0. |
-| `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. The `warn` line `chat request scope names no organization` is rate-limited to one per endpoint per 10 s per replica and carries a `suppressed` count (which can include an earlier incident). It shows the principal and scope of the first request in each window only; use this counter, not the log, for the rate (SMA-729). |
+| `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. The `warn` line `chat request scope names no organization` is rate-limited to one per endpoint per 10 s per replica and carries a `suppressed` count (which can include an earlier incident). It shows the principal and scope of the first request in each window only; use this counter, not the log, for the rate (SMA-729). Alert: `GatewayLimitUnscopedRequests`. |
 | `gateway_limit_store_unavailable_total` | counter | `op`, `kind` | Limit-store calls that failed or met an open breaker. `op` ∈ `check` (the request was admitted with NO limit) / `charge` (the tokens were NOT counted). `kind` ∈ `io` (Redis down or unreachable) / `server` (Redis answered with an error: OOM under `noeviction`, `READONLY`, a script error) / `decode` (a reply of the wrong shape). |
 | `gateway_limit_charges_dropped_total` | counter | `reason` | Charges that were not sent. `reason` ∈ `no_runtime` (a guard dropped outside the async runtime) / `shutdown` (still running after the 5 s shutdown drain) / `period_expired` (more than one day after its budget period ended). |
 | `gateway_redis_breaker_state` | gauge | `role` | The limits Redis circuit breaker (`role="limits"`): 0 closed, 1 half-open, 2 open. Only with `backend = "redis"`. Per replica: aggregate `max by (job, role)`, never `sum`. |
@@ -290,6 +290,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayUpstreamErrors` | `sum(rate(gateway_upstream_requests_total{status_class="5xx"}[5m])) / sum(rate(gateway_upstream_requests_total[5m])) > 0.05` for 10m | warning |
 | `GatewayLimitsRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="limits"}) != 0` for 2m | warning |
 | `GatewayLimitStoreUnavailable` | `sum by (job, op, kind) (increase(gateway_limit_store_unavailable_total[10m])) > 0` | warning |
+| `GatewayLimitUnscopedRequests` | `sum by (job) (increase(gateway_limit_unscoped_requests_total[10m])) > 0` | warning |
 | `GatewayDecisionLogDrops` | `sum(increase(gateway_decision_log_dropped_total{reason!="shutdown"}[15m])) > 0` | warning |
 | `GatewayDecisionLogRedisReset` | `sum(increase(gateway_decision_log_redis_resets_total[15m])) > 0 or max(gateway_decision_log_last_reset_timestamp_seconds) > time() - 900` | warning |
 | `GatewayDecisionLogGenerationCheckFailing` | `sum(increase(gateway_decision_log_generation_check_errors_total[15m])) > 0` for 15m | warning |
@@ -1814,6 +1815,25 @@ wrong shape; logged at `error`, and a defect. The log lines are rate-limited to 
 (operation, kind) per 10 s and carry the count of suppressed events.
 
 **Remediation:** see the next section.
+
+### `GatewayLimitUnscopedRequests` — a request scope names no organization (warning)
+
+**Meaning.** In the last 10m the gateway received at least one inference request whose scope PRN names
+no organization. No org limit and no budget can apply to such a request. With an org rate or a
+budget configured, the caller gets `500 internal`. With only a principal rate, the request is
+admitted. The expected value of the counter is 0. The counter exists only when the `[limits]` table
+sets a limit.
+
+**Confirm:** read the `warn` line `chat request scope names no organization`. It gives the
+principal and the scope of the first request in each 10 s window. Use the counter for the number,
+because the log line is rate-limited. These are the causes, in the order to check them:
+
+1. An API key with the root scope is used for inference.
+2. The scope PRN is one that the gateway cannot parse.
+3. An IAM defect.
+
+**Remediation:** give the caller a key with an org, team or project scope. If the scope names an
+org, treat it as a defect.
 
 ### Gateway limits: fail-open and Redis requirements
 

@@ -117,6 +117,10 @@ fn fold(s: &str) -> String {
 /// case-insensitive Go client matches (`unicode.ToUpper(unicode.ToLower(r))`), plus the special
 /// cases of [`fold`]. So `σ` and `ς`, and `µ` (U+00B5) and `μ`, are one key. [`fold`] stays as it
 /// is: the LLM formats must keep refusing exactly what they refuse today.
+///
+/// Rust maps `ß` to `ss` and `ﬀ` to `ff`, and Go does not. So this fold refuses some pairs that a
+/// Go client keeps apart. It still joins every pair that a Go client joins. A Go client uses simple
+/// folding: `strings.EqualFold` and `encoding/json` match a key with one rune for one rune.
 fn fold_sibling(s: &str) -> String {
     s.chars()
         .flat_map(|c| match c {
