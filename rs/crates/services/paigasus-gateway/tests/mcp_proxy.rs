@@ -50,6 +50,7 @@ const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
 const ORG_B: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000b2);
 const ROOT_PRN: &str = "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000";
+const TEAM_PRN: &str = "prn:pgs:iam::0190a100-0000-7000-8000-0000000000a1:team/0190a1c3-0000-7000-8000-0000000000d4";
 const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000001";
 const CALLER_KEY: &str = "pgs_sk_caller-key-9c1d";
 const CRED: &str = "Bearer cred-7f3a";
@@ -65,6 +66,8 @@ struct McpIam {
     scope: String,
     allowed: Vec<&'static str>,
     asked: Mutex<Vec<String>>,
+    /// The (action, resource PRN) pair of every self-query.
+    resources: Mutex<Vec<(String, String)>>,
 }
 
 #[async_trait::async_trait]
@@ -85,8 +88,9 @@ impl Iam for McpIam {
         unreachable!("the MCP routes never export")
     }
 
-    async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, _resource_prn: &str) -> Result<bool, IamError> {
+    async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
         self.asked.lock().unwrap().push(action.to_owned());
+        self.resources.lock().unwrap().push((action.to_owned(), resource_prn.to_owned()));
         Ok(self.allowed.contains(&action))
     }
 
@@ -191,6 +195,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         scope: opts.scope.to_owned(),
         allowed: opts.allowed.clone(),
         asked: Mutex::new(Vec::new()),
+        resources: Mutex::new(Vec::new()),
     });
     let mcp = opts.mcp_enabled.then(|| {
         let cfg = McpConfig {
@@ -1678,6 +1683,39 @@ async fn the_request_rate_limit_applies_to_get_and_delete() {
         assert_eq!(code(&sent), "rate-limited");
     }
     assert_eq!(h.mock.count(), 2);
+}
+
+#[tokio::test]
+async fn an_unknown_label_uses_the_request_rate() {
+    let h = harness(
+        Opts {
+            limits: Some(limits(rules(Some(2), None, None), Arc::new(MemoryLimitStore::new()))),
+            ..Opts::default()
+        },
+        list_ok,
+    )
+    .await;
+    for _ in 0..2 {
+        let sent = send(&h.app, request("POST", "nope", &[], LIST)).await;
+        assert_eq!(sent.status, StatusCode::NOT_FOUND, "{}", sent.text());
+    }
+    let third = send(&h.app, request("POST", "nope", &[], LIST)).await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS, "{}", third.text());
+    assert_eq!(code(&third), "rate-limited");
+    // The 429 shows nothing about the label: a known label gets the same answer.
+    let known = send(&h.app, request("POST", "github", &[], LIST)).await;
+    assert_eq!(known.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(known.body, third.body, "the 429 body does not depend on the label");
+    assert_eq!(h.mock.count(), 0);
+}
+
+#[tokio::test]
+async fn a_team_key_asks_invoke_mcp_tool_on_its_own_scope() {
+    for method in ["POST", "GET", "DELETE"] {
+        let h = harness(Opts { scope: TEAM_PRN, ..Opts::default() }, |_| Reply::status(405)).await;
+        let _ = send(&h.app, request(method, "github", &[], LIST)).await;
+        assert_eq!(*h.iam.resources.lock().unwrap(), vec![("InvokeMcpTool".to_owned(), TEAM_PRN.to_owned())], "{method}");
+    }
 }
 
 #[tokio::test]

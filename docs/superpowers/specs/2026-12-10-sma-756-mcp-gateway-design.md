@@ -254,7 +254,7 @@ show the full list. A separate export route gives it to a catalog manager:
   `[mcp] enabled = true` unless `[tool_policy]` is enabled with `source = "iam"`. Reason: the
   registry comes from IAM, and the MCP path must never run without a policy.
 - The route group has a request body cap, `[mcp] max_request_bytes` (default 1 MiB).
-- Order of checks: authentication, then authorization, then the label.
+- Order of checks: authentication, then authorization, then the request rate, then the label.
 
 #### 5.2.2 Auth
 

@@ -5,8 +5,9 @@
 //!
 //! Order of the checks: the auth layer authenticates the caller and asks `InvokeMcpTool` on the
 //! scope with the caller's own credential (`require_iam_auth` with the MCP action); then a scope
-//! with no org gets 404; then the label is looked up in the registry of the org; then the request
-//! rate is checked ([`Limits::admit_request_only`], no token budget); then the proxy runs.
+//! with no org gets 404 and uses no request rate; then the request rate is checked
+//! ([`Limits::admit_request_only`], no token budget); then the label is looked up in the registry
+//! of the org; then the proxy runs. So a request for an unknown label also uses the request rate.
 //!
 //! The refusals of this file, in the gateway envelope:
 //! - 404 `mcp-server-not-found`: an unknown, disabled or foreign label, or a root-scope key. All
@@ -78,7 +79,7 @@ pub async fn delete(State(state): State<AppState>, StringPath(label): StringPath
 
 /// `GET /mcp/{label}/tools`: every tool of the server, for `ImportTools` (§ 5.1.4). The auth layer of
 /// this route asks `ManageToolCatalog`; the caller needs no `InvokeMcpTool`. The checks after it are
-/// the same as for the other MCP routes: the org, the label, the request rate.
+/// the same as for the other MCP routes: the org, the request rate, the label.
 pub async fn export(State(state): State<AppState>, StringPath(label): StringPath, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
     let credential = client_headers(&headers).authorization;
     let (proxy, call) = match admit(&state, &label, caller).await {
@@ -95,7 +96,7 @@ pub async fn export(State(state): State<AppState>, StringPath(label): StringPath
     }
 }
 
-/// The steps after the auth layer: the org, the route, the request rate.
+/// The steps after the auth layer: the org, the request rate, the route.
 async fn admit(state: &AppState, label: &str, caller: Option<Extension<CallerContext>>) -> Result<(Arc<McpProxy>, McpCall), GatewayError> {
     // The router mounts the routes only with the proxy; this is a defence, not a path.
     let proxy = state.mcp.clone().ok_or(GatewayError::McpServerNotFound)?;
@@ -105,10 +106,12 @@ async fn admit(state: &AppState, label: &str, caller: Option<Extension<CallerCon
     };
     // A scope that names no org (a root key) has no registry: every label is not found.
     let org = org_of(&caller.scope_prn).ok_or(GatewayError::McpServerNotFound)?;
-    let route = proxy.route(org, label).await?;
+    // The request rate comes before the label lookup, so a caller cannot try labels with no limit.
+    // The 429 does not depend on the label. A scope with no org was refused above and uses no rate.
     if let Some(limits) = &state.limits {
         limits.admit_request_only(&caller, ENDPOINT).await?;
     }
+    let route = proxy.route(org, label).await?;
     Ok((
         proxy,
         McpCall {
