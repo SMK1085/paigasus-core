@@ -294,7 +294,7 @@ no trace or correlation id of its own.
 |---|---|
 | 200 (JSON or SSE) | Handled by § 5.4. |
 | 202 | 202, no body. |
-| 400, 404, 405 | The same status. The body goes with it only when it is a JSON-RPC error with the id of the request or the id `null` (final review I2). For a held `tools/call`, that error goes through the result decision of § 5.5.4 first. A replace gives the notice result with 200. Another JSON-RPC message (a result, a request, a notification, an error with another id) is dropped and counted, and the client gets 502 `mcp-upstream-unavailable`. A body that is not JSON-RPC is not sent. A 404 means "session expired" in MCP, and the client must initialize again. |
+| 400, 404, 405 | The same status. The body goes with it only when it is a JSON-RPC error with the id of the request or the id `null` (final review I2). For a held `tools/call`, that error goes through the result decision of § 5.5.4 first. A replace gives the notice result with 200. Every other body is not sent: the client gets the status with an empty body and no `Content-Type`. A JSON-RPC message among them (a result, a request, a notification, an error with another id such as `"server-error"`) is counted as dropped. A 404 means "session expired" in MCP, and the client must initialize again. |
 | 401, 403 | 502 `mcp-upstream-unauthorized`. Reason: a 401 from the gateway would make the client blame the Paigasus credential or start OAuth discovery against the gateway. |
 | 429 | 429, with `Retry-After`. |
 | 3xx | 502 `mcp-upstream-unavailable`. The gateway follows no redirect. |

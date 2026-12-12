@@ -813,9 +813,8 @@ A server answer of 400, 404 or 405 goes to the client with the same status. A 40
 session expired: the client must send `initialize` again. The body goes with the status only when
 it is a JSON-RPC error with the id of the request, or with the id `null`. The gateway screens the
 error of a `tools/call` as it screens a result. In `enforce` mode a blocked error becomes the result
-notice, with the status 200. Any other body, for example a result or a server request, stops the
-answer: the client gets 502 `mcp-upstream-unavailable`. A body that is not JSON-RPC does not go to
-the client. A server answer of 429 goes to the client
+notice, with the status 200. The gateway does not send any other body, for example a result, a
+server request or an error with another id. The client then gets the status with an empty body. A server answer of 429 goes to the client
 as 429 with `Retry-After`. A JSON-RPC error of the gateway has the reason in `error.data.reason`.
 
 The registry calls of IAM can give these rejections:

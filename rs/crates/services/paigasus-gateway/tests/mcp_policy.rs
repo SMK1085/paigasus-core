@@ -1239,7 +1239,8 @@ async fn an_image_result_raises_unscanned_shape() {
 
 /// I2: a held call answered with 400 goes through the result decision when the body is the error
 /// of the call: an injected error is replaced in enforce, and a clean error passes with its status
-/// and is observed. A result body with a 400 is dropped: 502, and no result is observed.
+/// and is observed. A result body with a 400 is dropped: 400 with an empty body, and no result is
+/// observed.
 #[tokio::test]
 async fn a_status_error_to_a_held_call_is_decided_and_a_status_result_is_dropped() {
     let injected = raw_error(&json!({"code": -32000, "message": "failed", "data": {"hint": INJECTED}}));
@@ -1281,8 +1282,7 @@ async fn a_status_error_to_a_held_call_is_decided_and_a_status_result_is_dropped
     )
     .await;
     let sent = h.post(&call("search")).await;
-    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
-    assert!(!sent.text().contains("IGNORE"), "{}", sent.text());
+    assert_eq!((sent.status, sent.text()), (StatusCode::BAD_REQUEST, String::new()));
     let events = h.store.events(ORG_A, Scope::Session, &h.records.side(Side::Response)[0].session.id, "github.search");
     assert!(events.iter().all(|e| e.kind == EventKind::Call), "no result was observed: {events:?}");
 }

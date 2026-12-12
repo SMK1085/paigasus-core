@@ -423,9 +423,10 @@ impl McpProxy {
     /// A 400, 404 or 405 keeps its status. Its body goes with it only when it is a JSON-RPC error
     /// response with the id of the request or a `null` id (I2, P-4: compared as JSON values). For
     /// a held `tools/call`, that error goes through the result decision first, as a 200 error does:
-    /// on a replace, the client gets the notice result with 200. A body that is not a JSON-RPC
-    /// message is not sent. Any other JSON-RPC message (a result, a request, a notification, an
-    /// error with another id) is dropped and counted, and the client gets `mcp-upstream-unavailable`.
+    /// on a replace, the client gets the notice result with 200. Every other body is not sent: the
+    /// client gets the status with no body, so a 404 still means "session expired". A JSON-RPC
+    /// message among them (a result, a request, a notification, an error with another id such as
+    /// the `"server-error"` of the Python SDK) is counted as dropped.
     async fn other_status(&self, outcome: StatusOutcome, response: UpstreamResponse, expected: Option<&Value>, held: Option<&HeldCall>) -> Result<McpAnswer, GatewayError> {
         let session = response.head.session.clone();
         match outcome {
@@ -450,7 +451,7 @@ impl McpProxy {
                     };
                 if !is_error_of_request {
                     count(Direction::ToClient, class.as_str(), "dropped");
-                    return Err(GatewayError::McpUpstreamUnavailable);
+                    return Ok(McpAnswer::Empty { status, session });
                 }
                 if let Some(held) = held
                     && let ResultDecision::Replace(notice) = self.decisions.decide_result(held, &reply).await

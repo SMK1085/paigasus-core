@@ -1746,7 +1746,8 @@ decimal and other legacy IPv4 forms canonical. The gateway follows no redirect a
   gateway refuses an MCP server on the same IP as a dependency, also on another port.
 - **How the gateway reads a dependency setting.** The gateway splits each value on `,`, because a
   NATS client accepts a list of servers. An entry with no scheme is `host:port` or a bare host. A
-  bare host gets the default port of its service: 6379 for Redis, 4222 for NATS. An entry that
+  bare host gets the default port of its service: 6379 for Redis, 4222 for NATS. A comma in a
+  dependency URL separates two servers, so percent-encode a comma in a password (`%2C`). An entry that
   gives no host stops the boot. The error names the setting and shows the entry through
   `redact_url`, with no credential.
 - **The list is fixed at boot.** The gateway resolves the dependency addresses once, at boot. If an

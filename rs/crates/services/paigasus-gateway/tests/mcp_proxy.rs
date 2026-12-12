@@ -707,8 +707,9 @@ async fn each_upstream_status_maps_per_the_table() {
 }
 
 /// I2: a 400, 404 or 405 passes its body only when it is a JSON-RPC error with the id of the request
-/// (or `null`). A result, a server request, a notification or an error with another id is dropped:
-/// the client gets 502 `mcp-upstream-unavailable`, and the drop is counted.
+/// (or `null`). A result, a server request, a notification or an error with another id is dropped
+/// and counted: the client gets the status with an empty body, so a 404 still means "session
+/// expired".
 #[tokio::test]
 async fn a_status_body_passes_only_as_the_error_of_the_request() {
     const MATCHING: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"bad session"}}"#;
@@ -722,13 +723,15 @@ async fn a_status_body_passes_only_as_the_error_of_the_request() {
         (400, r#"{"jsonrpc":"2.0","id":5,"method":"sampling/createMessage","params":{}}"#),
         (404, r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#),
         (405, r#"{"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"another id"}}"#),
+        // The Python SDK answers its HTTP errors with the id "server-error".
+        (404, r#"{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Session not found"}}"#),
     ];
     for (status, body) in dropped {
         h.mock.script(move |_| Reply::with_body(status, "application/json", body));
         let sent = post(&h, LIST).await;
-        assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{status} {body}: {}", sent.text());
-        assert_eq!(code(&sent), "mcp-upstream-unavailable", "{body}");
-        assert!(!sent.text().contains("sampling") && !sent.text().contains("tools"), "{}", sent.text());
+        assert_eq!(sent.status.as_u16(), status, "{body}: {}", sent.text());
+        assert!(sent.body.is_empty(), "{body}: {}", sent.text());
+        assert!(sent.headers.get("content-type").is_none(), "{body}: {:?}", sent.headers);
     }
     let passing = [(404, MATCHING), (400, NULL_ID), (405, MATCHING)];
     for (status, body) in passing {
@@ -739,11 +742,11 @@ async fn a_status_body_passes_only_as_the_error_of_the_request() {
     }
     let counts = messages(&snapshotter);
     let dropped_total: u64 = counts.iter().filter(|((d, _, o), _)| d == "to_client" && o == "dropped").map(|(_, v)| v).sum();
-    assert_eq!(dropped_total, 4, "{counts:?}");
+    assert_eq!(dropped_total, 5, "{counts:?}");
     // A GET has no request id: only a `null` id error passes.
     h.mock.script(|_| Reply::with_body(405, "application/json", MATCHING));
     let sent = send(&h.app, request("GET", "github", &[], "")).await;
-    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+    assert_eq!((sent.status.as_u16(), sent.body.is_empty()), (405, true), "{}", sent.text());
     h.mock.script(|_| Reply::with_body(405, "application/json", NULL_ID));
     let sent = send(&h.app, request("GET", "github", &[], "")).await;
     assert_eq!((sent.status.as_u16(), sent.text()), (405, NULL_ID.to_owned()));
