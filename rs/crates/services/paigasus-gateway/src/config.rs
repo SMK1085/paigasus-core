@@ -973,8 +973,9 @@ impl GatewayConfig {
     /// also when a `[[mcp.private_target]]` covers them. The list is sorted and holds no duplicate. A host is lower
     /// case, and an IPv6 literal has no brackets.
     ///
-    /// I4: each value is split on `,` (a NATS client takes a comma list of servers). An entry with no scheme is read
-    /// as `host:port` or a bare host; a bare host gets the default port of its service.
+    /// I4: every value is one URL, NATS included, because a comma is legal in a path, a query and a password. The
+    /// gateway gives one `&str` to `async_nats::connect`, and async-nats 0.53 reads that as one server address. An
+    /// entry with no scheme is read as `host:port` or a bare host; a bare host gets the default port of its service.
     ///
     /// # Errors
     ///
@@ -1006,15 +1007,12 @@ impl GatewayConfig {
         urls.extend(self.decision_log.export.iter().map(|e| ("decision_log.export.url", e.url.expose_secret().to_string(), nats)));
         let mut out: Vec<DependencyHost> = Vec::new();
         for (key, value, default_port) in &urls {
-            let entries: Vec<&str> = value.split(',').collect();
-            for (i, entry) in entries.iter().enumerate() {
-                // The entry text never goes into an error or a log: a comma in a password splits a URL before
-                // its userinfo ends, so no redaction can find the credential (final re-review).
-                let origin = format!("{key} (entry {} of {})", i + 1, entries.len());
-                let (host, port) =
-                    url_host_port(entry, *default_port).ok_or_else(|| format!("[mcp] enabled = true: the dependency address {origin} has no host; the MCP clients must refuse its addresses"))?;
-                out.push(DependencyHost { host, port, origin });
-            }
+            // The value text never goes into an error or a log: a URL can hold a credential, and no redaction can
+            // find a part of it.
+            let origin = format!("{key} (entry 1 of 1)");
+            let (host, port) =
+                url_host_port(value, *default_port).ok_or_else(|| format!("[mcp] enabled = true: the dependency address {origin} has no host; the MCP clients must refuse its addresses"))?;
+            out.push(DependencyHost { host, port, origin });
         }
         out.sort_by(|a, b| (&a.host, a.port).cmp(&(&b.host, b.port)));
         out.dedup_by(|a, b| a.host == b.host && a.port == b.port);
@@ -1028,7 +1026,7 @@ pub struct DependencyHost {
     /// The host, in lower case, with no brackets.
     pub host: String,
     pub port: u16,
-    /// The config key and the position of the entry, for example `tool_policy.nats.url (entry 1 of 2)`. An error
+    /// The config key and the position of the entry, for example `tool_policy.nats.url (entry 1 of 1)`. An error
     /// names a dependency by this text only: the host can come from a part of a URL that holds a credential.
     pub origin: String,
 }
@@ -4654,12 +4652,12 @@ mod tests {
         hosts.iter().map(|h| (h.host.clone(), h.port)).collect()
     }
 
-    /// I4: a comma list gives every host, and a scheme-less `host:port` gives its host.
+    /// I4: a scheme-less `host:port` gives its host.
     #[test]
-    fn dependency_hosts_reads_comma_lists_and_scheme_less_entries() {
+    fn dependency_hosts_reads_scheme_less_entries() {
         let toml = r#"
             [tool_policy.nats]
-            url = "nats://user:pw@nats-a:4222, nats://nats-b:4223"
+            url = "nats://user:pw@nats-a:4222"
             [decision_log.nats]
             url = "nats-c:4333"
             [decision_log]
@@ -4667,15 +4665,33 @@ mod tests {
         "#;
         let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
         let hosts = pairs(&cfg.dependency_hosts().expect("hosts"));
-        for want in [("nats-a", 4222), ("nats-b", 4223), ("nats-c", 4333), ("redis-a", 6379)] {
+        for want in [("nats-a", 4222), ("nats-c", 4333), ("redis-a", 6379)] {
             assert!(hosts.iter().any(|(h, p)| h == want.0 && *p == want.1), "{want:?} in {hosts:?}");
         }
+    }
+
+    /// I4: a comma in a NATS password does not split the URL. The host is `h`.
+    #[test]
+    fn a_comma_in_a_nats_password_does_not_split_it() {
+        let toml = "[tool_policy.nats]\nurl = \"nats://user:abc,def@h\"\n";
+        let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
+        let hosts = pairs(&cfg.dependency_hosts().expect("a comma in a password does not stop the boot"));
+        assert!(hosts.iter().any(|(h, p)| h == "h" && *p == 4222), "{hosts:?}");
+    }
+
+    /// I4: a comma in a path or a query does not split a URL.
+    #[test]
+    fn a_comma_in_a_url_path_does_not_split_it() {
+        let toml = "[upstream.anthropic]\napi_key = \"sk-ant-test\"\nbase_url = \"https://proxy.example/anthropic,tenant?a=1,2\"\n";
+        let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
+        let hosts = pairs(&cfg.dependency_hosts().expect("a comma in a path does not stop the boot"));
+        assert!(hosts.iter().any(|(h, p)| h == "proxy.example" && *p == 443), "{hosts:?}");
     }
 
     /// I4: an entry that gives no host fails the build of the list. The error holds no credential.
     #[test]
     fn a_dependency_entry_without_a_host_fails() {
-        for url in ["nats://user:secret-pw@nats-a:4222,", "redis://:secret-pw@", "nats://user:secret-pw@nats-a:4222,nats://[bad"] {
+        for url in ["nats://user:secret-pw@", "redis://:secret-pw@", "nats://user:secret-pw@[bad"] {
             let toml = format!("[tool_policy.nats]\nurl = \"{url}\"\n");
             let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
             let err = cfg.dependency_hosts().expect_err(url);

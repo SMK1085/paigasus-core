@@ -705,8 +705,8 @@ async fn dependency_addresses(config: &GatewayConfig, lookup: &dyn paigasus_net_
 ///
 /// A host that gives no address after every attempt fails the boot: without its address the MCP
 /// clients could not refuse it. The error and the log name the config key and the position of the
-/// entry only. A host can come from a part of a URL that holds a credential (a comma in a password
-/// splits the URL before its userinfo ends), so neither prints the host or the port.
+/// entry only. A host can come from a part of a URL that holds a credential, so neither prints the
+/// host or the port.
 async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> anyhow::Result<Vec<std::net::IpAddr>> {
     let results = futures::future::join_all(hosts.iter().map(|h| resolve_one(h, lookup, rules))).await;
     let mut out = Vec::new();
@@ -830,20 +830,20 @@ mod mcp_tests {
         out.expect("the config loads")
     }
 
-    /// Final re-review: a comma in a password splits the URL before its userinfo ends. No boot
+    /// Final re-review: a comma in a password never splits a URL, NATS or Redis. No boot
     /// error prints a part of it: neither the "no host" error nor the DNS error.
     #[tokio::test]
     async fn a_dependency_boot_error_never_prints_a_part_of_a_password() {
         let cases = [
-            ("[decision_log]\nredis_url = \"redis://:abc,def@redis-a:6379\"", "decision_log.redis_url (entry 1 of 2)", ["abc", "def"]),
-            ("[tool_policy.nats]\nurl = \"nats://user:abc,def@h\"", "tool_policy.nats.url (entry 1 of 2)", ["abc", "def"]),
-            // `redis://u:1234` parses as the host `u` with the port 1234; `u` does not resolve.
-            ("[decision_log]\nredis_url = \"redis://u:1234,x@h\"", "decision_log.redis_url (entry 1 of 2)", ["1234", "x"]),
+            ("[decision_log]\nredis_url = \"redis://:abc,def@redis-a:6379\"", "decision_log.redis_url (entry 1 of 1)", ["abc", "def"]),
+            ("[tool_policy.nats]\nurl = \"nats://user:abc,def@h\"", "tool_policy.nats.url (entry 1 of 1)", ["abc", "def"]),
+            // A Redis URL is one URL: `u:1234,x` is the userinfo and `h` is the host. The test lookup does not resolve `h`.
+            ("[decision_log]\nredis_url = \"redis://u:1234,x@h\"", "decision_log.redis_url (entry 1 of 1)", ["1234", "x"]),
         ];
         for (toml, origin, secrets) in cases {
             let cfg = load(toml);
             let lookup = Flaky {
-                failures: HashMap::from([("u", u32::MAX)]),
+                failures: HashMap::from([("u", u32::MAX), ("h", u32::MAX), ("redis-a", u32::MAX)]),
                 calls: Mutex::new(HashMap::new()),
             };
             let err = dependency_addresses(&cfg, &lookup, fast()).await.expect_err("the boot fails").to_string();
