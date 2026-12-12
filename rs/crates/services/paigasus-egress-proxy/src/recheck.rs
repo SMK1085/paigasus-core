@@ -14,11 +14,17 @@ use crate::registry::RunRegistry;
 
 /// The time between two re-checks.
 pub const RECHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// The longest re-check. A re-check that does not end in this time counts as a failed check, so
+/// a store call that hangs (for example a connection in a network black hole) suspends every run
+/// after two checks, as a store error does. It is shorter than [`RECHECK_INTERVAL`].
+pub const RECHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Re-check every run each `interval` until `cancel`. The first check is one `interval` after the
 /// start. The ticks are absolute deadlines, so the `select!` does not restart the timer. A check
 /// shorter than the interval does not move the next one; after a longer check the next one comes
-/// one interval later, with no burst (`MissedTickBehavior::Delay`).
+/// one interval later, with no burst (`MissedTickBehavior::Delay`). A check that takes longer
+/// than [`RECHECK_TIMEOUT`] is dropped and counts as a failed check. A dropped check swaps no
+/// bindings: its swap comes after its last store call.
 pub async fn recheck_loop(registry: Arc<RunRegistry>, interval: Duration, cancel: CancellationToken) {
     let mut ticks = tokio::time::interval_at(Instant::now() + interval, interval);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -27,9 +33,14 @@ pub async fn recheck_loop(registry: Arc<RunRegistry>, interval: Duration, cancel
             () = cancel.cancelled() => return,
             _ = ticks.tick() => {}
         }
-        let report = tokio::select! {
+        let checked = tokio::select! {
             () = cancel.cancelled() => return,
-            report = registry.recheck_all() => report,
+            checked = tokio::time::timeout(RECHECK_TIMEOUT, registry.recheck_all()) => checked,
+        };
+        let Ok(report) = checked else {
+            tracing::warn!(timeout_secs = RECHECK_TIMEOUT.as_secs(), "an egress re-check did not end in time");
+            registry.record_timeout();
+            continue;
         };
         tracing::debug!(removed = report.removed, reloaded = report.reloaded, store_failed = report.store_failed, "egress re-check done");
     }
@@ -45,7 +56,8 @@ pub async fn supervise_recheck(registry: Arc<RunRegistry>, interval: Duration, c
     }
     registry.deps().suspended.store(true, Ordering::Release);
     crate::metrics::suspended(true);
-    // The panic message is not logged: it could hold any value of the failing code.
+    // This line does not hold the panic message: it could hold any value of the failing code.
+    // The default panic hook still prints the message to stderr, which goes to the container log.
     let panicked = result.as_ref().err().is_some_and(tokio::task::JoinError::is_panic);
     tracing::error!(panicked, "the egress re-check stopped; every run is suspended");
 }
@@ -67,11 +79,13 @@ mod tests {
     use crate::store::{CredentialRow, CredentialVersion, EgressStore, RunContext, RunQuery, StoreError};
 
     /// A store that passes every run, has no credential and counts `check_run`. While `panic` is
-    /// set, `check_run` panics.
+    /// set, `check_run` panics. While `hang` is set, `credential_versions` never returns (a
+    /// connection in a network black hole).
     #[derive(Default)]
     struct CountingStore {
         checks: AtomicUsize,
         panic: AtomicBool,
+        hang: AtomicBool,
     }
 
     #[async_trait]
@@ -91,6 +105,9 @@ mod tests {
             Ok(Vec::new())
         }
         async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            if self.hang.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             Ok(Vec::new())
         }
         async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
@@ -186,5 +203,44 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), task).await.expect("the supervisor ends on cancel").unwrap();
         assert_eq!(store.checks.load(Ordering::SeqCst), 2, "one check ran");
         assert!(!registry.is_suspended(), "a shutdown is not an outage");
+    }
+
+    /// The value of `agent_host_egress_suspended`. A snapshot resets what it reads.
+    fn suspended_gauge(snapshotter: &metrics_util::debugging::Snapshotter) -> Option<f64> {
+        snapshotter.snapshot().into_vec().into_iter().find_map(|(k, _, _, v)| match v {
+            metrics_util::debugging::DebugValue::Gauge(g) if k.key().name() == paigasus_observability::names::AGENT_HOST_EGRESS_SUSPENDED => Some(g.into_inner()),
+            _ => None,
+        })
+    }
+
+    /// A re-check that never returns counts as failed after `RECHECK_TIMEOUT`, so two of them in
+    /// a row suspend every run (spec §7.3). Without the bound, a hung store call fails open.
+    #[tokio::test(start_paused = true)]
+    async fn two_re_checks_that_hang_suspend_every_run() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = ::metrics::set_default_local_recorder(&recorder);
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let store = Arc::new(CountingStore::default());
+        let registry = registry_with_one_run(Arc::clone(&store), dir.path()).await;
+        store.hang.store(true, Ordering::SeqCst);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(recheck_loop(Arc::clone(&registry), RECHECK_INTERVAL, cancel.clone()));
+        // The first check starts at 30 s and times out at 50 s.
+        tokio::time::sleep(Duration::from_secs(51)).await;
+        assert_eq!(store.checks.load(Ordering::SeqCst), 2, "the first re-check ran");
+        assert!(!registry.is_suspended(), "one timed-out check does not suspend");
+        assert_eq!(suspended_gauge(&snapshotter), None, "no gauge after one failed check");
+        // The second check starts at 60 s and times out at 80 s.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(store.checks.load(Ordering::SeqCst), 3, "the second re-check ran");
+        assert!(registry.is_suspended(), "two timed-out checks in a row suspend");
+        assert_eq!(suspended_gauge(&snapshotter), Some(1.0), "the gauge says suspended");
+        // Positive control: the store answers again, and the next good check lifts it.
+        store.hang.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(!registry.is_suspended(), "a good check lifts the suspension");
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), task).await.expect("the loop ends on cancel").unwrap();
     }
 }

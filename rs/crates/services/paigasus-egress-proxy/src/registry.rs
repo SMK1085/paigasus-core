@@ -88,6 +88,11 @@ pub struct RunEntry {
     /// the same host set (spec §7.3: a credential that is created or turned on during the run
     /// applies from the next run; one whose new binding has other hosts stops at once).
     hosts_at_registration: HashMap<Uuid, Vec<String>>,
+    /// The `blocked` hosts of the registration: the display hosts of every credential row and the
+    /// sealed hosts of every row that opened. Each reload adds them to its own `blocked`, so a
+    /// host stays blocked for the rest of the run, also after its row is deleted (sticky, like
+    /// `dropped`).
+    blocked_at_registration: Vec<HostPattern>,
     /// The credentials of the registration that a reload dropped. A dropped credential stays out
     /// for the rest of the run, even when it is turned on again or moved back.
     dropped: Mutex<HashSet<Uuid>>,
@@ -116,7 +121,8 @@ impl RunEntry {
     /// this run dropped it, (c) its `host:port` set equals the set at registration, and (d) the
     /// run CA permits each of its hosts. (d) follows from (a) and (c); it stays as a second
     /// guard. Every credential of the registration that is not kept is dropped for the rest of
-    /// the run. The hosts of a dropped credential are in `blocked`, so its route is `Unusable`.
+    /// the run. The hosts of a dropped credential stay in `blocked` (`blocked_at_registration`),
+    /// also when its row is deleted, so its route is `Unusable` and never `Pass`.
     fn keep_usable(&self, loaded: Vec<Arc<BoundCredential>>) -> Vec<Arc<BoundCredential>> {
         let mut dropped = self.dropped.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let usable: Vec<Arc<BoundCredential>> = loaded
@@ -333,6 +339,7 @@ impl RunRegistry {
             ca,
             socket_path,
             hosts_at_registration: bound.usable.iter().map(|c| (c.id, host_keys(c))).collect(),
+            blocked_at_registration: bound.blocked.clone(),
             dropped: Mutex::new(HashSet::new()),
             bindings: RwLock::new(Arc::new(RunBindings {
                 usable: bound.usable,
@@ -439,6 +446,11 @@ impl RunRegistry {
         report
     }
 
+    /// Count a re-check that did not end in time as a failed check (`recheck::RECHECK_TIMEOUT`).
+    pub(crate) fn record_timeout(&self) {
+        self.record_check(true);
+    }
+
     /// Count a failed check, or clear the count and the suspension after a good one.
     fn record_check(&self, failed: bool) {
         if failed {
@@ -481,11 +493,14 @@ impl RunRegistry {
             let mut bindings = entry.bindings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
             // A change of the agent's egress domains applies from the next run (spec §7.3).
             let egress = bindings.egress.clone();
-            *bindings = Arc::new(RunBindings {
-                usable,
-                blocked: bound.blocked,
-                egress,
-            });
+            // The hosts of the registration stay blocked, also when a row was deleted.
+            let mut blocked = bound.blocked;
+            for host in &entry.blocked_at_registration {
+                if !blocked.contains(host) {
+                    blocked.push(host.clone());
+                }
+            }
+            *bindings = Arc::new(RunBindings { usable, blocked, egress });
         }
         let before = std::mem::replace(&mut *entry.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), seen.clone());
         for id in changed_ids(&before, &seen) {
@@ -883,6 +898,8 @@ mod tests {
         fail: AtomicBool,
         predicate: AtomicBool,
         generation: std::sync::atomic::AtomicI64,
+        /// While set, the credential row is deleted: no row and no version.
+        deleted: AtomicBool,
         hold: AtomicBool,
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
@@ -895,6 +912,7 @@ mod tests {
                 fail: AtomicBool::new(false),
                 predicate: AtomicBool::new(true),
                 generation: std::sync::atomic::AtomicI64::new(1),
+                deleted: AtomicBool::new(false),
                 hold: AtomicBool::new(false),
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
@@ -919,15 +937,22 @@ mod tests {
                 principal: uuid(2),
                 agent: uuid(3),
                 started_at: Utc::now(),
-                egress_domains: Vec::new(),
+                // An egress domain only where the operator list covers it.
+                egress_domains: vec!["api.test".to_owned()],
             }))
         }
         async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
             self.failing()?;
+            if self.deleted.load(Ordering::SeqCst) {
+                return Ok(Vec::new());
+            }
             Ok(vec![good_row(&self.ring, 10, self.generation.load(Ordering::SeqCst), CredentialState::Active, "api.test:443")])
         }
         async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
             self.failing()?;
+            if self.deleted.load(Ordering::SeqCst) {
+                return Ok(Vec::new());
+            }
             Ok(vec![CredentialVersion {
                 id: uuid(10),
                 generation: self.generation.load(Ordering::SeqCst),
@@ -1147,5 +1172,33 @@ mod tests {
         assert_eq!(task.await.unwrap().removed, 0);
         assert!(Arc::ptr_eq(&registry.get(uuid(6)).expect("the newer run stays"), &newer));
         assert!(newer.socket_path.exists());
+    }
+
+    /// The host of a credential that existed at registration stays blocked for the rest of the
+    /// run, also after the row is deleted. Without this, a host that is also an egress domain
+    /// turns into `Pass`, and the agent's own headers go to a credential host.
+    #[tokio::test]
+    async fn a_deleted_credential_host_that_is_also_an_egress_domain_stays_unusable() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let ring = ring();
+        let store = ScriptedStore::new(Arc::clone(&ring));
+        let mut d = deps(store.clone(), ring, dir.path(), 8);
+        d.limits = Arc::new(EgressLimits {
+            allow_domains: vec!["api.test:443".parse().unwrap()],
+            allowed_ports: vec![443],
+            allow_private_cidrs: Vec::new(),
+            deny_cidrs: Vec::new(),
+            strip_headers: Vec::new(),
+            max_runs: 8,
+            max_connections_per_run: 1,
+        });
+        let registry = RunRegistry::new(d);
+        registry.register(args(6)).await.expect("registered");
+        let route = || registry.get(uuid(6)).unwrap().current_bindings().route("api.test", 443);
+        assert!(matches!(route(), crate::bindings::Route::Inject(_)), "the credential is bound");
+        store.deleted.store(true, Ordering::SeqCst);
+        assert_eq!(registry.recheck_all().await.reloaded, 1, "the deletion reloads the run");
+        let after = route();
+        assert!(matches!(after, crate::bindings::Route::Unusable), "a deleted credential host never routes Pass: {after:?}");
     }
 }

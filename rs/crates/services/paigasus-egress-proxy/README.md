@@ -49,14 +49,23 @@ registration. If it does not, the sidecar removes the run. The sidecar reloads a
 generation or state changed.
 
 - A credential that is disabled or deleted stops within 30 seconds, at the next re-check. This
-  also applies to an open tunnel. The spec says "at once", so this is a delta.
-- A credential whose binding changed stops for the rest of the run. It does not return in this
-  run, also when the binding returns to the old value. It works again in the next run.
+  also applies to an open tunnel. It does not apply to an open websocket: see "An open
+  websocket" below. The spec says "at once", so this is a delta.
+- The hosts of every credential that the registration loaded stay blocked for the rest of the
+  run. This also applies after the row of the credential is deleted. So such a host never takes
+  the egress path, also when it is an egress domain.
+- A credential whose new binding has other hosts stops for the rest of the run. It does not
+  return in this run, also when the binding returns to the old hosts. It works again in the next
+  run.
+- A credential whose new binding has the same hosts stays usable, also when its upstream CA or
+  its private ranges changed. A new tunnel uses the new binding. An open tunnel of the old
+  binding gets 403 (`credential_unusable`) for each request until the agent connects again.
 - A credential that is created or turned on during a run applies from the next run. The name
   constraints of the run CA are fixed at registration.
 - If two checks in a row cannot read the database, the sidecar suspends all runs. Every request
-  gets HTTP 503. The suspension ends at the first good check. The sidecar then reloads all
-  bindings in full.
+  gets HTTP 503. A check that does not end within 20 seconds counts as a failed check. Each
+  database call of a check has a limit of 10 seconds. The suspension ends at the first good
+  check. The sidecar then reloads all bindings in full.
 - If the re-check task ends, the sidecar suspends all runs until you restart it. The alert
   `AgentHostEgressSuspended` fires.
 
@@ -93,10 +102,10 @@ sidecar waits at most 60 seconds for the response head of the upstream.
 
 An egress domain that no credential covers is intercepted and forwarded with no injection
 (outcome `passed`). A host that a credential names never takes this path, on any port. If the
-credential is not usable, the answer is 403. So the proxy does not forward the own
-`Authorization` of the agent to a credential host. This rule is stricter than the match on host and port that the injection uses.
-It also reads the display column `hosts` of a credential to find such a host. The injection uses
-the sealed binding only.
+credential is not usable, the answer is 403. So the proxy does not send the agent's own
+`Authorization` header to a credential host. This rule is stricter than the match on host and
+port that the injection uses. It also reads the display column `hosts` of a credential to find
+such a host. The injection uses the sealed binding only.
 
 ## The address rule
 
@@ -135,8 +144,7 @@ host.
 
 ## Residual risks
 
-These risks are accepted. The spec names more risks. This list holds the ones that apply here:
-R1, R3, R4, R5 and R8.
+These risks are accepted. The spec names more risks. The main ones are R1, R3, R4, R5 and R8.
 
 - **R1, use without reading.** An attacker in the worker can write a `run` row and a lease for any
   inbox and register that run. The attacker can then use the credentials of that inbox towards
@@ -155,6 +163,9 @@ R1, R3, R4, R5 and R8.
   - `+` for a space.
   - JSON escapes.
   - The frames of a websocket after the handshake.
+- **R5, a lost refresh-token rotation.** The identity provider can rotate the refresh token, and
+  the commit of the new token can then fail. The old refresh token can be spent. The sidecar
+  sets the credential to `needs_reauthorization`, and a person must grant it again.
 - **R8, egress domains are an exfiltration path.** An agent can send run data to any host in its
   egress domains that accepts writes. Interception stops domain fronting but not a write to an
   allowed host. Keep `allow_domains` short.
@@ -174,9 +185,13 @@ Other limits of this version:
 - **A refused token.** An upstream that refuses every token with `invalid_token` causes one call
   to the identity provider for each refusal.
 - **A rotation that fails.** A commit failure after a rotation, together with `invalid_grant`,
-  sets no back-off. The effect is bounded.
+  sets no back-off. Each request of the credential can then make one call to the identity
+  provider. This stops at the next re-check, within 30 seconds, when the re-check reads the
+  state `needs_reauthorization`. If the database cannot be read, the suspension after two failed
+  checks stops it.
 - **An open websocket.** A websocket that is open stays open after its credential is disabled or
   suspended. The re-check stops new requests only.
+- **The `te` header.** The proxy removes `te: trailers`. A gRPC upstream that needs it can fail.
 - **An idle tunnel.** An HTTP/1.1 tunnel closes after 30 seconds without a request. A client dials
   again. A request that is sent at the moment of the close can fail. An HTTP/2 tunnel stays open.
 

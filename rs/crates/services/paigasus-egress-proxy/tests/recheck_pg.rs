@@ -106,8 +106,8 @@ async fn a_deleted_credential_stops_within_one_check() {
     assert_eq!(route(&entry, "cred.test"), "inject 100 gen 1");
     sql(&db, "DELETE FROM credential").await;
     assert_eq!(registry.recheck_all().await, RELOADED_ONE);
-    // No row names the host any more, and it is not an egress domain.
-    assert_eq!(route(&entry, "cred.test"), "deny");
+    // No row names the host any more, but a host of the registration stays blocked for the run.
+    assert_eq!(route(&entry, "cred.test"), "unusable");
 }
 
 #[tokio::test]
@@ -119,8 +119,9 @@ async fn a_replaced_binding_with_other_hosts_moves_the_route() {
     let entry = register(&registry, &s).await;
     reseal(&db, &s, 100, 2, &["other.test:443"]).await;
     assert_eq!(registry.recheck_all().await, RELOADED_ONE);
-    // The old host: no row names it any more (the API updates the hosts column too).
-    assert_eq!(route(&entry, "cred.test"), "deny");
+    // The old host: no row names it any more (the API updates the hosts column too), but a host
+    // of the registration stays blocked for the run.
+    assert_eq!(route(&entry, "cred.test"), "unusable");
     // The new host: the run CA does not permit it, so the credential does not inject there.
     assert_eq!(route(&entry, "other.test"), "unusable");
     // A replace back to the registered host does not bring it back in this run (sticky rule).
@@ -144,7 +145,7 @@ async fn a_binding_moved_to_an_egress_domain_stops_at_once() {
     // The run CA permits `a.cdn.test` (an egress domain), but the host set changed.
     reseal(&db, &s, 100, 2, &["a.cdn.test:443"]).await;
     assert_eq!(registry.recheck_all().await, RELOADED_ONE);
-    assert_eq!(route(&entry, "cred.test"), "deny");
+    assert_eq!(route(&entry, "cred.test"), "unusable", "a host of the registration stays blocked");
     assert_eq!(route(&entry, "a.cdn.test"), "unusable");
 }
 
@@ -159,7 +160,7 @@ async fn a_binding_moved_to_another_port_stops_at_once() {
     reseal(&db, &s, 100, 2, &["cred.test:8443"]).await;
     assert_eq!(registry.recheck_all().await, RELOADED_ONE);
     assert_eq!(route_at(&entry, "cred.test", 8443), "unusable");
-    assert_eq!(route_at(&entry, "cred.test", 443), "deny");
+    assert_eq!(route_at(&entry, "cred.test", 443), "unusable", "a host of the registration stays blocked");
 }
 
 #[tokio::test]

@@ -2,6 +2,8 @@
 
 //! SQL seed helpers for the agent-host schema. Each helper writes the minimum that a table needs.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement, Value};
 use uuid::Uuid;
 
@@ -22,8 +24,14 @@ async fn exec(db: &DatabaseConnection, sql: &str, values: impl IntoIterator<Item
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
+/// The next run id of this process. Each seeded run gets its own id, so the tests of one process
+/// (`cargo test` runs them on threads of one process) do not share the denied-line limit of
+/// `audit.rs`, which counts per run.
+static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
+
 /// An agent, an inbox, a thread, a lease and a run. The lease holds `holder` and `token`, and
-/// expires `lease_secs` from now (negative: expired). The run has `status` and `run_token`.
+/// expires `lease_secs` from now (negative: expired). The run has `status` and `run_token`, and
+/// an id that no other run of this process has.
 pub async fn seed_run(db: &DatabaseConnection, egress_domains: &[&str], holder: &str, token: i64, lease_secs: i64, status: &str, run_token: i64) -> Seed {
     let s = Seed {
         org: Uuid::from_u128(1),
@@ -31,7 +39,7 @@ pub async fn seed_run(db: &DatabaseConnection, egress_domains: &[&str], holder: 
         agent: Uuid::from_u128(3),
         inbox: Uuid::from_u128(4),
         thread: Uuid::from_u128(5),
-        run: Uuid::from_u128(6),
+        run: Uuid::from_u128(0x6000 + u128::from(NEXT_RUN.fetch_add(1, Ordering::Relaxed))),
     };
     let domains: Vec<String> = egress_domains.iter().map(|d| (*d).to_owned()).collect();
     exec(

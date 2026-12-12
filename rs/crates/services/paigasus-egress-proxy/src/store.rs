@@ -5,6 +5,8 @@
 //! The trait is the port. [`PgEgressStore`] is the Postgres adapter.
 
 use std::fmt;
+use std::future::Future;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -126,6 +128,25 @@ impl PgEgressStore {
     }
 }
 
+/// The longest call of [`PgEgressStore`]. A call that takes longer fails with
+/// [`StoreError::Unavailable`]. A server-side `statement_timeout` does not help when the
+/// connection is in a network black hole, because no answer arrives, so the bound is on the
+/// client. It is shorter than the re-check bound (`recheck::RECHECK_TIMEOUT`), so a hung call
+/// fails the check as a store error does.
+pub const STORE_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Run one database call with the [`STORE_CALL_TIMEOUT`] bound. A database error or a timeout
+/// gives the fixed error.
+async fn bounded<T>(what: &'static str, call: impl Future<Output = Result<T, sea_orm::DbErr>>) -> Result<T, StoreError> {
+    match tokio::time::timeout(STORE_CALL_TIMEOUT, call).await {
+        Ok(result) => result.map_err(|e| unavailable(what, &e)),
+        Err(_) => {
+            tracing::warn!(operation = what, timeout_secs = STORE_CALL_TIMEOUT.as_secs(), "the egress store call did not end in time");
+            Err(StoreError::Unavailable)
+        }
+    }
+}
+
 /// Log the database text at `warn` and return the fixed error.
 fn unavailable(what: &'static str, e: &impl fmt::Display) -> StoreError {
     tracing::warn!(operation = what, error = %e, "the egress store failed");
@@ -148,7 +169,7 @@ impl EgressStore for PgEgressStore {
             CHECK_RUN_SQL,
             [q.run_id.into(), q.inbox_id.into(), q.lease_token.into(), Value::from(q.holder_prefix.clone())],
         );
-        let Some(row) = self.db.query_one_raw(stmt).await.map_err(|e| unavailable("check_run", &e))? else {
+        let Some(row) = bounded("check_run", self.db.query_one_raw(stmt)).await? else {
             return Ok(None);
         };
         let read = |e: sea_orm::DbErr| unavailable("check_run", &e);
@@ -163,7 +184,7 @@ impl EgressStore for PgEgressStore {
 
     async fn load_credentials(&self, org: Uuid, principal: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
         let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LOAD_SQL, [org.into(), principal.into()]);
-        let rows = self.db.query_all_raw(stmt).await.map_err(|e| unavailable("load_credentials", &e))?;
+        let rows = bounded("load_credentials", self.db.query_all_raw(stmt)).await?;
         let read = |e: sea_orm::DbErr| unavailable("load_credentials", &e);
         rows.iter()
             .map(|row| {
@@ -182,7 +203,7 @@ impl EgressStore for PgEgressStore {
 
     async fn credential_versions(&self, org: Uuid, principal: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
         let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, VERSIONS_SQL, [org.into(), principal.into()]);
-        let rows = self.db.query_all_raw(stmt).await.map_err(|e| unavailable("credential_versions", &e))?;
+        let rows = bounded("credential_versions", self.db.query_all_raw(stmt)).await?;
         let read = |e: sea_orm::DbErr| unavailable("credential_versions", &e);
         rows.iter()
             .map(|row| {
@@ -205,13 +226,13 @@ impl EgressStore for PgEgressStore {
             MARK_SQL,
             [id.into(), seen_generation.into(), Value::from(to.as_str()), Value::from(UPDATED_BY)],
         );
-        let done = self.db.execute_raw(stmt).await.map_err(|e| unavailable("mark_state", &e))?;
+        let done = bounded("mark_state", self.db.execute_raw(stmt)).await?;
         Ok(done.rows_affected() == 1)
     }
 
     async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
         let stmt = Statement::from_string(DatabaseBackend::Postgres, COUNT_SQL);
-        let rows = self.db.query_all_raw(stmt).await.map_err(|e| unavailable("count_by_state", &e))?;
+        let rows = bounded("count_by_state", self.db.query_all_raw(stmt)).await?;
         rows.iter()
             .map(|row| Ok((parse_state(row)?, row.try_get("", "n").map_err(|e| unavailable("count_by_state", &e))?)))
             .collect()
@@ -243,5 +264,21 @@ mod tests {
         let shown = format!("{row:?}");
         assert!(!shown.contains("SEALED") && !shown.contains("83, 69"), "{shown}");
         assert!(shown.contains("<redacted>"), "{shown}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_call_that_hangs_fails_after_the_bound() {
+        let hung = bounded("test", std::future::pending::<Result<(), sea_orm::DbErr>>());
+        let result = tokio::time::timeout(STORE_CALL_TIMEOUT * 2, hung).await.expect("the bound ends a hung call");
+        assert_eq!(result, Err(StoreError::Unavailable));
+        // Positive control: a call that answers in time keeps its value.
+        let answered = bounded("test", async {
+            tokio::time::sleep(STORE_CALL_TIMEOUT / 2).await;
+            Ok::<_, sea_orm::DbErr>(7)
+        });
+        assert_eq!(answered.await, Ok(7));
+        // A database error is the fixed error too.
+        let failed = bounded("test", async { Err::<(), _>(sea_orm::DbErr::Custom("boom".to_owned())) });
+        assert_eq!(failed.await, Err(StoreError::Unavailable));
     }
 }

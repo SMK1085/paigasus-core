@@ -6,8 +6,9 @@
 //! The connector resolves the name once, checks every address with the `AddressPolicy`, and
 //! connects only to an address that passed, so DNS rebinding cannot change the address after
 //! the check. It dials the URI port, which the route checked, so a resolver cannot redirect the
-//! port (only a test resolver opts out, `Resolver::honours_answer_port`). TLS uses the platform verifier plus the extra roots of a credential, with the URI host as
-//! SNI and as the name to verify. The pool follows no redirect and uses no proxy.
+//! port. Only a test resolver opts in to the port of its answer
+//! (`Resolver::honours_answer_port`). TLS uses the platform verifier plus the extra roots of a
+//! credential, with the URI host as SNI and as the name to verify. The pool follows no redirect and uses no proxy.
 
 use std::collections::HashMap;
 use std::error::Error as StdError;
