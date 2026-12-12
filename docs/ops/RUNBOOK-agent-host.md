@@ -571,8 +571,8 @@ stored credentials. The label `reason` of the counter names the cause. The count
 
 **Likely causes:**
 
-- `refused`: the run is not `running`, its lease token or holder does not match, or its lease
-  expired. The sidecar uses one code for all of these.
+- `refused`: the run is not `running`, or its lease token or holder does not match. The lease can
+  also be expired. The sidecar uses one code for all of these.
 - `capacity`: the sidecar holds `max_runs` runs.
 - `store_unavailable`: the sidecar cannot read the database.
 - `bad_request` or `internal`: a version mismatch between the worker and the sidecar, or a fault
@@ -645,7 +645,7 @@ cannot use that credential. The sidecar sets all four states every 60 s. A state
 
 **Likely causes:**
 
-- `needs_reauthorization`: a refresh failed for good (`invalid_grant` or `commit_failed`).
+- `needs_reauthorization`: a refresh failed and cannot recover alone (`invalid_grant` or `commit_failed`).
 - `unreadable`: the sidecar cannot open the sealed secret. The key that sealed it is not in the
   key ring any more, or the stored data changed.
 
@@ -692,8 +692,8 @@ sum by (outcome) (increase(agent_host_egress_requests_total{outcome="suspended"}
 
 **Remediation:**
 
-1. Read the sidecar log. The line `an egress re-check failed` or
-   `the egress store failed in a row; every run is suspended` means a database fault. The line
+1. Read the sidecar log. Two lines mean a database fault: `an egress re-check failed` and
+   `the egress store failed in a row; every run is suspended`. The line
    `the egress re-check stopped; every run is suspended` means the re-check task ended.
 2. For a database fault, fix the connection from the sidecar to Postgres. The sidecar ends the
    suspension by itself after the next good check (30 s).
@@ -966,8 +966,10 @@ refusals is in `charts/paigasus/README.md`.
 
 The worker is the part of the agent host that runs the agents (`[worker] enabled = true`).
 
-- With the worker off, you get the HTTP API, the migration, the database metrics and three of the
-  five alerts. The two sampler alerts cannot fire.
+- With the worker off, you get the HTTP API, the migration and the database metrics. The rule
+  group has nine alerts. Of the first five, three can fire, and the two sampler alerts cannot.
+  The four egress alerts need the egress-proxy sidecar. The chart deploys that sidecar in a later
+  issue (SMA-924), so these four cannot fire today.
 - With the worker on, you need four things outside the chart.
   - The agent host's own Postgres database.
   - NATS with the agent-host identities.

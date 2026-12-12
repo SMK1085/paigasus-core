@@ -9,9 +9,9 @@
 # .github/workflows/images.yml instead.
 #
 # usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy]     # scopes the build
-#        ci/images/run.sh smoke [iam|gateway|agent-host]...   # no argument: iam and gateway only; else exactly those
+#        ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]...   # no argument: iam and gateway only; else exactly those
 #        ci/images/run.sh smoke <iam-console|gateway-console>...   # SMA-688: paigasus-<key>:dev
-#        ci/images/run.sh all                       # build both + smoke; takes no service arg
+#        ci/images/run.sh all                       # build iam and gateway + smoke; takes no service arg
 #        ci/images/run.sh build-oci <key> <outdir>  # SMA-658/SMA-688: OCI archive, no --load
 #        ci/images/run.sh load-oci <archive> <image-name>     # load + identity check (prints M3)
 #        ci/images/run.sh rehearse <archive.oci.tar>...      # SMA-658: publish steps vs two local registries

@@ -1,4 +1,4 @@
-# The egress-proxy sidecar configuration (SMA-919, PR 1). Every key can also come from the
+# The egress-proxy sidecar configuration (SMA-919, SMA-921). Every key can also come from the
 # environment: `EGRESS_PROXY_<KEY>`, with `__` between nested keys
 # (for example `EGRESS_PROXY_VAULT__PRIMARY_KEY_ID`). An unknown key stops the start.
 
@@ -24,17 +24,23 @@ runs_dir = "/run/paigasus-egress/runs"
 # JSON array (for example `EGRESS_PROXY_ALLOW_DOMAINS='["api.example.com"]'`).
 # The domains that an agent may list as egress domains: `example.com` or `*.example.com`.
 # The port is 443. A wildcard on a public suffix (`*.com`) stops the start. Default: none.
+# Keep this list equal to `allow_domains` in the `[egress]` section of the agent host.
 allow_domains = []
 # The upstream ports that a request may reach. Not empty, 1 to 65535, no repeat. Default: 443.
+# Keep this list equal to `allowed_ports` of the agent host.
 allowed_ports = [443]
 # The private ranges that a credential may reach. A sealed range must be inside one of these.
+# Loopback is never allowed. An egress domain never gets a private address.
+# Keep this list equal to `allow_private_cidrs` of the agent host.
 allow_private_cidrs = []
-# The ranges that no request may reach, whatever a credential says.
+# The ranges that no request may reach, whatever a credential says. The fixed list of cloud
+# metadata addresses is always refused, and no key opens it.
 deny_cidrs = []
 # More header names that the sidecar removes from every request (the fixed list stays).
+# Give lower-case or any-case names. A name that is not a valid header name stops the start.
 strip_headers = []
 # The runs that the sidecar serves at one time (1 to 4096), and the open `CONNECT` tunnels of
-# one run (1 to 1024).
+# one run (1 to 1024). A new run over `max_runs` gets the code `capacity`.
 max_runs = 256
 max_connections_per_run = 64
 
