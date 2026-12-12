@@ -24,6 +24,7 @@ pub mod error;
 pub mod interception;
 pub mod mcp;
 pub mod messages;
+pub mod path;
 pub mod pipeline;
 pub(crate) mod relay;
 pub mod responses;

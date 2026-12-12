@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Extension, FromRequest, Path, Request, State};
+use axum::extract::{Extension, FromRequest, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
@@ -32,6 +32,7 @@ use secrecy::SecretString;
 use super::AppState;
 use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
+use super::path::StringPath;
 use crate::adapters::mcp::client::{MCP_PROTOCOL_VERSION, MCP_SESSION_ID};
 use crate::application::mcp::{ClientHeaders, McpAnswer, McpCall, McpProxy};
 use crate::domain::{CallerContext, Credential, org_of};
@@ -44,7 +45,7 @@ pub const LAST_EVENT_ID: &str = "last-event-id";
 const ENDPOINT: &str = "mcp";
 
 /// `POST /mcp/{label}`: one JSON-RPC message.
-pub async fn post(State(state): State<AppState>, Path(label): Path<String>, caller: Option<Extension<CallerContext>>, request: Request) -> Response {
+pub async fn post(State(state): State<AppState>, StringPath(label): StringPath, caller: Option<Extension<CallerContext>>, request: Request) -> Response {
     let headers = client_headers(request.headers());
     let (proxy, call) = match admit(&state, &label, caller).await {
         Ok(admitted) => admitted,
@@ -58,7 +59,7 @@ pub async fn post(State(state): State<AppState>, Path(label): Path<String>, call
 }
 
 /// `GET /mcp/{label}`: the stream that the server starts.
-pub async fn get(State(state): State<AppState>, Path(label): Path<String>, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<AppState>, StringPath(label): StringPath, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
     let headers = client_headers(&headers);
     match admit(&state, &label, caller).await {
         Ok((proxy, call)) => render(proxy.get(&call, headers).await),
@@ -67,7 +68,7 @@ pub async fn get(State(state): State<AppState>, Path(label): Path<String>, calle
 }
 
 /// `DELETE /mcp/{label}`: the client ends its session.
-pub async fn delete(State(state): State<AppState>, Path(label): Path<String>, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
+pub async fn delete(State(state): State<AppState>, StringPath(label): StringPath, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
     let headers = client_headers(&headers);
     match admit(&state, &label, caller).await {
         Ok((proxy, call)) => render(proxy.delete(&call, headers).await),
@@ -78,7 +79,7 @@ pub async fn delete(State(state): State<AppState>, Path(label): Path<String>, ca
 /// `GET /mcp/{label}/tools`: every tool of the server, for `ImportTools` (§ 5.1.4). The auth layer of
 /// this route asks `ManageToolCatalog`; the caller needs no `InvokeMcpTool`. The checks after it are
 /// the same as for the other MCP routes: the org, the label, the request rate.
-pub async fn export(State(state): State<AppState>, Path(label): Path<String>, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
+pub async fn export(State(state): State<AppState>, StringPath(label): StringPath, caller: Option<Extension<CallerContext>>, headers: HeaderMap) -> Response {
     let credential = client_headers(&headers).authorization;
     let (proxy, call) = match admit(&state, &label, caller).await {
         Ok(admitted) => admitted,
