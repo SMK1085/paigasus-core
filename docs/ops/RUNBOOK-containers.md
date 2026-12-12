@@ -769,9 +769,7 @@ self-test fails on any entry, so the same pull request must change that assertio
    already public after its first push (an anonymous pull of the manifest returned 200). If the
    package is private, set it to public. Link it to the repository.
 5. Wait until the `tag-<svc>` job is complete. The image push comes before the tag, so a check
-   before the tag fails row 8c. If the checks of the removal pull request finished before the tag
-   existed, re-run them after the `tag-<svc>` job is complete. A new tag does not start the checks
-   again. Then at once merge the pull request that removes the chain's
+   before the tag fails row 8c. Then at once merge the pull request that removes the chain's
    `UNRELEASED_CHAINS` entry from `ci/helm-render/helm_render.py`, and that restores the "must
    ship empty" assertion. Until it merges, `repo:helm-render` row 8c is red for every
    pull request that touches a `repo:helm-render` input, because the entry names a chain that now

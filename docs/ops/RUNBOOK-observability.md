@@ -1818,7 +1818,7 @@ wrong shape; logged at `error`, and a defect. The log lines are rate-limited to 
 
 ### `GatewayLimitUnscopedRequests` — a request scope names no organization (warning)
 
-**Meaning.** In the last 10m the gateway got at least one inference request whose scope PRN names
+**Meaning.** In the last 10m the gateway received at least one inference request whose scope PRN names
 no organization. No org limit and no budget can apply to such a request. With an org rate or a
 budget configured, the caller gets `500 internal`. With only a principal rate, the request is
 admitted. The expected value of the counter is 0. The counter exists only when the `[limits]` table

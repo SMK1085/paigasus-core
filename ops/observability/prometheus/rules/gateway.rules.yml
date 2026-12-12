@@ -39,7 +39,7 @@ groups:
         expr: sum by (job) (increase(gateway_limit_unscoped_requests_total[10m])) > 0
         for: 0m
         labels: { severity: warning }
-        annotations: { summary: "Gateway requests have a scope that names no organization", description: "In the last 10m the gateway got at least one inference request whose scope PRN names no organization. No org limit and no budget can apply to such a request. With an org rate or a budget configured, the caller gets 500 internal. With only a principal rate, the request is admitted. See RUNBOOK-observability.md, section \"GatewayLimitUnscopedRequests\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaylimitunscopedrequests--a-request-scope-names-no-organization-warning" }
+        annotations: { summary: "Gateway requests have a scope that names no organization", description: "In the last 10m the gateway received at least one inference request whose scope PRN names no organization. No org limit and no budget can apply to such a request. With an org rate or a budget configured, the caller gets 500 internal. With only a principal rate, the request is admitted. See RUNBOOK-observability.md, section \"GatewayLimitUnscopedRequests\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaylimitunscopedrequests--a-request-scope-names-no-organization-warning" }
       - alert: GatewayDecisionLogDrops
         # SMA-755 § 5.9. `shutdown` is left out: every deploy can drop queued events. The series are primed at 0.
         expr: sum(increase(gateway_decision_log_dropped_total{reason!="shutdown"}[15m])) > 0

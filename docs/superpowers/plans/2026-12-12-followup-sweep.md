@@ -530,3 +530,22 @@ Classes: FIX is in this PR. SKIP needs no change. NEEDS-SVEN is a product decisi
 | 31 | `McpServerNotFound` has no test for the envelope `type`; the proto comment of reason 325 omits the root key | The status and the reason are pinned. A proto edit regenerates four languages for one comment. |
 | 32 | The credential history check reads one scope; the SMA-756 plan has old numbers | The check reads the stored events of the request. The plan is a historical record. |
 
+## Changes during the work
+
+The text above is the plan as written. The code differs in these points. The code is correct.
+
+- **Observe bound (line 287).** The plan says three deadlines and 1.6 s. One MCP call makes
+  one settle or one append, never both. So the observe task has two deadlines. With the default of
+  1 s that is 2 s, and a deadline above 2.5 s can lose the result at shutdown.
+- **`close_session` (line 350).** The function is private in `export.rs`, not `pub(super)`. The proxy
+  uses `close_session_detached`, which is `pub(super)`.
+- **`fold_sibling` (line 405).** The doc comment names the Rust full case mapping and the Go
+  rune-for-rune mapping, as C5 asks. The old sentence that says the fold matches a Go client is gone.
+- **Task 5b, added.** `initialize` has a session guard (`SessionGuard` in `proxy.rs`). It sends one
+  `DELETE` for a new session id when the answer does not reach the client with that id. It never
+  closes an id that the client sent and the server repeated. A dropped request future also ends the
+  session.
+- **Observed result.** The observe task waits for the settle task, and a failed append loses the
+  result. The spec (§ 5.7), the drain doc in `runtime.rs` and the drain log text now say this.
+- **Runbook step 5.** This branch first added two sentences to step 5 of `RUNBOOK-containers.md`.
+  `main` already has them from PR 615. The final wave removes them so that the file equals `main`.
