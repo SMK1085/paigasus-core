@@ -70,6 +70,22 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   record of that kind that fails for another reason is dropped as before. It gives no notice and
   no blocked call (SMA-762).
 
+### Fixed
+
+- The IAM channel now sends an HTTP/2 keep-alive PING after 10 s without traffic. It closes the
+  connection when no answer comes within 5 s, and the next call opens a new connection. Before,
+  a silent connection loss made every call wait for the call limit until TCP gave up. The idle
+  PING is on because the call limit drops the stream before a PING is due. There is no config key.
+  A proxy between the gateway and IAM must allow one PING in 10 s. The policy fetches share the
+  channel and gain the same recovery.
+- `/readyz` now reports not ready exactly when a real request gets a `503` for an IAM failure. Before,
+  an IAM call that ended with `Cancelled`, `Unknown`, `Unimplemented` or a `ResourceExhausted` that
+  is not a DPoP quota refusal gave `200` on `/readyz`. A `PermissionDenied` and a DPoP quota
+  refusal still give `200`, because IAM answered.
+- The metric `gateway_iam_calls_total` now uses `result="unavailable"` for the code `Cancelled`.
+  The alert `GatewayIamDependencyUnavailable` reads only this label. Before, such a call counted as
+  `error` and did not raise the alert.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

@@ -683,14 +683,16 @@ fn record_iam_call(operation: &'static str, result: &'static str, started: Insta
 }
 
 /// Map an [`IamError`] to a bounded `result` label for [`record_iam_call`] — never the raw gRPC
-/// status/message text. `Unauthenticated` is the one code that maps to `"denied"` here (a
+/// status/message text. `Unavailable`, `DeadlineExceeded` and `Cancelled` map to `"unavailable"`:
+/// `Cancelled` is what a dropped call gives, and the critical alert reads only that label.
+/// `Unauthenticated` is the one code that maps to `"denied"` here (a
 /// rejected credential); every other application-level `Status` (including `PermissionDenied`,
 /// which has case-specific meaning per call site — see [`introspect_error`]/[`authz_error`])
 /// collapses to `"error"`, distinct from the transport/backend `"unavailable"` bucket.
 fn iam_result(err: &IamError) -> &'static str {
     match err {
         IamError::Connect(_) => "unavailable",
-        IamError::Rpc(status) if matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded) => "unavailable",
+        IamError::Rpc(status) if matches!(status.code(), Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled) => "unavailable",
         IamError::Rpc(status) if status.code() == Code::Unauthenticated => "denied",
         // SMA-700 D10: a quota hit is a verdict about one client, not an outage.
         IamError::Rpc(status) if is_dpop_quota(status) => "denied",
@@ -792,8 +794,9 @@ fn proof_header(headers: &HeaderMap) -> ProofHeader {
 /// Map an [`IamError`] from the **introspect** call (either leg: `introspect_api_key` or
 /// `introspect_token`, SMA-635) to a [`GatewayError`]. `PermissionDenied` here is an inactive or
 /// unprovisioned principal — a client-auth failure (401), NOT a 403. Transport / backend codes are
-/// retryable (503); a connect-time failure is likewise 503.
-fn introspect_error(err: IamError) -> GatewayError {
+/// retryable (503); a connect-time failure is likewise 503. Every other code is 503 too. The
+/// `/readyz` probe reads this mapping: it is not ready exactly when the result is `IamUnavailable`.
+pub(super) fn introspect_error(err: IamError) -> GatewayError {
     match err {
         IamError::Connect(_) => GatewayError::IamUnavailable,
         IamError::Rpc(status) => match status.code() {
@@ -1218,6 +1221,7 @@ mod tests {
             (IamError::Connect("boom".to_owned()), "unavailable"),
             (IamError::Rpc(tonic::Status::new(Code::Unavailable, "")), "unavailable"),
             (IamError::Rpc(tonic::Status::new(Code::DeadlineExceeded, "")), "unavailable"),
+            (IamError::Rpc(tonic::Status::new(Code::Cancelled, "")), "unavailable"),
             (IamError::Rpc(tonic::Status::new(Code::Unauthenticated, "")), "denied"),
             (
                 IamError::Rpc(tonic::Status::with_error_details(Code::ResourceExhausted, "", quota_details(std::time::Duration::from_secs(1)))),
