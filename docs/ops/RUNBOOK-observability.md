@@ -1682,8 +1682,11 @@ is active, IAM refuses the revoke until another active principal holds the role.
 4. Revoke the old grant (`RevokeRole`).
 
    ```bash
-   curl -sS -X DELETE "$IAM/v1/authz/role-grants/<grant-id>" -H "Authorization: Bearer $TOKEN"
+   curl -sS -w '%{http_code}\n' -X DELETE "$IAM/v1/authz/role-grants/<grant-id>" \
+     -H "Authorization: Bearer $TOKEN"
    ```
+
+   Make sure that the status is `204`. Any other status means that the grant can still exist.
 
 **Contain a compromised last admin.** Stop the access **before** you grant the role to another
 principal. Otherwise the compromised admin can revoke the new grant first. Your revoke then gives
@@ -1693,8 +1696,12 @@ principal. Otherwise the compromised admin can revoke the new grant first. Your 
    - **Service account:** archive it (`ArchiveServiceAccount`). IAM then refuses all its API keys.
 
      ```bash
-     curl -sS -X DELETE "$IAM/v1/service-accounts/<principal-uuid>" -H "Authorization: Bearer $TOKEN"
+     curl -sS -w '%{http_code}\n' -X DELETE "$IAM/v1/service-accounts/<principal-uuid>" \
+       -H "Authorization: Bearer $TOKEN"
      ```
+
+     Make sure that the status is `204`. With any other status, do **not** continue: the account
+     can still be active. Correct the cause and send the request again. A repeat is safe.
 
      Then wait for `api_keys.introspect_cache.ttl_secs` (default 30 s). A cached key can work
      until then, for example on another replica with the `memory` cache.
