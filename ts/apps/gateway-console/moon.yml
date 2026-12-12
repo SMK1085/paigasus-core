@@ -195,7 +195,10 @@ tasks:
     # SMA-536: the installed-typings preflight runs first, because this package closure holds both
     # `file:` bindings through @paigasus/console-core and @paigasus/kernel.
     script: 'node ../../../ts/scripts/check-installed-bindings.mjs && pnpm exec tsc -p tsconfig.json --noEmit'
-    deps: ['contracts:generate']
+    # tsconfig.json includes `.next/types/**/*.ts`, and `next build` of this app deletes and writes
+    # those files. Without an edge to the build, the two tasks can overlap, and tsc fails with
+    # TS6053 on a file that is gone. The `test` task has the same edge.
+    deps: ['~:build', 'contracts:generate']
     inputs:
       - 'app/**/*'
       - 'lib/**/*'
