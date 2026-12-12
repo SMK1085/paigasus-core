@@ -279,9 +279,9 @@ pub struct AppState {
     /// `UserService` RPCs call through this. It authorizes each call itself, at Root, with no
     /// `enforce_tenancy` gate.
     pub user_identities: UserIdentityService,
-    /// The user search and the audited member-picker lookup (SMA-928) — `POST /v1/users/search`,
-    /// `POST /v1/users/lookup-for-membership` and the two matching `UserService` RPCs call through
-    /// this. It authorizes each call itself, with no `enforce_tenancy` gate.
+    /// The user search, the audited member-picker lookup (SMA-928) and the batch read (SMA-933) —
+    /// `POST /v1/users/search`, `POST /v1/users/lookup-for-membership` and the three matching
+    /// `UserService` RPCs call through this. It authorizes each call itself, with no `enforce_tenancy` gate.
     pub user_directory: UserDirectoryService,
     /// Retirement of orphaned system-owned rows (SMA-481) — the `/v1/authz/system-policies/
     /// {id}/retire` route calls through this. Deliberately its own service rather than a

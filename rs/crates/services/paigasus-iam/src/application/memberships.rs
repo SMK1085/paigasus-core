@@ -41,9 +41,11 @@ pub enum MembershipFilter {
 /// Parses a raw principal PRN string: must be syntactically valid (else `InvalidPrn` with
 /// the kernel's stable error-kind token), and must be service `"iam"`, resource type
 /// `"principal"` (else `InvalidPrn` with the PRN's canonical form). It checks ONLY the syntax,
-/// the service and the type. The region and the organization slot are confirmed against the
-/// stored principal by the repository (`attach_in`, `MembershipListQuery::list`,
-/// SMA-649).
+/// the service and the type. This helper is shared. The region and the organization slot are
+/// confirmed against the stored principal at these sites: `attach_in`,
+/// `MembershipListQuery::list`, `RoleService::resolve_principal` and `RoleService::list`
+/// (SMA-649), and `UserDirectoryService::batch_get` (through the full-PRN match in the
+/// repository).
 pub(crate) fn parse_principal_prn(raw: &str) -> Result<PrincipalId, TenancyError> {
     let prn = Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
     if prn.service() != "iam" || prn.resource_type() != "principal" {

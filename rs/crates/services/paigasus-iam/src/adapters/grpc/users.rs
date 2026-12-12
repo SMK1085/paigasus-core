@@ -31,8 +31,8 @@
 //! not `forbidden`. That reveals only the syntax of the id. It never reveals whether a row
 //! exists (code review F4; `tests/grpc_users.rs` pins the order).
 //!
-//! **The two directory RPCs (SMA-928)** — `SearchUsers` and `LookupUserForMembership` — also
-//! authorize INSIDE `UserDirectoryService`, with no `enforce_tenancy` gate. This adapter only
+//! **The three directory RPCs (SMA-928, SMA-933)** — `SearchUsers`, `LookupUserForMembership` and
+//! `BatchGetUsers` — also authorize INSIDE `UserDirectoryService`, with no `enforce_tenancy` gate. This adapter only
 //! forwards the wire values and the bearer-resolved actor.
 //!
 //! **The stored-PRN rule (SMA-649, code review F1).** This adapter keeps the caller's parsed
@@ -271,10 +271,25 @@ impl UserService for UserGrpc {
         result
     }
 
-    /// `BatchGetUsers` (SMA-933). Task 5 replaces this stub.
-    async fn batch_get_users(&self, _request: Request<BatchGetUsersRequest>) -> Result<Response<BatchGetUsersResponse>, Status> {
-        // Task 5 replaces this stub.
-        Err(Status::unimplemented("BatchGetUsers"))
+    /// `BatchGetUsers` (SMA-933): authorized in `UserDirectoryService`, like `SearchUsers`.
+    async fn batch_get_users(&self, request: Request<BatchGetUsersRequest>) -> Result<Response<BatchGetUsersResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<BatchGetUsersResponse>, Status> = async {
+            let actor = actor_context(&request)?.principal_id.prn().clone();
+            let req = request.into_inner();
+            let users = self
+                .state
+                .user_directory
+                .batch_get(&actor, &req.scope_prn, &req.principal_prns)
+                .await
+                .map_err(convert::status_to_grpc)?;
+            Ok(Response::new(BatchGetUsersResponse {
+                users: users.iter().map(convert::to_proto_user_summary).collect(),
+            }))
+        }
+        .await;
+        record_grpc("User", "BatchGetUsers", started, &result);
+        result
     }
 }
 

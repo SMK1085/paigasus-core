@@ -33,8 +33,9 @@
 //! 4. Remove duplicates by canonical PRN and keep the first occurrence.
 //! 5. Ask the directory port. No audit record is written.
 //!
-//! Only the scope parse comes before the check. The count and the entries come after it, so a
-//! denied caller gets `Forbidden` for any list. The result holds only users in scope. A caller
+//! Only the scope parse and the node load come before the check (an unknown node is NotFound, as in
+//! search). The count and the entries come after it, so a denied caller gets `Forbidden` for any
+//! list. The result holds only users in scope. A caller
 //! cannot tell "not a user" from "not in your scope": both are left out.
 //!
 //! `lookup_for_membership` finds one user by exact email for a member picker (spec 5.3). Its order:
