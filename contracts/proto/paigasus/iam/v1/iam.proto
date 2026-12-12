@@ -732,6 +732,17 @@ message LookupUserForMembershipResponse {
   UserSummary user = 1;
 }
 
+// Request for BatchGetUsers. Authorization is the same as SearchUsers (empty
+// scope_prn = Root). principal_prns must hold 1 to 200 entries, counted before
+// duplicates are removed.
+message BatchGetUsersRequest {
+  string scope_prn = 1;
+  repeated string principal_prns = 2;
+}
+message BatchGetUsersResponse {
+  repeated UserSummary users = 1;
+}
+
 service UserService {
   rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
   rpc FindUserByEmail(FindUserByEmailRequest) returns (FindUserByEmailResponse);
@@ -740,6 +751,12 @@ service UserService {
   rpc ChangeUserEmail(ChangeUserEmailRequest) returns (ChangeUserEmailResponse);
   rpc SearchUsers(SearchUsersRequest) returns (SearchUsersResponse);
   rpc LookupUserForMembership(LookupUserForMembershipRequest) returns (LookupUserForMembershipResponse);
+  // Returns the users among the given principal PRNs that are users in scope. IAM
+  // leaves out every PRN that is not a user in scope, with no error. The order
+  // of users is not defined. In scope means a membership or a role grant on the
+  // scope node or on a node below it. This rule also applies to the scoped
+  // SearchUsers.
+  rpc BatchGetUsers(BatchGetUsersRequest) returns (BatchGetUsersResponse);
 }
 
 // ─────────────────────────────────────────────────────────────────────────

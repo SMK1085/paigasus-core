@@ -38,8 +38,7 @@ use std::sync::Arc;
 /// The wire string for a [`PolicyKind`], used only for a `DomainEvent`'s JSON payload — a
 /// small, deliberate duplication of `pg_policies.rs::kind_to_str` (an adapter-layer private
 /// helper this application-layer module cannot reach, and a five-line pure match isn't worth
-/// a visibility change on an unrelated file, mirroring `application::roles::parse_principal_prn`'s
-/// own duplication-over-coupling precedent).
+/// a visibility change on an unrelated file).
 fn policy_kind_wire(kind: PolicyKind) -> &'static str {
     match kind {
         PolicyKind::Static => "static",

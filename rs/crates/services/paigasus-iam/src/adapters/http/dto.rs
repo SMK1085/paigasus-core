@@ -277,6 +277,19 @@ pub struct UserSearchPageDto {
     pub next_cursor: Option<String>,
 }
 
+/// Body of `POST /v1/users/batch-get` (SMA-933). An absent field is the same as an empty one.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchGetUsersBody {
+    pub scope_prn: Option<String>,
+    pub principal_prns: Option<Vec<String>>,
+}
+
+/// `{ "users": [UserSummaryDto] }`. The order is not defined.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserBatchDto {
+    pub users: Vec<UserSummaryDto>,
+}
+
 /// Body of `POST /v1/users/{id}/external-identities`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LinkExternalIdentityBody {
