@@ -39,6 +39,7 @@ use uuid::Uuid;
 const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
 const TEAM_PRN: &str = "prn:pgs:iam::0190a100-0000-7000-8000-0000000000a1:team/0190a1c3-0000-7000-8000-0000000000d4";
+const PROJECT_PRN: &str = "prn:pgs:iam::0190a100-0000-7000-8000-0000000000a1:project/0190a1c3-0000-7000-8000-0000000000d5";
 const ROOT_PRN: &str = "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000";
 const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000001";
 const CALLER_KEY: &str = "pgs_sk_caller-key-9c1d";
@@ -51,8 +52,6 @@ const NEWEST: &str = "2025-11-25";
 struct McpIam {
     scope: String,
     allowed: Vec<&'static str>,
-    /// IAM applies the scope of a key against the resource: a key whose scope is not the resource is denied.
-    scope_must_equal_resource: bool,
     asked: Mutex<Vec<String>>,
     /// The resource PRN of every self-query, in order.
     resources: Mutex<Vec<String>>,
@@ -79,7 +78,7 @@ impl Iam for McpIam {
     async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
         self.asked.lock().unwrap().push(action.to_owned());
         self.resources.lock().unwrap().push(resource_prn.to_owned());
-        Ok(self.allowed.contains(&action) && (!self.scope_must_equal_resource || self.scope == resource_prn))
+        Ok(self.allowed.contains(&action))
     }
 
     async fn introspect_token(&self, _token: &str, _dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
@@ -139,7 +138,6 @@ impl DecisionLog for Records {
 struct Opts {
     allowed: Vec<&'static str>,
     scope: &'static str,
-    scope_must_equal_resource: bool,
     max_pages: u32,
     max_bytes: usize,
 }
@@ -149,7 +147,6 @@ impl Default for Opts {
         Opts {
             allowed: vec!["ManageToolCatalog"],
             scope: ORG_A_PRN,
-            scope_must_equal_resource: false,
             max_pages: 20,
             max_bytes: 4_194_304,
         }
@@ -168,7 +165,6 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let iam = Arc::new(McpIam {
         scope: opts.scope.to_owned(),
         allowed: opts.allowed.clone(),
-        scope_must_equal_resource: opts.scope_must_equal_resource,
         asked: Mutex::new(Vec::new()),
         resources: Mutex::new(Vec::new()),
     });
@@ -473,21 +469,17 @@ async fn an_org_key_asks_the_org_prn() {
     assert_eq!(*h.iam.resources.lock().unwrap(), vec![ORG_A_PRN]);
 }
 
+/// IAM never reads the scope of a key, so the gateway refuses a narrower key itself, before IAM and the server.
 #[tokio::test]
-async fn a_team_scoped_key_asks_the_org_prn_and_a_narrow_key_is_denied() {
-    let h = harness(
-        Opts {
-            scope: TEAM_PRN,
-            scope_must_equal_resource: true,
-            ..Opts::default()
-        },
-        three_pages,
-    )
-    .await;
-    let sent = export(&h).await;
-    assert_eq!(*h.iam.resources.lock().unwrap(), vec![ORG_A_PRN], "the org PRN, not the team PRN");
-    assert_eq!(sent.status, StatusCode::FORBIDDEN, "IAM denies a key that is narrower than the org");
-    assert_eq!(h.mock.count(), 0);
+async fn a_narrower_key_is_refused_locally_even_when_iam_allows_everything() {
+    for scope in [TEAM_PRN, PROJECT_PRN] {
+        let h = harness(Opts { scope, ..Opts::default() }, three_pages).await;
+        let sent = export(&h).await;
+        assert_eq!(sent.status, StatusCode::FORBIDDEN, "{scope}");
+        assert_eq!(code(&sent), "insufficient-permissions");
+        assert!(h.iam.asked.lock().unwrap().is_empty(), "IAM is not asked: {:?}", h.iam.asked.lock().unwrap());
+        assert_eq!(h.mock.count(), 0);
+    }
 }
 
 #[tokio::test]

@@ -60,7 +60,7 @@ use tonic_types::StatusExt;
 use super::error::GatewayError;
 use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
 use crate::application::decision_trace::ExportCaller;
-use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, org_of, resolve_org};
+use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
@@ -386,10 +386,16 @@ async fn api_key_caller(iam: &dyn Iam, action: &'static str, token: &str, resp: 
         // D5. The header VALUE is never logged: it is caller input.
         tracing::warn!(key_id = %resp.key_id, "paigasus-org ignored for an API key");
     }
-    // The tool export asks on the ORG PRN (§ 5.1.4), as `ImportTools` does in IAM: IAM applies the key's
-    // own scope against the org, so a narrower key is denied. Every other action asks on the scope.
+    // The tool export reads a whole org (§ 5.1.4), so it asks on the ORG PRN, as `ImportTools` does in IAM.
+    // IAM decides on (principal, action, resource) only: it never reads the scope of the key, and the
+    // gateway sends no key id. So the gateway refuses a team- or project-scoped key itself, before any
+    // IAM call, as the decision export does. A key with no org keeps the scope PRN: the route then gives 404.
     let resource = if action == MANAGE_TOOL_CATALOG_ACTION {
-        org_of(&resp.scope_prn).map_or_else(|| resp.scope_prn.clone(), |org| format!("prn:pgs:iam:::organization/{}", org.hyphenated()))
+        match key_scope_of(&resp.scope_prn) {
+            KeyScope::Narrower => return Err(GatewayError::AuthzDenied),
+            KeyScope::Org(org) => format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
+            KeyScope::NoOrg => resp.scope_prn.clone(),
+        }
     } else {
         resp.scope_prn.clone()
     };
