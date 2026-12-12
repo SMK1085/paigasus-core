@@ -3652,6 +3652,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "serde_norway",
  "tempfile",
  "testcontainers",
  "testcontainers-modules",

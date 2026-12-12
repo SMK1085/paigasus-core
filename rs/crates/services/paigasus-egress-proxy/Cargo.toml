@@ -75,6 +75,8 @@ form_urlencoded = "1"
 base64 = { workspace = true }
 
 [dev-dependencies]
+# `tests/alert_series.rs` reads the committed alert rules.
+serde_norway = "0.9.42"
 # `test-util`: the re-check tests run on paused time, so no test waits 30 real seconds.
 tokio = { workspace = true, features = ["test-util"] }
 # figment's `Jail` test helper is feature-gated. It is a dev-dependency only.
