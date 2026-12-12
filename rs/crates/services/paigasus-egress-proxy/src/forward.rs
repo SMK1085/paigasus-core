@@ -32,7 +32,6 @@ use paigasus_egress_core::layer::Resolved;
 use paigasus_egress_core::{Authority, InjectError, Injector, Outcome, TokenStamp};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 use crate::bindings::{BoundCredential, Route};
 use crate::oauth::refresh::{RefreshError, RefreshService};
@@ -64,15 +63,15 @@ pub fn route_credential(route: &Route) -> Option<&Arc<BoundCredential>> {
 pub struct RouteInjector {
     entry: Arc<RunEntry>,
     connect: Authority,
-    /// The `(id, generation)` that the tunnel was opened for; `None` for an egress domain.
-    bound: Option<(Uuid, i64)>,
+    /// The credential that the tunnel was opened for; `None` for an egress domain.
+    bound: Option<Arc<BoundCredential>>,
     refresh: Arc<RefreshService>,
 }
 
 impl RouteInjector {
     /// `route` is the route of `connect` when the tunnel was opened (`Inject` or `Pass`).
     pub fn new(entry: Arc<RunEntry>, connect: Authority, route: &Route, refresh: Arc<RefreshService>) -> RouteInjector {
-        let bound = route_credential(route).map(|c| (c.id, c.generation));
+        let bound = route_credential(route).cloned();
         RouteInjector { entry, connect, bound, refresh }
     }
 }
@@ -82,8 +81,12 @@ impl Injector for RouteInjector {
     async fn injection(&self) -> Result<Option<Resolved>, InjectError> {
         // Ruling F12: the route of this request, not the route of the tunnel.
         let route = self.entry.current_bindings().route(self.connect.host(), self.connect.port());
-        match (route, self.bound) {
-            (Route::Inject(c), Some(bound)) if (c.id, c.generation) == bound => match &c.injection {
+        match (route, &self.bound) {
+            // The same credential: the same id, kind and binding (the D6 identity), at any
+            // generation. A rotation of the refresh token (G + 1) keeps an open tunnel; a new
+            // binding, a disable or a drop (Task 8, sticky) stops it. The credential of this
+            // request is the current one, so its secret and its token are the current ones.
+            (Route::Inject(c), Some(bound)) if same_credential(&c, bound) => match &c.injection {
                 Some(injection) => Ok(Some((Arc::clone(injection), None))),
                 // An OAuth kind: the access token and its stamp, never an un-injected pass.
                 None => match self.refresh.access_token(&c).await {
@@ -97,6 +100,13 @@ impl Injector for RouteInjector {
             _ => Err(InjectError::Unusable),
         }
     }
+}
+
+/// True when `current` is the credential `bound` of a tunnel, maybe at another generation. The
+/// pool key keeps the generation, but the extra CA and the private ranges are part of the
+/// binding, so a connection of the old generation is still a connection for this binding.
+fn same_credential(current: &BoundCredential, bound: &BoundCredential) -> bool {
+    current.id == bound.id && current.kind == bound.kind && current.binding == bound.binding
 }
 
 /// The forwarder of one tunnel.

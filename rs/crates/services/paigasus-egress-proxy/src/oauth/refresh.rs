@@ -9,15 +9,19 @@
 //!    waited for, whatever its life (ruling F16). In the back-off: `Failed`.
 //! 2. `BEGIN`, `SET LOCAL idle_in_transaction_session_timeout = '15s'`, then the credential row
 //!    `FOR UPDATE`. No row, or not `active`: `Unusable`.
-//! 3. The token row, read in a new statement after the lock (`rs/CLAUDE.md`, "Postgres fences").
+//! 3. The credential seal is opened again; its kind and binding must equal the run's (decision
+//!    D6), else `Unusable`. This comes before any reuse: a stored token of a newer generation
+//!    may be for another binding (a run with a stale binding must not send it to its old host).
+//! 4. The token row, read in a new statement after the lock (`rs/CLAUDE.md`, "Postgres fences").
 //!    A row of the credential's generation that is still fresh (and, after a 401, is not the
-//!    refused token) is opened and used: outcome `reused`.
-//! 4. Else the credential seal is opened again; its kind and binding must equal the run's
-//!    (decision D6), else `Unusable`. The token endpoint gets only that opened secret.
+//!    refused token) is opened and used: outcome `reused`. Else the token endpoint gets only the
+//!    opened secret.
 //! 5. A rotated refresh token is sealed with the final generation G + 1, and the access token
 //!    with the final generation; both rows are written, then the commit: outcome `ok`.
 //! 6. `invalid_grant`: `needs_reauthorization` (guarded by `state = 'active'`), `Unusable`.
-//!    Another error: `last_error` (a fixed code), a 30 s back-off, `Failed`.
+//!    Another error: `last_error` (a fixed code), a 30 s back-off, `Failed`. When the endpoint
+//!    rotated the refresh token but its access token is refused (decision D7), the rotation is
+//!    stored and committed first (G + 1, no access-token row), so the new refresh token is kept.
 //! 7. A failed commit after a rotation (spec R5): `needs_reauthorization`, `commit_failed`.
 //!
 //! No log line, error text or metric label holds a token, a secret or a response body.
@@ -39,7 +43,7 @@ use crate::bindings::BoundCredential;
 use crate::config::EgressLimits;
 use crate::metrics as m;
 use crate::net::{AddressPolicy, Resolver};
-use crate::oauth::token_client::{TokenClient, TokenError, TokenResponse};
+use crate::oauth::token_client::{TokenClient, TokenError, TokenFailure, TokenResponse};
 use crate::store::{EgressStore as _, PgEgressStore};
 
 /// A token is used only with at least this much life left (spec §8.7).
@@ -129,6 +133,8 @@ enum Plan {
     Reuse(Token),
     /// A new token was written. `rotated`: a new refresh token too.
     Written { token: Token, rotated: bool, seen: i64 },
+    /// Only the rotated refresh token was written: the access token failed `error`.
+    RotatedOnly { error: TokenError, seen: i64 },
 }
 
 /// Why a refresh did not give a token.
@@ -316,6 +322,14 @@ impl RefreshService {
                     Err(Fail::CommitFailed { rotated, seen })
                 }
             },
+            Ok(Plan::RotatedOnly { error, seen }) => match txn.commit().await {
+                // The rotation is stored; the refused access token is an ordinary error.
+                Ok(()) => Err(Fail::Token(error)),
+                Err(e) => {
+                    store_failed("commit", &e);
+                    Err(Fail::CommitFailed { rotated: true, seen })
+                }
+            },
             Err(fail) => {
                 if let Err(e) = txn.rollback().await {
                     store_failed("rollback", &e);
@@ -345,6 +359,18 @@ impl RefreshService {
         };
         let sealed = Zeroizing::new(row.try_get::<Vec<u8>>("", "sealed").map_err(read)?);
 
+        // The seal again, inside the transaction: only this refresh token and this binding. The
+        // binding check comes before any reuse (decision D6).
+        let opened = seal::open(&self.ring, &aad.encode(), &sealed)
+            .ok()
+            .and_then(|plain| SealedCredential::from_plaintext(&plain).ok())
+            .ok_or(Fail::Unusable)?;
+        if !same_binding(&opened.kind, &opened.binding, cred, &self.limits.allow_private_cidrs) {
+            // The run's binding is not the stored one; the re-check reloads it.
+            tracing::warn!(credential_id = %id, "the stored credential differs from the run's binding; no token");
+            return Err(Fail::Unusable);
+        }
+
         // A new statement after the lock (`rs/CLAUDE.md`, "Postgres fences").
         if let Some(token) = query_one(txn, TOKEN_SQL, [id.into()], "read_token").await? {
             let read = |e: DbErr| store_failed("read_token", &e);
@@ -365,63 +391,67 @@ impl RefreshService {
             }
         }
 
-        // The seal again, inside the transaction: only this refresh token and this binding.
-        let opened = seal::open(&self.ring, &aad.encode(), &sealed)
-            .ok()
-            .and_then(|plain| SealedCredential::from_plaintext(&plain).ok())
-            .ok_or(Fail::Unusable)?;
-        if !same_binding(&opened.kind, &opened.binding, cred, &self.limits.allow_private_cidrs) {
-            // Decision D6: the run's binding is not the stored one; the re-check reloads it.
-            tracing::warn!(credential_id = %id, "the stored credential differs from the run's binding; no refresh");
-            return Err(Fail::Unusable);
-        }
         let response = match client.request(&opened.kind, &opened.secret).await {
             Ok(response) => response,
-            Err(TokenError::InvalidGrant) => return Err(Fail::InvalidGrant { seen: generation }),
-            Err(e) => return Err(Fail::Token(e)),
+            Err(TokenFailure { error: TokenError::InvalidGrant, .. }) => return Err(Fail::InvalidGrant { seen: generation }),
+            Err(TokenFailure { error, rotated }) => {
+                return match rotation_of(&opened.kind, rotated) {
+                    None => Err(Fail::Token(error)),
+                    Some(refresh_token) => {
+                        self.rotate(txn, &aad, opened, refresh_token).await?;
+                        Ok(Plan::RotatedOnly { error, seen: generation })
+                    }
+                };
+            }
         };
         self.store_token(txn, &aad, opened, response).await
+    }
+
+    /// Seal the rotated refresh token with the opened kind, binding and client secret under
+    /// generation G + 1, and move the row from G to G + 1. The final generation, or the R5
+    /// failure.
+    async fn rotate(&self, txn: &DatabaseTransaction, aad: &CredentialAad, opened: SealedCredential, refresh_token: Zeroizing<Vec<u8>>) -> Result<i64, Fail> {
+        let (id, seen) = (aad.id, aad.generation);
+        let fail = || Fail::CommitFailed { rotated: true, seen };
+        let final_generation = seen + 1;
+        let next = SealedCredential {
+            v: SEALED_CREDENTIAL_VERSION,
+            kind: opened.kind,
+            binding: opened.binding,
+            secret: CredentialSecret {
+                value: refresh_token,
+                client_secret: opened.secret.client_secret,
+            },
+        };
+        let aad = CredentialAad { generation: final_generation, ..*aad };
+        let blob = seal::seal(&self.ring, &aad.encode(), &next.to_plaintext()).map_err(|_| fail())?;
+        let values = [id.into(), blob.bytes.into(), Value::from(blob.key_id), final_generation.into(), Value::from(UPDATED_BY), seen.into()];
+        match txn.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, ROTATE_SQL, values)).await {
+            Ok(done) if done.rows_affected() == 1 => Ok(final_generation),
+            Ok(_) => Err(fail()),
+            Err(e) => {
+                store_failed("rotate", &e);
+                Err(fail())
+            }
+        }
     }
 
     /// Write the rows of a new token: the rotated refresh token first (when there is one), then
     /// the access token, both under the final generation.
     async fn store_token(&self, txn: &DatabaseTransaction, aad: &CredentialAad, opened: SealedCredential, response: TokenResponse) -> Result<Plan, Fail> {
         let (id, seen) = (aad.id, aad.generation);
-        let rotation = match (&opened.kind, response.refresh_token) {
-            (CredentialKind::OAuthRefresh { .. }, Some(refresh_token)) => Some(refresh_token),
-            _ => None,
-        };
+        let rotation = rotation_of(&opened.kind, response.refresh_token);
         let rotated = rotation.is_some();
-        let fail = Fail::CommitFailed { rotated, seen };
+        let final_generation = match rotation {
+            Some(refresh_token) => self.rotate(txn, aad, opened, refresh_token).await?,
+            None => seen,
+        };
         let injection = match Injection::bearer(&response.access_token) {
             Ok(injection) => Arc::new(injection),
-            // The answer was checked; only a rotated grant makes this a lost rotation.
-            Err(_) if rotated => return Err(fail),
+            // The answer was checked (D7). The same rule as a refused answer: keep the rotation.
+            Err(_) if rotated => return Ok(Plan::RotatedOnly { error: TokenError::Invalid, seen }),
             Err(_) => return Err(Fail::Token(TokenError::Invalid)),
         };
-        let final_generation = if rotated { seen + 1 } else { seen };
-        if let Some(refresh_token) = rotation {
-            let next = SealedCredential {
-                v: SEALED_CREDENTIAL_VERSION,
-                kind: opened.kind,
-                binding: opened.binding,
-                secret: CredentialSecret {
-                    value: refresh_token,
-                    client_secret: opened.secret.client_secret,
-                },
-            };
-            let aad = CredentialAad { generation: final_generation, ..*aad };
-            let blob = seal::seal(&self.ring, &aad.encode(), &next.to_plaintext()).map_err(|_| Fail::CommitFailed { rotated, seen })?;
-            let values = [id.into(), blob.bytes.into(), Value::from(blob.key_id), final_generation.into(), Value::from(UPDATED_BY), seen.into()];
-            match txn.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, ROTATE_SQL, values)).await {
-                Ok(done) if done.rows_affected() == 1 => {}
-                Ok(_) => return Err(Fail::CommitFailed { rotated, seen }),
-                Err(e) => {
-                    store_failed("rotate", &e);
-                    return Err(Fail::CommitFailed { rotated, seen });
-                }
-            }
-        }
         let expires_at = token_expiry(Utc::now(), response.lifetime);
         let token_aad = AccessTokenAad {
             credential_id: id,
@@ -470,6 +500,14 @@ impl RefreshService {
         if let Err(e) = self.db.execute_raw(stmt).await {
             store_failed("last_error", &e);
         }
+    }
+}
+
+/// The refresh token to store: only an `OAuthRefresh` rotates.
+fn rotation_of(kind: &CredentialKind, refresh_token: Option<Zeroizing<Vec<u8>>>) -> Option<Zeroizing<Vec<u8>>> {
+    match kind {
+        CredentialKind::OAuthRefresh { .. } => refresh_token,
+        _ => None,
     }
 }
 

@@ -64,6 +64,8 @@ pub enum TokenMode {
     Slow(Duration),
     /// 500 with a JSON body that holds [`TOKEN_ERROR_DETAIL`].
     ServerError,
+    /// 200 with a new refresh token and an access token of 5 bytes (refused by decision D7).
+    ShortToken,
 }
 
 /// The text in the body of a `ServerError` token answer. No log line and no stored error may hold it.
@@ -282,6 +284,12 @@ async fn token(state: &State) -> Response<Full<Bytes>> {
         TokenMode::InvalidGrant => return json(StatusCode::BAD_REQUEST, serde_json::json!({"error": "invalid_grant"})),
         TokenMode::ServerError => {
             return json(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({"error": "server_error", "error_description": TOKEN_ERROR_DETAIL}));
+        }
+        TokenMode::ShortToken => {
+            return json(
+                StatusCode::OK,
+                serde_json::json!({"access_token": "short", "token_type": "Bearer", "refresh_token": format!("refresh-token-{call:08}")}),
+            );
         }
         TokenMode::Slow(delay) => tokio::time::sleep(delay).await,
         TokenMode::Rotate => {}

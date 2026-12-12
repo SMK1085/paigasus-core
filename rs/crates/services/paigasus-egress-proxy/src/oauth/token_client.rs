@@ -91,6 +91,29 @@ impl fmt::Debug for TokenResponse {
     }
 }
 
+/// A failed token call. When the endpoint accepted the grant and rotated the refresh token,
+/// but the sidecar refuses the access token (decision D7), `rotated` holds the new refresh
+/// token: the old one may be spent, so the caller stores it anyway.
+pub struct TokenFailure {
+    pub error: TokenError,
+    pub rotated: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl From<TokenError> for TokenFailure {
+    fn from(error: TokenError) -> TokenFailure {
+        TokenFailure { error, rotated: None }
+    }
+}
+
+impl fmt::Debug for TokenFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenFailure")
+            .field("error", &self.error)
+            .field("rotated", &self.rotated.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
 /// The client of one credential's token endpoint.
 pub struct TokenClient {
     client: UpstreamClient,
@@ -116,7 +139,7 @@ impl TokenClient {
 
     /// One token call with the grant of `kind` and the secrets of `secret`, under a total
     /// timeout of 10 s.
-    pub async fn request(&self, kind: &CredentialKind, secret: &CredentialSecret) -> Result<TokenResponse, TokenError> {
+    pub async fn request(&self, kind: &CredentialKind, secret: &CredentialSecret) -> Result<TokenResponse, TokenFailure> {
         let (auth, form) = token_form(kind, secret)?;
         let mut builder = Request::post(self.token_url.clone())
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -269,18 +292,30 @@ struct RawToken {
     refresh_token: Option<String>,
 }
 
-/// The token answer of `status` and `body` (spec §8.7, decision D7).
-fn parse_token_response(status: StatusCode, body: &[u8]) -> Result<TokenResponse, TokenError> {
+/// The token answer of `status` and `body` (spec §8.7, decision D7). A refused access token
+/// still gives back the rotated refresh token of the answer ([`TokenFailure`]).
+fn parse_token_response(status: StatusCode, body: &[u8]) -> Result<TokenResponse, TokenFailure> {
     if !status.is_success() {
         if status.is_client_error() && serde_json::from_slice::<ErrorBody>(body).is_ok_and(|e| e.error == "invalid_grant") {
-            return Err(TokenError::InvalidGrant);
+            return Err(TokenError::InvalidGrant.into());
         }
-        return Err(TokenError::Status);
+        return Err(TokenError::Status.into());
     }
     let raw: RawToken = serde_json::from_slice(body).map_err(|_| TokenError::Invalid)?;
-    let access_token = Zeroizing::new(raw.access_token.into_bytes());
     let refresh_token = raw.refresh_token.filter(|t| !t.is_empty()).map(|t| Zeroizing::new(t.into_bytes()));
-    if raw.token_type.as_deref().is_some_and(|t| !t.eq_ignore_ascii_case("bearer")) {
+    match check_access(Zeroizing::new(raw.access_token.into_bytes()), raw.token_type.as_deref(), raw.expires_in) {
+        Ok((access_token, lifetime)) => Ok(TokenResponse {
+            access_token,
+            lifetime,
+            refresh_token,
+        }),
+        Err(error) => Err(TokenFailure { error, rotated: refresh_token }),
+    }
+}
+
+/// The checks of decision D7 on the access token, and its life.
+fn check_access(access_token: Zeroizing<Vec<u8>>, token_type: Option<&str>, expires_in: Option<ExpiresIn>) -> Result<(Zeroizing<Vec<u8>>, Duration), TokenError> {
+    if token_type.is_some_and(|t| !t.eq_ignore_ascii_case("bearer")) {
         return Err(TokenError::UnsupportedTokenType);
     }
     if access_token.len() < MIN_ACCESS_TOKEN_LEN {
@@ -292,16 +327,12 @@ fn parse_token_response(status: StatusCode, body: &[u8]) -> Result<TokenResponse
     if HeaderValue::from_bytes(&header).is_err() {
         return Err(TokenError::Invalid);
     }
-    let seconds = match raw.expires_in {
+    let seconds = match expires_in {
         None => DEFAULT_TOKEN_LIFETIME_SECS,
         Some(ExpiresIn::Number(n)) => n,
         Some(ExpiresIn::Text(t)) => t.trim().parse().map_err(|_| TokenError::Invalid)?,
     };
-    Ok(TokenResponse {
-        access_token,
-        lifetime: Duration::from_secs(seconds).min(MAX_TOKEN_LIFETIME),
-        refresh_token,
-    })
+    Ok((access_token, Duration::from_secs(seconds).min(MAX_TOKEN_LIFETIME)))
 }
 
 #[cfg(test)]
@@ -379,8 +410,13 @@ mod tests {
         assert_eq!(token_form(&kind, &secret("x", None)).err(), Some(TokenError::Invalid));
     }
 
+    /// The answer, with the error code only.
+    fn parse(status: StatusCode, body: &[u8]) -> Result<TokenResponse, TokenError> {
+        parse_token_response(status, body).map_err(|f| f.error)
+    }
+
     fn ok(body: serde_json::Value) -> Result<TokenResponse, TokenError> {
-        parse_token_response(StatusCode::OK, body.to_string().as_bytes())
+        parse(StatusCode::OK, body.to_string().as_bytes())
     }
 
     const TOKEN: &str = "an-access-token-16b";
@@ -437,14 +473,30 @@ mod tests {
     #[test]
     fn error_answers_map_to_fixed_errors() {
         let invalid_grant = serde_json::json!({"error": "invalid_grant", "error_description": "secret text"}).to_string();
-        assert_eq!(parse_token_response(StatusCode::BAD_REQUEST, invalid_grant.as_bytes()).err(), Some(TokenError::InvalidGrant));
-        assert_eq!(parse_token_response(StatusCode::UNAUTHORIZED, invalid_grant.as_bytes()).err(), Some(TokenError::InvalidGrant));
+        assert_eq!(parse(StatusCode::BAD_REQUEST, invalid_grant.as_bytes()).err(), Some(TokenError::InvalidGrant));
+        assert_eq!(parse(StatusCode::UNAUTHORIZED, invalid_grant.as_bytes()).err(), Some(TokenError::InvalidGrant));
         // `invalid_grant` only counts as a client error.
-        assert_eq!(parse_token_response(StatusCode::INTERNAL_SERVER_ERROR, invalid_grant.as_bytes()).err(), Some(TokenError::Status));
+        assert_eq!(parse(StatusCode::INTERNAL_SERVER_ERROR, invalid_grant.as_bytes()).err(), Some(TokenError::Status));
         let other = serde_json::json!({"error": "invalid_client"}).to_string();
-        assert_eq!(parse_token_response(StatusCode::BAD_REQUEST, other.as_bytes()).err(), Some(TokenError::Status));
-        assert_eq!(parse_token_response(StatusCode::OK, b"not json").err(), Some(TokenError::Invalid));
-        assert_eq!(parse_token_response(StatusCode::OK, b"{}").err(), Some(TokenError::Invalid));
+        assert_eq!(parse(StatusCode::BAD_REQUEST, other.as_bytes()).err(), Some(TokenError::Status));
+        assert_eq!(parse(StatusCode::OK, b"not json").err(), Some(TokenError::Invalid));
+        assert_eq!(parse(StatusCode::OK, b"{}").err(), Some(TokenError::Invalid));
+    }
+
+    #[test]
+    fn a_refused_access_token_gives_back_the_rotated_refresh_token() {
+        let body = serde_json::json!({"access_token": "short", "refresh_token": "rt-new"}).to_string();
+        let failure = parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("refused");
+        assert_eq!(failure.error, TokenError::Invalid);
+        assert_eq!(failure.rotated.as_deref().map(Vec::as_slice), Some(b"rt-new".as_slice()));
+        assert!(!format!("{failure:?}").contains("rt-new"), "the Debug hides the token");
+        let body = serde_json::json!({"access_token": TOKEN, "token_type": "mac", "refresh_token": "rt-new"}).to_string();
+        let failure = parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("refused");
+        assert_eq!(failure.error, TokenError::UnsupportedTokenType);
+        assert!(failure.rotated.is_some());
+        // No rotation in the answer: nothing to keep.
+        let body = serde_json::json!({"access_token": "short"}).to_string();
+        assert!(parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("refused").rotated.is_none());
     }
 
     #[test]
