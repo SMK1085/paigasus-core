@@ -223,22 +223,25 @@ impl Injection {
             }
             _ => return Err(InjectionError::NotStatic),
         };
-        Self::build(name, &value, raw)
+        let basic_user = match kind {
+            CredentialKind::Basic { username } => Some(username.as_str()),
+            _ => None,
+        };
+        Self::build(name, &value, raw, basic_user)
     }
 
     /// The injection of an OAuth access token: `authorization: Bearer <token>`.
     pub fn bearer(token: &[u8]) -> Result<Injection, InjectionError> {
-        Self::build(AUTHORIZATION, &bearer_bytes(token), token)
+        Self::build(AUTHORIZATION, &bearer_bytes(token), token, None)
     }
 
-    fn build(name: HeaderName, value: &[u8], secret: &[u8]) -> Result<Injection, InjectionError> {
+    fn build(name: HeaderName, value: &[u8], secret: &[u8], basic_user: Option<&str>) -> Result<Injection, InjectionError> {
         let mut value = HeaderValue::from_bytes(value).map_err(|_| InjectionError::InvalidValue)?;
         value.set_sensitive(true);
-        // Task 3 adds the encodings of the secret from `mask::mask_forms`.
         Ok(Injection {
             name,
             value,
-            mask_forms: vec![Zeroizing::new(secret.to_vec())],
+            mask_forms: crate::mask::mask_forms(secret, basic_user),
         })
     }
 
@@ -596,6 +599,12 @@ mod tests {
         assert_eq!(i.value, format!("Basic {}", STANDARD.encode("bot:s3cret-value")).as_str());
         assert!(i.value.is_sensitive());
         assert_eq!(i.mask_forms()[0].as_slice(), b"s3cret-value");
+        // The Basic pair is a mask form too.
+        let pair = STANDARD.encode("bot:s3cret-value");
+        assert!(i.mask_forms().iter().any(|f| f.as_slice() == pair.as_bytes()));
+        // Every injection masks the base64 form of its secret, a bearer token included.
+        let t = Injection::bearer(b"tok-with-/-and-+").unwrap();
+        assert!(t.mask_forms().iter().any(|f| f.as_slice() == STANDARD.encode("tok-with-/-and-+").as_bytes()));
         let dbg = format!("{i:?}");
         assert!(!dbg.contains("s3cret") && !dbg.contains(&STANDARD.encode("bot:s3cret-value")), "{dbg}");
         let t = Injection::bearer(b"tok").unwrap();

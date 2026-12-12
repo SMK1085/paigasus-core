@@ -24,6 +24,14 @@ aws-lc-rs = { workspace = true }
 async-trait = { workspace = true }
 # `ports` — the created and updated times of a `CredentialRecord`.
 chrono = { workspace = true }
+# `mask` — the response masker is an `http_body::Body`; the `percent-encoding` forms of a secret.
+bytes = { workspace = true }
+http-body = "1"
+percent-encoding = "2"
+
+[dev-dependencies]
+http-body-util = "0.1"
+futures = { workspace = true, features = ["executor"] }
 
 [lints]
 workspace = true
