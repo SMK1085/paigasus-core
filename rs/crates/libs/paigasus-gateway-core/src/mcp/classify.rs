@@ -30,6 +30,24 @@ pub enum Class {
 }
 
 impl Class {
+    /// Every class, for a metric primer. A new variant fails `as_str` to compile; add it here too
+    /// (the `every_class_is_listed_once` test counts them).
+    pub const ALL: [Class; 13] = [
+        Self::Initialize,
+        Self::InitializeResult,
+        Self::Initialized,
+        Self::Ping,
+        Self::Cancelled,
+        Self::Progress,
+        Self::ToolsList,
+        Self::ToolsCall,
+        Self::ToolsListChanged,
+        Self::ClientRefused,
+        Self::ServerRequestRefused,
+        Self::OtherNotification,
+        Self::Response,
+    ];
+
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -101,6 +119,31 @@ pub fn classify(direction: Direction, m: &Message, pending_initialize: bool) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_class_is_listed_once() {
+        let labels: BTreeSet<&str> = Class::ALL.iter().map(Class::as_str).collect();
+        assert_eq!(labels.len(), 13, "{labels:?}");
+        // An exhaustive match: a new variant does not compile until it is placed here and in `ALL`.
+        for c in Class::ALL {
+            match c {
+                Class::Initialize
+                | Class::InitializeResult
+                | Class::Initialized
+                | Class::Ping
+                | Class::Cancelled
+                | Class::Progress
+                | Class::ToolsList
+                | Class::ToolsCall
+                | Class::ToolsListChanged
+                | Class::ClientRefused
+                | Class::ServerRequestRefused
+                | Class::OtherNotification
+                | Class::Response => {}
+            }
+        }
+    }
     use super::*;
     use crate::mcp::parse_message;
     use Direction::{ToClient, ToServer};

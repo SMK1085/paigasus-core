@@ -879,6 +879,70 @@ async fn a_stream_that_ends_before_the_response_gives_mcp_upstream_unavailable()
     assert_unavailable(&got[1], json!(7));
 }
 
+/// § 5.11: a `tools/call` that the gateway answers with `mcp-upstream-unavailable` counts under
+/// `outcome="upstream_unavailable"`, on the HTTP 502, on a JSON error answer and on a call stream that
+/// ends first. A `tools/list` that fails the same way does not count.
+#[tokio::test]
+async fn a_call_answered_with_mcp_upstream_unavailable_is_counted() {
+    // An HTTP 502: the server answers 500.
+    let h = harness(Opts::default(), |_| Reply::with_body(500, "text/plain", "boom")).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let sent = post_call(&h).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "tools_call", "upstream_unavailable"), 1, "{counts:?}");
+
+    // A JSON answer with another id: a JSON-RPC error.
+    h.mock.script(|_| Reply::json(r#"{"jsonrpc":"2.0","id":"7","result":{}}"#));
+    let sent = post_call(&h).await;
+    assert_unavailable(&sent.text(), json!(7));
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "tools_call", "upstream_unavailable"), 1, "{counts:?}");
+
+    // A call stream that ends before the response.
+    h.mock.script(call_stream(format!("data: {PROGRESS}\n\n")));
+    let sent = post_call(&h).await;
+    assert_unavailable(&events(&sent)[1], json!(7));
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "tools_call", "upstream_unavailable"), 1, "{counts:?}");
+
+    // A `tools/list` that fails with a 500 is not a call.
+    h.mock.script(|_| Reply::with_body(500, "text/plain", "boom"));
+    let sent = post(&h, LIST).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
+    let counts = messages(&snapshotter);
+    assert_eq!(n(&counts, "tools_list", "upstream_unavailable"), 0, "{counts:?}");
+    assert_eq!(n(&counts, "tools_call", "upstream_unavailable"), 0, "{counts:?}");
+}
+
+/// § 5.11: each upstream request records `gateway_mcp_upstream_duration_seconds{outcome}`.
+#[tokio::test]
+async fn each_upstream_request_records_its_duration() {
+    let h = harness(Opts::default(), list_ok).await;
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    assert_eq!(post(&h, LIST).await.status, StatusCode::OK);
+    h.mock.script(|_| Reply::with_body(500, "text/plain", "boom"));
+    assert_eq!(post(&h, LIST).await.status, StatusCode::BAD_GATEWAY);
+    let mut samples: HashMap<String, usize> = HashMap::new();
+    for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+        if key.key().name() != paigasus_observability::names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS {
+            continue;
+        }
+        let labels: Vec<_> = key.key().labels().collect();
+        assert_eq!(labels.len(), 1, "the outcome is the only label: {labels:?}");
+        let metrics_util::debugging::DebugValue::Histogram(values) = value else {
+            panic!("not a histogram: {value:?}");
+        };
+        *samples.entry(labels[0].value().to_owned()).or_insert(0) += values.len();
+    }
+    assert_eq!(samples.get("ok"), Some(&1), "{samples:?}");
+    assert_eq!(samples.get("status"), Some(&1), "{samples:?}");
+}
+
 #[tokio::test]
 async fn list_changed_is_forwarded() {
     let other = r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#;

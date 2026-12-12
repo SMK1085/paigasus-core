@@ -44,7 +44,7 @@ use crate::application::detectors::judge_cache::JudgeCache;
 use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
-use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter};
+use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter, prime_mcp_metrics};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::config::{
@@ -659,6 +659,7 @@ pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow
         export_max_bytes: config.mcp.export_max_bytes,
     };
     let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
+    prime_mcp_metrics();
     tracing::info!("the MCP routes are on (SMA-756)");
     Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings, policy))))
 }

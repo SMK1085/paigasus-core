@@ -156,6 +156,11 @@ pub const GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL: &str = "gateway_mcp_upstream_refu
 /// `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label carries a server label, a tool name, an
 /// org or a principal.
 pub const GATEWAY_MCP_MESSAGES_TOTAL: &str = "gateway_mcp_messages_total";
+/// Seconds from the start of one MCP upstream request to its response headers, or to its failure (SMA-756 § 5.11);
+/// `outcome` = `ok` (the server answered a status that the gateway handles, 404 and 429 included) | `address` |
+/// `redirect` | `status` (a 401, 403, 5xx or other status that maps to an error) | `connect` | `timeout`. The body read
+/// is not in it. No label carries a server label, a tool, an org or a principal.
+pub const GATEWAY_MCP_UPSTREAM_DURATION_SECONDS: &str = "gateway_mcp_upstream_duration_seconds";
 /// The MCP streams that are open now (SMA-756 § 5.10), over every org and principal. Unlabelled.
 pub const GATEWAY_MCP_STREAMS_OPEN: &str = "gateway_mcp_streams_open";
 /// MCP tools that the gateway removed from a `tools/list` page (SMA-756 §§ 5.1.3, 5.5.2); `mode` =
@@ -797,6 +802,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_DECISION_TRACE_EXPORTS_TOTAL,
     GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL,
     GATEWAY_MCP_MESSAGES_TOTAL,
+    GATEWAY_MCP_UPSTREAM_DURATION_SECONDS,
     GATEWAY_MCP_STREAMS_OPEN,
     GATEWAY_MCP_TOOLS_HIDDEN_TOTAL,
     GATEWAY_MCP_TOOL_EXPORTS_TOTAL,
@@ -1046,6 +1052,7 @@ mod tests {
     fn the_gateway_mcp_families_are_registered() {
         assert!(ALL.contains(&GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL), "the MCP upstream refusals counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_MESSAGES_TOTAL), "the MCP messages counter is missing from ALL");
+        assert!(ALL.contains(&GATEWAY_MCP_UPSTREAM_DURATION_SECONDS), "the MCP upstream duration histogram is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_STREAMS_OPEN), "the MCP open-streams gauge is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_TOOLS_HIDDEN_TOTAL), "the MCP hidden-tools counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_TOOL_EXPORTS_TOTAL), "the MCP tool-export counter is missing from ALL");

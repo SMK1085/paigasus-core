@@ -48,6 +48,8 @@ use crate::domain::tool_policy::McpRoute;
 
 /// The `class` label of a message that does not parse.
 pub(super) const MALFORMED: &str = "malformed";
+/// The `outcome` of `gateway_mcp_messages_total` for a `tools/call` that the gateway answered with `mcp-upstream-unavailable`.
+pub(super) const UPSTREAM_UNAVAILABLE: &str = "upstream_unavailable";
 pub(super) const APPLICATION_JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 /// The longest wait for the `DELETE` of a session that the client never gets. The client's answer
@@ -320,11 +322,20 @@ impl McpProxy {
             authorization: headers.authorization.clone(),
             request_id: request_id(),
         };
-        let response = self.send(call, request).await?;
-        match response.outcome {
-            StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot, held).await,
-            other => self.other_status(other, response).await,
+        let result = async {
+            let response = self.send(call, request).await?;
+            match response.outcome {
+                StatusOutcome::Handle => self.answer(call, &headers, &message, class, response, slot, held).await,
+                other => self.other_status(other, response).await,
+            }
         }
+        .await;
+        // A `tools/call` that the gateway answers with `mcp-upstream-unavailable` as an HTTP 502
+        // (the other answers of it are counted where they are made: `json_answer` and the relay).
+        if class == Class::ToolsCall && matches!(result, Err(GatewayError::McpUpstreamUnavailable)) {
+            count(Direction::ToClient, class.as_str(), UPSTREAM_UNAVAILABLE);
+        }
+        result
     }
 
     /// One `GET`: the stream that the server starts.
@@ -536,12 +547,21 @@ impl McpProxy {
         bytes: Bytes,
         held: Option<Held>,
     ) -> Result<McpAnswer, GatewayError> {
-        let unavailable = || McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE));
+        let unavailable = || {
+            if sent_class == Class::ToolsCall {
+                count(Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
+            }
+            McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))
+        };
         let Ok(reply) = parse_message(&bytes) else {
             count(Direction::ToClient, MALFORMED, "dropped");
             // § 5.4.1: a malformed answer to a call is never forwarded.
             if let Some(Held::Call(held)) = &held {
-                return Ok(McpAnswer::json_rpc(200, &self.decisions.result_failure(held, Failure::Malformed)));
+                let answer = self.decisions.result_failure(held, Failure::Malformed);
+                if is_upstream_unavailable(&answer) {
+                    count(Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
+                }
+                return Ok(McpAnswer::json_rpc(200, &answer));
             }
             return Ok(unavailable());
         };
@@ -704,6 +724,11 @@ fn is_mime(content_type: Option<&HeaderValue>, mime: &str) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
         .is_some_and(|m| m.trim().eq_ignore_ascii_case(mime))
+}
+
+/// Whether `answer` is the JSON-RPC error `mcp-upstream-unavailable` of the gateway.
+pub(super) fn is_upstream_unavailable(answer: &Value) -> bool {
+    answer.pointer("/error/data/reason").and_then(Value::as_str) == JsonRpcError::UPSTREAM_UNAVAILABLE.reason
 }
 
 /// Add 1 to `gateway_mcp_messages_total`. No label carries a server label, a tool, an org or a principal.

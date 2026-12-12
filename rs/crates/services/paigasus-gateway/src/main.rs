@@ -459,6 +459,27 @@ fn describe_gateway_metrics() {
         names::GATEWAY_DECISION_LOG_LOST_ESTIMATE_TOTAL,
         "An estimate of the decision events in the Redis losses: the last 15 s XLEN sample of the relay. It can undercount or overcount."
     );
+    describe_counter!(
+        names::GATEWAY_MCP_MESSAGES_TOTAL,
+        "MCP messages that the gateway classified, labeled by direction (to_server, to_client), class and outcome (forwarded, dropped, answered, refused, rewritten, accepted, upstream_unavailable)."
+    );
+    describe_histogram!(
+        names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS,
+        "Seconds from the start of one MCP upstream request to its response headers or its failure, labeled by outcome (ok, address, redirect, status, connect, timeout)."
+    );
+    describe_counter!(
+        names::GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL,
+        "MCP upstream requests that the gateway refused or did not forward, labeled by reason (address, redirect, cap, status)."
+    );
+    describe_counter!(
+        names::GATEWAY_MCP_TOOLS_HIDDEN_TOTAL,
+        "MCP tools that the gateway removed from a tools/list page, labeled by mode (off, log_only, enforce) and reason (policy, invalid_name)."
+    );
+    describe_gauge!(names::GATEWAY_MCP_STREAMS_OPEN, "MCP streams that are open now, over every org and principal.");
+    describe_counter!(
+        names::GATEWAY_MCP_TOOL_EXPORTS_TOTAL,
+        "Tool exports of GET /mcp/{label}/tools, labeled by outcome (ok, unauthorized, limit, too_many, unavailable)."
+    );
     describe_histogram!(names::GATEWAY_DECISION_LOG_PUBLISH_SECONDS, "Seconds from the publish of a decision event to its JetStream PubAck.");
     describe_gauge!(names::GATEWAY_DECISION_LOG_BACKLOG, "Entries in the decision stream in Redis (XLEN), sampled every 15 s by the relay.");
 }

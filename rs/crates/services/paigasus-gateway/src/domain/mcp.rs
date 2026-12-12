@@ -71,6 +71,19 @@ impl Refusal {
             Refusal::Connect | Refusal::Timeout => None,
         }
     }
+
+    /// The `outcome` label of `gateway_mcp_upstream_duration_seconds` for a request that failed.
+    #[must_use]
+    pub fn duration_outcome(&self) -> &'static str {
+        match self {
+            Refusal::Address => "address",
+            Refusal::Redirect => "redirect",
+            Refusal::Cap => "cap",
+            Refusal::Status(_) => "status",
+            Refusal::Connect => "connect",
+            Refusal::Timeout => "timeout",
+        }
+    }
 }
 
 #[cfg(test)]

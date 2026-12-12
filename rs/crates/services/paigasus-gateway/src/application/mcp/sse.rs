@@ -42,7 +42,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::proxy::{APPLICATION_JSON, MALFORMED, count, request_id};
+use super::proxy::{APPLICATION_JSON, MALFORMED, UPSTREAM_UNAVAILABLE, count, is_upstream_unavailable, request_id};
 use super::streams::StreamGuard;
 use crate::adapters::mcp::{McpClients, UpstreamRequest};
 
@@ -334,7 +334,13 @@ where
             Step::End(failure) => {
                 drop(relay);
                 let call = call?;
-                Some((frame(None, call.failed(failure).to_string().as_bytes()), None))
+                // Only a decided `tools/call` has a failure answer of its own (`with_failure`).
+                let decided = call.fail.is_some();
+                let answer = call.failed(failure);
+                if decided && is_upstream_unavailable(&answer) {
+                    count(Direction::ToClient, Class::ToolsCall.as_str(), UPSTREAM_UNAVAILABLE);
+                }
+                Some((frame(None, answer.to_string().as_bytes()), None))
             }
         }
     })

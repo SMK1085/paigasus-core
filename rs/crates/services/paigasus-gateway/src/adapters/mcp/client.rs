@@ -229,8 +229,16 @@ impl McpClients {
     ///
     /// # Errors
     /// A [`Refusal`]. Each one with a metric reason adds 1 to `gateway_mcp_upstream_refusals_total`.
+    /// Every request records `gateway_mcp_upstream_duration_seconds{outcome}`: `ok` or the refusal (`address`, `redirect`, `status`, `connect`, `timeout`).
     pub async fn send(&self, org: Uuid, url: &Url, req: UpstreamRequest) -> Result<UpstreamResponse, Refusal> {
+        let started = Instant::now();
         let result = self.send_checked(org, url, req).await;
+        // The time to the response headers (the body read is not in it), or to the failure.
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(refusal) => refusal.duration_outcome(),
+        };
+        metrics::histogram!(names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS, "outcome" => outcome).record(started.elapsed().as_secs_f64());
         if let Err(refusal) = &result {
             tracing::warn!(target_url = %redact_url(url.as_str()), refusal = ?refusal, "MCP upstream request refused");
             counted(*refusal);
