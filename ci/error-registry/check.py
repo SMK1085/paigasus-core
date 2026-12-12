@@ -164,10 +164,6 @@ MANIFEST = (
      "maps the control-socket ControlErrorCode to a log/refusal label. \"internal\" is a local "
      "control-socket code, not an API error code; it collides with the registry's reason by "
      "spelling only."),
-    ("rs/crates/services/paigasus-egress-proxy/src/metrics.rs", "excluded", None,
-     "the `reason` METRIC LABEL of the egress sidecar's registration failures. \"internal\" is a "
-     "local control-socket code, not an API error code; it collides with the registry's reason by "
-     "spelling only."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.

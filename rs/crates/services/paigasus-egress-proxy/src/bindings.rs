@@ -177,11 +177,12 @@ pub struct RunBindings {
 /// What the proxy does with a `CONNECT` target.
 #[derive(Debug, Clone)]
 pub enum Route {
-    /// Intercept and inject this credential.
+    /// Intercept and inject this credential (the host and the port match).
     Inject(Arc<BoundCredential>),
     /// Two usable credentials match (`ambiguous_binding`).
     Ambiguous,
-    /// A credential host with no usable credential (`credential_unusable`). Never the egress path.
+    /// A credential host and port with no usable credential, or an egress domain whose host a
+    /// credential names on any port (`credential_unusable`). Never the egress path.
     Unusable,
     /// An egress domain: intercept with no injection.
     Pass,
@@ -203,6 +204,11 @@ impl RunBindings {
             return Route::Unusable;
         }
         if self.egress.iter().any(|h| h.matches(host, port)) {
+            // Fail closed: the egress path forwards the agent's own headers, so it never reaches
+            // a host that a credential of the run names, on any port.
+            if self.blocked.iter().any(|h| h.matches(host, h.port())) {
+                return Route::Unusable;
+            }
             return Route::Pass;
         }
         Route::Deny
@@ -351,9 +357,10 @@ mod tests {
             // An egress domain is only for port 443.
             ("open.test", 8443, "deny"),
             ("port.test", 8443, "inject 14"),
-            // Matching is on the host and the port (spec §8.2 step 2): the credential of
-            // `port.test:8443` does not cover `port.test:443`, which is an egress domain.
-            ("port.test", 443, "pass"),
+            // A credential for `port.test:8443` blocks the egress path of `port.test:443` too:
+            // the agent's own headers never reach a credential host, on any port.
+            ("port.test", 443, "unusable"),
+            // Not an egress domain on 8443: denied as any other host.
             ("api.test", 8443, "deny"),
         ] {
             assert_eq!(route_name(&b.route(host, port)), want, "{host}:{port}");
@@ -531,6 +538,16 @@ mod tests {
         assert_eq!(route_name(&b.route("off.test", 443)), "unusable");
         assert_eq!(route_name(&b.route("bad.test", 22)), "unusable");
         assert_eq!(route_name(&b.route("open.test", 443)), "pass", "positive control");
+    }
+
+    #[test]
+    fn a_credential_host_on_another_port_never_takes_the_egress_path() {
+        let ring = ring_of(9);
+        let r = row(&ring, 90, CredentialState::Active, binding(&["h.test:8443"], false));
+        let b = run_bindings(bind_credentials(&ctx(), vec![r], &ring, &limits()), &["h.test", "other.test"]);
+        assert_eq!(route_name(&b.route("h.test", 443)), "unusable");
+        assert_eq!(route_name(&b.route("h.test", 8443)), "inject 90", "the bound port still injects");
+        assert_eq!(route_name(&b.route("other.test", 443)), "pass", "positive control");
     }
 
     #[test]

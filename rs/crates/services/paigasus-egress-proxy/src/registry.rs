@@ -6,7 +6,8 @@
 //!
 //! The order of the checks in [`RunRegistry::register`]: the holder prefix, `max_runs` (a run that
 //! is already registered does not count), the predicate, the idempotent return, the deadline
-//! clamp, the credentials, the CA, the socket. A log line holds the run id only.
+//! clamp, the credentials, the CA, then under the lock `max_runs` again and the socket. A log
+//! line holds the run id (and the code of a refusal) only.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
 use paigasus_egress_core::{Authority, ControlErrorCode, CredentialState, HostPattern, KeyRing, RegisteredReply};
+use rustls::pki_types::CertificateDer;
 use rustls::sign::CertifiedKey;
 use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
@@ -24,7 +26,7 @@ use crate::bindings::{RunBindings, Skip, bind_credentials, egress_intersection};
 use crate::ca::{CaError, RunCa};
 use crate::config::EgressLimits;
 use crate::control::bind_control_socket;
-use crate::metrics::{self as m, RegistrationFailure};
+use crate::metrics as m;
 use crate::store::{EgressStore, RunContext, RunQuery, StoreError};
 
 /// The longest run: a deadline is clamped to `run.started_at` plus this (spec §7.2).
@@ -57,7 +59,8 @@ pub struct RegisterRunArgs {
 pub struct RunEntry {
     pub run_id: Uuid,
     pub ctx: RunContext,
-    pub ca: RunCa,
+    /// Private: a leaf is minted only through [`RunEntry::leaf`], for a normalized host.
+    ca: RunCa,
     pub socket_path: PathBuf,
     pub bindings: RwLock<Arc<RunBindings>>,
     /// The credentials that were usable at registration (ruling F9). The run CA permits only their
@@ -87,6 +90,16 @@ impl RunEntry {
         self.ca.leaf(connect.host())
     }
 
+    /// The run CA certificate in DER form.
+    pub fn ca_der(&self) -> &CertificateDer<'static> {
+        self.ca.ca_der()
+    }
+
+    /// The end of the run CA and of every leaf.
+    pub fn ca_not_after(&self) -> DateTime<Utc> {
+        self.ca.not_after()
+    }
+
     fn reply(&self) -> Result<RegisteredReply, ControlErrorCode> {
         let socket_path = self.socket_path.to_str().ok_or(ControlErrorCode::Internal)?.to_owned();
         Ok(RegisteredReply {
@@ -97,12 +110,13 @@ impl RunEntry {
 }
 
 /// The runs of this sidecar.
+///
+/// No lock is held across a database call: `register` reads the store first, then takes the
+/// write lock of `runs` only to check `max_runs` again, bind the socket and insert. So a slow query
+/// never delays `UnregisterRun`.
 pub struct RunRegistry {
     deps: RegistryDeps,
     runs: RwLock<HashMap<Uuid, Arc<RunEntry>>>,
-    /// Registrations and removals run one at a time, so the `max_runs` check is exact and two
-    /// calls for one run cannot bind its socket twice.
-    changes: tokio::sync::Mutex<()>,
 }
 
 impl RunRegistry {
@@ -110,7 +124,6 @@ impl RunRegistry {
         Arc::new(RunRegistry {
             deps,
             runs: RwLock::new(HashMap::new()),
-            changes: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -135,16 +148,18 @@ impl RunRegistry {
     pub async fn register(&self, args: RegisterRunArgs) -> Result<RegisteredReply, ControlErrorCode> {
         let result = self.register_inner(args).await;
         if let Err(code) = result {
-            m::registration_failure(match code {
-                ControlErrorCode::Refused => RegistrationFailure::Refused,
-                ControlErrorCode::Capacity => RegistrationFailure::Capacity,
-                ControlErrorCode::StoreUnavailable => RegistrationFailure::StoreUnavailable,
-                ControlErrorCode::BadRequest => RegistrationFailure::BadRequest,
-                ControlErrorCode::Internal | ControlErrorCode::SealFailed => RegistrationFailure::Internal,
-            });
-            tracing::info!(run_id = %args.run_id, code = ?code, "register_run refused");
+            m::registration_failure(code);
+            tracing::info!(run_id = %args.run_id, code = code.as_str(), "register_run refused");
         }
         result
+    }
+
+    /// `Capacity` when `runs` is full and does not hold `run_id`.
+    fn check_capacity(&self, runs: &HashMap<Uuid, Arc<RunEntry>>, run_id: Uuid) -> Result<(), ControlErrorCode> {
+        if !runs.contains_key(&run_id) && runs.len() >= self.deps.limits.max_runs {
+            return Err(ControlErrorCode::Capacity);
+        }
+        Ok(())
     }
 
     async fn register_inner(&self, args: RegisterRunArgs) -> Result<RegisteredReply, ControlErrorCode> {
@@ -154,11 +169,8 @@ impl RunRegistry {
             tracing::warn!("register_run: the holder prefix is empty; every registration is refused");
             return Err(ControlErrorCode::Refused);
         }
-        let _changes = self.changes.lock().await;
-        let existing = self.get(args.run_id);
-        if existing.is_none() && self.len() >= self.deps.limits.max_runs {
-            return Err(ControlErrorCode::Capacity);
-        }
+        // A first check before the database work; the insert checks again under the lock.
+        self.check_capacity(&self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner()), args.run_id)?;
         let query = RunQuery {
             run_id: args.run_id,
             inbox_id: args.inbox_id,
@@ -170,7 +182,7 @@ impl RunRegistry {
             Ok(None) => return Err(ControlErrorCode::Refused),
             Err(StoreError::Unavailable) => return Err(ControlErrorCode::StoreUnavailable),
         };
-        if let Some(entry) = existing {
+        if let Some(entry) = self.get(args.run_id) {
             return entry.reply();
         }
         let deadline = args.deadline.min(ctx.started_at + Duration::seconds(MAX_RUN_SECONDS));
@@ -197,8 +209,19 @@ impl RunRegistry {
         let mut permitted: Vec<HostPattern> = bound.usable.iter().flat_map(|c| c.binding.hosts.iter().cloned()).collect();
         permitted.extend(egress.iter().cloned());
         let ca = RunCa::new(&permitted, deadline + Duration::seconds(CA_GRACE_SECONDS)).map_err(|_| ControlErrorCode::Internal)?;
-
         let socket_path = self.deps.runs_dir.join(format!("{}.sock", args.run_id));
+        if socket_path.to_str().is_none() {
+            return Err(ControlErrorCode::Internal);
+        }
+
+        // The socket is bound under the write lock, so a concurrent `unregister` of the same run
+        // cannot delete the file of this registration.
+        let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = runs.get(&args.run_id) {
+            // A concurrent call registered the run first.
+            return entry.reply();
+        }
+        self.check_capacity(&runs, args.run_id)?;
         let listener = bind_control_socket(&socket_path).map_err(|e: io::Error| {
             tracing::warn!(run_id = %args.run_id, error = %e, "register_run: the run socket cannot be bound");
             ControlErrorCode::Internal
@@ -218,15 +241,9 @@ impl RunRegistry {
             listener: Mutex::new(Some(listener)),
         });
         let reply = entry.reply();
-        if reply.is_err() {
-            remove_socket(&entry.socket_path);
-            return reply;
-        }
-        let count = {
-            let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-            runs.insert(args.run_id, entry);
-            runs.len()
-        };
+        runs.insert(args.run_id, entry);
+        let count = runs.len();
+        drop(runs);
         m::runs_registered(count);
         tracing::info!(run_id = %args.run_id, "run registered");
         reply
@@ -235,16 +252,17 @@ impl RunRegistry {
     /// Remove a run: cancel its work, close its socket and delete the socket file. An unknown run
     /// is not an error.
     pub async fn unregister(&self, run_id: Uuid) {
-        let _changes = self.changes.lock().await;
-        let (removed, count) = {
-            let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-            (runs.remove(&run_id), runs.len())
-        };
-        if let Some(entry) = removed {
+        let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = runs.remove(&run_id) {
             entry.cancel.cancel();
             drop(entry.take_listener());
+            // Under the lock: a new registration of this run cannot bind its socket meanwhile.
             remove_socket(&entry.socket_path);
+            let count = runs.len();
+            drop(runs);
             m::runs_registered(count);
+        } else {
+            drop(runs);
         }
         tracing::info!(run_id = %run_id, "run unregistered");
     }
@@ -345,6 +363,100 @@ mod tests {
         async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
             Ok(Vec::new())
         }
+    }
+
+    /// A store that passes every run after a delay, with no credential.
+    struct SlowStore;
+
+    #[async_trait]
+    impl EgressStore for SlowStore {
+        async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Ok(Some(RunContext {
+                org: uuid(1),
+                principal: uuid(2),
+                agent: uuid(3),
+                started_at: Utc::now(),
+                egress_domains: Vec::new(),
+            }))
+        }
+        async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+        async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn deps(store: Arc<dyn EgressStore>, ring: Arc<KeyRing>, runs_dir: &std::path::Path, max_runs: usize) -> RegistryDeps {
+        RegistryDeps {
+            store,
+            ring,
+            limits: Arc::new(EgressLimits {
+                allow_domains: Vec::new(),
+                allowed_ports: vec![443],
+                allow_private_cidrs: Vec::new(),
+                deny_cidrs: Vec::new(),
+                strip_headers: Vec::new(),
+                max_runs,
+                max_connections_per_run: 1,
+            }),
+            runs_dir: runs_dir.to_path_buf(),
+            worker_uid: 1,
+            holder_prefix: "podA/".to_owned(),
+        }
+    }
+
+    fn args(run: u128) -> RegisterRunArgs {
+        RegisterRunArgs {
+            run_id: uuid(run),
+            inbox_id: uuid(4),
+            lease_token: 7,
+            deadline: Utc::now() + Duration::minutes(5),
+        }
+    }
+
+    fn ring() -> Arc<KeyRing> {
+        let key = [9u8; 32];
+        Arc::new(KeyRing::new(vec![Zeroizing::new(key)], &KeyId::of(&key).to_hex()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn two_concurrent_registrations_do_not_pass_max_runs() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let registry = RunRegistry::new(deps(Arc::new(SlowStore), ring(), dir.path(), 1));
+        // Both calls pass the first capacity check before either inserts.
+        let (a, b) = tokio::join!(registry.register(args(6)), registry.register(args(7)));
+        let mut codes = [a.err(), b.err()];
+        codes.sort_by_key(|c| c.map(ControlErrorCode::as_str));
+        assert_eq!(codes, [None, Some(ControlErrorCode::Capacity)]);
+        assert_eq!(registry.len(), 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "one socket file");
+    }
+
+    #[tokio::test]
+    async fn unregister_is_not_delayed_by_a_slow_registration() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let registry = RunRegistry::new(deps(Arc::new(SlowStore), ring(), dir.path(), 2));
+        registry.register(args(6)).await.expect("registered");
+        let slow = registry.register(args(7));
+        let quick = async {
+            // Start the removal while the other registration waits for the store.
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let start = std::time::Instant::now();
+            registry.unregister(uuid(6)).await;
+            start.elapsed()
+        };
+        let (registered, elapsed) = tokio::join!(slow, quick);
+        registered.expect("registered");
+        assert!(elapsed < std::time::Duration::from_millis(100), "unregister waited {elapsed:?}");
+        assert!(registry.get(uuid(6)).is_none());
     }
 
     #[tokio::test]

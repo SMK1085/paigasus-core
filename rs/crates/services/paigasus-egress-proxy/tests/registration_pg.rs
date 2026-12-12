@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use paigasus_egress_core::seal::{self, SealedCredential};
-use paigasus_egress_core::{Binding, ControlErrorCode, ControlOk, ControlResult, CredentialAad, CredentialKind, CredentialSecret, HeaderFormat, KeyRing, RegisteredReply};
+use paigasus_egress_core::{Binding, ControlErrorCode, ControlOk, ControlResult, CredentialAad, CredentialKind, CredentialSecret, HeaderFormat, KeyRing, RegisteredReply, parse_connect};
 use paigasus_egress_proxy::bindings::Route;
 use paigasus_egress_proxy::control::{bind_control_socket, clear_runs_dir, serve_control};
 use paigasus_egress_proxy::registry::{RegisterRunArgs, RegistryDeps, RunEntry, RunRegistry};
@@ -142,9 +142,9 @@ fn route(entry: &RunEntry, host: &str) -> String {
 
 /// Verify a leaf of the run CA for `host` against the run CA alone.
 fn verify_leaf(entry: &RunEntry, host: &str) -> Result<(), rustls::Error> {
-    let leaf = entry.ca.leaf(host).expect("a leaf is minted");
+    let leaf = entry.leaf(&parse_connect(&format!("{host}:443")).unwrap()).expect("a leaf is minted");
     let mut roots = RootCertStore::empty();
-    roots.add(entry.ca.ca_der().clone()).unwrap();
+    roots.add(entry.ca_der().clone()).unwrap();
     let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), paigasus_tls::provider()).build().unwrap();
     let name = ServerName::try_from(host.to_owned()).unwrap();
     verifier.verify_server_cert(&leaf.cert[0], &leaf.cert[1..], &name, &[], UnixTime::now()).map(|_| ())
@@ -260,14 +260,14 @@ async fn the_deadline_is_clamped_to_one_hour_after_start() {
     let sc = sidecar(&db, |_| {});
     let asked = Utc::now() + Duration::hours(2);
     assert!(matches!(register(&sc.control, s.run, s.inbox, 7, asked).await, ControlResult::Ok(_)));
-    let not_after = sc.entry(s.run).ca.not_after();
+    let not_after = sc.entry(s.run).ca_not_after();
     assert_eq!(not_after, start + Duration::seconds(3600 + 300), "clamped to start + 1 h, plus 5 min");
 
     // Positive control: a deadline inside the hour is kept.
     assert_eq!(unregister(&sc.control, s.run).await, ControlResult::Ok(ControlOk::Unregistered {}));
     let asked = Utc::now() + Duration::minutes(3);
     assert!(matches!(register(&sc.control, s.run, s.inbox, 7, asked).await, ControlResult::Ok(_)));
-    assert_eq!(sc.entry(s.run).ca.not_after(), asked + Duration::seconds(300));
+    assert_eq!(sc.entry(s.run).ca_not_after(), asked + Duration::seconds(300));
 }
 
 #[tokio::test]

@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::StreamExt as _;
 use paigasus_egress_core::control::{FRAME_LENGTH_BYTES, MAX_FRAME_BYTES};
-use paigasus_egress_core::{ControlErrorCode, ControlOk, ControlRequest, ControlResponse, ControlResult, CredentialAad, PlaintextB64, SealedBlob, Sealer, SealerError};
+use paigasus_egress_core::{ControlOk, ControlRequest, ControlResponse, ControlResult, CredentialAad, PlaintextB64, SealedBlob, Sealer, SealerError};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
@@ -55,14 +55,7 @@ impl SidecarSealer {
             ControlResult::Ok(ControlOk::Sealed(sealed)) => sealed.to_blob().ok_or(SealerError::Unavailable),
             // An answer to another request kind is a broken sidecar, not a refusal.
             ControlResult::Ok(_) => Err(SealerError::Unavailable),
-            ControlResult::Error { code } => Err(SealerError::Refused(match code {
-                ControlErrorCode::BadRequest => "bad_request",
-                ControlErrorCode::SealFailed => "seal_failed",
-                ControlErrorCode::Internal => "internal",
-                ControlErrorCode::Capacity => "capacity",
-                ControlErrorCode::Refused => "refused",
-                ControlErrorCode::StoreUnavailable => "store_unavailable",
-            })),
+            ControlResult::Error { code } => Err(SealerError::Refused(code.as_str())),
         }
     }
 }
@@ -128,7 +121,7 @@ mod tests {
     use std::time::Instant;
 
     use futures::SinkExt as _;
-    use paigasus_egress_core::{RegisteredReply, SealedReply};
+    use paigasus_egress_core::{ControlErrorCode, RegisteredReply, SealedReply};
     use tokio::net::UnixListener;
     use tokio_util::bytes::Bytes;
     use tokio_util::codec::Framed;

@@ -3,7 +3,7 @@
 //! The metrics of the sidecar (spec §8.10). The names live in `paigasus_observability::names`.
 //! No label holds an org, a principal, a host or a credential id.
 
-use paigasus_egress_core::{CredentialState, Outcome};
+use paigasus_egress_core::{ControlErrorCode, CredentialState, Outcome};
 use paigasus_observability::names::{
     AGENT_HOST_EGRESS_CREDENTIALS, AGENT_HOST_EGRESS_CREDENTIALS_SKIPPED_TOTAL, AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL, AGENT_HOST_EGRESS_REFRESHES_TOTAL,
     AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL, AGENT_HOST_EGRESS_REQUESTS_TOTAL, AGENT_HOST_EGRESS_RUNS_REGISTERED,
@@ -14,29 +14,15 @@ use crate::bindings::Skip;
 /// The `outcome` label values of `AGENT_HOST_EGRESS_REFRESHES_TOTAL` (spec delta 2).
 pub const REFRESH_OUTCOMES: [&str; 5] = ["ok", "reused", "invalid_grant", "error", "commit_failed"];
 
-/// The `reason` label of `AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegistrationFailure {
-    Refused,
-    Capacity,
-    StoreUnavailable,
-    BadRequest,
-    Internal,
-}
-
-impl RegistrationFailure {
-    pub const ALL: [RegistrationFailure; 5] = [Self::Refused, Self::Capacity, Self::StoreUnavailable, Self::BadRequest, Self::Internal];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Refused => "refused",
-            Self::Capacity => "capacity",
-            Self::StoreUnavailable => "store_unavailable",
-            Self::BadRequest => "bad_request",
-            Self::Internal => "internal",
-        }
-    }
-}
+/// The `reason` values of `AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL`: the codes that
+/// `RegisterRun` can answer. `seal_failed` is counted as `internal`.
+pub const REGISTRATION_FAILURES: [ControlErrorCode; 5] = [
+    ControlErrorCode::Refused,
+    ControlErrorCode::Capacity,
+    ControlErrorCode::StoreUnavailable,
+    ControlErrorCode::BadRequest,
+    ControlErrorCode::Internal,
+];
 
 /// Set every counter series to 0, so that `increase()` sees the first event.
 pub fn prime_all() {
@@ -49,7 +35,7 @@ pub fn prime_all() {
     for outcome in REFRESH_OUTCOMES {
         metrics::counter!(AGENT_HOST_EGRESS_REFRESHES_TOTAL, "outcome" => outcome).increment(0);
     }
-    for reason in RegistrationFailure::ALL {
+    for reason in REGISTRATION_FAILURES {
         metrics::counter!(AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL, "reason" => reason.as_str()).increment(0);
     }
     metrics::counter!(AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL).increment(0);
@@ -73,7 +59,11 @@ pub fn runs_registered(count: usize) {
     metrics::gauge!(AGENT_HOST_EGRESS_RUNS_REGISTERED).set(count as f64);
 }
 
-pub fn registration_failure(reason: RegistrationFailure) {
+pub fn registration_failure(code: ControlErrorCode) {
+    let reason = match code {
+        ControlErrorCode::SealFailed => ControlErrorCode::Internal,
+        other => other,
+    };
     metrics::counter!(AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL, "reason" => reason.as_str()).increment(1);
 }
 

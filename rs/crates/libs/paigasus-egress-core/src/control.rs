@@ -156,6 +156,22 @@ pub enum ControlErrorCode {
     StoreUnavailable,
 }
 
+impl ControlErrorCode {
+    pub const ALL: [ControlErrorCode; 6] = [Self::BadRequest, Self::SealFailed, Self::Internal, Self::Capacity, Self::Refused, Self::StoreUnavailable];
+
+    /// The wire name. A log line and a metric label use it too.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BadRequest => "bad_request",
+            Self::SealFailed => "seal_failed",
+            Self::Internal => "internal",
+            Self::Capacity => "capacity",
+            Self::Refused => "refused",
+            Self::StoreUnavailable => "store_unavailable",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -283,6 +299,13 @@ mod tests {
         let want = json!({"id": "r3", "ok": {"unregistered": {}}});
         assert_eq!(serde_json::to_value(&unregistered).unwrap(), want);
         assert_eq!(serde_json::from_value::<ControlResponse>(want).unwrap(), unregistered);
+    }
+
+    #[test]
+    fn as_str_is_the_wire_name() {
+        for code in ControlErrorCode::ALL {
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
+        }
     }
 
     #[test]
