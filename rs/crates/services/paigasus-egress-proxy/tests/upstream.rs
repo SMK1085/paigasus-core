@@ -224,13 +224,26 @@ async fn a_resolver_cannot_redirect_the_port() {
     trap_task.abort();
 }
 
-/// Answers with fixed socket addresses (ports included).
-struct FixedAnswers(Vec<SocketAddr>);
+/// Answers with fixed socket addresses (ports included), and counts the lookups.
+struct FixedAnswers {
+    answers: Vec<SocketAddr>,
+    lookups: AtomicUsize,
+}
+
+impl FixedAnswers {
+    fn new(answers: Vec<SocketAddr>) -> FixedAnswers {
+        FixedAnswers {
+            answers,
+            lookups: AtomicUsize::new(0),
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl Resolver for FixedAnswers {
     async fn resolve(&self, _host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
-        Ok(self.0.clone())
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        Ok(self.answers.clone())
     }
 
     fn honours_answer_port(&self) -> bool {
@@ -257,7 +270,7 @@ async fn a_failed_handshake_goes_on_to_the_next_address() {
     let server = HttpsServer::start(&["api.test"]).await;
     let (bad, bad_count, bad_task) = trap().await;
     let good = SocketAddr::new(LOOPBACK, server.port());
-    let make = |answers: Vec<SocketAddr>| connector(Arc::new(FixedAnswers(answers)), AllowOnly::new(&[LOOPBACK]), &[], Some(&server.ca_pem), H1);
+    let make = |answers: Vec<SocketAddr>| connector(Arc::new(FixedAnswers::new(answers)), AllowOnly::new(&[LOOPBACK]), &[], Some(&server.ca_pem), H1);
     let client = UpstreamPool::default().client(PoolKey::Egress, || make(vec![bad, good]));
     let ok = get(&client, &format!("https://api.test:{}/whoami", server.port())).await.expect("the second address");
     assert_eq!(ok.status(), StatusCode::OK);
@@ -274,8 +287,14 @@ async fn a_failed_handshake_goes_on_to_the_next_address() {
 #[tokio::test]
 async fn only_a_passing_address_is_used() {
     let server = HttpsServer::start(&["api.test"]).await;
-    // A trap on [::1] with the port of the server: a connection to a refused address shows there.
-    let trap = tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, server.port())).await.expect("bind the IPv6 loopback trap");
+    // A trap on [::1] with its own port: a connection to a refused address shows there. It does
+    // not need the port of the IPv4 server. Without an IPv6 loopback the test has nothing to
+    // trap, so it ends here.
+    let Ok(trap) = tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await else {
+        eprintln!("no IPv6 loopback: the trap cannot be bound; skipped");
+        return;
+    };
+    let trap_port = trap.local_addr().unwrap().port();
     let trapped = Arc::new(AtomicUsize::new(0));
     let trap_count = Arc::clone(&trapped);
     let trap_task = tokio::spawn(async move {
@@ -284,8 +303,12 @@ async fn only_a_passing_address_is_used() {
         }
     });
 
-    let ten: IpAddr = "10.0.0.1".parse().unwrap();
-    let resolver = TestResolver::with(&[("api.test", &[ten, IpAddr::V6(Ipv6Addr::LOCALHOST), LOOPBACK])]);
+    // The answer lists a private address, the trap (denied) and the server (allowed). The ports
+    // are the ones of the answer, so each address has its own.
+    let ten = SocketAddr::new("10.0.0.1".parse().unwrap(), server.port());
+    let denied_v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), trap_port);
+    let allowed = SocketAddr::new(LOOPBACK, server.port());
+    let resolver = Arc::new(FixedAnswers::new(vec![ten, denied_v6, allowed]));
     let policy = AllowOnly::new(&[LOOPBACK]);
     let conn = connector(Arc::clone(&resolver) as Arc<dyn Resolver>, policy, &[], Some(&server.ca_pem), H1);
     let client = UpstreamPool::default().client(PoolKey::Egress, || conn);
@@ -295,7 +318,7 @@ async fn only_a_passing_address_is_used() {
     assert_eq!(server.accepts(), 1);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(trapped.load(Ordering::SeqCst), 0, "a refused address was connected");
-    assert_eq!(resolver.lookups(), vec!["api.test".to_owned()], "one lookup, no second resolution");
+    assert_eq!(resolver.lookups.load(Ordering::SeqCst), 1, "one lookup, no second resolution");
     trap_task.abort();
 }
 

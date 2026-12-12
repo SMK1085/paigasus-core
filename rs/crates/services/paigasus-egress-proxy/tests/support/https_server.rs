@@ -83,6 +83,8 @@ struct State {
     challenge: Mutex<Option<HeaderValue>>,
     /// A 401 from `/whoami` waits until this many requests to `/whoami` were recorded.
     unauthorized_barrier: Mutex<Option<usize>>,
+    /// While set, `/token` waits for a release before it answers.
+    token_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 /// A running HTTPS test server. It stops when dropped.
@@ -128,6 +130,7 @@ impl HttpsServer {
             token_expires_in: Mutex::new(Some(3600)),
             challenge: Mutex::new(None),
             unauthorized_barrier: Mutex::new(None),
+            token_gate: Mutex::new(None),
         });
         let task = tokio::spawn(accept_loop(listener, acceptor, Arc::clone(&state)));
         HttpsServer { addr, ca_pem, state, task }
@@ -158,6 +161,14 @@ impl HttpsServer {
     /// concurrent requests all carry the token that was valid when they were sent.
     pub fn hold_unauthorized_until(&self, n: usize) {
         *self.state.unauthorized_barrier.lock().expect("barrier") = Some(n);
+    }
+
+    /// `/token` holds its answer until the returned gate is released with `notify_one`. A call
+    /// that is not released in 30 s gets a 500, so a test never passes by the timeout.
+    pub fn gate_token(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.state.token_gate.lock().expect("gate") = Some(Arc::clone(&gate));
+        gate
     }
 
     pub fn set_token_mode(&self, mode: TokenMode) {
@@ -295,6 +306,12 @@ async fn route(parts: &http::request::Parts, body: Bytes, state: &State, on_upgr
 
 async fn token(state: &State) -> Response<Full<Bytes>> {
     let call = state.token_calls.fetch_add(1, Ordering::SeqCst) + 1;
+    let gate = state.token_gate.lock().expect("gate").clone();
+    if let Some(gate) = gate
+        && tokio::time::timeout(Duration::from_secs(30), gate.notified()).await.is_err()
+    {
+        return json(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({"error": "gate_not_released"}));
+    }
     let mode = *state.token_mode.lock().expect("token mode");
     match mode {
         TokenMode::InvalidGrant => return json(StatusCode::BAD_REQUEST, serde_json::json!({"error": "invalid_grant"})),

@@ -754,7 +754,7 @@ async fn wait_for_token_call_start(h: &Harness, n: usize) {
 async fn a_credential_dropped_while_the_token_is_refreshing_is_not_injected() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
-    h.server.set_token_mode(TokenMode::Slow(Duration::from_secs(2)));
+    let gate = h.server.gate_token();
     let a = Arc::new(h.sidecar(true).await);
     let hosts = a.credential().binding.hosts.clone();
     let s = Arc::clone(&a);
@@ -767,6 +767,8 @@ async fn a_credential_dropped_while_the_token_is_refreshing_is_not_injected() {
         blocked: hosts,
         egress: Vec::new(),
     });
+    // Only now the token endpoint answers, so the refresh ends after the drop.
+    gate.notify_one();
     assert_eq!(request.await.unwrap(), StatusCode::FORBIDDEN, "the token of the refresh is not injected");
     assert!(h.requests_to("/whoami").is_empty(), "the request never reached the upstream");
     // The refresh itself ran to its end: the rotated refresh token is stored.
@@ -777,12 +779,13 @@ async fn a_credential_dropped_while_the_token_is_refreshing_is_not_injected() {
 async fn a_request_that_waited_through_a_suspension_is_not_dispatched() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
-    h.server.set_token_mode(TokenMode::Slow(Duration::from_secs(2)));
+    let gate = h.server.gate_token();
     let a = Arc::new(h.sidecar(true).await);
     let s = Arc::clone(&a);
     let request = tokio::spawn(async move { s.get("/whoami").await });
     wait_for_token_call_start(&h, 1).await;
     a.suspended.store(true, std::sync::atomic::Ordering::Release);
+    gate.notify_one();
     assert_eq!(request.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(h.requests_to("/whoami").is_empty(), "the request never reached the upstream");
     assert_eq!(h.generation().await, 2, "the refresh ran to its end and stored the rotation");
@@ -805,7 +808,28 @@ async fn the_token_age_does_not_count_the_wait_for_the_row_lock() {
         .unwrap();
     let (refresh, cred) = (Arc::clone(&a.refresh), a.credential());
     let call = tokio::spawn(async move { refresh.access_token(&cred).await });
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Wait until Postgres reports a session that waits for a lock: the refresh has started its
+    // transaction and is blocked by the holder. Bounded: fail, do not guess.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let blocked: i64 =
+            h.db.query_one_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()".to_owned(),
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "n")
+            .unwrap();
+        if blocked > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the refresh never waited for the row lock");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // A short extra wait, so the lock wait is longer than the clock resolution.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     // The database clock, so a skew between this host and the container does not matter.
     let released: chrono::DateTime<Utc> = holder
         .query_one_raw(Statement::from_string(DatabaseBackend::Postgres, "SELECT clock_timestamp() AS t".to_owned()))

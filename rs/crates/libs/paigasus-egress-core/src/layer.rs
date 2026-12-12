@@ -171,6 +171,11 @@ where
                 if name == CONTENT_LENGTH && value_masked != *value {
                     continue;
                 }
+                // `identity` means no coding. A masked value would name a coding that does not
+                // exist, so the header goes, like an absent one.
+                if name == CONTENT_ENCODING && identity && value_masked != *value {
+                    continue;
+                }
                 masked.append(name.clone(), value_masked);
             }
             head.headers = masked;
@@ -344,6 +349,7 @@ mod tests {
         let answer = || Response::builder().header("content-encoding", "identity").body(Full::new(Bytes::from("echo identity tail"))).unwrap();
         let (_, r) = run(injector, "api.test", req(Method::GET), answer);
         assert!(r.extensions().get::<MaskSkipped>().is_none());
+        assert!(r.headers().get("content-encoding").is_none(), "no masked coding is sent");
         let body = body_of(r);
         assert!(!has(&body, "identity"));
     }

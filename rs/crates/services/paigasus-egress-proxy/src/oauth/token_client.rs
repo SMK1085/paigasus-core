@@ -338,6 +338,10 @@ fn check_access(access_token: Zeroizing<Vec<u8>>, token_type: Option<&str>, expi
     if access_token.len() < MIN_ACCESS_TOKEN_LEN {
         return Err(TokenError::Invalid);
     }
+    // A `Bearer` credential is one token (RFC 6750, `b64token`): a space or a tab would split it.
+    if access_token.iter().any(|b| matches!(b, b' ' | b'\t')) {
+        return Err(TokenError::Invalid);
+    }
     // The token must make a valid `Authorization` value.
     let mut header = Zeroizing::new(b"Bearer ".to_vec());
     header.extend_from_slice(&access_token);
@@ -480,6 +484,17 @@ mod tests {
                 "{token_type}"
             );
         }
+    }
+
+    #[test]
+    fn a_token_with_a_space_or_a_tab_is_refused_and_keeps_the_rotation() {
+        for bad in ["abcd efgh ijkl mnop", "abcdefgh\tijklmnop", " leading-space-token-1", "trailing-space-token-1 "] {
+            assert_eq!(ok(serde_json::json!({"access_token": bad})).err(), Some(TokenError::Invalid), "{bad:?}");
+        }
+        let body = serde_json::json!({"access_token": "abcd efgh ijkl mnop", "refresh_token": "rt-new"}).to_string();
+        let failure = parse_token_response(StatusCode::OK, body.as_bytes()).expect_err("refused");
+        assert!(failure.rotated.is_some(), "the rotation is kept");
+        assert!(ok(serde_json::json!({"access_token": "abcd.efgh-ijkl_mnop~+/=="})).is_ok(), "token68 characters pass");
     }
 
     #[test]

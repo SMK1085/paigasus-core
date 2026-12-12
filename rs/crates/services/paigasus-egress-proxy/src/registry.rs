@@ -286,8 +286,13 @@ impl RunRegistry {
             return Err(ControlErrorCode::Refused);
         }
         // A first check before the database work; the insert checks again under the lock.
-        self.check_capacity(&self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner()), args.run_id)?;
-        let pending = self.start_pending(args.run_id);
+        // The read lock stays held until the pending token is recorded. `unregister` takes the
+        // write lock first, so it either runs before this registration starts or finds the token.
+        let pending = {
+            let runs = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.check_capacity(&runs, args.run_id)?;
+            self.start_pending(args.run_id)
+        };
         let query = RunQuery {
             run_id: args.run_id,
             inbox_id: args.inbox_id,
