@@ -53,6 +53,9 @@ tasks:
       # SMA-693 — the same for repo:wasm-lockstep's own Python project; it is in ci/osv/run.sh's
       # LOCKFILES array too. This entry re-keys the gate when that lockfile moves.
       - 'ci/wasm-lockstep/uv.lock'
+      # SMA-756 Task 17 (P-9) — the gateway's MCP interop npm lockfile; it is in ci/osv/run.sh's
+      # LOCKFILES array too. This entry re-keys the gate when that lockfile moves.
+      - 'rs/crates/services/paigasus-gateway/tests/mcp_interop/package-lock.json'
       - '.prototools'
       - '.proto/plugins/osv-scanner.toml'
 
