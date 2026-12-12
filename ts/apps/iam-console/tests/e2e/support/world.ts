@@ -67,6 +67,8 @@ export const ALL_ACTIONS = [
   'RestoreProject',
   'AttachMembership',
   'DetachMembership',
+  'ListMemberships',
+  'ListRoleGrants',
   'ListAuditLog',
   // SMA-928: the Users nav entry.
   'SearchUsers',
