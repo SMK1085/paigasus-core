@@ -2,7 +2,7 @@
 'use client';
 
 import type { ReactElement, ReactNode } from 'react';
-import { useLinkComponent } from '../nav/link';
+import { Link } from '../nav/link';
 
 /*
  * Hand-written, not shadcn-generated — see the package README. A Linear-style list of
@@ -32,10 +32,9 @@ export function SettingsList({ label, children }: SettingsListProps): ReactEleme
 }
 
 export function SettingsListItem({ href, title, description, icon, meta }: SettingsListItemProps): ReactElement {
-  const LinkComponent = useLinkComponent();
   return (
     <li>
-      <LinkComponent href={href} className="hover:bg-muted flex items-center gap-3 px-4 py-3">
+      <Link href={href} className="hover:bg-muted flex items-center gap-3 px-4 py-3">
         {icon === undefined ? null : (
           <span aria-hidden="true" className="text-muted-foreground flex size-5 shrink-0 items-center justify-center">
             {icon}
@@ -60,7 +59,7 @@ export function SettingsListItem({ href, title, description, icon, meta }: Setti
         >
           <path d="M6 3l5 5-5 5" />
         </svg>
-      </LinkComponent>
+      </Link>
     </li>
   );
 }
