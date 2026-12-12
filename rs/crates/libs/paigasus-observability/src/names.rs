@@ -333,6 +333,9 @@ pub const AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL: &str = "agent_host_egre
 pub const AGENT_HOST_EGRESS_CREDENTIALS: &str = "agent_host_egress_credentials";
 /// Denied-request log lines that the per-run rate limit dropped. No label.
 pub const AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL: &str = "agent_host_egress_log_lines_dropped_total";
+/// 1 while every run of the sidecar is suspended (the store checks fail, or the re-check task
+/// ended), else 0. A gauge. No label.
+pub const AGENT_HOST_EGRESS_SUSPENDED: &str = "agent_host_egress_suspended";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -751,6 +754,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL,
     AGENT_HOST_EGRESS_CREDENTIALS,
     AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL,
+    AGENT_HOST_EGRESS_SUSPENDED,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -896,6 +900,7 @@ mod tests {
             AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL,
             AGENT_HOST_EGRESS_CREDENTIALS,
             AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL,
+            AGENT_HOST_EGRESS_SUSPENDED,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

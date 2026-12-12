@@ -44,6 +44,7 @@ pub async fn supervise_recheck(registry: Arc<RunRegistry>, interval: Duration, c
         return;
     }
     registry.deps().suspended.store(true, Ordering::Release);
+    crate::metrics::suspended(true);
     // The panic message is not logged: it could hold any value of the failing code.
     let panicked = result.as_ref().err().is_some_and(tokio::task::JoinError::is_panic);
     tracing::error!(panicked, "the egress re-check stopped; every run is suspended");
@@ -155,6 +156,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_re_check_that_stops_early_suspends_every_run() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = ::metrics::set_default_local_recorder(&recorder);
         let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
         let store = Arc::new(CountingStore::default());
         let registry = registry_with_one_run(Arc::clone(&store), dir.path()).await;
@@ -163,6 +167,11 @@ mod tests {
         let task = tokio::spawn(supervise_recheck(Arc::clone(&registry), RECHECK_INTERVAL, cancel.clone()));
         tokio::time::timeout(Duration::from_secs(31), task).await.expect("the supervisor ends after the panic").unwrap();
         assert!(registry.is_suspended(), "a dead re-check fails closed");
+        let gauge = snapshotter.snapshot().into_vec().into_iter().find_map(|(k, _, _, v)| match v {
+            metrics_util::debugging::DebugValue::Gauge(g) if k.key().name() == paigasus_observability::names::AGENT_HOST_EGRESS_SUSPENDED => Some(g.into_inner()),
+            _ => None,
+        });
+        assert_eq!(gauge, Some(1.0), "the gauge says suspended");
     }
 
     #[tokio::test(start_paused = true)]

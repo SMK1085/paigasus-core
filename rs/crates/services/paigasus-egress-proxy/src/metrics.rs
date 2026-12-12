@@ -6,7 +6,7 @@
 use paigasus_egress_core::{ControlErrorCode, CredentialState, Outcome};
 use paigasus_observability::names::{
     AGENT_HOST_EGRESS_CREDENTIALS, AGENT_HOST_EGRESS_CREDENTIALS_SKIPPED_TOTAL, AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL, AGENT_HOST_EGRESS_REFRESHES_TOTAL,
-    AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL, AGENT_HOST_EGRESS_REQUESTS_TOTAL, AGENT_HOST_EGRESS_RUNS_REGISTERED,
+    AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL, AGENT_HOST_EGRESS_REQUESTS_TOTAL, AGENT_HOST_EGRESS_RUNS_REGISTERED, AGENT_HOST_EGRESS_SUSPENDED,
 };
 
 use crate::bindings::Skip;
@@ -39,6 +39,8 @@ pub fn prime_all() {
         metrics::counter!(AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL, "reason" => reason.as_str()).increment(0);
     }
     metrics::counter!(AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL).increment(0);
+    // The suspension gauge starts at 0, so a scrape before the first change reads "not suspended".
+    suspended(false);
 }
 
 pub fn request(outcome: Outcome) {
@@ -71,6 +73,11 @@ pub fn credentials(state: CredentialState, count: i64) {
     metrics::gauge!(AGENT_HOST_EGRESS_CREDENTIALS, "state" => state.as_str()).set(count as f64);
 }
 
+/// 1 while every run is suspended, else 0. Called where the shared flag changes.
+pub fn suspended(is_suspended: bool) {
+    metrics::gauge!(AGENT_HOST_EGRESS_SUSPENDED).set(if is_suspended { 1.0 } else { 0.0 });
+}
+
 pub fn log_lines_dropped(count: u64) {
     metrics::counter!(AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL).increment(count);
 }
@@ -93,6 +100,8 @@ mod tests {
         assert_eq!(count(AGENT_HOST_EGRESS_REFRESHES_TOTAL), 5);
         assert_eq!(count(AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL), 5);
         assert_eq!(count(AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL), 1);
-        assert_eq!(snap.len(), Outcome::ALL.len() + 14, "priming sets no gauge");
+        assert_eq!(snap.len(), Outcome::ALL.len() + 15, "priming sets the suspension gauge and no other");
+        let gauge = snap.iter().find(|(k, _, _, _)| k.key().name() == AGENT_HOST_EGRESS_SUSPENDED).expect("the suspension gauge is primed");
+        assert!(matches!(gauge.3, DebugValue::Gauge(v) if v.into_inner() == 0.0));
     }
 }

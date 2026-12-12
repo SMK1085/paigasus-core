@@ -205,6 +205,28 @@ start at 0 for each configured exporter, and `agent_host_trace_spans_dropped_tot
 for each `reason`. When no exporter is configured, the series do not exist. No alert reads these
 counters yet. See section 5.6.
 
+### 2.9 Egress proxy
+
+The egress proxy sidecar (`paigasus-egress-proxy`) exports these metrics on its own `/metrics`
+endpoint. No label holds an organization, a principal, a host or a credential id.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_egress_requests_total` | counter | `outcome` (`injected`, `passed`, `denied_host`, `denied_ip`, `denied_fronting`, `denied_method`, `ambiguous_binding`, `credential_unusable`, `upstream_error`, `refresh_failed`, `limited`, `suspended`) | Requests through a run proxy, by result. |
+| `agent_host_egress_credentials_skipped_total` | counter | `reason` (`unknown_key`, `auth_failed`, `invalid_binding`) | Credentials that a run does not get, at registration or at a reload. |
+| `agent_host_egress_refreshes_total` | counter | `outcome` (`ok`, `reused`, `invalid_grant`, `error`, `commit_failed`) | OAuth token refreshes. |
+| `agent_host_egress_runs_registered` | gauge | none | The runs that the sidecar holds now. |
+| `agent_host_egress_registration_failures_total` | counter | `reason` (`refused`, `capacity`, `store_unavailable`, `bad_request`, `internal`) | `RegisterRun` calls that the sidecar did not accept. |
+| `agent_host_egress_credentials` | gauge | `state` (`active`, `disabled`, `needs_reauthorization`, `unreadable`) | Credential rows in each state. A sampler sets all four states every 60 s. A failed read keeps the last values. |
+| `agent_host_egress_suspended` | gauge | none | 1 while every run is suspended (HTTP 503), else 0. |
+| `agent_host_egress_log_lines_dropped_total` | counter | none | Denied-request log lines that the per-run rate limit dropped. |
+
+The sidecar sets each counter series to 0 at start (`prime_all` in `src/metrics.rs`) and sets
+`agent_host_egress_suspended` to 0 at start. So `increase()` sees the first event of a new pod.
+The sidecar suspends all runs in two cases. The first case: two store checks fail in a row. The
+suspension ends after the first good check. The second case: the re-check task ended. That
+suspension stays until you restart the pod. The alerts that read these metrics are in section 4.
+
 ---
 
 ## 3. Run the local stack
@@ -286,8 +308,12 @@ the rule test. The thresholds live only in that file.
 | `AgentHostDeadLetterGrowth` | a dead inbox event or a dead delivery in 15m | 0m | warning |
 | `AgentHostSchedulerLag` | scheduler lag above 120 s | 5m | warning |
 | `AgentHostSchedulerStale` | scheduler timestamp older than 300 s | 2m | warning |
+| `AgentHostEgressRegistrationFailures` | a refused `RegisterRun` in 15m | 0m | warning |
+| `AgentHostEgressRefreshFailures` | a failed OAuth refresh in 15m | 0m | warning |
+| `AgentHostEgressCredentialsNeedAttention` | a credential in `needs_reauthorization` or `unreadable` | 15m | warning |
+| `AgentHostEgressSuspended` | the egress proxy answers 503 to every run | 2m | critical |
 
-**The host is not scraped.** If Prometheus does not scrape the host at all, the five alerts are
+**The host is not scraped.** If Prometheus does not scrape the host at all, the alerts are
 silent, because no series exists. `TargetDown` (`targets.rules.yml`) covers this case once the
 `agent-host` scrape job exists.
 
@@ -534,6 +560,144 @@ lag read fails. If both are old, the loop does not run.
 2. If the loop does not run, restart the pod, and read the log for the cause.
 3. To tune the alert, change `300` or `for: 2m`. Keep the threshold above
    `timers.poll_interval_secs`.
+
+### AgentHostEgressRegistrationFailures
+
+**Meaning.** The egress proxy sidecar did not accept at least one `RegisterRun` call in the last
+15m. The expression is
+`sum by (job) (increase(agent_host_egress_registration_failures_total[15m])) > 0`. The run has no
+stored credentials. The label `reason` of the counter names the cause. The counters start at 0, so
+`increase()` sees the first failure.
+
+**Likely causes:**
+
+- `refused`: the run is not `running`, its lease token or holder does not match, or its lease
+  expired. The sidecar uses one code for all of these.
+- `capacity`: the sidecar holds `max_runs` runs.
+- `store_unavailable`: the sidecar cannot read the database.
+- `bad_request` or `internal`: a version mismatch between the worker and the sidecar, or a fault
+  in the sidecar.
+
+**Confirm:**
+
+```promql
+sum by (reason) (increase(agent_host_egress_registration_failures_total[1h]))
+agent_host_egress_runs_registered
+agent_host_egress_suspended
+```
+
+**Remediation:**
+
+1. Read the sidecar log for the line `register_run refused`. It has the run id and the code.
+2. For `capacity`, check `agent_host_egress_runs_registered`. Raise `max_runs`, or find runs that
+   do not end.
+3. For `store_unavailable`, check the connection from the sidecar to Postgres. See also
+   `AgentHostEgressSuspended`.
+4. For `refused`, check the state and the lease of the run in the database.
+
+### AgentHostEgressRefreshFailures
+
+**Meaning.** The sidecar failed at least one OAuth token refresh in the last 15m. The expression is
+`sum by (job) (increase(agent_host_egress_refreshes_total{outcome=~"invalid_grant|error|commit_failed"}[15m])) > 0`.
+The outcomes `ok` and `reused` are healthy and do not count. The counters start at 0, so
+`increase()` sees the first failure.
+
+**Likely causes:**
+
+- `invalid_grant`: the token endpoint refused the refresh token. The user revoked the grant, or the
+  token expired. The sidecar then sets the credential to `needs_reauthorization`.
+- `error`: the token endpoint did not answer, answered with an error status, or answered with a
+  bad body. The sidecar waits 30 s before it tries again.
+- `commit_failed`: the sidecar got a new token but could not store it. A rotated refresh token
+  can be lost. The sidecar then sets the credential to `needs_reauthorization`.
+
+**Confirm:**
+
+```promql
+sum by (outcome) (increase(agent_host_egress_refreshes_total[1h]))
+agent_host_egress_credentials{state="needs_reauthorization"}
+```
+
+```sql
+-- last_error is a fixed code. It has no token and no secret.
+SELECT c.id, c.state, t.last_error, t.refreshed_at, t.expires_at
+FROM credential c LEFT JOIN credential_token t ON t.credential_id = c.id
+WHERE t.last_error IS NOT NULL OR c.state <> 'active';
+```
+
+**Remediation:**
+
+1. Read `last_error`. A row can have no `credential_token` row before its first good refresh. Then
+   read the sidecar log: the line has the credential id and a fixed code.
+2. For `invalid_grant`, ask the owner to authorize the credential again.
+3. For `error`, check the token endpoint and the network path of the sidecar. The sidecar
+   refuses private and metadata addresses for the token endpoint, so a code `address_denied` means
+   a bad endpoint address.
+4. For `commit_failed`, check the database. Then ask the owner to authorize the credential again.
+
+### AgentHostEgressCredentialsNeedAttention
+
+**Meaning.** At least one stored credential is in the state `needs_reauthorization` or
+`unreadable` for 15m. The expression is
+`max by (job) (agent_host_egress_credentials{state=~"needs_reauthorization|unreadable"}) > 0`. Runs
+cannot use that credential. The sidecar sets all four states every 60 s. A state with no row reads
+0. If a read fails, the gauge keeps its last values.
+
+**Likely causes:**
+
+- `needs_reauthorization`: a refresh failed for good (`invalid_grant` or `commit_failed`).
+- `unreadable`: the sidecar cannot open the sealed secret. The key that sealed it is not in the
+  key ring any more, or the stored data changed.
+
+**Confirm:**
+
+```promql
+agent_host_egress_credentials
+sum by (reason) (increase(agent_host_egress_credentials_skipped_total[1h]))
+```
+
+```sql
+SELECT id, state, key_id, updated_at, updated_by
+FROM credential WHERE state IN ('needs_reauthorization', 'unreadable');
+```
+
+**Remediation:**
+
+1. For `needs_reauthorization`, ask the owner to authorize the credential again.
+2. For `unreadable`, compare `key_id` with the key IDs in the key ring of the sidecar. If the key
+   is missing, add it to the key ring again. If the key is correct, the owner must save the
+   credential again.
+3. The alert clears 60 s after the last row leaves the bad state, and `for: 15m` applies again
+   to a new row.
+
+### AgentHostEgressSuspended
+
+**Meaning.** The sidecar has been suspended for 2m. It answers HTTP 503 to every request of every
+run. The expression is `max by (job) (agent_host_egress_suspended) > 0`. This is a critical alert:
+no run can use a credential or reach an egress domain through the proxy.
+
+**Likely causes:**
+
+- The sidecar cannot read the database. Two checks in a row failed. The suspension ends after the
+  first good check.
+- The re-check task ended (a fault in the sidecar). The sidecar stays suspended. A good database
+  does not end it. Only a restart does.
+
+**Confirm:**
+
+```promql
+agent_host_egress_suspended
+sum by (outcome) (increase(agent_host_egress_requests_total{outcome="suspended"}[5m]))
+```
+
+**Remediation:**
+
+1. Read the sidecar log. The line `an egress re-check failed` or
+   `the egress store failed in a row; every run is suspended` means a database fault. The line
+   `the egress re-check stopped; every run is suspended` means the re-check task ended.
+2. For a database fault, fix the connection from the sidecar to Postgres. The sidecar ends the
+   suspension by itself after the next good check (30 s).
+3. If the re-check task ended, restart the pod. Report the log line, because the task must not end.
 
 ---
 

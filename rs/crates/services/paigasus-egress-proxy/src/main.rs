@@ -30,12 +30,15 @@ use paigasus_egress_proxy::oauth::refresh::RefreshService;
 use paigasus_egress_proxy::proxy::ProxyDeps;
 use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, supervise_recheck};
 use paigasus_egress_proxy::registry::{GenerationHook, RegistryDeps, RunRegistry};
+use paigasus_egress_proxy::sampler::sample_credentials;
 use paigasus_egress_proxy::store::PgEgressStore;
 use paigasus_egress_proxy::upstream::client_tls;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 const SERVICE: &str = "paigasus-egress-proxy";
+/// The time between two reads of the credentials gauge.
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 /// The poll interval of the migration wait.
 const MIGRATION_POLL: Duration = Duration::from_secs(2);
 
@@ -103,8 +106,9 @@ async fn main() -> anyhow::Result<()> {
     // too, so this only frees the memory early.
     let forget: GenerationHook = Box::new(move |id| refresh.forget(id));
     // `check_identity` refused an empty `HOSTNAME`; the registry refuses an empty prefix too.
+    let store = Arc::new(PgEgressStore::new(db));
     let registry = RunRegistry::new(RegistryDeps {
-        store: Arc::new(PgEgressStore::new(db)),
+        store: store.clone(),
         ring,
         limits,
         runs_dir: config.runs_dir.clone(),
@@ -115,6 +119,8 @@ async fn main() -> anyhow::Result<()> {
         proxy,
     });
     let recheck_cancel = CancellationToken::new();
+    // The credentials gauge for `AgentHostEgressCredentialsNeedAttention`. It stops with the re-check.
+    let sampler = tokio::spawn(sample_credentials(store, SAMPLE_INTERVAL, recheck_cancel.clone()));
     // A re-check task that ends early sets `suspended` (fail closed).
     let recheck = tokio::spawn(supervise_recheck(Arc::clone(&registry), RECHECK_INTERVAL, recheck_cancel.clone()));
     let listener = bind_control_socket(&config.control_socket).with_context(|| format!("bind the control socket {}", config.control_socket.display()))?;
@@ -126,6 +132,9 @@ async fn main() -> anyhow::Result<()> {
     recheck_cancel.cancel();
     if let Err(e) = recheck.await {
         tracing::warn!(error = %e, "the re-check task failed");
+    }
+    if let Err(e) = sampler.await {
+        tracing::warn!(error = %e, "the credentials sampler task failed");
     }
     let _ = std::fs::remove_file(&config.control_socket);
     signal.abort();

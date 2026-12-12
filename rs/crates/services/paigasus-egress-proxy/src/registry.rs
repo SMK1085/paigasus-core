@@ -444,6 +444,7 @@ impl RunRegistry {
         if failed {
             let in_a_row = self.failed_checks.fetch_add(1, Ordering::AcqRel).saturating_add(1);
             if in_a_row >= FAILED_CHECKS_TO_SUSPEND && !self.deps.suspended.swap(true, Ordering::AcqRel) {
+                crate::metrics::suspended(true);
                 tracing::warn!(failed_checks = in_a_row, "the egress store failed in a row; every run is suspended");
             } else {
                 tracing::warn!(failed_checks = in_a_row, "an egress re-check failed");
@@ -451,6 +452,7 @@ impl RunRegistry {
         } else {
             self.failed_checks.store(0, Ordering::Release);
             if self.deps.suspended.swap(false, Ordering::AcqRel) {
+                crate::metrics::suspended(false);
                 tracing::info!("the egress store answers again; the suspension is lifted");
             }
         }
@@ -988,6 +990,45 @@ mod tests {
         assert!(registry.is_suspended(), "two failed checks in a row suspend");
         assert!(flag.load(Ordering::SeqCst), "the shared flag of the proxy sees it");
         assert_eq!(registry.len(), 2, "a failed check removes no run");
+    }
+
+    /// The value of `agent_host_egress_suspended`. A snapshot resets what it reads, so call it
+    /// once for each check.
+    fn suspended_gauge(snapshotter: &metrics_util::debugging::Snapshotter) -> Option<f64> {
+        use metrics_util::debugging::DebugValue;
+        snapshotter.snapshot().into_vec().into_iter().find_map(|(k, _, _, v)| match v {
+            DebugValue::Gauge(g) if k.key().name() == paigasus_observability::names::AGENT_HOST_EGRESS_SUSPENDED => Some(g.into_inner()),
+            _ => None,
+        })
+    }
+
+    /// A snapshot resets what it reads, so each test takes one.
+    async fn gauge_after(checks: &[bool]) -> Option<f64> {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = ::metrics::set_default_local_recorder(&recorder);
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        for fail in checks {
+            store.fail.store(*fail, Ordering::SeqCst);
+            registry.recheck_all().await;
+        }
+        suspended_gauge(&snapshotter)
+    }
+
+    #[tokio::test]
+    async fn one_failed_check_does_not_set_the_suspension_gauge() {
+        assert_eq!(gauge_after(&[true]).await, None);
+    }
+
+    #[tokio::test]
+    async fn two_failed_checks_set_the_suspension_gauge_to_one() {
+        assert_eq!(gauge_after(&[true, true]).await, Some(1.0));
+    }
+
+    #[tokio::test]
+    async fn a_good_check_sets_the_suspension_gauge_back_to_zero() {
+        assert_eq!(gauge_after(&[true, true, false]).await, Some(0.0));
     }
 
     #[tokio::test]

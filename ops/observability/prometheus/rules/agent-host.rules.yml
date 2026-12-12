@@ -59,3 +59,44 @@ groups:
           summary: "Agent host scheduler on {{ $labels.instance }} has had no good pass for more than 5m"
           description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
           runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"
+      - alert: AgentHostEgressRegistrationFailures
+        # The egress proxy sidecar refused a RegisterRun call, for any reason. The counter series are
+        # primed at 0 for every known reason at start (`prime_all` in the sidecar), so increase()
+        # sees the first failure of a new pod. `sum by (job)`: the sidecar has no org label.
+        expr: sum by (job) (increase(agent_host_egress_registration_failures_total[15m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: "The egress proxy refused to register a run"
+          description: "The egress proxy sidecar refused at least one RegisterRun call in the last 15m. The run cannot use stored credentials. See RUNBOOK-agent-host.md, section AgentHostEgressRegistrationFailures."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressregistrationfailures"
+      - alert: AgentHostEgressRefreshFailures
+        # A token refresh ended with `invalid_grant`, `error` or `commit_failed`. The outcomes `ok` and
+        # `reused` are healthy and are not in the matcher. The series are primed at 0 at start.
+        expr: sum by (job) (increase(agent_host_egress_refreshes_total{outcome=~"invalid_grant|error|commit_failed"}[15m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: "The egress proxy failed to refresh an OAuth token"
+          description: "The egress proxy sidecar failed at least one OAuth token refresh in the last 15m. The credential may need a new authorization. See RUNBOOK-agent-host.md, section AgentHostEgressRefreshFailures."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressrefreshfailures"
+      - alert: AgentHostEgressCredentialsNeedAttention
+        # The gauge is set by the sidecar sampler every 60s for all four states, so a cleared state
+        # drops to 0. A failed read keeps the last value.
+        expr: max by (job) (agent_host_egress_credentials{state=~"needs_reauthorization|unreadable"}) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "A stored credential needs attention"
+          description: "At least one stored credential is in the state needs_reauthorization or unreadable for 15m. Runs cannot use it. See RUNBOOK-agent-host.md, section AgentHostEgressCredentialsNeedAttention."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegresscredentialsneedattention"
+      - alert: AgentHostEgressSuspended
+        # 1 while the sidecar answers 503 to every run: two failed store checks in a row, or the
+        # re-check task ended (then it stays 1 until a restart). The gauge is primed at 0 at start.
+        expr: max by (job) (agent_host_egress_suspended) > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "The egress proxy answers 503 to every run"
+          description: "The egress proxy sidecar has been suspended for 2m. Every request of every run gets 503. See RUNBOOK-agent-host.md, section AgentHostEgressSuspended."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegresssuspended"

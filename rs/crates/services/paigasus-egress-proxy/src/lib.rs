@@ -21,6 +21,7 @@ pub mod oauth;
 pub mod proxy;
 pub mod recheck;
 pub mod registry;
+pub mod sampler;
 pub mod store;
 pub mod tunnel;
 pub mod upstream;
