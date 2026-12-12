@@ -555,8 +555,10 @@ impl ToolHistory {
     /// Order: when a failed reserve left the call event to the append of [`Self::settle`], the
     /// settle task writes that event. `after` is the end of that task. The observe task waits for
     /// it, so the result never comes before its call event. The wait is inside the task, not on
-    /// the latency path. The settle task has at most two store calls, each bounded by the history
-    /// deadline. The shutdown drain can lose the result if the deadline is above about 1.6 s.
+    /// the latency path. One MCP call makes one settle or one append, never both. So the settle
+    /// task has one store call, and the write is a second one. Each is bounded by the history
+    /// deadline, so the observe task takes at most two deadlines. The shutdown drain has 5 s
+    /// (`CHARGE_DRAIN_BUDGET`). It can lose the result if the deadline is above 2.5 s.
     /// If the append itself fails, the call event is missing and the store drops the result. The
     /// `gateway_tool_history_store_errors_total{op="append"}` counter counts that failure.
     pub fn observe(&self, ctx: &DecisionContext, event_id: Uuid, tool: &str, after: Option<Settled>) {
