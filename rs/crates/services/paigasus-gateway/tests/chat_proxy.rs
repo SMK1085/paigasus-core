@@ -175,6 +175,7 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
     let state = AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: Arc::new(fake),
         openai: Arc::new(openai),
@@ -716,6 +717,7 @@ async fn one_dpop_request_end_to_end() {
     let app = router(AppState {
         decision_trace: None,
         agent_export: None,
+        mcp: None,
         agent_screen: None,
         iam: Arc::new(iam),
         openai: Arc::new(openai),

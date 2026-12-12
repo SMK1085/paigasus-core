@@ -39,6 +39,8 @@ pub enum RecordBasis {
     ErroredForbid,
     Unavailable,
     OnFailure,
+    /// An MCP message was too large to scan (SMA-756).
+    TooLarge,
 }
 
 impl RecordBasis {
@@ -50,6 +52,7 @@ impl RecordBasis {
             RecordBasis::ErroredForbid => "errored_forbid",
             RecordBasis::Unavailable => "unavailable",
             RecordBasis::OnFailure => "on_failure",
+            RecordBasis::TooLarge => "too_large",
         }
     }
 }
@@ -61,6 +64,7 @@ impl From<PolicyBasis> for RecordBasis {
             PolicyBasis::Policy => RecordBasis::Policy,
             PolicyBasis::ErroredForbid => RecordBasis::ErroredForbid,
             PolicyBasis::Unavailable => RecordBasis::Unavailable,
+            PolicyBasis::TooLarge => RecordBasis::TooLarge,
         }
     }
 }
@@ -507,6 +511,7 @@ mod tests {
             (PolicyBasis::Policy, RecordBasis::Policy),
             (PolicyBasis::ErroredForbid, RecordBasis::ErroredForbid),
             (PolicyBasis::Unavailable, RecordBasis::Unavailable),
+            (PolicyBasis::TooLarge, RecordBasis::TooLarge),
         ] {
             assert_eq!(RecordBasis::from(b), want);
             assert_eq!(RecordBasis::from(b).as_str(), b.as_str());

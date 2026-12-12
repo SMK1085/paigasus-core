@@ -90,6 +90,9 @@ paigasus-kernel = { workspace = true, features = ["tool-policy"] }
 # SMA-749: the sans-IO tool-call interception core. `{ workspace = true }`, so `moon.yml`
 # hand-declares the `dependsOn` edge (ci/CLAUDE.md).
 paigasus-gateway-core = { workspace = true }
+# SMA-756: `Cidr` parses the `[[mcp.private_target]]` blocks. The `resolver` feature gives the MCP client its
+# `FilteringResolver` and `literal_ip` (§ 5.8). `{ workspace = true }`, so `moon.yml` hand-declares the `dependsOn` edge.
+paigasus-net-guard = { workspace = true, features = ["resolver"] }
 # `domain::resolve_org` reads the `paigasus-org` header as a UUID (SMA-635). Moved from
 # [dev-dependencies]; the correlation test in `adapters::iam::client` still uses it.
 uuid = { workspace = true }
@@ -153,6 +156,9 @@ testcontainers-modules = { version = "0.15", default-features = false, features 
 # process-global Prometheus recorder. Same line as paigasus-iam's.
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 figment = { workspace = true, features = ["test"] }
+# SMA-756 Task 15: `tests/mcp_export.rs` feeds the export to `tool_policy::parse_import`, the parser of `ImportTools`.
+# Dev-only: the gateway binary does not link iam-core. `{ workspace = true }`, so `moon.yml` hand-declares the edge.
+paigasus-iam-core = { workspace = true }
 # `src/adapters/http/mod.rs`'s health unit tests and `tests/chat_proxy.rs`'s integration tests
 # both drive the router via `ServiceExt::oneshot` (no real listener).
 tower = { workspace = true, features = ["util"] }

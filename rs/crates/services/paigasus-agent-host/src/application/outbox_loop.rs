@@ -1480,6 +1480,10 @@ mod tests {
         assert_eq!(spans.len(), 1, "{spans:#?}");
         let span = spans.into_iter().next().expect("one span");
         assert_eq!(span.parent_span_id, "0000000000000000", "a root: {span:?}");
+        // A delivery is not part of a run trace, so it holds no Langfuse id.
+        for key in [paigasus_telemetry::SESSION_ID_KEY, paigasus_telemetry::USER_ID_KEY] {
+            assert!(!span.attributes.contains_key(key), "{key}: {span:?}");
+        }
         span
     }
 

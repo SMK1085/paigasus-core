@@ -31,6 +31,7 @@ use crate::adapters::history::HmacHistoryDigester;
 use crate::adapters::http::interception::ToolInterception;
 use crate::adapters::iam::client::build_channel;
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
+use crate::adapters::mcp::McpClients;
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
@@ -43,10 +44,12 @@ use crate::application::detectors::judge_cache::JudgeCache;
 use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
+use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter, prime_mcp_metrics};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::config::{
-    DEFAULT_JUDGE_MAX_MESSAGE_BYTES, EnvReader, GatewayConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key, load_webhook_secrets,
+    DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key,
+    load_webhook_secrets,
 };
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
@@ -73,9 +76,10 @@ pub const DECISION_LOG_DRAIN_BUDGET: Duration = Duration::from_secs(2);
 ///   first `changed().await` correctly waits.
 /// - `charges`: the Redis limit store's spawned charges (SMA-677 D16). After the servers drain,
 ///   they get at most [`CHARGE_DRAIN_BUDGET`]; the rest are counted as dropped.
-/// - `history`: the settle and append tasks of the tool history (SMA-753). They drain together with the charges, for at
-///   most [`CHARGE_DRAIN_BUDGET`] in all. A settle that still runs is lost and logged. It leaves its events `pending`,
-///   and `pending` events still count.
+/// - `history`: the settle, append and observe tasks of the tool history (SMA-753). They drain together with the
+///   charges, for at most [`CHARGE_DRAIN_BUDGET`] in all. A settle that still runs is lost and logged. It leaves its
+///   events `pending`, and `pending` events still count. An observe task can wait for a settle, so one slow MCP call
+///   can count as two lost tasks. A lost observe task loses the observed result event.
 /// - `decision_log`: the writer and the relay run outside `servers`, on a shutdown watch of their own (P-18).
 ///   They drain last, after the servers and after the charges, because a server that stops can still
 ///   record a decision. They get at most [`DECISION_LOG_DRAIN_BUDGET`]. They never end the gateway.
@@ -272,7 +276,7 @@ async fn drain_history(history: &TaskTracker, budget: Duration) -> usize {
     let lost = history.len();
     tracing::warn!(
         lost,
-        "shutdown: tool history tasks still running after the drain budget were lost (a lost settle leaves its events pending)"
+        "shutdown: tool history tasks still running after the drain budget were lost (a lost settle leaves its events pending, and a lost observe task loses the observed result)"
     );
     lost
 }
@@ -612,6 +616,268 @@ pub async fn build_policy_events(config: &GatewayConfig, cache: &Arc<PolicyCache
     };
     let target: Arc<dyn Invalidate> = Arc::clone(cache) as Arc<dyn Invalidate>;
     Ok(Some(crate::adapters::nats::connect(nats, target).await?))
+}
+
+/// SMA-756: the MCP proxy, only with `[mcp] enabled = true`. The addresses of the gateway's own
+/// dependencies are resolved once here (plan decision P-6), and every MCP client refuses them.
+///
+/// # Errors
+///
+/// `[mcp] enabled = true` with no tool policy (boot validation refuses that first), a history key
+/// that does not build, or an MCP client that does not build (an unreadable `[mcp]
+/// extra_ca_bundle_path`).
+pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow::Result<Option<Arc<McpProxy>>> {
+    if !config.mcp.enabled {
+        return Ok(None);
+    }
+    let (Some((cache, _)), Some(decider)) = (rt.policy.as_ref(), rt.cedar.as_ref()) else {
+        anyhow::bail!("[mcp] enabled = true needs [tool_policy] enabled = true with source = {{ kind = \"iam\" }}");
+    };
+    // The session id of P-5 uses the current history key. With no `[tool_history]` there is no key,
+    // and each request is its own session.
+    let digester = match config.tool_history.as_ref() {
+        Some(history) => HmacHistoryDigester::from_config(history).map_err(anyhow::Error::msg)?,
+        None => HmacHistoryDigester::keyless(),
+    };
+    let tool_policy = config.tool_policy.settings();
+    let policy = McpPolicy {
+        decider: Arc::clone(decider),
+        digester: Arc::new(digester),
+        on_policy_unavailable: tool_policy.on_policy_unavailable,
+        load_timeout: tool_policy.load_timeout,
+        detection: config.tool_policy.detector_settings(config.default_detector_scan_bytes()).enabled,
+    };
+    let lookup: Arc<dyn paigasus_net_guard::Lookup> = Arc::new(paigasus_net_guard::SystemLookup);
+    let deps = dependency_addresses(config, lookup.as_ref(), DependencyResolve::default()).await?;
+    let clients = McpClients::build(&config.mcp, deps, lookup)?;
+    let settings = McpSettings {
+        max_request_bytes: config.mcp.max_request_bytes,
+        max_response_bytes: config.mcp.max_response_bytes,
+        registry_timeout: tool_policy.load_timeout,
+        sse_idle_timeout: Duration::from_millis(config.mcp.sse_idle_timeout_ms),
+        sse_max_stream: Duration::from_secs(config.mcp.sse_max_stream_secs),
+        max_event_bytes: config.mcp.max_event_bytes,
+        export_max_pages: config.mcp.export_max_pages,
+        export_max_bytes: config.mcp.export_max_bytes,
+    };
+    let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
+    prime_mcp_metrics();
+    tracing::info!("the MCP routes are on (SMA-756)");
+    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings, policy))))
+}
+
+/// How [`resolve_dependencies`] waits for DNS at boot.
+#[derive(Debug, Clone, Copy)]
+struct DependencyResolve {
+    /// The time limit of one lookup.
+    timeout: Duration,
+    /// The number of lookups of one host before the boot fails.
+    attempts: u32,
+    /// The wait before the second lookup; it doubles for each next one.
+    backoff: Duration,
+}
+
+impl Default for DependencyResolve {
+    fn default() -> Self {
+        DependencyResolve {
+            timeout: Duration::from_secs(5),
+            attempts: 3,
+            backoff: Duration::from_millis(500),
+        }
+    }
+}
+
+/// The addresses of the dependency hosts of `config` (P-6, § 5.8: the gateway always refuses its
+/// own dependencies).
+///
+/// # Errors
+///
+/// An entry with no host, or a host that does not resolve, fails the boot. The error names the
+/// config key and the position of the entry only, never the entry text or a host taken from it.
+async fn dependency_addresses(config: &GatewayConfig, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> anyhow::Result<Vec<std::net::IpAddr>> {
+    let hosts = config.dependency_hosts().map_err(anyhow::Error::msg)?;
+    resolve_dependencies(&hosts, lookup, rules).await
+}
+
+/// The addresses of the dependency hosts. The hosts resolve concurrently; each lookup has its own
+/// time limit, and a failed lookup is tried again after a short wait.
+///
+/// # Errors
+///
+/// A host that gives no address after every attempt fails the boot: without its address the MCP
+/// clients could not refuse it. The error and the log name the config key and the position of the
+/// entry only. A host can come from a part of a URL that holds a credential, so neither prints the
+/// host or the port.
+async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> anyhow::Result<Vec<std::net::IpAddr>> {
+    let results = futures::future::join_all(hosts.iter().map(|h| resolve_one(h, lookup, rules))).await;
+    let mut out = Vec::new();
+    for (host, result) in hosts.iter().zip(results) {
+        match result {
+            Ok(ips) => out.extend(ips),
+            Err(detail) => anyhow::bail!(
+                "[mcp] enabled = true: the dependency address {} does not resolve ({detail}); the MCP clients must refuse its addresses",
+                host.origin
+            ),
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// One host, with the time limit and the retries of `rules`. `Err` holds the last failure text.
+async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> Result<Vec<std::net::IpAddr>, String> {
+    let mut wait = rules.backoff;
+    let mut last = String::from("no attempt");
+    for attempt in 1..=rules.attempts.max(1) {
+        if attempt > 1 {
+            tokio::time::sleep(wait).await;
+            wait = wait.saturating_mul(2);
+        }
+        match tokio::time::timeout(rules.timeout, lookup.lookup(&dep.host, dep.port)).await {
+            Ok(Ok(addrs)) if !addrs.is_empty() => return Ok(addrs.iter().map(std::net::SocketAddr::ip).collect()),
+            Ok(Ok(_)) => last = "no address".to_owned(),
+            Ok(Err(e)) => last = e.to_string(),
+            Err(_) => last = "lookup timed out".to_owned(),
+        }
+        tracing::warn!(dependency = %dep.origin, attempt, "an MCP dependency host did not resolve: {last}");
+    }
+    Err(last)
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::Mutex;
+
+    /// A lookup that fails the first `failures[host]` calls for a host, then answers `127.0.0.1`.
+    /// A host with `u32::MAX` failures never resolves.
+    struct Flaky {
+        failures: HashMap<&'static str, u32>,
+        calls: Mutex<HashMap<String, u32>>,
+    }
+
+    impl paigasus_net_guard::Lookup for Flaky {
+        fn lookup(&self, host: &str, port: u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            let mut calls = self.calls.lock().unwrap();
+            let n = calls.entry(host.to_owned()).or_insert(0);
+            *n += 1;
+            let fail = *n <= self.failures.get(host).copied().unwrap_or(0);
+            Box::pin(async move {
+                if fail {
+                    Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such test name"))
+                } else {
+                    Ok(vec![SocketAddr::new(IpAddr::from([127, 0, 0, 1]), port)])
+                }
+            })
+        }
+    }
+
+    fn fast() -> DependencyResolve {
+        DependencyResolve {
+            timeout: Duration::from_millis(200),
+            attempts: 3,
+            backoff: Duration::from_millis(1),
+        }
+    }
+
+    fn dep(host: &str, port: u16, origin: &str) -> DependencyHost {
+        DependencyHost {
+            host: host.to_owned(),
+            port,
+            origin: origin.to_owned(),
+        }
+    }
+
+    fn hosts() -> Vec<DependencyHost> {
+        vec![dep("iam.internal", 9090, "iam.grpc_addr (entry 1 of 1)"), dep("redis-a", 6379, "limits.redis_url (entry 1 of 1)")]
+    }
+
+    #[tokio::test]
+    async fn a_host_that_resolves_on_the_second_attempt_boots() {
+        let lookup = Flaky {
+            failures: HashMap::from([("redis-a", 1)]),
+            calls: Mutex::new(HashMap::new()),
+        };
+        let ips = resolve_dependencies(&hosts(), &lookup, fast()).await.expect("the boot goes on");
+        assert_eq!(ips, vec![IpAddr::from([127, 0, 0, 1])]);
+        assert_eq!(lookup.calls.lock().unwrap()["redis-a"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_host_that_never_resolves_fails_the_boot_and_is_named() {
+        let lookup = Flaky {
+            failures: HashMap::from([("redis-a", u32::MAX)]),
+            calls: Mutex::new(HashMap::new()),
+        };
+        let err = resolve_dependencies(&hosts(), &lookup, fast()).await.expect_err("the boot fails");
+        let text = err.to_string();
+        assert!(text.contains("limits.redis_url (entry 1 of 1)"), "{text}");
+        assert!(!text.contains("redis-a"), "the host is not printed: {text}");
+        assert_eq!(lookup.calls.lock().unwrap()["redis-a"], 3, "three attempts");
+    }
+
+    // `figment::Jail::expect_with` fixes its closure's `Err` type to `figment::Error`.
+    #[allow(clippy::result_large_err)]
+    fn load(toml: &str) -> GatewayConfig {
+        let mut out = None;
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &format!("[upstream.openai]\napi_key = \"sk-test-key\"\n{toml}"))?;
+            out = Some(GatewayConfig::figment().extract::<GatewayConfig>()?);
+            Ok(())
+        });
+        out.expect("the config loads")
+    }
+
+    /// Final re-review: a comma in a password never splits a URL, NATS or Redis. No boot
+    /// error prints a part of it: neither the "no host" error nor the DNS error.
+    #[tokio::test]
+    async fn a_dependency_boot_error_never_prints_a_part_of_a_password() {
+        let cases = [
+            ("[decision_log]\nredis_url = \"redis://:abc,def@redis-a:6379\"", "decision_log.redis_url (entry 1 of 1)", ["abc", "def"]),
+            ("[tool_policy.nats]\nurl = \"nats://user:abc,def@h\"", "tool_policy.nats.url (entry 1 of 1)", ["abc", "def"]),
+            // A Redis URL is one URL: `u:1234,x` is the userinfo and `h` is the host. The test lookup does not resolve `h`.
+            ("[decision_log]\nredis_url = \"redis://u:1234,x@h\"", "decision_log.redis_url (entry 1 of 1)", ["1234", "x"]),
+        ];
+        for (toml, origin, secrets) in cases {
+            let cfg = load(toml);
+            let lookup = Flaky {
+                failures: HashMap::from([("u", u32::MAX), ("h", u32::MAX), ("redis-a", u32::MAX)]),
+                calls: Mutex::new(HashMap::new()),
+            };
+            let err = dependency_addresses(&cfg, &lookup, fast()).await.expect_err("the boot fails").to_string();
+            assert!(err.contains(origin), "{toml}: {err}");
+            for secret in secrets {
+                assert!(!err.contains(secret), "{toml}: {secret} in {err}");
+            }
+        }
+    }
+
+    /// A lookup that never answers.
+    struct Hangs;
+
+    impl paigasus_net_guard::Lookup for Hangs {
+        fn lookup(&self, _host: &str, _port: u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            Box::pin(futures::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_hangs_times_out_and_fails_the_boot() {
+        let started = tokio::time::Instant::now();
+        let err = resolve_dependencies(&hosts(), &Hangs, fast()).await.expect_err("the boot fails");
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2), "the hosts resolve concurrently, each with its own limit");
+    }
+
+    #[tokio::test]
+    async fn literals_resolve_through_the_system_lookup() {
+        let hosts = vec![dep("127.0.0.1", 6379, "a"), dep("::1", 4222, "b")];
+        let ips = resolve_dependencies(&hosts, &paigasus_net_guard::SystemLookup, fast()).await.expect("literals resolve");
+        assert_eq!(ips, vec!["127.0.0.1".parse::<IpAddr>().unwrap(), "::1".parse().unwrap()]);
+    }
 }
 
 #[cfg(test)]

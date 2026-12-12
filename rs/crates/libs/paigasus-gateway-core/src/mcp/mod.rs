@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The MCP proxy core (SMA-756). No I/O: the service feeds bytes in and acts on the result.
+
+mod answer;
+mod classify;
+mod decide;
+mod initialize;
+mod message;
+mod result;
+mod tools;
+
+pub use answer::{JsonRpcError, error_response, ping_result};
+pub use classify::{Class, Direction, Route, classify};
+pub use decide::{ListDecision, ResultPair, call_hold, call_reported, decide_list, decide_result};
+pub use initialize::{NEWEST_VERSION, SUPPORTED_VERSIONS, VersionError, check_version_header, rewrite_initialize_request, rewrite_initialize_result};
+pub use message::{Kind, MalformedMcp, Message, parse_message, parse_null_id_error};
+pub use result::{ResultScan, scan_error, scan_result};
+pub use tools::{CallRequest, ListItem, call_invocation, call_request, collisions, filter_list, list_items, notice_result, qualified, valid_call_name};
