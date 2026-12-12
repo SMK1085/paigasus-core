@@ -1726,8 +1726,9 @@ principal. Otherwise the compromised admin can revoke the new grant first. Your 
    - Read the audit log by `actor`, as in "Reverse a wrong link" above. An audit row of `GrantRole`
      does not name the principal that got the role. Only the grant list names it.
    - List the grants of the node and of each node below it, without `role_key`. If the user had a
-     `bootstrapAdmins` key, also list the `platform_admin` grants at Root. A list returns at most
-     200 rows. Use `offset` to read more.
+     `bootstrapAdmins` key, also list the `platform_admin` grants at Root. A list returns 50
+     rows when you send no `limit`. Send `limit=200`, the maximum. Then increase `offset` by 200
+     until a page has fewer than 200 rows.
    - Stop the access of each unexpected holder as in step 1. Then revoke its grants. Revoke each
      unexpected API key. Do this **before** step 3: such a holder can revoke the new grant too.
    - If IAM refuses one of these revokes with `last-admin`, do step 3 first. Then revoke again.

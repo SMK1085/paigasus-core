@@ -51,9 +51,11 @@ paths").
 
 - **The first direct admin of a team or project is permanent.** A new team has no direct admin. After
   somebody grants `team_admin`, the holder can be replaced, but the team cannot go back to zero.
-- **Containment of a compromised last admin has two steps.** First grant the role to another
-  principal, for example to yourself. Then revoke the compromised grant. The old access stays until
-  the second call.
+- **Containment of a compromised last admin needs more than one step.** Stop the access first:
+  archive the service account, or unlink every identity of the user. Then grant the role to another
+  principal. Then revoke the compromised grant. Do not grant first: the compromised admin can revoke
+  the new grant, and your revoke then gets `last-admin`. `docs/ops/RUNBOOK-observability.md` has the
+  steps.
 
 ## Decisions
 
