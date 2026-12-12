@@ -1744,9 +1744,25 @@ decimal and other legacy IPv4 forms canonical. The gateway follows no redirect a
 
   The check is by IP address, not by port. reqwest gives the resolver the host name only. So the
   gateway refuses an MCP server on the same IP as a dependency, also on another port.
+- **How the gateway reads a dependency setting.** The gateway splits each value on `,`, because a
+  NATS client accepts a list of servers. An entry with no scheme is `host:port` or a bare host. A
+  bare host gets the default port of its service: 6379 for Redis, 4222 for NATS. An entry that
+  gives no host stops the boot. The error names the setting and shows the entry through
+  `redact_url`, with no credential.
+- **The list is fixed at boot.** The gateway resolves the dependency addresses once, at boot. If an
+  address changes later, for example after a failover, the gateway does not refuse the new address.
+  Restart the gateway after such a change.
+- **Peers that a client learns at runtime are not in the list.** A NATS server can send the
+  addresses of other cluster members (`connect_urls`). A Redis cluster or Redis Sentinel can send
+  the addresses of other nodes. The gateway does not refuse these addresses. Do not configure a
+  private target that covers them.
 - **Loopback.** When any dependency IP is a loopback address, the gateway refuses the whole
   loopback range (`127.0.0.0/8` and `::1`) for every MCP client. A private target that covers
   loopback does not change this.
+- **Warning: a private target can reach the gateway itself.** A private target that covers loopback
+  or the pod CIDR can reach the addresses of the gateway. A server URL can then point at the
+  gateway `/metrics` route, or at the MCP route of the gateway (a loop). The gateway does not refuse
+  its own addresses. Do not configure a private target that covers an address of the gateway.
 - **The boot resolves the dependencies.** With `enabled = true`, the gateway resolves every
   dependency host at boot. The lookups run concurrently. Each lookup has a time limit of 5 s, and
   each host gets 3 attempts, with a wait of 500 ms and then 1 s. The worst case is about 16.5 s. A

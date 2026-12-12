@@ -723,7 +723,9 @@ same label on both paths, one set of catalog names applies to both.
   that is not in your catalog has the parent `Unregistered`, so the starter policy hides it. Each
   hidden tool gives one decision record with the action "remove definition".
 - **`tools/call`.** The gateway decides the call with `context.input` equal to `params.arguments`.
-  A denied call does not go to the server. The client gets a normal MCP result with
+  The gateway refuses a call whose arguments hold two keys that differ only in letter case, for
+  example `path` and `Path`. The client gets the JSON-RPC error `-32600`, and the server gets
+  nothing. A denied call does not go to the server. The client gets a normal MCP result with
   `isError: true` and one text item:
   `[paigasus] tool call "github.search" was blocked (policy). ref=<decision id>`. The model can read
   the notice and continue.
@@ -738,9 +740,19 @@ same label on both paths, one set of catalog names applies to both.
   gateway replaces a blocked result as a whole, with this text:
   `[paigasus] tool result for "github.search" was replaced (tool-result-blocked).` The gateway never
   edits the text of a result.
-- **Images and audio.** The detectors cannot read an `image` item, an `audio` item or an item of an
-  unknown type. Such an item gives a `detector_error` finding with the rule `unscanned_shape`. The
-  detectors still scan the text items of the same result. Your policy on `detector_error` decides.
+- **Images, audio and other shapes.** The detectors cannot read an `image` item, an `audio` item or
+  an item of an unknown type. Such an item gives a `detector_error` finding with the rule
+  `unscanned_shape`. The detectors still scan the text items of the same result. These shapes also
+  give `unscanned_shape`:
+  - a result that is not an object, or a result with no `content`;
+  - a result member other than `content`, `structuredContent`, `isError` and `_meta`, for example
+    the `toolResult` of the version 2024-11-05;
+  - an error that is not an object, or an error `message` that is not a string.
+
+  Your policy on `detector_error` decides.
+- **Keys that differ only in letter case.** A server answer with two such keys in one object is
+  malformed, at every depth. The gateway does not forward it. In `enforce` mode the client gets
+  the result notice, and in the other modes `mcp-upstream-unavailable`.
 - **A result over the size cap.** The gateway cannot scan it. The client gets the result notice in
   every mode. The record is `REPLACE_RESULT` with the basis `too_large`.
 
@@ -798,7 +810,12 @@ finding.
 | `rate-limited` | 429 | The request rate, or the cap of open streams. The answer has `Retry-After`. |
 
 A server answer of 400, 404 or 405 goes to the client with the same status. A 404 means that the
-session expired: the client must send `initialize` again. A server answer of 429 goes to the client
+session expired: the client must send `initialize` again. The body goes with the status only when
+it is a JSON-RPC error with the id of the request, or with the id `null`. The gateway screens the
+error of a `tools/call` as it screens a result. In `enforce` mode a blocked error becomes the result
+notice, with the status 200. Any other body, for example a result or a server request, stops the
+answer: the client gets 502 `mcp-upstream-unavailable`. A body that is not JSON-RPC does not go to
+the client. A server answer of 429 goes to the client
 as 429 with `Retry-After`. A JSON-RPC error of the gateway has the reason in `error.data.reason`.
 
 The registry calls of IAM can give these rejections:

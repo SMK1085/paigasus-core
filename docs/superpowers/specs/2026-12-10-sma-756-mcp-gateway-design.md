@@ -112,7 +112,7 @@ tool-shadowing CVE from a flat namespace.
 1. **A thin JSON-RPC proxy in `paigasus-gateway` (chosen).** The service crate does the
    streamable-HTTP transport with axum and reqwest. It parses every JSON-RPC message strictly. It
    forwards an allowed message that it does not change as the original bytes, and it re-serialises
-   a message that it decided or changed (§ 5.4.1). The pure logic is in `paigasus-gateway-core`.
+   a message that it changed (§ 5.4.1). The pure logic is in `paigasus-gateway-core`.
    It reuses auth, the policy cache, the history, the detectors and the decision log, and it needs
    no new runtime dependency. The cost: the gateway owns the SSE framing, the session header and
    the protocol-version check.
@@ -294,7 +294,7 @@ no trace or correlation id of its own.
 |---|---|
 | 200 (JSON or SSE) | Handled by § 5.4. |
 | 202 | 202, no body. |
-| 400, 404, 405 | The same status, with the body if it is a strict JSON-RPC message (§ 5.4.1), else no body. A 404 means "session expired" in MCP, and the client must initialize again. |
+| 400, 404, 405 | The same status. The body goes with it only when it is a JSON-RPC error with the id of the request or the id `null` (final review I2). For a held `tools/call`, that error goes through the result decision of § 5.5.4 first. A replace gives the notice result with 200. Another JSON-RPC message (a result, a request, a notification, an error with another id) is dropped and counted, and the client gets 502 `mcp-upstream-unavailable`. A body that is not JSON-RPC is not sent. A 404 means "session expired" in MCP, and the client must initialize again. |
 | 401, 403 | 502 `mcp-upstream-unauthorized`. Reason: a 401 from the gateway would make the client blame the Paigasus credential or start OAuth discovery against the gateway. |
 | 429 | 429, with `Retry-After`. |
 | 3xx | 502 `mcp-upstream-unavailable`. The gateway follows no redirect. |
@@ -340,9 +340,15 @@ no trace or correlation id of its own.
 - A malformed client message gets `-32600` (invalid request). The gateway does not forward it.
 - A malformed server message is never forwarded. For a `tools/call`, the client gets the notice
   result (§ 5.5.3) in enforce mode and a `mcp-upstream-unavailable` error in the other modes.
-- A message that the gateway decided or changed (the `initialize` request and result, a
-  `tools/list` result, a `tools/call` request and result) is re-serialised from the parsed value.
-  A message that the gateway only forwards is sent as the original bytes.
+- The gateway re-serialises a message only when it changes the message: the `initialize` request
+  and result, and a `tools/list` result with hidden tools. A replaced result is the notice of the
+  gateway. Every other message goes as the original bytes. This includes a decided `tools/call`
+  request and a `tools/call` result that passes. The strict reader is the guard for these
+  messages: the server and the client must read the same values that the gateway decided on.
+- In every object of a message, at every depth, two sibling keys that are equal after case folding
+  make the message malformed. This rule has no key list, and it also applies inside `arguments`,
+  `structuredContent` and `_meta` (final review I1). Reason: a client that matches keys without
+  case, and keeps the last key, can read a value that the gateway did not decide on or scan.
 - A JSON-RPC batch (an array) gets `-32600`. MCP `2025-06-18` removed batches.
 
 #### 5.4.2 Classification
