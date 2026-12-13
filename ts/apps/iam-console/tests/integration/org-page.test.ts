@@ -221,6 +221,18 @@ describe('loadTeamList', () => {
     expect(calls('tenancy.listTeams')[0]?.request).toMatchObject({ orgPrn: ORG_A, limit: PAGE_SIZE, offset: 100n });
   });
 
+  it('maps the team statuses to lifecycles, and UNSPECIFIED to unknown', async () => {
+    iam.setHandlers(world(1, ACTIVE, { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED }));
+    const archived = await loadTeamList({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI({}) }, NODE, 0);
+    if (!archived.teams.ok) throw new Error('expected a team list');
+    expect(archived.teams.value.rows.map((row) => row.lifecycle)).toEqual([{ own: 'active', effective: 'archived' }]);
+
+    iam.setHandlers(world(1, ACTIVE, {}));
+    const unknown = await loadTeamList({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI({}) }, NODE, 0);
+    if (!unknown.teams.ok) throw new Error('expected a team list');
+    expect(unknown.teams.value.rows.map((row) => row.lifecycle)).toEqual([{ own: 'unknown', effective: 'unknown' }]);
+  });
+
   it('offers no next page for a short page, and keeps the page when the list is denied', async () => {
     iam.setHandlers(world(2));
     const ok = await loadTeamList({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI({}) }, NODE, 0);

@@ -27,7 +27,7 @@ export default async function OrganizationPage({ params }: Props): Promise<React
     <div className="flex flex-col gap-8 p-6">
       <Breadcrumbs items={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name }]} />
       <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
-      <OverviewRows label="Organization settings" base={`/iam/orgs/${node.orgId}`} data={data} children={{ title: 'Teams', description: 'Teams in this organization' }} />
+      <OverviewRows label="Organization settings" base={`/iam/orgs/${node.orgId}`} data={data} childList={{ title: 'Teams', description: 'Teams in this organization' }} />
     </div>
   );
 }

@@ -5,13 +5,12 @@
 // view and nothing else runs. The PRN comes from the URL, so an invalid-input answer (IAM's prn-mismatch,
 // the `get_organization` handler in adapters/grpc/tenancy.rs) means that the URL names no such node.
 import 'server-only';
-import { PAGE_SIZE, nextOffset } from '../../../../lib/paging';
+import { PAGE_SIZE, childCountLabel, nextOffset } from '../../../../lib/paging';
 import { callIam, isUuid, organizationPrn, parseTenancyPrn, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
 import { lifecycleOf, type NodeLifecycle } from '../../node-status';
 import { loadMemberRows, type MemberRowsDeps } from '../_members/load';
 import { memberCountLabel } from '../_members/model';
 import type { NodeResult } from '../node-ref';
-import { childCountLabel } from '../overview-rows';
 
 export type TeamRow = { readonly prn: string; readonly teamId: string | null; readonly slug: string; readonly name: string; readonly lifecycle: NodeLifecycle };
 export type TeamList = { readonly rows: readonly TeamRow[]; readonly offset: number; readonly nextOffset: number | null };

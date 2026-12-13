@@ -1,35 +1,53 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The overview rows of a node page (SMA-931 spec § 7.1). A SERVER component. A hidden row is not rendered.
+// Each row has an inline SVG icon (SettingsListItem hides it from assistive technology).
 import type { ReactElement } from 'react';
 import { SettingsList, SettingsListItem } from '@paigasus/ui';
-import { PAGE_SIZE } from '../../../lib/paging';
 import type { OverviewData } from './[org]/load';
 
-/** "1 team", "2 teams", "50+ teams" when the first page is full. */
-export function childCountLabel(count: number, noun: 'team' | 'project'): string {
-  if (count >= PAGE_SIZE) return `${count}+ ${noun}s`;
-  return count === 1 ? `1 ${noun}` : `${count} ${noun}s`;
+function Icon({ children }: { readonly children: ReactElement }): ReactElement {
+  return (
+    <svg data-testid="row-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      {children}
+    </svg>
+  );
 }
 
-const countMeta = (count: string | null): ReactElement | undefined => (count === null ? undefined : <span className="text-muted-foreground text-sm">{count}</span>);
+const GENERAL_ICON = (
+  <Icon>
+    <path d="M2 4h12M2 8h12M2 12h8" />
+  </Icon>
+);
+const MEMBERS_ICON = (
+  <Icon>
+    <path d="M8 8a3 3 0 100-6 3 3 0 000 6zM2.5 14a5.5 5.5 0 0111 0" />
+  </Icon>
+);
+const CHILDREN_ICON = (
+  <Icon>
+    <path d="M2.5 3.5h4v4h-4zM9.5 3.5h4v4h-4zM6 9.5h4v4H6z" />
+  </Icon>
+);
 
 export function OverviewRows({
   label,
   base,
   data,
-  children,
+  childList,
 }: {
   readonly label: string;
   readonly base: string;
   readonly data: OverviewData;
-  readonly children: { readonly title: 'Teams' | 'Projects'; readonly description: string } | null;
+  readonly childList: { readonly title: 'Teams' | 'Projects'; readonly description: string } | null;
 }): ReactElement {
   return (
     <SettingsList label={label}>
-      {data.general ? <SettingsListItem href={`${base}/general`} title="General" description="Name, slug, archive" /> : null}
-      {data.members.shown ? <SettingsListItem href={`${base}/members`} title="Members" description="Manage members and roles" meta={countMeta(data.members.count)} /> : null}
-      {children === null ? null : <SettingsListItem href={`${base}/${children.title.toLowerCase()}`} title={children.title} description={children.description} meta={countMeta(data.children.count)} />}
+      {data.general ? <SettingsListItem href={`${base}/general`} title="General" description="Name, slug, archive" icon={GENERAL_ICON} /> : null}
+      {data.members.shown ? <SettingsListItem href={`${base}/members`} title="Members" description="Manage members and roles" icon={MEMBERS_ICON} meta={data.members.count ?? undefined} /> : null}
+      {childList === null ? null : (
+        <SettingsListItem href={`${base}/${childList.title.toLowerCase()}`} title={childList.title} description={childList.description} icon={CHILDREN_ICON} meta={data.children.count ?? undefined} />
+      )}
     </SettingsList>
   );
 }

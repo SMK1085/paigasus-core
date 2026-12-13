@@ -7,7 +7,8 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { OverviewData } from '../../app/(console)/orgs/[org]/load';
-import { OverviewRows, childCountLabel } from '../../app/(console)/orgs/overview-rows';
+import { OverviewRows } from '../../app/(console)/orgs/overview-rows';
+import { childCountLabel } from '../../lib/paging';
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/link', () => ({
@@ -26,10 +27,10 @@ afterEach(() => {
 const DATA: OverviewData = { general: true, members: { shown: true, count: '3 members' }, children: { count: '2 teams' } };
 const CHILDREN = { title: 'Teams', description: 'Teams in this organization' } as const;
 
-function view(data: OverviewData, children: typeof CHILDREN | null = CHILDREN): void {
+function view(data: OverviewData, childList: typeof CHILDREN | null = CHILDREN): void {
   render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <OverviewRows label="Organization settings" base="/iam/orgs/o1" data={data} children={children} />
+      <OverviewRows label="Organization settings" base="/iam/orgs/o1" data={data} childList={childList} />
     </ZoneProvider>,
   );
 }
@@ -45,6 +46,17 @@ describe('OverviewRows', () => {
     expect(list.textContent).toContain('Teams in this organization');
     expect(list.textContent).toContain('3 members');
     expect(list.textContent).toContain('2 teams');
+  });
+
+  it('renders_an_icon_in_each_row', () => {
+    view(DATA);
+    const rows = within(screen.getByRole('list', { name: 'Organization settings' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      const icon = within(row).getByTestId('row-icon');
+      expect(icon.tagName.toLowerCase()).toBe('svg');
+      expect(icon.closest('[aria-hidden="true"]')).not.toBeNull();
+    }
   });
 
   it('omits_a_hidden_row', () => {

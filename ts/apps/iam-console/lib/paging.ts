@@ -10,6 +10,12 @@ import type { PaigasusError } from '@paigasus/sdk/errors/types';
 /** IAM's server maximum is 200; the console asks for 50. */
 export const PAGE_SIZE = 50;
 
+/** "1 team", "2 teams", "50+ teams" when the first page is full (the overview rows, SMA-931 spec § 7.1). */
+export function childCountLabel(count: number, noun: 'team' | 'project'): string {
+  if (count >= PAGE_SIZE) return `${count}+ ${noun}s`;
+  return count === 1 ? `1 ${noun}` : `${count} ${noun}s`;
+}
+
 const MAX_OFFSET_DIGITS = 9;
 
 /**
