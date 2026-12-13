@@ -1,61 +1,78 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The loader of /iam/orgs/[org] (spec § 5.2). URLs use UUIDs because a PRN holds no slug. The
-// organization comes first: when IAM denies it, the page is the 403 view and nothing else runs.
-// The PRN comes from the URL, so an invalid-input answer (IAM's prn-mismatch, InvalidArgument,
-// the `get_organization` handler in adapters/grpc/tenancy.rs) means that the URL names no such
-// node: notFound().
-//
-// SMA-630 spec § 5.1: three more affordance questions, all about the organization's OWN PRN, and
-// the lifecycle of the organization and of each team row.
+// The loaders of the organization routes (spec § 5.2, SMA-931 spec § 7.1). URLs use UUIDs because a PRN
+// holds no slug. `loadOrganization` comes first on every route: when IAM denies it, the page is the 403
+// view and nothing else runs. The PRN comes from the URL, so an invalid-input answer (IAM's prn-mismatch,
+// the `get_organization` handler in adapters/grpc/tenancy.rs) means that the URL names no such node.
 import 'server-only';
-import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { PAGE_SIZE, nextOffset } from '../../../../lib/paging';
+import { PAGE_SIZE, childCountLabel, nextOffset } from '../../../../lib/paging';
 import { callIam, isUuid, organizationPrn, parseTenancyPrn, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
-import { loadMembers, type MembersData } from '../members';
 import { lifecycleOf, type NodeLifecycle } from '../../node-status';
+import { loadMemberRows, type MemberRowsDeps } from '../_members/load';
+import { memberCountLabel } from '../_members/model';
+import type { NodeResult } from '../node-ref';
 
 export type TeamRow = { readonly prn: string; readonly teamId: string | null; readonly slug: string; readonly name: string; readonly lifecycle: NodeLifecycle };
 export type TeamList = { readonly rows: readonly TeamRow[]; readonly offset: number; readonly nextOffset: number | null };
-export type OrganizationPageData =
-  | { readonly kind: 'not-found' }
-  | { readonly kind: 'error'; readonly error: PaigasusError }
-  | {
-      readonly kind: 'ok';
-      readonly orgId: string;
-      readonly orgPrn: string;
-      readonly organization: { readonly name: string; readonly slug: string; readonly lifecycle: NodeLifecycle };
-      readonly teams: IamResult<TeamList>;
-      readonly canCreateTeam: boolean;
-      readonly canRename: boolean;
-      readonly canArchive: boolean;
-      readonly canRestore: boolean;
-      readonly members: MembersData;
-    };
-export type OrganizationPageDeps = {
-  readonly tenancy: Pick<IamClients['tenancy'], 'getOrganization' | 'listTeams' | 'listMemberships'>;
-  readonly mayI: MayI;
-};
+export type OrganizationNode = { readonly orgId: string; readonly prn: string; readonly name: string; readonly slug: string; readonly lifecycle: NodeLifecycle };
 
-export async function loadOrganizationPage(deps: OrganizationPageDeps, params: { readonly org: string; readonly offset: number; readonly membersOffset: number }): Promise<OrganizationPageData> {
+export async function loadOrganization(deps: { readonly tenancy: Pick<IamClients['tenancy'], 'getOrganization'> }, params: { readonly org: string }): Promise<NodeResult<OrganizationNode>> {
   if (!isUuid(params.org)) return { kind: 'not-found' };
   const orgId = params.org.toLowerCase();
-  const orgPrn = organizationPrn(orgId);
-
-  const got = await callIam(() => deps.tenancy.getOrganization({ prn: orgPrn }));
+  const prn = organizationPrn(orgId);
+  const got = await callIam(() => deps.tenancy.getOrganization({ prn }));
   if (!got.ok) return got.error.presentation === 'invalid-input' ? { kind: 'not-found' } : { kind: 'error', error: got.error };
   const organization = got.value.organization;
   if (organization === undefined) return { kind: 'not-found' };
+  return { kind: 'ok', node: { orgId, prn, name: organization.name, slug: organization.slug, lifecycle: lifecycleOf(organization) } };
+}
 
-  const [teams, canCreateTeam, canRename, canArchive, canRestore, members] = await Promise.all([
-    callIam(() => deps.tenancy.listTeams({ orgPrn, limit: PAGE_SIZE, offset: BigInt(params.offset) })),
-    deps.mayI('CreateTeam', orgPrn),
-    deps.mayI('RenameOrganization', orgPrn),
-    deps.mayI('ArchiveOrganization', orgPrn),
-    deps.mayI('RestoreOrganization', orgPrn),
-    loadMembers(deps, orgPrn, params.membersOffset),
+export type OverviewData = {
+  readonly general: boolean;
+  readonly members: { readonly shown: boolean; readonly count: string | null };
+  /** `shown`: the caller may list or create the children. `count` is separate: a failed count read hides no usable row. */
+  readonly children: { readonly shown: boolean; readonly count: string | null };
+};
+
+export async function loadOrganizationOverview(
+  deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listTeams' | 'listMemberships'>; readonly mayI: MayI },
+  node: OrganizationNode,
+): Promise<OverviewData> {
+  const [rename, archive, restore, canListMembers, canListTeams, canCreateTeam] = await Promise.all([
+    deps.mayI('RenameOrganization', node.prn),
+    deps.mayI('ArchiveOrganization', node.prn),
+    deps.mayI('RestoreOrganization', node.prn),
+    deps.mayI('ListMemberships', node.prn),
+    deps.mayI('ListTeams', node.prn),
+    deps.mayI('CreateTeam', node.prn),
   ]);
-  const teamList: IamResult<TeamList> = teams.ok
+  const teamsShown = canListTeams || canCreateTeam;
+  // A hidden row reads no list. A count that fails shows no count, and the row stays.
+  const teams = teamsShown ? await callIam(() => deps.tenancy.listTeams({ orgPrn: node.prn, limit: PAGE_SIZE, offset: 0n })) : null;
+  let memberCount: string | null = null;
+  if (canListMembers) {
+    const loaded = await loadMemberRows(deps, node.prn);
+    if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
+  }
+  return {
+    general: rename || archive || restore,
+    members: { shown: canListMembers, count: memberCount },
+    children: { shown: teamsShown, count: teams?.ok === true ? childCountLabel(teams.value.teams.length, 'team') : null },
+  };
+}
+
+export async function loadOrganizationGeneral(deps: { readonly mayI: MayI }, node: OrganizationNode): Promise<{ canRename: boolean; canArchive: boolean; canRestore: boolean }> {
+  const [canRename, canArchive, canRestore] = await Promise.all([deps.mayI('RenameOrganization', node.prn), deps.mayI('ArchiveOrganization', node.prn), deps.mayI('RestoreOrganization', node.prn)]);
+  return { canRename, canArchive, canRestore };
+}
+
+export async function loadTeamList(
+  deps: { readonly tenancy: Pick<IamClients['tenancy'], 'listTeams'>; readonly mayI: MayI },
+  node: OrganizationNode,
+  offset: number,
+): Promise<{ teams: IamResult<TeamList>; canCreateTeam: boolean }> {
+  const [teams, canCreateTeam] = await Promise.all([callIam(() => deps.tenancy.listTeams({ orgPrn: node.prn, limit: PAGE_SIZE, offset: BigInt(offset) })), deps.mayI('CreateTeam', node.prn)]);
+  const list: IamResult<TeamList> = teams.ok
     ? {
         ok: true,
         value: {
@@ -63,22 +80,10 @@ export async function loadOrganizationPage(deps: OrganizationPageDeps, params: {
             const ref = parseTenancyPrn(team.prn);
             return { prn: team.prn, teamId: ref?.kind === 'team' ? ref.id.toLowerCase() : null, slug: team.slug, name: team.name, lifecycle: lifecycleOf(team) };
           }),
-          offset: params.offset,
-          nextOffset: nextOffset(params.offset, teams.value.teams.length),
+          offset,
+          nextOffset: nextOffset(offset, teams.value.teams.length),
         },
       }
     : teams;
-
-  return {
-    kind: 'ok',
-    orgId,
-    orgPrn,
-    organization: { name: organization.name, slug: organization.slug, lifecycle: lifecycleOf(organization) },
-    teams: teamList,
-    canCreateTeam,
-    canRename,
-    canArchive,
-    canRestore,
-    members,
-  };
+  return { teams: list, canCreateTeam };
 }

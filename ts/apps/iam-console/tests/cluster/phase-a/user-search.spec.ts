@@ -45,6 +45,9 @@ test.describe.serial('SMA-928 user search', () => {
     const orgId = new URL(page.url()).pathname.split('/').at(-1) ?? '';
     expect(orgId).not.toBe('');
 
+    await page.goto(`/iam/orgs/${orgId}/members`);
+    await waitForHydration(page);
+    await page.getByRole('button', { name: 'Add a member' }).click();
     const add = page.getByRole('form', { name: 'Add member' });
     await add.getByLabel('User').fill(MISSING_EMAIL);
     await page.getByRole('option', { name: `Find ${MISSING_EMAIL}` }).click();

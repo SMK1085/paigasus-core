@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The team and project page loaders and the create-project command (spec § 5.2, § 5.3), against the
+// The team and project loaders and the create-project command (spec § 5.2, § 5.3, SMA-931 spec § 7.1), against the
 // fake IAM. The consistency cases prove that a URL whose segments disagree with IAM's answer is a
 // 404, and the non-UUID cases prove that IAM is not called for a malformed URL. The prn-mismatch
 // cases script the answer real IAM gives for a wrong [org] (the `get_team` and `get_project`
 // handlers in tenancy.rs); the other-organization cases script an answer real IAM never gives,
 // and hold the sameNode guard.
 import { Code } from '@connectrpc/connect';
+import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProject, createProjectForm } from '../../app/(console)/orgs/[org]/teams/[team]/commands';
-import { loadTeamPage } from '../../app/(console)/orgs/[org]/teams/[team]/load';
-import { loadProjectPage } from '../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/load';
+import { loadProjectList, loadTeam, loadTeamGeneral, loadTeamOverview, type TeamNode } from '../../app/(console)/orgs/[org]/teams/[team]/load';
+import { loadProject, loadProjectGeneral, loadProjectOverview, type ProjectNode } from '../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/load';
 import { PAGE_SIZE } from '../../lib/paging';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -45,6 +46,7 @@ function world(
     teamStatus?: StatusPair;
     projectStatus?: StatusPair;
     listedStatus?: StatusPair;
+    projectCount?: number;
   } = {},
 ): FakeIamHandlers {
   return {
@@ -61,28 +63,49 @@ function world(
         ...(overrides.projectStatus ?? ACTIVE),
       },
     }),
-    'tenancy.listProjects': () => ({ projects: [{ prn: PROJECT_A1, teamPrn: TEAM_A1, orgPrn: ORG_A, slug: 'models', name: 'Models', ...(overrides.listedStatus ?? ACTIVE) }] }),
-    'tenancy.listMemberships': () => ({ memberships: [] }),
+    'tenancy.listProjects': () => ({ projects: projects(overrides.projectCount ?? 1, overrides.listedStatus ?? ACTIVE) }),
+    // `filter` is a oneof: its type includes `{ case: undefined }`, so narrow instead of annotating.
+    'tenancy.listMemberships': (req) => ({ memberships: [{ id: IDS.membership, principalPrn: IDS.principalPrn, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : '' }] }),
   };
 }
 
-const deps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI(allowed) });
+function projects(count: number, status: StatusPair) {
+  return Array.from({ length: count }, (_, index) => ({
+    prn: projectPrn(IDS.orgA, `0190a1c3-0000-7000-8000-${String(index).padStart(12, '0')}`),
+    teamPrn: TEAM_A1,
+    orgPrn: ORG_A,
+    slug: `p-${String(index)}`,
+    name: `Project ${String(index)}`,
+    ...status,
+  }));
+}
 
-describe('loadTeamPage', () => {
+const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
+const TEAM_NODE: TeamNode = { orgId: IDS.orgA, teamId: IDS.teamA1, prn: TEAM_A1, name: 'Platform', slug: 'platform', lifecycle: { own: 'active', effective: 'active' } };
+const PROJECT_NODE: ProjectNode = { ...TEAM_NODE, projectId: IDS.projectA1, prn: PROJECT_A1, name: 'Models', slug: 'models' };
+
+const deps = () => ({ tenancy: clientsFor(iam).tenancy });
+const listDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI(allowed) });
+const overviewDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => {
+  const clients = clientsFor(iam);
+  return { tenancy: clients.tenancy, authz: clients.authz, iam: NO_CEDAR, mayI: scriptedMayI(allowed) };
+};
+
+describe('loadTeam', () => {
+  const params = { org: IDS.orgA, team: IDS.teamA1 };
+
   it('answers not-found for a non-UUID segment, and calls IAM not at all', async () => {
     iam.setHandlers(world());
     const start = iam.calls.length;
-    expect(await loadTeamPage(deps(), { org: IDS.orgA, team: 'platform', offset: 0, membersOffset: 0 })).toEqual({ kind: 'not-found' });
-    expect(await loadTeamPage(deps(), { org: 'acme', team: IDS.teamA1, offset: 0, membersOffset: 0 })).toEqual({ kind: 'not-found' });
+    expect(await loadTeam(deps(), { ...params, team: 'platform' })).toEqual({ kind: 'not-found' });
+    expect(await loadTeam(deps(), { ...params, org: 'acme' })).toEqual({ kind: 'not-found' });
     expect(iam.calls.length).toBe(start);
   });
 
   it('answers not-found when the team belongs to another organization than the URL says', async () => {
     iam.setHandlers(world({ teamOrgPrn: ORG_B }));
-    const calls = callsSince(iam);
 
-    expect(await loadTeamPage(deps(), { org: IDS.orgA, team: IDS.teamA1, offset: 0, membersOffset: 0 })).toEqual({ kind: 'not-found' });
-    expect(calls('tenancy.listProjects')).toHaveLength(0);
+    expect(await loadTeam(deps(), params)).toEqual({ kind: 'not-found' });
   });
 
   it('answers not-found when IAM refuses the URL-built team PRN with prn-mismatch (a wrong [org])', async () => {
@@ -94,37 +117,21 @@ describe('loadTeamPage', () => {
     });
     const calls = callsSince(iam);
 
-    expect(await loadTeamPage(deps({ CreateProject: true }), { org: IDS.orgB, team: IDS.teamA1, offset: 0, membersOffset: 0 })).toEqual({ kind: 'not-found' });
+    expect(await loadTeam(deps(), { ...params, org: IDS.orgB })).toEqual({ kind: 'not-found' });
     expect(calls('tenancy.getTeam').map((call) => call.request)).toEqual([expect.objectContaining({ prn: teamPrn(IDS.orgB, IDS.teamA1) })]);
-    expect(calls('tenancy.listProjects')).toHaveLength(0);
-    expect(calls('tenancy.listMemberships')).toHaveLength(0);
   });
 
-  it('returns the team, its projects, its members and the create-project affordance', async () => {
+  it('returns the team node for an upper-case UUID', async () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
-    const d = deps({ CreateProject: true });
 
-    const data = await loadTeamPage(d, { org: IDS.orgA, team: IDS.teamA1, offset: 0, membersOffset: 0 });
+    const loaded = await loadTeam(deps(), { org: IDS.orgA.toUpperCase(), team: IDS.teamA1.toUpperCase() });
 
-    if (data.kind !== 'ok') throw new Error(`expected ok, got ${data.kind}`);
-    expect(data).toMatchObject({ orgId: IDS.orgA, teamId: IDS.teamA1, teamPrn: TEAM_A1, team: { name: 'Platform', slug: 'platform' }, canCreateProject: true });
-    expect(data.projects).toEqual({
-      ok: true,
-      value: { offset: 0, nextOffset: null, rows: [{ prn: PROJECT_A1, projectId: IDS.projectA1, slug: 'models', name: 'Models', lifecycle: { own: 'active', effective: 'active' } }] },
-    });
-    expect(d.mayI.asked).toEqual(
-      expect.arrayContaining([
-        ['CreateProject', TEAM_A1],
-        ['AttachMembership', TEAM_A1],
-        ['DetachMembership', TEAM_A1],
-      ]),
-    );
+    expect(loaded).toEqual({ kind: 'ok', node: TEAM_NODE });
     expect(calls('tenancy.getTeam')[0]?.request).toMatchObject({ prn: TEAM_A1 });
-    expect(calls('tenancy.listProjects')[0]?.request).toMatchObject({ teamPrn: TEAM_A1, limit: PAGE_SIZE, offset: 0n });
   });
 
-  it('turns a denied GetTeam into a page error', async () => {
+  it('turns a denied GetTeam into an error', async () => {
     iam.setHandlers({
       ...world(),
       'tenancy.getTeam': () => {
@@ -132,23 +139,111 @@ describe('loadTeamPage', () => {
       },
     });
 
-    const data = await loadTeamPage(deps(), { org: IDS.orgA, team: IDS.teamA1, offset: 0, membersOffset: 0 });
+    const loaded = await loadTeam(deps(), params);
 
-    if (data.kind !== 'error') throw new Error(`expected an error, got ${data.kind}`);
-    expect(data.error.presentation).toBe('forbidden');
-    expect(data.error.correlationId).toBe('corr-team');
+    if (loaded.kind !== 'error') throw new Error(`expected an error, got ${loaded.kind}`);
+    expect(loaded.error.presentation).toBe('forbidden');
+    expect(loaded.error.correlationId).toBe('corr-team');
   });
 
-  // SMA-630 spec § 5.1: three more IsAuthorized questions, all about the team's OWN PRN.
-  it('asks the three lifecycle questions about the team, and follows the answers', async () => {
-    iam.setHandlers(world());
-    const d = deps({ RenameTeam: true, ArchiveTeam: false, RestoreTeam: true });
+  it('maps the team status to a lifecycle, and UNSPECIFIED to unknown', async () => {
+    iam.setHandlers(world({ teamStatus: { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED } }));
+    const archived = await loadTeam(deps(), params);
+    if (archived.kind !== 'ok') throw new Error(`expected ok, got ${archived.kind}`);
+    expect(archived.node.lifecycle).toEqual({ own: 'active', effective: 'archived' });
 
-    const data = await loadTeamPage(d, { org: IDS.orgA, team: IDS.teamA1, offset: 0, membersOffset: 0 });
+    iam.setHandlers(world({ teamStatus: {} }));
+    const unknown = await loadTeam(deps(), params);
+    if (unknown.kind !== 'ok') throw new Error(`expected ok, got ${unknown.kind}`);
+    expect(unknown.node.lifecycle).toEqual({ own: 'unknown', effective: 'unknown' });
+  });
+});
 
-    if (data.kind !== 'ok') throw new Error(`expected ok, got ${data.kind}`);
-    expect({ rename: data.canRename, archive: data.canArchive, restore: data.canRestore }).toEqual({ rename: true, archive: false, restore: true });
+describe('loadTeamOverview', () => {
+  it('team_overview_counts_projects_and_members', async () => {
+    iam.setHandlers(world({ projectCount: 3 }));
+    const calls = callsSince(iam);
+    const d = overviewDeps({ ListMemberships: true, RenameTeam: true, ListProjects: true });
+
+    const data = await loadTeamOverview(d, TEAM_NODE);
+
+    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: true, count: '3 projects' } });
     expect(d.mayI.asked).toEqual(
+      expect.arrayContaining([
+        ['RenameTeam', TEAM_A1],
+        ['ArchiveTeam', TEAM_A1],
+        ['RestoreTeam', TEAM_A1],
+        ['ListMemberships', TEAM_A1],
+      ]),
+    );
+    expect(calls('tenancy.listProjects')[0]?.request).toMatchObject({ teamPrn: TEAM_A1, limit: PAGE_SIZE, offset: 0n });
+    expect(calls('users.batchGetUsers')).toHaveLength(0);
+  });
+
+  it('hides Members without ListMemberships and reads no memberships', async () => {
+    iam.setHandlers(world());
+    const calls = callsSince(iam);
+
+    const data = await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE);
+
+    expect(data).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: true, count: '1 project' } });
+    expect(calls('tenancy.listMemberships')).toHaveLength(0);
+  });
+
+  it('hides the Projects row, and reads no project list, when the caller can neither list nor create projects', async () => {
+    iam.setHandlers(world());
+    const calls = callsSince(iam);
+    const d = overviewDeps({ ListProjects: false, CreateProject: false });
+
+    const data = await loadTeamOverview(d, TEAM_NODE);
+
+    expect(data.children).toEqual({ shown: false, count: null });
+    expect(d.mayI.asked).toEqual(
+      expect.arrayContaining([
+        ['ListProjects', TEAM_A1],
+        ['CreateProject', TEAM_A1],
+      ]),
+    );
+    expect(calls('tenancy.listProjects')).toHaveLength(0);
+  });
+
+  it('shows the Projects row when only CreateProject is allowed', async () => {
+    iam.setHandlers(world());
+    expect((await loadTeamOverview(overviewDeps({ CreateProject: true }), TEAM_NODE)).children.shown).toBe(true);
+  });
+
+  it('shows the Projects row when only ListProjects is allowed', async () => {
+    iam.setHandlers(world());
+    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: '1 project' });
+  });
+
+  it('says 50+ projects for a full page, and shows no count when the list is denied', async () => {
+    iam.setHandlers(world({ projectCount: PAGE_SIZE }));
+    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: '50+ projects' });
+
+    iam.setHandlers({
+      ...world(),
+      'tenancy.listProjects': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: null });
+  });
+
+  it('shows General when any one lifecycle action is allowed', async () => {
+    iam.setHandlers(world());
+    for (const action of ['RenameTeam', 'ArchiveTeam', 'RestoreTeam'] as const) {
+      expect((await loadTeamOverview(overviewDeps({ [action]: true }), TEAM_NODE)).general).toBe(true);
+    }
+  });
+});
+
+describe('loadTeamGeneral', () => {
+  it('asks the three lifecycle questions about the team, and follows the answers', async () => {
+    const d = scriptedMayI({ RenameTeam: true, ArchiveTeam: false, RestoreTeam: true });
+
+    expect(await loadTeamGeneral({ mayI: d }, TEAM_NODE)).toEqual({ canRename: true, canArchive: false, canRestore: true });
+    expect(d.asked).toEqual(
       expect.arrayContaining([
         ['RenameTeam', TEAM_A1],
         ['ArchiveTeam', TEAM_A1],
@@ -156,37 +251,68 @@ describe('loadTeamPage', () => {
       ]),
     );
   });
+});
 
-  it('maps the team status and each project row status to a lifecycle, and UNSPECIFIED to unknown', async () => {
-    iam.setHandlers(world({ teamStatus: { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED }, listedStatus: {} }));
+describe('loadProjectList', () => {
+  it('project_list_pages_with_offset', async () => {
+    iam.setHandlers(world({ projectCount: PAGE_SIZE }));
+    const calls = callsSince(iam);
 
-    const data = await loadTeamPage(deps(), { org: IDS.orgA, team: IDS.teamA1, offset: 0, membersOffset: 0 });
+    const { projects: list, canCreateProject } = await loadProjectList(listDeps({ CreateProject: true }), TEAM_NODE, 100);
 
-    if (data.kind !== 'ok' || !data.projects.ok) throw new Error('expected a team with a project list');
-    expect(data.team.lifecycle).toEqual({ own: 'active', effective: 'archived' });
+    if (!list.ok) throw new Error('expected a project list');
+    expect(list.value.offset).toBe(100);
+    expect(list.value.nextOffset).toBe(150);
+    expect(list.value.rows[0]).toMatchObject({ slug: 'p-0', name: 'Project 0', projectId: '0190a1c3-0000-7000-8000-000000000000', lifecycle: { own: 'active', effective: 'active' } });
+    expect(canCreateProject).toBe(true);
+    expect(calls('tenancy.listProjects')[0]?.request).toMatchObject({ teamPrn: TEAM_A1, limit: PAGE_SIZE, offset: 100n });
+  });
+
+  it('maps the project row statuses to lifecycles, and UNSPECIFIED to unknown', async () => {
+    iam.setHandlers(world({ listedStatus: {} }));
+    const data = await loadProjectList(listDeps(), TEAM_NODE, 0);
+    if (!data.projects.ok) throw new Error('expected a project list');
     expect(data.projects.value.rows.map((row) => row.lifecycle)).toEqual([{ own: 'unknown', effective: 'unknown' }]);
+  });
+
+  it('offers no next page for a short page, and keeps the page when the list is denied', async () => {
+    iam.setHandlers(world());
+    const ok = await loadProjectList(listDeps(), TEAM_NODE, 0);
+    if (!ok.projects.ok) throw new Error('expected a project list');
+    expect(ok.projects.value.nextOffset).toBeNull();
+    expect(ok.canCreateProject).toBe(false);
+
+    iam.setHandlers({
+      ...world(),
+      'tenancy.listProjects': () => {
+        throw denial({ code: Code.PermissionDenied, correlationId: 'corr-projects' });
+      },
+    });
+    const denied = await loadProjectList(listDeps(), TEAM_NODE, 0);
+    if (denied.projects.ok) throw new Error('expected a projects error');
+    expect(denied.projects.error.correlationId).toBe('corr-projects');
   });
 });
 
-describe('loadProjectPage', () => {
-  const params = { org: IDS.orgA, team: IDS.teamA1, project: IDS.projectA1, membersOffset: 0 };
+describe('loadProject', () => {
+  const params = { org: IDS.orgA, team: IDS.teamA1, project: IDS.projectA1 };
 
   it('answers not-found for a non-UUID segment, and calls IAM not at all', async () => {
     iam.setHandlers(world());
     const start = iam.calls.length;
-    expect(await loadProjectPage(deps(), { ...params, project: 'models' })).toEqual({ kind: 'not-found' });
+    expect(await loadProject(deps(), { ...params, project: 'models' })).toEqual({ kind: 'not-found' });
     expect(iam.calls.length).toBe(start);
   });
 
   it('answers not-found when the project belongs to another team or another organization', async () => {
     iam.setHandlers(world({ projectTeamPrn: teamPrn(IDS.orgA, IDS.teamB1) }));
-    expect(await loadProjectPage(deps(), params)).toEqual({ kind: 'not-found' });
+    expect(await loadProject(deps(), params)).toEqual({ kind: 'not-found' });
 
     iam.setHandlers(world({ projectOrgPrn: ORG_B }));
-    expect(await loadProjectPage(deps(), params)).toEqual({ kind: 'not-found' });
+    expect(await loadProject(deps(), params)).toEqual({ kind: 'not-found' });
   });
 
-  it("answers not-found for IAM's prn-mismatch on the URL-built project PRN (a wrong [org]), but a page error for a denial", async () => {
+  it("answers not-found for IAM's prn-mismatch on the URL-built project PRN (a wrong [org]), but an error for a denial", async () => {
     iam.setHandlers({
       ...world(),
       'tenancy.getProject': () => {
@@ -195,9 +321,8 @@ describe('loadProjectPage', () => {
     });
     const calls = callsSince(iam);
 
-    expect(await loadProjectPage(deps({ AttachMembership: true }), { ...params, org: IDS.orgB })).toEqual({ kind: 'not-found' });
+    expect(await loadProject(deps(), { ...params, org: IDS.orgB })).toEqual({ kind: 'not-found' });
     expect(calls('tenancy.getProject').map((call) => call.request)).toEqual([expect.objectContaining({ prn: projectPrn(IDS.orgB, IDS.projectA1) })]);
-    expect(calls('tenancy.listMemberships')).toHaveLength(0);
 
     // Only invalid-input becomes a 404: a denied GetProject stays the 403 view.
     iam.setHandlers({
@@ -206,54 +331,74 @@ describe('loadProjectPage', () => {
         throw denial({ correlationId: 'corr-project' });
       },
     });
-    const denied = await loadProjectPage(deps(), params);
+    const denied = await loadProject(deps(), params);
     if (denied.kind !== 'error') throw new Error(`expected an error, got ${denied.kind}`);
     expect(denied.error.presentation).toBe('forbidden');
     expect(denied.error.correlationId).toBe('corr-project');
   });
 
-  it('returns the project and its members', async () => {
+  it('returns the project node', async () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
-    const d = deps({ AttachMembership: true });
 
-    const data = await loadProjectPage(d, params);
-
-    if (data.kind !== 'ok') throw new Error(`expected ok, got ${data.kind}`);
-    expect(data).toMatchObject({ orgId: IDS.orgA, teamId: IDS.teamA1, projectId: IDS.projectA1, projectPrn: PROJECT_A1, project: { name: 'Models', slug: 'models' } });
-    expect(data.members.canAttach).toBe(true);
+    expect(await loadProject(deps(), params)).toEqual({ kind: 'ok', node: PROJECT_NODE });
     expect(calls('tenancy.getProject')[0]?.request).toMatchObject({ prn: PROJECT_A1 });
-    expect(calls('tenancy.listMemberships')[0]?.request).toMatchObject({ filter: { case: 'nodePrn', value: PROJECT_A1 } });
   });
 
-  // SMA-630 spec § 5.1: the project loader now runs the member load and the three questions together.
-  it('asks the three lifecycle questions about the project, and follows the answers', async () => {
+  it('maps the project status to a lifecycle, and UNSPECIFIED to unknown', async () => {
+    iam.setHandlers(world({ projectStatus: { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED } }));
+    const archived = await loadProject(deps(), params);
+    if (archived.kind !== 'ok') throw new Error(`expected ok, got ${archived.kind}`);
+    expect(archived.node.lifecycle).toEqual({ own: 'archived', effective: 'archived' });
+
+    iam.setHandlers(world({ projectStatus: {} }));
+    const unknown = await loadProject(deps(), params);
+    if (unknown.kind !== 'ok') throw new Error(`expected ok, got ${unknown.kind}`);
+    expect(unknown.node.lifecycle).toEqual({ own: 'unknown', effective: 'unknown' });
+  });
+});
+
+describe('loadProjectOverview', () => {
+  it('project_overview_has_no_children_row', async () => {
     iam.setHandlers(world());
-    const d = deps({ RenameProject: false, ArchiveProject: true, RestoreProject: false });
+    const calls = callsSince(iam);
+    const d = overviewDeps({ ListMemberships: true, ArchiveProject: true });
 
-    const data = await loadProjectPage(d, params);
+    const data = await loadProjectOverview(d, PROJECT_NODE);
 
-    if (data.kind !== 'ok') throw new Error(`expected ok, got ${data.kind}`);
-    expect({ rename: data.canRename, archive: data.canArchive, restore: data.canRestore }).toEqual({ rename: false, archive: true, restore: false });
+    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: false, count: null } });
+    expect(calls('tenancy.listProjects')).toHaveLength(0);
     expect(d.mayI.asked).toEqual(
+      expect.arrayContaining([
+        ['RenameProject', PROJECT_A1],
+        ['ArchiveProject', PROJECT_A1],
+        ['RestoreProject', PROJECT_A1],
+        ['ListMemberships', PROJECT_A1],
+      ]),
+    );
+  });
+
+  it('hides General and Members when nothing is allowed, and reads no memberships', async () => {
+    iam.setHandlers(world());
+    const calls = callsSince(iam);
+
+    expect(await loadProjectOverview(overviewDeps({}), PROJECT_NODE)).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: false, count: null } });
+    expect(calls('tenancy.listMemberships')).toHaveLength(0);
+  });
+});
+
+describe('loadProjectGeneral', () => {
+  it('asks the three lifecycle questions about the project, and follows the answers', async () => {
+    const d = scriptedMayI({ RenameProject: false, ArchiveProject: true, RestoreProject: false });
+
+    expect(await loadProjectGeneral({ mayI: d }, PROJECT_NODE)).toEqual({ canRename: false, canArchive: true, canRestore: false });
+    expect(d.asked).toEqual(
       expect.arrayContaining([
         ['RenameProject', PROJECT_A1],
         ['ArchiveProject', PROJECT_A1],
         ['RestoreProject', PROJECT_A1],
       ]),
     );
-  });
-
-  it('maps the project status to a lifecycle, and UNSPECIFIED to unknown', async () => {
-    iam.setHandlers(world({ projectStatus: { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED } }));
-    const archived = await loadProjectPage(deps(), params);
-    if (archived.kind !== 'ok') throw new Error(`expected ok, got ${archived.kind}`);
-    expect(archived.project.lifecycle).toEqual({ own: 'archived', effective: 'archived' });
-
-    iam.setHandlers(world({ projectStatus: {} }));
-    const unknown = await loadProjectPage(deps(), params);
-    if (unknown.kind !== 'ok') throw new Error(`expected ok, got ${unknown.kind}`);
-    expect(unknown.project.lifecycle).toEqual({ own: 'unknown', effective: 'unknown' });
   });
 });
 

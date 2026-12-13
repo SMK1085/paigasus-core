@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The members loader (SMA-931 spec § 7.3). `loadMemberRows` reads the memberships and the role grants of a
+// node and merges them (steps 1-3). `loadMembersPage` adds the user names, the filter, the sort, the page
+// slice and the `mayI` questions. All IAM calls go through `callIam`.
+import 'server-only';
+import type { ServiceState } from '@paigasus/discovery/types';
+import { PrincipalKind } from '@paigasus/sdk/iam/types';
+import { ROOT_PRN, callIam, cedarCapabilityOf, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
+import { readBounded } from '../../../../lib/bounded-read';
+import { PAGE_SIZE } from '../../../../lib/paging';
+import { toUserRow, type UserRow } from '../../../../lib/users';
+import { adminCount, filterMembers, mergeMembers, roleChoices, rowAffordances, sortMembers, withUsers, type MemberRow, type MergeInput, type RoleFilter, type RowAffordances } from './model';
+import type { NodeLevel } from './roles';
+
+/** BatchGetUsers takes at most 200 PRNs a call. */
+export const BATCH_GET_MAX = 200;
+
+export type MembersNode = { readonly level: NodeLevel; readonly prn: string; readonly name: string; readonly path: string };
+
+export type MemberRowsDeps = {
+  readonly tenancy: Pick<IamClients['tenancy'], 'listMemberships'>;
+  readonly authz: Pick<IamClients['authz'], 'listRoleGrants'>;
+  readonly iam: ServiceState;
+};
+
+export type MemberRows = { readonly rows: readonly MemberRow[]; readonly truncated: boolean; readonly rolesKnown: boolean; readonly grantApi: boolean };
+
+/** Steps 1-3: memberships (a failure is the result), grants (a failure is only `rolesKnown = false`), merge. */
+export async function loadMemberRows(deps: MemberRowsDeps, nodePrn: string): Promise<IamResult<MemberRows>> {
+  const grantApi = cedarCapabilityOf(deps.iam);
+  const readMemberships = (principalKind: PrincipalKind) =>
+    readBounded((limit, offset) => callIam(async () => (await deps.tenancy.listMemberships({ filter: { case: 'nodePrn', value: nodePrn }, principalKind, limit, offset })).memberships));
+  const readGrants = (principalKind: PrincipalKind) =>
+    readBounded((limit, offset) => callIam(async () => (await deps.authz.listRoleGrants({ scopePrn: nodePrn, principalKind, limit, offset })).grants));
+  const [userMemberships, saMemberships, userGrants, saGrants] = await Promise.all([
+    readMemberships(PrincipalKind.USER),
+    readMemberships(PrincipalKind.SERVICE_ACCOUNT),
+    grantApi ? readGrants(PrincipalKind.USER) : Promise.resolve(null),
+    grantApi ? readGrants(PrincipalKind.SERVICE_ACCOUNT) : Promise.resolve(null),
+  ]);
+  if (!userMemberships.ok) return userMemberships;
+  if (!saMemberships.ok) return saMemberships;
+
+  let grantLists: MergeInput['grants'] = null;
+  let grantsTruncated = false;
+  if (userGrants?.ok === true && saGrants?.ok === true) {
+    grantLists = { user: [...userGrants.value.rows], 'service-account': [...saGrants.value.rows] };
+    grantsTruncated = userGrants.value.truncated || saGrants.value.truncated;
+    // A grant list cut at the cap is partial: a row with no grant may hold one past the cap. Roles are then
+    // unknown, as for a failed read (spec § 7.3). `truncated` stays true, so the cap notice still shows.
+    if (grantsTruncated) grantLists = null;
+  }
+  const rows = mergeMembers({
+    memberships: { user: [...userMemberships.value.rows], 'service-account': [...saMemberships.value.rows] },
+    grants: grantLists,
+  });
+  return {
+    ok: true,
+    value: {
+      rows,
+      truncated: userMemberships.value.truncated || saMemberships.value.truncated || grantsTruncated,
+      rolesKnown: grantLists !== null,
+      grantApi,
+    },
+  };
+}
+
+export type MembersPageDeps = MemberRowsDeps & {
+  readonly users: Pick<IamClients['users'], 'batchGetUsers'>;
+  readonly mayI: MayI;
+  readonly callerPrn: string | null;
+};
+
+export type MembersQuery = { readonly q: string; readonly role: RoleFilter; readonly offset: number };
+
+export type MembersPageView = {
+  readonly node: MembersNode;
+  readonly rows: readonly (MemberRow & { readonly actions: RowAffordances })[];
+  readonly offset: number;
+  readonly nextOffset: number | null;
+  /** All merged rows. */
+  readonly total: number;
+  readonly roleChoices: readonly string[];
+  readonly notices: { readonly truncated: boolean; readonly rolesUnavailable: boolean; readonly namesUnavailable: boolean };
+  readonly add: { readonly allowed: boolean; readonly withRole: boolean };
+  readonly canSearchAll: boolean;
+  readonly level: NodeLevel;
+  readonly query: MembersQuery;
+};
+
+/** The row type of `MembersPageView['rows']`. */
+export type MemberRowView = MembersPageView['rows'][number];
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, query: MembersQuery): Promise<IamResult<MembersPageView>> {
+  const [loaded, canAttach, canDetach, canGrant, canRevoke, canSearchAll] = await Promise.all([
+    loadMemberRows(deps, node.prn),
+    deps.mayI('AttachMembership', node.prn),
+    deps.mayI('DetachMembership', node.prn),
+    deps.mayI('GrantRole', node.prn),
+    deps.mayI('RevokeRole', node.prn),
+    deps.mayI('SearchUsers', ROOT_PRN),
+  ]);
+  if (!loaded.ok) return loaded;
+  const { rows: merged, truncated, rolesKnown, grantApi } = loaded.value;
+
+  // Step 4: name the user rows, in chunks of BATCH_GET_MAX, in parallel.
+  const userPrns = merged.filter((row) => row.kind === 'user').map((row) => row.principalPrn);
+  const found = new Map<string, UserRow>();
+  const lookedUp = new Set<string>();
+  let namesUnavailable = false;
+  const answers = await Promise.all(
+    chunks(userPrns, BATCH_GET_MAX).map(async (principalPrns) => ({
+      principalPrns,
+      result: await callIam(() => deps.users.batchGetUsers({ scopePrn: node.prn, principalPrns })),
+    })),
+  );
+  for (const { principalPrns, result } of answers) {
+    if (!result.ok) {
+      namesUnavailable = true;
+      continue;
+    }
+    for (const prn of principalPrns) lookedUp.add(prn);
+    for (const summary of result.value.users) found.set(summary.prn, toUserRow(summary));
+  }
+  const named = withUsers(merged, found, lookedUp);
+
+  // Step 5: filter, sort, slice. A role filter that the page cannot show or clear is ignored: with no
+  // role data, or with a role key that is not one of the level's choices, the filter is "all".
+  const choices = roleChoices(named);
+  const role: RoleFilter = !rolesKnown || (query.role.kind === 'role' && !choices.includes(query.role.roleKey)) ? { kind: 'all' } : query.role;
+  const filtered = sortMembers(filterMembers(named, query.q, role));
+  const slice = filtered.slice(query.offset, query.offset + PAGE_SIZE);
+  const context = {
+    level: node.level,
+    rolesKnown,
+    grantApi,
+    canGrant,
+    canRevoke,
+    canDetach,
+    isPlatformAdmin: canSearchAll,
+    callerPrn: deps.callerPrn,
+    adminCount: adminCount(named, node.level),
+  };
+  return {
+    ok: true,
+    value: {
+      node,
+      rows: slice.map((row) => ({ ...row, actions: rowAffordances(row, context) })),
+      offset: query.offset,
+      nextOffset: filtered.length > query.offset + PAGE_SIZE ? query.offset + PAGE_SIZE : null,
+      total: merged.length,
+      roleChoices: choices,
+      notices: { truncated, rolesUnavailable: !rolesKnown, namesUnavailable },
+      add: { allowed: canAttach, withRole: grantApi && rolesKnown && canGrant },
+      canSearchAll,
+      level: node.level,
+      query: { ...query, role },
+    },
+  };
+}

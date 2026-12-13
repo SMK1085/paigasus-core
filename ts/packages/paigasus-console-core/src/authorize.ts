@@ -30,11 +30,12 @@ import type { ConsoleLogger } from './logger';
  * to the Rust wire names, and the e2e world of the IAM console holds its ALL_ACTIONS to this list.
  *
  * SMA-636 added the five names of the gateway settings. SMA-676 added RevokeRole: the gateway zone's
- * "Model access for people" section asks GrantRole and RevokeRole at the org. InvokeModel and
- * ListRoleGrants are deliberately ABSENT: mayI() asks about the current user. The gateway zone asks
- * InvokeModel about a service account through its own fail-closed modelCallState. ListRoleGrants is
- * allowed for self and, since SMA-676 D4, at a scope node where the actor administers roles; no page
- * shows a control that depends on it, so no question is asked.
+ * "Model access for people" section asks GrantRole and RevokeRole at the org. InvokeModel is
+ * deliberately ABSENT: mayI() asks about the current user. The gateway zone asks InvokeModel about a
+ * service account through its own fail-closed modelCallState. ListRoleGrants is allowed for self and,
+ * since SMA-676 D4, at a scope node where the actor administers roles. SMA-931 reverses the old
+ * record "no page shows a control that depends on it": ListRoleGrants is now present so that mayI can
+ * ask it (spec 7.1). No page asks it: the members loader calls the RPC. SMA-931 also added ListMemberships for the node overview.
  *
  * SMA-629 added ListOutboxDeadLetters, the Dead letters nav entry's question. SMA-661 added
  * ReplayOutboxDeadLetter: the dead-letters page asks it at Root to show the bulk-replay form and
@@ -50,16 +51,23 @@ export const IAM_ACTIONS = [
   'RenameOrganization',
   'ArchiveOrganization',
   'RestoreOrganization',
+  // SMA-931: the node overview asks ListTeams and ListProjects, with CreateTeam and CreateProject, to show the child row.
+  'ListTeams',
   'CreateTeam',
   'RenameTeam',
   'ArchiveTeam',
   'RestoreTeam',
+  'ListProjects',
   'CreateProject',
   'RenameProject',
   'ArchiveProject',
   'RestoreProject',
   'AttachMembership',
   'DetachMembership',
+  // SMA-931: the node overview asks ListMemberships to show the Members row.
+  'ListMemberships',
+  // SMA-931: present so that mayI can ask it. No page asks it.
+  'ListRoleGrants',
   'ListAuditLog',
   // SMA-928: the Users nav entry asks this at Root.
   'SearchUsers',

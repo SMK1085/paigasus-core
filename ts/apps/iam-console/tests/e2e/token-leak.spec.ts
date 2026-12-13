@@ -168,7 +168,17 @@ test('R11: no response body, header, RSC payload or action result contains a fak
   const issuedBefore = harness.idp.issued.length;
 
   await signIn(page, harness);
-  for (const path of [`/iam/orgs/${ORG_ID}`, `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}`, `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects/${PROJECT_ID}`, '/iam/audit', '/iam/dead-letters', '/iam/orgs']) {
+  for (const path of [
+    `/iam/orgs/${ORG_ID}`,
+    `/iam/orgs/${ORG_ID}/members`,
+    `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}`,
+    `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/members`,
+    `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects/${PROJECT_ID}`,
+    `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects/${PROJECT_ID}/members`,
+    '/iam/audit',
+    '/iam/dead-letters',
+    '/iam/orgs',
+  ]) {
     await page.goto(harness.url(path));
   }
   // A client-side navigation, so the RSC payload path is exercised, not only full documents. It

@@ -23,7 +23,7 @@
 import { Code } from '@connectrpc/connect';
 import type { IamAction } from '@paigasus/console-core';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
-import { NodeStatus } from '@paigasus/sdk/iam/types';
+import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
 
 export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
@@ -67,6 +67,10 @@ export const ALL_ACTIONS = [
   'RestoreProject',
   'AttachMembership',
   'DetachMembership',
+  'ListTeams',
+  'ListProjects',
+  'ListMemberships',
+  'ListRoleGrants',
   'ListAuditLog',
   // SMA-928: the Users nav entry.
   'SearchUsers',
@@ -299,9 +303,19 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     'authn.introspect': e2ePrincipal,
     'authn.whoAmI': e2ePrincipal,
     'authz.isAuthorized': (req: { action: string }) => ({ allowed: allow.has(req.action), determiningPolicies: [], reason: '' }),
-    'authz.listRoleGrants': () => ({
-      grants: withScopes ? [{ id: '0190a1d4-0000-7000-8000-0000000000f3', principalPrn: PRINCIPAL_PRN, roleKey: 'project_viewer', scopePrn: OTHER_PROJECT_PRN }] : [],
-    }),
+    // SMA-931 (R1/M8): like IAM, an empty scopePrn and an unset principalKind are NO filter. `myScopes`
+    // sends a principal-only request, so it still gets every grant of the e2e principal.
+    'authz.listRoleGrants': (req) => {
+      const grants = withScopes
+        ? [
+            { id: '0190a1d4-0000-7000-8000-0000000000f3', principalPrn: PRINCIPAL_PRN, roleKey: 'project_viewer', scopePrn: OTHER_PROJECT_PRN },
+            { id: '0190a1d4-0000-7000-8000-0000000000f6', principalPrn: PRINCIPAL_PRN, roleKey: 'org_admin', scopePrn: ORG_PRN },
+          ]
+        : [];
+      // The e2e principal is a user: a service-account read (kind 2) finds none of its grants.
+      if (req.principalKind === PrincipalKind.SERVICE_ACCOUNT) return { grants: [] };
+      return { grants: grants.filter((grant) => (req.scopePrn ?? '') === '' || grant.scopePrn === req.scopePrn) };
+    },
     'tenancy.getOrganization': (req: { prn: string }) => ({ organization: organizationAt(req.prn) }),
     'tenancy.getTeam': (req: { prn: string }) => ({ team: teamAt(req.prn) }),
     'tenancy.getProject': (req: { prn: string }) => ({ project: projectAt(req.prn) }),
@@ -310,8 +324,17 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     'tenancy.listProjects': () => ({ projects: [PROJECT] }),
     // `filter` is a oneof: its type includes `{ case: undefined }`, so narrow instead of annotating.
     'tenancy.listMemberships': (req) => ({
-      memberships: [{ id: '0190a1d4-0000-7000-8000-0000000000f4', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : '' }],
+      memberships:
+        req.principalKind === PrincipalKind.SERVICE_ACCOUNT
+          ? []
+          : [{ id: '0190a1d4-0000-7000-8000-0000000000f4', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : '' }],
     }),
+    // SMA-931: the members page asks for the names of its rows.
+    'users.batchGetUsers': (req) => ({
+      users: [{ prn: PRINCIPAL_PRN, email: 'e2e-user@paigasus.test', displayName: 'E2E User', status: 'active' }].filter((user) => req.principalPrns.includes(user.prn)),
+    }),
+    'authz.grantRole': (req) => ({ grant: { id: '0190a1d4-0000-7000-8000-0000000000f7', principalPrn: req.principalPrn, roleKey: req.roleKey, scopePrn: req.scopePrn } }),
+    'authz.revokeRole': () => ({}),
     'tenancy.createOrganization': (req: { slug: string; name: string }) => {
       const organization = { prn: `prn:pgs:iam:::organization/${NEW_ORG_ID}`, slug: req.slug, name: req.name, ...ACTIVE };
       created.push(organization);
