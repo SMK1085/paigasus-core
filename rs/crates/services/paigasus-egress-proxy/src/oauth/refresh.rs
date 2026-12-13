@@ -120,11 +120,21 @@ struct TokenState {
     backoff_until: Option<Instant>,
     /// The token client of `(id, generation)`; the id is the map key.
     client: Option<(i64, Arc<TokenClient>)>,
-    /// The tokens that the upstream refused. A stamp stays here when the store could not mark it,
-    /// so that no refresh reuses its row. A replacement has another stamp. A refusal of a stamp
-    /// that is already here keeps the first deadline, and a late refusal of an older token does
-    /// not remove the stamp of a newer one.
-    refused: Vec<RefusedToken>,
+}
+
+/// Remember that the upstream refused the token `stamp` (the list of one credential). `known`: its
+/// expiry, if the caller holds it. The first deadline of a stamp stays, and a late refusal of an
+/// older token does not remove the stamp of a newer one.
+fn bar(list: &mut Vec<RefusedToken>, stamp: TokenStamp, known: Option<DateTime<Utc>>) {
+    let now = Utc::now();
+    list.retain(|r| r.until > now);
+    if list.iter().any(|r| r.stamp == stamp) {
+        return;
+    }
+    list.push(RefusedToken {
+        stamp,
+        until: known.unwrap_or(now + REFUSED_KEEP),
+    });
 }
 
 /// A token that got a refusal, and how long its stamp must be remembered.
@@ -139,21 +149,7 @@ impl TokenState {
     /// True while the state holds something that a sweep must keep: a back-off (so that a sweep
     /// cannot shorten it) or a cached token that is not expired.
     fn worth_keeping(&self) -> bool {
-        self.in_backoff() || self.cached.as_ref().is_some_and(|c| c.expires_at > Utc::now()) || self.refused.iter().any(|r| r.until > Utc::now())
-    }
-
-    /// Remember that the upstream refused the token `stamp`. `known`: its expiry, if the state
-    /// holds it. The first deadline of a stamp stays.
-    fn bar(&mut self, stamp: TokenStamp, known: Option<DateTime<Utc>>) {
-        let now = Utc::now();
-        self.refused.retain(|r| r.until > now);
-        if self.refused.iter().any(|r| r.stamp == stamp) {
-            return;
-        }
-        self.refused.push(RefusedToken {
-            stamp,
-            until: known.unwrap_or(now + REFUSED_KEEP),
-        });
+        self.in_backoff() || self.cached.as_ref().is_some_and(|c| c.expires_at > Utc::now())
     }
 
     fn in_backoff(&self) -> bool {
@@ -172,6 +168,11 @@ impl TokenState {
 /// The state of each credential that this process used, by credential id.
 struct StateMap {
     by_id: HashMap<Uuid, Arc<tokio::sync::Mutex<TokenState>>>,
+    /// The tokens that the upstream refused, by credential id. A stamp stays here when the store
+    /// could not mark it, so that no refresh reuses its row. It is kept apart from the state, so
+    /// that [`RefreshService::forget`] and the sweep do not remove it. A replacement has another
+    /// stamp, and a successful refresh clears the list.
+    refused: HashMap<Uuid, Vec<RefusedToken>>,
     /// The time of the last sweep.
     swept: Instant,
 }
@@ -180,6 +181,7 @@ impl StateMap {
     fn new() -> StateMap {
         StateMap {
             by_id: HashMap::new(),
+            refused: HashMap::new(),
             swept: Instant::now(),
         }
     }
@@ -189,9 +191,29 @@ impl StateMap {
     fn get(&mut self, id: Uuid, now: Instant) -> Arc<tokio::sync::Mutex<TokenState>> {
         if now.saturating_duration_since(self.swept) >= SWEEP_INTERVAL {
             evict_idle(&mut self.by_id);
+            let wall = Utc::now();
+            self.refused.retain(|_, list| {
+                list.retain(|r| r.until > wall);
+                !list.is_empty()
+            });
             self.swept = now;
         }
         Arc::clone(self.by_id.entry(id).or_default())
+    }
+}
+
+impl StateMap {
+    fn bar(&mut self, id: Uuid, stamp: TokenStamp, known: Option<DateTime<Utc>>) {
+        bar(self.refused.entry(id).or_default(), stamp, known);
+    }
+
+    /// Drop the state of `id`. The refused stamps stay: the token row still holds the token.
+    fn forget(&mut self, id: Uuid) {
+        self.by_id.remove(&id);
+    }
+
+    fn barred(&self, id: Uuid) -> Vec<TokenStamp> {
+        self.refused.get(&id).map(|list| list.iter().map(|r| r.stamp).collect()).unwrap_or_default()
     }
 }
 
@@ -285,7 +307,7 @@ impl RefreshService {
     /// does not block on a refresh, does no I/O and is idempotent. The cache keys on the
     /// generation too, so a missed call only keeps memory longer.
     pub fn forget(&self, credential_id: Uuid) {
-        self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).by_id.remove(&credential_id);
+        self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget(credential_id);
     }
 
     /// The access token of an OAuth credential of a run, and its stamp (ruling F6). The refresh
@@ -336,7 +358,7 @@ impl RefreshService {
                 st.cached = None;
             }
             // A failed mark must not let the next refresh read the refused row as a good token.
-            st.bar(used, known);
+            this.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).bar(cred.id, used, known);
             this.mark_refused(cred.id, used).await;
             if st.in_backoff() {
                 return;
@@ -366,8 +388,9 @@ impl RefreshService {
     async fn refresh(&self, cred: &BoundCredential, force: Option<TokenStamp>, st: &mut TokenState) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
         // The `refreshed_at` of the token row that the transaction read, if it read one.
         let mut observed = None;
+        let barred = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).barred(cred.id);
         let result = match self.client(cred, st) {
-            Ok(client) => self.run_refresh(cred, &client, force, st.refused.iter().map(|r| r.stamp).collect(), &mut observed).await,
+            Ok(client) => self.run_refresh(cred, &client, force, barred, &mut observed).await,
             Err(e) => Err(Fail::Token(e)),
         };
         match result {
@@ -391,7 +414,7 @@ impl RefreshService {
                     fetched: Instant::now(),
                 });
                 st.backoff_until = None;
-                st.refused.clear();
+                self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).refused.remove(&cred.id);
                 Ok(hit)
             }
             Err(Fail::Unusable) => {
@@ -905,16 +928,6 @@ mod tests {
                 ..TokenState::default()
             }),
         );
-        map.by_id.insert(
-            id(8),
-            state(TokenState {
-                refused: vec![RefusedToken {
-                    stamp: TokenStamp { refreshed_at: Utc::now() },
-                    until: Utc::now() + chrono::Duration::seconds(600),
-                }],
-                ..TokenState::default()
-            }),
-        );
         let waiter = state(TokenState::default());
         map.by_id.insert(id(5), Arc::clone(&waiter));
         let locked = state(TokenState::default());
@@ -925,13 +938,35 @@ mod tests {
         // Inside the interval: no sweep.
         let start = map.swept;
         map.get(id(7), start + SWEEP_INTERVAL - Duration::from_millis(1));
-        assert_eq!(map.by_id.len(), 8, "no sweep inside the interval");
+        assert_eq!(map.by_id.len(), 7, "no sweep inside the interval");
         map.get(id(7), start + SWEEP_INTERVAL);
         let mut kept: Vec<u128> = map.by_id.keys().map(|k| k.as_u128()).collect();
         kept.sort_unstable();
         // 1 (empty) and 2 (expired token) go. 7 is idle too, but `get` returns it to a caller.
-        assert_eq!(kept, vec![3, 4, 5, 6, 7, 8], "a live token, a back-off, a refused stamp, a waiter and a lock holder stay");
+        assert_eq!(kept, vec![3, 4, 5, 6, 7], "a live token, a back-off, a waiter and a lock holder stay");
         drop(waiter);
+    }
+
+    #[test]
+    fn a_refused_stamp_survives_forget_and_the_sweep_until_its_deadline() {
+        let svc_map = |map: &mut StateMap| {
+            let id = Uuid::from_u128(1);
+            let stamp = TokenStamp { refreshed_at: Utc::now() };
+            map.bar(id, stamp, Some(Utc::now() + chrono::Duration::seconds(600)));
+            map.bar(Uuid::from_u128(2), stamp, Some(Utc::now() - chrono::Duration::seconds(1)));
+            (id, stamp)
+        };
+        let mut map = StateMap::new();
+        let (id, stamp) = svc_map(&mut map);
+        // What `forget` does to the state of the credential.
+        map.forget(id);
+        assert_eq!(map.barred(id), vec![stamp], "forget leaves the stamp");
+        // A sweep removes the expired list and keeps the live one.
+        let start = map.swept;
+        map.get(Uuid::from_u128(9), start + SWEEP_INTERVAL);
+        assert_eq!(map.barred(id), vec![stamp], "the sweep leaves the live stamp");
+        assert!(map.barred(Uuid::from_u128(2)).is_empty(), "the sweep removes the expired stamp");
+        assert!(!map.refused.contains_key(&Uuid::from_u128(2)));
     }
 
     #[test]
@@ -941,16 +976,16 @@ mod tests {
         };
         let (a, b) = (at(0), at(10));
         let far = Utc::now() + chrono::Duration::hours(24);
-        let mut st = TokenState::default();
-        st.bar(b, Some(far));
+        let mut list = Vec::new();
+        bar(&mut list, b, Some(far));
         // The same stamp again, with no known expiry: the first deadline stays.
-        st.bar(b, None);
-        assert_eq!(st.refused.len(), 1);
-        assert_eq!(st.refused[0].until, far);
+        bar(&mut list, b, None);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].until, far);
         // A late refusal of an older token: the stamp of the newer token stays.
-        st.bar(a, None);
-        assert!(st.refused.iter().any(|r| r.stamp == b && r.until == far));
-        assert!(st.refused.iter().any(|r| r.stamp == a));
+        bar(&mut list, a, None);
+        assert!(list.iter().any(|r| r.stamp == b && r.until == far));
+        assert!(list.iter().any(|r| r.stamp == a));
     }
 
     #[test]
