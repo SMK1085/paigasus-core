@@ -652,6 +652,40 @@ async fn a_refused_token_is_not_used_again_when_the_refresh_fails() {
 }
 
 #[tokio::test]
+async fn a_refused_token_stays_barred_in_memory_when_the_store_cannot_mark_it() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    // Every UPDATE of a token row fails, so the mark of the refused token fails.
+    for sql in [
+        "CREATE FUNCTION refuse_token_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no update'; END $$",
+        "CREATE TRIGGER refuse_token_update BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION refuse_token_update()",
+    ] {
+        h.db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+    }
+    h.server.require_header("authorization", "Bearer not-the-token");
+    h.server.set_unauthorized_challenge(Some(r#"Bearer realm="api", error="invalid_token""#));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    assert_eq!(a.get("/whoami").await, StatusCode::UNAUTHORIZED);
+    h.wait_for_token_calls(2).await;
+    // The mark failed: the row of token 1 is still live.
+    let row = h
+        .one("SELECT expires_at > clock_timestamp() AS live FROM credential_token WHERE credential_id = $1")
+        .await
+        .expect("the token row");
+    assert!(row.try_get::<bool>("", "live").unwrap(), "the mark did not apply");
+    // After the back-off, this process must not read token 1 back as a good token.
+    tokio::time::sleep(paigasus_egress_proxy::oauth::refresh::BACKOFF + Duration::from_secs(1)).await;
+    let result = a.refresh.access_token(&cred).await;
+    assert_eq!(result.err(), Some(RefreshError::Failed), "the refused token is not reused");
+    h.wait_for_token_calls(3).await;
+    let row = h.one("SELECT refreshed_at FROM credential_token WHERE credential_id = $1").await.expect("the token row");
+    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "refreshed_at").unwrap(), first.refreshed_at);
+}
+
+#[tokio::test]
 async fn the_token_call_times_out_after_10_seconds() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
