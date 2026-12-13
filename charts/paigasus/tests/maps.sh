@@ -158,7 +158,7 @@ if not problems:
             problems.append("ServiceMonitor endpoints %s" % sm["spec"]["endpoints"])
         if sm["metadata"].get("labels", {}).get("release") != "prom":
             problems.append("ServiceMonitor label release is not prom")
-    # 9. The PrometheusRule holds the five alerts of the ops file, and its annotations keep the
+    # 9. The PrometheusRule holds the alerts of the ops file (nine since SMA-921), and its annotations keep the
     # Prometheus templates as text (spec A3: no tpl on the rules file).
     prs = [d for d in docs if d.get("kind") == "PrometheusRule"]
     if len(prs) != 1:
@@ -166,8 +166,8 @@ if not problems:
     else:
         pr = prs[0]
         groups = pr["spec"].get("groups") or []
-        if not groups or groups[0].get("name") != "agent-host" or len(groups[0].get("rules", [])) != 5:
-            problems.append("PrometheusRule group is not agent-host with five rules")
+        if not groups or groups[0].get("name") != "agent-host" or len(groups[0].get("rules", [])) != 9:
+            problems.append("PrometheusRule group is not agent-host with nine rules")
         else:
             with open(rules_path, encoding="utf-8") as f:
                 want_names = [r["alert"] for r in yaml.safe_load(f)["groups"][0]["rules"]]

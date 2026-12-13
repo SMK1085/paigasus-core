@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The control socket (spec §7.1). PR 1 serves only `Seal`. Each connection must come from
-//! `worker_uid` (`SO_PEERCRED`). A frame is a 4-byte big-endian length and one JSON message of at
+//! The control socket (spec §7.1): `Seal`, `RegisterRun` and `UnregisterRun`. Each connection
+//! must come from `worker_uid` (`SO_PEERCRED`). A frame is a 4-byte big-endian length and one JSON message of at
 //! most 1 MiB.
 
 use std::fs;
@@ -14,12 +14,14 @@ use std::time::Duration;
 use futures::{SinkExt as _, StreamExt as _};
 use paigasus_egress_core::control::{FRAME_LENGTH_BYTES, MAX_FRAME_BYTES};
 use paigasus_egress_core::seal;
-use paigasus_egress_core::{ControlErrorCode, ControlRequest, ControlResponse, ControlResult, KeyRing, SealedReply};
+use paigasus_egress_core::{ControlErrorCode, ControlOk, ControlRequest, ControlResponse, ControlResult, SealedReply};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use zeroize::{Zeroize as _, Zeroizing};
+
+use crate::registry::{RegisterRunArgs, RunRegistry};
 
 /// A connection with no complete frame for this long is closed.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -29,7 +31,7 @@ const SOCKET_MODE: u32 = 0o660;
 /// The mode of `runs_dir`.
 const RUNS_DIR_MODE: u32 = 0o750;
 
-/// Remove a stale socket file, bind, and set the mode to `0660`.
+/// Remove a stale socket file, bind, and set the mode to `0660`. The run sockets use it too.
 pub fn bind_control_socket(path: &Path) -> io::Result<UnixListener> {
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -68,8 +70,9 @@ fn codec() -> LengthDelimitedCodec {
 }
 
 /// Accept connections until `shutdown` turns true (or its sender is gone). The open connections
-/// end with the server.
-pub async fn serve_control(listener: UnixListener, worker_uid: u32, ring: Arc<KeyRing>, mut shutdown: watch::Receiver<bool>) {
+/// end with the server. Only `registry.deps().worker_uid` may connect.
+pub async fn serve_control(listener: UnixListener, registry: Arc<RunRegistry>, mut shutdown: watch::Receiver<bool>) {
+    let worker_uid = registry.deps().worker_uid;
     let mut conns = JoinSet::new();
     loop {
         if *shutdown.borrow() {
@@ -83,8 +86,7 @@ pub async fn serve_control(listener: UnixListener, worker_uid: u32, ring: Arc<Ke
             }
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    let ring = ring.clone();
-                    conns.spawn(serve_connection(stream, worker_uid, ring));
+                    conns.spawn(serve_connection(stream, worker_uid, Arc::clone(&registry)));
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "control socket: accept failed");
@@ -99,7 +101,7 @@ pub async fn serve_control(listener: UnixListener, worker_uid: u32, ring: Arc<Ke
     conns.abort_all();
 }
 
-async fn serve_connection(stream: UnixStream, worker_uid: u32, ring: Arc<KeyRing>) {
+async fn serve_connection(stream: UnixStream, worker_uid: u32, registry: Arc<RunRegistry>) {
     let peer_uid = match stream.peer_cred() {
         Ok(cred) => cred.uid(),
         Err(e) => {
@@ -132,7 +134,7 @@ async fn serve_connection(stream: UnixStream, worker_uid: u32, ring: Arc<KeyRing
             }
         };
         let (response, close) = match serde_json::from_slice::<ControlRequest>(&frame) {
-            Ok(request) => (handle(request, &ring), false),
+            Ok(request) => (handle(request, &registry).await, false),
             Err(_) => {
                 // The request id is unknown, so the answer has an empty id. The parse error is not
                 // logged: its text can quote the input.
@@ -158,23 +160,49 @@ async fn serve_connection(stream: UnixStream, worker_uid: u32, ring: Arc<KeyRing
     }
 }
 
-fn handle(request: ControlRequest, ring: &KeyRing) -> ControlResponse {
+async fn handle(request: ControlRequest, registry: &RunRegistry) -> ControlResponse {
     match request {
         ControlRequest::Seal { id, aad, plaintext_b64 } => {
             let Some(plaintext) = plaintext_b64.decode() else {
                 return error_response(id, ControlErrorCode::BadRequest);
             };
-            match seal::seal(ring, &aad.encode(), &plaintext) {
+            match seal::seal(&registry.deps().ring, &aad.encode(), &plaintext) {
                 Ok(blob) => ControlResponse {
                     id,
-                    result: ControlResult::Ok {
-                        sealed: SealedReply::from_blob(&blob),
-                    },
+                    result: ControlResult::Ok(ControlOk::Sealed(SealedReply::from_blob(&blob))),
                 },
                 Err(e) => {
                     tracing::warn!(error = %e, "control socket: the seal failed");
                     error_response(id, ControlErrorCode::SealFailed)
                 }
+            }
+        }
+        ControlRequest::RegisterRun {
+            id,
+            run_id,
+            inbox_id,
+            lease_token,
+            deadline,
+        } => {
+            let args = RegisterRunArgs {
+                run_id,
+                inbox_id,
+                lease_token,
+                deadline,
+            };
+            match registry.register(args).await {
+                Ok(reply) => ControlResponse {
+                    id,
+                    result: ControlResult::Ok(ControlOk::Registered(reply)),
+                },
+                Err(code) => error_response(id, code),
+            }
+        }
+        ControlRequest::UnregisterRun { id, run_id } => {
+            registry.unregister(run_id).await;
+            ControlResponse {
+                id,
+                result: ControlResult::Ok(ControlOk::Unregistered {}),
             }
         }
     }

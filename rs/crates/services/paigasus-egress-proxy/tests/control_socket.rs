@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The control socket against a real Unix socket in a temporary directory. The server's
-//! `worker_uid` is the test's own uid, except in the peer test.
+//! `worker_uid` is the test's own uid, except in the peer test. The run registry uses a fake
+//! store (ruling F10); `registration_pg` covers the Postgres store.
+
+mod support;
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use paigasus_egress_core::control::MAX_FRAME_BYTES;
-use paigasus_egress_core::{ControlErrorCode, ControlRequest, ControlResponse, ControlResult, CredentialAad, KeyId, KeyRing, PlaintextB64, Unsealer as _};
+use paigasus_egress_core::{ControlErrorCode, ControlOk, ControlRequest, ControlResponse, ControlResult, CredentialAad, CredentialState, KeyRing, PlaintextB64, Unsealer as _};
 use paigasus_egress_proxy::control::{bind_control_socket, clear_runs_dir, serve_control};
+use paigasus_egress_proxy::registry::RunRegistry;
+use paigasus_egress_proxy::store::{CredentialRow, CredentialVersion, EgressStore, RunContext, RunQuery, StoreError};
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
-use zeroize::Zeroizing;
+use uuid::Uuid;
 
 /// A read that waits longer than this has hung.
 const READ_LIMIT: Duration = Duration::from_secs(10);
@@ -24,8 +30,39 @@ fn own_uid() -> u32 {
 }
 
 fn ring() -> Arc<KeyRing> {
-    let key = [9u8; 32];
-    Arc::new(KeyRing::new(vec![Zeroizing::new(key)], &KeyId::of(&key).to_hex()).unwrap())
+    support::ring_of(9)
+}
+
+/// A store that knows one run (`uuid(6)`, token 7) and no credential. The run `uuid(66)` gives a
+/// store failure.
+struct FakeStore;
+
+#[async_trait]
+impl EgressStore for FakeStore {
+    async fn check_run(&self, q: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+        if q.run_id == uuid(66) {
+            return Err(StoreError::Unavailable);
+        }
+        Ok((q.run_id == uuid(6) && q.lease_token == 7).then(|| RunContext {
+            org: uuid(1),
+            principal: uuid(2),
+            agent: uuid(3),
+            started_at: chrono::Utc::now(),
+            egress_domains: vec!["api.test".to_owned()],
+        }))
+    }
+    async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+        Ok(Vec::new())
+    }
+    async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+        Ok(Vec::new())
+    }
+    async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+    async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+        Ok(Vec::new())
+    }
 }
 
 fn aad() -> CredentialAad {
@@ -45,16 +82,32 @@ fn uuid(n: u128) -> uuid::Uuid {
 struct Server {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
+    registry: Arc<RunRegistry>,
     _stop: watch::Sender<bool>,
 }
 
+fn registry(dir: &Path, worker_uid: u32, ring: Arc<KeyRing>) -> Arc<RunRegistry> {
+    let runs = dir.join("runs");
+    clear_runs_dir(&runs).unwrap();
+    let mut deps = support::test_deps(Arc::new(FakeStore), runs);
+    deps.worker_uid = worker_uid;
+    deps.ring = ring;
+    RunRegistry::new(deps)
+}
+
 async fn start(worker_uid: u32, ring: Arc<KeyRing>) -> Server {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::short_tempdir();
     let path = dir.path().join("control.sock");
     let listener = bind_control_socket(&path).unwrap();
+    let registry = registry(dir.path(), worker_uid, ring);
     let (stop, rx) = watch::channel(false);
-    tokio::spawn(serve_control(listener, worker_uid, ring, rx));
-    Server { _dir: dir, path, _stop: stop }
+    tokio::spawn(serve_control(listener, Arc::clone(&registry), rx));
+    Server {
+        _dir: dir,
+        path,
+        registry,
+        _stop: stop,
+    }
 }
 
 async fn write_frame(stream: &mut UnixStream, body: &[u8]) {
@@ -107,7 +160,7 @@ async fn a_seal_request_returns_a_blob_that_opens_with_the_ring() {
     write_frame(&mut stream, &seal_request("r1", b"a secret of 24 bytes....")).await;
     let answer: ControlResponse = serde_json::from_slice(&read_frame(&mut stream).await.expect("an answer")).unwrap();
     assert_eq!(answer.id, "r1");
-    let ControlResult::Ok { sealed } = answer.result else {
+    let ControlResult::Ok(ControlOk::Sealed(sealed)) = answer.result else {
         panic!("not ok: {answer:?}");
     };
     assert_eq!(sealed.key_id, ring.primary().to_hex());
@@ -199,7 +252,7 @@ async fn two_requests_on_one_connection_both_answer() {
     for (id, plaintext) in [("first", &b"the first secret value"[..]), ("second", &b"the second secret value"[..])] {
         let answer: ControlResponse = serde_json::from_slice(&read_frame(&mut stream).await.expect("an answer")).unwrap();
         assert_eq!(answer.id, id);
-        let ControlResult::Ok { sealed } = answer.result else {
+        let ControlResult::Ok(ControlOk::Sealed(sealed)) = answer.result else {
             panic!("not ok");
         };
         assert_eq!(&ring.open(&aad(), &sealed.to_blob().unwrap().bytes).unwrap()[..], plaintext);
@@ -212,9 +265,36 @@ async fn the_server_stops_on_shutdown() {
     let path = dir.path().join("control.sock");
     let listener = bind_control_socket(&path).unwrap();
     let (stop, rx) = watch::channel(false);
-    let task = tokio::spawn(serve_control(listener, own_uid(), ring(), rx));
+    let task = tokio::spawn(serve_control(listener, registry(dir.path(), own_uid(), ring()), rx));
     stop.send(true).unwrap();
     tokio::time::timeout(READ_LIMIT, task).await.expect("the server stops").unwrap();
+}
+
+#[tokio::test]
+async fn register_and_unregister_are_dispatched() {
+    let server = start(own_uid(), ring()).await;
+    let deadline = chrono::Utc::now() + chrono::Duration::minutes(10);
+    let result = support::control_client::register(&server.path, uuid(6), uuid(4), 7, deadline).await;
+    let ControlResult::Ok(ControlOk::Registered(reply)) = result else {
+        panic!("not registered: {result:?}");
+    };
+    assert!(reply.socket_path.ends_with(&format!("/runs/{}.sock", uuid(6))), "{}", reply.socket_path);
+    assert!(reply.ca_pem.starts_with("-----BEGIN CERTIFICATE-----"));
+    assert_eq!(server.registry.len(), 1);
+    // A wrong lease token is refused with the request id.
+    let result = support::control_client::register(&server.path, uuid(6), uuid(4), 8, deadline).await;
+    assert_eq!(result, ControlResult::Error { code: ControlErrorCode::Refused });
+    // A store failure is its own code (decision D5).
+    let result = support::control_client::register(&server.path, uuid(66), uuid(4), 7, deadline).await;
+    assert_eq!(
+        result,
+        ControlResult::Error {
+            code: ControlErrorCode::StoreUnavailable
+        }
+    );
+    let result = support::control_client::unregister(&server.path, uuid(6)).await;
+    assert_eq!(result, ControlResult::Ok(ControlOk::Unregistered {}));
+    assert_eq!(server.registry.len(), 0);
 }
 
 #[test]

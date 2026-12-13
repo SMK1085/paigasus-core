@@ -209,16 +209,39 @@ fn alert_exprs(doc: &serde_norway::Value) -> Vec<(String, String)> {
     out
 }
 
+/// The four alerts of the egress proxy sidecar. The sidecar process emits their metrics
+/// (`agent_host_egress_*`), not the agent host, so this render cannot hold them. The sidecar test
+/// `tests/alert_series.rs` of `paigasus-egress-proxy` checks them against the sidecar's own render.
+/// `rule_misses` asserts that this list is exactly the alerts that read only `agent_host_egress_*`.
+const SIDECAR_ALERTS: [&str; 4] = [
+    "AgentHostEgressRegistrationFailures",
+    "AgentHostEgressRefreshFailures",
+    "AgentHostEgressCredentialsNeedAttention",
+    "AgentHostEgressSuspended",
+];
+
 /// The rules cross-check: each metric of each alert expression has a rendered sample, and each
 /// equality label matcher of the expression is a label pair of a rendered sample of one of the
 /// expression's metrics. Returns the misses.
 fn rule_misses(rules_text: &str, render: &str) -> Vec<String> {
     let doc: serde_norway::Value = serde_norway::from_str(rules_text).expect("parse agent-host.rules.yml");
     let alerts = alert_exprs(&doc);
-    assert_eq!(alerts.len(), 5, "agent-host.rules.yml gave {} alerts, expected 5: {alerts:?}", alerts.len());
+    assert_eq!(alerts.len(), 9, "agent-host.rules.yml gave {} alerts, expected 5 agent host and 4 sidecar: {alerts:?}", alerts.len());
+    let mut egress_only: Vec<&str> = alerts
+        .iter()
+        .filter(|(_, expr)| {
+            let ids = metric_idents(expr);
+            !ids.is_empty() && ids.iter().all(|id| id.starts_with("agent_host_egress_"))
+        })
+        .map(|(alert, _)| alert.as_str())
+        .collect();
+    egress_only.sort_unstable();
+    let mut named = SIDECAR_ALERTS.to_vec();
+    named.sort_unstable();
+    assert_eq!(egress_only, named, "SIDECAR_ALERTS must be exactly the alerts that read only agent_host_egress_* metrics");
     let lines: Vec<_> = render.lines().filter_map(parse_line).collect();
     let mut misses = Vec::new();
-    for (alert, expr) in &alerts {
+    for (alert, expr) in alerts.iter().filter(|(alert, _)| !SIDECAR_ALERTS.contains(&alert.as_str())) {
         let families: Vec<String> = metric_idents(expr).iter().map(|id| strip_series_suffix(id).to_owned()).collect();
         assert!(!families.is_empty(), "{alert}: the expression names no agent host metric: {expr}");
         let of_expr = |name: &str| families.iter().any(|f| f == strip_series_suffix(name));

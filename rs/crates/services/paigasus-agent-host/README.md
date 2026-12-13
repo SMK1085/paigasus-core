@@ -1018,8 +1018,15 @@ sealed. It never holds a key. The sidecar `paigasus-egress-proxy` holds the keys
 host seals a secret through the control socket of the sidecar. See
 `rs/crates/services/paigasus-egress-proxy/README.md`.
 
-PR 1 of this feature gives the vault and its API. It does not give the proxy. No request goes
-through the sidecar yet.
+The sidecar also registers each run, intercepts the HTTPS requests of its sandbox and injects the
+credential. The agent host does not read a credential at any point.
+
+The control socket carries three requests: `Seal`, `RegisterRun` and `UnregisterRun`. A reply is
+`{"id": "…", "ok": {…}}` or `{"id": "…", "error": {"code": "…"}}`. A seal answer is
+`ok.sealed`. The agent host reads only that answer. A registration answer (`ok.registered`)
+or an unregistration answer to a seal request means a broken sidecar. The seal then fails with
+`Unavailable`. An error code goes to the caller as a refusal with the code text. The codes are
+`bad_request`, `seal_failed`, `internal`, `capacity`, `refused` and `store_unavailable`.
 
 ### The API
 
@@ -1096,7 +1103,7 @@ fails the boot.
 | `max_credentials_per_principal` | 32 | The most credentials of one principal (1 to 1024). |
 | `seal_timeout_secs` | 10 | The time limit of one seal call (1 to 60). |
 
-Keep `allow_domains`, `allowed_ports` and `allow_private_cidrs` the same as the sidecar values after the sidecar accepts these keys (PR 2). The sidecar of PR 1 does not read them, and its configuration refuses unknown keys.
+Keep `allow_domains`, `allowed_ports` and `allow_private_cidrs` equal to the sidecar values. The sidecar reads the same three keys, and it uses them as the real limit.
 
 ### The rule for every future HTTP tool
 

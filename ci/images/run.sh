@@ -8,10 +8,10 @@
 # cedar-policy has already overflowed once) or become a T_EXEMPT entry. It runs from
 # .github/workflows/images.yml instead.
 #
-# usage: ci/images/run.sh build [iam|gateway|agent-host]     # scopes the build
-#        ci/images/run.sh smoke [iam|gateway|agent-host]...   # no argument: iam and gateway only; else exactly those
+# usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy]     # scopes the build
+#        ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]...   # no argument: iam and gateway only; else exactly those
 #        ci/images/run.sh smoke <iam-console|gateway-console>...   # SMA-688: paigasus-<key>:dev
-#        ci/images/run.sh all                       # build both + smoke; takes no service arg
+#        ci/images/run.sh all                       # build iam and gateway + smoke; takes no service arg
 #        ci/images/run.sh build-oci <key> <outdir>  # SMA-658/SMA-688: OCI archive, no --load
 #        ci/images/run.sh load-oci <archive> <image-name>     # load + identity check (prints M3)
 #        ci/images/run.sh rehearse <archive.oci.tar>...      # SMA-658: publish steps vs two local registries
@@ -75,6 +75,9 @@ crate_for() {
     iam)     echo "paigasus-iam" ;;
     gateway) echo "paigasus-gateway" ;;
     agent-host) echo "paigasus-agent-host" ;;
+    # SMA-921: the egress-proxy sidecar. It is NOT a release key: it has no row in chains.toml, so
+    # kind_for_key does not know it and build-oci refuses it. Only `build` and `smoke` take it.
+    egress-proxy) echo "paigasus-egress-proxy" ;;
     *) echo "unknown service: $1" >&2; return 1 ;;
   esac
 }
@@ -87,6 +90,15 @@ kind_for_key() {
     iam|gateway|agent-host) echo cargo ;;
     iam-console|gateway-console) echo npm ;;
     *) echo "unknown release key: $1" >&2; return 1 ;;
+  esac
+}
+
+# SMA-921 (F18): the kind of a `smoke` argument. The sidecar `egress-proxy` has no release chain, so
+# kind_for_key does not know it (and build-oci refuses it). Only the `smoke` dispatch calls this.
+smoke_kind_for_key() {
+  case "$1" in
+    egress-proxy) echo cargo ;;
+    *) kind_for_key "$1" ;;
   esac
 }
 
@@ -601,6 +613,10 @@ build_one() {
   local service="$1" crate tag build_log
   crate="$(crate_for "$service")"
   tag="${REGISTRY}/${crate}:${REVISION}"
+  # SMA-921: the sidecar runs as uid 65533, because it refuses the worker uid 65532. The build
+  # argument is passed for that key only, so the other images keep the Dockerfile default 65532.
+  local run_uid_args=()
+  if [ "$service" = egress-proxy ]; then run_uid_args=(--build-arg "RUN_UID=65533"); fi
   # mktemp, not a fixed /tmp/paigasus-build-${service}.log: a predictable path in a
   # world-writable directory, written with `tee`, is a symlink-attack target. Reused for both
   # the `tee` below and the chisel-manifest grep, then removed once both are done. The X's stay
@@ -636,6 +652,7 @@ build_one() {
     --load \
     -f "$ROOT/rs/Dockerfile" \
     --build-arg "BIN=${crate}" \
+    ${run_uid_args[@]+"${run_uid_args[@]}"} \
     --label "org.opencontainers.image.title=${crate}" \
     --label "org.opencontainers.image.description=Paigasus ${service} service" \
     --label "org.opencontainers.image.source=https://github.com/SMK1085/paigasus-core" \
@@ -938,11 +955,18 @@ NET="paigasus-smoke-${RUN_ID}"
 GW_NAME="smoke-gw-${RUN_ID}"
 AH_NAME="smoke-agent-host-${RUN_ID}"
 AH_PG_NAME="smoke-ah-pg-${RUN_ID}"
+EP_NAME="smoke-egress-proxy-${RUN_ID}"
+EP_PG_NAME="smoke-ep-pg-${RUN_ID}"
+EP_MIG_NAME="smoke-ep-mig-${RUN_ID}"
+EP_REFUSE_NAME="smoke-ep-refuse-${RUN_ID}"
+EP_KEYS="smoke-ep-keys-${RUN_ID}"
 IAM_NAME="smoke-iam-${RUN_ID}"
 PG_NAME="smoke-pg-${RUN_ID}"
 CERTPROBE_NAME="certprobe-${RUN_ID}"
 cleanup() {
-  docker rm -fv "$IAM_NAME" "$GW_NAME" "$PG_NAME" "$AH_NAME" "$AH_PG_NAME" "$CERTPROBE_NAME" >/dev/null 2>&1 || true
+  docker rm -fv "$IAM_NAME" "$GW_NAME" "$PG_NAME" "$AH_NAME" "$AH_PG_NAME" "$CERTPROBE_NAME" \
+    "$EP_NAME" "$EP_PG_NAME" "$EP_MIG_NAME" "$EP_REFUSE_NAME" >/dev/null 2>&1 || true
+  docker volume rm "$EP_KEYS" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 
@@ -1283,6 +1307,100 @@ smoke_agent_host() {
   assert_base_intact paigasus-agent-host:dev
 }
 
+# SMA-921: the egress-proxy sidecar. Three rows, in this order.
+# (3) An EMPTY database: /readyz is 503 and the in-image healthcheck exits exactly 1.
+# (1) The agent-host image applies its migrations to the same database: /readyz turns 200 and the
+#     healthcheck exits 0. This also proves that the `healthcheck` mode is wired in main.rs.
+#     smoke() then checks that the process runs as uid 65533.
+# (2) The same image with `--user 65532` (the worker uid) exits non-zero and logs the refusal.
+# The 32-byte key is a file in a named volume. It is owned by uid 65533 with mode 0400. A bind
+# mount of a host file would hide an ownership defect on macOS (Docker Desktop shows every file as
+# the container user) and show it on a Linux runner. A volume keeps the ownership the same on both.
+# `/run/egress-control` and `/run/egress-runs` are tmpfs mounts owned by 65533: the image has no
+# writable directory of its own.
+smoke_egress_proxy() {
+  echo "== egress-proxy: empty database, then the agent-host migration, then the uid refusal =="
+  docker run -d --name "$EP_PG_NAME" --network "$NET" \
+    --health-cmd 'pg_isready -U postgres' --health-interval=1s \
+    -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=agent_host "$POSTGRES_16_ALPINE_DIGEST" >/dev/null
+  wait_healthy "$EP_PG_NAME"
+  local ep_key_id
+  docker volume create "$EP_KEYS" >/dev/null
+  # Runs as root only to write and chown the key. The key id is the first 8 bytes of the SHA-256
+  # of the key, in hex (16 characters).
+  ep_key_id="$(docker run --rm --user 0 -v "${EP_KEYS}:/keys" "$POSTGRES_16_ALPINE_DIGEST" sh -c \
+    'head -c 32 /dev/urandom > /keys/kek-1 && chown 65533:65533 /keys/kek-1 && chmod 0400 /keys/kek-1 && sha256sum < /keys/kek-1 | cut -c1-16')"
+  case "$ep_key_id" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) echo "::error::egress-proxy smoke could not compute the key id (got '${ep_key_id}')" >&2; return 1 ;;
+  esac
+  local ep_run=(
+    --network "$NET"
+    --tmpfs /run/egress-control:uid=65533,gid=65533,mode=0750
+    --tmpfs /run/egress-runs:uid=65533,gid=65533,mode=0750
+    -v "${EP_KEYS}:/keys:ro"
+    -e HOSTNAME=smoke-egress-proxy
+    -e "EGRESS_PROXY_DATABASE_URL=postgres://postgres:smoke@${EP_PG_NAME}:5432/agent_host"
+    -e 'EGRESS_PROXY_VAULT__KEY_FILES=["/keys/kek-1"]'
+    -e "EGRESS_PROXY_VAULT__PRIMARY_KEY_ID=${ep_key_id}"
+    -e EGRESS_PROXY_CONTROL_SOCKET=/run/egress-control/control.sock
+    -e EGRESS_PROXY_RUNS_DIR=/run/egress-runs
+  )
+  docker run -d --name "$EP_NAME" "${ep_run[@]}" paigasus-egress-proxy:dev >/dev/null
+  wait_healthy "$EP_NAME"
+  # Row 3: nothing has migrated the database yet.
+  expect_status "egress-proxy /healthz" "http://${EP_NAME}:8087/healthz" 200
+  expect_status "egress-proxy /readyz (empty database)" "http://${EP_NAME}:8087/readyz" 503
+  ep_healthcheck_expect 1 "no migration"
+  # Row 1: the agent-host image migrates the database. The worker is off, as in smoke_agent_host.
+  docker run -d --name "$EP_MIG_NAME" --network "$NET" \
+    -e AGENT_HOST_DATABASE_URL="postgres://postgres:smoke@${EP_PG_NAME}:5432/agent_host" \
+    -e AGENT_HOST_WORKER__ENABLED=false \
+    paigasus-agent-host:dev >/dev/null
+  wait_ready "$EP_MIG_NAME" "http://${EP_MIG_NAME}:8086/readyz"
+  wait_ready "$EP_NAME" "http://${EP_NAME}:8087/readyz"
+  expect_status "egress-proxy /readyz (migrated)" "http://${EP_NAME}:8087/readyz" 200
+  ep_healthcheck_expect 0 "migrated"
+  # Row 2: the worker uid is refused. The container must exit by itself and log the refusal.
+  docker run -d --name "$EP_REFUSE_NAME" --user 65532 "${ep_run[@]}" paigasus-egress-proxy:dev >/dev/null
+  local ep_wait_out ep_code
+  ep_wait_out="$(mktemp "${TMPDIR:-/tmp}/paigasus-ep-wait.XXXXXX")"
+  with_deadline 30 docker wait "$EP_REFUSE_NAME" >"$ep_wait_out" 2>/dev/null || true
+  ep_code="$(cat "$ep_wait_out")"
+  rm -f "$ep_wait_out"
+  case "$ep_code" in '' | *[!0-9]*) echo "::error::egress-proxy as uid 65532 did not exit within 30 s" >&2; return 1 ;; esac
+  if [ "$ep_code" -eq 0 ]; then
+    echo "::error::egress-proxy as uid 65532 exited 0; it must refuse the worker uid" >&2
+    return 1
+  fi
+  # The log goes to a file, then grep reads the file: a pipe into `grep -q` can SIGPIPE the producer.
+  local ep_log
+  ep_log="$(mktemp "${TMPDIR:-/tmp}/paigasus-ep-log.XXXXXX")"
+  docker logs "$EP_REFUSE_NAME" >"$ep_log" 2>&1 || true
+  if ! grep -F -q "the sidecar must not run as the worker uid" "$ep_log"; then
+    echo "::error::egress-proxy as uid 65532 exited ${ep_code} but its log holds no uid refusal; logs follow" >&2
+    tail -n 20 "$ep_log" >&2
+    rm -f "$ep_log"
+    return 1
+  fi
+  rm -f "$ep_log"
+  echo "  egress-proxy refuses the worker uid 65532 (exit ${ep_code}, refusal logged)"
+  assert_base_intact paigasus-egress-proxy:dev
+}
+
+# The in-image `healthcheck --path /readyz` must exit exactly $1 (0 healthy, 1 unhealthy). Exit 2
+# is a usage error: `--path` was rejected, so a bare non-zero check would stop proving that
+# `--path` works.
+ep_healthcheck_expect() {
+  local want="$1" label="$2" rc=0
+  docker exec "$EP_NAME" /usr/local/bin/paigasus-service healthcheck --path /readyz || rc=$?
+  if [ "$rc" != "$want" ]; then
+    echo "::error::egress-proxy readyz probe (${label}) exited ${rc}, expected exactly ${want} (2 means --path was rejected)" >&2
+    return 1
+  fi
+  echo "  egress-proxy readyz probe exits ${want} (${label}, in-image, --path works)"
+}
+
 # `docker top`, not `docker inspect .Config.User`: the latter reads IMAGE config, so a
 # `--user 0` invocation would still pass it.
 # `-o pid,uid`, not `-o pid,user` or `-o user` alone: `pid` stays required — some docker
@@ -1294,9 +1412,9 @@ smoke_agent_host() {
 # raw numeric column and is never name-resolved. Do NOT "simplify" this back to `-o user`.
 # `awk '{print $NF}'` takes the last column so the field order doesn't matter.
 assert_uid() {
-  local c="$1" uid
+  local c="$1" want="$2" uid
   uid="$(docker top "$c" -o pid,uid 2>/dev/null | tail -1 | awk '{print $NF}')"
-  [ "$uid" = "65532" ] || { echo "::error::$c runs as ${uid}, expected 65532" >&2; return 1; }
+  [ "$uid" = "$want" ] || { echo "::error::$c runs as ${uid}, expected ${want}" >&2; return 1; }
   echo "  $c runs as uid ${uid}"
 }
 
@@ -1307,9 +1425,11 @@ smoke() {
   docker network create "$NET" >/dev/null
   for s in "$@"; do
     case "$s" in
-      gateway) assert_fresh paigasus-gateway:dev; smoke_gateway; assert_uid "$GW_NAME" ;;
-      iam)     assert_fresh paigasus-iam:dev;     smoke_iam;     assert_uid "$IAM_NAME" ;;
-      agent-host) assert_fresh paigasus-agent-host:dev; smoke_agent_host; assert_uid "$AH_NAME" ;;
+      gateway) assert_fresh paigasus-gateway:dev; smoke_gateway; assert_uid "$GW_NAME" 65532 ;;
+      iam)     assert_fresh paigasus-iam:dev;     smoke_iam;     assert_uid "$IAM_NAME" 65532 ;;
+      agent-host) assert_fresh paigasus-agent-host:dev; smoke_agent_host; assert_uid "$AH_NAME" 65532 ;;
+      # SMA-921: the sidecar image, and the agent-host image that migrates its database.
+      egress-proxy) assert_fresh paigasus-egress-proxy:dev; assert_fresh paigasus-agent-host:dev; smoke_egress_proxy; assert_uid "$EP_NAME" 65533 ;;
       *) echo "unknown service: $s" >&2; return 1 ;;
     esac
   done
@@ -2764,7 +2884,7 @@ rehearse() {
 
 # One usage string for both the missing-command case and the unknown-command case below, so the
 # two never drift apart. Lists every command the case block accepts, in the order it accepts them.
-USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host] | ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
+USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy] | ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
 cmd="${1:?$USAGE}"
 target="${2:-}"
 services=("iam" "gateway")
@@ -2783,9 +2903,12 @@ case "$cmd" in
     # SMA-688. A console key smokes the RELEASE archive's image, paigasus-<key>:dev: the name that
     # images.yml and release.yml give it with load-oci. Service keys and console keys run two
     # different suites with two different EXIT traps, so one call takes one kind only.
-    smoke_kind="$(kind_for_key "$1")"
+    # SMA-921 (F18): the sidecar is not a release key, so kind_for_key does not know it. It routes
+    # to the cargo smoke here, before kind_for_key, and stays out of kind_for_key on purpose:
+    # build-oci must keep refusing it.
+    smoke_kind="$(smoke_kind_for_key "$1")"
     for k in "$@"; do
-      k_kind="$(kind_for_key "$k")"
+      k_kind="$(smoke_kind_for_key "$k")"
       if [ "$k_kind" != "$smoke_kind" ]; then
         echo "usage: ci/images/run.sh smoke takes service keys or console keys, not both: $*" >&2
         exit 1

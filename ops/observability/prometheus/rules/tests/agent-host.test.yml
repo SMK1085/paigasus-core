@@ -246,3 +246,189 @@ tests:
               summary: "Agent host scheduler on b has had no good pass for more than 5m"
               description: "The timer scheduler of one instance has had no good pass for more than 300s. Its lag gauge cannot be trusted. See RUNBOOK-agent-host.md, section AgentHostSchedulerStale."
               runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"
+
+  # AgentHostEgressRegistrationFailures: a counter that moves from 0 fires (for: 0m).
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_registration_failures_total{job="agent-host",instance="a",reason="refused"}'
+        values: '0 0 0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AgentHostEgressRegistrationFailures
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: AgentHostEgressRegistrationFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "The egress proxy refused to register a run"
+              description: "The egress proxy sidecar refused at least one RegisterRun call in the last 15m. The run cannot use stored credentials. See RUNBOOK-agent-host.md, section AgentHostEgressRegistrationFailures."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressregistrationfailures"
+
+  # AgentHostEgressRegistrationFailures: a flat counter stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_registration_failures_total{job="agent-host",instance="a",reason="refused"}'
+        values: '5x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AgentHostEgressRegistrationFailures
+        exp_alerts: []
+
+  # AgentHostEgressRefreshFailures: an `invalid_grant` refresh fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_refreshes_total{job="agent-host",instance="a",outcome="invalid_grant"}'
+        values: '0 0 0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "The egress proxy failed to refresh an OAuth token"
+              description: "The egress proxy sidecar failed at least one OAuth token refresh in the last 15m. The credential may need a new authorization. See RUNBOOK-agent-host.md, section AgentHostEgressRefreshFailures."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressrefreshfailures"
+
+  # AgentHostEgressRefreshFailures: `error` fires too.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_refreshes_total{job="agent-host",instance="a",outcome="error"}'
+        values: '0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "The egress proxy failed to refresh an OAuth token"
+              description: "The egress proxy sidecar failed at least one OAuth token refresh in the last 15m. The credential may need a new authorization. See RUNBOOK-agent-host.md, section AgentHostEgressRefreshFailures."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressrefreshfailures"
+
+  # AgentHostEgressRefreshFailures: `commit_failed` fires too.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_refreshes_total{job="agent-host",instance="a",outcome="commit_failed"}'
+        values: '0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "The egress proxy failed to refresh an OAuth token"
+              description: "The egress proxy sidecar failed at least one OAuth token refresh in the last 15m. The credential may need a new authorization. See RUNBOOK-agent-host.md, section AgentHostEgressRefreshFailures."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressrefreshfailures"
+
+  # AgentHostEgressRefreshFailures: healthy outcomes `ok` and `reused` stay quiet, however fast they grow.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_refreshes_total{job="agent-host",instance="a",outcome="ok"}'
+        values: '0+10x10'
+      - series: 'agent_host_egress_refreshes_total{job="agent-host",instance="a",outcome="reused"}'
+        values: '0+10x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts: []
+
+  # AgentHostEgressCredentialsNeedAttention: unreadable > 0 for 15m. Quiet at 10m, fires at 16m.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_credentials{job="agent-host",instance="a",state="unreadable"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AgentHostEgressCredentialsNeedAttention
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AgentHostEgressCredentialsNeedAttention
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "A stored credential needs attention"
+              description: "At least one stored credential is in the state needs_reauthorization or unreadable for 15m. Runs cannot use it. See RUNBOOK-agent-host.md, section AgentHostEgressCredentialsNeedAttention."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegresscredentialsneedattention"
+
+  # AgentHostEgressCredentialsNeedAttention: needs_reauthorization fires too.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_credentials{job="agent-host",instance="a",state="needs_reauthorization"}'
+        values: '2x30'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AgentHostEgressCredentialsNeedAttention
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "A stored credential needs attention"
+              description: "At least one stored credential is in the state needs_reauthorization or unreadable for 15m. Runs cannot use it. See RUNBOOK-agent-host.md, section AgentHostEgressCredentialsNeedAttention."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegresscredentialsneedattention"
+
+  # AgentHostEgressCredentialsNeedAttention: the states `active` and `disabled` stay quiet, and so
+  # do bad states at 0.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_credentials{job="agent-host",instance="a",state="active"}'
+        values: '9x30'
+      - series: 'agent_host_egress_credentials{job="agent-host",instance="a",state="disabled"}'
+        values: '4x30'
+      - series: 'agent_host_egress_credentials{job="agent-host",instance="a",state="unreadable"}'
+        values: '0x30'
+      - series: 'agent_host_egress_credentials{job="agent-host",instance="a",state="needs_reauthorization"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostEgressCredentialsNeedAttention
+        exp_alerts: []
+
+  # AgentHostEgressCredentialsNeedAttention: a state that clears inside `for` never fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_credentials{job="agent-host",instance="a",state="unreadable"}'
+        values: '1x9 0x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostEgressCredentialsNeedAttention
+        exp_alerts: []
+
+  # AgentHostEgressSuspended: 1 for 2m. Quiet at 3m (inside for), fires at 6m.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_suspended{job="agent-host",instance="a"}'
+        values: '0 0 1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentHostEgressSuspended
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AgentHostEgressSuspended
+        exp_alerts:
+          - exp_labels: { severity: critical, job: agent-host }
+            exp_annotations:
+              summary: "The egress proxy answers 503 to every run"
+              description: "The egress proxy sidecar has been suspended for 2m. Every request of every run gets 503. See RUNBOOK-agent-host.md, section AgentHostEgressSuspended."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegresssuspended"
+
+  # AgentHostEgressSuspended: a gauge at 0 stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_suspended{job="agent-host",instance="a"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AgentHostEgressSuspended
+        exp_alerts: []
+
+  # AgentHostEgressSuspended: a suspension that lifts inside `for` (a short store outage) stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_suspended{job="agent-host",instance="a"}'
+        values: '0 1 0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AgentHostEgressSuspended
+        exp_alerts: []
