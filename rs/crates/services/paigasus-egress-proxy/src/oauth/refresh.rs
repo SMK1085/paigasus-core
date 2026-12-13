@@ -212,6 +212,17 @@ impl StateMap {
         self.by_id.remove(&id);
     }
 
+    /// Drop the stamps in `seen` from the list of `id`: a refresh that read them has replaced the
+    /// token row. A stamp that is not in `seen` stays.
+    fn unbar(&mut self, id: Uuid, seen: &[TokenStamp]) {
+        if let Some(list) = self.refused.get_mut(&id) {
+            list.retain(|r| !seen.contains(&r.stamp));
+            if list.is_empty() {
+                self.refused.remove(&id);
+            }
+        }
+    }
+
     fn barred(&self, id: Uuid) -> Vec<TokenStamp> {
         self.refused.get(&id).map(|list| list.iter().map(|r| r.stamp).collect()).unwrap_or_default()
     }
@@ -390,7 +401,7 @@ impl RefreshService {
         let mut observed = None;
         let barred = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).barred(cred.id);
         let result = match self.client(cred, st) {
-            Ok(client) => self.run_refresh(cred, &client, force, barred, &mut observed).await,
+            Ok(client) => self.run_refresh(cred, &client, force, barred.clone(), &mut observed).await,
             Err(e) => Err(Fail::Token(e)),
         };
         match result {
@@ -414,7 +425,8 @@ impl RefreshService {
                     fetched: Instant::now(),
                 });
                 st.backoff_until = None;
-                self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).refused.remove(&cred.id);
+                // Only the stamps that this refresh saw: a refusal that came meanwhile stays.
+                self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).unbar(cred.id, &barred);
                 Ok(hit)
             }
             Err(Fail::Unusable) => {
@@ -967,6 +979,26 @@ mod tests {
         assert_eq!(map.barred(id), vec![stamp], "the sweep leaves the live stamp");
         assert!(map.barred(Uuid::from_u128(2)).is_empty(), "the sweep removes the expired stamp");
         assert!(!map.refused.contains_key(&Uuid::from_u128(2)));
+    }
+
+    #[test]
+    fn a_refresh_clears_only_the_refusals_that_it_saw() {
+        let at = |s: i64| TokenStamp {
+            refreshed_at: Utc::now() + chrono::Duration::seconds(s),
+        };
+        let (a, b) = (at(0), at(10));
+        let id = Uuid::from_u128(1);
+        let until = Some(Utc::now() + chrono::Duration::seconds(600));
+        let mut map = StateMap::new();
+        map.bar(id, a, until);
+        // A refresh starts and sees only `a`. Then a refusal of `b` arrives.
+        let seen = map.barred(id);
+        map.bar(id, b, until);
+        map.unbar(id, &seen);
+        assert_eq!(map.barred(id), vec![b], "the refusal that came meanwhile stays");
+        map.unbar(id, &[b]);
+        assert!(map.barred(id).is_empty());
+        assert!(!map.refused.contains_key(&id), "an empty list leaves no entry");
     }
 
     #[test]
