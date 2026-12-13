@@ -641,7 +641,10 @@ WHERE t.last_error IS NOT NULL OR c.state <> 'active';
    refuses private and metadata addresses for the token endpoint, so a code `address_denied` means
    a bad endpoint address.
 4. For `commit_failed`, check the database. Then ask the owner to authorize the credential again.
-5. An upstream that refuses every token with `invalid_token` causes one call to the token endpoint
+5. After an upstream refuses a token with a 401, the sidecar sets `expires_at` of its token row
+   to the time of the refusal. So an `expires_at` in the past with a recent `refreshed_at` is a
+   token that the upstream refused. No sidecar uses it again.
+6. An upstream that refuses every token with `invalid_token` causes one call to the token endpoint
    for each refusal. Each call counts as `ok`, so this alert stays quiet. The load on the token
    endpoint grows. Check the upstream, not the sidecar.
 

@@ -149,7 +149,10 @@ host.
   `needs_reauthorization` (R5). The rotated token is lost.
 - After an upstream 401, the sidecar starts a refresh when the token is older than 60 s or the
   answer holds the auth parameter `error=invalid_token` (token or quoted string; text inside
-another quoted value does not count). It does not replay the request.
+  another quoted value does not count). It does not replay the request. Such a token counts as
+  refused. It leaves the memory, and its token row expires at once (`expires_at` gets the time
+  of the refusal), so no sidecar uses it again. This also holds when the refresh then fails or
+  the back-off stops it: the requests of the credential then get 502 until a refresh succeeds.
 
 ## Residual risks
 

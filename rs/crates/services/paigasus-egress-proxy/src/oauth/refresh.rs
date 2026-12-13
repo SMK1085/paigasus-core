@@ -44,7 +44,7 @@ use crate::config::EgressLimits;
 use crate::metrics as m;
 use crate::net::{AddressPolicy, Resolver};
 use crate::oauth::token_client::{TokenClient, TokenError, TokenFailure, TokenResponse};
-use crate::store::{EgressStore as _, PgEgressStore};
+use crate::store::{EgressStore as _, PgEgressStore, STORE_CALL_TIMEOUT};
 
 /// A token is used only with at least this much life left (spec §8.7).
 pub const REUSE_MARGIN: Duration = Duration::from_secs(60);
@@ -82,6 +82,11 @@ const UPSERT_TOKEN_SQL: &str = "INSERT INTO credential_token (credential_id, gen
 /// the failing refresh read (`$3` is its `refreshed_at`): another sidecar may have replaced the
 /// token after the rollback, and its row must not get this error.
 pub const LAST_ERROR_SQL: &str = "UPDATE credential_token SET last_error = $2 WHERE credential_id = $1 AND refreshed_at = $3";
+/// The durable record of an upstream refusal: the refused token row expires now. `expires_at` is
+/// in the AAD of the sealed token, so the row also never opens again. It applies only to the
+/// token that got the 401 (`$2` is its `refreshed_at`): a replacement keeps its own row.
+pub const REFUSED_SQL: &str = "UPDATE credential_token SET expires_at = LEAST(expires_at, clock_timestamp()) \
+     WHERE credential_id = $1 AND refreshed_at = $2";
 
 /// Why no token was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -275,9 +280,11 @@ impl RefreshService {
         settle(tokio::spawn(async move { this.refresh(&cred, None, &mut st).await }).await, id)
     }
 
-    /// After an upstream 401 on a request that used the token `used`: refresh in the background
-    /// when the token is older than 60 s or the answer says `error="invalid_token"`, and only
-    /// outside the back-off (spec §8.7). The request is not replayed.
+    /// After an upstream 401 on a request that used the token `used`: when the token is older than
+    /// 60 s or the answer says `error="invalid_token"`, the token counts as refused. It leaves the
+    /// memory and its token row expires, so no sidecar uses it again, also when the refresh fails.
+    /// Then a refresh runs in the background, only outside the back-off (spec §8.7). The request
+    /// is not replayed.
     pub fn on_unauthorized(self: &Arc<Self>, cred: Arc<BoundCredential>, used: TokenStamp, invalid_token: bool) {
         if !refresh_after_401(token_age(used, Utc::now()), invalid_token, false) {
             return;
@@ -287,11 +294,17 @@ impl RefreshService {
         let task = tokio::spawn(async move {
             let state = this.state_of(cred.id);
             let mut st = state.lock().await;
-            if !refresh_after_401(token_age(used, Utc::now()), invalid_token, st.in_backoff()) {
-                return;
-            }
             // Another refresh already replaced the refused token.
             if st.cached.as_ref().is_some_and(|c| c.generation == cred.generation && c.stamp != used) {
+                return;
+            }
+            // The refused token leaves the memory and the store before the refresh, so a failed
+            // or skipped refresh cannot give it out again.
+            if st.cached.as_ref().is_some_and(|c| c.stamp == used) {
+                st.cached = None;
+            }
+            this.mark_refused(cred.id, used).await;
+            if st.in_backoff() {
                 return;
             }
             // The outcome is counted and logged inside; nobody waits for it.
@@ -587,6 +600,19 @@ impl RefreshService {
     async fn mark_needs_reauthorization(&self, id: Uuid, seen: i64) {
         // Best effort: the store logs its own failure.
         let _ = self.store.mark_state(id, seen, CredentialState::NeedsReauthorization).await;
+    }
+
+    /// Expire the stored token that the upstream refused ([`REFUSED_SQL`]). Best effort, with the
+    /// limit of a store call: on a failure the row stays, and only the memory forgets the token.
+    async fn mark_refused(&self, id: Uuid, used: TokenStamp) {
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, REFUSED_SQL, [id.into(), used.refreshed_at.into()]);
+        match tokio::time::timeout(STORE_CALL_TIMEOUT, self.db.execute_raw(stmt)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                store_failed("mark_refused", &e);
+            }
+            Err(_) => tracing::warn!(credential_id = %id, "the refused token could not be marked in time"),
+        }
     }
 
     async fn write_last_error(&self, id: Uuid, e: TokenError, observed: Option<DateTime<Utc>>) {

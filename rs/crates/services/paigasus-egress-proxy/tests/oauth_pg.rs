@@ -616,6 +616,42 @@ async fn a_401_with_invalid_token_refreshes_once_without_replay() {
 }
 
 #[tokio::test]
+async fn a_refused_token_is_not_used_again_when_the_refresh_fails() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.require_header("authorization", "Bearer not-the-token");
+    h.server.set_unauthorized_challenge(Some(r#"Bearer realm="api", error="invalid_token""#));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    // Token 1 has a long life. Then the token endpoint fails.
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    // The upstream refuses token 1. The refresh after the 401 fails: back-off.
+    assert_eq!(a.get("/whoami").await, StatusCode::UNAUTHORIZED);
+    h.wait_for_token_calls(2).await;
+    // In memory: the refused token is gone, so the request waits for the back-off (502) and does
+    // not send token 1 again.
+    assert_eq!(a.get("/whoami").await, StatusCode::BAD_GATEWAY);
+    assert_eq!(h.requests_to("/whoami").len(), 1, "the refused token is not sent again");
+    // In the store: another sidecar does not reuse the refused row. It calls the endpoint.
+    let b = h.refresh_service();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed), "the refused token is not reused");
+    h.wait_for_token_calls(3).await;
+    let row = h
+        .one("SELECT refreshed_at, expires_at <= clock_timestamp() AS expired FROM credential_token WHERE credential_id = $1")
+        .await
+        .expect("the token row");
+    let refreshed_at: chrono::DateTime<Utc> = row.try_get("", "refreshed_at").unwrap();
+    assert_eq!(refreshed_at, first.refreshed_at, "the row of the refused token stays, expired");
+    assert!(row.try_get::<bool>("", "expired").unwrap());
+    // A replacement is used again: the endpoint answers, and the new token serves.
+    h.server.set_token_mode(TokenMode::Rotate);
+    let c = h.refresh_service();
+    let (_, replacement) = c.access_token(&cred).await.expect("a new token");
+    assert_ne!(replacement, first);
+}
+
+#[tokio::test]
 async fn the_token_call_times_out_after_10_seconds() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
