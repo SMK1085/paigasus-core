@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
+use futures::StreamExt as _;
 use paigasus_egress_core::{Authority, ControlErrorCode, CredentialState, HostPattern, KeyRing, RegisteredReply};
 use rustls::pki_types::CertificateDer;
 use rustls::sign::CertifiedKey;
@@ -41,6 +42,10 @@ pub const MAX_RUN_SECONDS: i64 = 3600;
 pub const CA_GRACE_SECONDS: i64 = 300;
 /// Failed re-checks in a row that suspend every run (spec §7.3).
 pub const FAILED_CHECKS_TO_SUSPEND: u32 = 2;
+/// The runs that one re-check pass checks at the same time. Each check uses at most one database
+/// connection at a time, so a pass holds at most this many connections of the pool (the default
+/// pool has 10), and the token refreshes keep the rest.
+pub const RECHECK_CONCURRENCY: usize = 4;
 
 /// A hook that the re-check calls with the id of a credential whose generation or state changed,
 /// or that was deleted.
@@ -492,8 +497,14 @@ impl RunRegistry {
                 report.removed += 1;
             }
         }
-        for entry in entries {
-            match self.recheck_run(&entry, force).await {
+        // Up to `RECHECK_CONCURRENCY` runs at a time, so the time of a pass is not the sum of all
+        // database calls. The first store failure still ends the pass: the stream is dropped,
+        // which drops the checks in flight. A dropped check swaps no bindings (its swap comes
+        // after its last store call), as a pass that `recheck_loop` drops at its time limit.
+        let checks: Vec<_> = entries.into_iter().map(|entry| async move { self.recheck_run(&entry, force).await }).collect();
+        let mut checks = futures::stream::iter(checks).buffer_unordered(RECHECK_CONCURRENCY);
+        while let Some(checked) = checks.next().await {
+            match checked {
                 Ok(RunCheck::Unchanged) => {}
                 Ok(RunCheck::Reloaded) => report.reloaded += 1,
                 Ok(RunCheck::Removed) => report.removed += 1,
@@ -503,6 +514,7 @@ impl RunRegistry {
                 }
             }
         }
+        drop(checks);
         self.record_check(report.store_failed);
         report
     }
@@ -1392,6 +1404,62 @@ mod tests {
         assert!(entry.cancel.is_cancelled(), "its listener and its tunnels stop");
         assert!(!entry.socket_path.exists(), "the socket file is deleted");
         assert!(registry.get(uuid(7)).is_some(), "a run before its deadline stays");
+    }
+
+    /// A store that passes every run. While `delay_ms` is above 0, each `check_run` takes that
+    /// long, and `in_flight_max` records the most calls at the same time.
+    #[derive(Default)]
+    struct DelayStore {
+        delay_ms: std::sync::atomic::AtomicU64,
+        in_flight: std::sync::atomic::AtomicUsize,
+        in_flight_max: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl EgressStore for DelayStore {
+        async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.in_flight_max.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms.load(Ordering::SeqCst))).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(Some(RunContext {
+                org: uuid(1),
+                principal: uuid(2),
+                agent: uuid(3),
+                started_at: Utc::now(),
+                egress_domains: Vec::new(),
+            }))
+        }
+        async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+        async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pass_checks_runs_at_the_same_time_up_to_its_bound() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let store = Arc::new(DelayStore::default());
+        let registry = RunRegistry::new(deps(store.clone(), ring(), dir.path(), 16));
+        for run in 0..12 {
+            registry.register(args(100 + run)).await.expect("registered");
+        }
+        // 12 runs and 200 ms for each predicate read. One run after the other takes 2.4 s.
+        store.delay_ms.store(200, Ordering::SeqCst);
+        store.in_flight_max.store(0, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        assert_eq!(registry.recheck_all().await, RecheckReport::default());
+        let took = started.elapsed();
+        assert_eq!(store.in_flight_max.load(Ordering::SeqCst), RECHECK_CONCURRENCY, "the bound holds, and the pass uses it");
+        assert!(took < std::time::Duration::from_millis(1500), "the reads overlap: {took:?}");
     }
 
     #[tokio::test]

@@ -73,6 +73,11 @@ generation or state changed.
   gets HTTP 503. A check that does not end within 20 seconds counts as a failed check. Each
   database call of a check has a limit of 10 seconds. The suspension ends at the first good
   check. The sidecar then reloads all bindings in full.
+- A check reads up to 4 runs at the same time (`RECHECK_CONCURRENCY`), so it holds at most 4
+  connections of the database pool (10 by default). A run with no change costs 2 database calls.
+  At `max_runs` 256 a check makes 512 calls, 128 in a row for each of the 4 slots. So the mean
+  database call must stay below about 156 ms (20 s / 128), else every check fails and every run
+  gets 503. This limit fails closed.
 - If the re-check task ends, the sidecar suspends all runs until you restart it. The alert
   `AgentHostEgressSuspended` fires.
 
