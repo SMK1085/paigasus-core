@@ -294,6 +294,84 @@ describe('removeMember', () => {
     expect(writes()).toEqual(['authz.revokeRole']);
   });
 
+  // SMA-931 CodeRabbit thread, self-removal: an admin that removes its own row detaches first.
+  describe('self-removal order', () => {
+    const held = () => [grant(TARGET, 'team_admin'), grant(TARGET, 'team_member'), grant(OTHER, 'team_admin')];
+    const input = { principalPrn: TARGET, nodePrn: TEAM, membershipId: IDS.membership };
+
+    it('self_removal_detaches_before_any_revoke', async () => {
+      world({ grants: held() });
+      const writes = writesSince();
+
+      expect(await removeMember({ ...deps(), callerPrn: TARGET }, input)).toEqual({ ok: true });
+
+      expect(writes()).toEqual(['tenancy.detachMembership', 'authz.revokeRole', 'authz.revokeRole']);
+    });
+
+    it('a_removal_of_another_principal_keeps_revoke_before_detach', async () => {
+      world({ grants: held() });
+      const writes = writesSince();
+
+      expect(await removeMember({ ...deps(), callerPrn: OTHER }, input)).toEqual({ ok: true });
+
+      expect(writes()).toEqual(['authz.revokeRole', 'authz.revokeRole', 'tenancy.detachMembership']);
+    });
+
+    it('an_unknown_caller_keeps_the_spec_order', async () => {
+      world({ grants: held() });
+      const writes = writesSince();
+
+      expect(await removeMember({ ...deps(), callerPrn: null }, input)).toEqual({ ok: true });
+
+      expect(writes()).toEqual(['authz.revokeRole', 'authz.revokeRole', 'tenancy.detachMembership']);
+    });
+
+    it('self_removal_with_a_failed_detach_makes_no_revoke_call', async () => {
+      world({
+        grants: held(),
+        handlers: {
+          'tenancy.detachMembership': () => {
+            throw denial({ correlationId: 'corr-detach' });
+          },
+        },
+      });
+      const writes = writesSince();
+
+      const result = await removeMember({ ...deps(), callerPrn: TARGET }, input);
+
+      if (result.ok) throw new Error('expected a failure');
+      expect(result.error.correlationId).toBe('corr-detach');
+      expect(writes()).toEqual(['tenancy.detachMembership']);
+    });
+
+    it('self_removal_returns_the_error_when_a_revoke_fails_after_the_detach', async () => {
+      world({
+        grants: held(),
+        handlers: {
+          'authz.revokeRole': () => {
+            throw denial({ correlationId: 'corr-revoke' });
+          },
+        },
+      });
+
+      const result = await removeMember({ ...deps(), callerPrn: TARGET }, input);
+
+      if (result.ok) throw new Error('expected a failure');
+      expect(result.error.correlationId).toBe('corr-revoke');
+    });
+
+    it('self_removal_still_refuses_the_last_admin_before_any_write', async () => {
+      world({ grants: [grant(TARGET, 'team_admin')] });
+      const writes = writesSince();
+
+      const result = await removeMember({ ...deps(), callerPrn: TARGET }, input);
+
+      if (result.ok) throw new Error('expected a refusal');
+      expect(consoleRuleOf(result.error)).toBe('last-admin');
+      expect(writes()).toEqual([]);
+    });
+  });
+
   it('remove_form_maps_an_empty_membership_id_to_null', () => {
     const base = { principalPrn: TARGET, nodePrn: TEAM };
     expect(removeMemberForm.parse({ ...base, membershipId: '' }).membershipId).toBeNull();

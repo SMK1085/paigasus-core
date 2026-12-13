@@ -6,8 +6,9 @@
 // that does not parse reaches IAM not at all.
 //
 // The write order never leaves a member without access by accident (spec 7.5): change role grants the new
-// key first, then revokes the old one. Remove revokes every grant at the node, then detaches. The
-// last-admin guard (spec 7.6a) re-reads the admin grants before any write. Two admins can still pass it
+// key first, then revokes the old one. Remove revokes every grant at the node, then detaches. One case
+// reverses that: an admin that removes its OWN row detaches first, because its admin grant may be its only
+// source of the detach permission (SMA-931 CodeRabbit thread, self-removal). The last-admin guard (spec 7.6a) re-reads the admin grants before any write. Two admins can still pass it
 // at the same moment: IAM does not prevent it yet (SMA-932).
 import 'server-only';
 import { z } from 'zod';
@@ -147,9 +148,17 @@ export async function changeRole(deps: { readonly authz: Pick<Authz, 'grantRole'
   return failure === null ? { ok: true } : { ok: false, error: failure };
 }
 
-/** Spec 7.6: revoke every grant of the principal at the node, then detach the membership if there is one. */
+/**
+ * Spec 7.6: revoke every grant of the principal at the node, then detach the membership if there is one.
+ * A self-removal (`callerPrn` is the target) detaches first, then revokes: the revoke could take away the
+ * permission to detach. `callerPrn` comes from the server session, never from the form. null keeps the spec order.
+ */
 export async function removeMember(
-  deps: { readonly tenancy: Pick<IamClients['tenancy'], 'detachMembership'>; readonly authz: Pick<Authz, 'listRoleGrants' | 'revokeRole'> },
+  deps: {
+    readonly tenancy: Pick<IamClients['tenancy'], 'detachMembership'>;
+    readonly authz: Pick<Authz, 'listRoleGrants' | 'revokeRole'>;
+    readonly callerPrn?: string | null;
+  },
   input: RemoveMemberInput,
 ): Promise<ActionResult> {
   const target = resolveTarget(input.nodePrn, input.principalPrn);
@@ -163,11 +172,22 @@ export async function removeMember(
     const refused = await checkLastAdmin(deps.authz, target, adminKey);
     if (refused !== null) return { ok: false, error: refused };
   }
+  const caller = deps.callerPrn === undefined || deps.callerPrn === null ? null : parsePrincipalPrn(deps.callerPrn);
+  const selfRemoval = caller !== null && buildPrincipalPrn(caller.id) === target.principalPrn;
+  const membershipId = input.membershipId;
+  const detach = async (): Promise<ActionResult> => {
+    if (membershipId === null) return { ok: true };
+    const detached = await callIam(() => deps.tenancy.detachMembership({ id: membershipId }));
+    if (!detached.ok && detached.error.presentation === 'not-found') return { ok: true };
+    return toActionResult(detached);
+  };
+  if (selfRemoval) {
+    const detached = await detach();
+    if (!detached.ok) return detached;
+    const failure = await revokeAll(deps.authz, held);
+    return failure === null ? { ok: true } : { ok: false, error: failure };
+  }
   const failure = await revokeAll(deps.authz, held);
   if (failure !== null) return { ok: false, error: failure };
-  if (input.membershipId === null) return { ok: true };
-  const id = input.membershipId;
-  const detached = await callIam(() => deps.tenancy.detachMembership({ id }));
-  if (!detached.ok && detached.error.presentation === 'not-found') return { ok: true };
-  return toActionResult(detached);
+  return detach();
 }

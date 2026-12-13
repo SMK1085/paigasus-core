@@ -64,7 +64,11 @@ const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
 
 // The session read is the one thing an action does before its command, and it needs a Next request
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
-vi.mock('../../lib/console', () => ({ iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, authz, users, outbox } }) }));
+vi.mock('../../lib/console', () => ({
+  iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, authz, users, outbox } }),
+  // The server-side caller: the Remove action reads it from here, never from the form.
+  currentPrincipal: () => Promise.resolve({ ok: true, value: { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0' } }),
+}));
 
 const { addMemberAction, changeRoleAction, createOrganizationAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
@@ -170,6 +174,27 @@ describe('the three member actions', () => {
 
     expect(result).toMatchObject({ ok: false });
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  // The caller PRN is the server's: a form field of the same name cannot make a removal a self-removal.
+  it('Remove passes the server-side caller PRN, not a form value', async () => {
+    const detach = vi.spyOn(tenancy, 'detachMembership');
+    const grants = [{ id: 'g1', roleKey: 'org_member', scopePrn: ORG_PRN, principalPrn: PRINCIPAL_PRN }] as never[];
+    const otherCaller = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000ff';
+    authz.revokeRole.mockClear();
+
+    authz.listRoleGrants.mockResolvedValueOnce({ grants });
+    await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID, callerPrn: PRINCIPAL_PRN }));
+    // The server caller is the target: detach first.
+    expect(detach.mock.invocationCallOrder[0]).toBeLessThan(authz.revokeRole.mock.invocationCallOrder[0] ?? 0);
+
+    detach.mockClear();
+    authz.revokeRole.mockClear();
+    authz.listRoleGrants.mockResolvedValueOnce({ grants: [{ id: 'g2', roleKey: 'org_member', scopePrn: ORG_PRN, principalPrn: otherCaller }] as never[] });
+    await removeMemberAction(null, form({ ...MEMBER_FIELDS, principalPrn: otherCaller, membershipId: MEMBERSHIP_ID, callerPrn: otherCaller }));
+    // The form names the target as the caller, but the server caller differs: the spec order stays.
+    expect(authz.revokeRole.mock.invocationCallOrder[0]).toBeLessThan(detach.mock.invocationCallOrder[0] ?? 0);
+    detach.mockRestore();
   });
 
   it('Remove also revalidates when the detach fails', async () => {
