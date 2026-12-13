@@ -6,15 +6,48 @@ language: 'rust'
 
 # Every in-tree dependency, hand-written: Moon does not resolve a `workspace = true` dependency.
 dependsOn:
+  # SMA-921: the Postgres tests apply the real agent-host migrations (a dev-dependency).
+  # The dev-dependency is `{ workspace = true }`, which Moon does not resolve, so the edge is
+  # hand-written. A plain `path` dev-dependency would make Moon infer a `development` edge, and
+  # the layer rule refuses an application that depends on an application in that scope. Moon
+  # keeps the `build` scope here, and `^:build` still schedules the upstream build.
+  - id: 'paigasus-agent-host-rs'
+    scope: 'build'
   - 'paigasus-egress-core-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-observability-rs'
+  - 'paigasus-tls-rs'
   - 'paigasus-test-docker-rs'
 
 # The transitive dependsOn closure's sources, consumed by build/test/lint via
 # `@group(upstreams)` in .moon/tasks/rust.yml. Asserted by repo:affected-smoke's A6.
 fileGroups:
   upstreams:
+    # SMA-921: the dev-dependency on the agent host, and its closure.
+    - '/rs/crates/services/paigasus-agent-host/src/**/*'
+    - '/rs/crates/services/paigasus-agent-host/Cargo.toml'
+    - '/rs/crates/libs/paigasus-agent-host-core/src/**/*'
+    - '/rs/crates/libs/paigasus-agent-host-core/Cargo.toml'
+    - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
+    - '/rs/crates/libs/paigasus-cloudevents/Cargo.toml'
+    - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
+    - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
+    - '/rs/crates/libs/paigasus-iam-core/src/**/*'
+    - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
+    - '/rs/crates/libs/paigasus-nats-creds/src/**/*'
+    - '/rs/crates/libs/paigasus-nats-creds/Cargo.toml'
+    - '/rs/crates/libs/paigasus-net-guard/src/**/*'
+    - '/rs/crates/libs/paigasus-net-guard/Cargo.toml'
+    - '/rs/crates/libs/paigasus-proto-derive/src/**/*'
+    - '/rs/crates/libs/paigasus-proto-derive/Cargo.toml'
+    - '/rs/crates/libs/paigasus-proto/src/**/*'
+    - '/rs/crates/libs/paigasus-proto/Cargo.toml'
+    - '/rs/crates/libs/paigasus-service-info/src/**/*'
+    - '/rs/crates/libs/paigasus-service-info/Cargo.toml'
+    - '/rs/crates/libs/paigasus-telemetry/src/**/*'
+    - '/rs/crates/libs/paigasus-telemetry/Cargo.toml'
+    - '/rs/crates/libs/paigasus-tls/src/**/*'
+    - '/rs/crates/libs/paigasus-tls/Cargo.toml'
     - '/rs/crates/libs/paigasus-egress-core/src/**/*'
     - '/rs/crates/libs/paigasus-egress-core/Cargo.toml'
     # Transitive through observability's `dependsOn` on the kernel.

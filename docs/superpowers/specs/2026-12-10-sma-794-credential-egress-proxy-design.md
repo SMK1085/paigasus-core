@@ -7,8 +7,9 @@ SMA-792 (delivery settings: the owner path), SMA-413 (Helikon `ExecutionBackend`
 (MCP gateway, backlog), SMA-912 (ADR-0029: `aws-lc-rs` is the one crypto provider; not merged on
 2026-12-10), Helikon ADR-14 (tool sandboxing; "Helikon owns the egress policy").
 
-Status: revision 3, for Gate 1. Revision 1 was changed by the builder check and the first
-adversarial challenge; revision 2 by the second challenge. §15 and §16 list the changes.
+Status: revision 3, approved at Gate 1 on 2026-12-10. Revision 1 was changed by the builder check
+and the first adversarial challenge; revision 2 by the second challenge. §15 and §16 list the
+changes. On 2026-12-12, N3 was corrected: SMA-911 already deploys the agent host in the chart.
 
 ## 1. Intent
 
@@ -54,11 +55,14 @@ of an agent. That decides the mechanism: the proxy terminates TLS with a certifi
 - N1. A "connect your account" OAuth flow (authorize redirect, callback, PKCE, consent).
 - N2. A remote sandbox backend for platforms without user namespaces (EKS and ECS on Fargate,
   GKE Autopilot). There the Bash tool is not available in this version.
-- N3. The Helm deployment of the agent host, and a separate deployment of the API and the
-  workers. The chart does not deploy the agent host today, and its image has no release chain.
-  This issue documents the pod requirements in the runbook and tests the container settings
-  with Docker (§11.4). A kind test of the whole pod belongs to that follow-up issue, which also
-  brings the agent host, IAM and a model stub into kind.
+- N3. The `egress-proxy` sidecar in the Helm chart, and a separate deployment of the API and
+  the workers. SMA-911 already deploys the agent host in `charts/paigasus` (the `agentHost`
+  block, off by default) and gives its image the release chain `agent-host`. The chart does not
+  deploy the sidecar, and the sidecar image has no release chain. This issue documents the pod
+  requirements in the runbook and tests the container settings with Docker (§11.4). The
+  follow-up SMA-924 adds the sidecar to the agent-host pod, its release chain, the pod settings
+  of §10.2 and a kind test of the whole pod. That test also brings IAM and a model stub into
+  kind. The separate API deployment is not in SMA-924 unless its plan adds it.
 - N4. MCP clients. Core has none (SMA-756). A future MCP client must use the sidecar (§10.4).
 - N5. KMS and OpenBao adapters for the key-encryption key. The `Sealer`/`Unsealer` ports allow
   them.

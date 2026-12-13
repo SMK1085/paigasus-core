@@ -18,6 +18,10 @@ manifest sets `publish = false`.
   column `agent.egress_domains`. An older binary does not start on a database that has m0012. See
   "Credentials" and "Rollback" in the README.
 - The agent API field `egress_domains`, on REST and gRPC.
+- The control reply of the egress sidecar has a new shape (SMA-921). A reply is `ok` with one of
+  `sealed`, `registered` or `unregistered`, or `error` with a `code`. The agent host maps `ok.sealed`
+  to a sealed blob. It maps another `ok` answer to `Unavailable`. It maps the new codes `capacity`,
+  `refused` and `store_unavailable` to a refusal with the code text, like the existing codes.
 - The IAM actions `ManageCredentials` and `ReadCredentials`. The starter policy revision is 13.
 
 ## [0.5.0] - 2026-12-11

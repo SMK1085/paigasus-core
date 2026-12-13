@@ -336,6 +336,27 @@ pub const AGENT_HOST_TOOL_DECISIONS_TOTAL: &str = "agent_host_tool_decisions_tot
 pub const AGENT_HOST_TOOL_DECISION_SECONDS: &str = "agent_host_tool_decision_seconds";
 /// Decision records that the agent host could not write. Each one gave a Deny. No label.
 pub const AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL: &str = "agent_host_tool_decision_record_failures_total";
+// The egress-proxy sidecar (SMA-921, spec §8.10). No label holds an org, a principal, a host or a
+// credential id.
+/// Requests through a run proxy. Label: `outcome` (the `Outcome` strings of `paigasus-egress-core`).
+pub const AGENT_HOST_EGRESS_REQUESTS_TOTAL: &str = "agent_host_egress_requests_total";
+/// Credentials left out of a run at registration or at a reload. Label: `reason` (`unknown_key`,
+/// `auth_failed`, `invalid_binding`).
+pub const AGENT_HOST_EGRESS_CREDENTIALS_SKIPPED_TOTAL: &str = "agent_host_egress_credentials_skipped_total";
+/// OAuth token refreshes. Label: `outcome` (`ok`, `reused`, `invalid_grant`, `error`, `commit_failed`).
+pub const AGENT_HOST_EGRESS_REFRESHES_TOTAL: &str = "agent_host_egress_refreshes_total";
+/// The runs that the sidecar holds. A gauge. No label.
+pub const AGENT_HOST_EGRESS_RUNS_REGISTERED: &str = "agent_host_egress_runs_registered";
+/// Refused `RegisterRun` calls. Label: `reason` (`refused`, `capacity`, `store_unavailable`,
+/// `bad_request`, `internal`).
+pub const AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL: &str = "agent_host_egress_registration_failures_total";
+/// Credential rows in each state. A gauge. Label: `state`.
+pub const AGENT_HOST_EGRESS_CREDENTIALS: &str = "agent_host_egress_credentials";
+/// Denied-request log lines that the per-run rate limit dropped. No label.
+pub const AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL: &str = "agent_host_egress_log_lines_dropped_total";
+/// 1 while every run of the sidecar is suspended (the store checks fail, or the re-check task
+/// ended), else 0. A gauge. No label.
+pub const AGENT_HOST_EGRESS_SUSPENDED: &str = "agent_host_egress_suspended";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -747,6 +768,14 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_TOOL_DECISIONS_TOTAL,
     AGENT_HOST_TOOL_DECISION_SECONDS,
     AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
+    AGENT_HOST_EGRESS_REQUESTS_TOTAL,
+    AGENT_HOST_EGRESS_CREDENTIALS_SKIPPED_TOTAL,
+    AGENT_HOST_EGRESS_REFRESHES_TOTAL,
+    AGENT_HOST_EGRESS_RUNS_REGISTERED,
+    AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL,
+    AGENT_HOST_EGRESS_CREDENTIALS,
+    AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL,
+    AGENT_HOST_EGRESS_SUSPENDED,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -883,6 +912,22 @@ mod tests {
             AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
             AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
             AGENT_HOST_RUN_REPORTS_TOTAL,
+        ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_egress_families_are_registered() {
+        for name in [
+            AGENT_HOST_EGRESS_REQUESTS_TOTAL,
+            AGENT_HOST_EGRESS_CREDENTIALS_SKIPPED_TOTAL,
+            AGENT_HOST_EGRESS_REFRESHES_TOTAL,
+            AGENT_HOST_EGRESS_RUNS_REGISTERED,
+            AGENT_HOST_EGRESS_REGISTRATION_FAILURES_TOTAL,
+            AGENT_HOST_EGRESS_CREDENTIALS,
+            AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL,
+            AGENT_HOST_EGRESS_SUSPENDED,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

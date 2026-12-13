@@ -148,9 +148,12 @@ fn check_syntax(host: &str) -> Result<(), HostError> {
         None if host.contains('*') => return Err(HostError::WildcardNotSingleLabel),
         None => host,
     };
-    // An all-number or `0x` last label is a number form of an IPv4 address (`2130706433`, `0x7f.1`).
+    // An all-number last label, or `0x` and then only hex digits (none is allowed: a URL parser
+    // reads `0x` as 0), is a number form of an IPv4 address (`2130706433`, `0x7f.1`). A label such
+    // as `0xlab` is a name.
     let last = base.rsplit('.').next().unwrap_or_default();
-    if !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x")) {
+    let hex_form = last.strip_prefix("0x").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || hex_form) {
         return Err(HostError::IpLiteral);
     }
     if host.len() > 253 || host.split('.').count() < 2 {
@@ -160,6 +163,14 @@ fn check_syntax(host: &str) -> Result<(), HostError> {
         return Err(HostError::InvalidLabel);
     }
     Ok(())
+}
+
+/// Syntax check for a concrete DNS name: the rules of a host pattern with no wildcard.
+pub fn check_dns_name(host: &str) -> Result<(), HostError> {
+    if host.contains('*') {
+        return Err(HostError::WildcardNotAllowed);
+    }
+    check_syntax(host)
 }
 
 fn valid_label(label: &str) -> bool {
@@ -172,6 +183,9 @@ pub fn parse_host_pattern(host: &str, port: u16, rules: &HostRules<'_>) -> Resul
         return Err(HostError::WildcardNotAllowed);
     }
     check_syntax(host)?;
+    if port == 0 {
+        return Err(HostError::InvalidPort);
+    }
     if let Some(base) = host.strip_prefix("*.") {
         if psl::is_public_suffix(base) {
             return Err(HostError::PublicSuffixBase);
@@ -376,6 +390,35 @@ mod tests {
         assert_eq!(json, "\"*.x.com:443\"");
         assert_eq!(serde_json::from_str::<HostPattern>(&json).unwrap(), x);
         assert!(serde_json::from_str::<HostPattern>("\"A.x.com:443\"").is_err());
+    }
+
+    #[test]
+    fn port_0_is_refused_before_the_port_list() {
+        assert_eq!(
+            parse_host_pattern(
+                "a.x.com",
+                0,
+                &HostRules {
+                    allow_wildcard: false,
+                    allowed_ports: &[0, 443]
+                }
+            ),
+            Err(HostError::InvalidPort)
+        );
+    }
+
+    #[test]
+    fn a_label_that_starts_with_0x_is_a_name_unless_it_is_hex() {
+        assert_eq!(check_dns_name("api.0xlab"), Ok(()));
+        for h in ["0x7f.1", "a.0x7f", "a.0x"] {
+            assert_eq!(check_dns_name(h), Err(HostError::IpLiteral), "{h}");
+        }
+    }
+
+    #[test]
+    fn check_dns_name_has_no_wildcard() {
+        assert_eq!(check_dns_name("*.x.com"), Err(HostError::WildcardNotAllowed));
+        assert_eq!(check_dns_name("api.x.com"), Ok(()));
     }
 
     #[test]
