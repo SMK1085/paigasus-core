@@ -84,11 +84,11 @@ async fn the_deferred_503_carries_correlation_headers_but_the_probes_do_not() {
 
 /// SMA-571 D7 — the single most consequential assertion in this change.
 ///
-/// `paigasus-gateway`'s readiness probe classifies IAM's gRPC replies
-/// (`gateway/src/adapters/http/mod.rs:146-150`): `Unavailable`/`DeadlineExceeded`/`Internal` mean
-/// NOT ready, and **anything else — including `Unimplemented` — means READY**. `Routes::default()`
-/// installs an `unimplemented` fallback, so a boot router that merely mounts health would make the
-/// gateway report ready against a migrating IAM: AC 2 broken, and it would look like a fix.
+/// The readiness probe of `paigasus-gateway` classifies IAM's gRPC replies (`readyz` in
+/// `gateway/src/adapters/http/mod.rs`). Every version reads `Unavailable` as NOT ready, but version
+/// 0.4.0 and before read **`Unimplemented` as READY**. `Routes::default()`
+/// installs an `unimplemented` fallback, so a boot router that merely mounts health would make such
+/// a gateway report ready against a migrating IAM: AC 2 broken, and it would look like a fix.
 ///
 /// A bare HTTP 503 is equally wrong — no gRPC client can interpret it. So this asserts the wire
 /// shape, not a status code.
@@ -118,8 +118,8 @@ async fn the_grpc_fallback_is_a_wellformed_unavailable_not_unimplemented() {
     assert_eq!(
         resp.headers()["grpc-status"],
         "14",
-        "must be UNAVAILABLE (14). UNIMPLEMENTED (12) is Routes::default()'s own fallback and the \
-         gateway reads it as READY — see gateway/src/adapters/http/mod.rs:150"
+        "must be UNAVAILABLE (14). UNIMPLEMENTED (12) is Routes::default()'s own fallback and a \
+         gateway of version 0.4.0 or before reads it as READY"
     );
 
     // Decode the `Status` back off the wire response — `into_http` puts `grpc-status-details-bin`

@@ -135,7 +135,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 
 | metric | type | labels | meaning / expected range |
 |---|---|---|---|
-| `gateway_iam_calls_total` | counter | `operation`, `result` | Every call the gateway's auth middleware makes to IAM — from **either** `require_iam_auth` (the chat path: `introspect` + `authorize`) **or** `require_authenticated` (SMA-505's capability-discovery path: `introspect`, then `introspect_token` on failure; never `authorize` — that path performs no authorization). `operation` ∈ `introspect` (`IntrospectApiKey`, either middleware) / `introspect_token` (`Introspect`, `require_authenticated` only) / `authorize` (`IsAuthorized` self-query, `require_iam_auth` only — §4 gateway-M0 design §4.3). `result` ∈ `ok` / `denied` (authz `allowed == false`; `Unauthenticated` from either introspect call; OR, on `introspect_token` only, a VALIDATED OIDC identity IAM reports as unprovisioned — `require_authenticated` deliberately accepts that case, SMA-505 D5) / `unavailable` (IAM transport/connection failure — maps to a `503` to the caller) / `error` (any other IAM-side error, maps to `500` on the chat path or `401`/`503` on the discovery path). **`{operation="introspect", result="denied"}` is expected-non-zero, not a symptom:** `require_authenticated` always tries the API-key introspect first, so every legitimate OIDC discovery call increments it once before its `introspect_token` call succeeds — normal traffic. No alert reads `result="denied"` for either operation (see `GatewayIamDependencyUnavailable` below, `result="unavailable"` only). |
+| `gateway_iam_calls_total` | counter | `operation`, `result` | Every call the gateway's auth middleware makes to IAM — from **either** `require_iam_auth` (the chat path: `introspect` + `authorize`) **or** `require_authenticated` (SMA-505's capability-discovery path: `introspect`, then `introspect_token` on failure; never `authorize` — that path performs no authorization). `operation` ∈ `introspect` (`IntrospectApiKey`, either middleware) / `introspect_token` (`Introspect`, `require_authenticated` only) / `authorize` (`IsAuthorized` self-query, `require_iam_auth` only — §4 gateway-M0 design §4.3). `result` ∈ `ok` / `denied` (authz `allowed == false`; `Unauthenticated` from either introspect call; OR, on `introspect_token` only, a VALIDATED OIDC identity IAM reports as unprovisioned — `require_authenticated` deliberately accepts that case, SMA-505 D5) / `unavailable` (IAM transport/connection failure: a connect error, or the gRPC code `Unavailable`, `DeadlineExceeded`, `Cancelled` or `Unknown` — maps to a `503` to the caller) / `error` (any other IAM-side error: maps to a `503`, except `PermissionDenied`, which maps to `401`, or to `500` when the authorize call is refused for another reason than an inactive or unprovisioned principal). **`{operation="introspect", result="denied"}` is expected-non-zero, not a symptom:** `require_authenticated` always tries the API-key introspect first, so every legitimate OIDC discovery call increments it once before its `introspect_token` call succeeds — normal traffic. No alert reads `result="denied"` for either operation (see `GatewayIamDependencyUnavailable` below, `result="unavailable"` only). |
 | `gateway_iam_call_duration_seconds` | histogram | `operation` | Latency of each IAM call, from the same middleware call sites. |
 | `gateway_upstream_requests_total` | counter | `status_class`, `endpoint` | One increment per upstream call (OpenAI or Anthropic). `endpoint` is `chat_completions` or `responses` (SMA-769), or, for the Anthropic upstream (SMA-750), `messages`, `messages_count_tokens` or `models`. `status_class` derived from the upstream HTTP status (`2xx`/`4xx`/`5xx`). **Streaming caveat (TTFB):** for `stream: true` this only covers the initial POST/headers exchange — `OpenAiClient::chat_completion` returns as soon as the response head arrives, and the SSE body streams lazily afterward. A mid-stream terminal SSE error (emitted as a `data: {"error":…}` event, §5 gateway-m0 spec) happens **past** this measured boundary and is **not** counted here. |
 | `gateway_upstream_request_duration_seconds` | histogram | — | Upstream call latency — same TTFB caveat as above; do not read this as end-to-end stream duration. |
@@ -1605,7 +1605,9 @@ emails. Also know these facts:
   key to itself. Either way it becomes `platform_admin`. Do not grant the action to anyone who
   must not hold `platform_admin`.
 - `UnlinkExternalIdentity` alone can lock out any user. An unlink of the last identity of a user
-  locks that user out until a new link exists. A repeated unlink gives `404`.
+  locks that user out until a new link exists. A repeated unlink gives `404`. An unlinked user
+  still counts as an admin of its nodes. See
+  [Replace or contain the last admin of a node](#replace-or-contain-the-last-admin-of-a-node-sma-932).
 - An unlink of a `bootstrapAdmins` key does not revoke the `platform_admin` grant that the key
   seeded. A new link of that key gives a second user the grant.
 - A caller that signed in with an API key has no identity, so the own-identity guard does not
@@ -1643,6 +1645,97 @@ emails. Also know these facts:
   (SMA-707). IAM writes an `info` line for the refusal instead. The line starts with
   `request refused: the identity is not provisioned` and names the issuer.
 - **An IAM binary older than SMA-698.** The series does not exist.
+
+### Replace or contain the last admin of a node (SMA-932)
+
+**Meaning.** `RevokeRole` gives `409 last-admin` (gRPC `FAILED_PRECONDITION`) when the grant
+belongs to the last active admin of a node. The rule covers `org_admin` at an organization,
+`team_admin` at a team and `project_admin` at a project. Nobody can bypass it, also not a
+`platform_admin`. A disabled holder, such as an archived service account, does not count. An
+admin of a higher node does not count.
+
+The first direct `team_admin` or `project_admin` can be replaced, not removed. While that holder
+is active, IAM refuses the revoke until another active principal holds the role.
+
+`$IAM` and `$TOKEN` are the variables of the identity-link steps in
+[`IamJitProvisioningFailures`](#iamjitprovisioningfailures--iam-refused-just-in-time-provisioning-warning).
+
+**Replace an admin:**
+1. List the admins of the node. Note the `id` of the old grant. For a team use `team_admin`, and
+   for a project use `project_admin`, here and in step 2.
+
+   ```bash
+   curl -sS -G "$IAM/v1/authz/role-grants" -H "Authorization: Bearer $TOKEN" \
+     --data-urlencode "scope_prn=<node-prn>" --data-urlencode "role_key=org_admin" \
+     --data-urlencode "limit=200"
+   ```
+2. Grant the role to the new admin (`GrantRole`).
+
+   ```bash
+   curl -sS -X POST "$IAM/v1/authz/role-grants" \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     --data '{"principal_prn": "<new-admin-prn>", "role_key": "org_admin", "scope_prn": "<node-prn>"}'
+   ```
+3. Make sure that the new admin can sign in. IAM does not check this. A user with no linked
+   identity still counts as an admin. A service account with no valid API key also counts. So IAM
+   can permit the revoke of the last admin who can sign in.
+4. Revoke the old grant (`RevokeRole`).
+
+   ```bash
+   curl -sS -w '%{http_code}\n' -X DELETE "$IAM/v1/authz/role-grants/<grant-id>" \
+     -H "Authorization: Bearer $TOKEN"
+   ```
+
+   Make sure that the status is `204`. Any other status means that the grant can still exist.
+
+**Contain a compromised last admin.** Stop the access **before** you grant the role to another
+principal. Otherwise the compromised admin can revoke the new grant first. Your revoke then gives
+`last-admin`.
+
+1. Stop the access.
+   - **Service account:** archive it (`ArchiveServiceAccount`). IAM then refuses all its API keys.
+
+     ```bash
+     curl -sS -w '%{http_code}\n' -X DELETE "$IAM/v1/service-accounts/<principal-uuid>" \
+       -H "Authorization: Bearer $TOKEN"
+     ```
+
+     Make sure that the status is `204`. With any other status, do **not** continue: the account
+     can still be active. Correct the cause and send the request again. A repeat is safe.
+
+     Then wait for `api_keys.introspect_cache.ttl_secs` (default 30 s). A cached key can work
+     until then, for example on another replica with the `memory` cache.
+   - **User:** first look for a `zones.iam.backend.bootstrapAdmins` key of this user. If there is
+     one, remove it from the configuration and restart IAM **before** you unlink. Otherwise the user
+     can sign in with a changed email, and JIT gives the new user a `platform_admin` grant. The
+     removal of the key does not revoke a grant.
+
+     Then, as a `platform_admin`, find the user with `POST /v1/users/find-by-email`. Unlink
+     every entry of `external_identities` with
+     `POST /v1/users/<principal-uuid>/external-identities/<identity-id>/unlink`. The body needs a
+     `reason`, as in the C3 example above. Then find the user again, and check that
+     `external_identities` is empty.
+
+     IAM reads the identity on each request. So a live access token stops at the next request. A
+     request that IAM already accepted can finish.
+
+     IAM refuses a new login while the email is the same. With a different email, JIT can make a
+     new user. That user does not have the old grants.
+2. Find and remove other access that the compromised admin made. An admin can grant roles to other
+   principals, and can issue API keys for service accounts. Step 1 does not remove them.
+   - Read the audit log by `actor`, as in "Reverse a wrong link" above. An audit row of `GrantRole`
+     does not name the principal that got the role. Only the grant list names it.
+   - List the grants of the node and of each node below it, without `role_key`. If the user had a
+     `bootstrapAdmins` key, also list the `platform_admin` grants at Root. A list returns 50
+     rows when you send no `limit`. Send `limit=200`, the maximum. Then increase `offset` by 200
+     until a page has fewer than 200 rows.
+   - Stop the access of each unexpected holder as in step 1. Then revoke its grants. Revoke each
+     unexpected API key. Do this **before** step 3: such a holder can revoke the new grant too.
+   - If IAM refuses one of these revokes with `last-admin`, do step 3 first. Then revoke again.
+3. Do steps 2 to 4 of "Replace an admin".
+4. Remove the other grants and the memberships of the compromised user in the organization. An
+   unlinked user stays active. While it has a membership or a grant there, an agent run for that
+   user still passes the principal check at its start.
 
 ### `IamRedisBreakerOpen` — Redis circuit breaker is not closed (warning)
 
@@ -1786,6 +1879,18 @@ fetches use `tool_policy.load_timeout_ms`. They take only the TCP connect limit 
 handshake limit from this key. One request can make up to three IAM calls in sequence (the API key
 check, the OIDC token check and the authorization). So the total wait of one request can be more
 than one limit.
+
+The gateway also counts the gRPC codes `Cancelled` and `Unknown` as `unavailable`. A call gets one
+of them when the peer closes the connection during the call.
+
+The IAM channel sends an HTTP/2 keep-alive PING after 10 s without traffic, and it closes the
+connection when no answer comes within 5 s. So after a silent connection loss the gateway needs at
+most about 15 s to close the dead connection, and the next call opens a new connection. A proxy
+between the gateway and IAM must allow one PING in 10 s.
+
+The `/readyz` route of the gateway reads its IAM call with the same error mapping as a real
+request. Its probe token fails before IAM reads the database. So `/readyz` can give `200` while
+the IAM database is down and real requests get a `503`.
 
 ### `GatewayUpstreamErrors` — elevated OpenAI upstream 5xx ratio (warning)
 

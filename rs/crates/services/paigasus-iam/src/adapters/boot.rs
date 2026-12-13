@@ -241,9 +241,9 @@ async fn migrating_response(_req: axum::extract::Request) -> Result<axum::respon
 /// `fallback_service` rather than `fallback`.
 ///
 /// **Why the override must exist at all.** `Routes::default()`'s own fallback answers
-/// `UNIMPLEMENTED` — and `paigasus-gateway`'s readiness probe
-/// (`gateway/src/adapters/http/mod.rs:146-150`) reads `UNIMPLEMENTED` as READY. Left in place, a
-/// migrating replica would look ready to the gateway: AC 2 broken, while looking like a fix (see
+/// `UNIMPLEMENTED` — and the readiness probe of an older `paigasus-gateway` (0.4.0 and before,
+/// `readyz` in `gateway/src/adapters/http/mod.rs`) reads `UNIMPLEMENTED` as READY. Left in place, a
+/// migrating replica would look ready to such a gateway: AC 2 broken, while looking like a fix (see
 /// `the_grpc_fallback_is_a_wellformed_unavailable_not_unimplemented`).
 pub fn boot_grpc_routes<H>(slot: BootSlot, health: tonic_health::pb::health_server::HealthServer<H>) -> tonic::service::Routes
 where
@@ -273,10 +273,10 @@ async fn deferred_grpc_fallback(State(slot): State<BootSlot>, req: axum::extract
         // details") — carrying the SAME registered `MIGRATING` reason the HTTP fallback puts in
         // its error envelope, so the two transports report one machine-readable picture of the
         // same condition rather than an HTTP client getting a decodable code and a gRPC client
-        // getting nothing. `Code::Unavailable` is non-negotiable: `paigasus-gateway`'s readiness
-        // probe (`gateway/src/adapters/http/mod.rs:146-150`) classifies `Unavailable` as NOT
-        // ready and everything else — `Unimplemented` included — as ready, and `ErrorDetails`
-        // rides in a trailer/header that classification never inspects, so attaching it cannot
+        // getting nothing. `Code::Unavailable` is non-negotiable: every version of
+        // `paigasus-gateway`'s readiness probe (`readyz` in `gateway/src/adapters/http/mod.rs`)
+        // classifies it as NOT ready, but version 0.4.0 and before read `Unimplemented` as ready.
+        // The probe does not read the `ErrorDetails` of an `Unavailable`, so attaching them cannot
         // change which arm the gateway takes.
         None => {
             let (reason, message) = MIGRATING;

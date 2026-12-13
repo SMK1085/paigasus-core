@@ -281,6 +281,11 @@ fn attach_credential<T>(req: &mut Request<T>, caller: &CallerCredential) -> Resu
     Ok(())
 }
 
+/// The time of an idle HTTP/2 connection before the client sends a keep-alive PING.
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// The time the client waits for the answer to a PING before it closes the connection.
+const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Build the shared tonic [`Channel`] from config. `connect_lazy` defers the TCP handshake to the
 /// first RPC, so an IAM that is unreachable at boot doesn't fail startup. TLS material, however,
 /// IS assembled eagerly here (tonic builds the TLS connector when `tls_config` is called), so a
@@ -296,6 +301,19 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
     // `IamPolicySource`, which shares this channel and has no `bounded` call.
     let call_timeout = Duration::from_millis(cfg.call_timeout_ms);
     let endpoint = endpoint.connect_timeout(call_timeout);
+    // HTTP/2 keep-alive. After a silent connection loss (a peer or a NAT that drops state with no
+    // FIN or RST) every call would hit `bounded` until TCP gives up, which takes minutes.
+    // `keep_alive_while_idle` is required: `bounded` drops the stream (2 s by default) before a PING
+    // is due, so the connection looks idle. Without it hyper sends no PING. With it, hyper sends a
+    // PING after `KEEP_ALIVE_INTERVAL` of silence and closes the connection when no answer comes
+    // within `KEEP_ALIVE_TIMEOUT`. The channel then reconnects on the next call. The peer is our
+    // IAM (tonic), which does not limit PINGs. A proxy in between that limits PINGs must allow one
+    // per 10 s. `IamPolicySource` shares this channel and gains the same recovery. There is no
+    // config key.
+    let endpoint = endpoint
+        .http2_keep_alive_interval(KEEP_ALIVE_INTERVAL)
+        .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
+        .keep_alive_while_idle(true);
 
     let endpoint = match &cfg.tls {
         // Explicit loopback opt-out (G3's `validate` already proved the host is loopback): plain
@@ -792,6 +810,130 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         addr
+    }
+
+    /// A TCP proxy to `target`. [`BlackholeProxy::black_hole`] stops the forwarding of every
+    /// EXISTING connection in both directions and keeps its sockets open (no FIN, no RST). That is
+    /// a silent connection loss. A NEW connection forwards normally.
+    struct BlackholeProxy {
+        addr: std::net::SocketAddr,
+        accepted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        epoch: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl BlackholeProxy {
+        async fn start(target: std::net::SocketAddr) -> Self {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let epoch = Arc::new(AtomicUsize::new(0));
+            let (accepted_in, epoch_in) = (accepted.clone(), epoch.clone());
+            tokio::spawn(async move {
+                while let Ok((client, _)) = listener.accept().await {
+                    accepted_in.fetch_add(1, Ordering::SeqCst);
+                    let born = epoch_in.load(Ordering::SeqCst);
+                    let Ok(upstream) = tokio::net::TcpStream::connect(target).await else { continue };
+                    let (mut client_r, mut client_w) = client.into_split();
+                    let (mut up_r, mut up_w) = upstream.into_split();
+                    let (e1, e2) = (epoch_in.clone(), epoch_in.clone());
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 16 * 1024];
+                        while let Ok(n) = client_r.read(&mut buf).await {
+                            if n == 0 {
+                                break;
+                            }
+                            if e1.load(Ordering::SeqCst) != born {
+                                // Black hole: drop the data and hold both sockets open.
+                                let _hold = (client_r, up_w);
+                                std::future::pending::<()>().await;
+                                return;
+                            }
+                            if up_w.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 16 * 1024];
+                        while let Ok(n) = up_r.read(&mut buf).await {
+                            if n == 0 {
+                                break;
+                            }
+                            if e2.load(Ordering::SeqCst) != born {
+                                let _hold = (up_r, client_w);
+                                std::future::pending::<()>().await;
+                                return;
+                            }
+                            if client_w.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            });
+            Self { addr, accepted, epoch }
+        }
+
+        fn black_hole(&self) {
+            self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn accepted(&self) -> usize {
+            self.accepted.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// After a silent connection loss, the keep-alive PING must close the idle connection, and the
+    /// channel must reconnect on the next call. The test runs in real time through
+    /// `IamClient::connect`, and it makes NO call during the wait: `bounded` has dropped the
+    /// stream of the last call, so the connection is idle and only `keep_alive_while_idle` lets
+    /// the PING go out.
+    #[tokio::test]
+    async fn a_silently_lost_connection_is_replaced_after_the_keep_alive_timeout() {
+        let server = delayed_answer_server(Duration::ZERO).await;
+        let proxy = BlackholeProxy::start(server).await;
+        // More than `SHORT_MS`, because a slow CI host must still answer in time. One retry window
+        // plus one call must stay below `KEEP_ALIVE_TIMEOUT` (see the window below).
+        let mut cfg = loopback(proxy.addr);
+        cfg.call_timeout_ms = 1000;
+        let client = IamClient::connect(&cfg).await.expect("lazy connect");
+
+        client.introspect_api_key("tok").await.expect("the first call must succeed");
+        assert_eq!(proxy.accepted(), 1, "one connection so far");
+
+        proxy.black_hole();
+        let lost = client.introspect_api_key("tok").await;
+        match lost {
+            Err(IamError::Rpc(status)) => assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "the loss must be silent: {status:?}"),
+            other => panic!("the loss must be silent (DeadlineExceeded), got {other:?}"),
+        }
+        assert_eq!(proxy.accepted(), 1, "no new connection yet");
+
+        tokio::time::sleep(KEEP_ALIVE_INTERVAL + KEEP_ALIVE_TIMEOUT + Duration::from_secs(3)).await;
+
+        // The retry window must be SHORTER than `KEEP_ALIVE_TIMEOUT`. Else a first call after the
+        // wait could start a PING itself (the interval has passed), and that PING would close the
+        // connection inside the window with `keep_alive_while_idle(false)`. The test would then
+        // pass without the idle PING.
+        let window = KEEP_ALIVE_TIMEOUT - Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + window;
+        let mut last = None;
+        let recovered = loop {
+            match client.introspect_api_key("tok").await {
+                Ok(_) => break true,
+                Err(err) => last = Some(err),
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        assert!(recovered, "the channel did not recover after the keep-alive timeout: {last:?}");
+        assert_eq!(proxy.accepted(), 2, "recovery needs a second connection through the proxy");
     }
 
     /// IAM can wait up to `AUDIT_WRITE_ALLOWANCE` for its audit insert after the decision. A

@@ -185,6 +185,34 @@ async fn role_grant_lifecycle_over_http() {
     assert!(listed_after.as_array().unwrap().is_empty());
 }
 
+/// SMA-932: the creator of an organization holds its only `org_admin` grant and cannot revoke it.
+#[tokio::test]
+async fn revoke_of_the_last_org_admin_over_http_is_a_conflict() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db).await;
+    let token = idp.bearer("last-admin-http", Some("last-admin-http@example.com"), "paigasus", 3600);
+    provision_platform_admin(&state, &token).await;
+    let (status, created) = send(&app, "POST", "/v1/organizations", Some(json!({"slug": "last-admin", "name": "Last Admin"})), Some(token.as_str())).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let org_prn = created["organization"]["prn"].as_str().expect("organization.prn");
+    let grants_of_org = format!("/v1/authz/role-grants?scope_prn={}", q(org_prn));
+    let (status, before) = send(&app, "GET", &grants_of_org, None, Some(token.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before.as_array().unwrap().len(), 1, "{before}");
+    assert_eq!(before[0]["role_key"], "org_admin");
+    let grant_id = before[0]["id"].as_str().expect("id");
+
+    let (status, body) = send(&app, "DELETE", &format!("/v1/authz/role-grants/{grant_id}"), None, Some(token.as_str())).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "last-admin");
+    let (status, after) = send(&app, "GET", &grants_of_org, None, Some(token.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after, before);
+}
+
 #[tokio::test]
 async fn is_authorized_rejects_an_unknown_action_and_a_malformed_prn() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
