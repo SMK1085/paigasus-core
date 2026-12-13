@@ -4,7 +4,7 @@
 // principal, then filter, sort, count and decide the controls of a row. No IO.
 import 'server-only';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { first } from '../../../../lib/paging';
+import { first, parseOffset, parseSearchText } from '../../../../lib/paging';
 import type { UserRow } from '../../../../lib/users';
 import { AGENT_HOST_ROLE, LEVEL_ROLE_KEYS, displayName, type NodeLevel } from './roles';
 
@@ -101,6 +101,17 @@ export function parseRoleFilter(raw: string | readonly string[] | undefined): { 
   if (ROLE_KEY_PATTERN.test(value)) return { ok: true, filter: { kind: 'role', roleKey: value } };
   return { ok: false, error: roleFilterInvalid() };
 }
+
+/** The query string of a Members page: `q`, `role` and `offset`. A refused `q` or `role` is an error. */
+export function parseMembersQuery(search: Readonly<Record<string, string | string[] | undefined>>): { ok: true; query: MembersQueryValues } | { ok: false; error: PaigasusError } {
+  const q = parseSearchText(search.q);
+  if (!q.ok) return q;
+  const role = parseRoleFilter(search.role);
+  if (!role.ok) return role;
+  return { ok: true, query: { q: q.text, role: role.filter, offset: parseOffset(search.offset) } };
+}
+
+export type MembersQueryValues = { readonly q: string; readonly role: RoleFilter; readonly offset: number };
 
 export function filterMembers(rows: readonly MemberRow[], q: string, role: RoleFilter): MemberRow[] {
   const needle = q.trim().toLowerCase();

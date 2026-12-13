@@ -11,7 +11,8 @@ import { AddMemberDialog } from './add-member-dialog';
 import { MemberRowActions } from './member-row-actions';
 import { MEMBERS_COPY, displayName, roleLabel, userStatusLabel } from './roles';
 
-const NO_ROLE = '__none__';
+// The value `parseRoleFilter` reads as "no role". A `__none__` value is refused by the parser (role keys start with a letter).
+const NO_ROLE = 'none';
 const FIELD_CLASS = 'border-input bg-background text-foreground h-9 border px-3 text-sm rounded-pgs';
 
 function roleParam(role: MembersPageView['query']['role']): string {

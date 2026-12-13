@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
+//
+// The overview rows of a node page (SMA-931 spec § 7.1). A server component, rendered here as a plain function.
+import type { ReactNode } from 'react';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ZoneProvider } from '@paigasus/app-shell';
+import type { OverviewData } from '../../app/(console)/orgs/[org]/load';
+import { OverviewRows, childCountLabel } from '../../app/(console)/orgs/overview-rows';
+
+vi.mock('server-only', () => ({}));
+vi.mock('next/link', () => ({
+  default: ({ href, children, className }: { href: string; children?: ReactNode; className?: string }) => (
+    <a href={href} className={className}>
+      {children}
+    </a>
+  ),
+}));
+vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
+
+afterEach(() => {
+  cleanup();
+});
+
+const DATA: OverviewData = { general: true, members: { shown: true, count: '3 members' }, children: { count: '2 teams' } };
+const CHILDREN = { title: 'Teams', description: 'Teams in this organization' } as const;
+
+function view(data: OverviewData, children: typeof CHILDREN | null = CHILDREN): void {
+  render(
+    <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+      <OverviewRows label="Organization settings" base="/iam/orgs/o1" data={data} children={children} />
+    </ZoneProvider>,
+  );
+}
+
+describe('OverviewRows', () => {
+  it('renders_the_three_rows_with_links_and_counts', () => {
+    view(DATA);
+    const list = screen.getByRole('list', { name: 'Organization settings' });
+    const links = within(list).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(['/iam/orgs/o1/general', '/iam/orgs/o1/members', '/iam/orgs/o1/teams']);
+    expect(list.textContent).toContain('Name, slug, archive');
+    expect(list.textContent).toContain('Manage members and roles');
+    expect(list.textContent).toContain('Teams in this organization');
+    expect(list.textContent).toContain('3 members');
+    expect(list.textContent).toContain('2 teams');
+  });
+
+  it('omits_a_hidden_row', () => {
+    view({ ...DATA, general: false, members: { shown: false, count: null } });
+    const links = within(screen.getByRole('list', { name: 'Organization settings' })).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(['/iam/orgs/o1/teams']);
+  });
+
+  it('shows_no_count_when_it_is_null', () => {
+    view({ ...DATA, members: { shown: true, count: null }, children: { count: null } });
+    const list = screen.getByRole('list', { name: 'Organization settings' });
+    expect(list.textContent).not.toMatch(/\d/);
+  });
+
+  it('shows no child row when the node has no children', () => {
+    view(DATA, null);
+    expect(within(screen.getByRole('list')).getAllByRole('link')).toHaveLength(2);
+  });
+});
+
+describe('childCountLabel', () => {
+  it.each<[number, 'team' | 'project', string]>([
+    [0, 'team', '0 teams'],
+    [1, 'team', '1 team'],
+    [2, 'project', '2 projects'],
+    [50, 'team', '50+ teams'],
+    [50, 'project', '50+ projects'],
+  ])('labels %i %s', (count, noun, label) => {
+    expect(childCountLabel(count, noun)).toBe(label);
+  });
+});

@@ -6,6 +6,7 @@ import {
   filterMembers,
   memberCountLabel,
   mergeMembers,
+  parseMembersQuery,
   parseRoleFilter,
   roleChoices,
   rowAffordances,
@@ -256,5 +257,17 @@ describe('memberCountLabel', () => {
     expect(memberCountLabel(0, false)).toBe('0 members');
     expect(memberCountLabel(1000, true)).toBe('1000+ members');
     expect(memberCountLabel(1734, true)).toBe('1734+ members');
+  });
+});
+
+describe('parseMembersQuery', () => {
+  it('reads q, role and offset, and defaults an empty query', () => {
+    expect(parseMembersQuery({})).toEqual({ ok: true, query: { q: '', role: { kind: 'all' }, offset: 0 } });
+    expect(parseMembersQuery({ q: ' ann ', role: 'none', offset: '50' })).toEqual({ ok: true, query: { q: 'ann', role: { kind: 'none' }, offset: 50 } });
+  });
+
+  it('refuses a role filter that is not a role key, and a search text that is too long', () => {
+    expect(parseMembersQuery({ role: 'Bad Role!' }).ok).toBe(false);
+    expect(parseMembersQuery({ q: 'x'.repeat(201) }).ok).toBe(false);
   });
 });

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The organization page loader (spec § 5.2). A non-UUID segment is notFound() with no IAM call. A
-// denied GetOrganization is a PAGE error (the 403 view). An invalid-input answer to GetOrganization
-// (IAM's prn-mismatch for a URL-built PRN) is notFound(). A denied list is a SECTION error.
+// The organization loaders (spec § 5.2, SMA-931 spec § 7.1). A non-UUID segment is not-found with no IAM
+// call. A denied GetOrganization is an error (the 403 view). An invalid-input answer to GetOrganization
+// (IAM's prn-mismatch for a URL-built PRN) is not-found. A denied list is a SECTION error.
 import { Code } from '@connectrpc/connect';
+import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadOrganizationPage } from '../../app/(console)/orgs/[org]/load';
+import { loadOrganization, loadOrganizationGeneral, loadOrganizationOverview, loadTeamList, type OrganizationNode } from '../../app/(console)/orgs/[org]/load';
 import { PAGE_SIZE } from '../../lib/paging';
 import { organizationPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -48,63 +49,33 @@ function world(teamCount: number, organizationStatus: StatusPair = ACTIVE, teamS
   };
 }
 
-const deps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI(allowed) });
+const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
+const NODE: OrganizationNode = { orgId: IDS.orgA, prn: ORG_A, name: 'Acme', slug: 'acme', lifecycle: { own: 'active', effective: 'active' } };
 
-describe('loadOrganizationPage', () => {
+const deps = () => ({ tenancy: clientsFor(iam).tenancy });
+const overviewDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => {
+  const clients = clientsFor(iam);
+  return { tenancy: clients.tenancy, authz: clients.authz, iam: NO_CEDAR, mayI: scriptedMayI(allowed) };
+};
+
+describe('loadOrganization', () => {
   it('answers not-found for a segment that is not a UUID, and calls IAM not at all', async () => {
     iam.setHandlers(world(1));
     const start = iam.calls.length;
 
-    expect(await loadOrganizationPage(deps(), { org: 'acme', offset: 0, membersOffset: 0 })).toEqual({ kind: 'not-found' });
+    expect(await loadOrganization(deps(), { org: 'acme' })).toEqual({ kind: 'not-found' });
     expect(iam.calls.length).toBe(start);
   });
 
-  it('returns the page data, with teams, members and the three affordances', async () => {
+  it('returns the organization node for an upper-case UUID', async () => {
     iam.setHandlers(world(2));
-    const calls = callsSince(iam);
-    const d = deps({ CreateTeam: true, AttachMembership: true, DetachMembership: false });
 
-    const data = await loadOrganizationPage(d, { org: IDS.orgA.toUpperCase(), offset: 0, membersOffset: 0 });
+    const result = await loadOrganization(deps(), { org: IDS.orgA.toUpperCase() });
 
-    if (data.kind !== 'ok') throw new Error(`expected ok, got ${data.kind}`);
-    expect(data.orgId).toBe(IDS.orgA);
-    expect(data.orgPrn).toBe(ORG_A);
-    expect(data.organization).toEqual({ name: 'Acme', slug: 'acme', lifecycle: { own: 'active', effective: 'active' } });
-    expect(data.teams).toEqual({
-      ok: true,
-      value: {
-        offset: 0,
-        nextOffset: null,
-        rows: teams(2).map((team) => ({ prn: team.prn, teamId: team.prn.slice(-36), slug: team.slug, name: team.name, lifecycle: { own: 'active', effective: 'active' } })),
-      },
-    });
-    expect(data.canCreateTeam).toBe(true);
-    expect(data.members.canAttach).toBe(true);
-    expect(data.members.canDetach).toBe(false);
-    expect(data.members.list).toEqual({ ok: true, value: { offset: 0, nextOffset: null, rows: [{ id: IDS.membership, principalPrn: IDS.principalPrn }] } });
-    expect(d.mayI.asked).toEqual(
-      expect.arrayContaining([
-        ['CreateTeam', ORG_A],
-        ['AttachMembership', ORG_A],
-        ['DetachMembership', ORG_A],
-      ]),
-    );
-    expect(calls('tenancy.listMemberships').map((call) => call.request)).toEqual([expect.objectContaining({ filter: { case: 'nodePrn', value: ORG_A }, limit: PAGE_SIZE, offset: 0n })]);
+    expect(result).toEqual({ kind: 'ok', node: { orgId: IDS.orgA, prn: ORG_A, name: 'Acme', slug: 'acme', lifecycle: { own: 'active', effective: 'active' } } });
   });
 
-  it('pages the teams with the offset and offers "Next" only when the page is full', async () => {
-    iam.setHandlers(world(PAGE_SIZE));
-    const calls = callsSince(iam);
-
-    const data = await loadOrganizationPage(deps(), { org: IDS.orgA, offset: 100, membersOffset: 50 });
-
-    if (data.kind !== 'ok' || !data.teams.ok) throw new Error('expected a team list');
-    expect(data.teams.value.nextOffset).toBe(150);
-    expect(calls('tenancy.listTeams')[0]?.request).toMatchObject({ orgPrn: ORG_A, limit: PAGE_SIZE, offset: 100n });
-    expect(calls('tenancy.listMemberships')[0]?.request).toMatchObject({ offset: 50n });
-  });
-
-  it('turns a denied GetOrganization into a page error and asks for nothing else', async () => {
+  it('turns a denied GetOrganization into an error and asks for nothing else', async () => {
     iam.setHandlers({
       ...world(1),
       'tenancy.getOrganization': () => {
@@ -113,19 +84,18 @@ describe('loadOrganizationPage', () => {
     });
     const calls = callsSince(iam);
 
-    const data = await loadOrganizationPage(deps({ CreateTeam: true }), { org: IDS.orgA, offset: 0, membersOffset: 0 });
+    const result = await loadOrganization(deps(), { org: IDS.orgA });
 
-    if (data.kind !== 'error') throw new Error(`expected an error, got ${data.kind}`);
-    expect(data.error.presentation).toBe('forbidden');
-    expect(data.error.correlationId).toBe('corr-org-page');
+    if (result.kind !== 'error') throw new Error(`expected an error, got ${result.kind}`);
+    expect(result.error.presentation).toBe('forbidden');
+    expect(result.error.correlationId).toBe('corr-org-page');
     expect(calls('tenancy.listTeams')).toHaveLength(0);
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
   });
 
-  it('answers not-found when IAM refuses the URL-built PRN as invalid input (prn-mismatch), and asks for nothing else', async () => {
+  it('answers not-found when IAM refuses the URL-built PRN as invalid input (prn-mismatch)', async () => {
     // Real IAM answers a PRN whose canonical form differs from the stored node with PrnMismatch,
     // which is InvalidArgument (the `get_organization` handler in adapters/grpc/tenancy.rs).
-    // Spec § 5.2: a mismatched URL is a 404.
     iam.setHandlers({
       ...world(1),
       'tenancy.getOrganization': () => {
@@ -134,52 +104,99 @@ describe('loadOrganizationPage', () => {
     });
     const calls = callsSince(iam);
 
-    expect(await loadOrganizationPage(deps({ CreateTeam: true }), { org: IDS.orgA, offset: 0, membersOffset: 0 })).toEqual({ kind: 'not-found' });
+    expect(await loadOrganization(deps(), { org: IDS.orgA })).toEqual({ kind: 'not-found' });
     expect(calls('tenancy.getOrganization')).toHaveLength(1);
-    expect(calls('tenancy.listTeams')).toHaveLength(0);
+  });
+
+  it('maps the organization status to a lifecycle, and UNSPECIFIED to unknown', async () => {
+    iam.setHandlers(world(1, { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED }));
+    const archived = await loadOrganization(deps(), { org: IDS.orgA });
+    if (archived.kind !== 'ok') throw new Error('expected ok');
+    expect(archived.node.lifecycle).toEqual({ own: 'archived', effective: 'archived' });
+
+    iam.setHandlers(world(1, {}));
+    const unknown = await loadOrganization(deps(), { org: IDS.orgA });
+    if (unknown.kind !== 'ok') throw new Error('expected ok');
+    expect(unknown.node.lifecycle).toEqual({ own: 'unknown', effective: 'unknown' });
+  });
+});
+
+describe('loadOrganizationOverview', () => {
+  it('overview_hides_members_without_ListMemberships_and_makes_no_membership_call', async () => {
+    iam.setHandlers(world(2));
+    const calls = callsSince(iam);
+
+    const data = await loadOrganizationOverview(overviewDeps({ ListMemberships: false }), NODE);
+
+    expect(data.members).toEqual({ shown: false, count: null });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
+    expect(calls('authz.listRoleGrants')).toHaveLength(0);
   });
 
-  it('keeps the page when a list is denied, and puts the error in that section', async () => {
+  it('overview_counts_members_from_rows_without_batch_get', async () => {
+    iam.setHandlers(world(2));
+    const calls = callsSince(iam);
+
+    const data = await loadOrganizationOverview(overviewDeps({ ListMemberships: true }), NODE);
+
+    expect(data.members).toEqual({ shown: true, count: '1 member' });
+    expect(calls('users.batchGetUsers')).toHaveLength(0);
+  });
+
+  it('shows no member count when the memberships read fails', async () => {
     iam.setHandlers({
-      ...world(1),
+      ...world(2),
       'tenancy.listMemberships': () => {
-        throw denial({ code: Code.PermissionDenied, correlationId: 'corr-members' });
+        throw denial({ code: Code.PermissionDenied });
       },
     });
 
-    const data = await loadOrganizationPage(deps(), { org: IDS.orgA, offset: 0, membersOffset: 0 });
+    const data = await loadOrganizationOverview(overviewDeps({ ListMemberships: true }), NODE);
 
-    if (data.kind !== 'ok' || data.members.list.ok) throw new Error('expected a members section error');
-    expect(data.members.list.error.correlationId).toBe('corr-members');
-    expect(data.teams.ok).toBe(true);
+    expect(data.members).toEqual({ shown: true, count: null });
   });
 
-  it('keeps the page when listTeams is denied, and puts the error in that section', async () => {
-    iam.setHandlers({
-      ...world(1),
-      'tenancy.listTeams': () => {
-        throw denial({ code: Code.PermissionDenied, correlationId: 'corr-teams' });
-      },
-    });
+  it('overview_says_50_plus_teams_for_a_full_page', async () => {
+    iam.setHandlers(world(PAGE_SIZE));
+    const calls = callsSince(iam);
 
-    const data = await loadOrganizationPage(deps(), { org: IDS.orgA, offset: 0, membersOffset: 0 });
+    const data = await loadOrganizationOverview(overviewDeps(), NODE);
 
-    if (data.kind !== 'ok' || data.teams.ok) throw new Error('expected a teams section error');
-    expect(data.teams.error.correlationId).toBe('corr-teams');
-    expect(data.members.list.ok).toBe(true);
+    expect(data.children).toEqual({ count: '50+ teams' });
+    expect(calls('tenancy.listTeams')[0]?.request).toMatchObject({ orgPrn: ORG_A, limit: PAGE_SIZE, offset: 0n });
   });
 
-  // SMA-630 spec § 5.1: three more IsAuthorized questions, all about the organization's OWN PRN.
-  it('asks the three lifecycle questions about the organization, and follows the answers', async () => {
+  it('counts a short page of teams, and shows no count when the read fails', async () => {
     iam.setHandlers(world(1));
-    const d = deps({ RenameOrganization: true, ArchiveOrganization: false, RestoreOrganization: true });
+    expect((await loadOrganizationOverview(overviewDeps(), NODE)).children).toEqual({ count: '1 team' });
+    iam.setHandlers(world(3));
+    expect((await loadOrganizationOverview(overviewDeps(), NODE)).children).toEqual({ count: '3 teams' });
+    iam.setHandlers({
+      ...world(3),
+      'tenancy.listTeams': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+    expect((await loadOrganizationOverview(overviewDeps(), NODE)).children).toEqual({ count: null });
+  });
 
-    const data = await loadOrganizationPage(d, { org: IDS.orgA, offset: 0, membersOffset: 0 });
+  it('overview_hides_general_when_no_lifecycle_action_is_allowed', async () => {
+    iam.setHandlers(world(1));
+    expect((await loadOrganizationOverview(overviewDeps({}), NODE)).general).toBe(false);
+    for (const action of ['RenameOrganization', 'ArchiveOrganization', 'RestoreOrganization'] as const) {
+      const d = overviewDeps({ [action]: true });
+      expect((await loadOrganizationOverview(d, NODE)).general).toBe(true);
+      expect(d.mayI.asked).toEqual(expect.arrayContaining([[action, ORG_A]]));
+    }
+  });
+});
 
-    if (data.kind !== 'ok') throw new Error(`expected ok, got ${data.kind}`);
-    expect({ rename: data.canRename, archive: data.canArchive, restore: data.canRestore }).toEqual({ rename: true, archive: false, restore: true });
-    expect(d.mayI.asked).toEqual(
+describe('loadOrganizationGeneral', () => {
+  it('asks the three lifecycle questions about the organization, and follows the answers', async () => {
+    const d = scriptedMayI({ RenameOrganization: true, ArchiveOrganization: false, RestoreOrganization: true });
+
+    expect(await loadOrganizationGeneral({ mayI: d }, NODE)).toEqual({ canRename: true, canArchive: false, canRestore: true });
+    expect(d.asked).toEqual(
       expect.arrayContaining([
         ['RenameOrganization', ORG_A],
         ['ArchiveOrganization', ORG_A],
@@ -187,18 +204,38 @@ describe('loadOrganizationPage', () => {
       ]),
     );
   });
+});
 
-  it('maps the organization and team statuses to lifecycles, and UNSPECIFIED to unknown', async () => {
-    iam.setHandlers(world(1, { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED }, { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED }));
-    const archived = await loadOrganizationPage(deps(), { org: IDS.orgA, offset: 0, membersOffset: 0 });
-    if (archived.kind !== 'ok' || !archived.teams.ok) throw new Error('expected an organization with a team list');
-    expect(archived.organization.lifecycle).toEqual({ own: 'archived', effective: 'archived' });
-    expect(archived.teams.value.rows.map((row) => row.lifecycle)).toEqual([{ own: 'active', effective: 'archived' }]);
+describe('loadTeamList', () => {
+  it('team_list_pages_with_offset', async () => {
+    iam.setHandlers(world(PAGE_SIZE));
+    const calls = callsSince(iam);
 
-    iam.setHandlers(world(1, {}, {}));
-    const unknown = await loadOrganizationPage(deps(), { org: IDS.orgA, offset: 0, membersOffset: 0 });
-    if (unknown.kind !== 'ok' || !unknown.teams.ok) throw new Error('expected an organization with a team list');
-    expect(unknown.organization.lifecycle).toEqual({ own: 'unknown', effective: 'unknown' });
-    expect(unknown.teams.value.rows.map((row) => row.lifecycle)).toEqual([{ own: 'unknown', effective: 'unknown' }]);
+    const { teams: list, canCreateTeam } = await loadTeamList({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI({ CreateTeam: true }) }, NODE, 100);
+
+    if (!list.ok) throw new Error('expected a team list');
+    expect(list.value.offset).toBe(100);
+    expect(list.value.nextOffset).toBe(150);
+    expect(list.value.rows[0]).toMatchObject({ slug: 't-0', name: 'Team 0', teamId: list.value.rows[0]?.prn.slice(-36), lifecycle: { own: 'active', effective: 'active' } });
+    expect(canCreateTeam).toBe(true);
+    expect(calls('tenancy.listTeams')[0]?.request).toMatchObject({ orgPrn: ORG_A, limit: PAGE_SIZE, offset: 100n });
+  });
+
+  it('offers no next page for a short page, and keeps the page when the list is denied', async () => {
+    iam.setHandlers(world(2));
+    const ok = await loadTeamList({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI({}) }, NODE, 0);
+    if (!ok.teams.ok) throw new Error('expected a team list');
+    expect(ok.teams.value.nextOffset).toBeNull();
+    expect(ok.canCreateTeam).toBe(false);
+
+    iam.setHandlers({
+      ...world(1),
+      'tenancy.listTeams': () => {
+        throw denial({ code: Code.PermissionDenied, correlationId: 'corr-teams' });
+      },
+    });
+    const denied = await loadTeamList({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI({}) }, NODE, 0);
+    if (denied.teams.ok) throw new Error('expected a teams error');
+    expect(denied.teams.error.correlationId).toBe('corr-teams');
   });
 });
