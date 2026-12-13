@@ -120,9 +120,11 @@ struct TokenState {
     backoff_until: Option<Instant>,
     /// The token client of `(id, generation)`; the id is the map key.
     client: Option<(i64, Arc<TokenClient>)>,
-    /// The token that the upstream refused. It stays here when the store could not mark it, so
-    /// that no refresh reuses its row. A replacement has another stamp.
-    refused: Option<RefusedToken>,
+    /// The tokens that the upstream refused. A stamp stays here when the store could not mark it,
+    /// so that no refresh reuses its row. A replacement has another stamp. A refusal of a stamp
+    /// that is already here keeps the first deadline, and a late refusal of an older token does
+    /// not remove the stamp of a newer one.
+    refused: Vec<RefusedToken>,
 }
 
 /// A token that got a refusal, and how long its stamp must be remembered.
@@ -137,7 +139,21 @@ impl TokenState {
     /// True while the state holds something that a sweep must keep: a back-off (so that a sweep
     /// cannot shorten it) or a cached token that is not expired.
     fn worth_keeping(&self) -> bool {
-        self.in_backoff() || self.cached.as_ref().is_some_and(|c| c.expires_at > Utc::now()) || self.refused.is_some_and(|r| r.until > Utc::now())
+        self.in_backoff() || self.cached.as_ref().is_some_and(|c| c.expires_at > Utc::now()) || self.refused.iter().any(|r| r.until > Utc::now())
+    }
+
+    /// Remember that the upstream refused the token `stamp`. `known`: its expiry, if the state
+    /// holds it. The first deadline of a stamp stays.
+    fn bar(&mut self, stamp: TokenStamp, known: Option<DateTime<Utc>>) {
+        let now = Utc::now();
+        self.refused.retain(|r| r.until > now);
+        if self.refused.iter().any(|r| r.stamp == stamp) {
+            return;
+        }
+        self.refused.push(RefusedToken {
+            stamp,
+            until: known.unwrap_or(now + REFUSED_KEEP),
+        });
     }
 
     fn in_backoff(&self) -> bool {
@@ -313,15 +329,12 @@ impl RefreshService {
             }
             // The refused token leaves the memory and the store before the refresh, so a failed
             // or skipped refresh cannot give it out again.
-            let until = match &st.cached {
-                Some(c) if c.stamp == used => c.expires_at,
-                _ => Utc::now() + REFUSED_KEEP,
-            };
+            let known = st.cached.as_ref().filter(|c| c.stamp == used).map(|c| c.expires_at);
             if st.cached.as_ref().is_some_and(|c| c.stamp == used) {
                 st.cached = None;
             }
             // A failed mark must not let the next refresh read the refused row as a good token.
-            st.refused = Some(RefusedToken { stamp: used, until });
+            st.bar(used, known);
             this.mark_refused(cred.id, used).await;
             if st.in_backoff() {
                 return;
@@ -352,7 +365,7 @@ impl RefreshService {
         // The `refreshed_at` of the token row that the transaction read, if it read one.
         let mut observed = None;
         let result = match self.client(cred, st) {
-            Ok(client) => self.run_refresh(cred, &client, force, st.refused.map(|r| r.stamp), &mut observed).await,
+            Ok(client) => self.run_refresh(cred, &client, force, st.refused.iter().map(|r| r.stamp).collect(), &mut observed).await,
             Err(e) => Err(Fail::Token(e)),
         };
         match result {
@@ -376,7 +389,7 @@ impl RefreshService {
                     fetched: Instant::now(),
                 });
                 st.backoff_until = None;
-                st.refused = None;
+                st.refused.clear();
                 Ok(hit)
             }
             Err(Fail::Unusable) => {
@@ -418,16 +431,9 @@ impl RefreshService {
     }
 
     /// The transaction of one refresh; `true` with the token when a stored token was reused.
-    async fn run_refresh(
-        &self,
-        cred: &BoundCredential,
-        client: &TokenClient,
-        force: Option<TokenStamp>,
-        barred: Option<TokenStamp>,
-        observed: &mut Option<DateTime<Utc>>,
-    ) -> Result<(Token, bool), Fail> {
+    async fn run_refresh(&self, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>, barred: Vec<TokenStamp>, observed: &mut Option<DateTime<Utc>>) -> Result<(Token, bool), Fail> {
         let txn = self.db.begin().await.map_err(|e| store_failed("begin", &e))?;
-        match self.in_transaction(&txn, cred, client, force, barred, observed).await {
+        match self.in_transaction(&txn, cred, client, force, &barred, observed).await {
             Ok(Plan::Reuse(token)) => match txn.commit().await {
                 Ok(()) => Ok((token, true)),
                 Err(e) => {
@@ -468,7 +474,7 @@ impl RefreshService {
         cred: &BoundCredential,
         client: &TokenClient,
         force: Option<TokenStamp>,
-        barred: Option<TokenStamp>,
+        barred: &[TokenStamp],
         observed: &mut Option<DateTime<Utc>>,
     ) -> Result<Plan, Fail> {
         let id = cred.id;
@@ -514,7 +520,7 @@ impl RefreshService {
             let fresh: bool = token.try_get("", "fresh").map_err(read)?;
             let refreshed_at: DateTime<Utc> = token.try_get("", "refreshed_at").map_err(read)?;
             *observed = Some(refreshed_at);
-            let refused = force.into_iter().chain(barred).any(|used| used.refreshed_at == refreshed_at);
+            let refused = force.iter().chain(barred).any(|used| used.refreshed_at == refreshed_at);
             // A refresh after a 401 also takes a replacement that another sidecar stored for the
             // refused token and that is still live, whatever the margin: the row lock only
             // serializes the calls, so without this each sidecar would call the endpoint.
@@ -851,10 +857,10 @@ mod tests {
         map.by_id.insert(
             id(8),
             state(TokenState {
-                refused: Some(RefusedToken {
+                refused: vec![RefusedToken {
                     stamp: TokenStamp { refreshed_at: Utc::now() },
                     until: Utc::now() + chrono::Duration::seconds(600),
-                }),
+                }],
                 ..TokenState::default()
             }),
         );
@@ -875,6 +881,25 @@ mod tests {
         // 1 (empty) and 2 (expired token) go. 7 is idle too, but `get` returns it to a caller.
         assert_eq!(kept, vec![3, 4, 5, 6, 7, 8], "a live token, a back-off, a refused stamp, a waiter and a lock holder stay");
         drop(waiter);
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_first_deadline_and_the_newer_stamp() {
+        let at = |s: i64| TokenStamp {
+            refreshed_at: Utc::now() + chrono::Duration::seconds(s),
+        };
+        let (a, b) = (at(0), at(10));
+        let far = Utc::now() + chrono::Duration::hours(24);
+        let mut st = TokenState::default();
+        st.bar(b, Some(far));
+        // The same stamp again, with no known expiry: the first deadline stays.
+        st.bar(b, None);
+        assert_eq!(st.refused.len(), 1);
+        assert_eq!(st.refused[0].until, far);
+        // A late refusal of an older token: the stamp of the newer token stays.
+        st.bar(a, None);
+        assert!(st.refused.iter().any(|r| r.stamp == b && r.until == far));
+        assert!(st.refused.iter().any(|r| r.stamp == a));
     }
 
     #[test]
