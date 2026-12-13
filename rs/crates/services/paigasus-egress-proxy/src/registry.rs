@@ -96,6 +96,9 @@ pub struct RunEntry {
     /// The credentials of the registration that a reload dropped. A dropped credential stays out
     /// for the rest of the run, even when it is turned on again or moved back.
     dropped: Mutex<HashSet<Uuid>>,
+    /// The clamped deadline of the run. The re-check removes the run once it passes, also when
+    /// its lease stays live and no `UnregisterRun` comes (a hard stop).
+    ends_at: DateTime<Utc>,
     /// Cancelled when the run is removed.
     pub cancel: CancellationToken,
     listener: Mutex<Option<UnixListener>>,
@@ -153,6 +156,11 @@ impl RunEntry {
         self.ca.ca_der()
     }
 
+    /// The clamped deadline. The re-check removes the run once it passes.
+    pub fn ends_at(&self) -> DateTime<Utc> {
+        self.ends_at
+    }
+
     /// The end of the run CA and of every leaf.
     pub fn ca_not_after(&self) -> DateTime<Utc> {
         self.ca.not_after()
@@ -170,7 +178,7 @@ impl RunEntry {
 /// What one [`RunRegistry::recheck_all`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RecheckReport {
-    /// Runs whose predicate failed.
+    /// Runs that were removed: their predicate failed, or their deadline passed.
     pub removed: usize,
     /// Runs whose bindings were loaded again.
     pub reloaded: usize,
@@ -370,6 +378,7 @@ impl RunRegistry {
                 ctx,
                 ca,
                 socket_path,
+                ends_at: deadline,
                 hosts_at_registration: bound.usable.iter().map(|c| (c.id, host_keys(c))).collect(),
                 blocked_at_registration: bound.blocked.clone(),
                 dropped: Mutex::new(HashSet::new()),
@@ -474,6 +483,15 @@ impl RunRegistry {
         let force = self.is_suspended();
         let entries: Vec<Arc<RunEntry>> = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner()).values().cloned().collect();
         let mut report = RecheckReport::default();
+        // The hard stop at the deadline comes first and needs no store call, so a store fault
+        // or a slow pass cannot keep a run past its end.
+        let now = Utc::now();
+        let (expired, entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| e.ends_at <= now);
+        for entry in expired {
+            if self.remove_if_current(&entry, "the run reached its deadline; run removed") {
+                report.removed += 1;
+            }
+        }
         for entry in entries {
             match self.recheck_run(&entry, force).await {
                 Ok(RunCheck::Unchanged) => {}
@@ -518,7 +536,11 @@ impl RunRegistry {
             return Ok(RunCheck::Unchanged);
         }
         if self.deps.store.check_run(&entry.query).await?.is_none() {
-            return Ok(if self.remove_if_current(entry) { RunCheck::Removed } else { RunCheck::Unchanged });
+            return Ok(if self.remove_if_current(entry, "the run predicate failed; run removed") {
+                RunCheck::Removed
+            } else {
+                RunCheck::Unchanged
+            });
         }
         self.reload_if_changed(entry, force).await
     }
@@ -565,7 +587,7 @@ impl RunRegistry {
 
     /// Remove `entry` if it is still the registered entry of its run. A newer registration of
     /// the same run stays.
-    fn remove_if_current(&self, entry: &Arc<RunEntry>) -> bool {
+    fn remove_if_current(&self, entry: &Arc<RunEntry>, why: &'static str) -> bool {
         let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !runs.get(&entry.run_id).is_some_and(|current| Arc::ptr_eq(current, entry)) {
             return false;
@@ -574,7 +596,7 @@ impl RunRegistry {
         close_entry(entry);
         m::runs_registered(runs.len());
         drop(runs);
-        tracing::info!(run_id = %entry.run_id, "the run predicate failed; run removed");
+        tracing::info!(run_id = %entry.run_id, "{why}");
         true
     }
 }
@@ -1347,6 +1369,29 @@ mod tests {
         assert!(registry.get(uuid(6)).is_none());
         assert!(entry.cancel.is_cancelled(), "the work of the run is cancelled");
         assert!(!entry.socket_path.exists(), "the socket file is deleted");
+    }
+
+    #[tokio::test]
+    async fn a_run_is_removed_at_its_deadline_while_its_lease_stays_live() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[]).await;
+        let mut short = args(6);
+        short.deadline = Utc::now() + Duration::milliseconds(300);
+        registry.register(short).await.expect("registered");
+        registry.register(args(7)).await.expect("registered");
+        let entry = registry.get(uuid(6)).unwrap();
+        assert_eq!(entry.ends_at(), short.deadline, "the clamped deadline is kept");
+        // Positive control: before the deadline the run stays.
+        assert_eq!(registry.recheck_all().await.removed, 0);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        // The lease stays live, and the store even fails: the deadline alone removes the run.
+        store.fail.store(true, Ordering::SeqCst);
+        let report = registry.recheck_all().await;
+        assert_eq!(report.removed, 1);
+        assert!(registry.get(uuid(6)).is_none(), "the run is gone");
+        assert!(entry.cancel.is_cancelled(), "its listener and its tunnels stop");
+        assert!(!entry.socket_path.exists(), "the socket file is deleted");
+        assert!(registry.get(uuid(7)).is_some(), "a run before its deadline stays");
     }
 
     #[tokio::test]
