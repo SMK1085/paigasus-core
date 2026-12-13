@@ -26,8 +26,8 @@ function wireNames(source: string): Set<string> {
 const LIFECYCLE = ['RenameOrganization', 'ArchiveOrganization', 'RestoreOrganization', 'RenameTeam', 'ArchiveTeam', 'RestoreTeam', 'RenameProject', 'ArchiveProject', 'RestoreProject'];
 
 // SMA-636 spec § 4.5, SMA-676. mayI() asks about the CURRENT user only. InvokeModel is asked about a
-// service account through modelCallState, so it stays out. ListRoleGrants stays out: no page shows
-// a control for it. RevokeRole joins for the "Model access for people" section (SMA-676 D14).
+// service account through modelCallState, so it stays out. ListRoleGrants joined with SMA-931: the
+// members pages ask it. RevokeRole joins for the "Model access for people" section (SMA-676 D14).
 const SERVICE_ACCOUNT = ['CreateServiceAccount', 'ArchiveServiceAccount', 'IssueApiKey', 'RevokeApiKey', 'GrantRole', 'RevokeRole'];
 
 describe('IAM_ACTIONS against the Rust action catalog', () => {
@@ -54,10 +54,13 @@ describe('IAM_ACTIONS against the Rust action catalog', () => {
     expect(wire.has('renameTeam')).toBe(false);
   });
 
-  it('holds the gateway-settings names of SMA-636 and SMA-676, and neither InvokeModel nor ListRoleGrants', () => {
+  it('holds the gateway-settings names and the members names, and not InvokeModel', () => {
     expect(IAM_ACTIONS).toEqual(expect.arrayContaining(SERVICE_ACCOUNT));
+    expect([...IAM_ACTIONS]).toContain('ListMemberships');
+    expect([...IAM_ACTIONS]).toContain('ListRoleGrants');
+    expect([...IAM_ACTIONS]).toContain('ListTeams');
+    expect([...IAM_ACTIONS]).toContain('ListProjects');
     expect([...IAM_ACTIONS]).not.toContain('InvokeModel');
-    expect([...IAM_ACTIONS]).not.toContain('ListRoleGrants');
   });
 
   // SMA-629 spec § 5.3 and SMA-661 spec § 8. The IAM console's layout asks ListOutboxDeadLetters at

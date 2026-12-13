@@ -34,7 +34,7 @@ test('R14: archive and restore a team, with a two-step archive (SMA-630)', async
       },
     },
   });
-  await page.goto(harness.url(TEAM_PATH));
+  await page.goto(harness.url(`${TEAM_PATH}/general`));
   await waitForHydration(page);
   const archivesBefore = harness.iam.callsTo('tenancy.archiveTeam').length;
   const restoresBefore = harness.iam.callsTo('tenancy.restoreTeam').length;
@@ -77,7 +77,7 @@ test('R15: a denied rename shows an inline 403 and keeps the typed slug (SMA-630
       },
     },
   });
-  await page.goto(harness.url(PROJECT_PATH));
+  await page.goto(harness.url(`${PROJECT_PATH}/general`));
   await waitForHydration(page);
   const before = harness.iam.callsTo('tenancy.renameProject').length;
   const copy = FORM_REASON_COPY[ErrorReason.FORBIDDEN];
@@ -93,7 +93,7 @@ test('R15: a denied rename shows an inline 403 and keeps the typed slug (SMA-630
   await expect(error.getByTestId('correlation-id')).toHaveText('corr-e2e-rename-403');
   await expect(form.getByLabel('Slug')).toHaveValue('renamed-gateway');
   await expect(form.getByLabel('Name')).toHaveValue(PROJECT_NAME);
-  expect(new URL(page.url()).pathname).toBe(PROJECT_PATH);
+  expect(new URL(page.url()).pathname).toBe(`${PROJECT_PATH}/general`);
   const renamed = harness.iam.callsTo('tenancy.renameProject').slice(before);
   expect(renamed).toHaveLength(1);
   expect(renamed[0]?.request).toMatchObject({ prn: PROJECT_PRN, newSlug: 'renamed-gateway' });
@@ -113,7 +113,7 @@ test('R16: a project under an archived parent shows the parent badge and the not
     },
   });
 
-  await page.goto(harness.url(PROJECT_PATH));
+  await page.goto(harness.url(`${PROJECT_PATH}/general`));
   await waitForHydration(page);
 
   await expect(page.getByTestId('node-status')).toHaveText(BADGE_LABEL['archived-parent'] ?? '');

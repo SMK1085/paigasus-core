@@ -8,7 +8,11 @@
 // team_prn shows a wrong [team]. On a mismatch the page renders notFound(). This is not an access
 // check: IAM is that.
 import 'server-only';
+import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { parseTenancyPrn, type TenancyKind } from '@paigasus/console-core';
+
+/** The result of a node loader: the URL names no node, IAM refused, or the node. */
+export type NodeResult<T> = { readonly kind: 'not-found' } | { readonly kind: 'error'; readonly error: PaigasusError } | { readonly kind: 'ok'; readonly node: T };
 
 export function sameNode(prn: string, kind: TenancyKind, id: string): boolean {
   const ref = parseTenancyPrn(prn);
