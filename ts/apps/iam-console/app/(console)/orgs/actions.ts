@@ -11,19 +11,7 @@ import { formFields, invalidFormInput, type ActionState, type IamResult } from '
 import { iamClientsForAction } from '../../../lib/console';
 import { TENANCY_PATH } from '../../../lib/tenancy-path';
 import { addMember, addMemberForm, changeRole, changeRoleForm, removeMember, removeMemberForm } from './_members/commands';
-import {
-  attachMembership,
-  attachMembershipForm,
-  createOrganization,
-  createOrganizationForm,
-  detachMembership,
-  detachMembershipForm,
-  lookupUserForNode,
-  lookupUserInput,
-  searchUsersForNode,
-  searchUsersInput,
-  type PickerUser,
-} from './commands';
+import { createOrganization, createOrganizationForm, lookupUserForNode, lookupUserInput, searchUsersForNode, searchUsersInput, type PickerUser } from './commands';
 
 export async function createOrganizationAction(_previous: ActionState, form: FormData): Promise<ActionState> {
   const clients = await iamClientsForAction();
@@ -31,26 +19,6 @@ export async function createOrganizationAction(_previous: ActionState, form: For
   const parsed = createOrganizationForm.safeParse(formFields(form, ['slug', 'name']));
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
   const result = await createOrganization({ tenancy: clients.value.tenancy }, parsed.data);
-  if (result.ok) revalidatePath(TENANCY_PATH, 'layout');
-  return result;
-}
-
-export async function attachMembershipAction(_previous: ActionState, form: FormData): Promise<ActionState> {
-  const clients = await iamClientsForAction();
-  if (!clients.ok) return clients;
-  const parsed = attachMembershipForm.safeParse(formFields(form, ['principalPrn', 'nodePrn']));
-  if (!parsed.success) return { ok: false, error: invalidFormInput() };
-  const result = await attachMembership({ tenancy: clients.value.tenancy }, parsed.data);
-  if (result.ok) revalidatePath(TENANCY_PATH, 'layout');
-  return result;
-}
-
-export async function detachMembershipAction(_previous: ActionState, form: FormData): Promise<ActionState> {
-  const clients = await iamClientsForAction();
-  if (!clients.ok) return clients;
-  const parsed = detachMembershipForm.safeParse(formFields(form, ['id']));
-  if (!parsed.success) return { ok: false, error: invalidFormInput() };
-  const result = await detachMembership({ tenancy: clients.value.tenancy }, parsed.data);
   if (result.ok) revalidatePath(TENANCY_PATH, 'layout');
   return result;
 }

@@ -65,7 +65,7 @@ const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
 vi.mock('../../lib/console', () => ({ iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, authz, users, outbox } }) }));
 
-const { addMemberAction, attachMembershipAction, changeRoleAction, createOrganizationAction, detachMembershipAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, changeRoleAction, createOrganizationAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
@@ -87,8 +87,6 @@ const rename = (prn: string): Record<string, string> => ({ prn, slug: 'new-slug'
 /** Every create and membership action, with a form its zod schema accepts. The paths are basePath-RELATIVE. */
 const ACTIONS = [
   ['createOrganizationAction', () => createOrganizationAction(null, form({ slug: 'acme', name: 'Acme' }))],
-  ['attachMembershipAction', () => attachMembershipAction(null, form({ principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN }))],
-  ['detachMembershipAction', () => detachMembershipAction(null, form({ id: '0190a1d4-0000-7000-8000-0000000000c1' }))],
   ['createTeamAction', () => createTeamAction(null, form({ orgPrn: ORG_PRN, slug: 'platform', name: 'Platform' }))],
   ['createProjectAction', () => createProjectAction(null, form({ teamPrn: TEAM_PRN, slug: 'api', name: 'API' }))],
 ] as const;

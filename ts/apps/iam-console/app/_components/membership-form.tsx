@@ -92,16 +92,3 @@ export function AttachMembershipForm({
     </form>
   );
 }
-
-export function DetachMembershipButton({ membershipId, principalPrn, action }: { readonly membershipId: string; readonly principalPrn: string; readonly action: MembershipAction }): ReactElement {
-  const [state, formAction, pending] = useActionState(action, null);
-  return (
-    <form action={formAction} aria-label={`Remove ${principalPrn}`} className="flex flex-col gap-1">
-      <input type="hidden" name="id" value={membershipId} />
-      <button type="submit" disabled={pending} className="text-destructive self-start text-sm underline disabled:opacity-50">
-        Remove
-      </button>
-      <FormError error={state?.ok === false ? state.error : null} />
-    </form>
-  );
-}
