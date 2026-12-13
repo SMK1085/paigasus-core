@@ -148,7 +148,12 @@ export function MemberRowActions({ row, node, changeRole, remove }: { readonly r
           <span aria-hidden="true">...</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {row.actions.changeRole ? <DropdownMenuItem onSelect={() => setOpen('change-role')}>Change role</DropdownMenuItem> : null}
+          {row.actions.changeRole ? (
+            <DropdownMenuItem disabled={row.actions.toMemberBlocked} onSelect={() => setOpen('change-role')} className="flex-col items-start">
+              <span>Change role</span>
+              {row.actions.toMemberBlocked ? <span className="text-muted-foreground text-xs">{MEMBERS_COPY.lastAdmin(node.level)}</span> : null}
+            </DropdownMenuItem>
+          ) : null}
           {row.actions.remove ? (
             <DropdownMenuItem disabled={row.actions.removeBlocked} onSelect={() => setOpen('remove')} className="flex-col items-start">
               <span>Remove</span>
@@ -158,10 +163,11 @@ export function MemberRowActions({ row, node, changeRole, remove }: { readonly r
         </DropdownMenuContent>
       </DropdownMenu>
       <Dialog open={open === 'change-role'} onOpenChange={(next) => (next ? setOpen('change-role') : close())}>
-        <ChangeRoleDialog row={row} node={node} action={changeRole} onClose={close} />
+        {/* Rendered only while open: Radix Root keeps its children mounted, and each open must start fresh. */}
+        {open === 'change-role' ? <ChangeRoleDialog row={row} node={node} action={changeRole} onClose={close} /> : null}
       </Dialog>
       <Dialog open={open === 'remove'} onOpenChange={(next) => (next ? setOpen('remove') : close())}>
-        <RemoveDialog row={row} node={node} action={remove} onClose={close} />
+        {open === 'remove' ? <RemoveDialog row={row} node={node} action={remove} onClose={close} /> : null}
       </Dialog>
     </>
   );

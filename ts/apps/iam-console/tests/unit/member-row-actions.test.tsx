@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { ActionState } from '@paigasus/console-core';
+import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { MemberRowActions } from '../../app/(console)/orgs/_members/member-row-actions';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
 import type { MemberRowView } from '../../app/(console)/orgs/_members/load';
@@ -35,6 +36,22 @@ function view(over: Partial<Omit<MemberRowView, 'actions'>> & { actions?: Partia
     user: { kind: 'found', user: { prn: ANN_PRN, email: 'ann@example.com', displayName: 'Ann Lee', status: 'active' } },
     actions: { changeRole: true, toMemberBlocked: false, remove: true, removeBlocked: false, ownRow: false, ...actions },
     ...rest,
+  };
+}
+
+function consoleError(rule: string, message: string): PaigasusError {
+  return {
+    presentation: 'invalid-input',
+    domain: null,
+    reason: null,
+    rawReason: null,
+    rawDomain: null,
+    message,
+    correlationId: 'corr-r',
+    requestId: null,
+    retryable: false,
+    metadata: { consoleRule: rule },
+    transport: { kind: 'http', status: 400 },
   };
 }
 
@@ -79,22 +96,85 @@ describe('MemberRowActions', () => {
     expect(item.textContent).toContain(MEMBERS_COPY.lastAdmin('team'));
   });
 
-  it('change_role_preselects_the_other_role_and_disables_member_for_the_only_admin', async () => {
+  it('change_role_item_is_disabled_and_says_why_for_the_only_admin', async () => {
     const user = userEvent.setup();
-    mount(view());
+    mount(view({ actions: { toMemberBlocked: true } }));
+    await openMenu(user);
+    const item = screen.getByRole('menuitem', { name: /Change role/ });
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    expect(item.textContent).toContain(MEMBERS_COPY.lastAdmin('team'));
+    await user.click(item);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('change_role_preselects_the_other_role_and_posts_it', async () => {
+    const user = userEvent.setup();
+    const changeRole = stub();
+    mount(view(), changeRole);
     await openMenu(user);
     await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
     const dialog = screen.getByRole('dialog');
-    const select = within(dialog).getByLabelText<HTMLSelectElement>('Role');
-    expect(select.value).toBe('member');
+    expect(within(dialog).getByLabelText<HTMLSelectElement>('Role').value).toBe('member');
     expect(within(dialog).getByRole<HTMLOptionElement>('option', { name: 'Member' }).disabled).toBe(false);
-    cleanup();
+    await user.click(within(dialog).getByRole('button', { name: 'Change role' }));
+    await waitFor(() => expect(changeRole).toHaveBeenCalledTimes(1));
+    expect(changeRole.mock.calls[0]?.[1].get('role')).toBe('member');
+  });
 
-    mount(view({ actions: { toMemberBlocked: true } }));
+  it('change_role_shows_the_own_row_warning', async () => {
+    const user = userEvent.setup();
+    mount(view({ actions: { ownRow: true } }));
     await openMenu(user);
     await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    const blocked = screen.getByRole('dialog');
-    expect(within(blocked).getByRole<HTMLOptionElement>('option', { name: 'Member' }).disabled).toBe(true);
+    expect(screen.getByRole('dialog').textContent).toContain(MEMBERS_COPY.ownRow('team'));
+  });
+
+  it('shows_the_last_admin_message_of_a_refused_change', async () => {
+    const user = userEvent.setup();
+    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Only admin of this team.') }));
+    mount(view(), refused);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Change role' }));
+    expect((await screen.findByTestId('form-error')).textContent).toContain('Only admin of this team.');
+  });
+
+  it('a_second_open_after_a_refused_action_shows_no_old_error', async () => {
+    const user = userEvent.setup();
+    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));
+    mount(view(), refused, refused);
+    for (const item of ['Change role', 'Remove']) {
+      await openMenu(user);
+      await user.click(screen.getByRole('menuitem', { name: item }));
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: item }));
+      await screen.findByTestId('form-error');
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await openMenu(user);
+      await user.click(screen.getByRole('menuitem', { name: item }));
+      expect(screen.queryByTestId('form-error')).toBeNull();
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+  });
+
+  it('a_second_open_with_new_row_props_preselects_the_new_other_role', async () => {
+    const user = userEvent.setup();
+    const props = (row: MemberRowView) => (
+      <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+        <MemberRowActions row={row} node={NODE} changeRole={NOOP} remove={NOOP} />
+      </ZoneProvider>
+    );
+    const view1 = render(props(view()));
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
+    expect(screen.getByLabelText<HTMLSelectElement>('Role').value).toBe('member');
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    view1.rerender(props(view({ grants: [{ id: 'g3', roleKey: 'team_member' }] })));
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
+    expect(screen.getByLabelText<HTMLSelectElement>('Role').value).toBe('admin');
   });
 
   it('change_role_posts_principal_node_and_role', async () => {
