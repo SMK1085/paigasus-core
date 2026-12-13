@@ -27,6 +27,7 @@
 //! No log line, error text or metric label holds a token, a secret or a response body.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -365,7 +366,7 @@ impl RefreshService {
         let cred = Arc::clone(cred);
         let id = cred.id;
         // The supervisor settles the task, so a caller that drops its future cannot skip the count.
-        let supervisor = supervise(id, async move { this.refresh(&cred, None, &mut st).await });
+        let supervisor = supervise(id, move |counted| async move { this.refresh(&cred, None, &mut st, &counted).await });
         supervisor.await.unwrap_or(Err(RefreshError::Failed))
     }
 
@@ -385,13 +386,14 @@ impl RefreshService {
         }
         let this = Arc::clone(self);
         let id = cred.id;
-        let task = tokio::spawn(async move {
+        // The supervisor settles the task: a panic in the refresh still counts as a failed refresh.
+        drop(supervise(id, move |counted| async move {
             let state = this.state_of(cred.id);
             // Another refresh already replaced the token.
             let replaced = |st: &TokenState| st.cached.as_ref().is_some_and(|c| c.generation == cred.generation && c.stamp != used);
             let mut st = state.lock().await;
             if replaced(&st) {
-                return;
+                return Ok(());
             }
             if invalid_token {
                 // The refused token leaves the memory before the lock is released, so a failed or
@@ -410,20 +412,16 @@ impl RefreshService {
                     this.mark_refused(cred.id, used).await;
                     st = state.lock().await;
                     if replaced(&st) {
-                        return;
+                        return Ok(());
                     }
                 }
             }
             if st.in_backoff() {
-                return;
+                return Ok(());
             }
             // The outcome is counted and logged inside; nobody waits for it.
-            let _ = this.refresh(&cred, Some(used), &mut st).await;
-        });
-        // A panic in the refresh must still count as a failed refresh.
-        tokio::spawn(async move {
-            let _ = settle(task.await.map(Ok), id);
-        });
+            this.refresh(&cred, Some(used), &mut st, &counted).await.map(drop)
+        }));
     }
 
     /// The token client of `cred`, built once per `(id, generation)`.
@@ -439,7 +437,8 @@ impl RefreshService {
     }
 
     /// One refresh under the credential lock `st`. `force`: the stamp of a token that got a 401.
-    async fn refresh(&self, cred: &BoundCredential, force: Option<TokenStamp>, st: &mut TokenState) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
+    /// `counted` is set once the outcome is counted (see [`settle`]).
+    async fn refresh(&self, cred: &BoundCredential, force: Option<TokenStamp>, st: &mut TokenState, counted: &AtomicBool) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
         // The `refreshed_at` of the token row that the transaction read, if it read one.
         let mut observed: Option<ObservedRow> = None;
         let barred = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).barred(cred.id);
@@ -459,13 +458,13 @@ impl RefreshService {
                 // lifetime). A committed rotation stays: it is in the database already. The cached
                 // token stays: a refresh after a 401 of the age rule keeps the old token, and on
                 // any other path the cached token is gone or not usable.
-                m::refresh("error");
+                count(counted, "error");
                 tracing::warn!(credential_id = %cred.id, "the token endpoint gave a token that is already expired; back-off");
                 st.backoff_until = Some(Instant::now() + BACKOFF);
                 Err(RefreshError::Failed)
             }
             Ok((token, reused)) => {
-                m::refresh(if reused { "reused" } else { "ok" });
+                count(counted, if reused { "reused" } else { "ok" });
                 let hit = (Arc::clone(&token.injection), token.stamp);
                 st.cached = Some(CachedToken {
                     generation: cred.generation,
@@ -485,32 +484,32 @@ impl RefreshService {
             }
             Err(Fail::InvalidGrant { seen }) => {
                 st.cached = None;
-                m::refresh("invalid_grant");
+                count(counted, "invalid_grant");
                 tracing::warn!(credential_id = %cred.id, "the token endpoint refused the grant; the credential needs a new grant");
                 self.mark_needs_reauthorization(cred.id, seen).await;
                 Err(RefreshError::Unusable)
             }
             Err(Fail::Token(e)) => {
-                m::refresh("error");
+                count(counted, "error");
                 tracing::warn!(credential_id = %cred.id, code = e.code(), "the token refresh failed; back-off");
                 self.write_last_error(cred.id, e, observed.map(|row| row.refreshed_at)).await;
                 st.backoff_until = Some(Instant::now() + BACKOFF);
                 Err(RefreshError::Failed)
             }
             Err(Fail::Store) => {
-                m::refresh("error");
+                count(counted, "error");
                 Err(RefreshError::Failed)
             }
             Err(Fail::CommitFailed { rotated: true, seen }) => {
                 // Spec R5: the endpoint may have spent the old refresh token.
                 st.cached = None;
-                m::refresh("commit_failed");
+                count(counted, "commit_failed");
                 tracing::warn!(credential_id = %cred.id, "the rotated refresh token was not stored; the credential needs a new grant");
                 self.mark_needs_reauthorization(cred.id, seen).await;
                 Err(RefreshError::Failed)
             }
             Err(Fail::CommitFailed { rotated: false, .. }) => {
-                m::refresh("error");
+                count(counted, "error");
                 st.backoff_until = Some(Instant::now() + BACKOFF);
                 Err(RefreshError::Failed)
             }
@@ -753,12 +752,22 @@ impl RefreshService {
     }
 }
 
+/// Count the refresh outcome `outcome`, and record in `counted` that the refresh counted one.
+fn count(counted: &AtomicBool, outcome: &'static str) {
+    counted.store(true, Ordering::Release);
+    m::refresh(outcome);
+}
+
 /// The result of a detached refresh task. A task that panicked (or was cancelled) gave no result:
-/// it counts as the refresh outcome `error`, so the alert `AgentHostEgressRefreshFailures` sees
-/// it, and the caller gets `Failed`. The log line does not hold the panic message.
-fn settle<T>(joined: Result<Result<T, RefreshError>, tokio::task::JoinError>, credential_id: Uuid) -> Result<T, RefreshError> {
+/// the caller gets `Failed`. When the task counted no outcome before it ended (`counted`), the
+/// end counts as the outcome `error`, so the alert `AgentHostEgressRefreshFailures` sees it. A
+/// task that counted an outcome is not counted again: one refresh counts once. The log line does
+/// not hold the panic message.
+fn settle<T>(joined: Result<Result<T, RefreshError>, tokio::task::JoinError>, credential_id: Uuid, counted: &AtomicBool) -> Result<T, RefreshError> {
     joined.unwrap_or_else(|e| {
-        m::refresh("error");
+        if !counted.load(Ordering::Acquire) {
+            m::refresh("error");
+        }
         tracing::error!(credential_id = %credential_id, panicked = e.is_panic(), "the token refresh task ended without a result");
         Err(RefreshError::Failed)
     })
@@ -766,9 +775,16 @@ fn settle<T>(joined: Result<Result<T, RefreshError>, tokio::task::JoinError>, cr
 
 /// Run `work` in a detached task, and settle that task in a second detached task. The caller
 /// awaits the second task. When the caller drops its future, `work` still runs and a panic in it
-/// still counts as a failed refresh.
-fn supervise<T: Send + 'static>(credential_id: Uuid, work: impl std::future::Future<Output = Result<T, RefreshError>> + Send + 'static) -> tokio::task::JoinHandle<Result<T, RefreshError>> {
-    tokio::spawn(async move { settle(tokio::spawn(work).await, credential_id) })
+/// still counts as a failed refresh. `work` gets the flag that [`count`] sets.
+fn supervise<T, F, Fut>(credential_id: Uuid, work: F) -> tokio::task::JoinHandle<Result<T, RefreshError>>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<AtomicBool>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, RefreshError>> + Send + 'static,
+{
+    let counted = Arc::new(AtomicBool::new(false));
+    let work = work(Arc::clone(&counted));
+    tokio::spawn(async move { settle(tokio::spawn(work).await, credential_id, &counted) })
 }
 
 /// The refresh token to store: only an `OAuthRefresh` rotates.
@@ -891,7 +907,7 @@ mod tests {
         // The test runtime has one thread, so the tasks below record into this recorder.
         let _guard = metrics::set_default_local_recorder(&recorder);
         let (go, wait) = tokio::sync::oneshot::channel::<()>();
-        let handle = supervise(Uuid::nil(), async move {
+        let handle = supervise(Uuid::nil(), move |_| async move {
             let _ = wait.await;
             scripted_panic()
         });
@@ -932,7 +948,7 @@ mod tests {
         assert!(joined.as_ref().is_err_and(tokio::task::JoinError::is_panic));
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
-        let settled = metrics::with_local_recorder(&recorder, || settle(joined, Uuid::nil()));
+        let settled = metrics::with_local_recorder(&recorder, || settle(joined, Uuid::nil(), &AtomicBool::new(false)));
         assert_eq!(settled, Err(RefreshError::Failed));
         let errors: Vec<u64> = snapshotter
             .snapshot()
@@ -949,8 +965,38 @@ mod tests {
             .collect();
         assert_eq!(errors, vec![1], "the panic counts once as the outcome error");
         // A task with a result passes it through and counts nothing more.
-        let ok = metrics::with_local_recorder(&recorder, || settle(Ok(Ok(7)), Uuid::nil()));
+        let ok = metrics::with_local_recorder(&recorder, || settle(Ok(Ok(7)), Uuid::nil(), &AtomicBool::new(false)));
         assert_eq!(ok, Ok(7));
+    }
+
+    #[tokio::test]
+    async fn a_panic_after_a_counted_outcome_does_not_count_again() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        // The test runtime has one thread, so the tasks below record into this recorder.
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        // The refresh counts `ok`, then panics before it returns.
+        let handle = supervise(Uuid::nil(), move |counted| async move {
+            count(&counted, "ok");
+            scripted_panic()
+        });
+        assert_eq!(handle.await.unwrap(), Err(RefreshError::Failed), "the caller gets Failed");
+        let mut outcomes: Vec<(String, u64)> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(k, _, _, v)| {
+                let key = k.key();
+                let outcome = key.labels().find(|l| l.key() == "outcome")?.value().to_owned();
+                match v {
+                    DebugValue::Counter(n) if key.name() == paigasus_observability::names::AGENT_HOST_EGRESS_REFRESHES_TOTAL && n > 0 => Some((outcome, n)),
+                    _ => None,
+                }
+            })
+            .collect();
+        outcomes.sort();
+        assert_eq!(outcomes, vec![("ok".to_owned(), 1)], "one refresh counts once");
     }
 
     fn cached(expires_in: i64) -> Option<CachedToken> {
