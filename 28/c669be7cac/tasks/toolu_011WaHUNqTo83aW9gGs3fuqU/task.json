@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_011WaHUNqTo83aW9gGs3fuqU",
+  "agent_id": "a0833cf3890594814",
+  "subagent_type": "general-purpose",
+  "task_description": "Measure aws-lc-rs build in builder image",
+  "token_usage": {
+    "input_tokens": 76,
+    "cache_creation_tokens": 105342,
+    "cache_read_tokens": 2804751,
+    "output_tokens": 20664,
+    "api_call_count": 33
+  },
+  "started_at": "2026-12-08T21:01:02.391254+01:00",
+  "completed_at": "2026-12-08T21:05:59.728069+01:00"
+}

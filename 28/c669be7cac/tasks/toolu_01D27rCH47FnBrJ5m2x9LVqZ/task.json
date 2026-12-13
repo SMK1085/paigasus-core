@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01D27rCH47FnBrJ5m2x9LVqZ",
+  "agent_id": "a554cf6635c4fac18",
+  "subagent_type": "general-purpose",
+  "task_description": "Write PQ TLS ADR and Linear issue",
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 191547,
+    "cache_read_tokens": 1641815,
+    "output_tokens": 21890,
+    "api_call_count": 12
+  },
+  "started_at": "2026-12-08T21:06:37.045962+01:00",
+  "completed_at": "2026-12-08T21:09:58.428349+01:00"
+}

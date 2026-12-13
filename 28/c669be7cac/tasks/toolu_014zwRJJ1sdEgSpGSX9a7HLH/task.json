@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_014zwRJJ1sdEgSpGSX9a7HLH",
+  "agent_id": "adca915e7695ac897",
+  "subagent_type": "general-purpose",
+  "task_description": "Fix red blake3 PR 595",
+  "token_usage": {
+    "input_tokens": 102,
+    "cache_creation_tokens": 165816,
+    "cache_read_tokens": 3932752,
+    "output_tokens": 8137,
+    "api_call_count": 48
+  },
+  "started_at": "2026-12-07T18:57:08.217281+01:00",
+  "completed_at": "2026-12-12T11:35:07.465082+01:00"
+}
