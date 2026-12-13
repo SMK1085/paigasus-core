@@ -638,6 +638,9 @@ impl AppState {
             outbox: role_outbox.clone(),
             audit: audit_log.clone(),
             gen_bumper: role_gen_bumper.clone(),
+            // SMA-932: the guard works on the transaction of `revoke`, so a separate store value
+            // over the same `db` and `gens` is enough (see `query` above).
+            last_admin: Arc::new(PgRoleGrantStore::new(db.clone(), gens.clone())),
             ids: KernelIdGenerator,
             clock: SystemClock,
         });

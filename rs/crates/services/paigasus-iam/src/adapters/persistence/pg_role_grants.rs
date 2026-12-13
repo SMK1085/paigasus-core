@@ -30,13 +30,14 @@
 //! that actually existed bumps the generation (`revoke`) or is reported back to the caller
 //! (`revoke_in`'s `bool`).
 
-use super::entities::role_grant;
+use super::entities::{organization, project, role_grant, team};
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
-use paigasus_iam_core::{AuthzError, GrantScope, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TenancyNodeRef, Transaction};
+use paigasus_iam_core::authz::roles::is_admin_role_at;
+use paigasus_iam_core::{AuthzError, GrantScope, LastAdminGuard, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TenancyNodeRef, Transaction};
 use paigasus_kernel::Prn;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, FromQueryResult, QueryFilter, Set, SqlErr, Statement, TransactionTrait};
+use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, FromQueryResult, QueryFilter, QuerySelect, Set, SqlErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
 // `Clone` lets the composition root hold a store handle inside a `#[derive(Clone)]` service
@@ -243,6 +244,46 @@ impl RoleGrantStore for PgRoleGrantStore {
             return Ok(None);
         };
         Ok(Some(model_to_grant(model)?))
+    }
+}
+
+/// The last-admin check (SMA-932). Both statements run on the caller's transaction.
+#[async_trait]
+impl LastAdminGuard for PgRoleGrantStore {
+    async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError> {
+        let GrantScope::Node(node) = &grant.scope else { return Ok(false) };
+        if !is_admin_role_at(&grant.role_key, grant.scope.kind()) {
+            return Ok(false);
+        }
+        let txn = recover_txn(tx).map_err(map_txn_err)?;
+        let node_id = node.resource_uuid();
+
+        // Statement 1: lock the node row, as rename and archive do. A second revoke at this node
+        // waits here until the first one ends. The match also fixes the scope column of
+        // statement 2.
+        let (exists, scope_column) = match node {
+            TenancyNodeRef::Organization(_) => (organization::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(), "scope_org_id"),
+            TenancyNodeRef::Team(_) => (team::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(), "scope_team_id"),
+            TenancyNodeRef::Project(_) => (project::Entity::find_by_id(node_id).lock_exclusive().one(txn).await.map_err(map_err)?.is_some(), "scope_project_id"),
+        };
+        if !exists {
+            return Ok(false);
+        }
+
+        // Statement 2, a NEW statement on purpose. In READ COMMITTED a statement that waits for a
+        // lock keeps the snapshot it took before the wait. If the lock and the count were one
+        // statement, a waiter would miss the commit of the revoke it waited for (rs/CLAUDE.md,
+        // "Postgres fences"). Only the column name is interpolated, from the fixed match above.
+        let sql = format!(
+            r#"SELECT EXISTS (SELECT 1 FROM "role_grant" g JOIN "principal" p ON p.id = g.principal_id
+                               WHERE g.id = $1 AND p.status = 'active')
+                  AND NOT EXISTS (SELECT 1 FROM "role_grant" g JOIN "principal" p ON p.id = g.principal_id
+                               WHERE g.{scope_column} = $2 AND g.role_key = $3 AND g.id <> $1 AND p.status = 'active') AS last"#
+        );
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [grant.id.into(), node_id.into(), grant.role_key.clone().into()]);
+        let row = txn.query_one_raw(stmt).await.map_err(map_err)?;
+        let Some(row) = row else { return Err(backend_err("last-admin check returned no row")) };
+        row.try_get::<bool>("", "last").map_err(map_err)
     }
 }
 

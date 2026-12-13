@@ -73,6 +73,10 @@ pub trait PolicyStore: Send + Sync {
 pub trait RoleGrantStore: Send + Sync {
     /// Inserts the grant row and bumps the policy generation counter.
     async fn grant(&self, g: &RoleGrant) -> Result<(), AuthzError>;
+    /// Deletes the grant in a one-shot transaction.
+    ///
+    /// Does not run the [`LastAdminGuard`]. A production caller must run the guard first. It has
+    /// no production caller today.
     async fn revoke(&self, id: Uuid) -> Result<(), AuthzError>;
     /// Txn-scoped twin of [`RoleGrantStore::grant`] (SMA-446, Slice B — the
     /// `RoleService::grant` reference pattern): inserts the row on the caller's own `tx`,
@@ -85,6 +89,9 @@ pub trait RoleGrantStore: Send + Sync {
     /// enqueues/records/bumps when this is `true`; `false` is an idempotent no-op (mirrors
     /// `revoke`'s own idempotent-DELETE posture). Deliberately never bumps the generation
     /// counter itself, same reasoning as [`RoleGrantStore::grant_in`].
+    ///
+    /// Does not run the [`LastAdminGuard`]. A production caller must run the guard first, on the
+    /// same transaction.
     async fn revoke_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, AuthzError>;
     async fn list_all(&self) -> Result<Vec<RoleGrant>, AuthzError>;
     async fn list_by_principal(&self, p: &PrincipalId) -> Result<Vec<RoleGrant>, AuthzError>;
@@ -92,6 +99,28 @@ pub trait RoleGrantStore: Send + Sync {
     /// revoked. `RoleService::revoke` (SMA-444 Task 17) uses this to resolve the grant's
     /// `GrantScope` before authorizing the revoke itself against it.
     async fn find(&self, id: Uuid) -> Result<Option<RoleGrant>, AuthzError>;
+}
+
+/// Reports if a revoke removes the last admin of a node (SMA-932). The caller refuses. A separate port, not a
+/// [`RoleGrantStore`] method: that trait has many implementations, most of them test fakes.
+#[async_trait]
+pub trait LastAdminGuard: Send + Sync {
+    /// Locks the node of `grant` until `tx` ends. Then reports if the revoke of `grant` removes
+    /// the last active holder of its role at that node.
+    ///
+    /// The lock lasts until `tx` commits or ends. The caller must delete the grant on the same
+    /// `tx`, so a second revoke waits for the first one and then counts again.
+    ///
+    /// Returns `false` for:
+    /// - a role that is not the admin role of the node kind of the grant (see
+    ///   `authz::roles::is_admin_role_at`),
+    /// - a Root scope,
+    /// - a grant or a node that no longer exists,
+    /// - a holder that is not active, because its grant does not remove an active admin.
+    ///
+    /// Needs READ COMMITTED, which is the database default. Under REPEATABLE READ the count
+    /// uses the old snapshot and misses a commit that the lock waited for.
+    async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError>;
 }
 
 /// Read port: role grants that match a [`RoleGrantFilter`] (SMA-676 D2), ordered by

@@ -24,8 +24,8 @@ pub use audit::{AuditEntry, AuditFilter, AuditOutcome};
 pub use authn::{AuthnError, AuthnPrincipal, Credential, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenScheme, ValidatedClaims};
 pub use authz::retirement::{GrantRef, RetireOutcome, StoredPolicy, StoredRole, SurvivingGrants, SystemRowRetirer};
 pub use authz::{
-    AccessRequest, Action, AuditSink, Authorizer, AuthzError, Decision, DecisionCache, Effect, EntitySliceLoader, GrantScope, PolicyDocument, PolicyStore, PutOutcome, RequestContext, Role, RoleGrant,
-    RoleGrantFilter, RoleGrantQuery, RoleGrantRef, RoleGrantStore, SystemPolicyReconciler, SystemRoleReconciler,
+    AccessRequest, Action, AuditSink, Authorizer, AuthzError, Decision, DecisionCache, Effect, EntitySliceLoader, GrantScope, LastAdminGuard, PolicyDocument, PolicyStore, PutOutcome, RequestContext,
+    Role, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantRef, RoleGrantStore, SystemPolicyReconciler, SystemRoleReconciler,
 };
 pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};
