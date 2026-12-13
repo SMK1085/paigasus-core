@@ -11,9 +11,9 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use paigasus_egress_proxy::bindings::Route;
 use paigasus_egress_proxy::control::clear_runs_dir;
-use paigasus_egress_proxy::registry::{RecheckReport, RegisterRunArgs, RunEntry, RunRegistry};
-use paigasus_egress_proxy::store::PgEgressStore;
-use sea_orm::DatabaseConnection;
+use paigasus_egress_proxy::registry::{RecheckReport, RegisterRunArgs, RunEntry, RunRegistry, recheck_pool_options};
+use paigasus_egress_proxy::store::{EgressStore as _, PgEgressStore, StoreError};
+use sea_orm::{ConnectOptions, Database, DatabaseConnection, TransactionTrait as _};
 use support::credentials::{plaintext, sealed_for};
 use support::schema::{Seed, reseal_credential, seed_run, seed_sealed_credential, sql};
 use uuid::Uuid;
@@ -236,4 +236,34 @@ async fn a_finished_run_is_removed_and_its_socket_deleted() {
     assert!(registry.is_empty());
     assert!(entry.cancel.is_cancelled());
     assert!(!entry.socket_path.exists(), "the socket file is deleted");
+}
+
+#[tokio::test]
+async fn a_recheck_does_not_wait_for_a_connection_of_the_main_pool() {
+    let Some((_node, db, url)) = support::migrated_postgres_with_url().await else { return };
+    let s = seed(&db).await;
+    seed_good(&db, &s, 100, "active", &["cred.test:443"]).await;
+    // The main pool of this sidecar has one connection. The re-check has its own pool.
+    let mut options = ConnectOptions::new(url.clone());
+    options.max_connections(1).acquire_timeout(std::time::Duration::from_secs(1));
+    let main = Database::connect(options).await.expect("the main pool");
+    let recheck = Database::connect(recheck_pool_options(&url)).await.expect("the re-check pool");
+    let dir = support::short_tempdir();
+    let runs = dir.path().join("runs");
+    clear_runs_dir(&runs).unwrap();
+    let mut deps = support::test_deps(Arc::new(PgEgressStore::new(main.clone())), runs);
+    deps.recheck_store = Arc::new(PgEgressStore::new(recheck));
+    let registry = RunRegistry::new(deps);
+    let entry = register(&registry, &s).await;
+    // A token refresh holds the only connection of the main pool.
+    let refresh = main.begin().await.expect("a transaction");
+    // The control: a call on the main pool cannot get a connection.
+    let blocked = PgEgressStore::new(main.clone()).count_by_state().await;
+    assert_eq!(blocked.err(), Some(StoreError::Unavailable), "the main pool is exhausted");
+    // The re-check still reads the database.
+    assert_eq!(registry.recheck_all().await, RecheckReport::default(), "the check does not fail");
+    sql(&db, "UPDATE credential SET state = 'disabled'").await;
+    assert_eq!(registry.recheck_all().await, RELOADED_ONE, "the check sees the change");
+    assert_eq!(route(&entry, "cred.test"), "unusable");
+    drop(refresh);
 }

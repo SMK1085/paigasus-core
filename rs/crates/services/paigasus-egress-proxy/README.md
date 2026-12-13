@@ -75,8 +75,12 @@ seconds plus the time of the check.
   gets HTTP 503. A check that does not end within 20 seconds counts as a failed check. Each
   database call of a check has a limit of 10 seconds. The suspension ends at the first good
   check. The sidecar then reloads all bindings in full.
-- A check reads up to 4 runs at the same time (`RECHECK_CONCURRENCY`), so it holds at most 4
-  connections of the database pool (10 by default). A run with no change costs 2 database calls.
+- A check reads up to 4 runs at the same time (`RECHECK_CONCURRENCY`). The re-check has its own
+  database pool of 4 connections. A token refresh holds a connection of the main pool for up to
+  15 seconds, and it cannot make a check wait for a connection. So one sidecar opens up to 14
+  connections to Postgres: 10 in the main pool (the default of the pool) and 4 in the re-check
+  pool. Count them in the connection limit of the database. A run with no change costs 2 database
+  calls.
   At `max_runs` 256 a check makes 512 calls, 128 in a row for each of the 4 slots. So the mean
   database call must stay below about 156 ms (20 s / 128), else every check fails and every run
   gets 503. This limit fails closed.

@@ -121,6 +121,7 @@ mod tests {
     async fn registry_with_one_run(store: Arc<CountingStore>, dir: &Path) -> Arc<RunRegistry> {
         let key = [9u8; 32];
         let registry = RunRegistry::new(RegistryDeps {
+            recheck_store: store.clone(),
             store,
             ring: Arc::new(KeyRing::new(vec![Zeroizing::new(key)], &KeyId::of(&key).to_hex()).unwrap()),
             limits: Arc::new(EgressLimits {
