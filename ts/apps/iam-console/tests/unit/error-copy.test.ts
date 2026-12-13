@@ -47,6 +47,10 @@ describe('the error copy', () => {
     expect(formMessage(errorWith('generic', ErrorReason.INTERNAL))).toBe(PRESENTATION_COPY.generic.body);
   });
 
+  it('tells the user how to continue when IAM refuses to remove the last admin', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.LAST_ADMIN))).toBe('This is the only admin here. Give the admin role to someone else first.');
+  });
+
   it('never repeats the message IAM sent', () => {
     for (const presentation of PRESENTATIONS) {
       expect(formMessage(errorWith(presentation, null))).not.toContain('IAM text');

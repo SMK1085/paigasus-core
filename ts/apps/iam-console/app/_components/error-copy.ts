@@ -5,9 +5,9 @@
 // so form-error.tsx (a client component) can use it.
 //
 // Two tables. PRESENTATION_COPY is total over Presentation, so an eleventh presentation fails the
-// type-check. FORM_REASON_COPY covers the reasons that the create, membership, rename, archive and
-// restore forms can get (SMA-630 added the last three); a test asserts every key
-// is a real ErrorReason. A reason with no entry — including one this build does not know, which
+// type-check. FORM_REASON_COPY covers the reasons that the create, membership, role-revoke, rename,
+// archive and restore forms can get. SMA-630 added the last three. A test asserts every key is a
+// real ErrorReason. A reason with no entry — including one this build does not know, which
 // the SDK reports as reason null — falls back to the presentation's copy (the version-skew rule).
 // No copy ever repeats IAM's message.
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
@@ -45,6 +45,7 @@ export const FORM_REASON_COPY: Partial<Record<ErrorReason, string>> = {
   // shows it. An inactive principal is not a disabled feature, so it gets its own sentence.
   [ErrorReason.CAPABILITY_DISABLED]: 'This feature is not enabled on this IAM.',
   [ErrorReason.PRINCIPAL_INACTIVE]: 'Your account is not active in IAM.',
+  [ErrorReason.LAST_ADMIN]: 'This is the only admin here. Give the admin role to someone else first.',
 };
 
 /** The one sentence a form shows for an error. */

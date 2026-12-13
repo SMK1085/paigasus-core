@@ -447,6 +447,7 @@ service AuthorizationService {
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse);
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse);
   rpc GrantRole(GrantRoleRequest) returns (GrantRoleResponse);
+  // Refuses with last-admin when the grant is the last active admin of its node (SMA-932).
   rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse);
   rpc ListRoleGrants(ListRoleGrantsRequest) returns (ListRoleGrantsResponse);
   // Root-only, and additionally gated on the iam.authz.cedar capability,

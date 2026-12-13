@@ -653,6 +653,12 @@ class ErrorReason(betterproto2.Enum):
     that differs in letter case from an existing label is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
     """
 
+    LAST_ADMIN = 70
+    """
+    "last-admin" — the revoke would remove the last active org_admin, team_admin or project_admin of
+    a node. Grant the role to another principal first. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -1093,6 +1099,7 @@ class ErrorReason(betterproto2.Enum):
             67: "ERROR_REASON_MCP_SERVER_URL_INVALID",
             68: "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED",
             69: "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL",
+            70: "ERROR_REASON_LAST_ADMIN",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1224,6 +1231,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MCP_SERVER_URL_INVALID": 67,
             "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED": 68,
             "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL": 69,
+            "ERROR_REASON_LAST_ADMIN": 70,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,
