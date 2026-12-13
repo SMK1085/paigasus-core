@@ -306,7 +306,9 @@ impl RefreshService {
         let this = Arc::clone(self);
         let cred = Arc::clone(cred);
         let id = cred.id;
-        settle(tokio::spawn(async move { this.refresh(&cred, None, &mut st).await }).await, id)
+        // The supervisor settles the task, so a caller that drops its future cannot skip the count.
+        let supervisor = supervise(id, async move { this.refresh(&cred, None, &mut st).await });
+        supervisor.await.unwrap_or(Err(RefreshError::Failed))
     }
 
     /// After an upstream 401 on a request that used the token `used`: when the token is older than
@@ -677,6 +679,13 @@ fn settle<T>(joined: Result<Result<T, RefreshError>, tokio::task::JoinError>, cr
     })
 }
 
+/// Run `work` in a detached task, and settle that task in a second detached task. The caller
+/// awaits the second task. When the caller drops its future, `work` still runs and a panic in it
+/// still counts as a failed refresh.
+fn supervise<T: Send + 'static>(credential_id: Uuid, work: impl std::future::Future<Output = Result<T, RefreshError>> + Send + 'static) -> tokio::task::JoinHandle<Result<T, RefreshError>> {
+    tokio::spawn(async move { settle(tokio::spawn(work).await, credential_id) })
+}
+
 /// The refresh token to store: only an `OAuthRefresh` rotates.
 fn rotation_of(kind: &CredentialKind, refresh_token: Option<Zeroizing<Vec<u8>>>) -> Option<Zeroizing<Vec<u8>>> {
     match kind {
@@ -787,6 +796,48 @@ mod tests {
 
     fn scripted_panic() -> Result<(), RefreshError> {
         panic!("a scripted panic in the refresh task")
+    }
+
+    #[tokio::test]
+    async fn a_panic_after_the_caller_dropped_its_future_still_counts() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        // The test runtime has one thread, so the tasks below record into this recorder.
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let handle = supervise(Uuid::nil(), async move {
+            let _ = wait.await;
+            scripted_panic()
+        });
+        // The caller gives up before the work ends.
+        drop(handle);
+        go.send(()).unwrap();
+        let count = || -> u64 {
+            snapshotter
+                .snapshot()
+                .into_vec()
+                .into_iter()
+                .filter_map(|(k, _, _, v)| {
+                    let key = k.key();
+                    let error = key.name() == paigasus_observability::names::AGENT_HOST_EGRESS_REFRESHES_TOTAL && key.labels().any(|l| l.key() == "outcome" && l.value() == "error");
+                    match v {
+                        DebugValue::Counter(n) if error => Some(n),
+                        _ => None,
+                    }
+                })
+                .sum()
+        };
+        // A snapshot reads and resets a counter, so keep the sum of the reads.
+        let mut counted = 0;
+        for _ in 0..200 {
+            counted += count();
+            if counted > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(counted, 1, "the panic counts once, although nobody awaited the task");
     }
 
     #[tokio::test]
