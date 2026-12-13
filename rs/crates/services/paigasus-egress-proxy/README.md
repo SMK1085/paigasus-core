@@ -138,6 +138,9 @@ token endpoint must use
 `https`. The sidecar follows no redirect, uses no proxy and applies the address rule to the token
 host.
 
+- The memory of a credential is removed when it is idle: no request uses it, it holds no live
+  token and it is not in the back-off. The sidecar checks this at most once a minute, at the next
+  token request. The next use of a removed credential reads the token row again.
 - `invalid_grant` sets the credential to `needs_reauthorization`.
 - Another error gives 502 for 30 seconds for that credential.
 - A refresh task that panics gives 502 and counts as the outcome `error`, so the alert

@@ -52,6 +52,8 @@ pub const REUSE_MARGIN: Duration = Duration::from_secs(60);
 pub const BACKOFF: Duration = Duration::from_secs(30);
 /// After a 401, a token younger than this is refreshed only on `error="invalid_token"`.
 pub const UNAUTHORIZED_MIN_AGE: Duration = Duration::from_secs(60);
+/// The least time between two sweeps of the idle credential states.
+pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The writer name in `credential.updated_by`.
 const UPDATED_BY: &str = "paigasus-egress-proxy";
@@ -114,6 +116,12 @@ struct TokenState {
 }
 
 impl TokenState {
+    /// True while the state holds something that a sweep must keep: a back-off (so that a sweep
+    /// cannot shorten it) or a cached token that is not expired.
+    fn worth_keeping(&self) -> bool {
+        self.in_backoff() || self.cached.as_ref().is_some_and(|c| c.expires_at > Utc::now())
+    }
+
     fn in_backoff(&self) -> bool {
         self.backoff_until.is_some_and(|until| Instant::now() < until)
     }
@@ -125,6 +133,40 @@ impl TokenState {
         let left = (cached.expires_at - Utc::now()).to_std().unwrap_or_default();
         (left >= REUSE_MARGIN || (cached.fetched > started && !left.is_zero())).then(|| (Arc::clone(&cached.injection), cached.stamp))
     }
+}
+
+/// The state of each credential that this process used, by credential id.
+struct StateMap {
+    by_id: HashMap<Uuid, Arc<tokio::sync::Mutex<TokenState>>>,
+    /// The time of the last sweep.
+    swept: Instant,
+}
+
+impl StateMap {
+    fn new() -> StateMap {
+        StateMap {
+            by_id: HashMap::new(),
+            swept: Instant::now(),
+        }
+    }
+
+    /// The state of `id`. At most once per [`SWEEP_INTERVAL`] this first removes the idle states,
+    /// so that the map does not keep every credential that the process ever used.
+    fn get(&mut self, id: Uuid, now: Instant) -> Arc<tokio::sync::Mutex<TokenState>> {
+        if now.saturating_duration_since(self.swept) >= SWEEP_INTERVAL {
+            evict_idle(&mut self.by_id);
+            self.swept = now;
+        }
+        Arc::clone(self.by_id.entry(id).or_default())
+    }
+}
+
+/// Remove each state that nobody uses and that holds nothing to keep. A state is in use when a
+/// caller holds a clone of it (it waits for the lock or refreshes) or holds its lock. The caller
+/// holds the map lock, so no new clone can appear meanwhile. A removed state costs at most one
+/// read of the token row (outcome `reused`) at its next use.
+fn evict_idle(states: &mut HashMap<Uuid, Arc<tokio::sync::Mutex<TokenState>>>) {
+    states.retain(|_, state| Arc::strong_count(state) > 1 || state.try_lock().map_or(true, |st| st.worth_keeping()));
 }
 
 /// A token that a refresh gave.
@@ -170,7 +212,7 @@ pub struct RefreshService {
     limits: Arc<EgressLimits>,
     resolver: Arc<dyn Resolver>,
     addresses: Arc<dyn AddressPolicy>,
-    states: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<TokenState>>>>,
+    states: Mutex<StateMap>,
     /// The `lock_timeout` of the refresh transaction ([`LOCK_TIMEOUT`] outside tests).
     lock_timeout: Duration,
 }
@@ -197,20 +239,19 @@ impl RefreshService {
             limits,
             resolver,
             addresses,
-            states: Mutex::new(HashMap::new()),
+            states: Mutex::new(StateMap::new()),
         })
     }
 
     fn state_of(&self, id: Uuid) -> Arc<tokio::sync::Mutex<TokenState>> {
-        let mut states = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(states.entry(id).or_default())
+        self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(id, Instant::now())
     }
 
     /// The re-check hook: drop the memory of a credential whose generation or state changed. It
     /// does not block on a refresh, does no I/O and is idempotent. The cache keys on the
     /// generation too, so a missed call only keeps memory longer.
     pub fn forget(&self, credential_id: Uuid) {
-        self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&credential_id);
+        self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).by_id.remove(&credential_id);
     }
 
     /// The access token of an OAuth credential of a run, and its stamp (ruling F6). The refresh
@@ -707,6 +748,62 @@ mod tests {
         // A task with a result passes it through and counts nothing more.
         let ok = metrics::with_local_recorder(&recorder, || settle(Ok(Ok(7)), Uuid::nil()));
         assert_eq!(ok, Ok(7));
+    }
+
+    fn cached(expires_in: i64) -> Option<CachedToken> {
+        Some(CachedToken {
+            generation: 1,
+            injection: Arc::new(Injection::bearer(b"0123456789abcdef").unwrap()),
+            expires_at: Utc::now() + chrono::Duration::seconds(expires_in),
+            stamp: TokenStamp { refreshed_at: Utc::now() },
+            fetched: Instant::now(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_sweep_removes_only_the_idle_states() {
+        let id = |n: u128| Uuid::from_u128(n);
+        let state = |st: TokenState| Arc::new(tokio::sync::Mutex::new(st));
+        let mut map = StateMap::new();
+        map.by_id.insert(id(1), state(TokenState::default()));
+        map.by_id.insert(
+            id(2),
+            state(TokenState {
+                cached: cached(-5),
+                ..TokenState::default()
+            }),
+        );
+        map.by_id.insert(
+            id(3),
+            state(TokenState {
+                cached: cached(600),
+                ..TokenState::default()
+            }),
+        );
+        map.by_id.insert(
+            id(4),
+            state(TokenState {
+                backoff_until: Some(Instant::now() + BACKOFF),
+                ..TokenState::default()
+            }),
+        );
+        let waiter = state(TokenState::default());
+        map.by_id.insert(id(5), Arc::clone(&waiter));
+        let locked = state(TokenState::default());
+        map.by_id.insert(id(6), Arc::clone(&locked));
+        let _held = Arc::clone(&locked).lock_owned().await;
+        drop(locked);
+
+        // Inside the interval: no sweep.
+        let start = map.swept;
+        map.get(id(7), start + SWEEP_INTERVAL - Duration::from_millis(1));
+        assert_eq!(map.by_id.len(), 7, "no sweep inside the interval");
+        map.get(id(7), start + SWEEP_INTERVAL);
+        let mut kept: Vec<u128> = map.by_id.keys().map(|k| k.as_u128()).collect();
+        kept.sort_unstable();
+        // 1 (empty) and 2 (expired token) go. 7 is idle too, but `get` returns it to a caller.
+        assert_eq!(kept, vec![3, 4, 5, 6, 7], "a live token, a back-off, a waiter and a lock holder stay");
+        drop(waiter);
     }
 
     #[test]
