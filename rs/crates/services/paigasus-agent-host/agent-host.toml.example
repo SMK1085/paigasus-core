@@ -195,7 +195,7 @@
 # [egress]
 # control_socket = "/run/paigasus-egress/control/control.sock"   # required. An absolute path. The socket of the sidecar
 # allow_domains = []                      # the host patterns that an agent may name in egress_domains: exact hosts and "*.base". Not a public suffix. It does not limit credential hosts
-# allowed_ports = [443]                   # the ports that a credential host may use. At least one, each 1 to 65535
+# allowed_ports = [443]                   # the ports that a credential host may use. At least one, each 1 to 65535. Must hold 443 when allow_domains is not empty
 # allow_private_cidrs = []                # the private ranges that a credential may allow, for example "10.0.0.0/8"
 # max_credentials_per_principal = 32      # the most credentials of one principal. Range 1 to 1024
 # seal_timeout_secs = 10                  # the time limit of one seal call to the sidecar. Range 1 to 60

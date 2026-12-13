@@ -114,6 +114,8 @@ pub enum ConfigError {
     InvalidPort(usize),
     #[error("allowed_ports entry {0} repeats an earlier entry")]
     RepeatedPort(usize),
+    #[error("allow_domains is not empty, so allowed_ports must hold 443: an egress domain always uses port 443")]
+    EgressDomainsNeed443,
     #[error("strip_headers entry {0} is not a valid header name")]
     InvalidStripHeader(usize),
     #[error("max_runs must be between 1 and 4096")]
@@ -212,6 +214,11 @@ impl Config {
             if self.allowed_ports[..i].contains(port) {
                 return Err(ConfigError::RepeatedPort(i));
             }
+        }
+        // An egress domain always uses port 443. Without 443 the route drops every egress domain,
+        // so a start with that setting would hide a dead setting.
+        if !self.allow_domains.is_empty() && !self.allowed_ports.contains(&443) {
+            return Err(ConfigError::EgressDomainsNeed443);
         }
         for (i, name) in self.strip_headers.iter().enumerate() {
             if HeaderName::from_bytes(name.as_bytes()).is_err() {
@@ -457,6 +464,23 @@ mod tests {
             jail.set_env("EGRESS_PROXY_ALLOWED_PORTS", "[65536]");
             assert!(Config::load().is_err());
             jail.set_env("EGRESS_PROXY_ALLOWED_PORTS", "[65535]");
+            assert_eq!(Config::load()?.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn egress_domains_without_port_443_are_refused() {
+        figment::Jail::expect_with(|jail| {
+            set_required(jail);
+            jail.set_env("EGRESS_PROXY_ALLOW_DOMAINS", r#"["api.test"]"#);
+            jail.set_env("EGRESS_PROXY_ALLOWED_PORTS", "[8443]");
+            assert_eq!(Config::load()?.validate(), Err(ConfigError::EgressDomainsNeed443));
+            // 443 in the list, or no egress domain: accepted.
+            jail.set_env("EGRESS_PROXY_ALLOWED_PORTS", "[8443, 443]");
+            assert_eq!(Config::load()?.validate(), Ok(()));
+            jail.set_env("EGRESS_PROXY_ALLOWED_PORTS", "[8443]");
+            jail.set_env("EGRESS_PROXY_ALLOW_DOMAINS", "[]");
             assert_eq!(Config::load()?.validate(), Ok(()));
             Ok(())
         });

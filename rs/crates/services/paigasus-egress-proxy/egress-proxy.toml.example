@@ -27,6 +27,7 @@ runs_dir = "/run/paigasus-egress/runs"
 # Keep this list equal to `allow_domains` in the `[egress]` section of the agent host.
 allow_domains = []
 # The upstream ports that a request may reach. Not empty, 1 to 65535, no repeat. Default: 443.
+# It must hold 443 when `allow_domains` is not empty: an egress domain always uses port 443.
 # Keep this list equal to `allowed_ports` of the agent host.
 allowed_ports = [443]
 # The private ranges that a credential may reach. A sealed range must be inside one of these.

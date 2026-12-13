@@ -688,6 +688,11 @@ impl EgressConfig {
         if self.allowed_ports.is_empty() || self.allowed_ports.iter().any(|p| *p == 0 || !seen.insert(*p)) {
             return Err(ConfigError::EgressPorts);
         }
+        // The sidecar uses an egress domain on port 443 only, and it refuses to start when
+        // `allow_domains` is set without 443. Refuse the same setting here.
+        if !self.allow_domains.is_empty() && !self.allowed_ports.contains(&443) {
+            return Err(ConfigError::EgressDomainsNeed443);
+        }
         for (i, cidr) in self.allow_private_cidrs.iter().enumerate() {
             if cidr.parse::<IpNet>().is_err() {
                 return Err(ConfigError::EgressPrivateCidr(i));
@@ -1201,6 +1206,8 @@ pub enum ConfigError {
     EgressDomain(usize),
     #[error("egress.allowed_ports must hold at least one port, each from 1 to 65535, with no repeat")]
     EgressPorts,
+    #[error("egress.allow_domains is not empty, so egress.allowed_ports must hold 443: an egress domain always uses port 443")]
+    EgressDomainsNeed443,
     #[error("egress.allow_private_cidrs entry {0} is not a CIDR range (the index counts from 0)")]
     EgressPrivateCidr(usize),
     #[error("egress.max_credentials_per_principal must be between 1 and 1024")]
@@ -4073,6 +4080,16 @@ mod tests {
     fn egress_empty_port_list_is_refused() {
         let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallowed_ports = []\n");
         assert_eq!(cfg.validate(), Err(ConfigError::EgressPorts));
+    }
+
+    #[test]
+    fn egress_domains_without_port_443_are_refused() {
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallow_domains = [\"api.example.com\"]\nallowed_ports = [8443]\n");
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressDomainsNeed443));
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallow_domains = [\"api.example.com\"]\nallowed_ports = [8443, 443]\n");
+        assert_eq!(cfg.validate(), Ok(()));
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallowed_ports = [8443]\n");
+        assert_eq!(cfg.validate(), Ok(()));
     }
 
     #[test]
