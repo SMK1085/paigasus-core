@@ -169,7 +169,9 @@ host.
   This also holds when the refresh then fails or the back-off stops it: the requests of the
   credential then get 502 until a refresh succeeds. If the database cannot mark the row, the
   sidecar keeps the stamp of the refused token in memory. It does not read that row back as a good
-  token. Another sidecar can still use the row until it expires.
+  token. When a refresh reads the row, the stamp stays until the row expires. Without such a read,
+  the stamp stays for the life of the token, or for one hour when the sidecar does not know that
+  life. Another sidecar can still use the row until it expires.
 - A 401 without `invalid_token` on a token older than 60 s does not refuse the token. The token
   stays in memory and its row stays live. The old token serves until a new token arrives. A
   request that comes during the refresh waits for it, as for any refresh. A failed refresh does not

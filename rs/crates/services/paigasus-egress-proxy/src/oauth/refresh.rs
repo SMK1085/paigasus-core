@@ -209,6 +209,14 @@ impl StateMap {
         bar(self.refused.entry(id).or_default(), stamp, known)
     }
 
+    /// Keep the stamp `stamp` of `id` at least until `until`. A stamp that is not barred stays
+    /// out, and a later deadline is never shortened.
+    fn hold_until(&mut self, id: Uuid, stamp: TokenStamp, until: DateTime<Utc>) {
+        if let Some(r) = self.refused.get_mut(&id).and_then(|list| list.iter_mut().find(|r| r.stamp == stamp)) {
+            r.until = r.until.max(until);
+        }
+    }
+
     /// Drop the state of `id`. The refused stamps stay: the token row still holds the token.
     fn forget(&mut self, id: Uuid) {
         self.by_id.remove(&id);
@@ -236,6 +244,13 @@ impl StateMap {
 /// read of the token row (outcome `reused`) at its next use.
 fn evict_idle(states: &mut HashMap<Uuid, Arc<tokio::sync::Mutex<TokenState>>>) {
     states.retain(|_, state| Arc::strong_count(state) > 1 || state.try_lock().map_or(true, |st| st.worth_keeping()));
+}
+
+/// The token row that a refresh transaction read.
+#[derive(Clone, Copy)]
+struct ObservedRow {
+    refreshed_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
 }
 
 /// A token that a refresh gave.
@@ -321,6 +336,14 @@ impl RefreshService {
     /// generation too, so a missed call only keeps memory longer.
     pub fn forget(&self, credential_id: Uuid) {
         self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget(credential_id);
+    }
+
+    /// The refused stamps of a credential and how long each one stays. For the tests: no
+    /// production path reads it.
+    #[doc(hidden)]
+    pub fn refused_deadlines(&self, credential_id: Uuid) -> Vec<(TokenStamp, DateTime<Utc>)> {
+        let states = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        states.refused.get(&credential_id).map(|list| list.iter().map(|r| (r.stamp, r.until)).collect()).unwrap_or_default()
     }
 
     /// The access token of an OAuth credential of a run, and its stamp (ruling F6). The refresh
@@ -418,12 +441,18 @@ impl RefreshService {
     /// One refresh under the credential lock `st`. `force`: the stamp of a token that got a 401.
     async fn refresh(&self, cred: &BoundCredential, force: Option<TokenStamp>, st: &mut TokenState) -> Result<(Arc<Injection>, TokenStamp), RefreshError> {
         // The `refreshed_at` of the token row that the transaction read, if it read one.
-        let mut observed = None;
+        let mut observed: Option<ObservedRow> = None;
         let barred = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).barred(cred.id);
         let result = match self.client(cred, st) {
             Ok(client) => self.run_refresh(cred, &client, force, barred.clone(), &mut observed).await,
             Err(e) => Err(Fail::Token(e)),
         };
+        // The row of a barred stamp is live until its `expires_at`: the stamp must stay that long,
+        // also when its first deadline was a guess (the mark of the row may have failed).
+        if let Some(row) = observed.filter(|row| barred.iter().any(|b| b.refreshed_at == row.refreshed_at)) {
+            let stamp = TokenStamp { refreshed_at: row.refreshed_at };
+            self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).hold_until(cred.id, stamp, row.expires_at);
+        }
         match result {
             Ok((token, _)) if token.expires_at <= Utc::now() => {
                 // The token is dead before it serves (`expires_in: 0`, or the write took the whole
@@ -464,7 +493,7 @@ impl RefreshService {
             Err(Fail::Token(e)) => {
                 m::refresh("error");
                 tracing::warn!(credential_id = %cred.id, code = e.code(), "the token refresh failed; back-off");
-                self.write_last_error(cred.id, e, observed).await;
+                self.write_last_error(cred.id, e, observed.map(|row| row.refreshed_at)).await;
                 st.backoff_until = Some(Instant::now() + BACKOFF);
                 Err(RefreshError::Failed)
             }
@@ -489,7 +518,7 @@ impl RefreshService {
     }
 
     /// The transaction of one refresh; `true` with the token when a stored token was reused.
-    async fn run_refresh(&self, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>, barred: Vec<TokenStamp>, observed: &mut Option<DateTime<Utc>>) -> Result<(Token, bool), Fail> {
+    async fn run_refresh(&self, cred: &BoundCredential, client: &TokenClient, force: Option<TokenStamp>, barred: Vec<TokenStamp>, observed: &mut Option<ObservedRow>) -> Result<(Token, bool), Fail> {
         let txn = self.db.begin().await.map_err(|e| store_failed("begin", &e))?;
         match self.in_transaction(&txn, cred, client, force, &barred, observed).await {
             Ok(Plan::Reuse(token)) => match txn.commit().await {
@@ -533,7 +562,7 @@ impl RefreshService {
         client: &TokenClient,
         force: Option<TokenStamp>,
         barred: &[TokenStamp],
-        observed: &mut Option<DateTime<Utc>>,
+        observed: &mut Option<ObservedRow>,
     ) -> Result<Plan, Fail> {
         let id = cred.id;
         txn.execute_raw(Statement::from_string(DatabaseBackend::Postgres, IDLE_TIMEOUT_SQL))
@@ -577,7 +606,8 @@ impl RefreshService {
             let token_generation: i64 = token.try_get("", "generation").map_err(read)?;
             let fresh: bool = token.try_get("", "fresh").map_err(read)?;
             let refreshed_at: DateTime<Utc> = token.try_get("", "refreshed_at").map_err(read)?;
-            *observed = Some(refreshed_at);
+            let expires_at: DateTime<Utc> = token.try_get("", "expires_at").map_err(read)?;
+            *observed = Some(ObservedRow { refreshed_at, expires_at });
             let refused = force.iter().chain(barred).any(|used| used.refreshed_at == refreshed_at);
             // A refresh after a 401 also takes a replacement that another sidecar stored for the
             // refused token and that is still live, whatever the margin: the row lock only
@@ -585,7 +615,6 @@ impl RefreshService {
             let live: bool = token.try_get("", "live").map_err(read)?;
             let replaced = force.is_some() && live;
             if token_generation == generation && (fresh || replaced) && !refused {
-                let expires_at: DateTime<Utc> = token.try_get("", "expires_at").map_err(read)?;
                 let blob = Zeroizing::new(token.try_get::<Vec<u8>>("", "sealed").map_err(read)?);
                 if let Some(injection) = self.open_token(id, generation, expires_at, &blob) {
                     return Ok(Plan::Reuse(Token {
@@ -1020,6 +1049,23 @@ mod tests {
         map.unbar(id, &[b]);
         assert!(map.barred(id).is_empty());
         assert!(!map.refused.contains_key(&id), "an empty list leaves no entry");
+    }
+
+    #[test]
+    fn a_barred_row_moves_the_deadline_only_later() {
+        let id = Uuid::from_u128(1);
+        let stamp = TokenStamp { refreshed_at: Utc::now() };
+        let first = Utc::now() + chrono::Duration::hours(1);
+        let mut map = StateMap::new();
+        map.bar(id, stamp, Some(first));
+        map.hold_until(id, stamp, first - chrono::Duration::minutes(5));
+        assert_eq!(map.refused[&id][0].until, first, "an earlier expiry does not shorten the deadline");
+        let later = first + chrono::Duration::hours(1);
+        map.hold_until(id, stamp, later);
+        assert_eq!(map.refused[&id][0].until, later, "the expiry of the row moves the deadline");
+        // A stamp that is not barred stays out.
+        map.hold_until(id, TokenStamp { refreshed_at: later }, later);
+        assert_eq!(map.barred(id), vec![stamp]);
     }
 
     #[test]

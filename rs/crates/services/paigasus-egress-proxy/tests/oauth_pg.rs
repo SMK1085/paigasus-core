@@ -804,6 +804,39 @@ async fn a_slow_refusal_mark_does_not_hold_the_credential_lock() {
 }
 
 #[tokio::test]
+async fn a_refused_stamp_of_unknown_expiry_stays_until_its_row_expires() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    // Every UPDATE of a token row fails, so the mark of the refused token fails.
+    for sql in [
+        "CREATE FUNCTION refuse_token_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no update'; END $$",
+        "CREATE TRIGGER refuse_token_update BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION refuse_token_update()",
+    ] {
+        h.db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+    }
+    // Token 1 lives two hours: longer than the fallback deadline of a stamp (one hour).
+    h.server.set_token_expires_in(Some(7200));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    // A sidecar with no memory of token 1 gets the refusal: it does not know the expiry.
+    let b = h.refresh_service();
+    b.on_unauthorized(Arc::clone(&cred), first, true);
+    h.wait_for_token_calls(2).await;
+    // This call waits for the background refresh, then gets the back-off.
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    let deadlines = b.refused_deadlines(cred.id);
+    assert_eq!(deadlines.len(), 1);
+    let (stamp, until) = deadlines[0];
+    assert_eq!(stamp, first);
+    let row = h.one("SELECT expires_at FROM credential_token WHERE credential_id = $1").await.expect("the token row");
+    let expires_at: chrono::DateTime<Utc> = row.try_get("", "expires_at").unwrap();
+    assert!(expires_at > Utc::now() + chrono::Duration::minutes(90), "the mark failed: the row is live");
+    assert!(until >= expires_at, "the stamp stays until the row expires: {until} < {expires_at}");
+}
+
+#[tokio::test]
 async fn the_token_call_times_out_after_10_seconds() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
