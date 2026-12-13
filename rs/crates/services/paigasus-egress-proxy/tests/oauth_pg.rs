@@ -723,6 +723,86 @@ async fn a_refused_token_stays_barred_in_memory_when_the_store_cannot_mark_it() 
     assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "refreshed_at").unwrap(), first.refreshed_at);
 }
 
+/// Log each write of a refusal mark (an UPDATE of a token row that changes neither the token, nor
+/// `refreshed_at`, nor `last_error`) in `mark_log`, and make it take `sleep_secs`.
+async fn log_the_marks(db: &DatabaseConnection, sleep_secs: f64) {
+    let function = format!(
+        "CREATE FUNCTION log_mark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF NEW.refreshed_at = OLD.refreshed_at AND NEW.sealed = OLD.sealed AND NEW.last_error IS NOT DISTINCT FROM OLD.last_error THEN \
+         INSERT INTO mark_log DEFAULT VALUES; PERFORM pg_sleep({sleep_secs}); END IF; RETURN NEW; END $$"
+    );
+    for sql in [
+        "CREATE TABLE mark_log (at timestamptz NOT NULL DEFAULT clock_timestamp())",
+        &function,
+        "CREATE TRIGGER log_mark BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION log_mark()",
+    ] {
+        db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+    }
+}
+
+async fn marks(db: &DatabaseConnection) -> i64 {
+    count(db, "SELECT count(*) AS n FROM mark_log").await
+}
+
+/// The marks that sleep in the trigger now. A mark in flight has not committed its log row yet.
+async fn marks_in_flight(db: &DatabaseConnection) -> i64 {
+    count(db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event = 'PgSleep'").await
+}
+
+async fn count(db: &DatabaseConnection, sql_text: &str) -> i64 {
+    let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql_text)).await.expect("query").expect("a row");
+    row.try_get("", "n").unwrap()
+}
+
+#[tokio::test]
+async fn queued_401s_of_one_refused_token_write_the_mark_once() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    log_the_marks(&h.db, 0.0).await;
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    // Three requests with token 1 got a 401 with `invalid_token`.
+    for _ in 0..3 {
+        a.refresh.on_unauthorized(Arc::clone(&cred), first, true);
+    }
+    h.wait_for_token_calls(2).await;
+    // The tasks of the three 401s end at once: the back-off stops the second and the third.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.server.token_calls(), 2, "one refresh for the three 401s");
+    assert_eq!(marks(&h.db).await, 1, "only the first 401 of the token writes the mark");
+}
+
+#[tokio::test]
+async fn a_slow_refusal_mark_does_not_hold_the_credential_lock() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    log_the_marks(&h.db, 5.0).await;
+    // Token 1 is under the margin, so the next request refreshes, and that refresh fails.
+    h.server.set_token_expires_in(Some(30));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    let b = h.refresh_service();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    assert_eq!(h.server.token_calls(), 2);
+    // In the back-off, the upstream refuses token 1. The mark of the refusal takes 5 s.
+    b.on_unauthorized(Arc::clone(&cred), first, true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while marks_in_flight(&h.db).await == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(marks_in_flight(&h.db).await, 1, "the mark is in flight");
+    // A token request gets the answer of the back-off at once. It does not wait for the mark.
+    let started = Instant::now();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(2), "the token request waited for the mark: {took:?}");
+    assert_eq!(h.server.token_calls(), 2, "the back-off holds");
+}
+
 #[tokio::test]
 async fn the_token_call_times_out_after_10_seconds() {
     let Some(h) = harness().await else { return };

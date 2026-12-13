@@ -124,17 +124,18 @@ struct TokenState {
 
 /// Remember that the upstream refused the token `stamp` (the list of one credential). `known`: its
 /// expiry, if the caller holds it. The first deadline of a stamp stays, and a late refusal of an
-/// older token does not remove the stamp of a newer one.
-fn bar(list: &mut Vec<RefusedToken>, stamp: TokenStamp, known: Option<DateTime<Utc>>) {
+/// older token does not remove the stamp of a newer one. True when the stamp is new to the list.
+fn bar(list: &mut Vec<RefusedToken>, stamp: TokenStamp, known: Option<DateTime<Utc>>) -> bool {
     let now = Utc::now();
     list.retain(|r| r.until > now);
     if list.iter().any(|r| r.stamp == stamp) {
-        return;
+        return false;
     }
     list.push(RefusedToken {
         stamp,
         until: known.unwrap_or(now + REFUSED_KEEP),
     });
+    true
 }
 
 /// A token that got a refusal, and how long its stamp must be remembered.
@@ -203,8 +204,9 @@ impl StateMap {
 }
 
 impl StateMap {
-    fn bar(&mut self, id: Uuid, stamp: TokenStamp, known: Option<DateTime<Utc>>) {
-        bar(self.refused.entry(id).or_default(), stamp, known);
+    /// Bar `stamp` for `id`. True when the stamp is new: only then does the caller mark the row.
+    fn bar(&mut self, id: Uuid, stamp: TokenStamp, known: Option<DateTime<Utc>>) -> bool {
+        bar(self.refused.entry(id).or_default(), stamp, known)
     }
 
     /// Drop the state of `id`. The refused stamps stay: the token row still holds the token.
@@ -362,21 +364,32 @@ impl RefreshService {
         let id = cred.id;
         let task = tokio::spawn(async move {
             let state = this.state_of(cred.id);
-            let mut st = state.lock().await;
             // Another refresh already replaced the token.
-            if st.cached.as_ref().is_some_and(|c| c.generation == cred.generation && c.stamp != used) {
+            let replaced = |st: &TokenState| st.cached.as_ref().is_some_and(|c| c.generation == cred.generation && c.stamp != used);
+            let mut st = state.lock().await;
+            if replaced(&st) {
                 return;
             }
             if invalid_token {
-                // The refused token leaves the memory and the store before the refresh, so a
-                // failed or skipped refresh cannot give it out again.
+                // The refused token leaves the memory before the lock is released, so a failed or
+                // skipped refresh cannot give it out again.
                 let known = st.cached.as_ref().filter(|c| c.stamp == used).map(|c| c.expires_at);
                 if st.cached.as_ref().is_some_and(|c| c.stamp == used) {
                     st.cached = None;
                 }
-                // A failed mark must not let the next refresh read the refused row as a good token.
-                this.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).bar(cred.id, used, known);
-                this.mark_refused(cred.id, used).await;
+                // The stamp also comes before the release: a failed mark must not let the next
+                // refresh read the refused row as a good token.
+                let new = this.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).bar(cred.id, used, known);
+                if new {
+                    // Only the first 401 of a token writes the mark, and without the credential
+                    // lock: a slow store must not make a token request wait for it.
+                    drop(st);
+                    this.mark_refused(cred.id, used).await;
+                    st = state.lock().await;
+                    if replaced(&st) {
+                        return;
+                    }
+                }
             }
             if st.in_backoff() {
                 return;
