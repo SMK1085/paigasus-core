@@ -82,6 +82,20 @@ describe('AddMemberDialog', () => {
     expect(screen.getByRole('form', { name: 'Add member' })).toBeTruthy();
   });
 
+  it('keeps_the_user_search_closed_when_the_dialog_opens', async () => {
+    const user = userEvent.setup();
+    mount(stubAction({ ok: true }));
+    await open(user);
+    // Radix focuses the first tabbable element on open. If that is the search input, its list opens and covers
+    // the "Enter a PRN" button, so a mouse user cannot reach it.
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Add a member' })).toBeTruthy());
+    expect(document.querySelector('[data-radix-popper-content-wrapper]')).toBeNull();
+    expect(screen.queryByRole('listbox')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Enter a PRN' }));
+    expect(screen.getByLabelText('User').getAttribute('name')).toBe('principalPrn');
+    expect(screen.getByRole('button', { name: 'Search for a user' })).toBeTruthy();
+  });
+
   it('posts_role_member_by_default_and_admin_when_chosen', async () => {
     const user = userEvent.setup();
     const action = stubAction({ ok: false, error: consoleError('last-admin') });

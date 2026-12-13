@@ -33,7 +33,13 @@ export function AddMemberDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger className={PRIMARY_BUTTON_CLASS}>Add a member</DialogTrigger>
-      <DialogContent>
+      <DialogContent
+        onOpenAutoFocus={(event) => {
+          // Radix would focus the user search, whose list opens on focus and covers "Enter a PRN". Focus the dialog itself.
+          event.preventDefault();
+          if (event.target instanceof HTMLElement) event.target.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Add a member</DialogTitle>
         </DialogHeader>

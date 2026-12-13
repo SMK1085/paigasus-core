@@ -26,7 +26,7 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   const row = page.getByRole('row').filter({ hasText: 'E2E User' });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText('e2e-user@paigasus.test');
-  await expect(row).toContainText('Org admin');
+  await expect(row.locator('[data-slot="badge"]').filter({ hasText: 'Org admin' })).toHaveCount(1);
 
   // Step 3: Add a member, by PRN, with the Admin role.
   const attachesBefore = harness.iam.callsTo('tenancy.attachMembership').length;
@@ -34,8 +34,7 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   const callsBefore = harness.iam.calls.length;
   await page.getByRole('button', { name: 'Add a member' }).click();
   const form = page.getByRole('form', { name: 'Add member' });
-  // The user search opens its list at once, and the list covers this button, so send the click event itself.
-  await form.getByRole('button', { name: 'Enter a PRN' }).dispatchEvent('click');
+  await form.getByRole('button', { name: 'Enter a PRN' }).click();
   await form.getByLabel('User').fill(NEW_PRINCIPAL_PRN);
   await form.getByLabel('Role').selectOption('admin');
   await form.getByRole('button', { name: 'Add member', exact: true }).click();
