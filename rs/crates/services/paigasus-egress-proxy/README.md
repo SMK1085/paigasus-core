@@ -163,13 +163,17 @@ host.
   `needs_reauthorization` (R5). The rotated token is lost.
 - After an upstream 401, the sidecar starts a refresh when the token is older than 60 s or the
   answer holds the auth parameter `error=invalid_token` (token or quoted string; text inside
-  another quoted value does not count). It does not replay the request. Such a token counts as
-  refused. It leaves the memory, and its token row expires at once (`expires_at` gets the time
-  of the refusal), so no sidecar uses it again. This also holds when the refresh then fails or
-  the back-off stops it: the requests of the credential then get 502 until a refresh succeeds.
-  If the database cannot mark the row, the sidecar keeps the stamp of the refused token in memory
-  and does not read that row back as a good token. Another sidecar can still use the row until it
-  expires.
+  another quoted value does not count). It does not replay the request.
+- A token that gets `error=invalid_token` counts as refused. It leaves the memory, and its token
+  row expires at once (`expires_at` gets the time of the refusal), so no sidecar uses it again.
+  This also holds when the refresh then fails or the back-off stops it: the requests of the
+  credential then get 502 until a refresh succeeds. If the database cannot mark the row, the
+  sidecar keeps the stamp of the refused token in memory. It does not read that row back as a good
+  token. Another sidecar can still use the row until it expires.
+- A 401 without `invalid_token` on a token older than 60 s does not refuse the token. The token
+  stays in memory and its row stays live. The old token serves until a new token arrives. A
+  request that comes during the refresh waits for it, as for any refresh. A failed refresh does not
+  remove the old token, and the back-off then stops a new refresh for 30 seconds.
 
 ## Residual risks
 

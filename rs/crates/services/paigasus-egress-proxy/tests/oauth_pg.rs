@@ -588,6 +588,44 @@ async fn a_401_with_a_young_token_does_not_refresh() {
 }
 
 #[tokio::test]
+async fn a_401_of_the_age_rule_keeps_the_old_token_until_a_new_token_arrives() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    a.refresh.access_token(&cred).await.expect("a token");
+    // The stored token is two minutes old, so a 401 without `invalid_token` refreshes it.
+    sql(&h.db, "UPDATE credential_token SET refreshed_at = refreshed_at - interval '2 minutes'").await;
+    let b = h.refresh_service();
+    let (_, old) = b.access_token(&cred).await.expect("the stored token");
+    assert_eq!(h.server.token_calls(), 1, "the fresh row is reused");
+    // The refresh after the 401 fails.
+    h.server.set_token_mode(TokenMode::ServerError);
+    b.on_unauthorized(Arc::clone(&cred), old, false);
+    h.wait_for_token_calls(2).await;
+    // The background refresh holds the credential lock until it ends, so this call waits for it.
+    let (_, kept) = b.access_token(&cred).await.expect("the old token still serves");
+    assert_eq!(kept, old, "a failed refresh does not remove the old token");
+    assert_eq!(h.server.token_calls(), 2, "the back-off holds");
+    let row = h
+        .one("SELECT refreshed_at, expires_at > clock_timestamp() AS live FROM credential_token WHERE credential_id = $1")
+        .await
+        .expect("the token row");
+    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "refreshed_at").unwrap(), old.refreshed_at);
+    assert!(row.try_get::<bool>("", "live").unwrap(), "the row of the old token does not expire");
+    // Another sidecar still uses the row.
+    let (_, other) = h.refresh_service().access_token(&cred).await.expect("the stored token");
+    assert_eq!(other, old);
+    // The control: when the refresh succeeds, the new token replaces the old one.
+    h.server.set_token_mode(TokenMode::Rotate);
+    let c = h.refresh_service();
+    c.on_unauthorized(Arc::clone(&cred), old, false);
+    h.wait_for_token_calls(3).await;
+    let (_, new) = c.access_token(&cred).await.expect("the new token");
+    assert_ne!(new, old, "the new token serves once it arrives");
+}
+
+#[tokio::test]
 async fn a_401_with_invalid_token_refreshes_once_without_replay() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;

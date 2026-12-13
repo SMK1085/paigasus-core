@@ -344,11 +344,16 @@ impl RefreshService {
         supervisor.await.unwrap_or(Err(RefreshError::Failed))
     }
 
-    /// After an upstream 401 on a request that used the token `used`: when the token is older than
-    /// 60 s or the answer says `error="invalid_token"`, the token counts as refused. It leaves the
-    /// memory and its token row expires, so no sidecar uses it again, also when the refresh fails.
-    /// Then a refresh runs in the background, only outside the back-off (spec §8.7). The request
-    /// is not replayed.
+    /// After an upstream 401 on a request that used the token `used` (spec §8.7). The request is
+    /// not replayed.
+    ///
+    /// - `error="invalid_token"`: the token counts as refused. It leaves the memory and its token
+    ///   row expires, so no sidecar uses it again, also when the refresh fails.
+    /// - No `invalid_token`, and the token is older than 60 s: a refresh starts, but the token
+    ///   stays in memory and its row stays live. The old token serves until a new token arrives.
+    ///   A failed refresh does not remove it.
+    ///
+    /// The refresh runs in the background, only outside the back-off.
     pub fn on_unauthorized(self: &Arc<Self>, cred: Arc<BoundCredential>, used: TokenStamp, invalid_token: bool) {
         if !refresh_after_401(token_age(used, Utc::now()), invalid_token, false) {
             return;
@@ -358,19 +363,21 @@ impl RefreshService {
         let task = tokio::spawn(async move {
             let state = this.state_of(cred.id);
             let mut st = state.lock().await;
-            // Another refresh already replaced the refused token.
+            // Another refresh already replaced the token.
             if st.cached.as_ref().is_some_and(|c| c.generation == cred.generation && c.stamp != used) {
                 return;
             }
-            // The refused token leaves the memory and the store before the refresh, so a failed
-            // or skipped refresh cannot give it out again.
-            let known = st.cached.as_ref().filter(|c| c.stamp == used).map(|c| c.expires_at);
-            if st.cached.as_ref().is_some_and(|c| c.stamp == used) {
-                st.cached = None;
+            if invalid_token {
+                // The refused token leaves the memory and the store before the refresh, so a
+                // failed or skipped refresh cannot give it out again.
+                let known = st.cached.as_ref().filter(|c| c.stamp == used).map(|c| c.expires_at);
+                if st.cached.as_ref().is_some_and(|c| c.stamp == used) {
+                    st.cached = None;
+                }
+                // A failed mark must not let the next refresh read the refused row as a good token.
+                this.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).bar(cred.id, used, known);
+                this.mark_refused(cred.id, used).await;
             }
-            // A failed mark must not let the next refresh read the refused row as a good token.
-            this.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).bar(cred.id, used, known);
-            this.mark_refused(cred.id, used).await;
             if st.in_backoff() {
                 return;
             }
@@ -407,10 +414,11 @@ impl RefreshService {
         match result {
             Ok((token, _)) if token.expires_at <= Utc::now() => {
                 // The token is dead before it serves (`expires_in: 0`, or the write took the whole
-                // lifetime). A committed rotation stays: it is in the database already.
+                // lifetime). A committed rotation stays: it is in the database already. The cached
+                // token stays: a refresh after a 401 of the age rule keeps the old token, and on
+                // any other path the cached token is gone or not usable.
                 m::refresh("error");
                 tracing::warn!(credential_id = %cred.id, "the token endpoint gave a token that is already expired; back-off");
-                st.cached = None;
                 st.backoff_until = Some(Instant::now() + BACKOFF);
                 Err(RefreshError::Failed)
             }
