@@ -77,9 +77,9 @@ describe('CreateForm onCreated', () => {
     render(zoned(<CreateForm testId="t" title="Create thing" submitLabel="Create" action={stubAction(refused)} onCreated={onCreated} hideTitle />));
     expect(screen.queryByRole('heading', { name: 'Create thing' })).toBeNull();
     await fillAndSubmit(user);
-    await waitFor(() => {
-      expect(screen.getByTestId('t-error')).toBeTruthy();
-    });
+    // FormError renders role="alert" only once the refused result arrives; the t-error wrapper is always there.
+    const alert = await screen.findByRole('alert');
+    expect(alert.getAttribute('data-presentation')).toBe('invalid-input');
     expect(onCreated).not.toHaveBeenCalled();
   });
 });
