@@ -500,12 +500,16 @@ impl RunRegistry {
     ///
     /// No lock is held across a store call, so an `UnregisterRun` is never delayed.
     pub async fn recheck_all(&self) -> RecheckReport {
+        self.recheck_at(Utc::now()).await
+    }
+
+    /// [`RunRegistry::recheck_all`] at the time `now`. A test sets the time of the deadline check.
+    async fn recheck_at(&self, now: DateTime<Utc>) -> RecheckReport {
         let force = self.is_suspended();
         let entries: Vec<Arc<RunEntry>> = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner()).values().cloned().collect();
         let mut report = RecheckReport::default();
         // The hard stop at the deadline comes first and needs no store call, so a store fault
         // or a slow pass cannot keep a run past its end.
-        let now = Utc::now();
         let (expired, entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| e.ends_at <= now);
         for entry in expired {
             if self.remove_if_current(&entry, "the run reached its deadline; run removed") {
@@ -1413,18 +1417,21 @@ mod tests {
     async fn a_run_is_removed_at_its_deadline_while_its_lease_stays_live() {
         let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
         let (store, registry) = scripted(dir.path(), &[]).await;
+        // The test sets the time of each pass, so the load of the host cannot move a deadline.
         let mut short = args(6);
-        short.deadline = Utc::now() + Duration::milliseconds(300);
+        short.deadline = Utc::now() + Duration::minutes(2);
+        let mut long = args(7);
+        long.deadline = Utc::now() + Duration::minutes(10);
         registry.register(short).await.expect("registered");
-        registry.register(args(7)).await.expect("registered");
+        registry.register(long).await.expect("registered");
         let entry = registry.get(uuid(6)).unwrap();
         assert_eq!(entry.ends_at(), short.deadline, "the clamped deadline is kept");
         // Positive control: before the deadline the run stays.
-        assert_eq!(registry.recheck_all().await.removed, 0);
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(registry.recheck_at(short.deadline - Duration::seconds(1)).await.removed, 0);
+        assert!(registry.get(uuid(6)).is_some());
         // The lease stays live, and the store even fails: the deadline alone removes the run.
         store.fail.store(true, Ordering::SeqCst);
-        let report = registry.recheck_all().await;
+        let report = registry.recheck_at(short.deadline + Duration::seconds(1)).await;
         assert_eq!(report.removed, 1);
         assert!(registry.get(uuid(6)).is_none(), "the run is gone");
         assert!(entry.cancel.is_cancelled(), "its listener and its tunnels stop");
@@ -1478,14 +1485,13 @@ mod tests {
         for run in 0..12 {
             registry.register(args(100 + run)).await.expect("registered");
         }
-        // 12 runs and 200 ms for each predicate read. One run after the other takes 2.4 s.
+        // 12 runs and 200 ms for each predicate read. The test measures the most reads in flight,
+        // not the time of the pass: the pass starts a read of each slot before any read can end,
+        // so the load of the host does not change the count. One run after the other gives 1.
         store.delay_ms.store(200, Ordering::SeqCst);
         store.in_flight_max.store(0, Ordering::SeqCst);
-        let started = std::time::Instant::now();
         assert_eq!(registry.recheck_all().await, RecheckReport::default());
-        let took = started.elapsed();
         assert_eq!(store.in_flight_max.load(Ordering::SeqCst), RECHECK_CONCURRENCY, "the bound holds, and the pass uses it");
-        assert!(took < std::time::Duration::from_millis(1500), "the reads overlap: {took:?}");
     }
 
     #[tokio::test]

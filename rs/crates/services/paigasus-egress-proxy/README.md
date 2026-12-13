@@ -41,9 +41,10 @@ once. An unknown run is not an error.
 The deadline after the cut is a hard stop. The first re-check after the deadline removes the run,
 as `UnregisterRun` does: the socket closes, the socket file is deleted and the open tunnels stop.
 This needs no database call, so it also works while the database is down. Each check removes the
-runs that passed their deadline before it makes its first database call, so a run ends at most 30
-seconds (one re-check interval) after its deadline. Delta from spec section 7.2: the spec uses the deadline only for the validity of the run
-CA. The CA stays valid for 5 minutes after the deadline, so the run ends before its CA.
+runs that passed their deadline before it makes its first database call. So a run ends at most 30
+seconds (one re-check interval) after its deadline. Delta from spec section 7.2: the spec uses the
+deadline only for the validity of the run CA. The CA stays valid for 5 minutes after the
+deadline, so the run ends before its CA.
 
 A reply to `RegisterRun` is `{"id": "…", "ok": {"registered": {"socket_path": "…", "ca_pem": "…"}}}`.
 A reply to `UnregisterRun` is `{"id": "…", "ok": {"unregistered": {}}}`. A reply to `Seal` keeps
