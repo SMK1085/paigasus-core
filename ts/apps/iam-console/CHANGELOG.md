@@ -10,24 +10,29 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
 ### Added
 
 - A Members page for each organization, team and project. It shows the name, the email and the
-  role badges of each principal. It has a search box and a role filter (SMA-931).
+  role badges of each principal. It has a search box and a role filter (SMA-931, #623).
 - `Add a member` gives a role. `Member` is the default. Each row has `Change role` and `Remove`.
-  The console blocks a change that leaves a node with no admin (SMA-931).
+  The console blocks a change that leaves a node with no admin (SMA-931, #623).
 - `Remove` revokes every role that the principal holds at the node, `agent_admin`, `gateway_user` and
-  `mcp_user` included. Then it removes the membership (SMA-931).
+  `mcp_user` included. Then it removes the membership. When you remove your own membership, the
+  console removes the membership first and then revokes the roles (SMA-931, #623).
 - `Add a member` gives the role only when IAM has the `iam.authz.cedar` capability and you may give
   roles. Without the capability, the dialog has no role menu and the console adds the membership
-  only (SMA-931).
+  only (SMA-931, #623).
+- A form shows `This is the only admin here. Give the admin role to someone else first.` when IAM
+  refuses to revoke the last admin of a node (SMA-932, #620).
 
 ### Changed
 
 - The organization, team and project pages are short overviews. They link to General, Members
-  and Teams or Projects (SMA-931).
-- The old `offset` and `moffset` parameters of these pages do nothing now (SMA-931).
-- The console needs IAM 0.6.0, because it calls `BatchGetUsers` (SMA-931).
+  and Teams or Projects (SMA-931, #623).
+- The old `offset` and `moffset` parameters of these pages do nothing now (SMA-931, #623).
+- The console needs IAM 0.6.0, because it calls `BatchGetUsers` (SMA-931, #623).
 
 ## [0.5.0] - 2026-12-12
 
