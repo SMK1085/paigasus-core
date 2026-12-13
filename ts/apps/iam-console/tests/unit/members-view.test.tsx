@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
+//
+// The members view (SMA-931 spec § 7.2). A server component, rendered here as a plain function with a fixed
+// view. There is no axe case: iam-console has no axe-core and the plan adds no dependency (pre-flight M5).
+import type { ReactNode } from 'react';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ZoneProvider } from '@paigasus/app-shell';
+import { MembersView } from '../../app/(console)/orgs/_members/members-view';
+import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
+import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
+
+vi.mock('server-only', () => ({}));
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+}));
+vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
+vi.mock('../../app/(console)/orgs/actions', () => ({
+  addMemberAction: vi.fn(),
+  changeRoleAction: vi.fn(),
+  removeMemberAction: vi.fn(),
+  searchUsersAction: vi.fn(),
+  lookupUserAction: vi.fn(),
+}));
+
+afterEach(() => {
+  cleanup();
+});
+
+const NODE = { level: 'team' as const, prn: 'prn:pgs:iam::o:team/t', name: 'Core', path: '/orgs/acme/teams/core/members' };
+const NO_ACTIONS = { changeRole: false, toMemberBlocked: false, remove: false, removeBlocked: false, ownRow: false };
+const ANN: MemberRowView = {
+  principalPrn: 'prn:pgs:iam:::principal/a1',
+  kind: 'user',
+  membershipId: 'm1',
+  grants: [
+    { id: 'g1', roleKey: 'team_admin' },
+    { id: 'g2', roleKey: 'agent_host' },
+  ],
+  user: { kind: 'found', user: { prn: 'prn:pgs:iam:::principal/a1', email: 'ann@example.com', displayName: 'Ann Lee', status: 'active' } },
+  actions: { ...NO_ACTIONS, remove: true },
+};
+
+function page(over: Partial<MembersPageView> = {}): MembersPageView {
+  return {
+    node: NODE,
+    rows: [ANN],
+    offset: 0,
+    nextOffset: null,
+    total: 1,
+    roleChoices: ['team_admin', 'agent_host'],
+    notices: { truncated: false, rolesUnavailable: false, namesUnavailable: false },
+    add: { allowed: true, withRole: true },
+    canSearchAll: false,
+    level: 'team',
+    query: { q: '', role: { kind: 'all' }, offset: 0 },
+    ...over,
+  };
+}
+
+function mount(view: MembersPageView) {
+  return render(
+    <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+      {MembersView({ view })}
+    </ZoneProvider>,
+  );
+}
+
+function row(over: Partial<Omit<MemberRowView, 'actions'>> & { actions?: Partial<MemberRowView['actions']> }): MemberRowView {
+  return { ...ANN, ...over, actions: { ...NO_ACTIONS, ...over.actions } };
+}
+
+describe('MembersView', () => {
+  it('shows_name_email_and_role_badges', () => {
+    mount(page());
+    expect(screen.getByRole('heading', { level: 2, name: 'Members' })).toBeTruthy();
+    const cells = within(screen.getByRole('row', { name: /Ann Lee/ })).getAllByRole('cell');
+    expect(cells[0]?.textContent).toContain('Ann Lee');
+    expect(cells[1]?.textContent).toBe('ann@example.com');
+    expect(within(cells[2] as HTMLElement).getByText('Team admin')).toBeTruthy();
+    expect(within(cells[2] as HTMLElement).getByText('Agent host')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Role' })).toBeTruthy();
+  });
+
+  it('shows_a_status_badge_for_a_disabled_user', () => {
+    mount(page({ rows: [row({ user: { kind: 'found', user: { prn: 'p', email: 'd@x.test', displayName: 'Dee', status: 'disabled' } } })] }));
+    expect(screen.getByText('Disabled')).toBeTruthy();
+  });
+
+  it('shows_service_account_unknown_user_and_no_role', () => {
+    mount(
+      page({
+        rows: [
+          row({ principalPrn: 'prn:sa/1', kind: 'service-account', user: null, grants: [] }),
+          row({ principalPrn: 'prn:pgs:iam:::principal/zz', user: { kind: 'unknown' }, grants: [] }),
+          row({ principalPrn: 'prn:pgs:iam:::principal/uu', user: { kind: 'unavailable' }, grants: [] }),
+        ],
+        total: 3,
+      }),
+    );
+    expect(screen.getByText(MEMBERS_COPY.serviceAccount)).toBeTruthy();
+    expect(screen.getByText(MEMBERS_COPY.unknownUser)).toBeTruthy();
+    const badges = screen.getAllByText(/No role/).filter((node) => node.getAttribute('data-slot') === 'badge');
+    expect(badges).toHaveLength(3);
+    expect(badges[0]?.getAttribute('data-tone')).toBe('warning');
+    const unavailable = screen.getByRole('row', { name: /principal\/uu/ });
+    expect(within(unavailable).getAllByRole('cell')[1]?.textContent).toBe('');
+  });
+
+  it('hides_the_role_column_and_filter_when_roles_are_unknown', () => {
+    mount(page({ notices: { truncated: false, rolesUnavailable: true, namesUnavailable: false } }));
+    expect(screen.queryByRole('columnheader', { name: 'Role' })).toBeNull();
+    expect(screen.queryByLabelText('Role')).toBeNull();
+    expect(screen.getByLabelText('Search members')).toBeTruthy();
+  });
+
+  it('has_a_search_form_with_the_role_filter', () => {
+    mount(page({ query: { q: 'ann', role: { kind: 'role', roleKey: 'team_admin' }, offset: 0 } }));
+    const form = screen.getByRole('search');
+    expect(within(form).getByLabelText<HTMLInputElement>('Search members').value).toBe('ann');
+    expect(within(form).getByLabelText<HTMLInputElement>('Search members').placeholder).toBe('Search by name or email');
+    const select = within(form).getByLabelText<HTMLSelectElement>('Role');
+    expect(select.value).toBe('team_admin');
+    expect([...select.options].map((option) => option.text)).toEqual(['All', 'Team admin', 'Agent host', 'No role']);
+  });
+
+  it('shows_each_notice', () => {
+    mount(page({ notices: { truncated: true, rolesUnavailable: true, namesUnavailable: true } }));
+    const notices = screen.getAllByRole('status').map((node) => node.textContent);
+    expect(notices).toContain(MEMBERS_COPY.truncated);
+    expect(notices).toContain(MEMBERS_COPY.rolesUnavailable);
+    expect(notices).toContain(MEMBERS_COPY.namesUnavailable);
+  });
+
+  it('shows_no_members_and_no_member_matches', () => {
+    mount(page({ rows: [], total: 0 }));
+    expect(screen.getByRole('heading', { name: 'No members' })).toBeTruthy();
+    cleanup();
+    mount(page({ rows: [], total: 4, query: { q: 'zzz', role: { kind: 'all' }, offset: 0 } }));
+    expect(screen.getByRole('heading', { name: 'No member matches' })).toBeTruthy();
+  });
+
+  it('pager_links_keep_q_and_role', () => {
+    mount(page({ offset: 50, nextOffset: 100, query: { q: 'ann', role: { kind: 'role', roleKey: 'team_admin' }, offset: 50 } }));
+    const pager = screen.getByRole('navigation');
+    const hrefs = within(pager)
+      .getAllByRole('link')
+      .map((link) => link.getAttribute('href'));
+    expect(hrefs).toEqual([`${NODE.path}?q=ann&role=team_admin`, `${NODE.path}?q=ann&role=team_admin&offset=100`]);
+  });
+
+  it('shows_the_add_dialog_only_when_allowed', () => {
+    mount(page());
+    expect(screen.getByRole('button', { name: 'Add a member' })).toBeTruthy();
+    cleanup();
+    mount(page({ add: { allowed: false, withRole: false } }));
+    expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull();
+  });
+
+  it('shows_the_row_menu_only_when_the_row_has_an_action', () => {
+    mount(page({ rows: [row({ principalPrn: 'prn:x/1', actions: { remove: true } }), row({ principalPrn: 'prn:x/2', actions: {} })], total: 2 }));
+    expect(screen.getAllByRole('button', { name: /^Actions for/ })).toHaveLength(1);
+  });
+});

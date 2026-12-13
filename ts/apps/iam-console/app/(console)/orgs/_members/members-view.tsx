@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The members view of a node page (SMA-931 spec § 7.2). A SERVER component: it passes the Server Actions
+// to the client dialogs as props. It renders only from a loaded `MembersPageView`.
+import type { ReactElement } from 'react';
+import { Badge, EmptyState, Pager, SECONDARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
+import { addMemberAction, changeRoleAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
+import type { MemberRowView, MembersPageView } from './load';
+import { AddMemberDialog } from './add-member-dialog';
+import { MemberRowActions } from './member-row-actions';
+import { MEMBERS_COPY, displayName, roleLabel, userStatusLabel } from './roles';
+
+const NO_ROLE = '__none__';
+const FIELD_CLASS = 'border-input bg-background text-foreground h-9 border px-3 text-sm rounded-pgs';
+
+function roleParam(role: MembersPageView['query']['role']): string {
+  return role.kind === 'role' ? role.roleKey : role.kind === 'none' ? NO_ROLE : '';
+}
+
+function emailCell(row: MemberRowView): string {
+  if (row.kind === 'service-account') return MEMBERS_COPY.serviceAccount;
+  if (row.user?.kind === 'found') return row.user.user.email;
+  return row.user?.kind === 'unknown' ? MEMBERS_COPY.unknownUser : '';
+}
+
+function NameCell({ row }: { row: MemberRowView }): ReactElement {
+  const status = row.user?.kind === 'found' ? userStatusLabel(row.user.user.status) : null;
+  return (
+    <span className="flex items-center gap-2">
+      <span>{displayName(row)}</span>
+      {status === null ? null : <Badge tone="muted">{status}</Badge>}
+    </span>
+  );
+}
+
+function RoleCell({ row }: { row: MemberRowView }): ReactElement {
+  if (row.grants.length === 0) return <Badge tone="warning">{`⚠ ${MEMBERS_COPY.noRole}`}</Badge>;
+  return (
+    <span className="flex flex-wrap gap-1">
+      {row.grants.map((grant) => (
+        <Badge key={grant.id}>{roleLabel(grant.roleKey)}</Badge>
+      ))}
+    </span>
+  );
+}
+
+export function MembersView({ view }: { readonly view: MembersPageView }): ReactElement {
+  const { node, query, notices } = view;
+  const rolesKnown = !notices.rolesUnavailable;
+  const noticeTexts: string[] = [];
+  if (notices.truncated) noticeTexts.push(MEMBERS_COPY.truncated);
+  if (notices.rolesUnavailable) noticeTexts.push(MEMBERS_COPY.rolesUnavailable);
+  if (notices.namesUnavailable) noticeTexts.push(MEMBERS_COPY.namesUnavailable);
+  const roleValue = roleParam(query.role);
+  const hrefFor = (offset: number): string => listHref(node.path, { q: query.q, role: roleValue, offset });
+  const previousHref = view.offset > 0 ? hrefFor(Math.max(0, view.offset - PAGE_SIZE)) : null;
+  const nextHref = view.nextOffset === null ? null : hrefFor(view.nextOffset);
+  return (
+    <section aria-labelledby="members-heading" className="flex flex-col gap-3">
+      <h2 id="members-heading" className="text-lg font-semibold">
+        Members
+      </h2>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <form role="search" method="get" action={node.path} className="flex flex-wrap items-end gap-2">
+          <input type="search" name="q" aria-label="Search members" placeholder="Search by name or email" defaultValue={query.q} maxLength={MAX_SEARCH_TEXT} className={FIELD_CLASS} />
+          {rolesKnown ? (
+            <label className="flex items-center gap-2 text-sm">
+              Role
+              <select name="role" defaultValue={roleValue} className={FIELD_CLASS}>
+                <option value="">All</option>
+                {view.roleChoices.map((key) => (
+                  <option key={key} value={key}>
+                    {roleLabel(key)}
+                  </option>
+                ))}
+                <option value={NO_ROLE}>No role</option>
+              </select>
+            </label>
+          ) : null}
+          <button type="submit" className={SECONDARY_BUTTON_CLASS}>
+            Search
+          </button>
+        </form>
+        {view.add.allowed ? (
+          <AddMemberDialog
+            nodePrn={node.prn}
+            level={view.level}
+            withRole={view.add.withRole}
+            canSearchAll={view.canSearchAll}
+            action={addMemberAction}
+            search={searchUsersAction}
+            lookup={lookupUserAction}
+          />
+        ) : null}
+      </div>
+      <div className="flex flex-col gap-1">
+        {noticeTexts.map((text) => (
+          <p key={text} role="status" className="text-muted-foreground text-sm">
+            {text}
+          </p>
+        ))}
+      </div>
+      {view.rows.length === 0 ? (
+        <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Email</TableHead>
+              {rolesKnown ? <TableHead>Role</TableHead> : null}
+              <TableHead>
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {view.rows.map((row) => (
+              <TableRow key={row.principalPrn}>
+                <TableCell>
+                  <NameCell row={row} />
+                </TableCell>
+                <TableCell>{emailCell(row)}</TableCell>
+                {rolesKnown ? (
+                  <TableCell>
+                    <RoleCell row={row} />
+                  </TableCell>
+                ) : null}
+                <TableCell>
+                  {row.actions.changeRole || row.actions.remove ? (
+                    <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} changeRole={changeRoleAction} remove={removeMemberAction} />
+                  ) : null}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      <Pager label="Member pages" previousHref={previousHref} nextHref={nextHref} />
+    </section>
+  );
+}
