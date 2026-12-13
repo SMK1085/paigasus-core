@@ -220,9 +220,14 @@ endpoint. No label holds an organization, a principal, a host or a credential id
 | `agent_host_egress_credentials` | gauge | `state` (`active`, `disabled`, `needs_reauthorization`, `unreadable`) | Credential rows in each state. A sampler sets all four states every 60 s. A failed read keeps the last values. |
 | `agent_host_egress_suspended` | gauge | none | 1 while every run is suspended (HTTP 503), else 0. |
 | `agent_host_egress_log_lines_dropped_total` | counter | none | Denied-request log lines that the per-run rate limit dropped. |
+| `agent_host_egress_last_registration_failure_timestamp_seconds` | gauge | none | The Unix time of the last refused `RegisterRun` call. 0 until the first failure. |
+| `agent_host_egress_last_refresh_failure_timestamp_seconds` | gauge | none | The Unix time of the last refresh with the outcome `invalid_grant`, `error` or `commit_failed`. 0 until the first failure. |
 
-The sidecar sets each counter series to 0 at start (`prime_all` in `src/metrics.rs`) and sets
-`agent_host_egress_suspended` to 0 at start. So `increase()` sees the first event of a new pod.
+The sidecar sets each counter series to 0 at start (`prime_all` in `src/metrics.rs`). It also sets
+`agent_host_egress_suspended` and the two last-failure timestamp gauges to 0 at start. So
+`increase()` sees the first event of a new pod after its first scrape. A failure before the first
+scrape gives a first sample above 0, and `increase()` reads 0 for it. The last-failure timestamp
+gauges cover that case.
 The sidecar suspends all runs in two cases. The first case: two store checks fail in a row. The
 suspension ends after the first good check. The second case: the re-check task ended. That
 suspension stays until you restart the pod. The alerts that read these metrics are in section 4.
@@ -565,9 +570,10 @@ lag read fails. If both are old, the loop does not run.
 
 **Meaning.** The egress proxy sidecar did not accept at least one `RegisterRun` call in the last
 15m. The expression is
-`sum by (job) (increase(agent_host_egress_registration_failures_total[15m])) > 0`. The run has no
-stored credentials. The label `reason` of the counter names the cause. The counters start at 0, so
-`increase()` sees the first failure.
+`sum by (job) (increase(agent_host_egress_registration_failures_total[15m])) > 0 or max by (job) (agent_host_egress_last_registration_failure_timestamp_seconds) > time() - 900`.
+The run has no stored credentials. The label `reason` of the counter names the cause. The
+counters start at 0, so `increase()` sees a failure after the first scrape. The timestamp gauge
+covers a failure before the first scrape.
 
 **Likely causes:**
 
@@ -598,9 +604,10 @@ agent_host_egress_suspended
 ### AgentHostEgressRefreshFailures
 
 **Meaning.** The sidecar failed at least one OAuth token refresh in the last 15m. The expression is
-`sum by (job) (increase(agent_host_egress_refreshes_total{outcome=~"invalid_grant|error|commit_failed"}[15m])) > 0`.
+`sum by (job) (increase(agent_host_egress_refreshes_total{outcome=~"invalid_grant|error|commit_failed"}[15m])) > 0 or max by (job) (agent_host_egress_last_refresh_failure_timestamp_seconds) > time() - 900`.
 The outcomes `ok` and `reused` are healthy and do not count. The counters start at 0, so
-`increase()` sees the first failure.
+`increase()` sees a failure after the first scrape. The timestamp gauge covers a failure before
+the first scrape.
 
 **Likely causes:**
 

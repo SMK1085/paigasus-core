@@ -357,6 +357,12 @@ pub const AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL: &str = "agent_host_egress_l
 /// 1 while every run of the sidecar is suspended (the store checks fail, or the re-check task
 /// ended), else 0. A gauge. No label.
 pub const AGENT_HOST_EGRESS_SUSPENDED: &str = "agent_host_egress_suspended";
+/// The Unix time in seconds of the last refused `RegisterRun` call. A gauge. No label. It is 0
+/// until the first failure. An alert reads it for a failure before the first scrape of a pod.
+pub const AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS: &str = "agent_host_egress_last_registration_failure_timestamp_seconds";
+/// The Unix time in seconds of the last failed OAuth token refresh (`invalid_grant`, `error` or
+/// `commit_failed`). A gauge. No label. It is 0 until the first failure.
+pub const AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS: &str = "agent_host_egress_last_refresh_failure_timestamp_seconds";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -776,6 +782,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EGRESS_CREDENTIALS,
     AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL,
     AGENT_HOST_EGRESS_SUSPENDED,
+    AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS,
+    AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -928,6 +936,8 @@ mod tests {
             AGENT_HOST_EGRESS_CREDENTIALS,
             AGENT_HOST_EGRESS_LOG_LINES_DROPPED_TOTAL,
             AGENT_HOST_EGRESS_SUSPENDED,
+            AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS,
+            AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
