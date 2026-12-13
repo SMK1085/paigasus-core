@@ -230,7 +230,8 @@ impl RefreshService {
         }
         let this = Arc::clone(self);
         let cred = Arc::clone(cred);
-        tokio::spawn(async move { this.refresh(&cred, None, &mut st).await }).await.unwrap_or(Err(RefreshError::Failed))
+        let id = cred.id;
+        settle(tokio::spawn(async move { this.refresh(&cred, None, &mut st).await }).await, id)
     }
 
     /// After an upstream 401 on a request that used the token `used`: refresh in the background
@@ -241,7 +242,8 @@ impl RefreshService {
             return;
         }
         let this = Arc::clone(self);
-        tokio::spawn(async move {
+        let id = cred.id;
+        let task = tokio::spawn(async move {
             let state = this.state_of(cred.id);
             let mut st = state.lock().await;
             if !refresh_after_401(token_age(used, Utc::now()), invalid_token, st.in_backoff()) {
@@ -253,6 +255,10 @@ impl RefreshService {
             }
             // The outcome is counted and logged inside; nobody waits for it.
             let _ = this.refresh(&cred, Some(used), &mut st).await;
+        });
+        // A panic in the refresh must still count as a failed refresh.
+        tokio::spawn(async move {
+            let _ = settle(task.await.map(Ok), id);
         });
     }
 
@@ -552,6 +558,17 @@ impl RefreshService {
     }
 }
 
+/// The result of a detached refresh task. A task that panicked (or was cancelled) gave no result:
+/// it counts as the refresh outcome `error`, so the alert `AgentHostEgressRefreshFailures` sees
+/// it, and the caller gets `Failed`. The log line does not hold the panic message.
+fn settle<T>(joined: Result<Result<T, RefreshError>, tokio::task::JoinError>, credential_id: Uuid) -> Result<T, RefreshError> {
+    joined.unwrap_or_else(|e| {
+        m::refresh("error");
+        tracing::error!(credential_id = %credential_id, panicked = e.is_panic(), "the token refresh task ended without a result");
+        Err(RefreshError::Failed)
+    })
+}
+
 /// The refresh token to store: only an `OAuthRefresh` rotates.
 fn rotation_of(kind: &CredentialKind, refresh_token: Option<Zeroizing<Vec<u8>>>) -> Option<Zeroizing<Vec<u8>>> {
     match kind {
@@ -658,6 +675,38 @@ mod tests {
             upstream_ca_pem: None,
             placeholder_env: None,
         }
+    }
+
+    fn scripted_panic() -> Result<(), RefreshError> {
+        panic!("a scripted panic in the refresh task")
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_the_refresh_task_counts_as_a_failed_refresh() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let joined = tokio::spawn(async { scripted_panic() }).await;
+        assert!(joined.as_ref().is_err_and(tokio::task::JoinError::is_panic));
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let settled = metrics::with_local_recorder(&recorder, || settle(joined, Uuid::nil()));
+        assert_eq!(settled, Err(RefreshError::Failed));
+        let errors: Vec<u64> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(k, _, _, v)| {
+                let key = k.key();
+                let error = key.name() == paigasus_observability::names::AGENT_HOST_EGRESS_REFRESHES_TOTAL && key.labels().any(|l| l.key() == "outcome" && l.value() == "error");
+                match v {
+                    DebugValue::Counter(n) if error => Some(n),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert_eq!(errors, vec![1], "the panic counts once as the outcome error");
+        // A task with a result passes it through and counts nothing more.
+        let ok = metrics::with_local_recorder(&recorder, || settle(Ok(Ok(7)), Uuid::nil()));
+        assert_eq!(ok, Ok(7));
     }
 
     #[test]

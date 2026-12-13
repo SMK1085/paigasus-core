@@ -140,6 +140,8 @@ host.
 
 - `invalid_grant` sets the credential to `needs_reauthorization`.
 - Another error gives 502 for 30 seconds for that credential.
+- A refresh task that panics gives 502 and counts as the outcome `error`, so the alert
+  `AgentHostEgressRefreshFailures` fires.
 - If the endpoint rotated the refresh token and the commit fails, the credential is set to
   `needs_reauthorization` (R5). The rotated token is lost.
 - After an upstream 401, the sidecar starts a refresh when the token is older than 60 s or the
