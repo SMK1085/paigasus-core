@@ -43,8 +43,9 @@ const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
       archiveProject: call,
       restoreProject: call,
     },
-    // SMA-931: the member actions. grantRole fails when `failNext` is armed for it, so a second step can fail
-    // after the attach succeeded. listRoleGrants answers no grants.
+    // SMA-931: the member actions. `failNext` does not reach these mocks (only the tenancy and outbox calls).
+    // A test makes grantRole fail with `mockRejectedValueOnce`, so a second step can fail after the attach
+    // succeeded. listRoleGrants answers no grants.
     authz: {
       grantRole: vi.fn<(request: unknown) => Promise<Record<string, never>>>(() => Promise.resolve({})),
       revokeRole: vi.fn<(request: unknown) => Promise<Record<string, never>>>(() => Promise.resolve({})),
@@ -171,7 +172,7 @@ describe('the three member actions', () => {
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
   });
 
-  it('the member actions also revalidate when the first step fails', async () => {
+  it('Remove also revalidates when the detach fails', async () => {
     failNext(Code.PermissionDenied);
 
     const result = await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID }));
@@ -181,7 +182,9 @@ describe('the three member actions', () => {
   });
 
   it('the member actions revalidate nothing after a refused form', async () => {
-    const before = authz.grantRole.mock.calls.length;
+    const attach = vi.spyOn(tenancy, 'attachMembership');
+    const detach = vi.spyOn(tenancy, 'detachMembership');
+    for (const mock of [authz.grantRole, authz.revokeRole, authz.listRoleGrants]) mock.mockClear();
     const results = [
       await addMemberAction(null, form({ ...MEMBER_FIELDS, nodePrn: '', role: 'member' })),
       await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'owner' })),
@@ -189,8 +192,14 @@ describe('the three member actions', () => {
     ];
 
     for (const result of results) expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
-    expect(authz.grantRole.mock.calls.length).toBe(before);
+    expect(attach).not.toHaveBeenCalled();
+    expect(detach).not.toHaveBeenCalled();
+    expect(authz.grantRole).not.toHaveBeenCalled();
+    expect(authz.revokeRole).not.toHaveBeenCalled();
+    expect(authz.listRoleGrants).not.toHaveBeenCalled();
     expect(revalidatedPaths).toEqual([]);
+    attach.mockRestore();
+    detach.mockRestore();
   });
 
   // R4: a grant-only row posts an empty membershipId. The grants are revoked, and no detach is sent.

@@ -9,7 +9,7 @@ import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paiga
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { addMember, addMemberForm, changeRole, changeRoleForm, lastAdminError, removeMember, removeMemberForm } from '../../app/(console)/orgs/_members/commands';
-import { consoleRuleOf } from '../../app/(console)/orgs/_members/roles';
+import { MEMBERS_COPY, consoleRuleOf } from '../../app/(console)/orgs/_members/roles';
 import { IDS, callsSince, clientsFor } from './support';
 
 let iam: FakeIam;
@@ -139,6 +139,25 @@ describe('addMember', () => {
     expect(consoleRuleOf(result.error)).toBe('role-not-given');
     expect(result.error.correlationId).toBe('corr-grant');
     expect(result.error.presentation).toBe('forbidden');
+  });
+
+  it('add_member_marks_a_failed_grant_after_an_existing_membership_with_its_own_rule', async () => {
+    world({
+      handlers: {
+        'tenancy.attachMembership': () => {
+          throw denial({ code: Code.AlreadyExists, reason: 'duplicate-membership' });
+        },
+        'authz.grantRole': () => {
+          throw denial({ correlationId: 'corr-grant' });
+        },
+      },
+    });
+
+    const result = await addMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'member' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(consoleRuleOf(result.error)).toBe('member-exists-role-not-given');
+    expect(result.error.correlationId).toBe('corr-grant');
   });
 
   it('add_member_stops_at_missing_org_membership', async () => {
@@ -467,6 +486,9 @@ describe('the command filters of the grant reads', () => {
     ]) {
       if (result.ok) throw new Error('expected a failure');
       expect(result.error.presentation).toBe('generic');
+      expect(consoleRuleOf(result.error)).toBe('too-many-grants');
+      expect(result.error.message).toBe(MEMBERS_COPY.tooManyGrants);
+      expect(result.error.transport).toEqual({ kind: 'http', status: 422 });
     }
     expect(writes()).toEqual([]);
   });

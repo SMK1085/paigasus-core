@@ -152,6 +152,20 @@ describe('AddMemberDialog', () => {
     expect(screen.getByTestId('correlation-id').textContent).toBe('corr-x');
   });
 
+  it.each([
+    ['member-exists-role-not-given', MEMBERS_COPY.alreadyMemberRoleNotGiven],
+    ['too-many-grants', MEMBERS_COPY.tooManyGrants],
+  ])('add_dialog_shows_the_copy_of_the_%s_rule', async (rule, copy) => {
+    const user = userEvent.setup();
+    mount(stubAction({ ok: false, error: consoleError(rule) }));
+    await open(user);
+    await typePrn(user);
+    await user.click(submit());
+    const error = await screen.findByTestId('form-error');
+    expect(error.textContent).toContain(copy);
+    expect(error.textContent).not.toContain('The console message');
+  });
+
   it('shows_the_last_admin_message_of_the_error', async () => {
     const user = userEvent.setup();
     mount(stubAction({ ok: false, error: { ...consoleError('last-admin'), message: 'Only admin of this team.' } }));

@@ -80,7 +80,8 @@ export function lastAdminError(level: NodeLevel): PaigasusError {
 
 /** The read of the grants hit the row cap. Nothing was written. */
 function grantsTooMany(): PaigasusError {
-  return neverReachedIam({ presentation: 'generic', message: 'The principal holds too many roles to read. Nothing was changed.', transport: { kind: 'http', status: 500 } });
+  const error = neverReachedIam({ presentation: 'generic', message: MEMBERS_COPY.tooManyGrants, transport: { kind: 'http', status: 422 } });
+  return withRule(error, 'too-many-grants');
 }
 
 type GrantRow = { readonly id: string; readonly roleKey: string; readonly scopePrn: string; readonly principalPrn: string };
@@ -121,7 +122,7 @@ export async function addMember(deps: { readonly tenancy: Pick<IamClients['tenan
   if (input.role === null) return { ok: true };
   const roleKey = LEVEL_ROLE_KEYS[target.level][input.role];
   const granted = await callIam(() => deps.authz.grantRole({ principalPrn: target.principalPrn, roleKey, scopePrn: target.nodePrn }));
-  if (!granted.ok) return { ok: false, error: withRule(granted.error, 'role-not-given') };
+  if (!granted.ok) return { ok: false, error: withRule(granted.error, attached.ok ? 'role-not-given' : 'member-exists-role-not-given') };
   return { ok: true };
 }
 

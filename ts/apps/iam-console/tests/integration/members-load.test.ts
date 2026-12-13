@@ -293,3 +293,38 @@ describe('loadMembersPage', () => {
     expect(noRoles.value.add).toEqual({ allowed: true, withRole: false });
   });
 });
+
+describe('the role filter of loadMembersPage', () => {
+  it('ignores_a_role_filter_when_roles_are_not_known', async () => {
+    iam.setHandlers(world({ users: [membership(userPrn(1)), membership(userPrn(2))] }));
+
+    for (const role of [{ kind: 'role', roleKey: 'org_admin' }, { kind: 'none' }] as const) {
+      const page = await loadMembersPage(deps(NO_CEDAR), NODE, { ...QUERY, role });
+      if (!page.ok) return failed();
+      expect(page.value.rows).toHaveLength(2);
+      expect(page.value.query.role).toEqual({ kind: 'all' });
+    }
+  });
+
+  it('ignores_a_role_key_that_is_not_one_of_the_choices', async () => {
+    const a = userPrn(1);
+    iam.setHandlers(world({ users: [membership(a), membership(userPrn(2))], userGrants: [grant(a, 'org_admin')] }));
+
+    const page = await loadMembersPage(deps(), NODE, { ...QUERY, role: { kind: 'role', roleKey: 'org_unknown' } });
+
+    if (!page.ok) return failed();
+    expect(page.value.rows).toHaveLength(2);
+    expect(page.value.query.role).toEqual({ kind: 'all' });
+  });
+
+  it('keeps_a_role_filter_that_is_one_of_the_choices', async () => {
+    const a = userPrn(1);
+    iam.setHandlers(world({ users: [membership(a), membership(userPrn(2))], userGrants: [grant(a, 'org_admin')] }));
+
+    const page = await loadMembersPage(deps(), NODE, { ...QUERY, role: { kind: 'role', roleKey: 'org_admin' } });
+
+    if (!page.ok) return failed();
+    expect(page.value.rows.map((row) => row.principalPrn)).toEqual([a]);
+    expect(page.value.query.role).toEqual({ kind: 'role', roleKey: 'org_admin' });
+  });
+});

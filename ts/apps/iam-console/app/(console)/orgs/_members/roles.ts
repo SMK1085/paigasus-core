@@ -45,11 +45,22 @@ export function userStatusLabel(status: string): string | null {
 
 /** The metadata key that marks an error the console made itself (plan D6). */
 export const CONSOLE_RULE_KEY = 'consoleRule';
-export type ConsoleRule = 'last-admin' | 'role-not-given';
+export type ConsoleRule = 'last-admin' | 'role-not-given' | 'member-exists-role-not-given' | 'too-many-grants';
+const CONSOLE_RULES: readonly string[] = ['last-admin', 'role-not-given', 'member-exists-role-not-given', 'too-many-grants'];
 
 export function consoleRuleOf(error: PaigasusError): ConsoleRule | null {
   const value = error.metadata[CONSOLE_RULE_KEY];
-  return value === 'last-admin' || value === 'role-not-given' ? value : null;
+  return typeof value === 'string' && CONSOLE_RULES.includes(value) ? (value as ConsoleRule) : null;
+}
+
+/** The copy a form shows for an error the console made itself, or undefined for any other error. */
+export function consoleRuleMessage(error: PaigasusError): string | undefined {
+  const rule = consoleRuleOf(error);
+  if (rule === 'last-admin') return error.message;
+  if (rule === 'role-not-given') return MEMBERS_COPY.roleNotGiven;
+  if (rule === 'member-exists-role-not-given') return MEMBERS_COPY.alreadyMemberRoleNotGiven;
+  if (rule === 'too-many-grants') return MEMBERS_COPY.tooManyGrants;
+  return undefined;
 }
 
 /** The name of a row: the user's display name, else the principal PRN. */
@@ -67,6 +78,8 @@ export const MEMBERS_COPY = {
   rolesUnavailable: 'Roles are not available',
   namesUnavailable: 'Names are not available. The list shows principal PRNs.',
   roleNotGiven: 'The member was added, but the role was not given.',
+  alreadyMemberRoleNotGiven: 'The principal is already a member, but the role was not given.',
+  tooManyGrants: 'The principal holds too many roles to read. Nothing was changed.',
   lastAdmin: (level: NodeLevel): string => `This is the only admin of this ${level}. Make another member admin first.`,
   ownRow: (level: NodeLevel): string => `You will lose your access to this ${level}.`,
   removeConfirm: (name: string, nodeName: string, level: NodeLevel): string =>

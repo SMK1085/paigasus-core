@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { LEVEL_ROLE_KEYS, MEMBERS_COPY, consoleRuleOf, roleLabel, userStatusLabel } from '../../app/(console)/orgs/_members/roles';
+import { LEVEL_ROLE_KEYS, MEMBERS_COPY, consoleRuleMessage, consoleRuleOf, roleLabel, userStatusLabel } from '../../app/(console)/orgs/_members/roles';
 
 function errorWith(metadata: Record<string, string>): PaigasusError {
   return {
@@ -55,9 +55,19 @@ describe('roles', () => {
     });
   });
 
+  it('consoleRuleMessage gives the copy of each console rule and nothing else', () => {
+    expect(consoleRuleMessage(errorWith({ consoleRule: 'role-not-given' }))).toBe(MEMBERS_COPY.roleNotGiven);
+    expect(consoleRuleMessage(errorWith({ consoleRule: 'member-exists-role-not-given' }))).toBe(MEMBERS_COPY.alreadyMemberRoleNotGiven);
+    expect(consoleRuleMessage(errorWith({ consoleRule: 'too-many-grants' }))).toBe(MEMBERS_COPY.tooManyGrants);
+    expect(consoleRuleMessage({ ...errorWith({ consoleRule: 'last-admin' }), message: 'Only admin.' })).toBe('Only admin.');
+    expect(consoleRuleMessage(errorWith({}))).toBeUndefined();
+  });
+
   it('consoleRuleOf reads metadata.consoleRule and ignores other values', () => {
     expect(consoleRuleOf(errorWith({ consoleRule: 'last-admin' }))).toBe('last-admin');
     expect(consoleRuleOf(errorWith({ consoleRule: 'role-not-given' }))).toBe('role-not-given');
+    expect(consoleRuleOf(errorWith({ consoleRule: 'too-many-grants' }))).toBe('too-many-grants');
+    expect(consoleRuleOf(errorWith({ consoleRule: 'member-exists-role-not-given' }))).toBe('member-exists-role-not-given');
     expect(consoleRuleOf(errorWith({ consoleRule: 'other' }))).toBeNull();
     expect(consoleRuleOf(errorWith({}))).toBeNull();
   });

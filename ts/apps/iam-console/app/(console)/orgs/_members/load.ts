@@ -128,8 +128,11 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
   }
   const named = withUsers(merged, found, lookedUp);
 
-  // Step 5: filter, sort, slice.
-  const filtered = sortMembers(filterMembers(named, query.q, query.role));
+  // Step 5: filter, sort, slice. A role filter that the page cannot show or clear is ignored: with no
+  // role data, or with a role key that is not one of the level's choices, the filter is "all".
+  const choices = roleChoices(named);
+  const role: RoleFilter = !rolesKnown || (query.role.kind === 'role' && !choices.includes(query.role.roleKey)) ? { kind: 'all' } : query.role;
+  const filtered = sortMembers(filterMembers(named, query.q, role));
   const slice = filtered.slice(query.offset, query.offset + PAGE_SIZE);
   const context = {
     level: node.level,
@@ -150,12 +153,12 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
       offset: query.offset,
       nextOffset: filtered.length > query.offset + PAGE_SIZE ? query.offset + PAGE_SIZE : null,
       total: merged.length,
-      roleChoices: roleChoices(named),
+      roleChoices: choices,
       notices: { truncated, rolesUnavailable: !rolesKnown, namesUnavailable },
       add: { allowed: canAttach, withRole: grantApi && rolesKnown && canGrant },
       canSearchAll,
       level: node.level,
-      query,
+      query: { ...query, role },
     },
   };
 }

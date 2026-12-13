@@ -20,7 +20,7 @@ import {
 import type { ActionState, FormAction } from '@paigasus/console-core';
 import { FormError } from '../../../_components/form-error';
 import type { MemberRowView } from './load';
-import { LEVEL_ROLE_KEYS, MEMBERS_COPY, consoleRuleOf, displayName, roleLabel, type LevelRole, type NodeLevel } from './roles';
+import { LEVEL_ROLE_KEYS, MEMBERS_COPY, consoleRuleMessage, displayName, roleLabel, type LevelRole, type NodeLevel } from './roles';
 
 type Node = { readonly prn: string; readonly name: string; readonly level: NodeLevel };
 
@@ -29,7 +29,7 @@ const DESTRUCTIVE_BUTTON_CLASS = 'bg-destructive text-destructive-foreground inl
 
 function errorMessageOf(state: ActionState): string | undefined {
   if (state?.ok !== false) return undefined;
-  return consoleRuleOf(state.error) === 'last-admin' ? state.error.message : undefined;
+  return consoleRuleMessage(state.error);
 }
 
 /** The role to preselect: the other one. A row that holds the level's admin role gets Member, else Admin. */

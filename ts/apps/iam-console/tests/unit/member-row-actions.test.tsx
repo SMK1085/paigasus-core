@@ -139,6 +139,18 @@ describe('MemberRowActions', () => {
     expect((await screen.findByTestId('form-error')).textContent).toContain('Only admin of this team.');
   });
 
+  it('shows_the_too_many_roles_copy_of_a_refused_change', async () => {
+    const user = userEvent.setup();
+    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('too-many-grants', 'The console message') }));
+    mount(view(), refused);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Change role' }));
+    const error = await screen.findByTestId('form-error');
+    expect(error.textContent).toContain(MEMBERS_COPY.tooManyGrants);
+    expect(error.textContent).not.toContain('The console message');
+  });
+
   it('a_second_open_after_a_refused_action_shows_no_old_error', async () => {
     const user = userEvent.setup();
     const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));

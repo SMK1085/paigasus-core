@@ -6,7 +6,7 @@ import { Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { FormError } from './form-error';
 import { UserPicker, type UserPickerProps } from './user-picker';
-import { MEMBERS_COPY, consoleRuleOf, type LevelRole, type NodeLevel } from '../(console)/orgs/_members/roles';
+import { consoleRuleMessage, type LevelRole, type NodeLevel } from '../(console)/orgs/_members/roles';
 
 export type MembershipAction = (previous: ActionState, form: FormData) => Promise<ActionState>;
 
@@ -54,8 +54,7 @@ export function AttachMembershipForm({
   useEffect(() => {
     if (roleRef.current !== null) roleRef.current.value = role;
   }, [state, role]);
-  const rule = state?.ok === false ? consoleRuleOf(state.error) : null;
-  const errorMessage = rule === 'role-not-given' ? MEMBERS_COPY.roleNotGiven : rule === 'last-admin' && state?.ok === false ? state.error.message : undefined;
+  const errorMessage = state?.ok === false ? consoleRuleMessage(state.error) : undefined;
   // False while the picker has no chosen user: the hidden field is empty, and `required` does not check it.
   const [ready, setReady] = useState(false);
   return (
