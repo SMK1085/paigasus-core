@@ -51,10 +51,13 @@ export const IAM_ACTIONS = [
   'RenameOrganization',
   'ArchiveOrganization',
   'RestoreOrganization',
+  // SMA-931: the node overview asks ListTeams and ListProjects, with CreateTeam and CreateProject, to show the child row.
+  'ListTeams',
   'CreateTeam',
   'RenameTeam',
   'ArchiveTeam',
   'RestoreTeam',
+  'ListProjects',
   'CreateProject',
   'RenameProject',
   'ArchiveProject',

@@ -43,7 +43,7 @@ export async function loadProjectOverview(deps: MemberRowsDeps & { readonly tena
     const loaded = await loadMemberRows(deps, node.prn);
     if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
   }
-  return { general: rename || archive || restore, members: { shown: canListMembers, count: memberCount }, children: { count: null } };
+  return { general: rename || archive || restore, members: { shown: canListMembers, count: memberCount }, children: { shown: false, count: null } };
 }
 
 export async function loadProjectGeneral(deps: { readonly mayI: MayI }, node: ProjectNode): Promise<{ canRename: boolean; canArchive: boolean; canRestore: boolean }> {

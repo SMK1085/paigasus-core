@@ -163,11 +163,11 @@ describe('loadTeamOverview', () => {
   it('team_overview_counts_projects_and_members', async () => {
     iam.setHandlers(world({ projectCount: 3 }));
     const calls = callsSince(iam);
-    const d = overviewDeps({ ListMemberships: true, RenameTeam: true });
+    const d = overviewDeps({ ListMemberships: true, RenameTeam: true, ListProjects: true });
 
     const data = await loadTeamOverview(d, TEAM_NODE);
 
-    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { count: '3 projects' } });
+    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: true, count: '3 projects' } });
     expect(d.mayI.asked).toEqual(
       expect.arrayContaining([
         ['RenameTeam', TEAM_A1],
@@ -184,15 +184,42 @@ describe('loadTeamOverview', () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
 
-    const data = await loadTeamOverview(overviewDeps({}), TEAM_NODE);
+    const data = await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE);
 
-    expect(data).toEqual({ general: false, members: { shown: false, count: null }, children: { count: '1 project' } });
+    expect(data).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: true, count: '1 project' } });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
+  });
+
+  it('hides the Projects row, and reads no project list, when the caller can neither list nor create projects', async () => {
+    iam.setHandlers(world());
+    const calls = callsSince(iam);
+    const d = overviewDeps({ ListProjects: false, CreateProject: false });
+
+    const data = await loadTeamOverview(d, TEAM_NODE);
+
+    expect(data.children).toEqual({ shown: false, count: null });
+    expect(d.mayI.asked).toEqual(
+      expect.arrayContaining([
+        ['ListProjects', TEAM_A1],
+        ['CreateProject', TEAM_A1],
+      ]),
+    );
+    expect(calls('tenancy.listProjects')).toHaveLength(0);
+  });
+
+  it('shows the Projects row when only CreateProject is allowed', async () => {
+    iam.setHandlers(world());
+    expect((await loadTeamOverview(overviewDeps({ CreateProject: true }), TEAM_NODE)).children.shown).toBe(true);
+  });
+
+  it('shows the Projects row when only ListProjects is allowed', async () => {
+    iam.setHandlers(world());
+    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: '1 project' });
   });
 
   it('says 50+ projects for a full page, and shows no count when the list is denied', async () => {
     iam.setHandlers(world({ projectCount: PAGE_SIZE }));
-    expect((await loadTeamOverview(overviewDeps(), TEAM_NODE)).children).toEqual({ count: '50+ projects' });
+    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: '50+ projects' });
 
     iam.setHandlers({
       ...world(),
@@ -200,7 +227,7 @@ describe('loadTeamOverview', () => {
         throw denial({ code: Code.PermissionDenied });
       },
     });
-    expect((await loadTeamOverview(overviewDeps(), TEAM_NODE)).children).toEqual({ count: null });
+    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: null });
   });
 
   it('shows General when any one lifecycle action is allowed', async () => {
@@ -339,7 +366,7 @@ describe('loadProjectOverview', () => {
 
     const data = await loadProjectOverview(d, PROJECT_NODE);
 
-    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { count: null } });
+    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: false, count: null } });
     expect(calls('tenancy.listProjects')).toHaveLength(0);
     expect(d.mayI.asked).toEqual(
       expect.arrayContaining([
@@ -355,7 +382,7 @@ describe('loadProjectOverview', () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
 
-    expect(await loadProjectOverview(overviewDeps({}), PROJECT_NODE)).toEqual({ general: false, members: { shown: false, count: null }, children: { count: null } });
+    expect(await loadProjectOverview(overviewDeps({}), PROJECT_NODE)).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: false, count: null } });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
   });
 });

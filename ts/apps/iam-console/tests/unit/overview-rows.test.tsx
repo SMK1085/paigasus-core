@@ -24,7 +24,7 @@ afterEach(() => {
   cleanup();
 });
 
-const DATA: OverviewData = { general: true, members: { shown: true, count: '3 members' }, children: { count: '2 teams' } };
+const DATA: OverviewData = { general: true, members: { shown: true, count: '3 members' }, children: { shown: true, count: '2 teams' } };
 const CHILDREN = { title: 'Teams', description: 'Teams in this organization' } as const;
 
 function view(data: OverviewData, childList: typeof CHILDREN | null = CHILDREN): void {
@@ -65,8 +65,14 @@ describe('OverviewRows', () => {
     expect(links.map((link) => link.getAttribute('href'))).toEqual(['/iam/orgs/o1/teams']);
   });
 
+  it('omits_a_hidden_child_row', () => {
+    view({ ...DATA, children: { shown: false, count: null } });
+    const links = within(screen.getByRole('list', { name: 'Organization settings' })).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(['/iam/orgs/o1/general', '/iam/orgs/o1/members']);
+  });
+
   it('shows_no_count_when_it_is_null', () => {
-    view({ ...DATA, members: { shown: true, count: null }, children: { count: null } });
+    view({ ...DATA, members: { shown: true, count: null }, children: { shown: true, count: null } });
     const list = screen.getByRole('list', { name: 'Organization settings' });
     expect(list.textContent).not.toMatch(/\d/);
   });

@@ -45,7 +45,7 @@ export function OverviewRows({
     <SettingsList label={label}>
       {data.general ? <SettingsListItem href={`${base}/general`} title="General" description="Name, slug, archive" icon={GENERAL_ICON} /> : null}
       {data.members.shown ? <SettingsListItem href={`${base}/members`} title="Members" description="Manage members and roles" icon={MEMBERS_ICON} meta={data.members.count ?? undefined} /> : null}
-      {childList === null ? null : (
+      {childList === null || !data.children.shown ? null : (
         <SettingsListItem href={`${base}/${childList.title.toLowerCase()}`} title={childList.title} description={childList.description} icon={CHILDREN_ICON} meta={data.children.count ?? undefined} />
       )}
     </SettingsList>

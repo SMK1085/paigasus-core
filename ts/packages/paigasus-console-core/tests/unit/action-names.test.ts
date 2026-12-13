@@ -58,6 +58,8 @@ describe('IAM_ACTIONS against the Rust action catalog', () => {
     expect(IAM_ACTIONS).toEqual(expect.arrayContaining(SERVICE_ACCOUNT));
     expect([...IAM_ACTIONS]).toContain('ListMemberships');
     expect([...IAM_ACTIONS]).toContain('ListRoleGrants');
+    expect([...IAM_ACTIONS]).toContain('ListTeams');
+    expect([...IAM_ACTIONS]).toContain('ListProjects');
     expect([...IAM_ACTIONS]).not.toContain('InvokeModel');
   });
 

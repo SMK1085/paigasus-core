@@ -67,6 +67,8 @@ export const ALL_ACTIONS = [
   'RestoreProject',
   'AttachMembership',
   'DetachMembership',
+  'ListTeams',
+  'ListProjects',
   'ListMemberships',
   'ListRoleGrants',
   'ListAuditLog',

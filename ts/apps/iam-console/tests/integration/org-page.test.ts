@@ -160,24 +160,51 @@ describe('loadOrganizationOverview', () => {
     iam.setHandlers(world(PAGE_SIZE));
     const calls = callsSince(iam);
 
-    const data = await loadOrganizationOverview(overviewDeps(), NODE);
+    const data = await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE);
 
-    expect(data.children).toEqual({ count: '50+ teams' });
+    expect(data.children).toEqual({ shown: true, count: '50+ teams' });
     expect(calls('tenancy.listTeams')[0]?.request).toMatchObject({ orgPrn: ORG_A, limit: PAGE_SIZE, offset: 0n });
   });
 
   it('counts a short page of teams, and shows no count when the read fails', async () => {
     iam.setHandlers(world(1));
-    expect((await loadOrganizationOverview(overviewDeps(), NODE)).children).toEqual({ count: '1 team' });
+    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: '1 team' });
     iam.setHandlers(world(3));
-    expect((await loadOrganizationOverview(overviewDeps(), NODE)).children).toEqual({ count: '3 teams' });
+    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: '3 teams' });
     iam.setHandlers({
       ...world(3),
       'tenancy.listTeams': () => {
         throw denial({ code: Code.PermissionDenied });
       },
     });
-    expect((await loadOrganizationOverview(overviewDeps(), NODE)).children).toEqual({ count: null });
+    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: null });
+  });
+
+  it('hides the Teams row, and reads no team list, when the caller can neither list nor create teams', async () => {
+    iam.setHandlers(world(2));
+    const calls = callsSince(iam);
+    const d = overviewDeps({ ListTeams: false, CreateTeam: false });
+
+    const data = await loadOrganizationOverview(d, NODE);
+
+    expect(data.children).toEqual({ shown: false, count: null });
+    expect(d.mayI.asked).toEqual(
+      expect.arrayContaining([
+        ['ListTeams', ORG_A],
+        ['CreateTeam', ORG_A],
+      ]),
+    );
+    expect(calls('tenancy.listTeams')).toHaveLength(0);
+  });
+
+  it('shows the Teams row when only CreateTeam is allowed', async () => {
+    iam.setHandlers(world(2));
+    expect((await loadOrganizationOverview(overviewDeps({ CreateTeam: true }), NODE)).children.shown).toBe(true);
+  });
+
+  it('shows the Teams row when only ListTeams is allowed', async () => {
+    iam.setHandlers(world(2));
+    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: '2 teams' });
   });
 
   it('overview_hides_general_when_no_lifecycle_action_is_allowed', async () => {

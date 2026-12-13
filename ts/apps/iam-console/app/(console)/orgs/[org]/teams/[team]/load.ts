@@ -34,13 +34,17 @@ export async function loadTeamOverview(
   deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listProjects' | 'listMemberships'>; readonly mayI: MayI },
   node: TeamNode,
 ): Promise<OverviewData> {
-  const [rename, archive, restore, canListMembers, projects] = await Promise.all([
+  const [rename, archive, restore, canListMembers, canListProjects, canCreateProject] = await Promise.all([
     deps.mayI('RenameTeam', node.prn),
     deps.mayI('ArchiveTeam', node.prn),
     deps.mayI('RestoreTeam', node.prn),
     deps.mayI('ListMemberships', node.prn),
-    callIam(() => deps.tenancy.listProjects({ teamPrn: node.prn, limit: PAGE_SIZE, offset: 0n })),
+    deps.mayI('ListProjects', node.prn),
+    deps.mayI('CreateProject', node.prn),
   ]);
+  const projectsShown = canListProjects || canCreateProject;
+  // A hidden row reads no list. A count that fails shows no count, and the row stays.
+  const projects = projectsShown ? await callIam(() => deps.tenancy.listProjects({ teamPrn: node.prn, limit: PAGE_SIZE, offset: 0n })) : null;
   let memberCount: string | null = null;
   if (canListMembers) {
     const loaded = await loadMemberRows(deps, node.prn);
@@ -49,7 +53,7 @@ export async function loadTeamOverview(
   return {
     general: rename || archive || restore,
     members: { shown: canListMembers, count: memberCount },
-    children: { count: projects.ok ? childCountLabel(projects.value.projects.length, 'project') : null },
+    children: { shown: projectsShown, count: projects?.ok === true ? childCountLabel(projects.value.projects.length, 'project') : null },
   };
 }
 

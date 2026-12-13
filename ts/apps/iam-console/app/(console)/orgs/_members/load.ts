@@ -47,6 +47,9 @@ export async function loadMemberRows(deps: MemberRowsDeps, nodePrn: string): Pro
   if (userGrants?.ok === true && saGrants?.ok === true) {
     grantLists = { user: [...userGrants.value.rows], 'service-account': [...saGrants.value.rows] };
     grantsTruncated = userGrants.value.truncated || saGrants.value.truncated;
+    // A grant list cut at the cap is partial: a row with no grant may hold one past the cap. Roles are then
+    // unknown, as for a failed read (spec § 7.3). `truncated` stays true, so the cap notice still shows.
+    if (grantsTruncated) grantLists = null;
   }
   const rows = mergeMembers({
     memberships: { user: [...userMemberships.value.rows], 'service-account': [...saMemberships.value.rows] },

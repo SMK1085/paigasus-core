@@ -30,20 +30,25 @@ export async function loadOrganization(deps: { readonly tenancy: Pick<IamClients
 export type OverviewData = {
   readonly general: boolean;
   readonly members: { readonly shown: boolean; readonly count: string | null };
-  readonly children: { readonly count: string | null };
+  /** `shown`: the caller may list or create the children. `count` is separate: a failed count read hides no usable row. */
+  readonly children: { readonly shown: boolean; readonly count: string | null };
 };
 
 export async function loadOrganizationOverview(
   deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listTeams' | 'listMemberships'>; readonly mayI: MayI },
   node: OrganizationNode,
 ): Promise<OverviewData> {
-  const [rename, archive, restore, canListMembers, teams] = await Promise.all([
+  const [rename, archive, restore, canListMembers, canListTeams, canCreateTeam] = await Promise.all([
     deps.mayI('RenameOrganization', node.prn),
     deps.mayI('ArchiveOrganization', node.prn),
     deps.mayI('RestoreOrganization', node.prn),
     deps.mayI('ListMemberships', node.prn),
-    callIam(() => deps.tenancy.listTeams({ orgPrn: node.prn, limit: PAGE_SIZE, offset: 0n })),
+    deps.mayI('ListTeams', node.prn),
+    deps.mayI('CreateTeam', node.prn),
   ]);
+  const teamsShown = canListTeams || canCreateTeam;
+  // A hidden row reads no list. A count that fails shows no count, and the row stays.
+  const teams = teamsShown ? await callIam(() => deps.tenancy.listTeams({ orgPrn: node.prn, limit: PAGE_SIZE, offset: 0n })) : null;
   let memberCount: string | null = null;
   if (canListMembers) {
     const loaded = await loadMemberRows(deps, node.prn);
@@ -52,7 +57,7 @@ export async function loadOrganizationOverview(
   return {
     general: rename || archive || restore,
     members: { shown: canListMembers, count: memberCount },
-    children: { count: teams.ok ? childCountLabel(teams.value.teams.length, 'team') : null },
+    children: { shown: teamsShown, count: teams?.ok === true ? childCountLabel(teams.value.teams.length, 'team') : null },
   };
 }
 

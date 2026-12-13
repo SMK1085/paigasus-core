@@ -143,7 +143,25 @@ describe('loadMemberRows', () => {
 
     if (!result.ok) return failed();
     expect(result.value.truncated).toBe(true);
-    expect(result.value.rolesKnown).toBe(true);
+    // A grant list cut at the cap is partial: a row can show "No role" only because its grant fell past the cap.
+    expect(result.value.rolesKnown).toBe(false);
+    expect(result.value.rows[0]?.grants).toEqual([]);
+
+    const page = await loadMembersPage(deps(), NODE, QUERY);
+    if (!page.ok) return failed();
+    expect(page.value.notices).toMatchObject({ truncated: true, rolesUnavailable: true });
+    expect(page.value.add.withRole).toBe(false);
+    expect(page.value.rows[0]?.actions.changeRole).toBe(false);
+  });
+
+  it('a_complete_grant_list_keeps_the_roles_known', async () => {
+    iam.setHandlers(world({ users: [membership(userPrn(1))], userGrants: [grant(userPrn(1))] }));
+
+    const result = await loadMemberRows(deps(), ORG);
+
+    if (!result.ok) return failed();
+    expect(result.value).toMatchObject({ truncated: false, rolesKnown: true });
+    expect(result.value.rows[0]?.grants).toHaveLength(1);
   });
 
   it('a_failed_membership_read_is_the_result_error', async () => {
