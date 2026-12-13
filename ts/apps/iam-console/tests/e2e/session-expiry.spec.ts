@@ -19,7 +19,8 @@ import { expect, test } from './support/harness';
 
 test('R13: a Server Action whose session ended shows the relogin link and keeps the browser inside /iam (AC 1)', async ({ page, harness }) => {
   await signIn(page, harness);
-  const form = page.getByRole('form', { name: 'Create organization' });
+  await page.getByRole('button', { name: 'Add organization' }).click();
+  const form = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
   await expect(form).toBeVisible();
   await waitForHydration(page);
 

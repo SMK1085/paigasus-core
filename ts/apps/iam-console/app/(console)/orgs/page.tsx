@@ -4,8 +4,7 @@
 // here. The page never uses the login snapshot: myScopes() runs a live WhoAmI per request (SMA-632).
 import type { ReactElement } from 'react';
 import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
-import { CreateForm } from '../../_components/create-form';
+import { Card, CardContent, CardHeader, CardTitle, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PageError } from '../../_components/page-error';
 import { Pager } from '@paigasus/ui';
 import { offsetPagerHrefs } from '../../../lib/paging';
@@ -15,6 +14,7 @@ import { iamClients, mayI, myScopes } from '../../../lib/console';
 import { parseOffset } from '../../../lib/paging';
 import { statusColumnLabel } from '../node-status';
 import { createOrganizationAction } from './actions';
+import { CreateOrganizationDialog } from './create-organization-dialog';
 import { loadOrganizationsPage, type OrganizationList } from './load';
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -45,6 +45,55 @@ function groupByOrganization(entries: readonly ScopeEntry[]): { orgId: string; t
     const organization = list.find((entry) => entry.kind === 'organization' && entry.label !== null);
     return { orgId, title: organization?.label ?? `Organization ${orgId}`, entries: list };
   });
+}
+
+type OrganizationGroup = ReturnType<typeof groupByOrganization>[number];
+
+function OrganizationCard({ group }: { readonly group: OrganizationGroup }): ReactElement {
+  const organization = group.entries.find((entry) => entry.kind === 'organization');
+  const organizationHref = organization === undefined ? null : scopeHref(organization);
+  const children = group.entries.filter((entry) => entry.kind !== 'organization');
+  return (
+    <Card>
+      <CardHeader className="flex-col items-start gap-1">
+        <CardTitle className="text-base">
+          {organizationHref === null ? (
+            group.title
+          ) : (
+            <ZoneLink href={organizationHref} className="hover:underline">
+              {group.title}
+            </ZoneLink>
+          )}
+        </CardTitle>
+        {organization?.denied === true ? <code className="text-muted-foreground text-xs">{organization.prn}</code> : null}
+      </CardHeader>
+      <CardContent>
+        {children.length === 0 ? (
+          <p className="text-muted-foreground text-sm">Organization member</p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {children.map((entry) => {
+              const href = scopeHref(entry);
+              const label = scopeLabel(entry);
+              return (
+                <li key={entry.prn} className="flex flex-wrap items-baseline gap-2 text-sm">
+                  <span className="text-muted-foreground">{KIND_LABEL[entry.kind]}</span>
+                  {href === null ? (
+                    <span>{label}</span>
+                  ) : (
+                    <ZoneLink href={href} className="hover:underline">
+                      {label}
+                    </ZoneLink>
+                  )}
+                  {entry.denied ? <code className="text-muted-foreground text-xs">{entry.prn}</code> : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 function OrganizationTable({ list }: { readonly list: OrganizationList }): ReactElement {
@@ -99,42 +148,31 @@ export default async function OrganizationsPage({ searchParams }: { searchParams
         {groups.length === 0 ? (
           <EmptyState title="You have no organizations yet" description="Ask an administrator to add you to an organization." />
         ) : (
-          groups.map((group) => (
-            <div key={group.orgId} className="flex flex-col gap-1">
-              <h2 className="text-lg font-medium">{group.title}</h2>
-              <ul className="flex flex-col gap-1">
-                {group.entries.map((entry) => {
-                  const href = scopeHref(entry);
-                  const label = scopeLabel(entry);
-                  return (
-                    <li key={entry.prn} className="flex flex-wrap items-baseline gap-2 text-sm">
-                      <span className="text-muted-foreground">{KIND_LABEL[entry.kind]}</span>
-                      {href === null ? (
-                        <span>{label}</span>
-                      ) : (
-                        <ZoneLink href={href} className="hover:underline">
-                          {label}
-                        </ZoneLink>
-                      )}
-                      {entry.denied ? <code className="text-muted-foreground text-xs">{entry.prn}</code> : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {groups.map((group) => (
+              <OrganizationCard key={group.orgId} group={group} />
+            ))}
+          </div>
         )}
         {scopes.value.hiddenCount > 0 ? <p className="text-muted-foreground text-sm">{`${String(scopes.value.hiddenCount)} more scopes are not shown.`}</p> : null}
       </section>
-      {data.all === null ? null : (
-        <section aria-labelledby="all-orgs-heading" className="flex flex-col gap-3">
-          <h2 id="all-orgs-heading" className="text-lg font-semibold">
-            All organizations
-          </h2>
-          {data.all.ok ? <OrganizationTable list={data.all.value} /> : <SectionError error={data.all.error} />}
+      {data.all === null ? (
+        data.canCreateOrganization ? (
+          <div className="flex justify-end">
+            <CreateOrganizationDialog action={createOrganizationAction} />
+          </div>
+        ) : null
+      ) : (
+        <section aria-labelledby="all-orgs-heading">
+          <Card>
+            <CardHeader>
+              <CardTitle id="all-orgs-heading">All organizations</CardTitle>
+              {data.canCreateOrganization ? <CreateOrganizationDialog action={createOrganizationAction} /> : null}
+            </CardHeader>
+            <CardContent>{data.all.ok ? <OrganizationTable list={data.all.value} /> : <SectionError error={data.all.error} />}</CardContent>
+          </Card>
         </section>
       )}
-      {data.canCreateOrganization ? <CreateForm testId="create-organization" title="Create organization" submitLabel="Create" action={createOrganizationAction} /> : null}
     </div>
   );
 }
