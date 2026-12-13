@@ -53,10 +53,12 @@ The codes are `bad_request`, `seal_failed`, `internal`, `capacity`, `refused` an
 
 Every 30 seconds the sidecar checks each run again. The run must still pass the predicate of the
 registration. If it does not, the sidecar removes the run. The sidecar reloads a credential whose
-generation or state changed.
+generation or state changed. A check can take up to 20 seconds, and it reaches a run at any time
+in that window. So a change in the database applies at most 50 seconds later: the interval of 30
+seconds plus the time of the check.
 
-- A credential that is disabled or deleted stops within 30 seconds, at the next re-check. This
-  also applies to an open tunnel. It does not apply to an open websocket: see "An open
+- A credential that is disabled or deleted stops at the next re-check, within 50 seconds (30
+  seconds plus up to 20 seconds for the check). This also applies to an open tunnel. It does not apply to an open websocket: see "An open
   websocket" below. The spec says "at once", so this is a delta.
 - The hosts of every credential that the registration loaded stay blocked for the rest of the
   run. This also applies after the row of the credential is deleted. So such a host never takes
@@ -210,8 +212,8 @@ Other limits of this version:
   to the identity provider for each refusal.
 - **A rotation that fails.** A commit failure after a rotation, together with `invalid_grant`,
   sets no back-off. Each request of the credential can then make one call to the identity
-  provider. This stops at the next re-check, within 30 seconds, when the re-check reads the
-  state `needs_reauthorization`. If the database cannot be read, the suspension after two failed
+  provider. This stops at the next re-check, within 50 seconds (30 seconds plus up to 20 seconds
+  for the check), when the re-check reads the state `needs_reauthorization`. If the database cannot be read, the suspension after two failed
   checks stops it.
 - **An open websocket.** A websocket that is open stays open after its credential is disabled or
   suspended. The re-check stops new requests only.

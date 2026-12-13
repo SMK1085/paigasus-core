@@ -709,7 +709,8 @@ sum by (outcome) (increase(agent_host_egress_requests_total{outcome="suspended"}
    `the egress store failed in a row; every run is suspended`. The line
    `the egress re-check stopped; every run is suspended` means the re-check task ended.
 2. For a database fault, fix the connection from the sidecar to Postgres. The sidecar ends the
-   suspension by itself after the next good check (30 s).
+   suspension by itself after the next good check. The next check starts within 30 s and can
+   take up to 20 s, so the suspension ends at most 50 s after the database answers again.
 3. If the re-check task ended, restart the pod. Report the log line, because the task must not end.
 
 ---
