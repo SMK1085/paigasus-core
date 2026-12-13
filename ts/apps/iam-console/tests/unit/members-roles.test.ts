@@ -59,6 +59,7 @@ describe('roles', () => {
     expect(consoleRuleMessage(errorWith({ consoleRule: 'role-not-given' }))).toBe(MEMBERS_COPY.roleNotGiven);
     expect(consoleRuleMessage(errorWith({ consoleRule: 'member-exists-role-not-given' }))).toBe(MEMBERS_COPY.alreadyMemberRoleNotGiven);
     expect(consoleRuleMessage(errorWith({ consoleRule: 'too-many-grants' }))).toBe(MEMBERS_COPY.tooManyGrants);
+    expect(consoleRuleMessage(errorWith({ consoleRule: 'caller-unknown' }))).toBe(MEMBERS_COPY.callerUnknown);
     expect(consoleRuleMessage({ ...errorWith({ consoleRule: 'last-admin' }), message: 'Only admin.' })).toBe('Only admin.');
     expect(consoleRuleMessage(errorWith({}))).toBeUndefined();
   });

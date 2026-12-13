@@ -63,7 +63,8 @@ function world({ grants = [], handlers = {}, ignoreFilters = false }: Overrides 
 
 function deps() {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, authz: clients.authz };
+  // A removal needs a known caller; OTHER is neither the target nor an admin of it.
+  return { tenancy: clients.tenancy, authz: clients.authz, callerPrn: OTHER as string | null };
 }
 
 /** The methods the fake saw from now on, in order, writes only. */
@@ -317,13 +318,19 @@ describe('removeMember', () => {
       expect(writes()).toEqual(['authz.revokeRole', 'authz.revokeRole', 'tenancy.detachMembership']);
     });
 
-    it('an_unknown_caller_keeps_the_spec_order', async () => {
+    it('an_unknown_caller_is_refused_before_any_iam_call', async () => {
       world({ grants: held() });
-      const writes = writesSince();
+      const calls = callsSince(iam);
 
-      expect(await removeMember({ ...deps(), callerPrn: null }, input)).toEqual({ ok: true });
+      const result = await removeMember({ ...deps(), callerPrn: null }, input);
 
-      expect(writes()).toEqual(['authz.revokeRole', 'authz.revokeRole', 'tenancy.detachMembership']);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(consoleRuleOf(result.error)).toBe('caller-unknown');
+      expect(result.error.message).toBe(MEMBERS_COPY.callerUnknown);
+      expect(calls('authz.revokeRole')).toEqual([]);
+      expect(calls('tenancy.detachMembership')).toEqual([]);
+      expect(calls('authz.listRoleGrants')).toEqual([]);
     });
 
     it('self_removal_with_a_failed_detach_makes_no_revoke_call', async () => {

@@ -151,6 +151,18 @@ describe('MemberRowActions', () => {
     expect(error.textContent).not.toContain('The console message');
   });
 
+  it('shows_the_caller_unknown_copy_of_a_refused_removal', async () => {
+    const user = userEvent.setup();
+    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('caller-unknown', 'The console message') }));
+    mount(view(), NOOP, refused);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    const error = await screen.findByTestId('form-error');
+    expect(error.textContent).toContain(MEMBERS_COPY.callerUnknown);
+    expect(error.textContent).not.toContain('The console message');
+  });
+
   it('a_second_open_after_a_refused_action_shows_no_old_error', async () => {
     const user = userEvent.setup();
     const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));

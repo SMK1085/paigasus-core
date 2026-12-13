@@ -8,7 +8,8 @@
 // The write order never leaves a member without access by accident (spec 7.5): change role grants the new
 // key first, then revokes the old one. Remove revokes every grant at the node, then detaches. One case
 // reverses that: an admin that removes its OWN row detaches first, because its admin grant may be its only
-// source of the detach permission (SMA-931 CodeRabbit thread, self-removal). The last-admin guard (spec 7.6a) re-reads the admin grants before any write. Two admins can still pass it
+// source of the detach permission (SMA-931 CodeRabbit thread, self-removal). An unknown caller
+// refuses before any write, because the order depends on who the caller is. The last-admin guard (spec 7.6a) re-reads the admin grants before any write. Two admins can still pass it
 // at the same moment: IAM does not prevent it yet (SMA-932).
 import 'server-only';
 import { z } from 'zod';
@@ -77,6 +78,12 @@ function withRule(error: PaigasusError, rule: ConsoleRule): PaigasusError {
 export function lastAdminError(level: NodeLevel): PaigasusError {
   const error = neverReachedIam({ presentation: 'conflict', message: MEMBERS_COPY.lastAdmin(level), transport: { kind: 'http', status: 409 } });
   return withRule(error, 'last-admin');
+}
+
+/** The session did not name the caller, so a self-removal cannot be told apart. Nothing was written. */
+function callerUnknown(): PaigasusError {
+  const error = neverReachedIam({ presentation: 'generic', message: MEMBERS_COPY.callerUnknown, transport: { kind: 'http', status: 422 } });
+  return withRule(error, 'caller-unknown');
 }
 
 /** The read of the grants hit the row cap. Nothing was written. */
@@ -151,18 +158,22 @@ export async function changeRole(deps: { readonly authz: Pick<Authz, 'grantRole'
 /**
  * Spec 7.6: revoke every grant of the principal at the node, then detach the membership if there is one.
  * A self-removal (`callerPrn` is the target) detaches first, then revokes: the revoke could take away the
- * permission to detach. `callerPrn` comes from the server session, never from the form. null keeps the spec order.
+ * permission to detach. `callerPrn` comes from the server session, never from the form. null refuses before any write.
  */
 export async function removeMember(
   deps: {
     readonly tenancy: Pick<IamClients['tenancy'], 'detachMembership'>;
     readonly authz: Pick<Authz, 'listRoleGrants' | 'revokeRole'>;
-    readonly callerPrn?: string | null;
+    readonly callerPrn: string | null;
   },
   input: RemoveMemberInput,
 ): Promise<ActionResult> {
   const target = resolveTarget(input.nodePrn, input.principalPrn);
   if (target === null) return { ok: false, error: invalidFormInput() };
+  // Fail closed: without the caller, a self-removal cannot be told from another removal, and the
+  // wrong order could leave a membership with no grants.
+  const caller = deps.callerPrn === null ? null : parsePrincipalPrn(deps.callerPrn);
+  if (caller === null) return { ok: false, error: callerUnknown() };
   const read = await readGrants(deps.authz, target);
   // Plan D5: with no grant API there are no grants to revoke, so only the detach is left.
   if (!read.ok && read.error.presentation !== 'disabled') return { ok: false, error: read.error };
@@ -172,8 +183,7 @@ export async function removeMember(
     const refused = await checkLastAdmin(deps.authz, target, adminKey);
     if (refused !== null) return { ok: false, error: refused };
   }
-  const caller = deps.callerPrn === undefined || deps.callerPrn === null ? null : parsePrincipalPrn(deps.callerPrn);
-  const selfRemoval = caller !== null && buildPrincipalPrn(caller.id) === target.principalPrn;
+  const selfRemoval = buildPrincipalPrn(caller.id) === target.principalPrn;
   const membershipId = input.membershipId;
   const detach = async (): Promise<ActionResult> => {
     if (membershipId === null) return { ok: true };

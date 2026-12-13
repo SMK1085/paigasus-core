@@ -50,7 +50,7 @@ export async function removeMemberAction(_previous: ActionState, form: FormData)
   if (!clients.ok) return clients;
   const parsed = removeMemberForm.safeParse(formFields(form, ['principalPrn', 'nodePrn', 'membershipId']));
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
-  // The caller PRN comes from the session (WhoAmI), never from the form. An unknown caller keeps the spec order.
+  // The caller PRN comes from the session (WhoAmI), never from the form. An unknown caller makes removeMember refuse.
   const principal = await currentPrincipal();
   const callerPrn = principal.ok ? principal.value.prn : null;
   const result = await removeMember({ tenancy: clients.value.tenancy, authz: clients.value.authz, callerPrn }, parsed.data);

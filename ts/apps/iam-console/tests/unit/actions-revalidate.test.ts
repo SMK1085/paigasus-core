@@ -64,10 +64,11 @@ const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
 
 // The session read is the one thing an action does before its command, and it needs a Next request
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
+const currentPrincipalResult = vi.hoisted(() => vi.fn<() => Promise<unknown>>(() => Promise.resolve({ ok: true, value: { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0' } })));
 vi.mock('../../lib/console', () => ({
   iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, authz, users, outbox } }),
   // The server-side caller: the Remove action reads it from here, never from the form.
-  currentPrincipal: () => Promise.resolve({ ok: true, value: { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0' } }),
+  currentPrincipal: (): Promise<unknown> => currentPrincipalResult(),
 }));
 
 const { addMemberAction, changeRoleAction, createOrganizationAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
@@ -194,6 +195,19 @@ describe('the three member actions', () => {
     await removeMemberAction(null, form({ ...MEMBER_FIELDS, principalPrn: otherCaller, membershipId: MEMBERSHIP_ID, callerPrn: otherCaller }));
     // The form names the target as the caller, but the server caller differs: the spec order stays.
     expect(authz.revokeRole.mock.invocationCallOrder[0]).toBeLessThan(detach.mock.invocationCallOrder[0] ?? 0);
+    detach.mockRestore();
+  });
+
+  it('Remove refuses and writes nothing when the caller cannot be read', async () => {
+    currentPrincipalResult.mockResolvedValueOnce({ ok: false, error: { presentation: 'generic', message: 'session' } });
+    const detach = vi.spyOn(tenancy, 'detachMembership');
+    authz.revokeRole.mockClear();
+
+    const result = await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID }));
+
+    expect(result).toMatchObject({ ok: false });
+    expect(authz.revokeRole).not.toHaveBeenCalled();
+    expect(detach).not.toHaveBeenCalled();
     detach.mockRestore();
   });
 
