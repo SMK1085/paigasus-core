@@ -132,7 +132,7 @@ catalog:
   # Runtime (React + Next)
   react: ^19.3.1
   react-dom: ^19.3.1
-  next: ^16.5.0
+  next: ^16.5.1
   # TypeScript + ESLint + Prettier
   typescript: ^6.0.3
   eslint: ^10.16.0
@@ -140,14 +140,14 @@ catalog:
   '@eslint-react/eslint-plugin': ^5.30.8
   'eslint-plugin-react-hooks': ^7.1.1
   'eslint-plugin-jsx-a11y': ^6.10.2
-  'typescript-eslint': ^8.74.0
+  'typescript-eslint': ^8.75.0
   prettier: ^3.10.2
   # Test runner
   vitest: ^5.1.2
   # @paigasus/discovery's browser test harness (SMA-509) uses Vite PROGRAMMATICALLY to bundle and
   # SSR-render a real-Chromium fixture — pinned to the version vitest already resolves, so this
   # adds no new package to the lockfile, only a direct dependency edge onto one already there.
-  vite: ^8.4.1
+  vite: ^8.4.2
   # Runtime env validation for @paigasus/next-config (SMA-502). zod 4 semantics are assumed
   # throughout that package: unknown object keys are stripped by default, z.record takes
   # (keyType, valueType), and errors surface as error.issues[]. The runtime formats messages from
@@ -164,15 +164,15 @@ catalog:
   '@types/react-dom': ^19.3.0
   # Track the Node runtime major (Active LTS 26); Dependabot ignores major bumps so
   # the types can't drift ahead of the runtime (see .github/dependabot.yml).
-  '@types/node': ^26.6.11
+  '@types/node': ^26.6.12
   # Per-package add-ons (catalog-listed so they bump centrally even when used in only one app)
-  '@next/eslint-plugin-next': ^16.5.0
+  '@next/eslint-plugin-next': ^16.5.1
   '@tanstack/eslint-plugin-query': ^5.100.14
   # Commit tooling (SMA-371)
   '@commitlint/cli': ^21.3.0
   '@commitlint/config-conventional': ^21.3.0
   # Release tooling (SMA-406 — dormant semantic-release + parity adapter)
-  semantic-release: ^26.0.1
+  semantic-release: ^26.0.2
   '@semantic-release/commit-analyzer': ^13.0.1
   # Protobuf-ES v2 runtime (SMA-389)
   '@bufbuild/protobuf': ^2.17.0
@@ -188,8 +188,8 @@ catalog:
   # carets here are NOT what keeps them aligned; that exact peer requirement and the resolution
   # recorded in pnpm-lock.yaml are. connect-node's `@bufbuild/protobuf` peer range IS a range,
   # ^2.7.0, which the entry above satisfies.
-  '@connectrpc/connect': ^2.3.0
-  '@connectrpc/connect-node': ^2.3.0
+  '@connectrpc/connect': ^2.4.0
+  '@connectrpc/connect-node': ^2.4.0
   # napi-rs CLI — drives `napi build --platform` for the Node FFI binding (SMA-420).
   # It is a devDependency of @paigasus/node-bindings, but that crate is reached via a `file:`
   # specifier (not a workspace member), and pnpm does NOT install a dependency's devDeps — so
@@ -207,14 +207,14 @@ catalog:
   openid-client: ^6.9.1
   # JOSE primitives. Used ONLY by tests, to mint a local JWKS and sign fixture tokens (AC 6).
   # Production token verification is openid-client's job; this is never imported from src/.
-  jose: ^6.2.19
+  jose: ^6.3.1
   # node-redis, the official client. v6 — its client API differs from v5, so check the installed
   # types rather than older examples. Chosen over ioredis because its redis:// DSN parsing matches
   # rs/crates/libs/paigasus-redis/src/lib.rs verbatim.
   redis: ^6.4.0
   # E2E tier for @paigasus/auth. A real browser is the only thing that can prove SameSite behaviour
   # on the cross-site redirect back from the IdP, and __Host- cookie-prefix enforcement.
-  '@playwright/test': ^1.65.2
+  '@playwright/test': ^1.66.0
   # Starts Keycloak and Redis for the E2E tier. The Rust side uses testcontainers-modules; this is
   # the TS equivalent. GitHub Actions `services:` cannot do the cert copy and realm import.
   testcontainers: ^12.2.2
@@ -233,7 +233,7 @@ catalog:
   # pins exactly ("1.1.23") where cmdk uses a caret ("^1.1.6"), so a bump past cmdk's range
   # splits them silently. @paigasus/ui therefore never composes across Radix copies (cmdk's
   # Command.Dialog is banned; see src/components/command.tsx).
-  radix-ui: ^1.8.1
+  radix-ui: ^1.8.4
   cmdk: ^1.1.1
   clsx: ^2.1.1
   'tailwind-merge': ^3.7.3
@@ -250,14 +250,14 @@ catalog:
   # focused its first item. 5 paigasus-app-shell-ts tests failed under 30.1.0 and passed under
   # 30.0.1. The pin to 30.0.1 was later dropped: Dependabot moved jsdom to 31.0.0 (PR 449) and
   # the entry is now an exact pin at 31.0.1, with no caret. Re-check the blur effect on a bump.
-  jsdom: 31.0.1
+  jsdom: 31.2.0
   '@testing-library/react': ^16.3.3
   '@testing-library/dom': ^10.4.2
-  '@testing-library/user-event': ^14.6.14
+  '@testing-library/user-event': ^14.6.15
   '@testing-library/jest-dom': ^8.0.0
   'axe-core': ^4.14.1
   # Request interception for the iam-console vitest tier (SMA-511 spec § 9, AC 5). It intercepts
   # `fetch` — @paigasus/discovery's `GET /v1/service-info` probe. It cannot intercept the SDK's gRPC
   # calls over node:http2; an in-process fake server answers those. 2.15.0 was released 2026-07-08.
   # Pinned EXACTLY, not a caret range (the Global Constraints): a later 2.x must not install silently.
-  msw: 3.0.8
+  msw: 3.0.10
