@@ -10,6 +10,15 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
+### Changed
+
+- The Organizations page shows each of your organizations as a card. The card links to the
+  organization and lists the teams and projects where you have access (SMA-941, #626).
+- `All organizations` is in one card. Its header has an `Add organization` button, which opens a
+  dialog with the create form. The dialog closes when the create succeeds (SMA-941, #626).
+
 ## [0.6.0] - 2026-12-13
 
 ### Added
