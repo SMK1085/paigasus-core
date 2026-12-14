@@ -85,6 +85,9 @@ seconds plus the time of the check.
   At `max_runs` 256 a check makes 512 calls, 128 in a row for each of the 4 slots. So the mean
   database call must stay below about 156 ms (20 s / 128), else every check fails and every run
   gets 503. This limit fails closed.
+- A check does not wait for a run that another reload holds. A run that is being registered
+  skips the credential reload of one check. The registration reads the versions itself, and the
+  next check reads them again. A skip is not a failed check.
 - If the re-check task ends, the sidecar suspends all runs until you restart it. The alert
   `AgentHostEgressSuspended` fires.
 

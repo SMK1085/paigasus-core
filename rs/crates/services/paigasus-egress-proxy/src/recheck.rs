@@ -42,7 +42,13 @@ pub async fn recheck_loop(registry: Arc<RunRegistry>, interval: Duration, cancel
             registry.record_timeout();
             continue;
         };
-        tracing::debug!(removed = report.removed, reloaded = report.reloaded, store_failed = report.store_failed, "egress re-check done");
+        tracing::debug!(
+            removed = report.removed,
+            reloaded = report.reloaded,
+            skipped = report.skipped,
+            store_failed = report.store_failed,
+            "egress re-check done"
+        );
     }
 }
 

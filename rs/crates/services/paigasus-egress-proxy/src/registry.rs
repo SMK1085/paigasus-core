@@ -125,7 +125,8 @@ pub struct RunEntry {
     seen: Mutex<Vec<CredentialVersion>>,
     /// Held by one reload at a time (the re-check pass and the registration both reload). A
     /// reload that was computed before a revocation cannot publish after a later one. `unregister`
-    /// never takes it, so a removal stays prompt.
+    /// never takes it, so a removal stays prompt. The re-check does not wait for it: it skips the
+    /// reload of a run whose lock is held (see [`RunCheck::Busy`]).
     reload: tokio::sync::Mutex<()>,
 }
 
@@ -199,6 +200,10 @@ pub struct RecheckReport {
     pub removed: usize,
     /// Runs whose bindings were loaded again.
     pub reloaded: usize,
+    /// Runs whose credential reload this pass skipped, because another reload of the run (the
+    /// registration) held its lock. That reload reads the versions itself, and the next pass
+    /// checks again. A skip is not a failed check.
+    pub skipped: usize,
     /// A store call failed: the check counts as failed.
     pub store_failed: bool,
 }
@@ -208,6 +213,8 @@ enum RunCheck {
     Unchanged,
     Reloaded,
     Removed,
+    /// Another reload of the run held its lock: this pass did not read the credential versions.
+    Busy,
 }
 
 /// The runs of this sidecar.
@@ -527,6 +534,7 @@ impl RunRegistry {
                 Ok(RunCheck::Unchanged) => {}
                 Ok(RunCheck::Reloaded) => report.reloaded += 1,
                 Ok(RunCheck::Removed) => report.removed += 1,
+                Ok(RunCheck::Busy) => report.skipped += 1,
                 Err(StoreError::Unavailable) => {
                     report.store_failed = true;
                     break;
@@ -574,15 +582,27 @@ impl RunRegistry {
                 RunCheck::Unchanged
             });
         }
-        self.reload_if_changed(entry, force, store).await
+        // No wait for the reload lock. The registration holds it across its reload through the
+        // main store, and a slow main pool must not make this pass reach `RECHECK_TIMEOUT`. The
+        // holder reads the versions itself, and the next pass checks the run again.
+        let Ok(serial) = entry.reload.try_lock() else {
+            tracing::debug!(run_id = %entry.run_id, "another reload of the run is in progress; this pass skips its reload");
+            return Ok(RunCheck::Busy);
+        };
+        self.reload_locked(entry, force, store, serial).await
     }
 
     /// The credential half of a re-check: read the versions, and load and bind the credentials
     /// again when they changed (or when `force`). `store`: the store of the caller (registration or
     /// re-check).
     async fn reload_if_changed(&self, entry: &Arc<RunEntry>, force: bool, store: &dyn EgressStore) -> Result<RunCheck, StoreError> {
-        // One reload at a time for the run, from the version read to the update of `seen`.
-        let _serial = entry.reload.lock().await;
+        let serial = entry.reload.lock().await;
+        self.reload_locked(entry, force, store, serial).await
+    }
+
+    /// [`RunRegistry::reload_if_changed`] with the reload lock of the run held (`_serial`): one
+    /// reload at a time for the run, from the version read to the update of `seen`.
+    async fn reload_locked(&self, entry: &Arc<RunEntry>, force: bool, store: &dyn EgressStore, _serial: tokio::sync::MutexGuard<'_, ()>) -> Result<RunCheck, StoreError> {
         let mut versions = store.credential_versions(entry.ctx.org, entry.ctx.principal).await?;
         versions.sort_by_key(|v| v.id);
         let changed = *entry.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) != versions;
@@ -1259,6 +1279,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_re_check_skips_the_reload_of_a_run_whose_reload_lock_is_held() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        let entry = registry.get(uuid(6)).expect("the run");
+        // The credential changed, and a reload of the registration holds the lock (as when its
+        // reload through a slow main store is in flight).
+        store.generation.store(2, Ordering::SeqCst);
+        let held = entry.reload.lock().await;
+        let report = tokio::time::timeout(std::time::Duration::from_secs(5), registry.recheck_all())
+            .await
+            .expect("the re-check does not wait for the reload lock");
+        assert_eq!(
+            report,
+            RecheckReport {
+                removed: 0,
+                reloaded: 0,
+                skipped: 1,
+                store_failed: false
+            },
+            "a skip is not a failed check"
+        );
+        assert_eq!(injects(&registry, 6), Some((10, 1)), "the skipped pass swaps no bindings");
+        // The next pass after the holder ends checks the run again and reloads it.
+        drop(held);
+        let report = registry.recheck_all().await;
+        assert_eq!((report.reloaded, report.skipped), (1, 0));
+        assert_eq!(injects(&registry, 6), Some((10, 2)), "the new generation serves");
+    }
+
+    #[tokio::test]
     async fn a_lease_that_ends_while_the_credentials_load_gives_no_socket() {
         let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
         let ring = ring();
@@ -1299,6 +1349,7 @@ mod tests {
             RecheckReport {
                 removed: 0,
                 reloaded: 0,
+                skipped: 0,
                 store_failed: true
             }
         );
@@ -1388,6 +1439,7 @@ mod tests {
             RecheckReport {
                 removed: 0,
                 reloaded: 2,
+                skipped: 0,
                 store_failed: false
             }
         );

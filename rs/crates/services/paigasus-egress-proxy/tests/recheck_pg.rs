@@ -77,6 +77,7 @@ fn route_at(entry: &RunEntry, host: &str, port: u16) -> String {
 const RELOADED_ONE: RecheckReport = RecheckReport {
     removed: 0,
     reloaded: 1,
+    skipped: 0,
     store_failed: false,
 };
 
@@ -229,6 +230,7 @@ async fn a_finished_run_is_removed_and_its_socket_deleted() {
         RecheckReport {
             removed: 1,
             reloaded: 0,
+            skipped: 0,
             store_failed: false
         }
     );
