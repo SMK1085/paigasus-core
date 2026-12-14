@@ -84,7 +84,8 @@ test('R5: mayI says yes and IAM denies, so the 403 renders inline in the section
 
 test('R6: mayI says no, so the button hides, the reads render, and a POST from the form still reaches IAM (AC 2)', async ({ page, harness }) => {
   await signIn(page, harness);
-  const form = page.getByRole('form', { name: 'Create organization' });
+  await page.getByRole('button', { name: 'Add organization' }).click();
+  const form = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
   await expect(form).toBeVisible();
 
   // IsAuthorized now refuses CreateOrganization. The form above was rendered before this change.
@@ -111,6 +112,7 @@ test('R6: mayI says no, so the button hides, the reads render, and a POST from t
 
   await page.reload();
   await expect(page.getByRole('form', { name: 'Create organization' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add organization' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Your organizations' }).getByRole('link', { name: ORG_NAME })).toBeVisible();
 });
 
@@ -123,7 +125,8 @@ test('R7: a denied Server Action shows an inline 403 in the form (AC 2)', async 
       },
     },
   });
-  const form = page.getByRole('form', { name: 'Create organization' });
+  await page.getByRole('button', { name: 'Add organization' }).click();
+  const form = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
   await form.getByLabel('Slug').fill('denied-org');
   await form.getByLabel('Name').fill('Denied Org');
 

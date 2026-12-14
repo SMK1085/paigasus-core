@@ -33,7 +33,8 @@ test.describe.serial('SMA-928 user search', () => {
   test('Root looks up an email that has no user, and the audit page shows the lookup', async ({ page }) => {
     await loginAt(page, '/iam/orgs', ROOT_USER);
     const slug = `sma928-${Date.now().toString(36)}`;
-    const form = page.getByRole('form', { name: 'Create organization' });
+    await page.getByRole('button', { name: 'Add organization' }).click();
+    const form = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
     await form.getByLabel('Slug').fill(slug);
     await form.getByLabel('Name').fill(`SMA-928 ${slug}`);
     await form.getByRole('button', { name: 'Create' }).click();
